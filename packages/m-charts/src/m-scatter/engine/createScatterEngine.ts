@@ -1,7 +1,7 @@
 import { getBubbleRadii, getMaxBubbleCount } from '../core/bubbleLayer.js';
 import { collectHeatmapRows } from '../core/heatmap.js';
 import { continueHoverGrids } from '../core/hoverGrid.js';
-import { prepareScatterHover } from '../core/hoverLookup.js';
+import { getHoverBox, prepareScatterHover } from '../core/hoverLookup.js';
 import {
   appendXyEngineData, createXyEngine, finishXyEngineData,
 } from '../../xy-plot/engine/createXyEngine.js';
@@ -37,6 +37,7 @@ export {
 type ScatterContext = XyChartContext<FastScatterEngineOptions, FastScatterRendererLike>;
 
 const DEFAULT_POINT_MARKER_SIZE_CSS_PX = 4;
+const HOVER_DISTANCE_CSS_PX = 18;
 const PIN_GLYPH_VISUAL_CENTER_LOCAL_Y = 0.13153;
 const TRIANGLE_GLYPH_VISUAL_CENTER_LOCAL_Y = -1 / 3;
 
@@ -118,7 +119,7 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
       isPointEligible: renderer?.isPointRendered === undefined
         ? undefined
         : (pointIndex, plotId) => renderer.isPointRendered?.(pointIndex, plotId) ?? true,
-      maxDistanceCssPx: 18,
+      maxDistanceCssPx: HOVER_DISTANCE_CSS_PX,
       plotRects: context.getPlotRects(),
       pointerCssX: request.pointerCssX,
       pointerCssY: request.pointerCssY,
@@ -154,10 +155,13 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
     };
   },
   name: 'Fast scatter',
-  prepareHover(plotId, context) {
-    const { columns, hoverIndex, spec, visualizationMode = 'points' } = context.getOptions();
+  prepareHover(plotId, context, pointer) {
+    const { columns, hoverIndex, spec, viewport, visualizationMode = 'points' } = context.getOptions();
     const plot = spec.plots.find(({ id }) => id === plotId);
-    return plot === undefined || visualizationMode !== 'points' ? null : prepareScatterHover(columns, plot.yKey, hoverIndex);
+    const rect = context.getPlotRects().find(({ id }) => id === plotId);
+    const yRange = viewport.yByPlot[plotId];
+    if (plot === undefined || rect === undefined || yRange === undefined || visualizationMode !== 'points') return null;
+    return prepareScatterHover(columns, plot.yKey, getHoverBox(rect, viewport.x, yRange, { ...pointer, maxDistanceCssPx: HOVER_DISTANCE_CSS_PX }), hoverIndex);
   },
   overlayClassName: 'scatter-fast-engine-overlay',
   renderSnapshot: (context) => ({ aggregation: getCountedAggregation(context) }),

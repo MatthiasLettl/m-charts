@@ -188,7 +188,9 @@ export interface XyChart<Options extends XyEngineOptions, Renderer extends XyRen
   /** Describes a row that the app chose. By default the first column with a value in it. */
   hoverAtRow?(row: number, plotId: string, context: XyChartContext<Options, Renderer>): XyHoverEvent | null;
   /** Builds what a fast hover needs, or returns null when it is there. */
-  prepareHover?(plotId: string, context: XyChartContext<Options, Renderer>): Promise<unknown> | null;
+  prepareHover?(
+    plotId: string, context: XyChartContext<Options, Renderer>, pointer: { pointerCssX: number; pointerCssY: number },
+  ): Promise<unknown> | null;
   /** Selects what is drawn instead of single rows. Null means the rows inside the shape. */
   selectAggregates?(shape: XyChartShape, context: XyChartContext<Options, Renderer>): XyChartSelection | null;
   showsAggregates?(context: XyChartContext<Options, Renderer>): boolean;
