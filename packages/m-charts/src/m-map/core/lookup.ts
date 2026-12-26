@@ -2,9 +2,9 @@ import { createXyPointRef } from '../../xy-plot/core/pointRef.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import type { MapCamera } from './camera.js';
 import { getWorldCopies, toAltitude, WORLD_UNITS } from './mercator.js';
-import { STROKE_START } from './pathRows.js';
+import { STROKE_START } from './pathLevels.js';
 import type { LayerData, MapScene } from './scene.js';
-import { BLOCK_ROWS, createBlockTest, hasPosition } from './spatialOrder.js';
+import { BLOCK_ROWS, findBlocks, hasPosition } from './spatialOrder.js';
 import { MAP_SHAPES } from './spec.js';
 import { getClosestShare, StrokeProjection } from './strokeGeometry.js';
 import type { MapColumns, MapHoverEvent, MapPointRef } from './types.js';
@@ -227,58 +227,64 @@ function findStroke(
   scene: MapScene, state: LayerData, columns: MapColumns, area: UnitArea, x: number, y: number,
 ): { readonly count: number; readonly hit: Hit | null } {
   const { camera, sizeScale } = scene;
-  const { ends, looks, order, path } = state;
-  const { positions } = order;
+  const { altitude, ends, looks, order, path } = state;
   // A stroke over the edge of the world shows on two copies of it.
   const projections = getWorldCopies(area.minX, area.maxX, 1).map((copy) => ({
     projection: new StrokeProjection(camera, columns, copy), shift: copy * WORLD_UNITS,
   }));
   let best: Hit | null = null;
   let count = 0;
-  const visit = (row: number, next: number) => {
-    for (const { projection, shift } of projections) visitCopy(row, next, projection, shift);
-  };
-  const visitCopy = (row: number, next: number, projection: StrokeProjection, shift: number) => {
-    const fromX = ((positions.x[row]! - camera.originX) | 0) + shift;
-    const fromY = positions.y[row]! - camera.originY;
-    const toX = fromX + (((ends === undefined ? positions.x[next]! : ends.x[row]!) - positions.x[row]!) | 0);
-    const toY = (ends === undefined ? positions.y[next]! : ends.y[row]!) - camera.originY;
-    // Most rows of a block are far away.
-    if (ends?.isCurved !== true && ((fromX < area.minX && toX < area.minX) || (fromX > area.maxX && toX > area.maxX) ||
-        (fromY < area.minY && toY < area.minY) || (fromY > area.maxY && toY > area.maxY))) return;
-    count += 1;
+  const visit = (
+    row: number, x0: number, y0: number, x1: number, y1: number, visitPieces: (projection: StrokeProjection, visit: () => boolean) => boolean,
+  ) => {
     const radius = looks.getWidth(row) / 2 * sizeScale;
-    projection.visitPieces(state, row, next, () => {
-      const { ax, ay, bx, by } = projection;
-      const share = getClosestShare(x, y, ax, ay, bx, by);
-      const canvasX = ax + (bx - ax) * share;
-      const canvasY = ay + (by - ay) * share;
-      const centerDistance = Math.hypot(canvasX - x, canvasY - y);
-      const distance = Math.max(0, centerDistance - radius);
-      if (distance <= STROKE_REACH_CSS_PX && (best === null || distance < best.distance ||
-          (distance === best.distance && centerDistance <= best.centerDistance))) {
-        best = { canvasX, canvasY, centerDistance, distance, row, stackCount: 1 };
-      }
-      return false;
-    });
+    for (const { projection, shift } of projections) {
+      const fromX = ((x0 - camera.originX) | 0) + shift;
+      const fromY = y0 - camera.originY;
+      const toX = fromX + ((x1 - x0) | 0);
+      const toY = y1 - camera.originY;
+      // Most rows of a block are far away.
+      if (ends?.isCurved !== true && ((fromX < area.minX && toX < area.minX) || (fromX > area.maxX && toX > area.maxX) ||
+          (fromY < area.minY && toY < area.minY) || (fromY > area.maxY && toY > area.maxY))) continue;
+      count += 1;
+      visitPieces(projection, () => {
+        const { ax, ay, bx, by } = projection;
+        const share = getClosestShare(x, y, ax, ay, bx, by);
+        const canvasX = ax + (bx - ax) * share;
+        const canvasY = ay + (by - ay) * share;
+        const centerDistance = Math.hypot(canvasX - x, canvasY - y);
+        const distance = Math.max(0, centerDistance - radius);
+        if (distance <= STROKE_REACH_CSS_PX && (best === null || distance < best.distance ||
+            (distance === best.distance && centerDistance <= best.centerDistance))) {
+          best = { canvasX, canvasY, centerDistance, distance, row, stackCount: 1 };
+        }
+        return false;
+      });
+    }
   };
   if (path === undefined) {
-    order.visitRows(area, camera.originX, camera.originY, (row) => {
-      if (scene.isRowActive(row) && hasEnd(state, row)) visit(row, -1);
+    order.visitRows(area, camera.originX, camera.originY, (row, px, py) => {
+      if (!scene.isRowActive(row) || !hasEnd(state, row)) return;
+      visit(row, px, py, ends!.x[row]!, ends!.y[row]!, (projection, onPiece) => projection.visitStroke(state, row, onPiece));
     }, ends);
     return { count, hit: best };
   }
   // The rows that are drawn at this scale.
-  const level = scene.getDrawnLevel(state);
-  const isVisible = createBlockTest(level.blocks, area, camera.originX, camera.originY);
-  for (let block = 0; block * BLOCK_ROWS < level.count; block += 1) {
-    if (!isVisible(block)) continue;
-    const end = Math.min(level.count, (block + 1) * BLOCK_ROWS);
-    for (let index = block * BLOCK_ROWS; index < end; index += 1) {
-      const row = level.rows[index]! & ~STROKE_START;
-      const next = index + 1 < level.count ? level.rows[index + 1]! : STROKE_START;
-      if (next < STROKE_START) visit(row, next);
-      else if (level.rows[index]! >= STROKE_START) visit(row, row);
+  const { blocks, count: rowCount, rows, x: placesX, y: placesY } = scene.getDrawnLevel(state);
+  // A sample is not worth a look.
+  if (!path.table.isReady) return { count, hit: best };
+  const found = findBlocks(blocks, area, camera.originX, camera.originY);
+  for (let at = 0; at < found.length; at += 2) {
+    const end = Math.min(rowCount, found[at + 1]! * BLOCK_ROWS);
+    for (let index = found[at]! * BLOCK_ROWS; index < end; index += 1) {
+      const row = rows[index]! & ~STROKE_START;
+      const hasNext = index + 1 < rowCount && rows[index + 1]! < STROKE_START;
+      if (!hasNext && rows[index]! < STROKE_START) continue;
+      const next = hasNext ? index + 1 : index;
+      const [x0, y0, x1, y1] = [placesX[index]!, placesY[index]!, placesX[next]!, placesY[next]!];
+      visit(row, x0, y0, x1, y1, (projection, onPiece) => projection.visitWay(
+        x0, y0, toAltitude(altitude, row), x1, y1, toAltitude(altitude, rows[next]! & ~STROKE_START), onPiece,
+      ));
     }
   }
   return { count, hit: best };

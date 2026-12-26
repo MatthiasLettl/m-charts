@@ -6,7 +6,8 @@ import { canUseKernels, type PositionSource } from '../../packages/m-charts/src/
 import { PART_ROWS } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { latToRowUnits, lonToUnits, type MapPositions } from '../../packages/m-charts/src/m-map/core/mercator.ts';
 import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
-import { createPathRows, PathLevelBuilder, STROKE_START } from '../../packages/m-charts/src/m-map/core/pathRows.ts';
+import { PathLevels, STROKE_START } from '../../packages/m-charts/src/m-map/core/pathLevels.ts';
+import { PathTable } from '../../packages/m-charts/src/m-map/core/pathTable.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
 import type { RowFlags } from '../../packages/m-charts/src/m-map/core/rowFlags.ts';
 import { BLOCK_ROWS, createBlocks, createBlockTest, createSampledOrder, findBlocks, getSampleSteps, pickInGroup } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
@@ -429,12 +430,12 @@ for (const [name, place] of Object.entries({
   const places = Array.from({ length: count }, () => [longitude += random() * 0.02 - 0.01, latitude += random() * 0.02 - 0.01] as const);
   const [x, lat] = [Float64Array.from(places, ([value]) => value), Float64Array.from(places, ([, value]) => value)];
   const positions = encodePositions(x, lat);
-  const source = { altitude: undefined, connectGaps: false, mask: undefined, paths: createPathRows(undefined, 1, count), positions, series: undefined };
+  const table = new PathTable({ altitude: undefined, points: new PointOrder(positions), series: undefined, seriesCount: 1 });
   for (const shift of [12, 16, 18, 22, 30]) {
     const kept: number[] = [];
     const getSquare = (row: number) => `${Math.floor(positions.x[row]! / 2 ** shift)} ${Math.floor(positions.y[row]! / 2 ** shift)}`;
     for (let row = 0; row < count; row += 1) if (row === 0 || getSquare(row) !== getSquare(kept.at(-1)!)) kept.push(row);
-    same(new PathLevelBuilder(source, shift).run()!.rows.map((row) => row & ~STROKE_START), kept, `shift ${shift}`);
+    same(new PathLevels(table, undefined, false).get(shift).rows.map((row) => row & ~STROKE_START), kept, `shift ${shift}`);
   }
 
   const range = (values: Float64Array, isShown: (row: number) => boolean) => {

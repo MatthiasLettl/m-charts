@@ -83,45 +83,45 @@ export const packPointStyle = (radiusCssPx: number, shape: number, radians: numb
   return (Math.min(4095, Math.max(0, Math.round(radiusCssPx * 16))) | (shape & 7) << 12 | Number(turnsWithMap) << 15 | angle << 16) >>> 0;
 };
 
-/** Points of strokes that grow as needed. A width of 0 ends a stroke at this point. */
+/** Points of strokes that grow as needed, with the row that each of them belongs to. A width of 0 ends a stroke at this point. */
 export class StrokePoints {
   count = 0;
   /** Steps to the east or west of the longest stroke. */
   maxWay = 0;
+  rows = new Uint32Array(1024);
   words = new Uint32Array(1024 * STROKE_WORDS);
-  floats = new Float32Array(this.words.buffer);
+  private floats = new Float32Array(this.words.buffer);
 
   clear(): void {
     this.count = 0;
     this.maxWay = 0;
   }
 
-  add(x: number, y: number, color: number, style: number, distance: number, altitude: number): void {
+  /** `RowLooks.paintStrokes` adds the color and the style. */
+  add(x: number, y: number, row: number, isVisible: boolean, distance: number, altitude: number): void {
     const at = this.count * STROKE_WORDS;
     if (at + STROKE_WORDS > this.words.length) this.grow();
     const { words } = this;
-    if (at > 0 && (words[at - STROKE_WORDS + 3]! & 0x1fff) !== 0) {
+    if (at > 0 && words[at - STROKE_WORDS + 3] !== 0) {
       const way = Math.abs((x - words[at - STROKE_WORDS]!) | 0);
       if (way > this.maxWay) this.maxWay = way;
     }
     words[at] = x;
     words[at + 1] = y;
-    words[at + 2] = color;
-    words[at + 3] = style;
+    words[at + 3] = isVisible ? 1 : 0;
     words[at + 4] = distance;
     this.floats[at + 5] = altitude;
+    this.rows[this.count] = row;
     this.count += 1;
-  }
-
-  /** Ends the stroke at the last point. */
-  end(): void {
-    if (this.count > 0) this.words[(this.count - 1) * STROKE_WORDS + 3]! &= ~0x1fff;
   }
 
   private grow(): void {
     const words = new Uint32Array(this.words.length * 2);
+    const rows = new Uint32Array(this.rows.length * 2);
     words.set(this.words);
+    rows.set(this.rows);
     this.words = words;
+    this.rows = rows;
     this.floats = new Float32Array(words.buffer);
   }
 }

@@ -142,8 +142,7 @@ export class PointOrder {
 
   /** Positions of all rows in the order of the table, which only strokes need. */
   get positions(): MapPositions {
-    this.encode(this.rowCount);
-    return this.known!;
+    return this.encode(this.rowCount);
   }
 
   /** Rows by position in this order. */
@@ -406,11 +405,23 @@ export class PointOrder {
     if (!this.isSorted) this.steps ??= this.run();
   }
 
-  /** The first `count` rows in the order of the table. */
-  private encode(count: number): void {
+  /** Positions of at least the first `count` rows in the order of the table. */
+  encode(count: number): MapPositions {
     const { columns, known } = this;
-    if (columns === null || (known !== null && known.count >= count)) return;
-    this.known = encodePositions(columns.x, columns.y, { capacity: columns.x.length, end: count, previous: known ?? undefined, start: known?.count ?? 0 });
+    if (columns === null || (known !== null && known.count >= count)) return known!;
+    return this.known = encodePositions(columns.x, columns.y, { capacity: columns.x.length, end: count, previous: known ?? undefined, start: known?.count ?? 0 });
+  }
+
+  /** Positions of some rows, without keeping them. `from` is a multiple of 32. */
+  readRange(from: number, end: number): MapPositions {
+    const { columns, known } = this;
+    if (known !== null && known.count >= end) {
+      const { valid, x, y } = known;
+      return { count: end - from, valid: valid && valid.subarray(from / 32, Math.ceil(end / 32)), x: x.subarray(from, end), y: y.subarray(from, end) };
+    }
+    const read = (values: ArrayLike<number>) => (ArrayBuffer.isView(values) ? (values as Float64Array).subarray(from, end)
+      : Float64Array.from({ length: end - from }, (_, index) => values[from + index]!));
+    return encodePositions(read(columns!.x), read(columns!.y));
   }
 
   private* run(): Generator<undefined, void> {

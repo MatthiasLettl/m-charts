@@ -504,7 +504,7 @@ export function findBlocks(blocks: Blocks, area: Area | null, originX: number, o
 }
 
 /** Whether a way between two rows can be inside of an area. */
-export function createWayTest({ x, y }: MapPositions, area: Area | null, originX: number, originY: number): (row: number, next: number) => boolean {
+export function createWayTest({ x, y }: Pick<MapPositions, 'x' | 'y'>, area: Area | null, originX: number, originY: number): (row: number, next: number) => boolean {
   const way = new Uint32Array(4);
   const isVisible = createBlockTest(way, area, originX, originY);
   return (row, next) => {

@@ -309,13 +309,8 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       if (this.isDisposed || this.isGesture || this.streamTimer !== undefined) return;
-      if (!this.scene.prepareLevel(PREPARE_MS)) {
-        if (!this.hasSamples) this.moving.prepare(this.scene);
-        return;
-      }
-      // The frame waited for this scale, and the one that follows goes on with the next scale.
-      if (this.scene.isCoarse && this.scene.isScaleReady()) this.scheduleDraw();
-      else this.prepareLater(0);
+      if (this.scene.prepareLevel(PREPARE_MS)) this.prepareLater(0);
+      else if (!this.hasSamples) this.moving.prepare(this.scene);
     }, delayMs);
   }
 }

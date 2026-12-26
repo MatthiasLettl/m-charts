@@ -14,6 +14,7 @@ mod measure;
 mod numbers;
 mod order;
 mod paint;
+mod path;
 mod polygon;
 mod scan;
 mod values;
@@ -517,4 +518,28 @@ pub unsafe extern "C" fn sort(
             blocks,
         );
     }
+}
+
+/// See `path::trace`.
+///
+/// # Safety
+/// `paths` has to point to a whole `path::Paths`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trace(
+    paths: *mut path::Paths,
+    count: usize,
+    first: u32,
+    shift: u32,
+    connects_gaps: u32,
+) -> usize {
+    unsafe { path::trace(&mut *paths, count, first, shift, connects_gaps == 1) }
+}
+
+/// See `path::bound`.
+///
+/// # Safety
+/// `paths` has to point to a whole `path::Paths`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bound(paths: *mut path::Paths, count: usize, total: usize) {
+    unsafe { path::bound(&mut *paths, count, total) }
 }
