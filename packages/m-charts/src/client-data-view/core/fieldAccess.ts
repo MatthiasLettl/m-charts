@@ -15,6 +15,8 @@ import type { ClientDataField, ClientDataValue } from './types.js';
  */
 export interface ColumnCache {
   readonly codes: WeakMap<object, ColumnCodes | null>;
+  /** What else follows from some of them, see `derive`. */
+  readonly derived: { readonly inputs: readonly object[]; readonly name: string; readonly value: unknown }[];
   readonly epochs: WeakMap<object, BigInt64Array | null>;
   /** The same array can be numbers in one field and times in another. */
   readonly timeZones: ZoneMap;
@@ -25,7 +27,21 @@ export interface ColumnCache {
 type ZoneMap = WeakMap<object, ColumnZones | 'read once' | 'useless'>;
 
 export function createColumnCache(): ColumnCache {
-  return { codes: new WeakMap(), epochs: new WeakMap(), timeZones: new WeakMap(), zones: new WeakMap() };
+  return { codes: new WeakMap(), derived: [], epochs: new WeakMap(), timeZones: new WeakMap(), zones: new WeakMap() };
+}
+
+/** Each of them can take some bytes per row. */
+const MAX_DERIVED = 6;
+
+/** Creates something from the columns of these fields only once. */
+export function derive<Value>({ derived }: ColumnCache, name: string, fields: readonly ClientDataField[], create: () => Value): Value {
+  const inputs = fields.map(getColumnKey);
+  const at = derived.findIndex((known) => known.name === name && known.inputs.length === inputs.length && known.inputs.every((input, index) => input === inputs[index]));
+  const entry = at < 0 ? { inputs, name, value: create() } : derived.splice(at, 1)[0]!;
+  // The one that was not in use for the longest time comes first.
+  derived.push(entry);
+  if (derived.length > MAX_DERIVED) derived.shift();
+  return entry.value as Value;
 }
 
 /** Reads a field as numbers. Everything else is not a finite number. */

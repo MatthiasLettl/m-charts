@@ -77,7 +77,7 @@ export function createValueColumn(
 ): ValueColumn {
   const read = codes === null ? calculate : (row: number) => codes.values[codes.codes[row]!];
   let values: readonly ClientDataValue[] | undefined;
-  return { codes, getValues: () => values ??= Array.from({ length }, (_, row) => read(row)), kind, length, read };
+  return { codes, getValues: () => values ??= readRows(length, read), kind, length, read };
 }
 
 /** The same for a column of other values. */
@@ -88,7 +88,7 @@ export function createValueField(column: ValueColumn, activeMask: RowMask): Clie
     kind,
     get values() {
       return values ??= getRowMaskCount(activeMask) === length ? column.getValues()
-        : Array.from({ length }, (_, row) => (activeMask[row >>> 5]! >>> (row & 31) & 1) === 0 ? null : read(row));
+        : readRows(length, (row) => (activeMask[row >>> 5]! >>> (row & 31) & 1) === 0 ? null : read(row));
     },
   };
   setFieldDecoding(field, {
@@ -96,6 +96,12 @@ export function createValueField(column: ValueColumn, activeMask: RowMask): Clie
   });
   valueFormulas.set(field, { activeMask, column });
   return field;
+}
+
+function readRows(length: number, read: (row: number) => ClientDataValue): readonly ClientDataValue[] {
+  const values = new Array<ClientDataValue>(length);
+  for (let row = 0; row < length; row += 1) values[row] = read(row);
+  return values;
 }
 
 /** The formula behind a field with numbers. */

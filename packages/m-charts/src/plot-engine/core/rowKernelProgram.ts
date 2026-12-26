@@ -236,8 +236,29 @@ export interface LineCounting {
   readonly width: number;
 }
 
+/** The parts that rows belong to. Each code is below `count`. */
+export interface KernelParts {
+  readonly codes?: Uint8Array | Uint16Array;
+  readonly count: number;
+}
+
+/**
+ * Subtracts the value of the marked row before each one, or with `isForward` its own from the one after it. Both belong to the same part.
+ * Without `known`, it only finds the last or first value of each part in a block: `count` values, and a one for each that is there.
+ */
+export interface RowSubtraction {
+  readonly difference: BigInt64Array | NumberKernel;
+  readonly isForward: boolean;
+  /** For a row without another one, or without a value. */
+  readonly missing: number;
+  readonly parts: KernelParts;
+  readonly rows: RowKernel;
+  /** The same numbers for what is before each block, or after it. */
+  readonly known?: Float64Array;
+}
+
 export type BlockKernel =
-  | FormPainting | LineCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowWriting;
+  | FormPainting | RowSubtraction | LineCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowWriting;
 
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
@@ -289,9 +310,11 @@ const FADE = 35;
 const PACK_FORMS = 36;
 const PAINT_NUMBERS = 37;
 const LOOK_UP = 38;
+const FIND_ENDS = 39;
 const BITS_OF = 42;
 const TO_EPOCHS = 43;
 const ELAPSE = 44;
+const SUBTRACT_ROWS = 45;
 const PACK = 40;
 const COUNT_LINES = 41;
 /** Where a table of lines is, counted from the start of its program. */
@@ -329,6 +352,8 @@ interface Step {
 export interface ProgramColumn {
   /** Masks have one word for 32 rows, which is a shift of five. */
   readonly shift: number;
+  /** How many values each block has instead, whatever its number of rows is. */
+  readonly blockLength?: number;
   readonly values: KernelColumn;
 }
 
@@ -554,8 +579,19 @@ export function compile(
     writeSteps(table, 0, { ...steps, above: 0, high: 0, low: 0 });
     return [{ a: slot(steps.values), code: PACK, table }];
   };
+  const subtractRows = ({ difference, isForward, known, missing, parts: { codes, count }, rows }: RowSubtraction): Step[] => {
+    const table = new Uint8Array(24);
+    const isWhole = difference instanceof BigInt64Array;
+    new Float64Array(table.buffer).set([missing]);
+    new Uint32Array(table.buffer, 8).set([count, codes?.BYTES_PER_ELEMENT ?? 0, Number(isForward), Number(isWhole)]);
+    const values = isWhole ? [{ a: slot(difference), code: BITS_OF }] : calculate(difference);
+    const steps = [...write(rows), ...values];
+    const a = codes === undefined ? 0 : slot(codes);
+    if (known === undefined) return [...steps, { a, code: FIND_ENDS, table }];
+    return [...steps, { a, b: columns.push({ blockLength: count * 2, shift: 0, values: known }) - 1, code: SUBTRACT_ROWS, table }];
+  };
   const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
-  const steps = 'op' in kernel ? write(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
+  const steps = 'op' in kernel ? write(kernel) : 'difference' in kernel ? subtractRows(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
     'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] : 'cells' in kernel ? tally(kernel) : 'places' in kernel ? countPlaces(kernel) :
     'number' in kernel ? writeNumbers(kernel) : 'paints' in kernel ? paintAll(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) : countLines(kernel);
   if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
@@ -770,6 +806,8 @@ export interface BlockOutput {
   readonly place: 'mask' | 'numbers' | 'painted';
   /** How many numbers each block writes, whatever its number of rows is. */
   readonly blockLength?: number;
+  /** Each number goes to its own row then, counted from `at`. */
+  readonly isScattered?: boolean;
 }
 
 /** Numbers that some rows write. */
