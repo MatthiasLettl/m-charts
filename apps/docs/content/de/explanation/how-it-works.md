@@ -1,7 +1,7 @@
 ---
 title: Warum es schnell ist
 description: Was zwischen deinen Spalten und dem Bild passiert, und welche Arbeit sich die Bibliothek spart.
-source: edba1f85160e
+source: 2f8bb9227a6c
 ---
 
 10 Millionen Zeilen im Browser zu zeichnen gelingt nicht mit einem einzelnen Trick. Das meiste Tempo
@@ -82,7 +82,7 @@ die alte Suche verworfen.
 ## Wenig obendrauf
 
 Die Bibliothek hat kein Framework, keine Layout-Engine und keine Animationen. Sie legt ein paar
-Elemente an, und ein Diagramm mit Gesten und Achsen macht deine Seite komprimiert um 40 bis 170 KB
+Elemente an, und ein Diagramm mit Gesten und Achsen macht deine Seite komprimiert um 40 bis 130 KB
 größer. Den Rest zeichnet deine App mit ihren eigenen Mitteln.
 
 Wo die Grenzen liegen, zeigen die

@@ -1,7 +1,7 @@
 ---
 title: WebGPU und WebGL2
 description: Auf welchem Weg ein Diagramm zeichnet, wie es sich entscheidet, und wann du selbst entscheiden solltest.
-source: 7ddcd91d4c2d
+source: 07c500f93a2c
 ---
 
 Browser bieten zwei Wege zur Grafikkarte.

@@ -1,7 +1,7 @@
 ---
 title: Linien und Flächen
 description: Zeichne Zeitreihen mit Millionen Zeilen, mehrere Linien pro Diagramm, Lücken, Strichmuster und gefüllte Flächen.
-source: 401a3227ac07
+source: 764d523dd920
 ---
 
 `createLinePlot` zeichnet Linien über einer gemeinsamen X-Achse. Spalten, Gesten, Befehle und

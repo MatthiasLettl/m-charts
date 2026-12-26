@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: 8b4fb124cd04
+source: 2c5bc45f4a21
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen

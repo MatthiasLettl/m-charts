@@ -1,7 +1,7 @@
 ---
 title: Parallele Koordinaten
 description: Vergleiche viele Spalten auf einmal. Jede Zeile ist eine Linie über alle Achsen, und Bereiche auf den Achsen grenzen sie ein.
-source: 8d21ab0b759a
+source: c575915596ed
 ---
 
 `createParallelPlot` zeichnet eine senkrechte Achse pro Spalte und eine Linie pro Zeile. So siehst du,

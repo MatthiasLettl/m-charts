@@ -184,9 +184,11 @@ idea comes from
 [M4: A Visualization-Oriented Time Series Data Aggregation](https://doi.org/10.14778/2732951.2732953)
 by Jugel, Jerzak, Hackenbroich and Markl (2014). The implementation is our own.
 
-All lines together get up to 1.5 million points per image, and fewer while the view
-moves if the computer needs that. With thousands of long lines, neighboring pixels
-then share four points. The peaks stay.
+With many lines, the chart draws those in front first and leaves out what they hide.
+Lines further behind share four points between neighboring pixels once an image needs
+more than about 750,000 points. The peaks stay. While the view moves, the graphics
+card moves an image that is a little larger than the window, and the chart prepares
+the next one beside it.
 
 ## Lines and areas
 

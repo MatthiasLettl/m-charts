@@ -1,7 +1,7 @@
 ---
 title: Alle Diagramme
 description: Was jedes Diagramm gemeinsam hat: anlegen, aktualisieren, die Instanz, Diagnose und gemeinsamer Grafikspeicher.
-source: f535c9dd1cda
+source: 61a3e70ca9bd
 ---
 
 Jedes Diagramm hat eine Funktion, die es anlegt. Alle sind asynchron und nehmen ein Element mit einer Höhe

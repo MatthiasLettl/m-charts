@@ -1,7 +1,7 @@
 ---
 title: Histogramme und Balken
 description: Zähle Millionen Werte in Balken, wähle Balken aus, um ihre Zeilen zu bekommen, oder zeig Balken, die du selbst gezählt hast.
-source: 431adac18271
+source: 0560acaece73
 ---
 
 `createHistogramPlot` zählt deine Zeilen in Balken. Es zählt neu, sobald jemand zoomt oder die

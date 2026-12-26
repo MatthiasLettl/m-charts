@@ -81,7 +81,7 @@ its old search is dropped.
 ## Little on top
 
 The library has no framework, no layout engine and no animations. It creates a few elements,
-and one chart with gestures and axes adds between 40 and 170 KB, compressed, to your page. Your app draws
+and one chart with gestures and axes adds between 40 and 130 KB, compressed, to your page. Your app draws
 the rest with its own means.
 
 Where the limits are is shown in the

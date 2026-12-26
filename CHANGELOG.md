@@ -10,7 +10,22 @@ Charts now show every row instead of a sample, start several times faster, and s
 more rows, also on laptops without a separate graphics card. Updating from 1.4.0 needs no code changes,
 since nothing was removed or renamed.
 
-@@TABLE@@
+| Pictures per second with 25 million rows | 1.4.0 | Now |
+| --- | ---: | ---: |
+| 1,000 lines | 65 to 69 | 120 |
+| 10,000 lines | 8 to 12 | 120 |
+| Histogram | 2 | 113 |
+| Parallel coordinates, 8 axes, 10 million rows | 10 to 45 | 120 |
+| New pictures of a scatter plot while dragging, WebGPU | 0 | 88 |
+| **Until the first picture, in seconds** | | |
+| Scatter plot | 0.4 to 0.6 | 0.1 to 0.2 |
+| Map with points | 1.7 to 1.8 | 0.1 |
+| Histogram | 4.7 to 4.9 | 0.1 |
+
+Measured on an Apple M4 Pro in Chromium. On an office laptop from 2016 with 5 million rows,
+histograms went from 3 to 54 pictures per second, 1,000 lines from 2 to 45, and paths on a map
+from 8 to 55. All numbers are in the
+[benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
 
 ### Faster
 
@@ -21,7 +36,8 @@ since nothing was removed or renamed.
   Miller, 1993).
 - **Moving views** no longer wait for the picture. The chart moves the last one and prepares the next
   one beside it, for gestures and for views that your app sets.
-- **Heatmaps and bubbles** count in short slices, so no gesture waits for them.
+- **Heatmaps and bubbles** count in short slices, so no gesture waits for them. Until a million or more
+  rows are counted for the first time, bubbles of a sample are visible.
 - **Lines** draw from front to back and leave out what others hide. A plot with thousands of lines is
   as fluid as one with a single line, new rows only change their own line, and hovering is instant.
 - **Maps** show every point and every selected point once the view rests. Before, more than 3 million
@@ -36,8 +52,10 @@ since nothing was removed or renamed.
 - **Client views** filter, style and calculate in blocks of rows, several times faster.
 - **Hovering** in a scatter plot of unsorted rows no longer blocks the page. The first time took
   0.6 seconds with 25 million rows.
-- Charts need less memory in the page and on the graphics card, and `@matthiaslettl/m-charts` still has
-  no dependencies apart from types.
+- Charts need less memory in the page and on the graphics card. A scatter plot adds 121 KiB instead of
+  165 to your page, compressed, histograms and parallel coordinates a little less than before, lines 71
+  instead of 54, and maps 94 instead of 70. `@matthiaslettl/m-charts` still has no dependencies apart
+  from types.
 
 ### Changed
 

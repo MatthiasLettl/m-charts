@@ -165,7 +165,8 @@ keep a tooltip open.
 - WebAssembly counts if every parameter has a `domain` and a typed array, with categories
   numbered from 0. Otherwise JavaScript does, which is slower and gives the same bars.
   `plot.getDiagnostics().aggregationBackend` tells which one worked.
-- Zooming out or making bars wider reuses the sorted values from the first count.
+- The first image counts all rows once. The chart then puts them in order in the background, and
+  later views, selections and filters need no pass over the rows.
 
 ## Histograms and bars
 

@@ -1,7 +1,7 @@
 ---
 title: Feste Renderer
 description: Importe, die immer WebGL2 oder immer WebGPU nutzen, ohne auf die Wahl zu warten.
-source: a9cebfa421c6
+source: ca0cab3c5b5c
 ---
 
 Die Funktionen auf den anderen Seiten wählen zwischen WebGPU und WebGL2 und sind asynchron. Die Funktionen

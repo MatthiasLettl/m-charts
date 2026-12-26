@@ -42,22 +42,21 @@ A table draws text on a normal canvas. It needs neither, takes no `renderer`, an
 | --- | --- | --- |
 | Browsers | Current Chrome and Edge, Safari from macOS 26 and iOS 26, Firefox depending on the system ([list](https://caniuse.com/webgpu)) | All current ones ([list](https://caniuse.com/webgl2)) |
 | Page | Only [over HTTPS and on `localhost`](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts) | Any |
-| Scatter plot above a million visible points | A selection of a million | All, as soon as the view stands still |
 | Several charts | Can [share one device](LINKED_PLOTS.md#share-one-gpu-device) and their columns | Each has its own |
 | Rectangles and lassos in the background | On the graphics card in scatter plots from 100,000 rows on | In slices on the processor |
-| Largest number of rows | Depends on the memory | Also on the largest texture, usually above 200 million |
 
-Lines, maps, histograms and parallel coordinates look the same. Smoothed edges can differ
-slightly.
+All charts look the same with both. Smoothed edges can differ slightly.
 
 ## Who counts
 
-Independent of the renderer, `aggregationBackend` decides who counts bars, bubbles and heatmaps:
+Independent of the renderer, `aggregationBackend` decides who counts the bars of a histogram:
 
-- `'auto'`, the default, takes WebAssembly and otherwise JavaScript.
+- `'auto'`, the default, takes [WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly)
+  and otherwise JavaScript.
 - `'typescript'` always takes JavaScript, for example if your security rules forbid WebAssembly.
 
 Both give the same numbers. `plot.getDiagnostics().aggregationBackend` tells which one worked.
+Bubbles and heatmaps count in JavaScript, which is as fast for them.
 
 ## Lost graphics card
 
@@ -102,8 +101,9 @@ height and the options of the chart.
 | `clientView` | `FastScatterClientViewBinding` | Optional additive resident client-side data view. Creation-only. |
 | `theme` | `FastScatterTheme` | Colors of the background, points and selection. |
 
-Tables only take `signal`, `clientView` and `theme` of these. Scatter plots, histograms and parallel
-coordinates also have `aggregationBackend`, which picks what counts the rows.
+Tables only take `signal`, `clientView` and `theme` of these. Histograms also have
+`aggregationBackend`, which picks what counts the bars. Scatter plots and parallel coordinates still
+take it, but it changes nothing in the picture.
 
 ### The instance
 
