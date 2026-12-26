@@ -94,6 +94,15 @@ export class RowLooks {
     this.maxRadius = isPoint ? Math.max(this.size, largest) : Math.max(...this.widths, largest) / 2;
   }
 
+  /** Of the most transparent point, when all points have the same size and cover the circle of that size. Otherwise null. */
+  getPointOpacity(): number | null {
+    const { channels, opacity, ownColors, pointStyle, rowOpacity, shape } = this;
+    if (channels !== undefined || rowOpacity !== undefined || pointStyle === undefined || shape > 1) return null;
+    if (ownColors === undefined) return opacity;
+    const least = ownColors.getLeastAlpha();
+    return least === null ? null : Math.min(opacity, ...this.opacities.map((own) => own * least / 255));
+  }
+
   getSeries(row: number): number {
     return this.series === undefined ? 0 : this.series[row]!;
   }
@@ -167,17 +176,21 @@ export class RowLooks {
   }
 
   private writePointStyles(rows: Uint32Array, out: Uint32Array): void {
-    const { angles, pointStyle, rotation, shape, shapes, size, sizes } = this;
+    const { pointStyle, shape, size, sizes } = this;
+    const { length } = rows;
     if (pointStyle !== undefined) {
-      for (let index = 0; index < rows.length; index += 1) out[index * 2 + 1] = pointStyle;
-    } else if (sizes !== undefined && angles === undefined && rotation === undefined && shapes === undefined) {
-      sizes.readNumbers(rows, partNumbers.subarray(0, rows.length));
-      for (let index = 0; index < rows.length; index += 1) {
-        const own = partNumbers[index]!;
-        out[index * 2 + 1] = packPointStyle(own > 0 ? own : size, shape, 0, false);
-      }
-    } else {
-      for (let index = 0; index < rows.length; index += 1) out[index * 2 + 1] = this.getPointStyle(rows[index]!);
+      for (let index = 0; index < length; index += 1) out[index * 2 + 1] = pointStyle;
+      return;
+    }
+    // Reading them one by one is slow in an order that has nothing to do with the table.
+    const numbers = partNumbers.subarray(0, length);
+    if (sizes === undefined) numbers.fill(size);
+    else sizes.readNumbers(rows, numbers);
+    const isTurned = this.angles !== undefined || this.rotation !== undefined;
+    for (let index = 0; index < length; index += 1) {
+      const row = rows[index]!;
+      const radius = numbers[index]! > 0 ? numbers[index]! : size;
+      out[index * 2 + 1] = isTurned ? this.packStyle(row, radius) : packPointStyle(radius, this.shapes?.[row] ?? shape, 0, false);
     }
   }
 
@@ -192,11 +205,14 @@ export class RowLooks {
   }
 
   getPointStyle(row: number): number {
-    if (this.pointStyle !== undefined) return this.pointStyle;
+    return this.pointStyle ?? this.packStyle(row, this.getRadius(row));
+  }
+
+  private packStyle(row: number, radius: number): number {
     const angle = this.angles?.[row];
     const follows = angle !== undefined && Number.isFinite(angle);
     return packPointStyle(
-      this.getRadius(row), this.getShape(row),
+      radius, this.getShape(row),
       // The angle of a map runs clockwise, the rotation of a point against it.
       follows ? -angle * DEGREES : (this.rotation?.[row] ?? 0) * this.rotationScale, follows,
     );
