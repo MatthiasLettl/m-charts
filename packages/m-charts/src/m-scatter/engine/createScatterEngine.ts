@@ -1,3 +1,7 @@
+import { getBubbleRadii, getMaxBubbleCount } from '../core/bubbleLayer.js';
+import { collectHeatmapRows } from '../core/heatmap.js';
+import { continueHoverGrids } from '../core/hoverGrid.js';
+import { prepareScatterHover } from '../core/hoverLookup.js';
 import {
   appendXyEngineData, createXyEngine, finishXyEngineData,
 } from '../../xy-plot/engine/createXyEngine.js';
@@ -5,20 +9,17 @@ import type { XyChart, XyChartContext, XyChartSelection, XyChartShape } from '..
 import {
   FAST_SCATTER_SHAPE_CODES,
   calculateFastScatterDomain,
-  createFastScatterBubbleRadiusPx,
   createFastScatterPointRef,
   formatFastScatterAxisValue,
   isFastScatterPointInPolygon,
   lookupFastScatterAggregateHit,
   lookupFastScatterNearestPoint,
-  materializeFastScatterHeatmapCellSourceIndices,
-  normalizeSelectionSourceIndices,
+  normalizeFastScatterPointSizeScale,
   type FastScatterAggregationSet,
-  type FastScatterBubbleAggregationSet,
   type FastScatterDataDomain,
   type FastScatterDisplayColumns,
+  type FastScatterHeatmapAggregationSet,
   type FastScatterHoverEvent,
-  type FastScatterPlotRect,
   type FastScatterPointColumns,
   type FastScatterRendererOptions,
 } from '../core/index.js';
@@ -69,7 +70,7 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
   commands: (context): Pick<
     FastScatterPlotCommands, 'getAggregation' | 'playEasterEgg' | 'requestHeatmapBinSizeAdjust' | 'requestPointSizeAdjust'
   > => ({
-    getAggregation: () => context.getRenderer()?.getAggregation?.() ?? null,
+    getAggregation: () => getCountedAggregation(context),
     playEasterEgg: (request) => !context.isDisposed() && (context.getRenderer()?.playEasterEgg?.(request) ?? false),
     requestHeatmapBinSizeAdjust(request) {
       if (context.isDisposed()) return;
@@ -103,11 +104,13 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
   },
   getMarkerOffset: getPointVisualCenterOffsetCssPx,
   getYKeys: (plot, yKey) => [yKey ?? plot.yKey],
+  extendColumns: continueHoverGrids,
   hoverAtPoint(request, context) {
     const options = context.getOptions();
-    if ((options.visualizationMode ?? 'points') === 'heatmap') {
-      return { hover: lookupAggregateHoverAtPoint(request, context) };
-    }
+    const aggregateHover = lookupAggregateHoverAtPoint(request, context);
+    if (aggregateHover !== null || options.visualizationMode === 'heatmap') return { hover: aggregateHover };
+    // Rows between the bubbles are part of a bubble.
+    if (options.visualizationMode === 'bubble' && getShownAggregation(context) !== null) return { hover: null };
     const renderer = context.getRenderer();
     const { diagnostics, hit } = lookupFastScatterNearestPoint({
       columns: options.columns,
@@ -122,8 +125,6 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
       spec: options.spec,
       viewport: options.viewport,
     });
-    const aggregateHover = lookupAggregateHoverAtPoint(request, context);
-    if (aggregateHover !== null) return { hover: aggregateHover };
     const hover = hit === null ? null : {
       canvasPoint: hit.canvasPoint,
       candidateCount: diagnostics.candidateCount,
@@ -153,17 +154,39 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
     };
   },
   name: 'Fast scatter',
+  prepareHover(plotId, context) {
+    const { columns, hoverIndex, spec, visualizationMode = 'points' } = context.getOptions();
+    const plot = spec.plots.find(({ id }) => id === plotId);
+    return plot === undefined || visualizationMode !== 'points' ? null : prepareScatterHover(columns, plot.yKey, hoverIndex);
+  },
   overlayClassName: 'scatter-fast-engine-overlay',
-  renderSnapshot: (context) => ({ aggregation: context.getRenderer()?.getAggregation?.() ?? null }),
+  renderSnapshot: (context) => ({ aggregation: getCountedAggregation(context) }),
   selectAggregates: selectHeatmapCells,
-  showsAggregates: (context) => getShownAggregation(context)?.kind === 'heatmap',
+  showsAggregates: (context) => completeHeatmap(context) !== null,
   stateSnapshot: ({ heatmapBinSizePx, pointSizeScale, visualizationMode = 'points' }) =>
     ({ heatmapBinSizePx, pointSizeScale, visualizationMode }),
   testId: 'scatter-fast-engine',
 };
 
+/** A renderer keeps the counts of the last mode until it has counted for the next one. */
+function getCountedAggregation(context: ScatterContext): FastScatterAggregationSet | null {
+  return ofMode(context, context.getRenderer()?.getAggregation?.());
+}
+
 function getShownAggregation(context: ScatterContext): FastScatterAggregationSet | null {
-  return context.getRenderer()?.getAggregation?.() ?? context.getOptions().aggregation ?? null;
+  return getCountedAggregation(context) ?? ofMode(context, context.getOptions().aggregation);
+}
+
+/** The heat map of the view and the rows as they are now, or null in the other modes. */
+function completeHeatmap(context: ScatterContext): FastScatterHeatmapAggregationSet | null {
+  if (context.getOptions().visualizationMode !== 'heatmap') return null;
+  context.getRenderer()?.completeAggregation?.();
+  const aggregation = getShownAggregation(context);
+  return aggregation?.kind === 'heatmap' ? aggregation : null;
+}
+
+function ofMode(context: ScatterContext, aggregation: FastScatterAggregationSet | null | undefined): FastScatterAggregationSet | null {
+  return aggregation?.kind === context.getOptions().visualizationMode ? aggregation ?? null : null;
 }
 
 /** The chart shell of the demo, whose plot can have no size of its own yet. */
@@ -182,34 +205,27 @@ function getFallbackRect(hostElement: HTMLElement): DOMRect | undefined {
 
 /** A heat map selects the whole cells whose center is inside the shape. */
 function selectHeatmapCells(shape: XyChartShape, context: ScatterContext): XyChartSelection | null {
-  const aggregation = getShownAggregation(context);
-  if (aggregation?.kind !== 'heatmap') return null;
+  const aggregation = completeHeatmap(context);
+  if (aggregation === null) return null;
   const subplot = aggregation.subplots.find((candidate) => candidate.plotId === shape.plotId);
-  const selected: Uint32Array[] = [];
-  let selectedCount = 0;
-  let candidateCount = 0;
-  if (subplot !== undefined && !('points' in shape && shape.points.length < 3)) {
-    for (let cellIndex = 0; cellIndex < subplot.cellCount; cellIndex += 1) {
-      if ((subplot.counts[cellIndex] ?? 0) === 0) continue;
-      candidateCount += 1;
-      const center = {
-        x: subplot.xRange.min + (cellIndex % subplot.xBinCount + 0.5) * subplot.xBinSize,
-        y: subplot.yRange.min + (Math.floor(cellIndex / subplot.xBinCount) + 0.5) * subplot.yBinSize,
-      };
-      const isOutside = 'points' in shape
-        ? !isFastScatterPointInPolygon(center, shape.points)
-        : center.x < shape.x.min || center.x > shape.x.max || center.y < shape.y.min || center.y > shape.y.max;
-      if (isOutside) continue;
-      const membership = materializeFastScatterHeatmapCellSourceIndices(subplot, cellIndex);
-      selected.push(membership);
-      selectedCount += membership.length;
-    }
+  if (subplot === undefined || ('points' in shape && shape.points.length < 3)) {
+    return { candidateCount: 0, mode: 'aggregate-heatmap', sourceIndices: new Uint32Array(0) };
   }
-  return {
-    candidateCount,
-    mode: 'aggregate-heatmap',
-    sourceIndices: normalizeSelectionSourceIndices(concatenateSourceIndexArrays(selected, selectedCount)),
-  };
+  const isSelected = new Uint8Array(subplot.cellCount);
+  let candidateCount = 0;
+  for (let cellIndex = 0; cellIndex < subplot.cellCount; cellIndex += 1) {
+    if ((subplot.counts[cellIndex] ?? 0) === 0) continue;
+    candidateCount += 1;
+    const center = {
+      x: subplot.xRange.min + (cellIndex % subplot.xBinCount + 0.5) * subplot.xBinSize,
+      y: subplot.yRange.min + (Math.floor(cellIndex / subplot.xBinCount) + 0.5) * subplot.yBinSize,
+    };
+    const isInside = 'points' in shape
+      ? isFastScatterPointInPolygon(center, shape.points)
+      : center.x >= shape.x.min && center.x <= shape.x.max && center.y >= shape.y.min && center.y <= shape.y.max;
+    if (isInside) isSelected[cellIndex] = 1;
+  }
+  return { candidateCount, mode: 'aggregate-heatmap', sourceIndices: collectHeatmapRows(subplot, isSelected) };
 }
 
 function lookupAggregateHoverAtPoint(
@@ -217,31 +233,23 @@ function lookupAggregateHoverAtPoint(
   context: ScatterContext,
 ): FastScatterHoverEvent | null {
   const optionsState = context.getOptions();
-  const visualizationMode = optionsState.visualizationMode ?? 'points';
-  if (visualizationMode === 'points') {
-    return null;
-  }
   const aggregation = getShownAggregation(context);
-  if (aggregation === null || aggregation.kind !== visualizationMode) {
+  if (aggregation === null) {
     return null;
   }
   const plotRects = context.getPlotRects();
-  const bubbleRadii =
-    aggregation.kind === 'bubble'
-      ? createBubbleRadiiLookup(
-          aggregation,
-          plotRects,
-          optionsState.pointSizeScale ?? 1,
-        )
-      : null;
+  const maxCount = aggregation.kind === 'bubble' ? getMaxBubbleCount(aggregation.subplots) : 0;
+  const radii = new Map(plotRects.map(({ heightCssPx, id, widthCssPx }) => [
+    id, getBubbleRadii(maxCount, widthCssPx, heightCssPx, normalizeFastScatterPointSizeScale(optionsState.pointSizeScale)),
+  ]));
+  const getRadius = (count: number, plotId: string) => {
+    const { perRow = 0, single = 0 } = radii.get(plotId) ?? {};
+    return single + perRow * (count - 1);
+  };
   const lookup = lookupFastScatterAggregateHit({
     aggregation,
-    bubbleMaxRadiusCssPx: bubbleRadii?.maxRadiusCssPx,
-    bubbleRadiusCssPx:
-      bubbleRadii === null
-        ? undefined
-        : ({ aggregateIndex, plotId }) =>
-            bubbleRadii.radiusByPlotId.get(plotId)?.[aggregateIndex] ?? 0,
+    bubbleMaxRadiusCssPx: Math.max(0, ...plotRects.map(({ id }) => getRadius(maxCount, id))),
+    bubbleRadiusCssPx: ({ count, plotId }) => getRadius(count, plotId),
     columns: optionsState.columns,
     plotRects,
     pointerCssX,
@@ -348,9 +356,10 @@ function getPointVisualCenterOffsetCssPx(
     return { xCssPx: 0, yCssPx: 0 };
   }
 
-  const rotation = optionsState.columns.rotation?.[pointIndex] ?? 0;
+  const { columns } = optionsState;
+  const rotation = (columns.rotation ?? columns.rotationRadians)?.[pointIndex] ?? 0;
   const size =
-    optionsState.columns.size?.[pointIndex] ?? DEFAULT_POINT_MARKER_SIZE_CSS_PX;
+    columns.size?.[pointIndex] ?? DEFAULT_POINT_MARKER_SIZE_CSS_PX;
   const pointSizeScale = optionsState.pointSizeScale ?? 1;
   if (
     !Number.isFinite(rotation) ||
@@ -367,67 +376,4 @@ function getPointVisualCenterOffsetCssPx(
     xCssPx: -Math.sin(rotation) * visualCenterLocalY,
     yCssPx: -Math.cos(rotation) * visualCenterLocalY,
   };
-}
-
-function createBubbleRadiiLookup(
-  aggregation: FastScatterBubbleAggregationSet,
-  plotRects: readonly FastScatterPlotRect[],
-  pointSizeScale: number,
-): {
-  maxRadiusCssPx: number;
-  radiusByPlotId: ReadonlyMap<string, Float32Array>;
-} {
-  const radiusByPlotId = new Map<string, Float32Array>();
-  let maxRadiusCssPx = 0;
-  const maxCount = getMaxBubbleCount(aggregation.subplots);
-
-  for (const subplot of aggregation.subplots) {
-    const plotRect = plotRects.find((candidate) => candidate.id === subplot.plotId);
-    if (plotRect === undefined) {
-      continue;
-    }
-
-    const radii = createFastScatterBubbleRadiusPx(
-      subplot.counts,
-      plotRect.widthCssPx,
-      plotRect.heightCssPx,
-      pointSizeScale,
-      { maxCount },
-    );
-    radiusByPlotId.set(subplot.plotId, radii);
-
-    for (let index = 0; index < radii.length; index += 1) {
-      const radius = radii[index] ?? 0;
-      if (Number.isFinite(radius) && radius > maxRadiusCssPx) {
-        maxRadiusCssPx = radius;
-      }
-    }
-  }
-
-  return { maxRadiusCssPx, radiusByPlotId };
-}
-
-function concatenateSourceIndexArrays(
-  arrays: readonly Uint32Array[],
-  totalLength: number,
-): Uint32Array {
-  const result = new Uint32Array(totalLength);
-  let offset = 0;
-  for (const values of arrays) {
-    result.set(values, offset);
-    offset += values.length;
-  }
-  return result;
-}
-
-function getMaxBubbleCount(
-  subplots: readonly FastScatterBubbleAggregationSet['subplots'][number][],
-): number {
-  let maxCount = 0;
-  for (const subplot of subplots) {
-    for (let index = 0; index < subplot.counts.length; index += 1) {
-      maxCount = Math.max(maxCount, subplot.counts[index] ?? 0);
-    }
-  }
-  return maxCount;
 }

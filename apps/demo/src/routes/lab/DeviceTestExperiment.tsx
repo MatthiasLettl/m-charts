@@ -25,13 +25,13 @@ import { isMemoryError, useLabRun, type LabRun, type LabTools, type PlotInfo } f
 
 const LEVELS = [1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000] as const;
 /** Only after asking, as they need a lot of memory. */
-const HUGE_LEVELS = [50_000_000, 100_000_000] as const;
+const HUGE_LEVELS = [50_000_000, 100_000_000, 250_000_000] as const;
 const SMALL_LEVELS = [200_000, 500_000, 1_000_000, 2_500_000, 5_000_000] as const;
 /** Without a graphics card the page stands still for each picture, so these are small enough to cancel at any time. */
 const CPU_LEVELS = [1000, 2000, 5000, 10_000, 20_000, 50_000, 100_000] as const;
 const LOOKS = ['points', 'density'] as const;
-/** The least it takes, in the page and on the graphics card: coordinates and colors, and for WebGL2 the size, shape and state of each point. */
-const BYTES_PER_POINT = { webgl2: 37, webgpu: 24 } as const;
+/** The least it takes: coordinates and colors, in the page and on the graphics card. */
+const BYTES_PER_POINT = 24;
 
 type Phase = 'cause' | 'levels' | 'repeat';
 interface Running {
@@ -219,14 +219,14 @@ export function DeviceTestExperiment() {
                 )}
                 <h2 className="m-0 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">{t('How many points can this device handle?')}</h2>
                 <p className="m-0 mt-3 text-[0.9375rem] leading-relaxed text-pretty text-muted-foreground">
-                  {t('The test flies through a galaxy of {$from :number} to {$to :number} points, and every picture is drawn anew. It usually takes less than a minute. Keep this page visible.', { from: levels[0], to: levels.at(-1)! })}
+                  {t('The test flies through a galaxy of {$from :number} to {$to :number} points and measures every picture. It usually takes less than a minute. Keep this page visible.', { from: levels[0], to: levels.at(-1)! })}
                 </p>
                 <div className="mt-6 flex flex-wrap items-end gap-4">
                   <LabChoice label={t('What it draws')} onChange={setLooks} options={[['points', t('Points')], ['density', t('Density')]]} testId="lab-test-look" value={looks} />
                   <Button className="max-sm:w-full" data-testid="lab-test-start" onClick={() => void start(levels)} onKeyDown={ignoreRepeats} ref={startRef} size="lg"><Gauge aria-hidden="true" />{t('Start the test')}</Button>
                 </div>
                 <p className="m-0 mt-3 text-[0.8125rem] text-muted-foreground">
-                  {looks === 'points' ? t('Points: like a normal scatter plot. WebGPU draws a sample when there are more than a million.') : t('Density: counts the points in each pixel when more than a million are visible. Much harder for the graphics card.')}
+                  {looks === 'points' ? t('Points: like a normal scatter plot. The graphics card leaves out points that others cover completely.') : t('Density: counts the points in each pixel when more than a million are visible. Much harder for the graphics card.')}
                 </p>
               </>
             ) : (
@@ -297,7 +297,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
               <tr className="text-left text-xs text-muted-foreground align-bottom max-[24rem]:text-[0.6875rem] [&>th]:pr-2.5 max-[24rem]:[&>th]:pr-1.5 [&>th]:pb-2 [&>th]:font-medium sm:[&>th]:pr-4">
                 <th scope="col">{t('Points')}</th>
                 <th className="w-full sm:min-w-32" scope="col">{t('Slowest pictures')}</th>
-                <th className="text-right max-sm:hidden" scope="col">{t('Per second')}</th>
+                <th className="text-right max-sm:hidden" scope="col">{t('Drawn anew')}</th>
                 <th className="text-right" scope="col">{t('Start')}</th>
                 <th className="text-right" scope="col">{t('Complete')}</th>
                 <th className="pr-0! text-right" scope="col">{t('Selection')}</th>
@@ -308,7 +308,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
                 <tr className="border-t border-border whitespace-nowrap [&>*]:py-2 [&>*]:pr-2.5 max-[24rem]:[&>*]:pr-1.5 sm:[&>*]:pr-4" key={step.count}>
                   <th className="text-left font-medium" scope="row">{t.compact(step.count)}</th>
                   <td><TimeBar isOver={step.slowestMs > report.limitMs} limit={report.limitMs} text={formatMs(step.slowestMs, t)} value={step.slowestMs} /></td>
-                  <td className="text-right max-sm:hidden">{t.number(Math.round(step.fps))}</td>
+                  <td className="text-right max-sm:hidden">{t('{$count :number}/s', { count: Math.round(step.newPointsPerSecond) })}</td>
                   <td className="text-right">{formatMs(step.startMs, t)}</td>
                   <td className="text-right">{formatMs(step.completeMs, t)}</td>
                   <td className="pr-0! text-right">{formatMs(step.selectMs, t)}</td>
@@ -321,6 +321,8 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
       {steps.length === 0 ? null : (
         <p className="m-0 mt-2.5 text-xs text-pretty text-muted-foreground">
           {t('19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.', { limit: String(Math.round(report.limitMs)) })}
+          {/* The column is hidden there, too. */}
+          <span className="max-sm:hidden"> {t('Drawn anew: how often every point got its new place. In between the chart moves the last picture.')}</span>
         </p>
       )}
       <ul className="m-0 mt-5 grid list-none gap-1.5 p-0 text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
@@ -340,7 +342,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
         </Button>
         {onMore === null ? null : (
           <Button data-testid="lab-test-more" disabled={!isReady} onClick={onMore} variant="outline">
-            <ChevronsUp aria-hidden="true" />{t('Go on to 100 million (at least {$gigabytes :number} GB of memory)', { gigabytes: 100_000_000 * BYTES_PER_POINT[device.renderer] / 1e9 })}
+            <ChevronsUp aria-hidden="true" />{t('Go on to 250 million (at least {$gigabytes :number} GB of memory)', { gigabytes: 250_000_000 * BYTES_PER_POINT / 1e9 })}
           </Button>
         )}
         <Button disabled={!isReady} onClick={onAgain} variant="outline"><RotateCcw aria-hidden="true" />{t('Test again')}</Button>

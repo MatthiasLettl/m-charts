@@ -2,17 +2,7 @@ import {
   PARALLEL_WEBGPU_HOVER_OVERLAY_COMPUTE_SHADER,
   PARALLEL_WEBGPU_HOVER_OVERLAY_RENDER_SHADER,
 } from './shaders.js';
-
-/** Resident page coordinates are shared with picking; no CPU axis traversal. */
-export interface ParallelHoverOverlayPage {
-  count: number;
-  start: number;
-  representativeOnly?: boolean;
-  sourceIndicesBuffer: GPUBuffer;
-  sourceIndicesOffset?: number;
-  valueEncoding: number;
-  valuesBuffer: GPUBuffer;
-}
+import type { ParallelGpuPage } from './gpuPages.js';
 
 /** GPU union of all matched segments. Storage is bounded by screen resolution. */
 export class ParallelGpuHoverOverlay {
@@ -76,19 +66,18 @@ export class ParallelGpuHoverOverlay {
     device.queue.writeBuffer(this.drawArguments, 0, new Uint32Array([6, 0, 0, 0]));
     encoder.clearBuffer(this.occupied!);
     return { version: this.version, resolution, entries: [
-      { binding: 6, resource: { buffer: this.occupied! } },
-      { binding: 7, resource: { buffer: this.keys! } },
-      { binding: 8, resource: { buffer: this.drawArguments } },
+      { binding: 5, resource: { buffer: this.occupied! } },
+      { binding: 6, resource: { buffer: this.keys! } },
+      { binding: 7, resource: { buffer: this.drawArguments } },
     ] };
   }
 
   draw(target: HTMLCanvasElement, options: {
     axisBuffer: GPUBuffer;
     axisCount: number;
-    pages: readonly ParallelHoverOverlayPage[];
+    pages: readonly ParallelGpuPage[];
     /** Four header words followed by one membership bit per source record. */
     membership: Uint32Array<ArrayBuffer>;
-    activeMask: boolean;
     color: readonly number[];
   }): void {
     const { device } = this;
@@ -107,17 +96,14 @@ export class ParallelGpuHoverOverlay {
       const uniform = this.pageUniforms[i] ??= this.buffer(64, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
       const data = new Uint32Array(16);
       data[0] = page.count; data[1] = page.start; data[2] = options.axisCount;
-      data[8] = page.valueEncoding; data[9] = page.representativeOnly === true ? 1 : 0;
-      data[11] = !page.representativeOnly && options.activeMask ? 1 : 0;
-      data[15] = prepared.resolution;
+      data[12] = prepared.resolution;
       device.queue.writeBuffer(uniform, 0, data);
       compute.setBindGroup(0, device.createBindGroup({
         layout: this.compute.getBindGroupLayout(0), entries: [
-          { binding: 0, resource: { buffer: page.valuesBuffer } },
+          { binding: 0, resource: { buffer: page.values } },
           { binding: 1, resource: { buffer: options.axisBuffer } },
           { binding: 2, resource: { buffer: uniform } },
           { binding: 3, resource: { buffer: this.mask } },
-          { binding: 4, resource: { buffer: page.sourceIndicesBuffer, offset: page.sourceIndicesOffset ?? 0 } },
           ...prepared.entries,
         ],
       }));

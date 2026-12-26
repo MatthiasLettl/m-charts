@@ -1,7 +1,7 @@
 ---
 title: Parallele Koordinaten
 description: Vergleiche viele Spalten auf einmal. Jede Zeile ist eine Linie über alle Achsen, und Bereiche auf den Achsen grenzen sie ein.
-source: 8d21ab0b759a
+source: b47a8681d91f
 ---
 
 `createParallelPlot` zeichnet eine senkrechte Achse pro Spalte und eine Linie pro Zeile. So siehst du,
@@ -57,9 +57,16 @@ Ein Zoom ändert nicht, welche Zeilen ausgewählt sind.
 ## Viele Linien
 
 Bis zu zwei Millionen Teilstücke, das sind etwa 500.000 Zeilen mit fünf Achsen, zeichnet das Diagramm
-jede Linie. Darüber würden einzelne Linien nur noch die Fläche füllen. Dann zählt es alle Zeilen
-zwischen je zwei Achsen, zeichnet die Anzahlen als Dichte und legt bis zu 120.000 echte Linien
-darüber.
+jede Linie. Darüber würden einzelne Linien nur noch die Fläche füllen. Dann zählt es für je zwei
+benachbarte Achsen, wie viele Zeilen von welchem Pixel zu welchem anderen führen, und zeichnet diese
+Anzahlen. Jede Zeile steckt im Bild, und Linien mit einem großen Anteil der Zeilen bleiben scharf.
+
+Während jemand eine Achse zieht oder zoomt, zeichnet das Diagramm aus denselben Anzahlen. Darum bleibt
+es auch mit 25 Millionen Zeilen flüssig.
+
+Zeilen je Achsenpaar zu zählen und diese Anzahlen zu zeichnen, so zeigen auch
+[Stumpfegger und andere](https://doi.org/10.1016/j.cag.2022.10.008) (2022) Milliarden Zeilen. Sie bauen
+auf den Diagrammen mit gezählten Klassen von Matej Novotny und Helwig Hauser (2006) auf.
 
 Diese Optionen ändern das. Sie lassen sich nur beim Anlegen setzen:
 
@@ -67,8 +74,8 @@ Diese Optionen ändern das. Sie lassen sich nur beim Anlegen setzen:
 | --- | --- | --- |
 | `renderMode` | `'auto'` | `'direct'` zeichnet immer jede Linie, `'density'` nur die Anzahlen. |
 | `directSegmentLimit` | 2.000.000 | Wo `auto` wechselt. |
-| `representativeRecordLimit` | 120.000 | Echte Linien über der Dichte. |
-| `binResolution` | 256 | Stufen pro Achse beim Zählen. |
+| `binResolution` | Eine pro Pixelzeile | Stufen pro Achse beim Zählen. |
+| `representativeRecordLimit` | 120.000 | Linien, die für alle Zeilen stehen, falls WebGL2 auf diesem Gerät nicht zählen kann. |
 
 Auswahl und Hover umfassen immer alle Zeilen. Hältst du die Umschalttaste und bewegst die Maus, leuchtet
 jede Linie nahe am Zeiger auf, auch solche, die in der Dichte verborgen sind.

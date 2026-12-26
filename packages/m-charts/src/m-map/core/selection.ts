@@ -1,5 +1,5 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import { yieldToPage } from '../../xy-plot/core/asyncSelection.js';
+import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import {
   classifyPolygonCell, createPolygonGrid, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE, POLYGON_CELL_OUTSIDE, type PolygonGrid,
 } from '../../xy-plot/core/polygonGrid.js';
@@ -97,6 +97,7 @@ function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionSha
 }
 
 function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, only?: (row: number) => boolean): Generator<undefined, void> {
+  for (state.order.start(); !state.order.isReady; state.order.advance()) yield;
   const { altitude, order: { length, order, positions } } = state;
   // The rows that a filter hides in a path have no way to another row.
   const ends = only === undefined ? state.ends : undefined;

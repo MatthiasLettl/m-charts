@@ -4,7 +4,7 @@ import type { PlotRenderer } from '@matthiaslettl/m-charts';
 import { createLazyIndexedArray } from '../../../data/identity.ts';
 import { loadLabRows } from '../../../data/lab/loadLabRows.ts';
 import { animate, getFlightPlace, wait, type Place } from '../camera.ts';
-import { getGaps, isNewPicture, median, quantile, readDrawnPoints, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
+import { getGaps, isNewPicture, isPicture, median, quantile, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
 import { AXES, createSky, getSkyTheme, type Sky } from '../skyPlot.ts';
 import type { PlotInfo } from '../useLabRun.ts';
 import type { Step, StepResult } from './runDeviceTest.ts';
@@ -47,17 +47,25 @@ export async function measureScreen(signal: AbortSignal): Promise<number> {
   return near.reduce((sum, gap) => sum + gap, 0) / Math.max(1, near.length);
 }
 
-/** The pictures with new points. Ones that only move the last picture say nothing about the number of points. */
+/** All pictures, and those with new points. The others only move the last one. */
 function countPictures() {
+  const all: number[] = [];
   const times: number[] = [];
-  let latest = null as DrawMetrics | null;
+  let isCounted = false;
   let onNext = () => {};
   return {
-    getDrawnPoints: () => (latest === null ? null : readDrawnPoints(latest)),
+    all,
     metrics(event: DrawMetrics) {
+      if (!isPicture(event)) return;
+      const now = performance.now();
+      // A new picture may replace a moved one before the screen shows it.
+      if (!isCounted) {
+        all.push(now);
+        isCounted = true;
+        requestAnimationFrame(() => { isCounted = false; });
+      }
       if (!isNewPicture(event)) return;
-      times.push(performance.now());
-      latest = event;
+      times.push(now);
       onNext();
     },
     next: (signal: AbortSignal) => until(new Promise<void>((resolve, reject) => {
@@ -151,22 +159,23 @@ export async function measureStep({ count, isOtherRenderer = false, isSmall = fa
     };
     await animate(WARM_UP_MS, signal, (share) => show(trip(share * 0.3)));
     signal.throwIfAborted();
-    pictures.times.length = 0;
+    pictures.all.length = pictures.times.length = 0;
     const flownAt = performance.now();
     await animate(FLIGHT_MS, signal, (share) => show(trip(share)));
     signal.throwIfAborted();
-    const gaps = getGaps(pictures.times, flownAt, performance.now());
+    const landedAt = performance.now();
+    const gaps = getGaps(pictures.all, flownAt, landedAt);
+    const newGaps = getGaps(pictures.times, flownAt, landedAt);
 
     const committedAt = performance.now();
     await showAll(0.05);
     const completeMs = performance.now() - committedAt;
     await showAll(0);
-    const drawnPoints = pictures.getDrawnPoints();
 
     const selectedAt = performance.now();
     await until(plot.commands.selectLassoAsync({ kind: 'replace', plotId, points: LASSO, signal, yKey: 'y' }), signal);
     return {
-      completeMs, count, drawnPoints, fps: 1000 * gaps.length / gaps.reduce((sum, gap) => sum + gap, 0), isOtherRenderer, isSmall,
+      completeMs, count, fps: getRate(gaps), isOtherRenderer, isSmall, newPointsMs: quantile(newGaps, 0.95), newPointsPerSecond: getRate(newGaps),
       selectMs: performance.now() - selectedAt, slowestMs: quantile(gaps, 0.95), startMs,
     };
   } finally {
@@ -176,6 +185,8 @@ export async function measureStep({ count, isOtherRenderer = false, isSmall = fa
     await wait(REST_MS, testSignal);
   }
 }
+
+const getRate = (gaps: readonly number[]) => 1000 * gaps.length / gaps.reduce((sum, gap) => sum + gap, 0);
 
 /** A ring through the arms, with about a third of all points in it. */
 const LASSO = Array.from({ length: 24 }, (_, corner) => {

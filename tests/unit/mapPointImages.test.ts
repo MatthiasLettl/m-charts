@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict';
+
+import type { MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
+import { PointImages, type PointImageBackend, type PointImageStep } from '../../packages/m-charts/src/m-map/core/pointImages.ts';
+import { MapScene, type MapFrame, type MapImage, type MapImagePart, type MapPointPart } from '../../packages/m-charts/src/m-map/core/scene.ts';
+import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
+import type { MapColumns, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
+
+let state = 3;
+const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+
+type Drawn = { readonly layerId: string; readonly halo: boolean; readonly from: number; readonly to: number };
+interface FakeImage extends MapImage {
+  isDisposed: boolean;
+  /** Ranges of rows from front to back. */
+  readonly drawn: readonly Drawn[];
+}
+
+/** Writes down what a GPU would draw. */
+class FakeBackend implements PointImageBackend {
+  images: FakeImage[] = [];
+  stepRows: number[] = [];
+  uploads = new Set<string>();
+  delayMs = 0;
+  private drawn: Drawn[] = [];
+
+  beginImage(): void {
+    this.drawn = [];
+  }
+
+  drawImageStep(_: MapFrame, { draws, isRefreshed, rows }: PointImageStep): void {
+    if (this.drawn.length === 0) assert.ok(!isRefreshed, 'nothing covers the first marks');
+    this.stepRows.push(rows);
+    let count = 0;
+    for (const { part, runs } of [...draws].reverse()) {
+      for (let index = runs.length - 2; index >= 0; index -= 2) {
+        const from = runs[index]!;
+        const to = from + runs[index + 1]!;
+        count += to - from;
+        const own = { from, halo: part.haloColor !== null, layerId: part.layerId, to };
+        const last = this.drawn.at(-1);
+        // Two steps can share a run.
+        if (last?.from === to && last.layerId === own.layerId && last.halo === own.halo) this.drawn[this.drawn.length - 1] = { ...own, to: last.to };
+        else this.drawn.push(own);
+      }
+    }
+    assert.equal(count, rows);
+  }
+
+  endImage(): FakeImage {
+    const image: FakeImage = { dispose: () => { image.isDisposed = true; }, drawn: this.drawn, isDisposed: false };
+    this.images.push(image);
+    return image;
+  }
+
+  releaseImageWork(): void {}
+
+  uploadRows(source: MapRowValues, part: number): void {
+    this.uploads.add(`${source.version} ${part}`);
+  }
+
+  async waitForGpu(): Promise<void> {
+    await new Promise((resolve) => { setTimeout(resolve, this.delayMs); });
+  }
+}
+
+const total = 3_400_000;
+const places = {
+  x: Float64Array.from({ length: total + 50_000 }, () => random() * 20 - 10),
+  y: { few: new Float64Array(total + 50_000).fill(Number.NaN), lat: Float64Array.from({ length: total + 50_000 }, () => random() * 20 - 10) },
+};
+places.y.few.set([1, 2, 3]);
+const slice = (count: number): MapColumns => ({
+  ids: [], x: places.x.subarray(0, count), y: { few: places.y.few.subarray(0, count), lat: places.y.lat.subarray(0, count) },
+});
+const createScene = (layers: MapPlotSpec['layers']) => {
+  const scene = new MapScene({ columns: slice(total), spec: resolveMapSpec({ layers }) }, { viewport: { center: { x: 0, y: 0 }, zoom: 3 } });
+  scene.resize(800, 600, 1);
+  scene.finishOrders();
+  return scene;
+};
+const read = ({ allRuns, haloColor, layerId, runs }: MapPointPart): Drawn[] => {
+  const found: Drawn[] = [];
+  for (let index = 0, all = allRuns ?? runs; index < all.length; index += 2) {
+    found.unshift({ from: all[index]!, halo: haloColor !== null, layerId, to: all[index]! + all[index + 1]! });
+  }
+  return found;
+};
+const atRest = { isComplete: false, isPreview: false };
+const readImage = (part: MapFrame['parts'][number] | undefined) => ((part as MapImagePart).image as FakeImage).drawn;
+const start = () => {
+  const backend = new FakeBackend();
+  let onReady = () => {};
+  const images = new PointImages(backend, () => { onReady(); });
+  return { backend, images, ready: () => new Promise<void>((resolve) => { onReady = resolve; }) };
+};
+
+// An image has every row once and in the same order, however large its steps are.
+{
+  const scene = createScene([{ id: 'all', type: 'point', yKey: 'lat' }]);
+  const frame = scene.getFrame(false);
+  const [part] = frame.parts as readonly MapPointPart[];
+  const expected = read(part!);
+  assert.equal(expected.reduce((sum, { from, to }) => sum + to - from, 0), total);
+  assert.equal(new Set(expected.map(({ from }) => from)).size, expected.length);
+  assert.equal(part!.runs.at(-1)! + part!.runs.at(-2)!, expected[0]!.to);
+
+  const { backend, images, ready } = start();
+  const complete = images.apply(frame, { isComplete: true, isPreview: false });
+  assert.ok(!complete.hasSamples);
+  assert.deepEqual(readImage(complete.frame.parts[0]), expected);
+  // Nothing changed, so the image stays.
+  assert.deepEqual(readImage(images.apply(scene.getFrame(false), atRest).frame.parts[0]), expected);
+  assert.equal(backend.images.length, 1);
+
+  // A gesture shows a sample, and a slow GPU gets smaller steps.
+  assert.deepEqual(images.apply(scene.getFrame(true), { isComplete: false, isPreview: true }).hasSamples, false);
+  assert.ok(backend.images[0]!.isDisposed);
+  backend.delayMs = 30;
+  backend.stepRows = [];
+  const done = ready();
+  const first = images.apply(scene.getFrame(false), atRest);
+  assert.ok(first.hasSamples && first.frame.parts[0]!.kind === 'point');
+  // Frames with the same view do not start again.
+  assert.ok(images.apply(scene.getFrame(false), atRest).hasSamples);
+  await done;
+  const last = images.apply(scene.getFrame(false), atRest);
+  assert.ok(!last.hasSamples && backend.images.length === 2 && Math.min(...backend.stepRows.slice(0, -1)) < 600_000, backend.stepRows.join());
+  assert.deepEqual(readImage(last.frame.parts[0]), expected);
+  assert.equal(backend.uploads.size, Math.ceil(total / 131_072));
+
+  // The next gesture stops the work.
+  scene.setCamera({ viewport: { center: { x: 1, y: 0 }, zoom: 3 } });
+  images.apply(scene.getFrame(false), atRest);
+  assert.ok(backend.images[1]!.isDisposed);
+  await new Promise((resolve) => { setTimeout(resolve, 90); });
+  images.apply(scene.getFrame(true), { isComplete: false, isPreview: true });
+  const { length } = backend.stepRows;
+  await new Promise((resolve) => { setTimeout(resolve, 120); });
+  assert.deepEqual([backend.stepRows.length, backend.images.length], [length, 2]);
+  images.dispose();
+}
+
+// New rows of a stream are in front of an image until there are many of them.
+{
+  const scene = createScene([{ id: 'all', type: 'point', yKey: 'lat' }]);
+  const { backend, images } = start();
+  images.apply(scene.getFrame(false), { isComplete: true, isPreview: false });
+  for (const count of [total + 7, total + 50_000]) {
+    scene.append(slice(count));
+    const { frame, hasSamples } = images.apply(scene.getFrame(false), atRest);
+    const [image, added] = frame.parts as readonly [MapImagePart, MapPointPart];
+    assert.ok(!hasSamples && frame.parts.length === 2 && backend.images.length === 1);
+    const { order } = scene.getLayers()[0]!;
+    assert.deepEqual(added.runs, [total, order.length - total]);
+    const known = readImage(image).reduce((sum, { from, to }) => sum + to - from, 0);
+    assert.equal(known + added.runs[1]!, count);
+  }
+  images.dispose();
+}
+
+// Lines stay between the points of the layers around them, and a hovered row or a selection keeps the image of the layers.
+{
+  const layer = { type: 'point', yKey: 'lat' } as const;
+  const scene = createScene([{ ...layer, id: 'a' }, { ...layer, id: 'b', size: 2 }, { id: 'line', type: 'line', yKey: 'few' }, { ...layer, id: 'c' }]);
+  const { backend, images } = start();
+  const apply = () => images.apply(scene.getFrame(false), { isComplete: true, isPreview: false }).frame.parts;
+  const kinds = (parts: MapFrame['parts']) => parts.map(({ kind }) => kind).join(' ');
+  const parts = apply();
+  assert.equal(kinds(parts), 'image stroke image');
+  assert.deepEqual([...new Set(readImage(parts[0]).map(({ layerId }) => layerId))], ['b', 'a']);
+  scene.update({ hoverSourceIndex: 5 });
+  assert.ok(kinds(apply()).startsWith('image stroke image point point'));
+  assert.equal(backend.images.length, 2);
+  scene.update({ hoverSourceIndex: null, selectedSourceIndices: Uint32Array.from({ length: total / 2 }, (_, index) => index * 2) });
+  const selected = apply();
+  assert.equal(kinds(selected), 'image stroke image image stroke stroke image');
+  assert.deepEqual(readImage(selected[3]).map(({ halo, layerId }) => `${layerId} ${halo}`).filter((name, index, all) => name !== all[index - 1]), ['b false', 'b true', 'a false', 'a true']);
+  assert.ok(selected[0] !== undefined && (selected[0] as MapImagePart).image === (parts[0] as MapImagePart).image);
+  // Only the selected rows, whatever their number is.
+  for (const part of (selected[3] as MapImagePart).parts) assert.equal(part.flags!.data.reduce((sum, word) => {
+    for (let bits = word; bits !== 0; bits &= bits - 1) sum += 1;
+    return sum;
+  }, 0), total / 2);
+  images.dispose();
+  assert.ok(backend.images.every(({ isDisposed }) => isDisposed));
+}

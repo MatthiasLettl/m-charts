@@ -1,6 +1,7 @@
 import type { ClientDataSet, ClientDataView } from '../../client-data-view/index.js';
 import { createClientDataView } from '../../client-data-view/index.js';
 import { decodeClientField } from '../../client-data-view/core/encoding.js';
+import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import {
   createXyClientDataSet, evaluateXyClientView, type CreateXyClientDataViewOptions, type XyClientViewBinding, type XyClientViewEvaluation,
 } from '../../xy-plot/core/clientView.js';
@@ -41,5 +42,5 @@ export function createLineViewSource(columns: LineColumns): XyColumns {
 export function evaluateLineClientView(binding: LineClientViewBinding, source: XyColumns): XyClientViewEvaluation {
   const evaluation = evaluateXyClientView(binding, source, [0, 0, 0, 0], 0);
   const { size: width, ...interactionColumns } = evaluation.interactionColumns;
-  return { ...evaluation, interactionColumns: { ...interactionColumns, width } as XyColumns };
+  return extendEvaluation(evaluation, { interactionColumns: { ...interactionColumns, width } as XyColumns });
 }

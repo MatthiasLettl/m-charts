@@ -109,4 +109,28 @@ for (const colored of [true, false]) {
   assert.deepEqual(createHistogramRowBins(columns, parameters[0]!, layout), createHistogramRowBins(columns, parameters[0]!, wide));
 }
 
+// Many rows are counted in parts, which give the same bars.
+{
+  const count = 1_100_000;
+  const values = Float32Array.from({ length: count }, () => random() * 10);
+  const many: HistogramColumns = {
+    ids: { length: count } as unknown as string[], parameters: [parameters[0]!], valuesByParameter: { value: values },
+  };
+  const spec = { parameters: [parameters[0]!], subplots: [plotSpec.subplots[0]!] };
+  const manySteps = Int16Array.from({ length: count }, () => random() * 16);
+  let shown: HistogramAggregationSet | undefined;
+  const tile = createHistogramTile({
+    aggregation: buildHistogramAggregation(many, { plotSpec: spec }), columns: many, parameters: spec.parameters, selected: null,
+    show(next) { shown = next; },
+  }, { always: null, base: null, dimension: { createSteps: () => manySteps, key: 'steps', stepCount: 16 }, maxCellCount: 1e6 })!;
+  let parts = 1;
+  while (!tile.work!()) parts += 1;
+  assert.ok(parts > 2);
+  tile.show([[2, 7]]);
+  const active = new Uint32Array(Math.ceil(count / 32));
+  manySteps.forEach((step, row) => { if (step >= 2 && step < 7) active[row >>> 5]! |= 1 << (row & 31); });
+  assert.deepEqual(
+    summarize(shown!), summarize(buildHistogramAggregation({ ...many, activeMask: active }, { plotSpec: spec })));
+}
+
 console.log('histogram link tile tests passed');

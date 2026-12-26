@@ -2,13 +2,20 @@ import {
   checkClientViewRowMask, getClientViewFilterMask, releaseClientViewRowMask,
 } from '../client-data-view/core/controller.js';
 import {
-  assertRowCount, assertRowMask, combineRowMasks, countRowMask, createRowMask, rowMaskToIndices, type RowMask,
+  assertRowCount, assertRowMask, combineRowMasks, createRowMask, equalRowMasks, getCombinedRowMask, getRowMaskCount, isRowMaskEmpty,
+  markLinkedRowMask, rowMaskToIndices, type RowMask,
 } from '../client-data-view/core/rowMask.js';
+import {
+  CELL_EDGE, CELL_INSIDE, createCellSearch, createRowsTest, MIN_CELL_SEARCH_ROWS, type CellSearch,
+} from '../client-data-view/core/cellSearch.js';
+import { markSteps } from '../client-data-view/core/columnScan.js';
 import { disposeAll, toDisposable, type Disposable } from '../plot-engine/core/disposable.js';
 import { createEmitter, type Unsubscribe } from '../plot-engine/core/emitter.js';
 import { createLatestRafScheduler } from '../plot-engine/core/scheduler.js';
+import { yieldToPage } from '../plot-engine/core/rowWork.js';
+import { PreviewFrames } from './previewFrames.js';
 import {
-  getLinkAdapter, objectKey, type LinkAdapter, type LinkGesture, type LinkRange, type LinkTile,
+  getLinkAdapter, objectKey, type LinkAdapter, type LinkDimension, type LinkGesture, type LinkRange, type LinkTile,
 } from '../client-data-view/core/linkAdapter.js';
 
 /**
@@ -33,7 +40,8 @@ export interface CreatePlotLinkOptions {
   /**
    * While a gesture is running, plots that draw single rows follow it up to
    * this many rows. Above it they change when the gesture ends. Histograms
-   * follow ranges on one column at any size. Defaults to 1,000,000.
+   * follow ranges on one column at any size. Defaults to 10,000,000, where
+   * linked plots can be a few frames behind the pointer.
    */
   readonly previewRowLimit?: number;
 }
@@ -116,8 +124,12 @@ interface Connection {
   /** The row mask that the view currently has from this link. */
   applied: RowMask | null;
   readonly id: string;
+  /** Scrolled out of view, so that nobody sees whether it follows. */
+  hidden: boolean;
   /** Whether `applied` is a preview and not the committed rows. */
   previewed: boolean;
+  /** The running gesture that the plot shows by now. */
+  shown: PreviewGesture | null;
   readonly subscription: Disposable;
 }
 
@@ -125,7 +137,7 @@ interface PreviewGesture extends Omit<LinkGesture, 'kind'> {
   readonly kind: PlotLinkSelectionKind;
 }
 
-const DEFAULT_PREVIEW_ROW_LIMIT = 1_000_000;
+const DEFAULT_PREVIEW_ROW_LIMIT = 10_000_000;
 /** Four bytes each. One tile may use half of it. */
 const MAX_TILE_CELLS = 16_000_000;
 
@@ -140,17 +152,38 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   /** In selection order. The masks are never changed in place. */
   const selections = new Map<string, RowMask>();
   const tiles = new Map<string, LinkTile | null>();
+  const countingTiles = new Set<LinkTile>();
   const scheduler = createLatestRafScheduler<{ id: string; gesture: PreviewGesture }>(
-    ({ id, gesture }) => {
+    ({ id, gesture }, timestamp) => {
+      frames.begin(timestamp);
       try { showPreview(id, gesture); } catch (error) {
         reportError(error, 'previewed');
         try { cancelPreview(); } catch (cancelError) { reportError(cancelError, 'previewed'); }
       }
     },
   );
+  const frames = new PreviewFrames(rowCount);
   let previewing = false;
+  /** The gesture as all plots get it, before the next look at it. */
+  let round: { readonly gesture: PreviewGesture; readonly id: string } | null = null;
+  /** The selections with the running gesture. */
+  let preview: { readonly gesture: PreviewGesture; readonly selections: ReadonlyMap<string, RowMask> } | null = null;
+  /** The column that the running gesture moves on. */
+  let steps: { readonly key: string; readonly rows: Int16Array | Int32Array; search: CellSearch | null } | null = null;
+  /** Rows that the running gesture needs besides its range. */
+  let required: { readonly key: string; readonly rows: RowMask } | null = null;
   /** The running preview. */
   let current: { id: string; gesture: PreviewGesture } | null = null;
+  const hosts = new Map<Element, Connection>();
+  // Plots out of view follow when they come back or when the gesture ends.
+  const visibility = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((entries) => {
+    for (const { boundingClientRect: { height, width }, isIntersecting, target } of entries) {
+      const connection = hosts.get(target);
+      // An element without an own box can still show a plot.
+      if (connection !== undefined) connection.hidden = !isIntersecting && width * height > 0;
+    }
+    if (current !== null && !scheduler.pending) scheduler.schedule(current);
+  });
   let revision = 0;
   // Set while the link itself changes a plot's selection.
   let syncing = false;
@@ -188,14 +221,15 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       if (id === without || (resolve === 'crossfilter' && id === target)) continue;
       result = result === null
         ? rows
-        : combineRowMasks(result, rows, resolve === 'union' ? 'union' : 'intersect');
+        : getCombinedRowMask(result, rows, resolve === 'union' ? 'union' : 'intersect');
     }
     return result;
   }
 
-  function applyMask(connection: Connection, mask: RowMask | null): void {
+  function applyMask(connection: Connection, mask: RowMask | null, isPreview = false): void {
     const { applied } = connection;
-    if (mask === applied || (mask !== null && applied !== null && mask.every((word, i) => word === applied[i]))) return;
+    if (mask !== null) markLinkedRowMask(mask, isPreview);
+    if (mask === applied || (mask !== null && applied !== null && equalRowMasks(mask, applied))) return;
     // Listeners of the view can change the link again before this returns.
     connection.applied = mask;
     try { connection.adapter.view.setRowMask(mask); } catch (error) {
@@ -209,6 +243,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     for (const connection of connections.values()) {
       // One failing view must not leave the other plots on old rows.
       connection.previewed = false;
+      connection.shown = null;
       try { applyMask(connection, resolveMask(connection.id)); } catch (error) { errors.push(error); }
       connection.adapter.tiles?.clearPreview();
     }
@@ -228,7 +263,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     endPreview();
     revision += 1;
     tiles.clear();
-    const next = rows === null || (!keepEmpty && rows.every((word) => word === 0)) ? null : rows;
+    const next = rows === null || (!keepEmpty && isRowMaskEmpty(rows)) ? null : rows;
     selections.delete(id);
     let changed: string | null = id;
     let failure: { readonly error: unknown } | undefined;
@@ -257,6 +292,11 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     scheduler.cancel();
     previewing = false;
     current = null;
+    preview = null;
+    round = null;
+    required = null;
+    steps?.search?.dispose();
+    steps = null;
   }
 
   function schedulePreview(id: string, gesture: PreviewGesture): void {
@@ -304,7 +344,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     const tile = adapter.tiles!.createTile({
       always: always && intersect([always, filter]),
       base: intersect([base, required?.rows()]),
-      dimension,
+      dimension: { ...dimension, createSteps: () => getSteps(dimension).rows },
       maxCellCount: MAX_TILE_CELLS / 2,
     });
     let cells = tile?.cellCount ?? 0;
@@ -315,15 +355,82 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       cells -= cached?.cellCount ?? 0;
     }
     tiles.set(key, tile);
+    if (tile?.work !== undefined) void finishTile(key, tile);
     return tile;
+  }
+
+  /** Counts the rows of a large tile while the page keeps working. */
+  async function finishTile(key: string, tile: LinkTile): Promise<void> {
+    countingTiles.add(tile);
+    try {
+      do await yieldToPage(); while (tiles.get(key) === tile && !tile.work!());
+    } catch (error) {
+      if (tiles.get(key) === tile) tiles.set(key, null);
+      reportError(error, 'previewed');
+    }
+    countingTiles.delete(tile);
+    if (current !== null && !scheduler.pending) scheduler.schedule(current);
+  }
+
+  function getSteps({ createSteps, key }: LinkDimension): NonNullable<typeof steps> {
+    if (steps?.key !== key) {
+      steps?.search?.dispose();
+      steps = { key, rows: createSteps(), search: null };
+    }
+    return steps;
+  }
+
+  function readRows(gesture: PreviewGesture): RowMask {
+    const { range } = gesture;
+    return range?.exact === undefined ? gesture.rows() : readRange(range, range.exact);
+  }
+
+  /** Looks up the step of every row, or only touches the rows of steps that changed. */
+  function readRange(
+    { dimension, required: condition, steps: runs }: NonNullable<LinkGesture['range']>,
+    { matches, partialSteps }: NonNullable<NonNullable<LinkGesture['range']>['exact']>,
+  ): RowMask {
+    const column = getSteps(dimension);
+    const { stepCount } = dimension;
+    const cells = new Uint8Array(stepCount);
+    for (const [start, end] of runs) cells.fill(CELL_INSIDE, start, end);
+    for (const step of partialSteps) cells[step] = CELL_EDGE;
+    if (rowCount >= MIN_CELL_SEARCH_ROWS && stepCount < 0xffff) {
+      column.search ??= createCellSearch(rowCount, {
+        cellCount: stepCount,
+        readCells(start, count, out) {
+          for (let index = 0; index < count; index += 1) {
+            const step = column.rows[start + index]!;
+            out[index] = step < 0 ? stepCount : step;
+          }
+        },
+      });
+    }
+    const rows = column.search?.find({ cells, testRows: createRowsTest(matches) }) ?? markSteps(column.rows, cells, matches);
+    if (condition === undefined) return rows;
+    if (required?.key !== condition.key) required = { key: condition.key, rows: condition.rows() };
+    return combineRowMasks(rows, required.rows, 'intersect');
+  }
+
+  function resolvePreview(id: string, gesture: PreviewGesture): ReadonlyMap<string, RowMask> {
+    if (preview?.gesture === gesture) return preview.selections;
+    const rows = applyKind(id, readRows(gesture), gesture.kind);
+    // As in `commit`: without rows there is no selection.
+    const isEmpty = !gesture.keepEmpty && isRowMaskEmpty(rows);
+    const next = resolve === 'single' && !isEmpty ? new Map<string, RowMask>() : new Map(selections);
+    if (isEmpty) next.delete(id);
+    else next.set(id, rows);
+    preview = { gesture, selections: next };
+    return next;
   }
 
   function showPreview(id: string, gesture: PreviewGesture): void {
     if (disposed) return;
     previewing = true;
     const { kind, range } = gesture;
-    let next: Map<string, RowMask> | undefined;
+    const followers: Connection[] = [];
     for (const target of connections.values()) {
+      if (target.shown === gesture || target.hidden) continue;
       const usesTile = target.id !== id && range !== undefined && target.adapter.tiles !== undefined &&
         (kind === 'append' || kind === 'replace');
       const usesMask = target.id !== id && rowCount <= previewRowLimit;
@@ -334,24 +441,51 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
         if (!previewing) return;
       }
       const tile = usesTile ? getTile(target, id, range, kind === 'append') : null;
-      if (tile !== null) {
-        tile.show(range!.steps);
+      if (tile !== null && countingTiles.has(tile)) continue;
+      if (tile === null && usesMask) {
+        followers.push(target);
         continue;
       }
-      target.adapter.tiles?.clearPreview();
-      if (!usesMask) continue;
-      if (next === undefined) {
-        const rows = applyKind(id, gesture.rows(), kind);
-        // As in `commit`: without rows there is no selection.
-        const isEmpty = !gesture.keepEmpty && rows.every((word) => word === 0);
-        next = resolve === 'single' && !isEmpty ? new Map() : new Map(selections);
-        if (isEmpty) next.delete(id);
-        else next.set(id, rows);
+      target.shown = gesture;
+      if (tile === null) target.adapter.tiles?.clearPreview();
+      else tile.show(range!.steps);
+    }
+    if (showRows(id, gesture, followers) || !previewing) return;
+    // Plots that ask for a frame in a microtask draw before the next look at the time.
+    queueMicrotask(() => { if (current !== null && !scheduler.pending) scheduler.schedule(current); });
+  }
+
+  /**
+   * Gives all plots the rows of one moment before the next one is looked up.
+   * So they agree with each other and share the work for it. Returns whether
+   * all of them show the latest rows.
+   */
+  function showRows(id: string, gesture: PreviewGesture, followers: readonly Connection[]): boolean {
+    for (;;) {
+      if (followers.every(({ shown }) => shown === gesture)) return true;
+      let { gesture: next } = round?.id === id ? round : { gesture };
+      let waiting = followers.filter(({ shown }) => shown !== next);
+      if (waiting.length === 0 || round?.id !== id) {
+        if (!frames.hasTime(connections)) return false;
+        next = gesture;
+        round = { gesture, id };
+        waiting = followers.filter(({ shown }) => shown !== next);
+        frames.run(connections, () => resolvePreview(id, gesture), false);
       }
-      target.previewed = true;
-      applyMask(target, resolveMask(target.id, next));
-      // A listener of the view ended this preview, here and above.
-      if (!previewing) return;
+      let isDone = true;
+      for (const target of waiting) {
+        if (!frames.hasTime(target)) {
+          isDone = false;
+          continue;
+        }
+        target.shown = next;
+        target.previewed = true;
+        target.adapter.tiles?.clearPreview();
+        frames.run(target, () => applyMask(target, resolveMask(target.id, resolvePreview(id, next)), true));
+        // A listener of the view ended this preview, here and above.
+        if (!previewing) return true;
+      }
+      if (!isDone) return false;
     }
   }
 
@@ -372,7 +506,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     }
     const existing = !filters || selections.has(id) ? null : adapter.getSelection();
     const rows = existing?.rows();
-    const selects = rows !== undefined && (existing!.keepEmpty === true || rows.some((word) => word !== 0));
+    const selects = rows !== undefined && (existing!.keepEmpty === true || !isRowMaskEmpty(rows));
     // Views can refuse rows. Ask them before anything changes.
     const next = !selects ? selections : new Map(resolve === 'single' ? [] : selections).set(id, rows);
     checkClientViewRowMask(adapter.view, resolveMask(id, next));
@@ -381,7 +515,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
         checkClientViewRowMask(other.adapter.view, resolveMask(other.id, next));
       }
     }
-    const subscription = adapter.observe({
+    const events = adapter.observe({
       cancel() {
         // A search that ends late must not stop the drag in another plot.
         if (current?.id === id) cancelPreview();
@@ -397,8 +531,17 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
         if (filters) prepare(id, dimension);
       },
     });
-    const connection: Connection = { adapter, applied: null, id, previewed: false, subscription };
+    const subscription = toDisposable(() => {
+      hosts.delete(plot.hostElement);
+      visibility?.unobserve(plot.hostElement);
+      events.dispose();
+    });
+    const connection: Connection = { adapter, applied: null, hidden: false, id, previewed: false, shown: null, subscription };
     connections.set(id, connection);
+    if (visibility !== null && plot.hostElement instanceof Element) {
+      hosts.set(plot.hostElement, connection);
+      visibility.observe(plot.hostElement);
+    }
     try {
       if (selects) {
         // The views accepted the rows, so only a listener can fail. The link is complete by then.
@@ -503,11 +646,12 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       selections.clear();
       tiles.clear();
       emitter.clear();
+      visibility?.disconnect();
       disposeAll(open.map((connection) => () => release(connection)));
     },
     getCount(id) {
       const mask = resolveMask(id);
-      return mask === null ? rowCount : countRowMask(mask);
+      return mask === null ? rowCount : getRowMaskCount(mask);
     },
     getRowMask: (id) => resolveMask(id)?.slice() ?? null,
     getSelection(id) {
@@ -525,7 +669,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     setSelection(id, rows, { keepEmpty = false, kind = 'replace' } = {}) {
       assertActive();
       const combined = rows === null ? null : applyKind(id, toMask(rows).slice(), kind);
-      const next = combined?.some((word) => word !== 0) ? combined : null;
+      const next = combined === null || isRowMaskEmpty(combined) ? null : combined;
       const adapter = connections.get(id)?.adapter;
       if (adapter !== undefined) {
         withoutEcho(() => {

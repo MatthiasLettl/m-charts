@@ -1,15 +1,15 @@
 ---
 title: Quellcode kopieren
 description: Nutze den TypeScript-Quellcode in deinem Projekt statt des npm-Pakets, zum Beispiel, um ihn zu ändern.
-source: f6979fae3117
+source: a653d2a976ec
 ---
 
 Du kannst den Quellcode in dein Projekt kopieren, statt das Paket zu installieren. Das ist sinnvoll, wenn du
 die Bibliothek selbst ändern willst oder deine Firma keine Pakete von npm erlaubt. Sonst nimm das Paket:
 Updates kommen mit einem Befehl, und Bundler lassen weg, was du nicht nutzt.
 
-Der Code steht unter der MIT-Lizenz. Behalte die Datei `LICENSE`, und für den Teil in WebAssembly
-`THIRD_PARTY_NOTICES.md`.
+Der Code steht unter der MIT-Lizenz. Behalte die Datei `LICENSE`, und `THIRD_PARTY_NOTICES.md` für den Teil
+in WebAssembly und die Farben der Heatmap.
 
 ## Kopieren
 

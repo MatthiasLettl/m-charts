@@ -1,3 +1,4 @@
+import { hasKnownCodes, isNumericColumn, readColumnRange } from './columnRange.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import type { NumericRange } from './selection.js';
 import type {
@@ -306,7 +307,8 @@ export function createParallelBuffers(
   for (const parameter of axisOrder) {
     const domain = domainsByAxis[parameter];
 
-    if (recordCount === 0) {
+    // No value was found.
+    if (domain.min > domain.max) {
       domain.min = 0;
       domain.max = 0;
     }
@@ -320,7 +322,7 @@ export function createParallelBuffers(
     axisOrder,
     recordCount,
   );
-  const lineSeriesBuffers = createParallelLineSeriesBuffers(
+  const lineSeriesBuffers = createLazyLineSeriesBuffers(
     normalizedValuesByAxis,
     axisOrder,
     recordCount,
@@ -391,12 +393,19 @@ export function createParallelFastBuffers(
           options.trustedEncodedTypedColumns === true,
         )
       : null;
+    // Typed numbers need no conversion, and codes that match their categories change nothing.
+    const isTyped = encoder.kind === 'numeric' && isNumericColumn(sourceValues);
+    const range = preparedDomain === undefined && isTyped ? readColumnRange(sourceValues) : null;
+    const knownDomain = preparedDomain ?? (range && { max: range.max, min: range.min, span: range.max - range.min });
     const rawValues = reusableValues ?? (
-      options.rawStorage === 'float32'
+      options.rawStorage === 'float32' && !(knownDomain && needsDoubles(knownDomain))
         ? new Float32Array(recordCount)
         : new Float64Array(recordCount)
     );
     rawValuesByAxis[parameter] = rawValues;
+    if (reusableValues === null && isTyped) (rawValues as Float32Array | Float64Array).set(sourceValues);
+    const codesAreKnown = encoder.kind !== 'numeric' && reusableValues !== null && isNumericColumn(sourceValues) &&
+      options.trustedEncodedTypedColumns !== true;
 
     if (preparedDomain !== undefined) {
       domain.min = preparedDomain.min;
@@ -404,7 +413,13 @@ export function createParallelFastBuffers(
       domain.span = preparedDomain.span;
       missingValueCountByAxis[parameter] =
         options.preparedMissingValueCountByAxis?.[parameter] ?? 0;
-    } else for (let recordIndex = 0; recordIndex < recordCount; recordIndex += 1) {
+      if (reusableValues === null && !isTyped) for (let row = 0; row < recordCount; row += 1) {
+        (rawValues as Float32Array | Float64Array)[row] = encodeParallelAxisValue(encoder, sourceValues, parameter, row);
+      }
+    } else if (range !== null) {
+      Object.assign(domain, { max: range.max, min: range.min });
+      missingValueCountByAxis[parameter] = range.missing;
+    } else if (!codesAreKnown) for (let recordIndex = 0; recordIndex < recordCount; recordIndex += 1) {
       const value = encodeParallelAxisValue(
         encoder,
         sourceValues,
@@ -440,6 +455,11 @@ export function createParallelFastBuffers(
       domain.max = 0;
     }
     domain.span = domain.max - domain.min;
+    if (reusableValues === null && rawValues instanceof Float32Array && needsDoubles(domain)) {
+      const exact = new Float64Array(recordCount);
+      for (let row = 0; row < recordCount; row += 1) exact[row] = encodeParallelAxisValue(encoder, sourceValues, parameter, row);
+      rawValuesByAxis[parameter] = exact;
+    }
     axisMetadataByAxis[parameter] = finalizeParallelAxisMetadata(
       encoder,
       domain,
@@ -457,7 +477,7 @@ export function createParallelFastBuffers(
   const lineSeriesBuffers =
     options.includeLineSeriesBuffers === false
       ? createEmptyParallelLineSeriesBuffers(axisOrder.length)
-      : createParallelLineSeriesBuffers(
+      : createLazyLineSeriesBuffers(
           normalizedValuesByAxis,
           axisOrder,
           recordCount,
@@ -531,34 +551,6 @@ function createEmptyParallelLineSeriesBuffers(
     sampleCount: 0,
     x: new Float32Array(0),
     y: new Float32Array(0),
-  };
-}
-
-export function selectParallelRecordIdsByBrushes(
-  buffers: ParallelBuffers,
-  brushIntervals: ParallelBrushIntervals,
-): ParallelBrushSelectionResult {
-  const activeBrushes = normalizeParallelBrushIntervals(
-    brushIntervals,
-    buffers.axisOrder,
-  );
-  const selectedIndices: number[] = [];
-  const sourceIndexStartedAt = performance.now();
-
-  for (let recordIndex = 0; recordIndex < buffers.recordCount; recordIndex += 1) {
-    if (!clientRowIsActive(buffers.activeMask, recordIndex)) continue;
-    if (recordMatchesBrushes(buffers, recordIndex, activeBrushes)) {
-      selectedIndices.push(recordIndex);
-    }
-  }
-
-  const sourceIndices = Uint32Array.from(selectedIndices);
-  const sourceIndexCreationMs = performance.now() - sourceIndexStartedAt;
-  return {
-    activeBrushes,
-    selectedCount: sourceIndices.length,
-    sourceIndexCreationMs,
-    sourceIndices,
   };
 }
 
@@ -939,41 +931,51 @@ function createNormalizedValuesByAxis(
   reuseUnitNormalizedColumns = false,
   deriveNormalizedValues = false,
 ): ParallelNormalizedValuesByAxis {
-  if (deriveNormalizedValues) {
-    return createAxisMap(
-      axisOrder,
-      () => new Float32Array(0),
-    ) as ParallelNormalizedValuesByAxis;
-  }
   const normalizedValuesByAxis = {} as ParallelNormalizedValuesByAxis;
-
   for (const parameter of axisOrder) {
-    const rawValues = rawValuesByAxis[parameter];
-    const domain = domainsByAxis[parameter];
-    const normalizedValues =
-      reuseUnitNormalizedColumns &&
-      rawValues instanceof Float32Array &&
-      domain.min === 0 &&
-      domain.max === 1
-        ? rawValues
-        : new Float32Array(recordCount);
-    normalizedValuesByAxis[parameter] = normalizedValues;
-
-    if (normalizedValues === rawValues) {
+    if (deriveNormalizedValues) {
+      normalizedValuesByAxis[parameter] = new Float32Array(0);
       continue;
     }
-
-    for (let recordIndex = 0; recordIndex < recordCount; recordIndex += 1) {
-      normalizedValues[recordIndex] =
-        !Number.isFinite(rawValues[recordIndex])
-          ? Number.NaN
-          : domain.span === 0
-            ? 0.5
-            : (rawValues[recordIndex] - domain.min) / domain.span;
-    }
+    defineLazy(normalizedValuesByAxis, parameter, () => {
+      const rawValues = rawValuesByAxis[parameter];
+      const { max, min, span } = domainsByAxis[parameter];
+      if (reuseUnitNormalizedColumns && rawValues instanceof Float32Array && min === 0 && max === 1) return rawValues;
+      const normalizedValues = new Float32Array(recordCount);
+      for (let recordIndex = 0; recordIndex < recordCount; recordIndex += 1) {
+        const raw = rawValues[recordIndex]!;
+        normalizedValues[recordIndex] = !Number.isFinite(raw) ? Number.NaN : span === 0 ? 0.5 : (raw - min) / span;
+      }
+      return normalizedValues;
+    });
   }
-
   return normalizedValuesByAxis;
+}
+
+/** Computes a property when it is read for the first time. */
+function defineLazy<T extends object, K extends keyof T>(target: T, key: K, compute: () => T[K]): void {
+  const define = (descriptor: PropertyDescriptor) =>
+    Object.defineProperty(target, key, { configurable: true, enumerable: true, ...descriptor });
+  let result: { value: T[K] } | undefined;
+  define({
+    get() {
+      if (result === undefined) {
+        result = { value: compute() };
+        // An object that the app has frozen keeps the getter.
+        if (Object.getOwnPropertyDescriptor(target, key)!.configurable) define({ ...result, writable: true });
+      }
+      return result.value;
+    },
+    set(value: T[K]) { define({ value, writable: true }); },
+  });
+}
+
+/** Whether the normalized values of an axis follow from its raw values, and need no column of their own. */
+export function hasDerivedNormalizedValues(
+  buffers: Pick<ParallelBuffers, 'normalizedValuesByAxis' | 'normalizedValuesDerivedFromRaw'>, parameter: ParallelParameter,
+): boolean {
+  return buffers.normalizedValuesDerivedFromRaw === true ||
+    Object.getOwnPropertyDescriptor(buffers.normalizedValuesByAxis, parameter)?.get !== undefined;
 }
 
 export function readParallelNormalizedValue(
@@ -987,7 +989,7 @@ export function readParallelNormalizedValue(
   parameter: ParallelParameter,
   recordIndex: number,
 ): number {
-  if (buffers.normalizedValuesDerivedFromRaw !== true) {
+  if (!hasDerivedNormalizedValues(buffers, parameter)) {
     return buffers.normalizedValuesByAxis[parameter]?.[recordIndex] ?? Number.NaN;
   }
   const rawValues = buffers.rawValuesByAxis[parameter];
@@ -999,7 +1001,9 @@ export function readParallelNormalizedValue(
     : compactGetter(recordIndex);
   const domain = buffers.domainsByAxis[parameter];
   if (!Number.isFinite(raw) || domain === undefined) return Number.NaN;
-  return domain.span === 0 ? 0.5 : (raw - domain.min) / domain.span;
+  const value = domain.span === 0 ? 0.5 : (raw - domain.min) / domain.span;
+  // The same value before and after the column has been made.
+  return buffers.normalizedValuesDerivedFromRaw === true ? value : Math.fround(value);
 }
 
 export function createParallelLineSeriesBuffers(
@@ -1033,6 +1037,21 @@ export function createParallelLineSeriesBuffers(
     x,
     y,
   };
+}
+
+/** The same buffers, but filled only when they are read. */
+function createLazyLineSeriesBuffers(
+  normalizedValuesByAxis: ParallelNormalizedValuesByAxis,
+  axisOrder: readonly ParallelParameter[],
+  recordCount: number,
+): ParallelLineSeriesBuffers {
+  const pointsPerRecord = axisOrder.length + 1;
+  const buffers = { gapCount: recordCount, pointsPerRecord, sampleCount: recordCount * pointsPerRecord } as ParallelLineSeriesBuffers;
+  let filled: ParallelLineSeriesBuffers | undefined;
+  for (const key of ['x', 'y'] as const) {
+    defineLazy(buffers, key, () => (filled ??= createParallelLineSeriesBuffers(normalizedValuesByAxis, axisOrder, recordCount))[key]);
+  }
+  return buffers;
 }
 
 export function createParallelWebglSegmentBuffers(
@@ -1263,38 +1282,6 @@ export function interpolateParallelRenderedNormalizedValue(
   return parallelDisplayValueToRenderedNormalizedValue(
     startDisplay + (endDisplay - startDisplay) * interpolation,
   );
-}
-
-function recordMatchesBrushes(
-  buffers: ParallelBuffers,
-  recordIndex: number,
-  activeBrushes: readonly ParallelActiveBrushInterval[],
-): boolean {
-  if (!clientRowIsActive(buffers.activeMask, recordIndex)) return false;
-  let currentParameter: ParallelParameter | null = null;
-  let currentAxisMatched = false;
-
-  for (const brush of activeBrushes) {
-    if (brush.parameter !== currentParameter) {
-      if (currentParameter !== null && !currentAxisMatched) {
-        return false;
-      }
-      currentParameter = brush.parameter;
-      currentAxisMatched = false;
-    }
-    if (currentAxisMatched) {
-      continue;
-    }
-
-    const value = buffers.rawValuesByAxis[brush.parameter][recordIndex];
-    if (!Number.isFinite(value) || value < brush.min || value > brush.max) {
-      continue;
-    }
-
-    currentAxisMatched = true;
-  }
-
-  return currentParameter === null || currentAxisMatched;
 }
 
 function normalizeBrushIntervalInput(
@@ -1558,6 +1545,13 @@ function createParallelAxisEncoder(
   };
 }
 
+/** Whether 32-bit floats move values by more than a 16-bit step of their axis, like the seconds of an hour in this century. */
+function needsDoubles({ max, min, span }: ParallelAxisDomain): boolean {
+  // An axis with one value shows at least half a unit on both sides of it.
+  if (span === 0) return Math.abs(min) > 2 ** 8 && Math.fround(min) !== min;
+  return span > 0 && Math.max(Math.abs(min), Math.abs(max)) > span * 2 ** 8;
+}
+
 function getReusableParallelRawValues(
   sourceValues: ParallelFastValueArray,
   encoder: ParallelAxisEncoder,
@@ -1588,17 +1582,12 @@ function getReusableParallelRawValues(
     return sourceValues;
   }
 
-  for (let index = 0; index < sourceValues.length; index += 1) {
-    const value = sourceValues[index]!;
-    const category = encoder.categories[value];
-    const categoryValue = encoder.kind === 'boolean'
-      ? value === 0 ? 'false' : value === 1 ? 'true' : ''
-      : String(value);
-    if (category?.encoded !== value || category.value !== categoryValue) {
-      return null;
-    }
-  }
-  return sourceValues;
+  const isKnown = (code: number) => {
+    const category = encoder.categories[code];
+    return category?.encoded === code &&
+      category.value === (encoder.kind === 'boolean' ? code === 0 ? 'false' : code === 1 ? 'true' : '' : String(code));
+  };
+  return hasKnownCodes(sourceValues, isKnown, encoder.categories.length) ? sourceValues : null;
 }
 
 function encodeParallelAxisValue(

@@ -181,7 +181,7 @@ export function ChartGallery() {
         <LinkText
           german={overviewLinkTexts}
           link={({ children }) => <a className={cn('rounded-sm underline decoration-border-strong underline-offset-4 hover:text-foreground', FOCUS_OUTLINE)} href="https://www.openstreetmap.org/copyright" rel="noreferrer" target="_blank">{children}</a>}
-          text="When a view gets too dense, a chart can draw a sample or the density instead of single rows. Selections still use all rows. The picture of the map uses data from {#link}OpenStreetMap{/link}."
+          text="Where many rows share a pixel, a chart leaves out what others cover, or shows the density instead. Selections still use all rows. The picture of the map uses data from {#link}OpenStreetMap{/link}."
         />
       </p>
     </section>

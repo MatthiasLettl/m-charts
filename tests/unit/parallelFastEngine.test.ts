@@ -640,6 +640,51 @@ const document = installDomGlobals();
   deferredPlot.dispose();
 }
 
+// A brush without rows still dims all others.
+{
+  const renderer = new MockRenderer();
+  const plot = createParallelEngine(new FakeElement(document) as unknown as HTMLElement, { buffers: createBuffers(), selectedVisualUpdateDelayMs: 0 }, {
+    hoverRendererFactory: () => new MockHoverRenderer(), rendererFactory: () => renderer,
+  });
+  for (const change of [() => plot.commands.commitBrushIntervals({ a: { max: 60, min: 50 } }), () => plot.commands.clearBrushes()]) {
+    const drawn = renderer.draws.length;
+    change();
+    assert.equal(renderer.draws.length, drawn + 1);
+  }
+  plot.dispose();
+}
+
+// Some renderers show the rows of a brush by themselves. Clearing it earlier than the delay of the engine has to reach it too.
+{
+  const renderer = new class extends MockRenderer {
+    shown = new Uint32Array(0);
+
+    async selectByBrushes(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals) {
+      const result = selectParallelRecordIdsByBrushes(buffers, brushIntervals);
+      this.shown = result.sourceIndices;
+      return result;
+    }
+
+    override updateSelectedSourceIndices(buffers: ParallelBuffers, sourceIndices: Uint32Array) {
+      this.shown = sourceIndices;
+      return super.updateSelectedSourceIndices(buffers, sourceIndices);
+    }
+  }();
+  const { requestAnimationFrame } = globalThis;
+  globalThis.requestAnimationFrame = (callback) => { globalThis.setTimeout(callback, 0); return 1; };
+  const plot = createParallelEngine(new FakeElement(document) as unknown as HTMLElement, { buffers: createBuffers(), selectedVisualUpdateDelayMs: 10 }, {
+    hoverRendererFactory: () => new MockHoverRenderer(), rendererFactory: () => renderer,
+  });
+  plot.commands.commitBrushIntervals({ a: { max: 2.5, min: 1.5 } });
+  await Promise.resolve();
+  assert.deepEqual([...renderer.shown], [1]);
+  plot.commands.clearBrushes();
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 60));
+  assert.deepEqual([...renderer.shown], []);
+  plot.dispose();
+  globalThis.requestAnimationFrame = requestAnimationFrame;
+}
+
 {
   class PendingSelectionRenderer extends MockRenderer {
     pending: {
@@ -692,6 +737,74 @@ const document = installDomGlobals();
     previewBrushes,
   );
   pendingPlot.dispose();
+}
+
+// A canvas for hovered lines that does not come back is an error, not a ready chart.
+{
+  let isBroken = false;
+  const plot = createParallelFastPlot(new FakeElement(document) as unknown as HTMLElement, {
+    buffers: createBuffers(),
+    hoverRendererFactory: () => {
+      if (isBroken) throw new Error('no context');
+      return new MockHoverRenderer();
+    },
+    rendererFactory: () => new MockRenderer(),
+  });
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 5));
+  const states: (string | undefined)[] = [];
+  plot.on('metrics', ({ rendererState }) => states.push(rendererState));
+  isBroken = true;
+  plot.commands.getHoverCanvas().dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+  plot.commands.getHoverCanvas().dispatchEvent(new Event('webglcontextrestored'));
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 5));
+  assert.equal(plot.commands.getRenderSnapshot().renderState, 'error');
+  assert.ok(!states.includes('ready'));
+  plot.dispose();
+}
+
+// Rows that an app selects replace those of a brush that a renderer is still looking for, in the state and in the picture.
+{
+  for (const select of ['command', 'option', 'both'] as const) {
+    const renderer = new class extends MockRenderer {
+      finish: (() => void) | null = null;
+      shown: number[] | null = null;
+      private selection = 0;
+
+      selectByBrushes(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals): Promise<ParallelBrushSelectionResult> {
+        const request = ++this.selection;
+        return new Promise((resolve) => {
+          this.finish = () => {
+            const result = selectParallelRecordIdsByBrushes(buffers, brushIntervals);
+            if (request === this.selection) this.shown = [...result.sourceIndices];
+            resolve(result);
+          };
+        });
+      }
+
+      override updateSelectedSourceIndices(buffers: ParallelBuffers, sourceIndices: Uint32Array) {
+        this.selection++;
+        this.shown = [...sourceIndices];
+        return super.updateSelectedSourceIndices(buffers, sourceIndices);
+      }
+    }();
+    const plot = createParallelEngine(new FakeElement(document) as unknown as HTMLElement, { buffers: createBuffers(), selectedVisualUpdateDelayMs: 0 }, {
+      hoverRendererFactory: () => new MockHoverRenderer(), rendererFactory: () => renderer,
+    });
+    const brushIntervals = { a: { max: 2.5, min: 1.5 } };
+    const selectedSourceIndices = Uint32Array.of(0, 2);
+    if (select === 'both') plot.update({ brushIntervals, selectedSourceIndices });
+    else {
+      plot.commands.commitBrushIntervals(brushIntervals);
+      if (select === 'command') plot.commands.setSelectedSourceIndices(selectedSourceIndices);
+      else plot.update({ selectedSourceIndices });
+    }
+    renderer.finish!();
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+    // The brush counts when both come at once, as with a renderer that selects right away.
+    const expected = select === 'both' ? [1] : [0, 2];
+    assert.deepEqual([renderer.shown, [...plot.commands.getStateSnapshot().selectedSourceIndices]], [expected, expected], select);
+    plot.dispose();
+  }
 }
 
 {
@@ -2449,6 +2562,34 @@ assert.equal(renderers.length, 2);
 assert.deepEqual(renderers[1]!.axisViewports.b, { min: 1.25, max: 2.5 });
 assert.equal(hoverRenderers.length, 2);
 
+// The canvas of the hovered lines can be lost on its own. What happens until it is back still counts.
+plot.commands.setHoverState({ dimBackground: true, sourceIndex: 1, sourceIndices: Uint32Array.of(1) });
+assert.equal(plot.commands.getCanvas().style.opacity, '0.25');
+plot.commands.getHoverCanvas().dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+assert.deepEqual([renderers[1]!.disposed, hoverRenderers[1]!.disposed], [false, true]);
+plot.commands.setHoverState({ dimBackground: false, sourceIndex: 0 });
+assert.equal(plot.commands.getCanvas().style.opacity, '');
+plot.commands.getHoverCanvas().dispatchEvent(new Event('webglcontextrestored'));
+assert.deepEqual(hoverRenderers[2]!.hoverUpdates, [0]);
+
+// Losing both canvases keeps the hovered row too, in any order of their return. Other data does not.
+const dimmed = { dimBackground: true, sourceIndex: 1, sourceIndices: Uint32Array.of(1) };
+const both = () => [plot.commands.getCanvas(), plot.commands.getHoverCanvas()];
+const lose = () => both().forEach((target) => target.dispatchEvent(new Event('webglcontextlost', { cancelable: true })));
+const restore = (targets: HTMLCanvasElement[]) => targets.forEach((target) => target.dispatchEvent(new Event('webglcontextrestored')));
+for (const targets of [both(), both().reverse()]) {
+  plot.commands.setHoverState({ dimBackground: false, sourceIndex: null });
+  lose();
+  plot.commands.setHoverState(dimmed);
+  restore(targets);
+  assert.deepEqual([hoverRenderers.at(-1)!.hoverUpdates, plot.commands.getCanvas().style.opacity], [[1], '0.25']);
+}
+lose();
+plot.update({ buffers: createBuffers() });
+restore(both());
+assert.deepEqual([hoverRenderers.at(-1)!.hoverUpdates, plot.commands.getCanvas().style.opacity], [[], '']);
+plot.commands.setHoverState({ dimBackground: false, sourceIndex: null });
+
 // A new renderer neither commits a brush preview nor ends it.
 plot.commands.commitBrushIntervals({ a: [{ max: 2, min: 1 }] });
 const committedBrush = plot.commands.getStateSnapshot();
@@ -2524,6 +2665,6 @@ plot.use(() => {
   throw new Error('disposed plot should not attach bindings');
 });
 assert.equal(renderers.at(-1)!.draws.length, restoredRendererDrawCount);
-assert.deepEqual(hoverEvents, [1, -1, 1, -1, 1, -1]);
+assert.deepEqual(hoverEvents, [1, -1, 1, -1, 1, -1, 1, 0, -1, -1]);
 
 console.log('parallel-fast engine lifecycle tests passed');

@@ -24,7 +24,7 @@ export function createLineEngine(
     hostElement,
     { ...options, spec: resolveLineSpec(options.spec) } as LineXyOptions,
     backend as unknown as XyEngineBackend<LineXyOptions, LineXyOptions & { canvas: HTMLCanvasElement }, LineRenderer>,
-    lineChart,
+    { ...lineChart, getHoverKey: createHoverKeys() },
   );
   const update = plot.update.bind(plot);
   plot.update = (next) => {
@@ -43,6 +43,26 @@ export function createLineEngine(
   return plot as unknown as LinePlotInstance;
 }
 
+/** Two hovers in a row have the same key when they show the same. A text with the values of thousands of lines takes much longer. */
+function createHoverKeys(): (hover: XyHoverEvent) => string {
+  let last: LineHoverEvent | null = null;
+  let key = 0;
+  return (hover) => {
+    const next = hover as LineHoverEvent;
+    if (last !== next && (last === null || !isSameHover(last, next))) key += 1;
+    last = next;
+    return String(key);
+  };
+}
+
+function isSameHover(left: LineHoverEvent, right: LineHoverEvent): boolean {
+  return left.line.lineId === right.line.lineId && left.values.length === right.values.length && left.values.every((value, index) => {
+    const { color, label, lineId, plotId, x, y } = right.values[index]!;
+    return value.x === x && value.y === y && value.lineId === lineId && value.plotId === plotId && value.label === label &&
+      (value.color === color || value.color.every((channel, at) => channel === color[at]));
+  });
+}
+
 const lineChart: XyChart<LineXyOptions, LineRenderer> = {
   calculateDomain: (columns, spec) => calculateLineDomain(columns as LineColumns, spec as LineXyOptions['spec']),
   commands: (context): Pick<LinePlotCommands, 'getLines' | 'requestLineWidthAdjust'> => ({
@@ -55,10 +75,6 @@ const lineChart: XyChart<LineXyOptions, LineRenderer> = {
       context.emit('linewidthadjustrequest', request);
     },
   }),
-  getHoverKey: (hover: XyHoverEvent) => {
-    const { line, values } = hover as LineHoverEvent;
-    return JSON.stringify([line.lineId, values.map(({ color, label, lineId, plotId, x, y }) => [plotId, lineId, label, x, y, color])]);
-  },
   getYKeys: (plot, yKey) => yKey === undefined ? getLineYKeys(plot as ResolvedLineSubplotSpec) : [yKey],
   hoverAtPoint(request, context) {
     const startedAt = performance.now();

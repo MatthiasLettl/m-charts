@@ -1,8 +1,8 @@
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import { getSelectedPointSize } from '../../m-scatter/core/alphaPolicy.js';
+import { getHeatmapBorderColor, getHoverOverlayColor } from '../../m-scatter/core/renderer.js';
 import { scatterColumnOrigin, scatterPlotOrigin } from '../../m-scatter/core/transforms.js';
 import {
-  createFastScatterBubbleRadiusPx,
   createFastScatterHeatmapColors,
   createFastScatterLayout,
   normalizeFastScatterOpacityScale,
@@ -11,9 +11,7 @@ import {
   normalizeFastScatterVisualizationMode,
   rectToDevicePixels,
   resolveFastScatterHeatmapBorderAlpha,
-  resolveFastScatterAlphaPolicy,
   type FastScatterAggregationSet,
-  type FastScatterBubbleSubplotAggregation,
   type FastScatterHeatmapSubplotAggregation,
   type FastScatterControllerOptions,
   type FastScatterClientViewEvaluation,
@@ -39,44 +37,44 @@ import type {
   FastScatterRendererViewportUpdateContext,
 } from '../../m-scatter/engine/index.js';
 import type { FastScatterRendererAppendOptions } from '../../m-scatter/engine/types.js';
-import {
-  WebgpuTimestampProfiler,
-} from '../../plot-engine-webgpu/index.js';
+import { WebgpuTimestampProfiler, type WebgpuTimestampFrame } from '../../plot-engine-webgpu/core/timestampProfiler.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
+import { createCoveragePhases, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
 import {
   FAST_SCATTER_WEBGPU_AGGREGATE_SHADER,
   FAST_SCATTER_WEBGPU_COMPOSITE_SHADER,
   FAST_SCATTER_WEBGPU_SHADER,
-  FAST_SCATTER_WEBGPU_STYLE_COMPOSE_SHADER,
 } from './shaders.js';
 import {
   encodeFastScatterWebgpuRange,
   encodeFastScatterWebgpuValue,
-  packFastScatterWebgpuStyle,
 } from './packing.js';
-import { FAST_SCATTER_WEBGPU_UPRIGHT_ROTATION_CODE } from './decodeStyles.js';
-import {
-  FAST_SCATTER_WEBGPU_SIZE_FROM_CODE,
-  FastScatterWebgpuSizeTable,
-  normalizeFastScatterWebgpuPointSize,
-} from './sizeTable.js';
-import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
+import { createPauses } from '../../plot-engine/core/pauses.js';
 import {
   scatterGpuSelections,
   type ScatterGpuSelectionRequest, type ScatterGpuSelectionResult,
 } from '../../m-scatter/core/asyncSelection.js';
-import { resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
+import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
 import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
-import { createSourceSelection } from '../../m-scatter/core/sourceSelection.js';
+import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
+import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { WorkRun } from '../../plot-engine/core/workRun.js';
+import { findOriginMoves, type OriginMove, type OriginUser } from '../../m-scatter/core/nearOrigin.js';
+import { isCachedViewNear, isCachedViewOutdated, locateInImage } from '../../m-scatter/core/cachedView.js';
+import { getVisibleRows } from '../../m-scatter/core/visibleRows.js';
+import { createSelectionBits, createSelectionBitsInSteps, type SelectionBits } from '../../m-scatter/core/selectionBits.js';
 import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
-import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
-import { selectScatterRowsWithGpu } from './gpuSelection.js';
-import { createFastScatterWebgpuClientStyleMask } from './styleComposition.js';
 import {
-  type FastScatterWebgpuWasmAggregationDiagnostics,
-} from './wasmAggregation.js';
+  BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
+} from '../../m-scatter/core/bubbleLayer.js';
+import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-scatter/core/bubbles.js';
+import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
+import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } from './pointLayer.js';
+import { selectScatterRowsWithGpu } from './gpuSelection.js';
+import { ScatterPointStyles } from './pointStyles.js';
 import type {
   FastScatterWebgpuAggregationBackend,
   FastScatterWebgpuDiagnostics,
@@ -106,23 +104,21 @@ interface PlotResources {
   bindGroup: GPUBindGroup;
   compositeBindGroup: GPUBindGroup;
   compositeUniformBuffer: GPUBuffer;
-  overviewBindGroup: GPUBindGroup;
-  overviewBuffer: GPUBuffer;
-  overviewCount: number;
-  overviewIndices: Uint32Array;
-  sourceOverviewBuffer: GPUBuffer;
-  sourceOverviewCount: number;
-  overviewUniformBuffer: GPUBuffer;
   plotId: string;
   selectedBindGroup: GPUBindGroup;
-  selectedOverviewBindGroup: GPUBindGroup;
-  selectedOverviewUniformBuffer: GPUBuffer;
   selectedUniformBuffer: GPUBuffer;
   uniformBuffer: GPUBuffer;
   y: EncodedColumn;
   sourceY: EncodedColumn;
   yKey: string;
 }
+
+interface ColumnUser extends OriginUser<EncodedColumn> {
+  /** Unset for X. */
+  readonly plot: PlotResources | undefined;
+}
+
+type ColumnMove = OriginMove<EncodedColumn, ColumnUser>;
 
 interface GpuResources {
   aggregateBindGroupLayout: GPUBindGroupLayout;
@@ -138,39 +134,21 @@ interface GpuResources {
   compositeSampler: GPUSampler;
   /** Created with the first frame that shows counts. */
   densityLayer: ScatterDensityLayer | null;
-  pointVertexConstants: Record<string, number>;
+  /** Created with the first frame that has many rows. */
+  pointLayer: ScatterPointLayer | null;
   identitySourceOrder: boolean;
   inverseSourceIndex?: Uint32Array;
-  maxPointSize: number;
-  pipelines: readonly [GPURenderPipeline, GPURenderPipeline, GPURenderPipeline];
+  pointPipeline: GPURenderPipeline;
   plots: PlotResources[];
   pointCapacity: number;
-  rotationBuffer: GPUBuffer;
   selectedBuffer: GPUBuffer;
   selectedCapacity: number;
   selectedCount: number;
   selectedDense: boolean;
-  selectedDensePipelines: readonly [GPURenderPipeline, GPURenderPipeline, GPURenderPipeline];
-  selectedPipelines: readonly [GPURenderPipeline, GPURenderPipeline, GPURenderPipeline];
   shaderModule: GPUShaderModule;
-  styleBuffer: GPUBuffer;
-  styleBufferHigh: GPUBuffer;
-  styleByteLength: number;
-  styleMode: number;
-  styleSplitBytes: number;
-  sourceStyleBuffer: GPUBuffer;
-  sourceStyleBufferHigh: GPUBuffer;
-  sourceStyleByteLength: number;
-  sourceStyleMode: number;
-  sourceStyleSplitBytes: number;
-  sourceMaxPointSize: number;
-  /** Exact per-point sizes for the active styles, or null when size codes suffice. */
-  sizeBuffer: GPUBuffer | null;
-  sizeTable: FastScatterWebgpuSizeTable;
-  sourceSizeBuffer: GPUBuffer | null;
-  sourceSizeTable: FastScatterWebgpuSizeTable;
-  styleComposeBindGroupLayout?: GPUBindGroupLayout;
-  styleComposePipeline?: GPUComputePipeline;
+  /** The styles to draw: of the source, or as a client view computes them. */
+  styles: ScatterPointStyles;
+  sourceStyles: ScatterPointStyles;
   uploadBytes: number;
   workTexture: GPUTexture;
   workView: GPUTextureView;
@@ -178,29 +156,32 @@ interface GpuResources {
   sourceX: EncodedColumn;
   xIndexedMode: 0 | 1 | 2;
   xSorted: boolean;
+  /** Columns of the client view, and of plots that need another origin than others with their column. */
   clientViewBuffers: Set<GPUBuffer>;
-  clientViewDrawIndices: Uint32Array;
   clientViewAppliedEvaluation: FastScatterClientViewEvaluation | null;
-  clientViewDefaultColor?: number;
-  sourceDefaultColor: number;
-  clientViewIndexBuffer: GPUBuffer | null;
-  clientViewStyleBuffers: Set<GPUBuffer>;
-  clientIndexedStyle: boolean;
-  visibleMaskWords: number;
   visibleBuffer: GPUBuffer;
   visibleBufferBytes: number;
 }
 
 interface AggregatePlotResources {
-  origin: ReturnType<typeof scatterPlotOrigin>;
-  bindGroup: GPUBindGroup;
-  buffer: GPUBuffer;
-  cellHeightPx: number;
-  cellWidthPx: number;
-  instanceCount: number;
-  plotId: string;
-  uniformBuffer: GPUBuffer;
-  yKey: string;
+  readonly bindGroup: GPUBindGroup;
+  /** Cells: their size. Bubbles: the radius with one row, and of every further row. */
+  readonly cellHeightPx: number;
+  readonly cellWidthPx: number;
+  readonly instances: AggregateInstances;
+  /** Bubbles never get larger than that. */
+  readonly maxRadiusPx: number;
+  readonly plotId: string;
+  readonly uniformBuffer: GPUBuffer;
+  readonly yKey: string;
+}
+
+interface AggregateInstances {
+  readonly buffer: GPUBuffer;
+  readonly count: number;
+  readonly origin: { readonly x: number; readonly y: number };
+  /** The bubbles in the buffer. */
+  readonly source?: BubbleSource;
 }
 
 interface EasterEggResources {
@@ -229,74 +210,128 @@ const DEFAULT_THEME: FastScatterTheme = {
   selectedOverlayColor: [0.98, 0.72, 0.08, 0.95],
   subplotBackgroundColor: [0.965, 0.975, 0.988, 1],
 };
-const STYLE_STRIDE_BYTES = 4;
-const STYLE_COMPOSE_WORKGROUP_SIZE = 256;
-const ROTATION_LUT_SIZE = 1024;
-const ROTATION_LUT_BYTES = ROTATION_LUT_SIZE * 2 * Float32Array.BYTES_PER_ELEMENT;
 const UNIFORM_BYTES = 128;
-// RenderUniforms: eight vec4 of view state, two vec4 of size-code sizes and the size source.
-const PLOT_UNIFORM_BYTES = 176;
+const PLOT_UNIFORM_BYTES = 160;
 const AGGREGATE_UNIFORM_BYTES = 144;
-const AGGREGATE_INSTANCE_BYTES = 32;
+const HEATMAP_INSTANCE_BYTES = 32;
 const EMPTY_BUFFER_BYTES = 4;
-const BUILD_YIELD_INTERVAL = 500_000;
+const BUILD_YIELD_INTERVAL = 262_144;
 const UPLOAD_CHUNK_POINTS = 262_144;
 const UPLOAD_FLUSH_CHUNKS = 16;
 const MAX_UPLOAD_STAGING_BYTES =
-  UPLOAD_FLUSH_CHUNKS * UPLOAD_CHUNK_POINTS * STYLE_STRIDE_BYTES;
+  UPLOAD_FLUSH_CHUNKS * UPLOAD_CHUNK_POINTS * 4;
+/** At most this many rows of a frame are in work at once. */
+const MAX_PHASE_ROWS = 2 ** 22;
+/** The GPU gets about this much of a frame at once, so that cached frames can come in between. */
+const EXACT_SLICE_MS = 16;
+/** The same during a gesture, which needs a cached frame for each image of the screen. */
+const GESTURE_SLICE_MS = 5;
+/** Parts of frames that wait for the GPU at once. A second one lets it go on while the page learns about the first one. */
+const MAX_PARTS_IN_WORK = 2;
+/** Slower frames wait for the end of a gesture. */
+const MAX_GESTURE_FRAME_MS = 250;
+/** Images that only drawing needs are freed after this time without a new frame. */
+const RELEASE_DELAY_MS = 2_000;
+/** After this many canceled frames in a row, the next one ends in any case. */
+const MAX_CANCELED_FRAMES = 3;
 const INVALID_POINT_INDEX = 0xffff_ffff;
+/** The cached frame is this much larger than the plot, so that a gesture can move it. */
 const INTERACTION_CACHE_OVERSCAN = 1.5;
-export const FAST_SCATTER_WEBGPU_MAX_RENDERED_POINTS_PER_SUBPLOT = 1_000_000;
-const STREAMING_PREVIEW_POINTS_PER_SUBPLOT = 25_000;
-// Ten representative previews per second leave ample GPU time for cached
-// pointer interaction and buffer uploads while still making stream growth
-// visibly continuous. Interaction frames remain animation-frame driven.
+/** The same while frames follow a view that keeps moving. They show it again before long. */
+const MOVING_OVERSCAN = 1.25;
+/** Frames that take longer do not follow a moving view, but wait until they are needed. */
+const MAX_FOLLOWING_FRAME_MS = 150;
+/** A view keeps moving when the next one comes within this time. */
+const MOVING_INTERVAL_MS = 100;
+// Ten frames per second leave GPU time for interactions and uploads while a stream grows.
 const STREAMING_PREVIEW_INTERVAL_MS = 100;
-const OVERVIEW_REPRESENTATIVE_BLOCK_SIZE = 4_096;
 const PLOT_UNIFORM_SCRATCH = new ArrayBuffer(PLOT_UNIFORM_BYTES);
 const COMPOSITE_UNIFORM_SCRATCH = new Float32Array(
   UNIFORM_BYTES / Float32Array.BYTES_PER_ELEMENT,
 );
 
-function calculateWebgpuBufferRequirements(
-  columns: FastScatterPointColumns,
-  hasPackedStyles: boolean,
-  pointCapacity = columns.x.length,
-): { requiredBufferSize: number; requiredStorageBufferBindingSize: number } {
-  const hasPerPointStyles = hasPackedStyles || columns.color !== undefined ||
-    columns.opacity !== undefined || columns.rotation !== undefined ||
-    columns.shape !== undefined || columns.size !== undefined;
-  const coordinateBytes = Float32Array.BYTES_PER_ELEMENT * pointCapacity;
-  const styleBytes = hasPerPointStyles
-    ? STYLE_STRIDE_BYTES * pointCapacity
-    : STYLE_STRIDE_BYTES;
-  const styleAllocationBytes = styleBytes > 128 * 1024 * 1024
-    ? Math.ceil(styleBytes / (STYLE_STRIDE_BYTES * 2)) * STYLE_STRIDE_BYTES
-    : styleBytes;
-  return {
-    requiredBufferSize: Math.max(styleAllocationBytes, coordinateBytes),
-    requiredStorageBufferBindingSize: Math.max(
-      coordinateBytes,
-      hasPerPointStyles ? Math.min(styleBytes, 128 * 1024 * 1024) : STYLE_STRIDE_BYTES,
-    ),
-  };
+function calculateWebgpuBufferRequirements(pointCapacity: number): { requiredBufferSize: number; requiredStorageBufferBindingSize: number } {
+  // Every column takes at most four bytes per row.
+  const bytes = Math.max(EMPTY_BUFFER_BYTES, pointCapacity * 4);
+  return { requiredBufferSize: bytes, requiredStorageBufferBindingSize: bytes };
 }
 
-interface CachedFrameSnapshot {
-  viewport: FastScatterViewport;
+/** A frame with all points. It can take several turns of the GPU. */
+interface ExactFrame {
+  encoder: GPUCommandEncoder;
+  /** Marks of the commands that the GPU does not have yet. */
+  marks: number;
+  readonly markKind: MarkKind;
+  /** Whether the view has moved on since the frame began. */
+  isBehind: boolean;
+  readonly overscan: number;
+  /** The time that the GPU may take at once. */
+  readonly sliceMs: number;
+  timing?: WebgpuTimestampFrame | null;
+  /** Marks of the step that `steps` adds next. */
+  nextMarks: number;
+  /** Yields the marks of the next step before it adds the commands. */
+  readonly steps: Generator<number, void, undefined>;
+  readonly viewport: FastScatterViewport;
 }
+
+type MarkKind = 'bubble' | 'row';
+
+/** How long the GPU takes for one of them. Learned from the frames of all plots. */
+const msPerMark: Record<MarkKind, number> = { bubble: 2e-5, row: 4e-6 };
+const MARK_LIMITS = {
+  bubble: { max: 1.5e-4, min: 1e-6 }, row: { max: 1e-4, min: 1e-7 },
+} as const satisfies Record<MarkKind, { readonly max: number; readonly min: number }>;
+/** Other costs hide the one of the marks in shorter frames. */
+const MIN_LEARNED_MARKS: Record<MarkKind, number> = { bubble: 32_768, row: 1_000_000 };
+
+function learnMarkDuration(kind: MarkKind, durationMs: number, count: number): void {
+  if (count < MIN_LEARNED_MARKS[kind]) return;
+  const { max, min } = MARK_LIMITS[kind];
+  msPerMark[kind] += (Math.min(max, Math.max(min, durationMs / count)) - msPerMark[kind]) / 2;
+}
+
+/** Rows for the GPU at once, so that they take about this long. */
+const getMaxPhaseRows = (sliceMs: number) => Math.round(Math.min(MAX_PHASE_ROWS, Math.max(MAX_PHASE_ROWS / 16, sliceMs / msPerMark.row)));
+const getMaxBubbles = (sliceMs: number) => Math.max(MIN_LEARNED_MARKS.bubble, Math.floor(sliceMs / msPerMark.bubble));
+
+interface CachedFrameSnapshot {
+  readonly overscan: number;
+  /** Where the plots are in the texture. */
+  readonly rects: readonly DeviceRect[];
+  /** What these rects show, with their margins. */
+  readonly viewport: FastScatterViewport;
+}
+
+type DeviceRect = ReturnType<typeof rectToDevicePixels>;
 
 export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   readonly interactive: Promise<void>;
   readonly ready: Promise<void>;
   private aggregateDirty = true;
-  private aggregateVisualDirty = true;
+  private aggregateVisualDirty = false;
+  private aggregatedMode: 'bubble' | 'heatmap' | null = null;
+  /** The layout that the shown counts belong to, or null before the first ones. */
+  private shownRects: readonly FastScatterPlotRect[] | null = null;
+  /** Whether the bubbles are those of a sample, until all rows are counted. */
+  private showsPreview = false;
   private aggregatePlots: AggregatePlotResources[] = [];
   private aggregation: FastScatterAggregationSet | null = null;
-  private aggregationBackend: 'external' | 'rust-wasm' | 'typescript' = 'typescript';
+  private aggregationBackend: 'external' | 'typescript' = 'typescript';
   private readonly aggregationBackendPreference: FastScatterWebgpuAggregationBackend;
   private readonly aggregationProvider = new ScatterAggregationProvider();
+  private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
+  private readonly originRun = new WorkRun<ReadonlyMap<ColumnMove, EncodedColumn>>();
+  private readonly selectionRun = new WorkRun<SelectionBits>();
   private animationFrame = 0;
+  private canceledFrameCount = 0;
+  private isMoving = false;
+  /** When the view last changed. */
+  private movedAt = -Infinity;
+  private wasGesture = false;
+  private restTimer: ReturnType<typeof setTimeout> | undefined;
+  private exactFrame: ExactFrame | null = null;
+  private releaseTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   private cacheReady = false;
   private cacheSnapshot: CachedFrameSnapshot | null = null;
   private context: LeasedWebgpuContext | null = null;
@@ -312,18 +347,19 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private interactiveFrameResolved = false;
   private inFlightCachedFrameCount = 0;
   private inFlightExactFrameCount = 0;
+  /** When the GPU last finished something of this plot. */
+  private gpuIdleAt = 0;
+  private partsInWork = 0;
   private gpu: GpuResources | null = null;
   private gpuTimer: WebgpuTimestampProfiler | null = null;
   private heightCssPx = 0;
   private lastCachedGpuMs: number | undefined;
   private lastExactGpuMs: number | undefined;
-  private lastLodPointCount = 0;
-  private lastLodPointBudget = 0;
-  private lastLodStart = 0;
-  private lastLodStride = 1;
-  private lastVisiblePointCount = 0;
+  private lastVisibleRange = { end: 0, start: 0 };
   private options: FastScatterControllerOptions;
   private pendingDraw = false;
+  /** The last frame waits to be moved until the GPU has shown an earlier view. */
+  private pendingCachedDraw = false;
   private pointCapacity: number;
   private sampleReady = false;
   private rebuildVersion = 0;
@@ -338,6 +374,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private streamingPreviewTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private nextStreamingPreviewAt = 0;
   private widthCssPx = 0;
+  /** The size that the canvas gets with the next picture. */
+  private canvasSize = { height: 0, width: 0 };
+  private hasPicture = false;
   private clientViewEvaluation: FastScatterClientViewEvaluation | null;
   private clientViewUploadBytes = 0;
   private totalSourceUploadBytes = 0;
@@ -398,9 +437,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       options.columns !== undefined && options.columns !== previous.columns;
     const rebuild =
       (!clientViewColumnUpdate && options.columns !== undefined && options.columns !== previous.columns) ||
-      (options.spec !== undefined && options.spec !== previous.spec) ||
-      (this.clientViewEvaluation === null && options.hoverIndex !== undefined &&
-        options.hoverIndex !== previous.hoverIndex);
+      (options.spec !== undefined && options.spec !== previous.spec);
     const selectionChanged =
       options.selectedSourceIndices !== undefined &&
       options.selectedSourceIndices !== previous.selectedSourceIndices;
@@ -429,7 +466,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       (options.heatmapBinSizePx !== undefined && options.heatmapBinSizePx !== previous.heatmapBinSizePx) ||
       (options.spec !== undefined && options.spec !== previous.spec) ||
       (options.visualizationMode !== undefined && options.visualizationMode !== previous.visualizationMode);
-    const aggregateVisualChanged = aggregateDataChanged ||
+    /** Counts in the background are of no use any more. */
+    const countsObsolete =
+      (options.aggregation !== undefined && options.aggregation !== previous.aggregation) ||
+      (options.columns !== undefined && options.columns !== previous.columns) ||
+      (options.spec !== undefined && options.spec !== previous.spec) ||
+      (options.visualizationMode !== undefined && options.visualizationMode !== previous.visualizationMode);
+    const aggregateVisualChanged =
+      (options.pointSizeScale !== undefined && options.pointSizeScale !== previous.pointSizeScale) ||
       (options.heatmapPalette !== undefined && options.heatmapPalette !== previous.heatmapPalette) ||
       (options.theme !== undefined && !areThemesEqual(options.theme, previous.theme) &&
         normalizeFastScatterVisualizationMode(
@@ -439,15 +483,20 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.rendererOptions.canvas.dataset.renderer =
       `webgpu-${normalizeFastScatterVisualizationMode(this.options.visualizationMode)}`;
 
+    if (selectionChanged) this.aggregationProvider.forgetSelection();
     if (aggregateDataChanged) this.aggregateDirty = true;
+    if (countsObsolete) this.aggregationRun.cancel();
     if (aggregateVisualChanged) this.aggregateVisualDirty = true;
 
     if (rebuild && this.context !== null) {
       void this.rebuildResources();
       return;
     }
-    if (selectionChanged && this.context !== null && this.gpu !== null) {
-      this.updateSelectedIndices(options.selectedSourceIndices ?? new Uint32Array(0));
+    // Points cannot wait for a selection that is still looked up.
+    const needsSelection = this.selectionRun.busy && options.visualizationMode !== undefined &&
+      options.visualizationMode !== previous.visualizationMode;
+    if ((selectionChanged || needsSelection) && this.context !== null && this.gpu !== null) {
+      this.updateSelectedIndices(this.options.selectedSourceIndices ?? new Uint32Array(0));
     }
     if (drawChanged || selectionChanged) {
       this.exactRequested = true;
@@ -494,8 +543,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       return;
     }
 
+    this.originRun.cancel();
     const grew = nextPointCapacity > gpu.pointCapacity;
     if (grew) {
+      this.cancelExactFrame();
       growGpuPointResources(
         context.device,
         gpu,
@@ -523,6 +574,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         nextX.buffer.destroy();
         return;
       }
+      this.cancelExactFrame();
+      // It would lack the new rows.
+      this.originRun.cancel();
       const previousX = gpu.x;
       gpu.x = nextX;
       gpu.sourceX = nextX;
@@ -535,7 +589,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     // draws execute after the GPU-to-GPU prefix copies on the same queue.
     this.options = { ...this.options, columns };
     this.pointCapacity = nextPointCapacity;
-    if (grew && this.options.selectedSourceIndices?.length) {
+    if ((grew || this.selectionRun.busy) && this.options.selectedSourceIndices?.length) {
       this.updateSelectedIndices(this.options.selectedSourceIndices);
     } else if (this.pendingSelectionBits) {
       // The selection was written for the reserved capacity. Only the
@@ -571,85 +625,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         columns.x.length,
       );
     }
-    if (gpu.styleMode === 0) {
-      const appendedPointCount = columns.x.length - startPoint;
-      if (packedStyles !== undefined && packedStyles.length !== appendedPointCount) {
-        throw new Error(
-          `Streamed scatter append supplied ${packedStyles.length} packed styles for ${appendedPointCount} points.`,
-        );
-      }
-      const theme = this.options.theme ?? DEFAULT_THEME;
-      const sizeTable = gpu.sourceSizeTable;
-      // Exact sizes of appended points whose size has no free size code.
-      let exactSizes: Float32Array<ArrayBuffer> | null = null;
-      const encodeSize = (offset: number, size: number): number => {
-        const code = sizeTable.encode(size);
-        if (code >= 0) return code;
-        if (gpu.styleSplitBytes === 0) {
-          exactSizes ??= new Float32Array(appendedPointCount).fill(FAST_SCATTER_WEBGPU_SIZE_FROM_CODE);
-          exactSizes[offset] = normalizeFastScatterWebgpuPointSize(size);
-        }
-        return sizeTable.nearest(size);
-      };
-      let packed: Uint32Array;
-      if (packedStyles === undefined) {
-        packed = new Uint32Array(appendedPointCount);
-        for (let index = startPoint; index < columns.x.length; index += 1) {
-          const style = packFastScatterWebgpuStyle(
-            columns,
-            index,
-            theme.defaultPointColor,
-          );
-          packed[index - startPoint] = compactStyleWords(
-            style.color,
-            style.meta,
-            encodeSize(index - startPoint, style.size),
-          );
-          gpu.maxPointSize = Math.max(gpu.maxPointSize, style.size);
-        }
-      } else {
-        if (maxPointSize === undefined) {
-          for (const word of packedStyles) {
-            gpu.maxPointSize = Math.max(gpu.maxPointSize, ((word >>> 29) & 0x7) + 1);
-          }
-        } else {
-          gpu.maxPointSize = Math.max(gpu.maxPointSize, maxPointSize);
-        }
-        if (sizeTable.identity) {
-          sizeTable.reserveIdentityCodes(packedStyles);
-          packed = packedStyles;
-        } else {
-          // The 4-byte lattice code means `code + 1` px; map it into this table.
-          packed = new Uint32Array(appendedPointCount);
-          for (let offset = 0; offset < appendedPointCount; offset += 1) {
-            const word = packedStyles[offset] ?? 0;
-            packed[offset] = ((word & 0x1fff_ffff) |
-              (encodeSize(offset, (word >>> 29) + 1) << 29)) >>> 0;
-          }
-        }
-      }
-      const appendedSizes = exactSizes as Float32Array<ArrayBuffer> | null;
-      if (appendedSizes !== null) {
-        if (gpu.sourceSizeBuffer === null) {
-          gpu.sourceSizeBuffer = createCodeOnlyPointSizeBuffer(context.device, gpu.pointCapacity);
-          gpu.sizeBuffer = gpu.sourceSizeBuffer;
-          recreatePlotBindGroups(context.device, gpu);
-        }
-        context.device.queue.writeBuffer(
-          gpu.sourceSizeBuffer,
-          startPoint * Float32Array.BYTES_PER_ELEMENT,
-          appendedSizes,
-        );
-        uploadBytes += appendedSizes.byteLength;
-      }
-      writeStyleQueueData(
-        context.device.queue,
-        gpu,
-        startPoint * STYLE_STRIDE_BYTES,
-        packed,
-      );
-      uploadBytes += packed.byteLength;
-    }
+    const appendedStyles = gpu.styles.append({ capacity: gpu.pointCapacity, columns, maxPointSize, packed: packedStyles, start: startPoint });
+    if (appendedStyles.isRebound) recreatePlotBindGroups(context.device, gpu);
+    uploadBytes += appendedStyles.bytes;
 
     gpu.xSorted = gpu.xSorted && (
       gpu.xIndexedMode !== 0 || isScatterXSorted(columns.x, startPoint)
@@ -658,7 +636,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.streamingQueuedUploadBytes += uploadBytes;
     this.aggregationProvider.reset();
     this.aggregateDirty = true;
-    this.aggregateVisualDirty = true;
     // Appending points makes the cached frame incomplete, but it does not make
     // it unsafe to transform. Keep the last completed frame available for
     // interaction while the next exact frame is queued. This is especially
@@ -720,30 +697,79 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (this.disposed) return;
     const changed = !areViewportsEqual(viewport, this.options.viewport);
     this.options = { ...this.options, viewport };
-    if (context.phase === 'commit') {
+    const mode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
+    const drawnCount = this.aggregatePlots.reduce((total, { instances }) => total + instances.count, 0);
+    if (mode === 'heatmap' || (mode === 'bubble' && drawnCount <= MAX_LIVE_BUBBLES)) {
+      // Quickly drawn at their new place, without the blur of a scaled image.
       this.aggregateDirty = true;
-      this.aggregateVisualDirty = true;
-      if (this.cacheReady) {
-        this.exactRequested = false;
-        if (this.cacheSnapshot !== null) this.drawCachedFrameImmediately();
-        this.exactRequested = true;
-      } else {
-        this.exactRequested = true;
-      }
+      this.exactRequested = true;
       this.scheduleDraw();
       return;
     }
-    if (!changed) return;
-    if (this.cacheReady) {
+    const isGesture = context.phase === 'preview';
+    if (isGesture && !changed) return;
+    this.aggregateDirty ||= !isGesture;
+    const now = performance.now();
+    // A single view at the end of a gesture or of its own does not move on.
+    this.isMoving = isGesture || (!this.wasGesture && now - this.movedAt < MOVING_INTERVAL_MS);
+    this.movedAt = now;
+    this.wasGesture = isGesture;
+    const snapshot = this.cacheReady ? this.cacheSnapshot : null;
+    if (snapshot !== null) {
+      // A stream asks for its frames itself.
+      const isRequested = this.exactRequested && !this.streamingAppendPending;
+      const canFollow = this.canFollow();
+      const canStart = canFollow && this.exactFrame === null && this.partsInWork < MAX_PARTS_IN_WORK;
+      if (canStart && this.getExpectedFrameMs() <= GESTURE_SLICE_MS) {
+        this.exactRequested = true;
+        this.drawExactFrame();
+        return;
+      }
       this.exactRequested = false;
-    } else {
-      this.exactRequested = true;
-    }
-    if (this.cacheReady && this.cacheSnapshot !== null) {
       this.drawCachedFrameImmediately();
-    } else {
-      this.scheduleDraw();
+      if (canStart) {
+        this.exactRequested = true;
+        this.drawExactFrame();
+        return;
+      }
+      if (!isRequested) {
+        if (isGesture && !canFollow) {
+          this.drawGestureFrame(snapshot);
+          return;
+        }
+        const frame = this.exactFrame;
+        if (frame !== null && this.isMoving && isCachedViewNear(viewport, frame.viewport)) {
+          // Views would cancel each other's frames for as long as they come faster than the GPU draws.
+          frame.isBehind = true;
+          return;
+        }
+      }
     }
+    this.exactRequested = true;
+    this.scheduleDraw();
+  }
+
+  /** Whether frames are quick enough to draw them all the time while the view moves. */
+  private canFollow(): boolean {
+    return this.isMoving && performance.now() - this.movedAt < MOVING_INTERVAL_MS && !this.streamingAppendPending &&
+      this.easterEggPlayback === null && normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points' &&
+      this.getExpectedFrameMs() <= MAX_FOLLOWING_FRAME_MS;
+  }
+
+  private getExpectedFrameMs(): number {
+    const { end, start } = this.lastVisibleRange;
+    return (end - start) * msPerMark.row * this.options.spec.plots.length;
+  }
+
+  /** Renews the cached frame during a gesture that has moved too far away from it. */
+  private drawGestureFrame({ overscan, viewport }: CachedFrameSnapshot): void {
+    const isPoints = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
+    if (
+      this.exactFrame !== null || this.inFlightExactFrameCount > 0 || this.streamingAppendPending ||
+      (isPoints && this.options.columns.x.length * msPerMark.row * this.options.spec.plots.length > MAX_GESTURE_FRAME_MS) ||
+      !isCachedViewOutdated(this.options.viewport, viewport, overscan)
+    ) return;
+    this.drawExactFrame(GESTURE_SLICE_MS);
   }
 
   resize(widthCssPx: number, heightCssPx: number, devicePixelRatio: number): void {
@@ -757,13 +783,21 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const height = this.heightCssPx > 0
       ? Math.max(1, Math.floor(this.heightCssPx * this.devicePixelRatio))
       : 0;
-    if (this.rendererOptions.canvas.width !== width) this.rendererOptions.canvas.width = width;
-    if (this.rendererOptions.canvas.height !== height) this.rendererOptions.canvas.height = height;
+    this.canvasSize = { height, width };
+    // A canvas that changes its size is empty, so it keeps its picture until the next one.
+    if (width === 0 || height === 0 || !this.hasPicture) this.sizeCanvas();
+    this.cancelExactFrame();
     this.cacheReady = false;
     this.aggregateDirty = true;
-    this.aggregateVisualDirty = true;
     this.exactRequested = true;
     this.scheduleDraw();
+  }
+
+  private sizeCanvas(): void {
+    const { canvas } = this.rendererOptions;
+    const { height, width } = this.canvasSize;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
   }
 
   render(): void {
@@ -774,6 +808,20 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     return this.aggregation;
   }
 
+  /** @internal Counts right away what would otherwise wait for the next frames. */
+  completeAggregation(): void {
+    const { context, gpu } = this;
+    if (this.disposed || context === null || gpu === null) return;
+    if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points') return;
+    // A hidden chart keeps the cells it showed last.
+    if (this.canvasSize.width === 0 || this.canvasSize.height === 0) return;
+    const previous = this.aggregation;
+    this.prepareAggregate(context.device, gpu, true);
+    if (this.aggregation === previous) return;
+    this.exactRequested = true;
+    this.scheduleDraw();
+  }
+
   playEasterEgg(options: FastScatterEasterEggPlaybackOptions = {}): boolean {
     if (this.disposed || this.easterEggPlayback !== null) return false;
     this.easterEggPlayback = createFastScatterEasterEggPlayback(options);
@@ -782,7 +830,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     return true;
   }
 
-  isPointRendered(pointIndex: number, plotId: string): boolean {
+  /** All plots show the same rows. */
+  isPointRendered(pointIndex: number, plotId?: string): boolean;
+  isPointRendered(pointIndex: number): boolean {
     if (
       !Number.isInteger(pointIndex) || pointIndex < 0 ||
       pointIndex >= this.options.columns.x.length
@@ -792,20 +842,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
     if (!clientRowIsActive(this.options.columns.activeMask, pointIndex)) return false;
     if (this.clientViewEvaluation !== null || !this.sampleReady) return true;
-    if (this.lastLodPointCount === 0) return false;
-    if (
-      isFastScatterWebgpuLodPoint(
-        pointIndex,
-        this.lastLodStart,
-        this.lastLodPointCount,
-        this.lastLodStride,
-      )
-    ) {
-      return true;
-    }
-    if (this.lastLodStride === 1) return false;
-    const plot = this.gpu?.plots.find((candidate) => candidate.plotId === plotId);
-    return plot !== undefined && sortedUint32ArrayIncludes(plot.overviewIndices, pointIndex);
+    const { end, start } = this.lastVisibleRange;
+    return pointIndex >= start && pointIndex < end;
   }
 
   // Subclasses can have a method of the same name.
@@ -824,7 +862,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     try {
       return await selectScatterRowsWithGpu(context.device, request, xIndexedMode === 0 ? x : {
         // Some buffer has to be bound. Row numbers above 2^24 are as exact as other stored values.
-        buffer: y.buffer, encoding: { offset: 0, scale: 1 }, storageMode: xIndexedMode === 1 ? 3 : 4,
+        get buffer() { return y.buffer; }, encoding: { offset: 0, scale: 1 }, storageMode: xIndexedMode === 1 ? 3 : 4,
       }, y, isCurrent);
     } catch {
       // Without the device, for example after it was lost, the CPU still answers.
@@ -833,34 +871,25 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 
   getDiagnostics(): FastScatterWebgpuDiagnostics {
-    const wasmDiagnostics = this.aggregationProvider.getWasmDiagnostics();
-    const wasmResidentBytes = wasmDiagnostics?.residentBytes ?? 0;
     const aggregateBytes = calculateAggregateGpuResidentBytes(this.aggregatePlots);
     const residentBytes = (this.gpu === null
       ? aggregateBytes
-      : calculateGpuResidentBytes(this.gpu) + aggregateBytes) + wasmResidentBytes;
-    const requirements = calculateWebgpuBufferRequirements(
-      this.options.columns,
-      this.rendererOptions.packedStyles !== undefined,
-      this.pointCapacity,
-    );
+      : calculateGpuResidentBytes(this.gpu) + aggregateBytes);
+    const requirements = calculateWebgpuBufferRequirements(this.pointCapacity);
     const visualizationMode = normalizeFastScatterVisualizationMode(
       this.options.visualizationMode,
     );
-    const aggregateRenderedCount = this.aggregatePlots.reduce(
-      (total, plot) => total + plot.instanceCount,
-      0,
-    );
-    const aggregateTotalCount = this.aggregation?.kind === 'bubble'
-      ? this.aggregation.totalAggregateCount
-      : this.aggregation?.kind === 'heatmap'
-        ? this.aggregation.totalPopulatedCellCount
-        : 0;
+    const { aggregation } = this;
+    const aggregateTotalCount = aggregation === null
+      ? 0
+      : aggregation.kind === 'bubble' ? aggregation.totalAggregateCount : aggregation.totalPopulatedCellCount;
+    const aggregateRenderedCount = aggregation?.kind === 'bubble'
+      ? aggregation.subplots.reduce((total, subplot) => total + subplot.aggregateCount, 0)
+      : aggregateTotalCount;
     // Older browsers have no `info`.
     const adapterInfo = this.context?.adapter.info as GPUAdapterInfo | undefined;
-    const settledExact = visualizationMode === 'points'
-      ? this.lastLodStride === 1
-      : visualizationMode === 'heatmap' || aggregateRenderedCount === aggregateTotalCount;
+    const visiblePointCount = this.lastVisibleRange.end - this.lastVisibleRange.start;
+    const settledExact = visualizationMode === 'points' || visualizationMode === 'heatmap' || aggregateRenderedCount === aggregateTotalCount;
     return {
       adapterInfo: adapterInfo && {
         architecture: adapterInfo.architecture,
@@ -871,7 +900,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       ...readWebgpuGpuInfo(this.context?.adapter),
       aggregationBackend: this.aggregationBackend,
       aggregationBackendPreference: this.aggregationBackendPreference,
-      aggregationWasm: wasmDiagnostics,
+      aggregationWasm: undefined,
       backend: 'webgpu',
       pointCount: this.options.columns.x.length,
       pointCapacity: this.pointCapacity,
@@ -882,9 +911,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       settledExact,
       settledFrameCount: this.settledFrameCount,
       settledPointCoverage: visualizationMode === 'points'
-        ? this.lastVisiblePointCount === 0
-          ? 1
-          : this.lastLodPointCount / this.lastVisiblePointCount
+        ? 1
         : aggregateTotalCount === 0
           ? 1
           : aggregateRenderedCount / aggregateTotalCount,
@@ -892,18 +919,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       lastExactGpuMs: this.lastExactGpuMs,
       lastCachedGpuMs: this.lastCachedGpuMs,
       lodPointCount: visualizationMode === 'points'
-        ? this.lastLodPointCount
+        ? Math.min(visiblePointCount, this.clientViewEvaluation?.metrics.activeRowCount ?? visiblePointCount)
         : aggregateRenderedCount,
       lodPointBudget: visualizationMode === 'points'
-        ? this.lastLodPointBudget
-        : FAST_SCATTER_WEBGPU_MAX_RENDERED_POINTS_PER_SUBPLOT * Math.max(1, this.aggregatePlots.length),
+        ? visiblePointCount
+        : MAX_BUBBLE_AGGREGATES_PER_SUBPLOT * Math.max(1, this.aggregatePlots.length),
       lodStride: visualizationMode === 'points'
-        ? this.lastLodStride
+        ? 1
         : Math.max(1, Math.ceil(aggregateTotalCount / Math.max(1, aggregateRenderedCount))),
-      overviewRepresentativeCount: visualizationMode === 'points' ? this.gpu?.plots.reduce(
-        (total, plot) => total + plot.sourceOverviewCount,
-        0,
-      ) ?? 0 : 0,
+      overviewRepresentativeCount: 0,
       uploadBytes: this.gpu?.uploadBytes ?? 0,
       cacheBytes: this.gpu === null
         ? 0
@@ -948,7 +972,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   /** Wait for work already submitted to this plot's GPU queue. */
   async waitForGpuIdle(): Promise<void> {
     await this.ready;
-    if (this.context !== null) await waitForGpuWork(this.context.device.queue);
+    // A frame in work submits its next part as soon as the GPU is idle.
+    do {
+      await this.clientViewResourceTask;
+      if (this.context !== null) await waitForGpuWork(this.context.device.queue);
+    } while (this.exactFrame !== null);
   }
 
   dispose(): void {
@@ -973,6 +1001,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       globalThis.clearTimeout(this.streamingPreviewTimer);
       this.streamingPreviewTimer = null;
     }
+    globalThis.clearTimeout(this.releaseTimer);
+    globalThis.clearTimeout(this.restTimer);
     this.destroyResources();
     this.gpuTimer?.dispose();
     this.gpuTimer = null;
@@ -985,16 +1015,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private async initialize(): Promise<void> {
     const startedAt = performance.now();
     try {
-      const columns = this.options.columns;
-      const hasPerPointStyles = this.rendererOptions.packedStyles !== undefined ||
-        columns.color !== undefined || columns.opacity !== undefined ||
-        columns.rotation !== undefined || columns.shape !== undefined ||
-        columns.size !== undefined;
-      const requirements = calculateWebgpuBufferRequirements(
-        columns,
-        hasPerPointStyles,
-        this.pointCapacity,
-      );
+      const requirements = calculateWebgpuBufferRequirements(this.pointCapacity);
       const context = await leaseWebgpuContext({
         canvas: this.rendererOptions.canvas,
         onDeviceLost: (info) => this.handleDeviceLost(info),
@@ -1060,10 +1081,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       context,
       columns,
       spec,
-      this.options.theme,
       this.rendererOptions.indexedStyle === true,
       this.rendererOptions.packedStyles,
-      this.options.hoverIndex,
       this.pointCapacity,
       this.rendererOptions.dataDomain,
       this.clientViewEvaluation !== null,
@@ -1077,14 +1096,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
     this.totalSourceUploadBytes += next.uploadBytes;
     this.sourceBufferBuildCount += 1;
+    this.originRun.cancel();
     this.gpu = next;
     this.builtVersion = version;
     if (this.clientViewEvaluation !== null) {
       await this.applyClientViewResources();
       if (this.disposed || version !== this.rebuildVersion) return;
     }
+    this.deleteAggregateResources();
     this.aggregateDirty = true;
-    this.aggregateVisualDirty = true;
     this.cacheReady = false;
     this.cacheSnapshot = null;
     this.sampleReady = false;
@@ -1099,8 +1119,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         backend: 'webgpu',
         compactSelectionOverlay: true,
         precisionEncoding: 'normalized-f32',
-        styleMode: next.styleMode === 2 ? 'indexed' : next.styleMode === 1 ? 'constant' : 'columns',
-        styleStrideBytes: STYLE_STRIDE_BYTES,
+        styleMode: next.styles.mode,
+        styleStrideBytes: next.styles.byteLength / Math.max(1, next.pointCapacity),
         uploadBytes: next.uploadBytes,
         xSorted: next.xSorted,
       }),
@@ -1115,11 +1135,26 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const task = Promise.resolve().then(async () => {
       while (!this.disposed && this.gpu !== null && this.clientViewEvaluation !== null &&
         this.gpu.clientViewAppliedEvaluation !== this.clientViewEvaluation) {
+        // During a brush in a linked chart, each picture is finished before the next one takes the latest rows.
+        if (this.exactFrame !== null && this.followsBrush(this.clientViewEvaluation)) {
+          await waitForGpuWork(this.context!.device.queue);
+          continue;
+        }
         await this.materializeClientViewResources(this.clientViewEvaluation);
       }
     }).finally(() => { this.clientViewResourceTask = null; });
     this.clientViewResourceTask = task;
     return task;
+  }
+
+  /** Whether only the rows change, and the last picture can stay until the next one is ready. */
+  private followsBrush({ activeMask, renderColumns, sourceStyleMode, styles }: FastScatterClientViewEvaluation): boolean {
+    const shown = this.gpu?.clientViewAppliedEvaluation;
+    return this.cacheReady && shown != null && isPreviewRowMask(activeMask) &&
+      normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points' &&
+      shown.styles === styles && shown.sourceStyleMode === sourceStyleMode && shown.renderColumns.color === renderColumns.color &&
+      shown.renderColumns.x === renderColumns.x &&
+      Object.keys(renderColumns.y).every((key) => shown.renderColumns.y[key] === renderColumns.y[key]);
   }
 
   private async materializeClientViewResources(
@@ -1130,97 +1165,51 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (context === null || gpu === null || this.disposed) return;
     if (this.clientViewEvaluation !== evaluation) return;
     const startedAt = performance.now();
-    const nextBuffers = new Set<GPUBuffer>();
     const previous = gpu.clientViewAppliedEvaluation;
+    const { transformedX, transformedYKeys } = evaluation;
     const sameMask = previous?.activeMask === evaluation.activeMask;
-    const sameIndices = sameMask && previous?.renderColumns.x === evaluation.renderColumns.x &&
-      previous.renderColumns.xOrder === evaluation.renderColumns.xOrder;
-    const drawIndices = sameIndices ? gpu.clientViewDrawIndices : createClientViewDrawIndices(evaluation);
+    const followsBrush = this.followsBrush(evaluation);
     let viewUploadBytes = sameMask ? 0 : evaluation.activeMask.byteLength;
     let committed = false;
+    let computedStyles: ScatterPointStyles | null = null;
+    // Plots keep their columns while the coordinates stay the same. An origin can
+    // move until the commit, so nothing before it may hold on to their buffers.
+    const keepsX = transformedX ? previous?.renderColumns.x === evaluation.renderColumns.x : previous?.transformedX !== true;
+    const keepsY = ({ yKey }: PlotResources) => transformedYKeys.has(yKey)
+      ? previous?.renderColumns.y[yKey] === evaluation.renderColumns.y[yKey]
+      : previous?.transformedYKeys.has(yKey) !== true;
+    const created: EncodedColumn[] = [];
+    const createColumn = async (values: ArrayLike<number>, name: string) => {
+      const column = await createEncodedColumn(
+        context.device, values, `m-scatter-webgpu/client-view/${name}`, gpu.pointCapacity,
+      );
+      created.push(column);
+      viewUploadBytes += column.byteLength;
+      return column;
+    };
     try {
-      const reuseX = previous?.renderColumns.x === evaluation.renderColumns.x;
-      const nextX = reuseX ? gpu.x : evaluation.transformedX
-        ? await createEncodedColumn(
-            context.device,
-            evaluation.renderColumns.x,
-            'm-scatter-webgpu/client-view/x',
-            gpu.pointCapacity,
-          )
-        : gpu.sourceX;
-      if (nextX !== gpu.sourceX) nextBuffers.add(nextX.buffer);
-      if (!reuseX && evaluation.transformedX) viewUploadBytes += nextX.byteLength;
-
+      const nextX = transformedX && !keepsX ? await createColumn(evaluation.renderColumns.x, 'x') : gpu.sourceX;
       const nextYByKey = new Map<string, EncodedColumn>();
       for (const plot of gpu.plots) {
-        if (nextYByKey.has(plot.yKey)) continue;
-        if (!evaluation.transformedYKeys.has(plot.yKey)) {
-          nextYByKey.set(plot.yKey, plot.sourceY);
-          continue;
-        }
         const values = evaluation.renderColumns.y[plot.yKey];
-        if (values === undefined) continue;
-        const reuseY = previous?.renderColumns.y[plot.yKey] === values;
-        const column = reuseY ? plot.y : await createEncodedColumn(
-          context.device,
-          values,
-          `m-scatter-webgpu/client-view/y/${plot.yKey}`,
-          gpu.pointCapacity,
-        );
-        nextYByKey.set(plot.yKey, column);
-        nextBuffers.add(column.buffer);
-        if (!reuseY) viewUploadBytes += column.byteLength;
+        if (keepsY(plot) || nextYByKey.has(plot.yKey) || !transformedYKeys.has(plot.yKey) || values === undefined) continue;
+        nextYByKey.set(plot.yKey, await createColumn(values, `y/${plot.yKey}`));
       }
 
-      const defaultColor = packRgba8((this.options.theme ?? DEFAULT_THEME).defaultPointColor);
-      const reuseStyles = gpu.clientViewDefaultColor === defaultColor && previous?.styles === evaluation.styles &&
-        previous?.sourceStyleMode === evaluation.sourceStyleMode &&
+      const reuseStyles = previous?.styles === evaluation.styles && previous?.sourceStyleMode === evaluation.sourceStyleMode &&
         previous?.renderColumns.color === evaluation.renderColumns.color;
-      const hasComputedStyles = Object.values(evaluation.styles)
-        .some((channel) => channel !== undefined);
-      const fallbackChanged = evaluation.renderColumns.color === undefined &&
-        this.rendererOptions.packedStyles === undefined && gpu.sourceDefaultColor !== defaultColor;
-      const stylesChanged = evaluation.sourceStyleMode === 'ignore' || hasComputedStyles || fallbackChanged;
-      const pagedPackedStyles = this.rendererOptions.packedStyles !== undefined &&
-        !('data' in this.rendererOptions.packedStyles);
-      const nextStyles = !reuseStyles && stylesChanged
-        ? evaluation.sourceStyleMode === 'preserve' && hasComputedStyles && pagedPackedStyles
-          ? await createComposedClientStyleBuffer(
-              context,
-              gpu,
-              evaluation,
-              this.options.theme ?? DEFAULT_THEME,
-            )
-          : await createStyleBuffer(
-              context.device,
-              evaluation.renderColumns,
-              this.options.theme ?? DEFAULT_THEME,
-              undefined,
-              gpu.pointCapacity,
-              true,
-            )
-        : null;
-      const styleBuffers = reuseStyles ? gpu.clientViewStyleBuffers : new Set<GPUBuffer>();
-      if (nextStyles !== null) {
-        styleBuffers.add(nextStyles.buffer);
-        styleBuffers.add(nextStyles.bufferHigh);
-        for (const buffer of nextStyles.auxiliaryBuffers ?? []) styleBuffers.add(buffer);
-        if (nextStyles.sizeBuffer !== null) styleBuffers.add(nextStyles.sizeBuffer);
-        nextBuffers.add(nextStyles.buffer);
-        nextBuffers.add(nextStyles.bufferHigh);
-        if (nextStyles.auxiliaryBuffers !== undefined) {
-          for (const buffer of nextStyles.auxiliaryBuffers) nextBuffers.add(buffer);
-          viewUploadBytes += nextStyles.uploadBytes ?? nextStyles.byteLength;
+      const hasComputedStyles = Object.values(evaluation.styles).some((channel) => channel !== undefined);
+      if (!reuseStyles && (evaluation.sourceStyleMode === 'ignore' || hasComputedStyles)) {
+        const { packedStyles } = this.rendererOptions;
+        if (evaluation.sourceStyleMode === 'preserve' && packedStyles !== undefined && !('data' in packedStyles)) {
+          const composed = await ScatterPointStyles.compose(gpu.sourceStyles, evaluation);
+          computedStyles = composed.styles;
+          viewUploadBytes += composed.uploadBytes;
         } else {
-          viewUploadBytes += nextStyles.byteLength + (nextStyles.sizeBuffer?.size ?? 0);
+          computedStyles = await ScatterPointStyles.fromColumns(context.device, evaluation.renderColumns, gpu.pointCapacity);
+          viewUploadBytes += computedStyles.byteLength;
         }
       }
-      for (const buffer of styleBuffers) nextBuffers.add(buffer);
-      const drawIndexBuffer = sameIndices && gpu.clientViewIndexBuffer !== null
-        ? gpu.clientViewIndexBuffer
-        : createStaticIndexBuffer(context.device, drawIndices, 'm-scatter-webgpu/client-view-draw-indices');
-      if (!sameIndices) viewUploadBytes += drawIndices.byteLength;
-      nextBuffers.add(drawIndexBuffer);
       if (this.disposed || this.gpu !== gpu || this.clientViewEvaluation !== evaluation) return;
 
       if (!sameMask) context.device.queue.writeBuffer(
@@ -1230,57 +1219,37 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         evaluation.activeMask.byteOffset,
         evaluation.activeMask.byteLength,
       );
-      if (gpu.clientIndexedStyle && !reuseStyles) {
-        const masks = Uint32Array.from({ length: evaluation.metrics.rowCount }, (_, row) =>
-          evaluation.sourceStyleMode === 'ignore' ? 0xffff_ffff : createFastScatterWebgpuClientStyleMask(evaluation.styles, row));
-        if (masks.byteLength > 0) context.device.queue.writeBuffer(gpu.visibleBuffer, gpu.visibleMaskWords * 4, masks);
-        viewUploadBytes += masks.byteLength;
-      }
-      const previousBuffers = gpu.clientViewBuffers;
-      gpu.clientViewBuffers = nextBuffers;
-      gpu.clientViewDrawIndices = drawIndices;
-      gpu.clientViewIndexBuffer = drawIndexBuffer;
-      gpu.clientViewStyleBuffers = styleBuffers;
+      this.cancelExactFrame();
+      const keepsCoordinates = keepsX && gpu.plots.every(keepsY);
+      if (!keepsCoordinates) this.originRun.cancel();
       gpu.clientViewAppliedEvaluation = evaluation;
-      gpu.clientViewDefaultColor = defaultColor;
-      gpu.x = nextX;
+      if (!keepsX) gpu.x = nextX;
       gpu.xIndexedMode = 0;
       gpu.xSorted = isScatterXSorted(evaluation.renderColumns.x);
-      for (const plot of gpu.plots) {
-        plot.overviewBuffer = drawIndexBuffer;
-        plot.overviewCount = drawIndices.length;
-        plot.overviewIndices = drawIndices;
-        plot.y = nextYByKey.get(plot.yKey) ?? plot.sourceY;
-      }
-      if (!reuseStyles) {
-        gpu.styleBuffer = nextStyles?.buffer ?? gpu.sourceStyleBuffer;
-        gpu.styleBufferHigh = nextStyles?.bufferHigh ?? gpu.sourceStyleBufferHigh;
-        gpu.styleByteLength = nextStyles?.byteLength ?? gpu.sourceStyleByteLength;
-        gpu.styleMode = nextStyles === null ? gpu.sourceStyleMode : 0;
-        gpu.styleSplitBytes = nextStyles?.splitBytes ?? gpu.sourceStyleSplitBytes;
-        gpu.maxPointSize = nextStyles?.maxPointSize ?? gpu.sourceMaxPointSize;
-        gpu.sizeBuffer = nextStyles === null ? gpu.sourceSizeBuffer : nextStyles.sizeBuffer;
-        gpu.sizeTable = nextStyles?.sizeTable ?? gpu.sourceSizeTable;
-      }
+      for (const plot of gpu.plots) if (!keepsY(plot)) plot.y = nextYByKey.get(plot.yKey) ?? plot.sourceY;
+      const previousBuffers = gpu.clientViewBuffers;
+      gpu.clientViewBuffers = new Set([
+        ...(gpu.x === gpu.sourceX ? [] : [gpu.x.buffer]),
+        ...gpu.plots.filter(({ sourceY, y }) => y !== sourceY).map(({ y }) => y.buffer),
+      ]);
+      const previousStyles = gpu.styles;
+      if (!reuseStyles) gpu.styles = computedStyles ?? gpu.sourceStyles;
       recreatePlotBindGroups(context.device, gpu);
       committed = true;
       for (const buffer of previousBuffers) {
-        if (!nextBuffers.has(buffer)) buffer.destroy();
+        if (!gpu.clientViewBuffers.has(buffer)) buffer.destroy();
       }
+      if (previousStyles !== gpu.styles && previousStyles !== gpu.sourceStyles) previousStyles.destroy();
 
       this.clientViewUploadBytes = viewUploadBytes;
       gpu.uploadBytes += viewUploadBytes;
-      const sameCoordinates = previous?.renderColumns.x === evaluation.renderColumns.x &&
-        Object.keys(evaluation.renderColumns.y).every((key) => previous.renderColumns.y[key] === evaluation.renderColumns.y[key]);
-      if (sameCoordinates) {
-        if (!sameMask) this.aggregationProvider.updateActiveMask(evaluation.activeMask);
-      } else {
-        this.aggregationProvider.reset();
-      }
+      if (!keepsCoordinates || !sameMask) this.aggregationProvider.reset();
+      this.aggregationRun.cancel();
       this.aggregateDirty = true;
-      this.aggregateVisualDirty = true;
-      this.cacheReady = false;
-      this.cacheSnapshot = null;
+      if (!followsBrush) {
+        this.cacheReady = false;
+        this.cacheSnapshot = null;
+      }
       this.sampleReady = false;
       this.exactRequested = true;
       this.emitMetrics({
@@ -1301,30 +1270,54 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.scheduleDraw();
     } finally {
       if (!committed) {
-        for (const buffer of nextBuffers) {
-          if (!gpu.clientViewBuffers.has(buffer)) buffer.destroy();
-        }
+        computedStyles?.destroy();
+        for (const { buffer } of created) buffer.destroy();
       }
     }
   }
 
   private updateSelectedIndices(sourceIndices: Uint32Array): void {
-    const context = this.context;
-    const gpu = this.gpu;
-    if (context === null || gpu === null) return;
+    const { gpu } = this;
+    if (this.context === null || gpu === null) return;
     const startedAt = performance.now();
-    const { x, sourceIndex } = this.options.columns;
-    const { bitset: upload, count, pending } = sourceIndices.length === 0
-      ? { bitset: sourceIndices, count: 0, pending: false }
-      : materializeSelection(
-          sourceIndices, x.length, gpu.identitySourceOrder ? undefined : sourceIndex,
-          gpu.inverseSourceIndex, gpu.identitySourceOrder ? gpu.pointCapacity : x.length,
-        );
+    const { columns } = this.options;
+    const { x, sourceIndex } = columns;
+    let selection: SelectionBits | null;
+    if (sourceIndices.length === 0) {
+      this.selectionRun.cancel();
+      selection = { bitset: sourceIndices, count: 0, pending: false };
+    } else if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points') {
+      this.selectionRun.cancel();
+      selection = createSelectionBits(
+        sourceIndices, x.length, gpu.identitySourceOrder ? undefined : sourceIndex,
+        gpu.inverseSourceIndex, gpu.identitySourceOrder ? gpu.pointCapacity : x.length,
+      );
+    } else {
+      // Heat maps and bubbles show the selection in their counts, which look for the same rows.
+      const work = gpu.identitySourceOrder && gpu.pointCapacity > x.length
+        ? createSelectionBitsInSteps(sourceIndices, x.length, undefined, undefined, gpu.pointCapacity)
+        : this.aggregationProvider.findSelectedRows(sourceIndices, columns);
+      selection = this.selectionRun.start(work, (found) => {
+        if (this.gpu !== gpu) return;
+        this.showSelection(found, startedAt);
+        this.exactRequested = true;
+        this.scheduleDraw();
+      });
+    }
+    if (selection !== null) this.showSelection(selection, startedAt);
+    this.exactRequested = true;
+    this.scheduleDraw();
+  }
+
+  private showSelection({ bitset: upload, count, pending }: SelectionBits, startedAt: number): void {
+    const { context, gpu } = this;
+    if (context === null || gpu === null) return;
     this.pendingSelectionBits = pending ? upload : undefined;
     const dense = count > 0;
     const requiredCapacity = Math.max(1, nextPowerOfTwo(upload.length));
     let bufferChanged = false;
     if (requiredCapacity > gpu.selectedCapacity) {
+      this.cancelExactFrame();
       gpu.selectedBuffer.destroy();
       gpu.selectedBuffer = context.device.createBuffer({
         label: 'm-scatter-webgpu/selected-bitset',
@@ -1360,8 +1353,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         uploadBytes: upload.byteLength,
       }),
     });
-    this.exactRequested = true;
-    this.scheduleDraw();
   }
 
   private scheduleDraw(): void {
@@ -1381,166 +1372,209 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.scheduleDraw();
       return;
     }
-    if (this.animationFrame !== 0) {
-      globalThis.cancelAnimationFrame(this.animationFrame);
-      this.animationFrame = 0;
-      this.coalescedFrameCount += 1;
-    }
+    this.cancelAnimationFrame();
     this.drawCachedFrame();
+  }
+
+  private cancelAnimationFrame(): void {
+    if (this.animationFrame === 0) return;
+    globalThis.cancelAnimationFrame(this.animationFrame);
+    this.animationFrame = 0;
+    this.coalescedFrameCount += 1;
   }
 
   private drawFrame(): void {
     const cachedFrame = !this.exactRequested && this.cacheReady && this.cacheSnapshot !== null;
-    if (!cachedFrame && this.inFlightExactFrameCount >= 1) {
+    if (!cachedFrame && (this.canFollow() ? this.partsInWork >= MAX_PARTS_IN_WORK : this.inFlightExactFrameCount >= 1)) {
       this.coalescedFrameCount += 1;
-      // A preview requested while another streaming preview is still running
-      // is already stale. Drop it instead of turning `pendingDraw` into a
-      // continuous GPU loop. `finishDataAppend` clears the streaming flag, so
-      // the final static-equivalent frame is still guaranteed to run next.
-      if (!this.streamingAppendPending) this.pendingDraw = true;
+      this.pendingDraw = true;
       return;
     }
     if (cachedFrame) {
       this.drawCachedFrame();
       return;
     }
-    this.drawExactFrame();
+    this.drawExactFrame(this.cacheReady && (this.isMoving || isPreviewRowMask(this.options.columns.activeMask)) ? GESTURE_SLICE_MS : EXACT_SLICE_MS);
   }
 
-  private drawExactFrame(): void {
+  private drawExactFrame(sliceMs = EXACT_SLICE_MS): void {
     const context = this.context;
     const gpu = this.gpu;
     if (this.clientViewEvaluation !== null &&
       gpu?.clientViewAppliedEvaluation !== this.clientViewEvaluation) return;
-    const canvas = this.rendererOptions.canvas;
+    const canvas = this.canvasSize;
     if (
       this.disposed || context === null || gpu === null ||
       canvas.width <= 0 || canvas.height <= 0 ||
       this.widthCssPx <= 0 || this.heightCssPx <= 0
     ) return;
 
+    this.cancelExactFrame();
+    this.cancelAnimationFrame();
+    this.exactRequested = false;
+    // The canvas keeps what it shows until the first counts are there.
+    if (!this.prepareAggregate(context.device, gpu)) return;
+    this.sharpenPositions(context.device, gpu);
+    const visualizationMode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
+    const isPoints = visualizationMode === 'points';
+    const isFollowing = this.canFollow();
+    const frame: ExactFrame = {
+      encoder: context.device.createCommandEncoder({ label: 'm-scatter-webgpu/frame' }),
+      isBehind: false,
+      markKind: visualizationMode === 'bubble' ? 'bubble' : 'row',
+      marks: 0,
+      nextMarks: 0,
+      // The other modes count only the rows in view.
+      overscan: !isPoints ? 1 : isFollowing ? MOVING_OVERSCAN : INTERACTION_CACHE_OVERSCAN,
+      sliceMs: isFollowing ? GESTURE_SLICE_MS : sliceMs,
+      steps: this.encodeExactFrame(() => frame, context, gpu),
+      viewport: this.options.viewport,
+    };
+    this.exactFrame = frame;
+    this.continueExactFrame(context, frame);
+  }
+
+  /** Moves the origin of columns that are too coarse for this view. Many rows take several frames. */
+  private sharpenPositions(device: GPUDevice, gpu: GpuResources): void {
+    if (this.originRun.busy || normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points') return;
+    const canvas = this.canvasSize;
+    const { viewport } = this.options;
+    const users: ColumnUser[] = [];
+    const add = (column: EncodedColumn, range: FastScatterRange | undefined, sizePx: number, plot?: PlotResources) => {
+      if (range === undefined || column.values === undefined || column.storageMode !== 0) return;
+      users.push({ column, origin: column.encoding.offset, plot, range, sizePx });
+    };
+    if (gpu.xIndexedMode === 0) add(gpu.x, viewport.x, canvas.width);
+    for (const plot of gpu.plots) add(plot.y, viewport.yByPlot[plot.plotId], canvas.height, plot);
+    const moves = findOriginMoves<EncodedColumn, ColumnUser>(users);
+    if (moves.length === 0) return;
+    const move = (moved: ReadonlyMap<ColumnMove, EncodedColumn>) => {
+      this.cancelExactFrame();
+      const previous = new Set(gpu.plots.map(({ y }) => y));
+      for (const [{ column, isReplaced, users }, next] of moved) {
+        if (isReplaced) {
+          if (gpu.clientViewBuffers.delete(column.buffer)) gpu.clientViewBuffers.add(next.buffer);
+          releaseEncodedColumn({ ...column });
+          Object.assign(column, next);
+          continue;
+        }
+        gpu.clientViewBuffers.add(next.buffer);
+        for (const { plot } of users) plot!.y = next;
+      }
+      for (const { sourceY, y } of gpu.plots) for (const column of [sourceY, y]) previous.delete(column);
+      for (const column of previous) {
+        gpu.clientViewBuffers.delete(column.buffer);
+        releaseEncodedColumn(column);
+      }
+      recreatePlotBindGroups(device, gpu);
+    };
+    const work = moveColumns(device, moves, gpu.pointCapacity);
+    const moved = this.originRun.start(work, (result) => {
+      move(result);
+      this.exactRequested = true;
+      this.scheduleDraw();
+    });
+    if (moved !== null) move(moved);
+  }
+
+  /** Buffers and textures of the frame may change after this. */
+  private cancelExactFrame(): void {
+    const frame = this.exactFrame;
+    if (frame === null) return;
+    this.exactFrame = null;
+    this.canceledFrameCount += 1;
+    frame.timing?.cancel?.();
+  }
+
+  /** Hands the steps of a frame to the GPU, as many at once as it finishes in a short time. */
+  private continueExactFrame(context: LeasedWebgpuContext, frame: ExactFrame): void {
+    // Without a cached frame there is nothing to show in between.
+    const canWait = this.cacheReady && this.canceledFrameCount < MAX_CANCELED_FRAMES;
+    while (!canWait || this.partsInWork < MAX_PARTS_IN_WORK) {
+      do {
+        frame.marks += frame.nextMarks;
+        const step = frame.steps.next();
+        if (step.done === true) return;
+        frame.nextMarks = step.value;
+      } while (frame.marks === 0 || (frame.marks + frame.nextMarks) * msPerMark[frame.markKind] <= frame.sliceMs);
+      this.submitExactFrame(context, frame);
+      this.watchPart(context, frame);
+      frame.marks = 0;
+    }
+  }
+
+  /** Learns how long the GPU takes for these marks, and gives it more work after that. */
+  private watchPart(context: LeasedWebgpuContext, { markKind, marks }: ExactFrame, onDone?: () => void): void {
+    const submittedAt = performance.now();
+    this.partsInWork += 1;
+    void waitForGpuWork(context.device.queue).then(() => {
+      const now = performance.now();
+      learnMarkDuration(markKind, now - Math.max(submittedAt, this.gpuIdleAt), marks);
+      this.gpuIdleAt = now;
+    }, () => undefined).then(() => {
+      this.partsInWork -= 1;
+      if (this.disposed) return;
+      onDone?.();
+      const frame = this.exactFrame;
+      if (frame !== null) this.continueExactFrame(context, frame);
+      else if (this.exactRequested && this.canFollow()) this.drawExactFrame();
+    });
+  }
+
+  private submitExactFrame(context: LeasedWebgpuContext, frame: ExactFrame): void {
+    context.device.queue.submit([frame.encoder.finish()]);
+    frame.encoder = context.device.createCommandEncoder({ label: 'm-scatter-webgpu/frame' });
+  }
+
+  private *encodeExactFrame(
+    getFrame: () => ExactFrame, context: LeasedWebgpuContext, gpu: GpuResources,
+  ): Generator<number, void, undefined> {
+    const frame = getFrame();
+    const { options } = this;
+    const canvas = this.canvasSize;
     const startedAt = performance.now();
     this.ensureCacheTexture(context.device, context.format, gpu, canvas.width, canvas.height);
-    const theme = this.options.theme ?? DEFAULT_THEME;
-    const layout = createFastScatterLayout(this.options.spec, {
-      focusedPlotId: this.options.focusedPlotId,
+    const theme = options.theme ?? DEFAULT_THEME;
+    const layout = createFastScatterLayout(options.spec, {
+      focusedPlotId: options.focusedPlotId,
       heightCssPx: this.heightCssPx,
-      navigatorCssPx: this.options.navigatorCssPx,
+      navigatorCssPx: options.navigatorCssPx,
       widthCssPx: this.widthCssPx,
     });
     const displayRenderPlan = layout.plotRects.map((rect) =>
       rectToDevicePixels(rect, this.devicePixelRatio)
     );
-    const cacheScaleX = gpu.cacheWidth / canvas.width;
-    const cacheScaleY = gpu.cacheHeight / canvas.height;
-    const renderPlan = displayRenderPlan.map((rect) =>
-      scaleDeviceRect(rect, cacheScaleX, cacheScaleY)
-    );
+    const renderPlan = displayRenderPlan.map((rect) => addMargins(rect, frame.overscan));
     const easterEggFrame = this.createEasterEggFrame(gpu);
-    const renderViewport = createOverscanViewport(
-      this.options.viewport,
-      cacheScaleX,
-      cacheScaleY,
-    );
+    const renderViewport = addViewportMargins(options.viewport, displayRenderPlan, renderPlan);
     const visualizationMode = normalizeFastScatterVisualizationMode(
-      this.options.visualizationMode,
+      options.visualizationMode,
     );
-    const frameViewport = visualizationMode === 'points'
-      ? renderViewport
-      : this.options.viewport;
-    if (visualizationMode === 'points') {
-      this.deleteAggregateResources();
-      this.aggregationProvider.reset();
-      this.aggregationBackend = 'typescript';
-      this.aggregateDirty = true;
-      this.aggregateVisualDirty = true;
-    } else {
-      this.ensureAggregateResources(layout.plotRects, visualizationMode);
-    }
     const frameAggregation = this.aggregation;
-    const aggregateResidentBytes = calculateAggregateGpuResidentBytes(this.aggregatePlots) +
-      (this.aggregationProvider.getWasmDiagnostics()?.residentBytes ?? 0);
-    const totalPlotArea = displayRenderPlan.reduce(
-      (total, rect) => total + rect.widthCssPx * rect.heightCssPx,
-      0,
-    );
-    // Interaction columns intentionally contain NaN Y values for filtered-out
-    // rows. GPU draw culling uses the resident/render coordinates plus an
-    // X-ordered active-index buffer so sparse client filters receive the full
-    // LOD budget instead of being sampled accidentally by source-row stride.
-    const drawColumns = gpu.clientViewAppliedEvaluation?.renderColumns ?? this.options.columns;
-    const clientViewDraw = this.clientViewEvaluation !== null;
-    if (clientViewDraw && gpu.clientViewAppliedEvaluation !== this.clientViewEvaluation) return;
-    const unpaddedVisibleRange = clientViewDraw
-      ? resolveIndexedVisibleRange(drawColumns.x, gpu.clientViewDrawIndices, renderViewport.x)
-      : resolveVisibleRange(drawColumns, renderViewport.x, gpu.xSorted);
+    const aggregateResidentBytes = calculateAggregateGpuResidentBytes(this.aggregatePlots);
+    const drawColumns = gpu.clientViewAppliedEvaluation?.renderColumns ?? options.columns;
     const overview = visualizationMode === 'points' && !this.streamingAppendPending
       ? resolveScatterDensityOverview(
-          this.options.columns, this.options.viewport, this.options.overviewMode,
+          options.columns, options.viewport, options.overviewMode,
           gpu.plots.map(({ plotId, yKey }, index) => {
             const rect = layout.plotRects[index];
             return { areaCssPx: rect === undefined ? 0 : rect.widthCssPx * rect.heightCssPx, plotId, yKey };
           }),
         )
       : null;
-    const alphaPolicy = resolveFastScatterAlphaPolicy({
-      plotAreaPx: totalPlotArea,
-      pointCount: overview?.visibleCount ?? unpaddedVisibleRange.end - unpaddedVisibleRange.start,
-      requestedRenderingMode: this.options.renderingMode,
-    });
-    const userPointSizeScale = normalizeFastScatterPointSizeScale(this.options.pointSizeScale);
+    const userPointSizeScale = normalizeFastScatterPointSizeScale(options.pointSizeScale);
     const maxPlotWidthCssPx = layout.plotRects.reduce(
       (max, rect) => Math.max(max, rect.widthCssPx),
       1,
     );
     const xSpan = Math.abs(renderViewport.x.max - renderViewport.x.min);
-    const xPadding =
-      (xSpan * gpu.maxPointSize * userPointSizeScale * alphaPolicy.pointSizeScale) /
-      maxPlotWidthCssPx;
-    const paddedXRange = {
-        max: renderViewport.x.max + xPadding,
-        min: renderViewport.x.min - xPadding,
-      };
-    const visibleRange = clientViewDraw
-      ? resolveIndexedVisibleRange(drawColumns.x, gpu.clientViewDrawIndices, paddedXRange)
-      : resolveVisibleRange(drawColumns, paddedXRange, gpu.xSorted);
+    const xPadding = (xSpan * gpu.styles.maxPointSize * userPointSizeScale) / maxPlotWidthCssPx;
+    const visibleRange = getVisibleRows(drawColumns.x, {
+      max: renderViewport.x.max + xPadding,
+      min: renderViewport.x.min - xPadding,
+    }, gpu.xSorted);
     const visibleCount = visibleRange.end - visibleRange.start;
-    const maxVisibleOverviewCount = clientViewDraw ? 0 : gpu.plots.reduce(
-      (max, plot) => Math.max(
-        max,
-        countSortedUint32ValuesInRange(
-          plot.overviewIndices,
-          visibleRange.start,
-          visibleRange.end,
-        ),
-      ),
-      0,
-    );
-    const maximumRenderedPoints = this.streamingAppendPending
-      ? STREAMING_PREVIEW_POINTS_PER_SUBPLOT
-      : FAST_SCATTER_WEBGPU_MAX_RENDERED_POINTS_PER_SUBPLOT;
-    const lodPointBudget = visibleCount <= maximumRenderedPoints
-      ? maximumRenderedPoints
-      // The density overview shows every point, as counts or as glyphs.
-      : overview !== null ? visibleCount : Math.max(
-          1,
-          maximumRenderedPoints - maxVisibleOverviewCount,
-        );
-    const lodRange = calculateFastScatterWebgpuLodRange(
-      visibleRange.start,
-      visibleRange.end,
-      lodPointBudget,
-    );
-    const lodStride = lodRange.stride;
-    const lodStart = lodRange.start;
-    const lodPointCount = lodRange.count;
-    this.lastLodPointCount = lodPointCount;
-    this.lastLodPointBudget = lodPointBudget;
-    this.lastLodStart = lodStart;
-    this.lastLodStride = lodStride;
-    this.lastVisiblePointCount = visibleCount;
-    this.sampleReady = true;
-    const encoder = context.device.createCommandEncoder({ label: 'm-scatter-webgpu/frame' });
+    this.lastVisibleRange = visibleRange;
     const timingMetadata = { cpuDurationMs: 0, drawCalls: 0, visibleCount };
     const timingFrame = this.gpuTimer?.beginFrame((gpuDurationMs) => {
       if (this.disposed || this.gpu !== gpu) return;
@@ -1558,7 +1592,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         gpuDurationMs,
         gpuTimerSupported: true,
         phase: 'render',
-        pointCount: this.options.columns.x.length,
+        pointCount: options.columns.x.length,
         populatedCellCount: frameAggregation?.kind === 'heatmap'
           ? frameAggregation.totalPopulatedCellCount
           : undefined,
@@ -1569,18 +1603,17 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           aggregate: createAggregateMetricDetail(
             frameAggregation,
             this.aggregationBackend,
-            this.aggregationProvider.getWasmDiagnostics(),
           ),
           backend: 'webgpu',
           cacheBytes: gpu.cacheWidth * gpu.cacheHeight * 8,
           cachedInteractionFrame: false,
           coalescedFrameCount: this.coalescedFrameCount,
           cpuDurationMs: timingMetadata.cpuDurationMs,
-          lodPointCount,
-          lodPointBudget,
-          lodStride,
-          settledExact: lodStride === 1,
-          settledPointCoverage: visibleCount === 0 ? 1 : lodPointCount / visibleCount,
+          lodPointCount: visibleCount,
+          lodPointBudget: visibleCount,
+          lodStride: 1,
+          settledExact: true,
+          settledPointCoverage: 1,
           estimatedPeakBytes:
             calculateGpuResidentBytes(gpu) + aggregateResidentBytes + MAX_UPLOAD_STAGING_BYTES,
           profileOnly: true,
@@ -1590,96 +1623,127 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         }),
       });
     }) ?? null;
-    const densityPlots = overview?.active === true && lodPointCount > 0
+    frame.timing = timingFrame;
+    const densityPlots = overview?.active === true && visibleCount > 0
       ? gpu.plots.flatMap((plot, index): ScatterDensityPlot[] => {
           const rect = renderPlan[index];
           return rect === undefined || easterEggFrame?.plotId === plot.plotId ? [] : [{
-            bindGroup: clientViewDraw ? plot.overviewBindGroup : plot.bindGroup,
+            bindGroup: plot.bindGroup,
             fullCount: overview.fullCounts[index]!,
             id: plot.plotId,
             rect: { height: rect.heightCssPx, width: rect.widthCssPx, x: rect.xCssPx, y: rect.yCssPx },
           }];
         })
       : [];
+    let drawCalls = densityPlots.length;
     if (densityPlots.length > 0) {
       const layer = gpu.densityLayer ??= new ScatterDensityLayer(context.device, {
-        constants: gpu.pointVertexConstants,
         format: context.format,
         layout: context.device.createPipelineLayout({ bindGroupLayouts: [gpu.bindGroupLayout] }),
         module: gpu.shaderModule,
       });
       layer.resize(gpu.cacheWidth, gpu.cacheHeight, this.devicePixelRatio);
-      layer.accumulate(encoder, densityPlots, lodPointCount, timingFrame === null ? undefined : {
-        beginningOfPassWriteIndex: timingFrame.timestampWrites.beginningOfPassWriteIndex,
-        querySet: timingFrame.timestampWrites.querySet,
-      });
     }
-    const view = this.cacheReady ? gpu.workView : gpu.cacheView;
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [{
-        clearValue: toGpuColor(theme.backgroundColor),
-        loadOp: 'clear',
-        storeOp: 'store',
-        view,
-      }],
-      label: 'm-scatter-webgpu/points-pass',
-      timestampWrites: densityPlots.length === 0 || timingFrame === null
-        ? timingFrame?.timestampWrites
-        : {
-            endOfPassWriteIndex: timingFrame.timestampWrites.endOfPassWriteIndex,
-            querySet: timingFrame.timestampWrites.querySet,
-          },
-    });
-
-    let drawCalls = densityPlots.length;
-    for (const [plotIndex, plot] of gpu.plots.entries()) {
-      const rect = renderPlan[plotIndex];
-      const yRange = frameViewport.yByPlot[plot.plotId];
-      if (rect === undefined || yRange === undefined || rect.widthCssPx <= 0 || rect.heightCssPx <= 0) {
-        continue;
-      }
-      const encodedX = encodeXRangeForRender(
-        renderViewport.x,
-        gpu.x.encoding,
-        gpu.xIndexedMode,
-      );
+    const encodedX = encodeXRangeForRender(renderViewport.x, gpu.x.encoding, gpu.xIndexedMode);
+    const createPointUniforms = (
+      plot: PlotResources, yRange: FastScatterRange, canvas: PointCanvas, selectedPass: boolean,
+    ): PlotUniformInput => ({
+      ...canvas,
+      devicePixelRatio: this.devicePixelRatio,
+      indexedPass: false,
+      opacityScale: selectedPass ? 1 : normalizeFastScatterOpacityScale(options.opacityScale),
+      pointIndexBase: visibleRange.start,
+      styles: gpu.styles,
+      pointSizeScale: userPointSizeScale,
+      selectedIndexMode: selectedPass || (densityPlots.length > 0 && gpu.selectedCount > 0) ? 1 : 0,
+      selectedPass,
+      theme,
+      xIndexOrigin: encodedX.origin,
       // The buffer can change with a client view or a stream.
-      const xReadMode = gpu.xIndexedMode || (gpu.x.storageMode && gpu.x.storageMode + 2);
-      writePlotUniforms(context.device, plot, {
-        alphaScale: alphaPolicy.alphaScale,
-        canvasHeight: gpu.cacheHeight,
-        canvasWidth: gpu.cacheWidth,
-        devicePixelRatio: this.devicePixelRatio,
-        opacityScale: normalizeFastScatterOpacityScale(this.options.opacityScale),
-        plotHeight: rect.heightCssPx,
-        plotWidth: rect.widthCssPx,
-        plotX: rect.xCssPx,
-        plotY: rect.yCssPx,
-        pointSizeScale:
-          normalizeFastScatterPointSizeScale(this.options.pointSizeScale) * alphaPolicy.pointSizeScale,
-        pointIndexBase: lodStart,
-        pointIndexStride: lodStride,
-        pointSizes: gpu,
-        alphaWeight: lodStride,
-        indexedPass: clientViewDraw,
-        selectedPass: false,
-        selectedIndexMode: densityPlots.length > 0 && gpu.selectedCount > 0 ? 1 : 0,
-        theme,
-        xIndexOrigin: encodedX.origin,
-        xReadMode,
-        xRange: encodedX.range,
-        yRange: encodeFastScatterWebgpuRange(yRange, plot.y.encoding),
-        yStorageMode: plot.y.storageMode,
+      xReadMode: gpu.xIndexedMode || (gpu.x.storageMode && gpu.x.storageMode + 2),
+      xRange: encodedX.range,
+      yRange: encodeFastScatterWebgpuRange(yRange, plot.y.encoding),
+      yStorageMode: plot.y.storageMode,
+    });
+    if (densityPlots.length > 0) {
+      for (const [plotIndex, plot] of gpu.plots.entries()) {
+        const rect = renderPlan[plotIndex];
+        const yRange = renderViewport.yByPlot[plot.plotId];
+        if (rect === undefined || yRange === undefined) continue;
+        writePlotUniforms(context.device, plot.uniformBuffer, createPointUniforms(plot, yRange, {
+          canvasHeight: gpu.cacheHeight, canvasWidth: gpu.cacheWidth,
+          plotHeight: rect.heightCssPx, plotWidth: rect.widthCssPx, plotX: rect.xCssPx, plotY: rect.yCssPx,
+        }, false));
+      }
+    }
+    let startWrites = timingFrame === null
+      ? undefined
+      : { ...timingFrame.timestampWrites, endOfPassWriteIndex: undefined };
+    if (densityPlots.length > 0) {
+      const maxRows = getMaxPhaseRows(frame.sliceMs);
+      for (let first = 0; first < visibleCount; first += maxRows) {
+        const count = Math.min(maxRows, visibleCount - first);
+        yield count * densityPlots.length;
+        gpu.densityLayer!.accumulate(frame.encoder, densityPlots, { count, first }, startWrites);
+        startWrites = undefined;
+      }
+      for (const plot of densityPlots) {
+        gpu.densityLayer!.countBlocks(frame.encoder, plot, {
+          opacity: normalizeFastScatterOpacityScale(options.opacityScale),
+          radius: Math.max(1, gpu.styles.usualPointSize * userPointSizeScale * this.devicePixelRatio),
+          selectedColor: theme.selectedOverlayColor,
+        });
+      }
+    }
+
+    const view = this.cacheReady ? gpu.workView : gpu.cacheView;
+    let pass: GPURenderPassEncoder | null = null;
+    let isCleared = false;
+    const openPass = (rect: (typeof renderPlan)[number]): GPURenderPassEncoder => {
+      pass ??= frame.encoder.beginRenderPass({
+        colorAttachments: [{
+          clearValue: toGpuColor(theme.backgroundColor), loadOp: isCleared ? 'load' : 'clear', storeOp: 'store', view,
+        }],
+        label: 'm-scatter-webgpu/points-pass',
+        timestampWrites: startWrites,
       });
+      startWrites = undefined;
+      isCleared = true;
+      pass.setViewport(0, 0, gpu.cacheWidth, gpu.cacheHeight, 0, 1);
       pass.setScissorRect(
         clampInteger(rect.xCssPx, 0, gpu.cacheWidth),
         clampInteger(rect.yCssPx, 0, gpu.cacheHeight),
         clampInteger(rect.widthCssPx, 1, gpu.cacheWidth - clampInteger(rect.xCssPx, 0, gpu.cacheWidth)),
         clampInteger(rect.heightCssPx, 1, gpu.cacheHeight - clampInteger(rect.yCssPx, 0, gpu.cacheHeight)),
       );
-      pass.setBindGroup(0, clientViewDraw ? plot.overviewBindGroup : plot.bindGroup);
-      pass.setPipeline(gpu.backgroundPipeline);
-      pass.draw(3);
+      return pass;
+    };
+    const closePass = () => {
+      pass?.end();
+      pass = null;
+    };
+    const imageWidth = Math.max(1, ...renderPlan.map(({ widthCssPx }) => Math.ceil(widthCssPx) + 1));
+    const imageHeight = Math.max(1, ...renderPlan.map(({ heightCssPx }) => Math.ceil(heightCssPx) + 1));
+    const hasPhases = visualizationMode === 'points' && visibleCount > MIN_COVERAGE_ROWS;
+
+    for (const [plotIndex, plot] of gpu.plots.entries()) {
+      const rect = renderPlan[plotIndex];
+      const yRange = renderViewport.yByPlot[plot.plotId];
+      if (rect === undefined || yRange === undefined || rect.widthCssPx <= 0 || rect.heightCssPx <= 0) {
+        continue;
+      }
+      const plotCanvas: PointCanvas = {
+        canvasHeight: gpu.cacheHeight, canvasWidth: gpu.cacheWidth,
+        plotHeight: rect.heightCssPx, plotWidth: rect.widthCssPx, plotX: rect.xCssPx, plotY: rect.yCssPx,
+      };
+      const density = densityPlots.find(({ id }) => id === plot.plotId);
+      if (density === undefined) {
+        writePlotUniforms(context.device, plot.uniformBuffer, createPointUniforms(plot, yRange, plotCanvas, false));
+      }
+      const background = openPass(rect);
+      background.setBindGroup(0, plot.bindGroup);
+      background.setPipeline(gpu.backgroundPipeline);
+      background.draw(3);
       drawCalls += 1;
       if (easterEggFrame?.plotId === plot.plotId) {
         const resources = this.ensureEasterEggResources(
@@ -1696,8 +1760,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         updateEasterEggInstancePositions(resources);
         context.device.queue.writeBuffer(resources.buffer, 0, resources.instanceData);
         writeAggregateUniforms(context.device, resources.uniformBuffer, {
-          cacheScaleX,
-          cacheScaleY,
           canvasHeight: gpu.cacheHeight,
           canvasWidth: gpu.cacheWidth,
           cellHeightPx: 1,
@@ -1709,16 +1771,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           plotWidth: rect.widthCssPx,
           plotX: rect.xCssPx,
           plotY: rect.yCssPx,
-          pointSizeScale: 1,
           theme,
-          // Counter the interaction cache's overscan so normalized word
-          // coordinates retain the same visible padding as WebGL.
-          xRange: expandRange({ min: 0, max: 1 }, cacheScaleX),
-          yRange: expandRange({ min: 0, max: 1 }, cacheScaleY),
+          // The word fills the plot without its margins.
+          xRange: expandRange({ min: 0, max: 1 }, rect.widthCssPx / displayRenderPlan[plotIndex]!.widthCssPx),
+          yRange: expandRange({ min: 0, max: 1 }, rect.heightCssPx / displayRenderPlan[plotIndex]!.heightCssPx),
         });
-        pass.setBindGroup(0, resources.bindGroup);
-        pass.setPipeline(gpu.aggregatePipeline);
-        pass.draw(4, resources.pointCount);
+        background.setBindGroup(0, resources.bindGroup);
+        background.setPipeline(gpu.aggregatePipeline);
+        background.draw(4, resources.pointCount);
         drawCalls += 1;
         continue;
       }
@@ -1726,176 +1786,143 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         const aggregatePlot = this.aggregatePlots.find(
           (candidate) => candidate.plotId === plot.plotId && candidate.yKey === plot.yKey,
         );
-        if (aggregatePlot !== undefined && aggregatePlot.instanceCount > 0) {
+        if (aggregatePlot !== undefined && aggregatePlot.instances.count > 0) {
           writeAggregateUniforms(context.device, aggregatePlot.uniformBuffer, {
-            cacheScaleX,
-            cacheScaleY,
             canvasHeight: gpu.cacheHeight,
             canvasWidth: gpu.cacheWidth,
             cellHeightPx: aggregatePlot.cellHeightPx,
             cellWidthPx: aggregatePlot.cellWidthPx,
+            hasAllBubbles: aggregatePlot.instances.source !== undefined && isAllBubbles(aggregatePlot.instances.source),
+            maxRadiusPx: aggregatePlot.maxRadiusPx,
             mode: visualizationMode,
             devicePixelRatio: this.devicePixelRatio,
-            opacityScale: normalizeFastScatterOpacityScale(this.options.opacityScale),
+            opacityScale: normalizeFastScatterOpacityScale(options.opacityScale),
             plotHeight: rect.heightCssPx,
             plotWidth: rect.widthCssPx,
             plotX: rect.xCssPx,
             plotY: rect.yCssPx,
-            pointSizeScale: normalizeFastScatterPointSizeScale(this.options.pointSizeScale),
             theme,
             xRange: {
-              min: frameViewport.x.min - aggregatePlot.origin.x,
-              max: frameViewport.x.max - aggregatePlot.origin.x,
+              min: renderViewport.x.min - aggregatePlot.instances.origin.x,
+              max: renderViewport.x.max - aggregatePlot.instances.origin.x,
             },
-            yRange: { min: yRange.min - aggregatePlot.origin.y, max: yRange.max - aggregatePlot.origin.y },
+            yRange: { min: yRange.min - aggregatePlot.instances.origin.y, max: yRange.max - aggregatePlot.instances.origin.y },
           });
-          pass.setBindGroup(0, aggregatePlot.bindGroup);
-          pass.setPipeline(gpu.aggregatePipeline);
-          pass.draw(4, aggregatePlot.instanceCount);
-          drawCalls += 1;
+          const { bindGroup, instances: { count } } = aggregatePlot;
+          const maxCount = visualizationMode === 'bubble' ? getMaxBubbles(frame.sliceMs) : count;
+          for (let first = 0; first < count; first += maxCount) {
+            const size = Math.min(maxCount, count - first);
+            if (count > maxCount) {
+              closePass();
+              yield size;
+            }
+            const target = openPass(rect);
+            target.setBindGroup(0, bindGroup);
+            target.setPipeline(gpu.aggregatePipeline);
+            target.draw(4, size, 0, first);
+            drawCalls += 1;
+          }
         }
-      } else if (densityPlots.length > 0) {
-        const density = densityPlots.find(({ id }) => id === plot.plotId);
-        if (density === undefined) continue;
-        gpu.densityLayer!.draw(
-          pass, density, normalizeFastScatterOpacityScale(this.options.opacityScale), theme.selectedOverlayColor,
-        );
+        continue;
+      }
+      if (density !== undefined) {
+        gpu.densityLayer!.draw(background, density);
         drawCalls += 1;
         continue;
-      } else if (lodPointCount > 0) {
-        pass.setPipeline(gpu.pipelines[plot.y.storageMode]);
-        pass.draw(4, lodPointCount);
-        drawCalls += 1;
       }
-      if (
-        !clientViewDraw && visualizationMode === 'points' &&
-        lodStride > 1 && plot.overviewCount > 0
-      ) {
-        writePlotUniforms(context.device, plot, {
-          alphaScale: alphaPolicy.alphaScale,
-          canvasHeight: gpu.cacheHeight,
-          canvasWidth: gpu.cacheWidth,
-          devicePixelRatio: this.devicePixelRatio,
-          opacityScale: normalizeFastScatterOpacityScale(this.options.opacityScale),
-          plotHeight: rect.heightCssPx,
-          plotWidth: rect.widthCssPx,
-          plotX: rect.xCssPx,
-          plotY: rect.yCssPx,
-          pointSizeScale:
-            normalizeFastScatterPointSizeScale(this.options.pointSizeScale) *
-            alphaPolicy.pointSizeScale,
-          pointIndexBase: 0,
-          pointIndexStride: 1,
-          pointSizes: gpu,
-          alphaWeight: lodStride,
+      if (visibleCount === 0) continue;
+      const share = hasPhases
+        ? estimateVisibleScatterPoints(options.columns, plot.yKey, renderViewport.x, yRange) / visibleCount
+        : 1;
+      for (const selectedPass of gpu.selectedCount > 0 ? [false, true] : [false]) {
+        const uniforms = selectedPass ? plot.selectedUniformBuffer : plot.uniformBuffer;
+        if (!hasPhases) {
+          if (selectedPass) {
+            writePlotUniforms(context.device, uniforms, createPointUniforms(plot, yRange, plotCanvas, true));
+          }
+          background.setBindGroup(0, selectedPass ? plot.selectedBindGroup : plot.bindGroup);
+          background.setPipeline(gpu.pointPipeline);
+          background.draw(4, visibleCount);
+          drawCalls += 1;
+          continue;
+        }
+        closePass();
+        // The images and uniforms of the last pass are free again after this.
+        this.submitExactFrame(context, frame);
+        const [x, y] = [Math.floor(rect.xCssPx), Math.floor(rect.yCssPx)];
+        const layer = gpu.pointLayer ??= new ScatterPointLayer(context.device, gpu.bindGroupLayout, gpu.shaderModule);
+        writePlotUniforms(context.device, uniforms, {
+          ...createPointUniforms(plot, yRange, {
+            canvasHeight: imageHeight, canvasWidth: imageWidth,
+            plotHeight: rect.heightCssPx, plotWidth: rect.widthCssPx, plotX: rect.xCssPx - x, plotY: rect.yCssPx - y,
+          }, selectedPass),
           indexedPass: true,
-          selectedPass: false,
-          selectedIndexMode: 0,
-          theme,
-          xIndexOrigin: encodedX.origin,
-          xReadMode,
-          xRange: encodedX.range,
-          yRange: encodeFastScatterWebgpuRange(yRange, plot.y.encoding),
-          yStorageMode: plot.y.storageMode,
+          pointIndexBase: 0,
         });
-        pass.setBindGroup(0, plot.overviewBindGroup);
-        pass.setPipeline(gpu.pipelines[plot.y.storageMode]);
-        pass.draw(4, plot.overviewCount);
+        const phases = createCoveragePhases(visibleRange.start, visibleRange.end, {
+          maxRows: getMaxPhaseRows(frame.sliceMs),
+          order: selectedPass || gpu.styles.hasOneColor ? 'any' : gpu.xSorted ? 'sorted' : 'last-first',
+          share: selectedPass ? share * gpu.selectedCount / options.columns.x.length : share,
+        });
+        const steps = layer.prepare({
+          buffers: getPointBuffers(gpu, plot),
+          height: imageHeight,
+          maxRadiusPx: gpu.styles.maxPointSize * userPointSizeScale * this.devicePixelRatio * (selectedPass ? 1.65 : 1) + (selectedPass ? 3 : 0),
+          phases,
+          uniforms,
+          width: imageWidth,
+        });
+        for (const [index, encode] of steps.entries()) {
+          yield phases[index]!.count;
+          encode(frame.encoder);
+          drawCalls += 1;
+        }
+        layer.draw(openPass(rect), context.format, x, y);
         drawCalls += 1;
-      }
-      if (visualizationMode === 'points' && gpu.selectedCount > 0) {
-        writePlotUniforms(context.device, plot, {
-          alphaScale: 1,
-          canvasHeight: gpu.cacheHeight,
-          canvasWidth: gpu.cacheWidth,
-          devicePixelRatio: this.devicePixelRatio,
-          opacityScale: 1,
-          plotHeight: rect.heightCssPx,
-          plotWidth: rect.widthCssPx,
-          plotX: rect.xCssPx,
-          plotY: rect.yCssPx,
-          pointSizeScale: normalizeFastScatterPointSizeScale(this.options.pointSizeScale) *
-            getSelectedPointSize(theme, alphaPolicy.pointSizeScale).sizeScale,
-          pointIndexBase: lodStart,
-          pointIndexStride: lodStride,
-          pointSizes: gpu,
-          alphaWeight: 1,
-          indexedPass: clientViewDraw,
-          selectedPass: true,
-          selectedIndexMode: 1,
-          theme,
-          xIndexOrigin: encodedX.origin,
-          xReadMode,
-          xRange: encodedX.range,
-          yRange: encodeFastScatterWebgpuRange(yRange, plot.y.encoding),
-          yStorageMode: plot.y.storageMode,
-        }, clientViewDraw ? 'selected-overview' : 'default');
-        pass.setBindGroup(
-          0,
-          clientViewDraw ? plot.selectedOverviewBindGroup : plot.selectedBindGroup,
-        );
-        pass.setPipeline(gpu.selectedDensePipelines[plot.y.storageMode]);
-        if (lodPointCount > 0) {
-          pass.draw(4, lodPointCount);
-          drawCalls += 1;
-        }
-        if (!clientViewDraw && lodStride > 1 && plot.overviewCount > 0) {
-          writePlotUniforms(context.device, plot, {
-            alphaScale: 1,
-            canvasHeight: gpu.cacheHeight,
-            canvasWidth: gpu.cacheWidth,
-            devicePixelRatio: this.devicePixelRatio,
-            opacityScale: 1,
-            plotHeight: rect.heightCssPx,
-            plotWidth: rect.widthCssPx,
-            plotX: rect.xCssPx,
-            plotY: rect.yCssPx,
-            pointSizeScale: normalizeFastScatterPointSizeScale(this.options.pointSizeScale) *
-              getSelectedPointSize(theme, alphaPolicy.pointSizeScale).sizeScale,
-            pointIndexBase: 0,
-            pointIndexStride: 1,
-            pointSizes: gpu,
-            alphaWeight: 1,
-            indexedPass: true,
-            selectedPass: true,
-            selectedIndexMode: 1,
-            theme,
-            xIndexOrigin: encodedX.origin,
-            xReadMode,
-            xRange: encodedX.range,
-            yRange: encodeFastScatterWebgpuRange(yRange, plot.y.encoding),
-            yStorageMode: plot.y.storageMode,
-          }, 'selected-overview');
-          pass.setBindGroup(0, plot.selectedOverviewBindGroup);
-          pass.draw(4, plot.overviewCount);
-          drawCalls += 1;
-        }
       }
     }
-    pass.end();
+    closePass();
     if (this.cacheReady) {
       this.swapCacheTextures(context.device, gpu);
     }
+    this.cacheSnapshot = { overscan: frame.overscan, rects: renderPlan, viewport: cloneViewport(renderViewport) };
     this.encodeCompositePass(
-      encoder,
+      frame.encoder,
       gpu,
       displayRenderPlan,
+      // The view can have moved on since the frame began.
       this.options.viewport,
-      frameViewport,
+      this.cacheSnapshot,
       theme,
+      timingFrame === null ? undefined : { ...timingFrame.timestampWrites, beginningOfPassWriteIndex: undefined },
     );
-    timingFrame?.resolve(encoder);
-    const snapshot = cloneViewport(frameViewport);
-    this.cacheSnapshot = {
-      viewport: snapshot,
-    };
+    timingFrame?.resolve(frame.encoder);
     this.cacheReady = true;
-    this.exactRequested = false;
-    this.submitFrame(context, encoder, timingFrame, true, true, 'exact');
+    this.exactFrame = null;
+    this.canceledFrameCount = 0;
+    if (frame.isBehind) {
+      this.exactRequested = true;
+      this.scheduleDraw();
+    }
+    globalThis.clearTimeout(this.restTimer);
+    if (frame.overscan === MOVING_OVERSCAN) {
+      // The next gesture needs larger margins.
+      this.restTimer = globalThis.setTimeout(() => {
+        if (this.disposed || this.exactFrame !== null) return;
+        this.exactRequested = true;
+        this.scheduleDraw();
+      }, MOVING_INTERVAL_MS * 1.5);
+    }
+    globalThis.clearTimeout(this.releaseTimer);
+    this.releaseTimer = globalThis.setTimeout(() => {
+      if (this.exactFrame === null) this.gpu?.pointLayer?.release();
+    }, RELEASE_DELAY_MS);
+    this.submitFrame(context, frame.encoder, timingFrame, true, true, frame);
     const durationMs = performance.now() - startedAt;
     timingMetadata.cpuDurationMs = durationMs;
     timingMetadata.drawCalls = drawCalls;
-    const userOpacityScale = normalizeFastScatterOpacityScale(this.options.opacityScale);
+    const userOpacityScale = normalizeFastScatterOpacityScale(options.opacityScale);
+    const plotAreaPx = displayRenderPlan.reduce((total, rect) => total + rect.widthCssPx * rect.heightCssPx, 0);
     this.emitMetrics({
       aggregateCount: frameAggregation?.kind === 'bubble'
         ? frameAggregation.totalAggregateCount
@@ -1909,7 +1936,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       gpuDurationMs: this.gpuTimer?.lastDurationMs,
       gpuTimerSupported: context.timestampQuerySupported,
       phase: 'render',
-      pointCount: this.options.columns.x.length,
+      pointCount: options.columns.x.length,
       populatedCellCount: frameAggregation?.kind === 'heatmap'
         ? frameAggregation.totalPopulatedCellCount
         : undefined,
@@ -1920,7 +1947,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         aggregate: createAggregateMetricDetail(
           frameAggregation,
           this.aggregationBackend,
-          this.aggregationProvider.getWasmDiagnostics(),
         ),
         backend: 'webgpu',
         cacheBytes: gpu.cacheWidth * gpu.cacheHeight * 8,
@@ -1932,29 +1958,28 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           plotId: easterEggFrame?.plotId ?? null,
           pointCount: this.easterEggResources?.pointCount ?? 0,
         },
-        lodPointCount,
-        lodPointBudget,
-        lodStride,
+        lodPointCount: visibleCount,
+        lodPointBudget: visibleCount,
+        lodStride: 1,
         overview: densityPlots.length > 0 ? 'density' : 'points',
         streamingPreview: this.streamingAppendPending,
-        settledExact: lodStride === 1,
-        settledPointCoverage: visibleCount === 0 ? 1 : lodPointCount / visibleCount,
+        settledExact: true,
+        settledPointCoverage: 1,
         progressiveExact: false,
         cpuDurationMs: durationMs,
         estimatedPeakBytes:
           calculateGpuResidentBytes(gpu) + aggregateResidentBytes + MAX_UPLOAD_STAGING_BYTES,
-        firstInstance: lodStart,
+        firstInstance: visibleRange.start,
         renderPolicy: {
-          alphaScale: alphaPolicy.alphaScale,
-          blendMode: alphaPolicy.blendMode,
-          densityPointsPerPixel: alphaPolicy.densityPointsPerPixel,
-          effectiveOpacityScale: userOpacityScale * alphaPolicy.alphaScale,
-          effectivePointSizeScale: userPointSizeScale * alphaPolicy.pointSizeScale,
-          effectiveRenderingMode: alphaPolicy.effectiveRenderingMode,
-          mode: alphaPolicy.mode,
-          pointSizeScale: alphaPolicy.pointSizeScale,
-          renderingPolicy: alphaPolicy.renderingPolicy,
-          requestedRenderingMode: alphaPolicy.requestedRenderingMode,
+          alphaScale: 1,
+          blendMode: 'src-alpha-one-minus-src-alpha',
+          densityPointsPerPixel: visibleCount / Math.max(1, plotAreaPx),
+          effectiveOpacityScale: userOpacityScale,
+          effectivePointSizeScale: userPointSizeScale,
+          effectiveRenderingMode: 'points',
+          mode: 'normal-alpha',
+          pointSizeScale: 1,
+          requestedRenderingMode: options.renderingMode ?? 'points',
           userOpacityScale,
           userPointSizeScale,
           visualizationMode,
@@ -1973,90 +1998,135 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
   }
 
-  private ensureAggregateResources(
-    plotRects: readonly FastScatterPlotRect[],
-    mode: 'bubble' | 'heatmap',
-  ): void {
-    const context = this.context;
-    const gpu = this.gpu;
-    if (
-      context === null || gpu === null ||
-      (!this.aggregateDirty && !this.aggregateVisualDirty && this.aggregation?.kind === mode)
-    ) return;
-    const rebuildStartedAt = performance.now();
-    this.deleteAggregatePlotResources();
-    let aggregation = this.aggregation;
-    if (this.aggregateDirty) {
-      const subplots = this.options.spec.plots.flatMap((plot, index) => {
-        const rect = plotRects[index];
-        const yRange = this.options.viewport.yByPlot[plot.id];
-        return rect === undefined || yRange === undefined
-          ? []
-          : [{
-              plotHeightPx: rect.heightCssPx,
-              plotId: plot.id,
-              plotWidthPx: rect.widthCssPx,
-              yKey: plot.yKey,
-              yRange,
-            }];
-      });
+  /**
+   * Counts again if the view or the data changed. Frames show the last counts at
+   * their place in the new view until that is done. False without any counts.
+   */
+  private prepareAggregate(device: GPUDevice, gpu: GpuResources, complete = false): boolean {
+    const mode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
+    if (mode === 'points') {
+      this.deleteAggregateResources();
+      this.aggregationProvider.reset();
+      this.aggregationBackend = 'typescript';
+      this.aggregateDirty = true;
+      return true;
+    }
+    if (this.aggregatedMode !== mode) {
+      this.deleteAggregateResources();
+      this.aggregateDirty = true;
+    }
+    const isBusy = this.aggregationRun.busy;
+    const getPlotRects = () => createFastScatterLayout(this.options.spec, {
+      focusedPlotId: this.options.focusedPlotId,
+      heightCssPx: this.heightCssPx,
+      navigatorCssPx: this.options.navigatorCssPx,
+      widthCssPx: this.widthCssPx,
+    }).plotRects;
+    if (this.aggregateDirty && (complete || !isBusy)) {
+      this.aggregateDirty = false;
+      this.aggregatedMode = mode;
+      const plotRects = getPlotRects();
       const external = this.options.aggregation;
       if (external !== undefined) {
-        aggregation = external?.kind === mode ? external : null;
         this.aggregationBackend = 'external';
-      } else {
-        const common = {
-          hoverSourceIndex: null,
-          selectedSourceIndices: this.options.selectedSourceIndices,
-          subplots,
-          xRange: this.options.viewport.x,
-        };
-        aggregation = this.aggregationProvider.build(
-          this.options.columns, this.options.spec,
-          mode === 'bubble' ? { ...common, mode } : {
-            ...common, mode, heatBinPx: normalizeHeatmapBinSize(this.options.heatmapBinSizePx),
-          },
-          this.aggregationBackendPreference, gpu.xSorted,
-        );
-        this.aggregationBackend = this.aggregationProvider.backend;
+        this.showAggregation(device, gpu, mode, plotRects, external?.kind === mode ? external : null);
+        return true;
       }
-      this.aggregation = aggregation;
+      const common = {
+        hoverSourceIndex: null,
+        selectedSourceIndices: this.options.selectedSourceIndices,
+        subplots: this.options.spec.plots.flatMap((plot, index) => {
+          const rect = plotRects[index];
+          const yRange = this.options.viewport.yByPlot[plot.id];
+          return rect === undefined || yRange === undefined
+            ? []
+            : [{
+                plotHeightPx: rect.heightCssPx,
+                plotId: plot.id,
+                plotWidthPx: rect.widthCssPx,
+                yKey: plot.yKey,
+                yRange,
+              }];
+        }),
+        xRange: this.options.viewport.x,
+      };
+      this.aggregationBackend = 'typescript';
+      const request = mode === 'bubble' ? { ...common, mode } : {
+        ...common, mode, heatBinPx: normalizeHeatmapBinSize(this.options.heatmapBinSizePx),
+      };
+      const work = this.aggregationProvider.start(this.options.columns, request);
+      const aggregation = complete ? this.aggregationRun.complete(work) : this.aggregationRun.start(work, (result) => {
+        if (this.disposed || this.gpu !== gpu) return;
+        this.showAggregation(device, gpu, mode, plotRects, result);
+        this.exactRequested = true;
+        this.scheduleDraw();
+      });
+      if (aggregation !== null) this.showAggregation(device, gpu, mode, plotRects, aggregation);
+      else if (this.shownRects === null) {
+        const preview = createBubblePreview(this.options.columns, request);
+        if (preview !== null) {
+          this.showAggregation(device, gpu, mode, plotRects, preview);
+          // Nothing but the picture knows about the preview.
+          this.aggregation = null;
+          this.showsPreview = true;
+        }
+      }
+    } else if (complete && isBusy) {
+      this.showAggregation(device, gpu, mode, getPlotRects(), this.aggregationRun.complete());
+    } else if (this.aggregateVisualDirty && this.shownRects !== null && !this.showsPreview) {
+      this.showAggregation(device, gpu, mode, this.shownRects, this.aggregation);
     }
+    return this.shownRects !== null;
+  }
+
+  private showAggregation(
+    device: GPUDevice, gpu: GpuResources, mode: 'bubble' | 'heatmap',
+    plotRects: readonly FastScatterPlotRect[], aggregation: FastScatterAggregationSet | null,
+  ): void {
+    const rebuildStartedAt = performance.now();
+    // A frame in work still needs the buffers that go now.
+    this.cancelExactFrame();
+    const previous = this.aggregatePlots;
+    this.aggregation = aggregation;
+    this.shownRects = plotRects;
+    this.showsPreview = false;
+    this.aggregateVisualDirty = false;
     if (aggregation === null) {
-      this.aggregateDirty = false;
-      this.aggregateVisualDirty = false;
+      this.deleteAggregatePlotResources();
       return;
     }
     const theme = this.options.theme ?? DEFAULT_THEME;
-    const maxBubbleCount = aggregation.kind === 'bubble'
-      ? aggregation.subplots.reduce((maximum, subplot) => {
-          for (const count of subplot.counts) maximum = Math.max(maximum, count);
-          return maximum;
-        }, 1)
-      : 1;
-    this.aggregatePlots = aggregation.kind === 'bubble'
-      ? aggregation.subplots.map((subplot, plotIndex) => {
-          const rect = plotRects[plotIndex];
-          const instanceData = createBubbleAggregateInstanceData(
-            subplot,
-            scatterPlotOrigin(this.options.viewport, subplot.plotId),
-            rect?.widthCssPx ?? 1,
-            rect?.heightCssPx ?? 1,
-            maxBubbleCount,
-          );
-          return this.createAggregatePlotResources(context.device, gpu, mode, subplot.plotId, subplot.yKey, instanceData);
-        })
-      : aggregation.subplots.map((subplot) => {
-          const instanceData = createHeatmapAggregateInstanceData(
-            subplot,
-            scatterPlotOrigin(this.options.viewport, subplot.plotId),
-            theme,
-            normalizeFastScatterHeatmapPalette(this.options.heatmapPalette),
-          );
-          return this.createAggregatePlotResources(context.device, gpu, mode, subplot.plotId, subplot.yKey, instanceData);
-        });
-    this.aggregateDirty = false;
-    this.aggregateVisualDirty = false;
+    let uploadBytes = 0;
+    if (aggregation.kind === 'bubble') {
+      const maxCount = getMaxBubbleCount(aggregation.subplots);
+      const scale = normalizeFastScatterPointSizeScale(this.options.pointSizeScale);
+      const { viewport } = this.options;
+      this.aggregatePlots = aggregation.subplots.map((subplot, index) => {
+        const rect = plotRects[index];
+        const radii = getBubbleRadii(maxCount, rect?.widthCssPx ?? 1, rect?.heightCssPx ?? 1, scale);
+        const source: BubbleSource = this.aggregationBackend === 'external' ? getAppBubbles(subplot)
+          : getBubbleSource(subplot, viewport.x, viewport.yByPlot[subplot.plotId] ?? viewport.x);
+        let instances = previous.find((plot) => plot.instances.source === source)?.instances;
+        if (instances === undefined) {
+          const { data, origin } = takeBubbleInstances(source);
+          instances = createAggregateInstances(device, data, source.aggregateCount, origin, source);
+          uploadBytes += data.byteLength;
+        }
+        return createAggregatePlot(device, gpu, subplot, instances, radii.single, radii.perRow, radii.max);
+      });
+    } else {
+      const palette = normalizeFastScatterHeatmapPalette(this.options.heatmapPalette);
+      this.aggregatePlots = aggregation.subplots.map((subplot) => {
+        const origin = scatterPlotOrigin(this.options.viewport, subplot.plotId);
+        const { count, data } = createHeatmapInstances(subplot, origin, theme, palette);
+        uploadBytes += data.byteLength;
+        return createAggregatePlot(
+          device, gpu, subplot, createAggregateInstances(device, data, count, origin),
+          subplot.plotWidthPx / Math.max(1, subplot.xBinCount), subplot.plotHeightPx / Math.max(1, subplot.yBinCount),
+        );
+      });
+    }
+    deleteAggregatePlots(previous, this.aggregatePlots);
     this.emitMetrics({
       aggregateCount: aggregation.kind === 'bubble'
         ? aggregation.totalAggregateCount
@@ -2069,53 +2139,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       populatedCellCount: aggregation.kind === 'heatmap'
         ? aggregation.totalPopulatedCellCount
         : undefined,
-      uploadBytes: this.aggregatePlots.reduce(
-        (total, plot) => total + plot.instanceCount * AGGREGATE_INSTANCE_BYTES,
-        0,
-      ),
+      uploadBytes,
     });
-  }
-
-  private createAggregatePlotResources(
-    device: GPUDevice,
-    gpu: GpuResources,
-    mode: 'bubble' | 'heatmap',
-    plotId: string,
-    yKey: string,
-    instanceData: AggregateInstanceData,
-  ): AggregatePlotResources {
-      const buffer = device.createBuffer({
-        label: `m-scatter-webgpu/${mode}/${plotId}/instances`,
-        mappedAtCreation: true,
-        size: Math.max(AGGREGATE_INSTANCE_BYTES, instanceData.data.byteLength),
-        usage: GPUBufferUsage.STORAGE,
-      });
-      if (instanceData.data.byteLength > 0) {
-        new Uint8Array(buffer.getMappedRange()).set(new Uint8Array(instanceData.data));
-      }
-      buffer.unmap();
-      const uniformBuffer = device.createBuffer({
-        label: `m-scatter-webgpu/${mode}/${plotId}/uniforms`,
-        size: AGGREGATE_UNIFORM_BYTES,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
-      });
-      return {
-        bindGroup: device.createBindGroup({
-          layout: gpu.aggregateBindGroupLayout,
-          entries: [
-            { binding: 0, resource: { buffer: uniformBuffer } },
-            { binding: 1, resource: { buffer } },
-          ],
-        }),
-        buffer,
-        cellHeightPx: instanceData.cellHeightPx,
-        cellWidthPx: instanceData.cellWidthPx,
-        instanceCount: instanceData.instanceCount,
-        origin: instanceData.origin,
-        plotId,
-        uniformBuffer,
-        yKey,
-      };
   }
 
   private createEasterEggFrame(gpu: GpuResources): EasterEggFrame | null {
@@ -2143,7 +2168,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.deleteEasterEggResources();
     const pointCount = playback.layout.points.length;
     const instanceData = new ArrayBuffer(
-      Math.max(AGGREGATE_INSTANCE_BYTES, pointCount * AGGREGATE_INSTANCE_BYTES),
+      Math.max(HEATMAP_INSTANCE_BYTES, pointCount * HEATMAP_INSTANCE_BYTES),
     );
     const floats = new Float32Array(instanceData);
     const words = new Uint32Array(instanceData);
@@ -2152,7 +2177,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       playback.options.color,
     );
     for (let index = 0; index < pointCount; index += 1) {
-      const wordOffset = index * (AGGREGATE_INSTANCE_BYTES / Uint32Array.BYTES_PER_ELEMENT);
+      const wordOffset = index * (HEATMAP_INSTANCE_BYTES / Uint32Array.BYTES_PER_ELEMENT);
       floats[wordOffset + 2] = playback.options.pointSizePx;
       floats[wordOffset + 3] = playback.options.pointSizePx;
       words[wordOffset + 4] = packRgba8([
@@ -2202,15 +2227,16 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 
   private deleteAggregateResources(): void {
+    this.aggregationRun.cancel();
     this.deleteAggregatePlotResources();
     this.aggregation = null;
+    this.aggregatedMode = null;
+    this.shownRects = null;
+    this.showsPreview = false;
   }
 
   private deleteAggregatePlotResources(): void {
-    for (const plot of this.aggregatePlots) {
-      plot.buffer.destroy();
-      plot.uniformBuffer.destroy();
-    }
+    deleteAggregatePlots(this.aggregatePlots);
     this.aggregatePlots = [];
   }
 
@@ -2218,16 +2244,17 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const context = this.context;
     const gpu = this.gpu;
     const snapshot = this.cacheSnapshot;
-    const canvas = this.rendererOptions.canvas;
+    const canvas = this.canvasSize;
     if (
       this.disposed || context === null || gpu === null || snapshot === null ||
       canvas.width <= 0 || canvas.height <= 0
     ) return;
-    if (this.inFlightCachedFrameCount >= 1) {
+    if (this.inFlightCachedFrameCount >= MAX_PARTS_IN_WORK) {
       this.coalescedFrameCount += 1;
-      this.pendingDraw = true;
+      this.pendingCachedDraw = true;
       return;
     }
+    this.pendingCachedDraw = false;
     this.ensureCacheTexture(context.device, context.format, gpu, canvas.width, canvas.height);
     if (!this.cacheReady) {
       this.exactRequested = true;
@@ -2255,12 +2282,12 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       gpu,
       renderPlan,
       this.options.viewport,
-      snapshot.viewport,
+      snapshot,
       this.options.theme ?? DEFAULT_THEME,
       timingFrame?.timestampWrites,
     );
     timingFrame?.resolve(encoder);
-    this.submitFrame(context, encoder, timingFrame, true, false, 'cached');
+    this.submitFrame(context, encoder, timingFrame, true, false);
     this.emitMetrics({
       displayMode: normalizeFastScatterVisualizationMode(this.options.visualizationMode),
       drawCalls,
@@ -2269,17 +2296,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       pointCount: this.options.columns.x.length,
       selectedPointCount: gpu.selectedCount,
       subplotCount: gpu.plots.length,
-      visiblePointCount: this.lastVisiblePointCount,
+      visiblePointCount: this.lastVisibleRange.end - this.lastVisibleRange.start,
       detail: JSON.stringify({
         backend: 'webgpu',
         cacheBytes: gpu.cacheWidth * gpu.cacheHeight * 8,
         cachedInteractionFrame: true,
         coalescedFrameCount: this.coalescedFrameCount,
-        estimatedPeakBytes: calculateGpuResidentBytes(gpu) +
-          (this.aggregationProvider.getWasmDiagnostics()?.residentBytes ?? 0) +
-          MAX_UPLOAD_STAGING_BYTES,
-        residentBytes: calculateGpuResidentBytes(gpu) +
-          (this.aggregationProvider.getWasmDiagnostics()?.residentBytes ?? 0),
+        estimatedPeakBytes: calculateGpuResidentBytes(gpu) + MAX_UPLOAD_STAGING_BYTES,
+        residentBytes: calculateGpuResidentBytes(gpu),
         submittedFrameCount: this.submittedFrameCount,
       }),
     });
@@ -2288,13 +2312,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private encodeCompositePass(
     encoder: GPUCommandEncoder,
     gpu: GpuResources,
-    renderPlan: readonly ReturnType<typeof rectToDevicePixels>[],
+    renderPlan: readonly DeviceRect[],
     currentViewport: FastScatterViewport,
-    cachedViewport: FastScatterViewport,
+    cached: CachedFrameSnapshot,
     theme: FastScatterTheme,
     timestampWrites?: GPURenderPassTimestampWrites,
   ): number {
-    const canvas = this.rendererOptions.canvas;
+    const canvas = this.canvasSize;
+    this.sizeCanvas();
+    this.hasPicture = true;
     const pass = encoder.beginRenderPass({
       colorAttachments: [{
         clearValue: toGpuColor(theme.backgroundColor),
@@ -2310,27 +2336,20 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     for (const [plotIndex, plot] of gpu.plots.entries()) {
       const rect = renderPlan[plotIndex];
       const currentY = currentViewport.yByPlot[plot.plotId];
-      const cachedY = cachedViewport.yByPlot[plot.plotId];
-      if (rect === undefined || currentY === undefined || cachedY === undefined) continue;
-      const encodedX = encodeXRangesForComposite(
-        currentViewport.x,
-        cachedViewport.x,
-        gpu.x.encoding,
-        gpu.xIndexedMode,
-      );
+      const cachedY = cached.viewport.yByPlot[plot.plotId];
+      const cachedRect = cached.rects[plotIndex];
+      if (rect === undefined || cachedRect === undefined || currentY === undefined || cachedY === undefined) continue;
       writeCompositeUniforms(this.context!.device, plot.compositeUniformBuffer, {
-        cachedX: encodedX.cached,
-        cachedY: encodeFastScatterWebgpuRange(cachedY, plot.y.encoding),
         canvasHeight: canvas.height,
         canvasWidth: canvas.width,
         cacheCanvasHeight: gpu.cacheHeight,
         cacheCanvasWidth: gpu.cacheWidth,
-        cachePlotHeight: rect.heightCssPx * (gpu.cacheHeight / canvas.height),
-        cachePlotWidth: rect.widthCssPx * (gpu.cacheWidth / canvas.width),
-        cachePlotX: rect.xCssPx * (gpu.cacheWidth / canvas.width),
-        cachePlotY: rect.yCssPx * (gpu.cacheHeight / canvas.height),
-        currentX: encodedX.current,
-        currentY: encodeFastScatterWebgpuRange(currentY, plot.y.encoding),
+        cachePlotHeight: cachedRect.heightCssPx,
+        cachePlotWidth: cachedRect.widthCssPx,
+        cachePlotX: cachedRect.xCssPx,
+        cachePlotY: cachedRect.yCssPx,
+        currentX: getImageShare(currentViewport.x, cached.viewport.x, cachedRect.widthCssPx, rect.widthCssPx),
+        currentY: getImageShare(currentY, cachedY, cachedRect.heightCssPx, rect.heightCssPx),
         plotHeight: rect.heightCssPx,
         plotWidth: rect.widthCssPx,
         plotX: rect.xCssPx,
@@ -2402,18 +2421,18 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     timingFrame: ReturnType<WebgpuTimestampProfiler['beginFrame']>,
     resolvesFirstFrame = true,
     resolvesInteractiveFrame = false,
-    frameKind: 'cached' | 'exact' = 'exact',
+    exactFrame: ExactFrame | null = null,
   ): void {
     context.device.queue.submit([encoder.finish()]);
     timingFrame?.submitted();
     this.submittedFrameCount += 1;
+    const completesFirstFrame = resolvesFirstFrame && !this.showsPreview;
     // The canvas shows this frame with the DOM changes of the current task.
     this.options.onViewportRender?.(this.options.viewport);
-    if (frameKind === 'exact') this.inFlightExactFrameCount += 1;
+    if (exactFrame !== null) this.inFlightExactFrameCount += 1;
     else this.inFlightCachedFrameCount += 1;
-    void waitForGpuWork(context.device.queue).catch(() => undefined).then(() => {
-      if (this.disposed) return;
-      if (frameKind === 'exact') {
+    const onDone = () => {
+      if (exactFrame !== null) {
         this.inFlightExactFrameCount = Math.max(0, this.inFlightExactFrameCount - 1);
         this.settledFrameCount += 1;
       } else {
@@ -2423,14 +2442,28 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         this.interactiveFrameResolved = true;
         this.resolveInteractiveFrame();
       }
-      if (resolvesFirstFrame && !this.firstFrameResolved) {
+      if (completesFirstFrame && !this.firstFrameResolved) {
         this.firstFrameResolved = true;
         this.resolveFirstFrame();
       }
+      if (this.pendingCachedDraw && this.cacheReady && this.easterEggPlayback === null) this.drawCachedFrame();
       if (this.pendingDraw) {
         this.pendingDraw = false;
-        this.scheduleDraw();
+        if (this.streamingAppendPending) {
+          // Rows came while this frame was drawn. The pause keeps previews of
+          // a fast stream from turning into a continuous GPU loop.
+          this.nextStreamingPreviewAt = performance.now() + STREAMING_PREVIEW_INTERVAL_MS;
+          this.scheduleStreamingPreview();
+        } else this.scheduleDraw();
       }
+    };
+    if (exactFrame !== null) {
+      this.watchPart(context, exactFrame, onDone);
+      return;
+    }
+    void waitForGpuWork(context.device.queue).catch(() => undefined).then(() => {
+      this.gpuIdleAt = performance.now();
+      if (!this.disposed) onDone();
     });
   }
 
@@ -2465,6 +2498,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.gpuTimer?.dispose();
     this.gpuTimer = null;
     this.deleteEasterEggResources();
+    this.exactFrame = null;
+    this.originRun.cancel();
     this.context = null;
     this.gpu = null;
     lifecycle?.onContextLost?.(info);
@@ -2480,6 +2515,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 
   private destroyResources(): void {
+    this.cancelExactFrame();
+    this.originRun.cancel();
+    this.selectionRun.cancel();
     this.deleteAggregateResources();
     this.deleteEasterEggResources();
     this.aggregationProvider.reset();
@@ -2493,28 +2531,57 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 }
 
-interface AggregateInstanceData {
-  origin: ReturnType<typeof scatterPlotOrigin>;
-  cellHeightPx: number;
-  cellWidthPx: number;
-  data: ArrayBuffer;
-  instanceCount: number;
+function createAggregateInstances(
+  device: GPUDevice, data: Uint32Array | Float32Array, count: number,
+  origin: AggregateInstances['origin'], source?: BubbleSource,
+): AggregateInstances {
+  const buffer = device.createBuffer({
+    label: 'm-scatter-webgpu/aggregate/instances',
+    mappedAtCreation: true,
+    size: Math.max(HEATMAP_INSTANCE_BYTES, data.byteLength),
+    usage: GPUBufferUsage.STORAGE,
+  });
+  new Uint8Array(buffer.getMappedRange()).set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+  buffer.unmap();
+  return { buffer, count, origin, source };
 }
 
-function calculateAggregateGpuResidentBytes(
-  plots: readonly AggregatePlotResources[],
-): number {
-  return plots.reduce(
-    (total, plot) =>
-      total + plot.instanceCount * AGGREGATE_INSTANCE_BYTES + AGGREGATE_UNIFORM_BYTES,
-    0,
-  );
+function createAggregatePlot(
+  device: GPUDevice, gpu: GpuResources, { plotId, yKey }: { readonly plotId: string; readonly yKey: string },
+  instances: AggregateInstances, cellWidthPx: number, cellHeightPx: number, maxRadiusPx = 0,
+): AggregatePlotResources {
+  const uniformBuffer = device.createBuffer({
+    label: `m-scatter-webgpu/aggregate/${plotId}/uniforms`,
+    size: AGGREGATE_UNIFORM_BYTES,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
+  });
+  const bindGroup = device.createBindGroup({
+    layout: gpu.aggregateBindGroupLayout,
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuffer } },
+      { binding: 1, resource: { buffer: instances.buffer } },
+    ],
+  });
+  return { bindGroup, cellHeightPx, cellWidthPx, instances, maxRadiusPx, plotId, uniformBuffer, yKey };
+}
+
+function deleteAggregatePlots(plots: readonly AggregatePlotResources[], kept: readonly AggregatePlotResources[] = []): void {
+  for (const { instances, uniformBuffer } of plots) {
+    uniformBuffer.destroy();
+    if (!kept.some((plot) => plot.instances === instances)) instances.buffer.destroy();
+  }
+}
+
+function calculateAggregateGpuResidentBytes(plots: readonly AggregatePlotResources[]): number {
+  const buffers = new Set(plots.map(({ instances }) => instances.buffer));
+  let bytes = plots.length * AGGREGATE_UNIFORM_BYTES;
+  for (const buffer of buffers) bytes += buffer.size;
+  return bytes;
 }
 
 function createAggregateMetricDetail(
   aggregation: FastScatterAggregationSet | null,
-  backend: 'external' | 'rust-wasm' | 'typescript',
-  wasm: FastScatterWebgpuWasmAggregationDiagnostics | undefined,
+  backend: 'external' | 'typescript',
 ) {
   if (aggregation === null) return null;
   return aggregation.kind === 'bubble'
@@ -2533,10 +2600,9 @@ function createAggregateMetricDetail(
           0,
         ),
         uploadBytes: aggregation.subplots.reduce(
-          (total, subplot) => total + subplot.aggregateCount * AGGREGATE_INSTANCE_BYTES,
+          (total, subplot) => total + subplot.aggregateCount * BUBBLE_INSTANCE_BYTES,
           0,
         ),
-        wasm,
       }
     : {
         aggregateBuildMs: aggregation.metrics.aggregateBuildMs,
@@ -2552,107 +2618,62 @@ function createAggregateMetricDetail(
           ),
           0,
         ),
-        uploadBytes: aggregation.totalPopulatedCellCount * AGGREGATE_INSTANCE_BYTES,
-        wasm,
+        uploadBytes: aggregation.totalPopulatedCellCount * HEATMAP_INSTANCE_BYTES,
       };
 }
 
-function createBubbleAggregateInstanceData(
-  subplot: FastScatterBubbleSubplotAggregation,
-  origin: AggregateInstanceData['origin'],
-  plotWidthPx: number,
-  plotHeightPx: number,
-  maxCount: number,
-): AggregateInstanceData {
-  const radii = createFastScatterBubbleRadiusPx(
-    subplot.counts,
-    plotWidthPx,
-    plotHeightPx,
-    1,
-    { maxCount },
-  );
-  const data = new ArrayBuffer(subplot.aggregateCount * AGGREGATE_INSTANCE_BYTES);
-  const f32 = new Float32Array(data);
-  const u32 = new Uint32Array(data);
-  const color = 0xffff_ffff;
-  for (let index = 0; index < subplot.aggregateCount; index += 1) {
-    const offset = index * (AGGREGATE_INSTANCE_BYTES / 4);
-    f32[offset] = subplot.centerX[index]! - origin.x;
-    f32[offset + 1] = subplot.centerY[index]! - origin.y;
-    f32[offset + 2] = radii[index] ?? 0;
-    f32[offset + 3] = radii[index] ?? 0;
-    u32[offset + 4] = color;
-    f32[offset + 5] = (subplot.selectedCounts[index] ?? 0) /
-      Math.max(1, subplot.counts[index] ?? 0);
-    f32[offset + 6] = subplot.hovered[index] ?? 0;
-  }
-  return {
-    cellHeightPx: 0,
-    cellWidthPx: 0,
-    data,
-    origin,
-    instanceCount: subplot.aggregateCount,
-  };
-}
-
-function createHeatmapAggregateInstanceData(
+/** Eight words per cell with rows: its middle and half its size, color, share of selected rows, hovered. */
+function createHeatmapInstances(
   subplot: FastScatterHeatmapSubplotAggregation,
-  origin: AggregateInstanceData['origin'],
+  origin: AggregateInstances['origin'],
   theme: FastScatterTheme,
   palette: Parameters<typeof createFastScatterHeatmapColors>[3],
-): AggregateInstanceData {
+): { count: number; data: Uint32Array } {
   const populated: number[] = [];
   for (let cellIndex = 0; cellIndex < subplot.cellCount; cellIndex += 1) {
     if ((subplot.counts[cellIndex] ?? 0) > 0) populated.push(cellIndex);
   }
   const colors = createFastScatterHeatmapColors(subplot.counts, populated, theme, palette);
-  const data = new ArrayBuffer(populated.length * AGGREGATE_INSTANCE_BYTES);
-  const f32 = new Float32Array(data);
-  const u32 = new Uint32Array(data);
+  const words = HEATMAP_INSTANCE_BYTES / Uint32Array.BYTES_PER_ELEMENT;
+  const data = new Uint32Array(populated.length * words);
+  const floats = new Float32Array(data.buffer);
   for (let index = 0; index < populated.length; index += 1) {
     const cellIndex = populated[index] ?? 0;
     const xBin = cellIndex % subplot.xBinCount;
     const yBin = Math.floor(cellIndex / subplot.xBinCount);
-    const offset = index * (AGGREGATE_INSTANCE_BYTES / 4);
-    f32[offset] = (subplot.xRange.min - origin.x) + (xBin + 0.5) * subplot.xBinSize;
-    f32[offset + 1] = (subplot.yRange.min - origin.y) + (yBin + 0.5) * subplot.yBinSize;
-    f32[offset + 2] = subplot.xBinSize * 0.5;
-    f32[offset + 3] = subplot.yBinSize * 0.5;
+    const offset = index * words;
+    floats[offset] = (subplot.xRange.min - origin.x) + (xBin + 0.5) * subplot.xBinSize;
+    floats[offset + 1] = (subplot.yRange.min - origin.y) + (yBin + 0.5) * subplot.yBinSize;
+    floats[offset + 2] = subplot.xBinSize * 0.5;
+    floats[offset + 3] = subplot.yBinSize * 0.5;
     const colorOffset = index * 4;
-    u32[offset + 4] = packRgba8([
+    data[offset + 4] = packRgba8([
       colors[colorOffset] ?? 0,
       colors[colorOffset + 1] ?? 0,
       colors[colorOffset + 2] ?? 0,
       colors[colorOffset + 3] ?? 0,
     ]);
-    f32[offset + 5] = (subplot.selectedCounts[cellIndex] ?? 0) /
+    floats[offset + 5] = (subplot.selectedCounts[cellIndex] ?? 0) /
       Math.max(1, subplot.counts[cellIndex] ?? 0);
-    f32[offset + 6] = subplot.hovered[cellIndex] ?? 0;
+    floats[offset + 6] = subplot.hovered[cellIndex] ?? 0;
   }
-  return {
-    cellHeightPx: subplot.plotHeightPx / Math.max(1, subplot.yBinCount),
-    cellWidthPx: subplot.plotWidthPx / Math.max(1, subplot.xBinCount),
-    data,
-    origin,
-    instanceCount: populated.length,
-  };
+  return { count: populated.length, data };
 }
 
 interface AggregateUniformInput {
-  cacheScaleX: number;
-  cacheScaleY: number;
   canvasHeight: number;
   canvasWidth: number;
   cellHeightPx: number;
   cellWidthPx: number;
   devicePixelRatio: number;
+  hasAllBubbles?: boolean;
+  maxRadiusPx?: number;
   mode: 'bubble' | 'heatmap' | 'point';
   opacityScale: number;
   plotHeight: number;
   plotWidth: number;
   plotX: number;
   plotY: number;
-  pointSizeScale: number;
   theme: FastScatterTheme;
   xRange: FastScatterRange;
   yRange: FastScatterRange;
@@ -2669,11 +2690,11 @@ function writeAggregateUniforms(
   values.set([
     input.plotWidth,
     input.plotHeight,
-    input.devicePixelRatio * input.cacheScaleX,
-    input.devicePixelRatio * input.cacheScaleY,
+    input.devicePixelRatio,
+    input.devicePixelRatio,
   ], 8);
   values.set(input.theme.selectedOverlayColor, 12);
-  values.set(resolveAggregateHoverColor(input.theme), 16);
+  values.set(getHoverOverlayColor(input.theme), 16);
   values.set([
     (input.theme.colorMixColor?.[0] ?? 255) / 255,
     (input.theme.colorMixColor?.[1] ?? 255) / 255,
@@ -2683,7 +2704,7 @@ function writeAggregateUniforms(
   values.set(
     input.mode === 'bubble'
       ? normalizeRgba8Color(input.theme.bubbleColor ?? DEFAULT_THEME.bubbleColor ?? [6, 150, 125, 220])
-      : resolveHeatmapBorderColor(input.theme),
+      : getHeatmapBorderColor(input.theme),
     24,
   );
   values.set([
@@ -2694,14 +2715,7 @@ function writeAggregateUniforms(
     input.opacityScale,
     input.theme.alphaScaleMultiplier ?? 1,
   ], 28);
-  values.set([
-    input.cellWidthPx * input.devicePixelRatio * input.cacheScaleX,
-    input.cellHeightPx * input.devicePixelRatio * input.cacheScaleY,
-    input.mode !== 'heatmap'
-      ? normalizeFastScatterPointSizeScale(input.pointSizeScale)
-      : 1,
-    0,
-  ], 32);
+  values.set([input.cellWidthPx, input.cellHeightPx, input.maxRadiusPx ?? 0, input.hasAllBubbles ? 1 : 0], 32);
   device.queue.writeBuffer(buffer, 0, values);
 }
 
@@ -2716,7 +2730,7 @@ function packRgba8(color: readonly [number, number, number, number]): number {
 
 function updateEasterEggInstancePositions(resources: EasterEggResources): void {
   const floats = new Float32Array(resources.instanceData);
-  const instanceWordCount = AGGREGATE_INSTANCE_BYTES / Float32Array.BYTES_PER_ELEMENT;
+  const instanceWordCount = HEATMAP_INSTANCE_BYTES / Float32Array.BYTES_PER_ELEMENT;
   for (let index = 0; index < resources.pointCount; index += 1) {
     const wordOffset = index * instanceWordCount;
     floats[wordOffset] = resources.currentX[index] ?? 0;
@@ -2740,104 +2754,11 @@ function normalizeHeatmapBinSize(value: number | undefined): number {
     : Math.max(1, Math.floor(value));
 }
 
-function resolveAggregateHoverColor(
-  theme: FastScatterTheme,
-): readonly [number, number, number, number] {
-  return isDarkTheme(theme)
-    ? [0.98, 0.99, 1, 0.96]
-    : [0.08, 0.12, 0.18, 0.95];
-}
-
-function resolveHeatmapBorderColor(
-  theme: FastScatterTheme,
-): readonly [number, number, number, number] {
-  return isDarkTheme(theme)
-    ? [0.93, 0.96, 1, 0.38]
-    : [0.05, 0.08, 0.12, 0.28];
-}
-
-function isDarkTheme(theme: FastScatterTheme): boolean {
-  const [red, green, blue] = theme.subplotBackgroundColor;
-  return red * 0.2126 + green * 0.7152 + blue * 0.0722 < 0.5;
-}
-
 export function createFastScatterWebgpuSelectedBitset(
   pointIndices: Uint32Array,
   pointCount: number,
 ): Uint32Array {
-  return materializeSelection(pointIndices, pointCount).bitset;
-}
-
-function materializeSelection(
-  ids: Uint32Array,
-  pointCount: number,
-  sourceIndex?: Uint32Array,
-  inverse?: Uint32Array,
-  capacity = pointCount,
-): { bitset: Uint32Array; count: number; pending: boolean } {
-  const bitset = new Uint32Array(Math.ceil(capacity / 32));
-  let count = 0;
-  let pending = false;
-  if (sourceIndex && !inverse) {
-    // Widely spaced external IDs would require an unbounded inverse table.
-    // Scan the displayed rows directly and write one bit per matched row.
-    const selected = createSourceSelection(ids, pointCount);
-    for (let row = 0; row < pointCount; row++) {
-      if (selected.has(sourceIndex[row]!)) {
-        bitset[row >>> 5] |= 1 << (row & 31);
-        count++;
-      }
-    }
-  } else {
-    for (const id of ids) {
-      const row = inverse ? inverse[id] : id;
-      if (row === undefined || row >= capacity) continue;
-      const word = row >>> 5;
-      const bit = 1 << (row & 31);
-      if ((bitset[word]! & bit) === 0) {
-        bitset[word] |= bit;
-        if (row < pointCount) count++;
-        else pending = true;
-      }
-    }
-  }
-  return { bitset, count, pending };
-}
-
-function createStaticIndexBuffer(
-  device: GPUDevice,
-  indices: Uint32Array,
-  label: string,
-): GPUBuffer {
-  const buffer = device.createBuffer({
-    label,
-    mappedAtCreation: true,
-    size: Math.max(EMPTY_BUFFER_BYTES, indices.byteLength),
-    usage: GPUBufferUsage.STORAGE,
-  });
-  if (indices.length > 0) new Uint32Array(buffer.getMappedRange()).set(indices);
-  buffer.unmap();
-  return buffer;
-}
-
-function mergeSortedUniqueIndices(left: Uint32Array, right: Uint32Array): Uint32Array {
-  const merged = new Uint32Array(left.length + right.length);
-  let leftIndex = 0;
-  let rightIndex = 0;
-  let writeIndex = 0;
-  let previous = INVALID_POINT_INDEX;
-  while (leftIndex < left.length || rightIndex < right.length) {
-    const leftValue = left[leftIndex] ?? Number.POSITIVE_INFINITY;
-    const rightValue = right[rightIndex] ?? Number.POSITIVE_INFINITY;
-    const value = Math.min(leftValue, rightValue);
-    if (leftValue === value) leftIndex += 1;
-    if (rightValue === value) rightIndex += 1;
-    if (value === previous || !Number.isFinite(value)) continue;
-    merged[writeIndex] = value;
-    writeIndex += 1;
-    previous = value;
-  }
-  return merged.slice(0, writeIndex);
+  return createSelectionBits(pointIndices, pointCount).bitset;
 }
 
 export function fastScatterWebgpuUpdateRequiresDraw(
@@ -2863,10 +2784,8 @@ async function createGpuResources(
   context: LeasedWebgpuContext,
   columns: FastScatterPointColumns,
   spec: FastScatterPlotSpec,
-  requestedTheme: FastScatterTheme | undefined,
   indexedStyle: boolean,
   packedStyles: FastScatterWebgpuPackedStyles | undefined,
-  hoverIndex: FastScatterControllerOptions['hoverIndex'],
   requestedPointCapacity = columns.x.length,
   dataDomain?: FastScatterDataDomain,
   clientViewEnabled = false,
@@ -2874,7 +2793,6 @@ async function createGpuResources(
   shareColumns = false,
 ): Promise<GpuResources> {
   const { device } = context;
-  const theme = requestedTheme ?? DEFAULT_THEME;
   const pointCapacity = normalizePointCapacity(requestedPointCapacity, columns.x.length);
   const yKeys = [...new Set(spec.plots.map((plot) => plot.yKey))];
   const yDomainByKey = new Map<string, FastScatterRange>();
@@ -2906,7 +2824,9 @@ async function createGpuResources(
       indexedXMode !== 0
         ? createIdentityEncodedColumn(device, 'm-scatter-webgpu/x-identity')
         : createColumn(columns.x, 'm-scatter-webgpu/x', dataDomain?.x),
-      createStyleBuffer(device, columns, theme, packedStyles, pointCapacity, clientViewEnabled, signal),
+      packedStyles === undefined
+        ? ScatterPointStyles.fromColumns(device, columns, pointCapacity, indexedStyle)
+        : ScatterPointStyles.fromPacked(device, packedStyles, columns.x.length, pointCapacity, signal),
       createSourceMapping(columns),
       Promise.all(yKeys.map(async (yKey) => {
         const values = columns.y[yKey];
@@ -2924,27 +2844,20 @@ async function createGpuResources(
   }
   const [x, styles, sourceMapping, encodedYColumns] = created;
   const yByKey = new Map<string, EncodedColumn>(encodedYColumns);
-  const styleBuffer = styles.buffer;
-  const styleBufferHigh = styles.bufferHigh;
-  const styleSplitBytes = styles.splitBytes;
-  const rotationBuffer = createRotationLookupBuffer(device);
   const selectedBuffer = device.createBuffer({
     label: 'm-scatter-webgpu/selected-indices',
     size: EMPTY_BUFFER_BYTES,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
   });
-  const clientIndexedStyle = clientViewEnabled && indexedStyle && packedStyles === undefined &&
-    columns.color === undefined && columns.opacity === undefined && columns.rotation === undefined && columns.rotationRadians === undefined && columns.shape === undefined && columns.size === undefined;
-  const visibleMaskWords = Math.max(1, Math.ceil(pointCapacity / 32));
-  const visibleWordCount = visibleMaskWords + (clientIndexedStyle ? pointCapacity : 0);
+  const visibleWordCount = Math.max(1, Math.ceil(pointCapacity / 32));
   const visibleBuffer = device.createBuffer({
     label: 'm-scatter-webgpu/client-view-visible-mask',
     mappedAtCreation: true,
     size: visibleWordCount * Uint32Array.BYTES_PER_ELEMENT,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
   });
-  const visible = new Uint32Array(visibleBuffer.getMappedRange(), 0, visibleMaskWords);
-  if (columns.activeMask) visible.set(columns.activeMask.subarray(0, visibleMaskWords));
+  const visible = new Uint32Array(visibleBuffer.getMappedRange());
+  if (columns.activeMask) visible.set(columns.activeMask.subarray(0, visibleWordCount));
   else visible.fill(0xffff_ffff);
   visibleBuffer.unmap();
   const bindGroupLayout = device.createBindGroupLayout({
@@ -2957,31 +2870,9 @@ async function createGpuResources(
       { binding: 5, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
       { binding: 6, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
       { binding: 7, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 8, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
     ],
     label: 'm-scatter-webgpu/point-bindings',
   });
-  let styleComposeBindGroupLayout: GPUBindGroupLayout | undefined;
-  let styleComposePipeline: GPUComputePipeline | undefined;
-  if (clientViewEnabled) {
-    styleComposeBindGroupLayout = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.COMPUTE },
-        { binding: 1, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.COMPUTE },
-        { binding: 2, buffer: { type: 'storage' }, visibility: GPUShaderStage.COMPUTE },
-      ],
-      label: 'm-scatter-webgpu/client-style-compose-bindings',
-    });
-    const styleComposeModule = device.createShaderModule({
-      code: FAST_SCATTER_WEBGPU_STYLE_COMPOSE_SHADER,
-      label: 'm-scatter-webgpu/client-style-compose-shader',
-    });
-    styleComposePipeline = await device.createComputePipelineAsync({
-      compute: { entryPoint: 'composeStyle', module: styleComposeModule },
-      label: 'm-scatter-webgpu/client-style-compose-pipeline',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [styleComposeBindGroupLayout] }),
-    });
-  }
   const shaderModule = device.createShaderModule({
     code: FAST_SCATTER_WEBGPU_SHADER,
     label: 'm-scatter-webgpu/point-shader',
@@ -2998,13 +2889,6 @@ async function createGpuResources(
     );
   }
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
-  const pointVertexConstants = {
-    STYLE_MODE: clientIndexedStyle ? 3 : styles.constant ? (indexedStyle ? 2 : 1) : 0,
-    CLIENT_MASK_OFFSET: visibleMaskWords,
-    STYLE_SPLIT_POINT: styleSplitBytes === 0
-      ? 0xffff_ffff
-      : styleSplitBytes / STYLE_STRIDE_BYTES,
-  };
   const pointPipeline = await device.createRenderPipelineAsync({
       fragment: {
         entryPoint: 'pointFragment',
@@ -3021,7 +2905,6 @@ async function createGpuResources(
       layout: pipelineLayout,
       primitive: { topology: 'triangle-strip' },
       vertex: {
-        constants: pointVertexConstants,
         entryPoint: 'pointVertex',
         module: shaderModule,
       },
@@ -3121,23 +3004,9 @@ async function createGpuResources(
   const cacheView = cacheTexture.createView();
   const workTexture = createCacheTexture(device, context.format, 1, 1);
   const workView = workTexture.createView();
-  const overviewByYKey = new Map(yKeys.map((yKey) => {
-    const yIndices = hoverIndex?.pointCount === columns.x.length
-      ? hoverIndex.compactByYKey?.[yKey]?.overviewIndices ?? new Uint32Array(0)
-      : new Uint32Array(0);
-    const indices = mergeSortedUniqueIndices(yIndices, styles.overviewIndices);
-    return [yKey, {
-      buffer: createStaticIndexBuffer(device, indices, `m-scatter-webgpu/overview/${yKey}`),
-      count: indices.length,
-      indices,
-    }] as const;
-  }));
-
   const plots = spec.plots.map((plot) => {
     const y = yByKey.get(plot.yKey);
-    const overview = overviewByYKey.get(plot.yKey);
     if (y === undefined) throw new Error(`Fast scatter y column "${plot.yKey}" is missing.`);
-    if (overview === undefined) throw new Error(`Fast scatter overview "${plot.yKey}" is missing.`);
     const uniformBuffer = device.createBuffer({
       label: `m-scatter-webgpu/uniforms/${plot.id}`,
       size: PLOT_UNIFORM_BYTES,
@@ -3148,27 +3017,14 @@ async function createGpuResources(
       size: PLOT_UNIFORM_BYTES,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
     });
-    const overviewUniformBuffer = device.createBuffer({
-      label: `m-scatter-webgpu/overview-uniforms/${plot.id}`,
-      size: PLOT_UNIFORM_BYTES,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
-    });
-    const selectedOverviewUniformBuffer = device.createBuffer({
-      label: `m-scatter-webgpu/selected-overview-uniforms/${plot.id}`,
-      size: PLOT_UNIFORM_BYTES,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
-    });
+    const buffers = getPointBuffers({ selectedBuffer, styles, visibleBuffer, x }, { y });
     const compositeUniformBuffer = device.createBuffer({
       label: `m-scatter-webgpu/composite-uniforms/${plot.id}`,
       size: UNIFORM_BYTES,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
     });
     return {
-      bindGroup: createPlotBindGroup(
-        device, bindGroupLayout, uniformBuffer, x.buffer, y.buffer,
-        styleBuffer, styleBufferHigh, styles.byteLength, styleSplitBytes,
-        selectedBuffer, rotationBuffer, selectedBuffer, visibleBuffer, styles.sizeBuffer,
-      ),
+      bindGroup: createScatterPointGroup(device, bindGroupLayout, uniformBuffer, buffers),
       compositeBindGroup: createCompositeBindGroup(
         device,
         compositeBindGroupLayout,
@@ -3177,63 +3033,9 @@ async function createGpuResources(
         compositeUniformBuffer,
       ),
       compositeUniformBuffer,
-      overviewBindGroup: createPlotBindGroup(
-        device,
-        bindGroupLayout,
-        overviewUniformBuffer,
-        x.buffer,
-        y.buffer,
-        styleBuffer,
-        styleBufferHigh,
-        styles.byteLength,
-        styleSplitBytes,
-        overview.buffer,
-        rotationBuffer,
-        selectedBuffer,
-        visibleBuffer,
-        styles.sizeBuffer,
-      ),
-      overviewBuffer: overview.buffer,
-      overviewCount: overview.count,
-      overviewIndices: overview.indices,
-      overviewUniformBuffer,
       plotId: plot.id,
-      selectedBindGroup: createPlotBindGroup(
-        device,
-        bindGroupLayout,
-        selectedUniformBuffer,
-        x.buffer,
-        y.buffer,
-        styleBuffer,
-        styleBufferHigh,
-        styles.byteLength,
-        styleSplitBytes,
-        selectedBuffer,
-        rotationBuffer,
-        selectedBuffer,
-        visibleBuffer,
-        styles.sizeBuffer,
-      ),
-      selectedOverviewBindGroup: createPlotBindGroup(
-        device,
-        bindGroupLayout,
-        selectedOverviewUniformBuffer,
-        x.buffer,
-        y.buffer,
-        styleBuffer,
-        styleBufferHigh,
-        styles.byteLength,
-        styleSplitBytes,
-        overview.buffer,
-        rotationBuffer,
-        selectedBuffer,
-        visibleBuffer,
-        styles.sizeBuffer,
-      ),
-      selectedOverviewUniformBuffer,
+      selectedBindGroup: createScatterPointGroup(device, bindGroupLayout, selectedUniformBuffer, buffers),
       selectedUniformBuffer,
-      sourceOverviewBuffer: overview.buffer,
-      sourceOverviewCount: overview.count,
       uniformBuffer,
       y,
       sourceY: y,
@@ -3242,10 +3044,6 @@ async function createGpuResources(
   });
   const columnUploadBytes = [x, ...yByKey.values()]
     .reduce((total, value) => total + (value.reused ? 0 : value.byteLength), 0);
-  const overviewBytes = [...overviewByYKey.values()].reduce(
-    (total, value) => total + value.count * Uint32Array.BYTES_PER_ELEMENT,
-    0,
-  );
 
   return {
     aggregateBindGroupLayout,
@@ -3260,41 +3058,20 @@ async function createGpuResources(
     compositePipeline,
     compositeSampler,
     densityLayer: null,
-    pointVertexConstants,
+    pointLayer: null,
+    pointPipeline,
     identitySourceOrder: sourceMapping.identity,
     inverseSourceIndex: sourceMapping.inverse,
-    maxPointSize: clientIndexedStyle || indexedStyle && styles.constant ? 5 : styles.maxPointSize,
-    pipelines: [pointPipeline, pointPipeline, pointPipeline],
     plots,
     pointCapacity,
-    rotationBuffer,
     selectedBuffer,
     selectedCapacity: 1,
     selectedCount: 0,
     selectedDense: false,
-    selectedDensePipelines: [pointPipeline, pointPipeline, pointPipeline],
-    selectedPipelines: [pointPipeline, pointPipeline, pointPipeline],
     shaderModule,
-    styleBuffer,
-    styleBufferHigh,
-    styleByteLength: styles.byteLength,
-    styleMode: styles.constant ? (indexedStyle ? 2 : 1) : 0,
-    styleSplitBytes,
-    sourceDefaultColor: packRgba8(theme.defaultPointColor),
-    sourceStyleBuffer: styleBuffer,
-    sourceStyleBufferHigh: styleBufferHigh,
-    sourceStyleByteLength: styles.byteLength,
-    sourceStyleMode: styles.constant ? (indexedStyle ? 2 : 1) : 0,
-    sourceStyleSplitBytes: styleSplitBytes,
-    sourceMaxPointSize: clientIndexedStyle ? 5 : styles.maxPointSize,
-    sizeBuffer: styles.sizeBuffer,
-    sizeTable: styles.sizeTable,
-    sourceSizeBuffer: styles.sizeBuffer,
-    sourceSizeTable: styles.sizeTable,
-    styleComposeBindGroupLayout,
-    styleComposePipeline,
-    uploadBytes: columnUploadBytes + styles.byteLength +
-      (styles.sizeBuffer?.size ?? 0) + overviewBytes,
+    styles,
+    sourceStyles: styles,
+    uploadBytes: columnUploadBytes + styles.byteLength,
     workTexture,
     workView,
     x,
@@ -3302,12 +3079,7 @@ async function createGpuResources(
     xIndexedMode: indexedXMode,
     xSorted: (indexedXMode !== 0 || isScatterXSorted(columns.x)) && columns.xOrder === undefined,
     clientViewBuffers: new Set(),
-    clientViewDrawIndices: new Uint32Array(0),
     clientViewAppliedEvaluation: null,
-    clientViewIndexBuffer: null,
-    clientViewStyleBuffers: new Set(),
-    clientIndexedStyle,
-    visibleMaskWords,
     visibleBuffer,
     visibleBufferBytes: visibleWordCount * Uint32Array.BYTES_PER_ELEMENT,
   };
@@ -3346,6 +3118,7 @@ async function createEncodedColumn(
       `${label} requires ${byteLength} bytes, exceeding maxStorageBufferBindingSize ${device.limits.maxStorageBufferBindingSize}.`,
     );
   }
+  const pause = createPauses();
   let min = 0;
   let max = 1;
   if (!compactInteger && !directFloat32) {
@@ -3357,7 +3130,7 @@ async function createEncodedColumn(
         min = Math.min(min, value);
         max = Math.max(max, value);
       }
-      if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await yieldToBrowser();
+      if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await pause();
     }
   }
   const requestedMin = requestedEncodingRange?.min;
@@ -3393,7 +3166,7 @@ async function createEncodedColumn(
     for (let index = 0; index < pointCount; index += 1) {
       const value = values[index] ?? Number.NaN;
       target[index] = Number.isFinite(value) ? (value - offset) / scale : Number.NaN;
-      if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await yieldToBrowser();
+      if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await pause();
     }
   }
   buffer.unmap();
@@ -3407,6 +3180,42 @@ async function createEncodedColumn(
     storageMode: compactUint8 ? 1 : compactUint16 ? 2 : 0,
     values,
   };
+}
+
+/** Writes columns with other encodings, next to those that are drawn meanwhile. */
+function* moveColumns(
+  device: GPUDevice, moves: readonly ColumnMove[], capacity: number,
+): RowWork<Map<ColumnMove, EncodedColumn>> {
+  const moved = new Map<ColumnMove, EncodedColumn>();
+  let isDone = false;
+  try {
+    for (const move of moves) {
+      const { column, origin, range } = move;
+      const encoding = { offset: origin, scale: Math.abs(range.max - range.min) };
+      const values = column.values!;
+      const buffer = device.createBuffer({
+        label: column.buffer.label,
+        mappedAtCreation: true,
+        size: encodedColumnAllocationBytes(0, Math.max(capacity, values.length)),
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE,
+      });
+      moved.set(move, { ...column, buffer, encoding, release: undefined, reused: false });
+      const target = new Float32Array(buffer.getMappedRange());
+      for (let row = 0; row < values.length; row += ROWS_PER_STEP) {
+        encodeRows(target, values, row, Math.min(values.length, row + ROWS_PER_STEP), encoding);
+        yield;
+      }
+      buffer.unmap();
+    }
+    isDone = true;
+    return moved;
+  } finally {
+    if (!isDone) for (const { buffer } of moved.values()) buffer.destroy();
+  }
+}
+
+function encodeRows(target: Float32Array, values: ArrayLike<number>, start: number, end: number, { offset, scale }: ColumnEncoding): void {
+  for (let row = start; row < end; row += 1) target[row] = (values[row]! - offset) / scale;
 }
 
 function growGpuPointResources(
@@ -3447,48 +3256,17 @@ function growGpuPointResources(
     replaceEncoded(column, 'm-scatter-webgpu/y-stream-grown');
   }
 
-  let nextStyles: StyleGpuBuffers | null = null;
-  if (gpu.styleMode === 0) {
-    const nextStyleBytes = Math.max(STYLE_STRIDE_BYTES, capacity * STYLE_STRIDE_BYTES);
-    nextStyles = createStyleGpuBuffers(device, nextStyleBytes);
-    encodeStyleBufferCopies(
-      encoder,
-      gpu.styleBuffer,
-      gpu.styleBufferHigh,
-      gpu.styleSplitBytes,
-      nextStyles,
-      pointCount * STYLE_STRIDE_BYTES,
-    );
-  }
-  let nextSizeBuffer: GPUBuffer | null = null;
-  if (nextStyles !== null && nextStyles.splitBytes === 0 && gpu.sourceSizeBuffer !== null) {
-    nextSizeBuffer = createCodeOnlyPointSizeBuffer(device, capacity);
-    encoder.copyBufferToBuffer(
-      gpu.sourceSizeBuffer,
-      0,
-      nextSizeBuffer,
-      0,
-      Math.min(gpu.sourceSizeBuffer.size, pointCount * Float32Array.BYTES_PER_ELEMENT),
-    );
-  }
+  const oldStyles = gpu.styles.grow(encoder, capacity, pointCount);
 
   device.queue.submit([encoder.finish()]);
 
   const oldColumns = [...replacements.keys()].map((column) => ({ ...column }));
   for (const [column, buffer] of replacements) {
+    if (gpu.clientViewBuffers.delete(column.buffer)) gpu.clientViewBuffers.add(buffer);
     column.buffer = buffer;
     column.release = undefined;
   }
-  if (nextStyles !== null) {
-    const oldLow = gpu.styleBuffer;
-    const oldHigh = gpu.styleBufferHigh;
-    gpu.styleBuffer = nextStyles.buffer;
-    gpu.styleBufferHigh = nextStyles.bufferHigh;
-    gpu.styleSplitBytes = nextStyles.splitBytes;
-    gpu.styleByteLength = Math.max(STYLE_STRIDE_BYTES, capacity * STYLE_STRIDE_BYTES);
-    oldLow.destroy();
-    oldHigh.destroy();
-  }
+  for (const buffer of oldStyles) buffer.destroy();
   const visibleBytes = Math.max(4, Math.ceil(capacity / 32) * 4);
   if (visibleBytes > gpu.visibleBufferBytes) {
     const visible = device.createBuffer({
@@ -3502,16 +3280,6 @@ function growGpuPointResources(
     gpu.visibleBuffer.destroy();
     gpu.visibleBuffer = visible;
     gpu.visibleBufferBytes = visibleBytes;
-  }
-  gpu.sourceStyleBuffer = gpu.styleBuffer;
-  gpu.sourceStyleBufferHigh = gpu.styleBufferHigh;
-  gpu.sourceStyleByteLength = gpu.styleByteLength;
-  gpu.sourceStyleSplitBytes = gpu.styleSplitBytes;
-  if (nextStyles !== null && gpu.sourceSizeBuffer !== null) {
-    // Split styles need binding 6, so sizes fall back to their nearest codes.
-    gpu.sourceSizeBuffer.destroy();
-    gpu.sourceSizeBuffer = nextSizeBuffer;
-    gpu.sizeBuffer = nextSizeBuffer;
   }
   gpu.pointCapacity = capacity;
   recreatePlotBindGroups(device, gpu);
@@ -3603,70 +3371,6 @@ function encodedColumnByteOffset(storageMode: 0 | 1 | 2, pointIndex: number): nu
       : pointIndex * Float32Array.BYTES_PER_ELEMENT;
 }
 
-function encodeStyleBufferCopies(
-  encoder: GPUCommandEncoder,
-  sourceLow: GPUBuffer,
-  sourceHigh: GPUBuffer,
-  sourceSplitBytes: number,
-  destination: StyleGpuBuffers,
-  byteLength: number,
-): void {
-  let offset = 0;
-  while (offset < byteLength) {
-    const sourceBoundary = sourceSplitBytes === 0 ? byteLength : sourceSplitBytes;
-    const destinationBoundary = destination.splitBytes === 0
-      ? byteLength
-      : destination.splitBytes;
-    const sourceBuffer = sourceSplitBytes !== 0 && offset >= sourceSplitBytes
-      ? sourceHigh
-      : sourceLow;
-    const destinationBuffer = destination.splitBytes !== 0 && offset >= destination.splitBytes
-      ? destination.bufferHigh
-      : destination.buffer;
-    const sourceOffset = sourceBuffer === sourceHigh ? offset - sourceSplitBytes : offset;
-    const destinationOffset = destinationBuffer === destination.bufferHigh
-      ? offset - destination.splitBytes
-      : offset;
-    const nextBoundary = Math.min(
-      byteLength,
-      sourceBuffer === sourceHigh ? byteLength : sourceBoundary,
-      destinationBuffer === destination.bufferHigh ? byteLength : destinationBoundary,
-    );
-    const count = nextBoundary - offset;
-    encoder.copyBufferToBuffer(
-      sourceBuffer,
-      sourceOffset,
-      destinationBuffer,
-      destinationOffset,
-      count,
-    );
-    offset = nextBoundary;
-  }
-}
-
-function writeStyleQueueData(
-  queue: GPUQueue,
-  gpu: Pick<GpuResources, 'styleBuffer' | 'styleBufferHigh' | 'styleSplitBytes'>,
-  destinationOffset: number,
-  data: Uint32Array,
-): void {
-  const queueData: Uint32Array<ArrayBuffer> = data.buffer instanceof ArrayBuffer
-    ? new Uint32Array(data.buffer, data.byteOffset, data.length)
-    : new Uint32Array(data);
-  const split = gpu.styleSplitBytes;
-  if (split === 0 || destinationOffset + queueData.byteLength <= split) {
-    queue.writeBuffer(gpu.styleBuffer, destinationOffset, queueData);
-    return;
-  }
-  if (destinationOffset >= split) {
-    queue.writeBuffer(gpu.styleBufferHigh, destinationOffset - split, queueData);
-    return;
-  }
-  const lowWords = (split - destinationOffset) / Uint32Array.BYTES_PER_ELEMENT;
-  queue.writeBuffer(gpu.styleBuffer, destinationOffset, queueData.subarray(0, lowWords));
-  queue.writeBuffer(gpu.styleBufferHigh, 0, queueData.subarray(lowWords));
-}
-
 function createIdentityEncodedColumn(device: GPUDevice, label: string): EncodedColumn {
   const buffer = device.createBuffer({
     label,
@@ -3686,6 +3390,7 @@ async function resolveIndexedXMode(values: ArrayLike<number>): Promise<0 | 1 | 2
     return 2;
   }
   if (!(values instanceof Uint32Array)) return 0;
+  const pause = createPauses();
   let identity = true;
   let overlapPattern = true;
   for (let index = 0; index < values.length; index += 1) {
@@ -3699,527 +3404,9 @@ async function resolveIndexedXMode(values: ArrayLike<number>): Promise<0 | 1 | 2
     identity &&= values[index] === index;
     overlapPattern &&= values[index] === expectedOverlap;
     if (!identity && !overlapPattern) return 0;
-    if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await yieldToBrowser();
+    if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await pause();
   }
   return identity ? 1 : overlapPattern ? 2 : 0;
-}
-
-interface StyleBufferResult {
-  auxiliaryBuffers?: readonly GPUBuffer[];
-  buffer: GPUBuffer;
-  bufferHigh: GPUBuffer;
-  byteLength: number;
-  constant: boolean;
-  maxPointSize: number;
-  overviewIndices: Uint32Array;
-  /** Exact per-point sizes, only for datasets with more sizes than size codes. */
-  sizeBuffer: GPUBuffer | null;
-  sizeTable: FastScatterWebgpuSizeTable;
-  splitBytes: number;
-  uploadBytes?: number;
-}
-
-async function createStyleBuffer(
-  device: GPUDevice,
-  columns: FastScatterPointColumns,
-  theme: FastScatterTheme,
-  packedStyles?: FastScatterWebgpuPackedStyles,
-  requestedCapacity = columns.x.length,
-  forcePerPoint = false,
-  signal?: AbortSignal,
-): Promise<StyleBufferResult> {
-  const pointCount = columns.x.length;
-  const pointCapacity = normalizePointCapacity(requestedCapacity, pointCount);
-  const sizeTable = new FastScatterWebgpuSizeTable();
-  const overviewIndices: number[] = [];
-  let overviewBlock = -1;
-  let overviewMaxSize = -1;
-  let overviewMaxSizeIndex = -1;
-  const collectOverviewStyle = (pointIndex: number, size: number) => {
-    const block = Math.floor(pointIndex / OVERVIEW_REPRESENTATIVE_BLOCK_SIZE);
-    if (block !== overviewBlock) {
-      if (overviewMaxSizeIndex >= 0) overviewIndices.push(overviewMaxSizeIndex);
-      overviewBlock = block;
-      overviewMaxSize = -1;
-      overviewMaxSizeIndex = -1;
-    }
-    if (size > overviewMaxSize) {
-      overviewMaxSize = size;
-      overviewMaxSizeIndex = pointIndex;
-    }
-  };
-  const finishOverviewStyles = () => {
-    if (overviewMaxSizeIndex >= 0) overviewIndices.push(overviewMaxSizeIndex);
-    return Uint32Array.from(overviewIndices);
-  };
-  if (packedStyles !== undefined) {
-    const inputStrideBytes = packedStyles.styleStrideBytes ?? (
-      'data' in packedStyles && packedStyles.data.length === pointCount * 3
-        ? 12
-        : 'data' in packedStyles && packedStyles.data.length === pointCount * 2
-          ? 8
-          : STYLE_STRIDE_BYTES
-    );
-    const inputWordsPerPoint = inputStrideBytes / Uint32Array.BYTES_PER_ELEMENT;
-    const expectedWordCount = pointCount * inputWordsPerPoint;
-    if ('data' in packedStyles && packedStyles.data.length !== expectedWordCount) {
-      throw new Error(
-        `Packed WebGPU styles contain ${packedStyles.data.length} words; expected ${expectedWordCount}.`,
-      );
-    }
-    if ('pointCount' in packedStyles && packedStyles.pointCount !== pointCount) {
-      throw new Error(
-        `Streamed WebGPU styles contain ${packedStyles.pointCount} points; expected ${pointCount}.`,
-      );
-    }
-    const byteLength = Math.max(STYLE_STRIDE_BYTES, pointCapacity * STYLE_STRIDE_BYTES);
-    const buffers = createStyleGpuBuffers(device, byteLength, true);
-    const mapped = mapStyleBuffers(buffers);
-    const sizes = new PointSizeWriter(device, pointCapacity, buffers.splitBytes === 0);
-    if ('data' in packedStyles) {
-      const chunkWords = UPLOAD_CHUNK_POINTS * inputWordsPerPoint;
-      for (let start = 0; start < packedStyles.data.length; start += chunkWords) {
-        const count = Math.min(chunkWords, packedStyles.data.length - start);
-        const source = packedStyles.data.subarray(start, start + count);
-        const upload = toInternalPackedStyleWords(
-          source,
-          inputStrideBytes,
-          start / inputWordsPerPoint,
-          sizeTable,
-          sizes,
-          collectOverviewStyle,
-        );
-        writeMappedStyleData(
-          mapped,
-          (start / inputWordsPerPoint) * STYLE_STRIDE_BYTES,
-          upload,
-        );
-        await yieldToBrowser();
-      }
-    } else {
-      let nextPoint = 0;
-      for await (const page of iterateWithAbort(packedStyles.createPages(), signal)) {
-        if (page.startPoint !== nextPoint || page.data.length % inputWordsPerPoint !== 0) {
-          throw new Error(
-            `Streamed WebGPU style page starts at ${page.startPoint}; expected ${nextPoint}.`,
-          );
-        }
-        const pagePointCount = page.data.length / inputWordsPerPoint;
-        if (nextPoint + pagePointCount > pointCount) {
-          throw new Error('Streamed WebGPU style pages exceed the plot point count.');
-        }
-        const upload = toInternalPackedStyleWords(
-          page.data,
-          inputStrideBytes,
-          nextPoint,
-          sizeTable,
-          sizes,
-          collectOverviewStyle,
-        );
-        writeMappedStyleData(
-          mapped,
-          nextPoint * STYLE_STRIDE_BYTES,
-          upload,
-        );
-        nextPoint += pagePointCount;
-        await yieldToBrowser();
-      }
-      if (nextPoint !== pointCount) {
-        throw new Error(
-          `Streamed WebGPU styles ended after ${nextPoint} points; expected ${pointCount}.`,
-        );
-      }
-    }
-    unmapStyleBuffers(buffers);
-    return {
-      ...buffers,
-      byteLength,
-      constant: false,
-      maxPointSize: Math.max(0, packedStyles.maxPointSize),
-      overviewIndices: finishOverviewStyles(),
-      sizeBuffer: sizes.finish(),
-      sizeTable,
-    };
-  }
-  const constant = !forcePerPoint &&
-    columns.color === undefined && columns.opacity === undefined &&
-    columns.rotation === undefined && columns.rotationRadians === undefined && columns.shape === undefined && columns.size === undefined;
-  const styleCount = constant ? 1 : pointCapacity;
-  const byteLength = Math.max(STYLE_STRIDE_BYTES, styleCount * STYLE_STRIDE_BYTES);
-  const buffers = createStyleGpuBuffers(device, byteLength, true);
-  const mapped = mapStyleBuffers(buffers);
-  const sizes = new PointSizeWriter(device, pointCapacity, !constant && buffers.splitBytes === 0);
-  const chunkPointCount = Math.min(UPLOAD_CHUNK_POINTS, Math.max(1, styleCount));
-  const chunk = new ArrayBuffer(chunkPointCount * STYLE_STRIDE_BYTES);
-  const words = new Uint32Array(chunk);
-  let maxPointSize = 0;
-  const populatedStyleCount = constant ? 1 : pointCount;
-  for (let start = 0; start < populatedStyleCount; start += chunkPointCount) {
-    const count = Math.min(chunkPointCount, populatedStyleCount - start);
-    for (let index = 0; index < count; index += 1) {
-      const style = packFastScatterWebgpuStyle(columns, start + index, theme.defaultPointColor);
-      words[index] = compactStyleWords(
-        style.color,
-        style.meta,
-        sizes.encode(sizeTable, start + index, style.size),
-      );
-      if (!constant) collectOverviewStyle(start + index, style.size);
-      maxPointSize = Math.max(maxPointSize, style.size);
-    }
-    writeMappedStyleData(
-      mapped,
-      start * STYLE_STRIDE_BYTES,
-      new Uint8Array(chunk, 0, count * STYLE_STRIDE_BYTES),
-    );
-    await yieldToBrowser();
-  }
-  unmapStyleBuffers(buffers);
-  return {
-    ...buffers,
-    byteLength,
-    constant,
-    maxPointSize,
-    overviewIndices: constant ? new Uint32Array(0) : finishOverviewStyles(),
-    sizeBuffer: sizes.finish(),
-    sizeTable,
-  };
-}
-
-/**
- * Size codes for a style upload. A size without a free code is drawn from an
- * exact per-point size buffer, created on first use; every other point holds
- * FAST_SCATTER_WEBGPU_SIZE_FROM_CODE there. The buffer is bound in place of
- * the high style window, so it is only available while styles are not split.
- */
-class PointSizeWriter {
-  private buffer: GPUBuffer | null = null;
-  private values: Float32Array | null = null;
-
-  constructor(
-    private readonly device: GPUDevice,
-    private readonly capacity: number,
-    private readonly enabled: boolean,
-  ) {}
-
-  encode(table: FastScatterWebgpuSizeTable, pointIndex: number, size: number): number {
-    const code = table.encode(size);
-    if (code >= 0) return code;
-    const values = this.ensure();
-    if (values !== null) values[pointIndex] = normalizeFastScatterWebgpuPointSize(size);
-    return table.nearest(size);
-  }
-
-  /** Allocates the size buffer even if every size has a code. */
-  ensure(): Float32Array | null {
-    if (!this.enabled) return null;
-    if (this.values === null) {
-      this.buffer = createPointSizeBuffer(this.device, this.capacity, true);
-      this.values = new Float32Array(this.buffer.getMappedRange());
-      this.values.fill(FAST_SCATTER_WEBGPU_SIZE_FROM_CODE);
-    }
-    return this.values;
-  }
-
-  finish(): GPUBuffer | null {
-    this.buffer?.unmap();
-    this.values = null;
-    return this.buffer;
-  }
-}
-
-function createPointSizeBuffer(
-  device: GPUDevice,
-  capacity: number,
-  mappedAtCreation = false,
-): GPUBuffer {
-  return device.createBuffer({
-    label: 'm-scatter-webgpu/point-sizes',
-    mappedAtCreation,
-    size: Math.max(EMPTY_BUFFER_BYTES, capacity * Float32Array.BYTES_PER_ELEMENT),
-    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE,
-  });
-}
-
-/** A new size buffer for `capacity` points, every point drawn from its size code. */
-function createCodeOnlyPointSizeBuffer(device: GPUDevice, capacity: number): GPUBuffer {
-  const buffer = createPointSizeBuffer(device, capacity, true);
-  new Float32Array(buffer.getMappedRange()).fill(FAST_SCATTER_WEBGPU_SIZE_FROM_CODE);
-  buffer.unmap();
-  return buffer;
-}
-
-interface ComposedClientStyleBuffer extends StyleBufferResult {
-  auxiliaryBuffers: readonly GPUBuffer[];
-  constant: false;
-  uploadBytes: number;
-}
-
-async function createComposedClientStyleBuffer(
-  context: LeasedWebgpuContext,
-  gpu: GpuResources,
-  evaluation: FastScatterClientViewEvaluation,
-  theme: FastScatterTheme,
-): Promise<ComposedClientStyleBuffer> {
-  const { device } = context;
-  const byteLength = gpu.sourceStyleByteLength;
-  const composed = createStyleGpuBuffers(device, byteLength, true);
-  const masks = createStyleGpuBuffers(device, byteLength, true);
-  const mappedComposed = mapStyleBuffers(composed);
-  const mappedMasks = mapStyleBuffers(masks);
-  const pointCount = evaluation.metrics.rowCount;
-  const chunkPointCount = Math.min(UPLOAD_CHUNK_POINTS, Math.max(1, pointCount));
-  const styleChunk = new Uint32Array(chunkPointCount);
-  const maskChunk = new Uint32Array(chunkPointCount);
-  let maxPointSize = gpu.sourceMaxPointSize;
-  // Source codes keep their sizes; computed sizes take free codes or exact sizes.
-  const sizeTable = new FastScatterWebgpuSizeTable(gpu.sourceSizeTable);
-  const sizeCapacity = byteLength / STYLE_STRIDE_BYTES;
-  const sizes = new PointSizeWriter(
-    device,
-    sizeCapacity,
-    composed.splitBytes === 0 && gpu.sourceStyleSplitBytes === 0,
-  );
-  const sourceSizeBuffer = gpu.sourceSizeBuffer;
-  // Exact source sizes must be replaced wherever a computed size applies.
-  if (sourceSizeBuffer !== null) sizes.ensure();
-  let sizeMasks: Uint32Array | null = null;
-  let sizeMaskBuffer: GPUBuffer | null = null;
-  if (sourceSizeBuffer !== null) {
-    sizeMaskBuffer = createPointSizeBuffer(device, sizeCapacity, true);
-    sizeMasks = new Uint32Array(sizeMaskBuffer.getMappedRange());
-  }
-
-  for (let start = 0; start < pointCount; start += chunkPointCount) {
-    const count = Math.min(chunkPointCount, pointCount - start);
-    for (let offset = 0; offset < count; offset += 1) {
-      const pointIndex = start + offset;
-      const style = packFastScatterWebgpuStyle(
-        evaluation.renderColumns,
-        pointIndex,
-        theme.defaultPointColor,
-      );
-      const sizeAssigned = (evaluation.styles.size?.assigned[pointIndex] ?? 0) !== 0;
-      styleChunk[offset] = compactStyleWords(
-        style.color,
-        style.meta,
-        sizeAssigned ? sizes.encode(sizeTable, pointIndex, style.size) : 0,
-      );
-      maskChunk[offset] = createFastScatterWebgpuClientStyleMask(
-        evaluation.styles,
-        pointIndex,
-      );
-      if (sizeAssigned) {
-        maxPointSize = Math.max(maxPointSize, style.size);
-        if (sizeMasks !== null) sizeMasks[pointIndex] = 0xffff_ffff;
-      }
-    }
-    writeMappedStyleData(
-      mappedComposed,
-      start * STYLE_STRIDE_BYTES,
-      styleChunk.subarray(0, count),
-    );
-    writeMappedStyleData(
-      mappedMasks,
-      start * STYLE_STRIDE_BYTES,
-      maskChunk.subarray(0, count),
-    );
-    await yieldToBrowser();
-  }
-  unmapStyleBuffers(composed);
-  unmapStyleBuffers(masks);
-  sizeMaskBuffer?.unmap();
-  const sizeBuffer = sizes.finish();
-  encodeClientStyleComposition(
-    context,
-    gpu,
-    {
-      buffer: gpu.sourceStyleBuffer,
-      bufferHigh: gpu.sourceStyleBufferHigh,
-      splitBytes: gpu.sourceStyleSplitBytes,
-    },
-    composed,
-    masks,
-    byteLength,
-  );
-  const auxiliaryBuffers = [masks.buffer, masks.bufferHigh];
-  let uploadBytes = byteLength * 2;
-  if (sizeBuffer !== null) uploadBytes += sizeBuffer.size;
-  if (sourceSizeBuffer !== null && sizeBuffer !== null && sizeMaskBuffer !== null) {
-    // Points without a computed size keep the exact source size.
-    const sizeBytes = sizeCapacity * Float32Array.BYTES_PER_ELEMENT;
-    encodeClientStyleComposition(
-      context,
-      gpu,
-      { buffer: sourceSizeBuffer, bufferHigh: sourceSizeBuffer, splitBytes: 0 },
-      { buffer: sizeBuffer, bufferHigh: sizeBuffer, splitBytes: 0 },
-      { buffer: sizeMaskBuffer, bufferHigh: sizeMaskBuffer, splitBytes: 0 },
-      sizeBytes,
-    );
-    auxiliaryBuffers.push(sizeMaskBuffer);
-    uploadBytes += sizeBytes;
-  }
-
-  return {
-    ...composed,
-    auxiliaryBuffers,
-    byteLength,
-    constant: false,
-    maxPointSize,
-    overviewIndices: new Uint32Array(0),
-    sizeBuffer,
-    sizeTable,
-    uploadBytes,
-  };
-}
-
-function encodeClientStyleComposition(
-  context: LeasedWebgpuContext,
-  gpu: GpuResources,
-  source: StyleGpuBuffers,
-  composed: StyleGpuBuffers,
-  masks: StyleGpuBuffers,
-  byteLength: number,
-): void {
-  const { device } = context;
-  const pipeline = gpu.styleComposePipeline;
-  const bindGroupLayout = gpu.styleComposeBindGroupLayout;
-  if (pipeline === undefined || bindGroupLayout === undefined) {
-    throw new Error('WebGPU client style composition resources are unavailable.');
-  }
-  const encoder = device.createCommandEncoder({
-    label: 'm-scatter-webgpu/client-style-compose-commands',
-  });
-  const pass = encoder.beginComputePass({
-    label: 'm-scatter-webgpu/client-style-compose-pass',
-  });
-  pass.setPipeline(pipeline);
-  const splitBytes = source.splitBytes;
-  const segments = splitBytes === 0
-    ? [{
-        byteLength,
-        composed: composed.buffer,
-        mask: masks.buffer,
-        source: source.buffer,
-      }]
-    : [
-        {
-          byteLength: splitBytes,
-          composed: composed.buffer,
-          mask: masks.buffer,
-          source: source.buffer,
-        },
-        {
-          byteLength: byteLength - splitBytes,
-          composed: composed.bufferHigh,
-          mask: masks.bufferHigh,
-          source: source.bufferHigh,
-        },
-      ];
-  const maxPointsPerDispatch =
-    context.limits.maxComputeWorkgroupsPerDimension * STYLE_COMPOSE_WORKGROUP_SIZE;
-  for (const segment of segments) {
-    const pointCount = segment.byteLength / STYLE_STRIDE_BYTES;
-    for (let startPoint = 0; startPoint < pointCount; startPoint += maxPointsPerDispatch) {
-      const count = Math.min(maxPointsPerDispatch, pointCount - startPoint);
-      const offset = startPoint * STYLE_STRIDE_BYTES;
-      const size = count * STYLE_STRIDE_BYTES;
-      const bindGroup = device.createBindGroup({
-        entries: [
-          { binding: 0, resource: { buffer: segment.source, offset, size } },
-          { binding: 1, resource: { buffer: segment.mask, offset, size } },
-          { binding: 2, resource: { buffer: segment.composed, offset, size } },
-        ],
-        label: 'm-scatter-webgpu/client-style-compose-bind-group',
-        layout: bindGroupLayout,
-      });
-      pass.setBindGroup(0, bindGroup);
-      pass.dispatchWorkgroups(Math.ceil(count / STYLE_COMPOSE_WORKGROUP_SIZE));
-    }
-  }
-  pass.end();
-  device.queue.submit([encoder.finish()]);
-}
-
-interface StyleGpuBuffers {
-  buffer: GPUBuffer;
-  bufferHigh: GPUBuffer;
-  splitBytes: number;
-}
-
-function createStyleGpuBuffers(
-  device: GPUDevice,
-  byteLength: number,
-  mappedAtCreation = false,
-): StyleGpuBuffers {
-  const splitBytes = byteLength > device.limits.maxStorageBufferBindingSize
-    ? Math.ceil(byteLength / (STYLE_STRIDE_BYTES * 2)) * STYLE_STRIDE_BYTES
-    : 0;
-  const lowBytes = splitBytes === 0 ? byteLength : splitBytes;
-  const highBytes = splitBytes === 0 ? STYLE_STRIDE_BYTES : byteLength - splitBytes;
-  if (
-    lowBytes > device.limits.maxBufferSize || highBytes > device.limits.maxBufferSize ||
-    lowBytes > device.limits.maxStorageBufferBindingSize ||
-    highBytes > device.limits.maxStorageBufferBindingSize
-  ) {
-    throw new Error(
-      `Packed styles require ${byteLength} bytes, exceeding the two-buffer storage capacity on this device.`,
-    );
-  }
-  const usage = GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE;
-  return {
-    buffer: device.createBuffer({
-      label: 'm-scatter-webgpu/styles-low',
-      mappedAtCreation,
-      size: Math.max(STYLE_STRIDE_BYTES, lowBytes),
-      usage,
-    }),
-    bufferHigh: device.createBuffer({
-      label: 'm-scatter-webgpu/styles-high',
-      mappedAtCreation,
-      size: Math.max(STYLE_STRIDE_BYTES, highBytes),
-      usage,
-    }),
-    splitBytes,
-  };
-}
-
-interface MappedStyleBuffers {
-  high: Uint8Array;
-  low: Uint8Array;
-  splitBytes: number;
-}
-
-function mapStyleBuffers(buffers: StyleGpuBuffers): MappedStyleBuffers {
-  return {
-    high: new Uint8Array(buffers.bufferHigh.getMappedRange()),
-    low: new Uint8Array(buffers.buffer.getMappedRange()),
-    splitBytes: buffers.splitBytes,
-  };
-}
-
-function unmapStyleBuffers(buffers: StyleGpuBuffers): void {
-  buffers.buffer.unmap();
-  buffers.bufferHigh.unmap();
-}
-
-function writeMappedStyleData(
-  buffers: MappedStyleBuffers,
-  destinationOffset: number,
-  data: ArrayBufferView,
-): void {
-  const source = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  const splitBytes = buffers.splitBytes;
-  if (splitBytes === 0 || destinationOffset + data.byteLength <= splitBytes) {
-    buffers.low.set(source, destinationOffset);
-    return;
-  }
-  if (destinationOffset >= splitBytes) {
-    buffers.high.set(source, destinationOffset - splitBytes);
-    return;
-  }
-  const lowByteLength = splitBytes - destinationOffset;
-  buffers.low.set(source.subarray(0, lowByteLength), destinationOffset);
-  buffers.high.set(source.subarray(lowByteLength), 0);
 }
 
 async function createSourceMapping(columns: FastScatterPointColumns): Promise<{
@@ -4228,12 +3415,13 @@ async function createSourceMapping(columns: FastScatterPointColumns): Promise<{
 }> {
   const source = columns.sourceIndex;
   if (source === undefined) return { identity: true };
+  const pause = createPauses();
   let identity = true;
   let maxSourceIndex = 0;
   for (let index = 0; index < source.length; index += 1) {
     identity &&= source[index] === index;
     maxSourceIndex = Math.max(maxSourceIndex, source[index] ?? 0);
-    if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await yieldToBrowser();
+    if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await pause();
   }
   if (identity) return { identity: true };
   if (maxSourceIndex > columns.x.length * 4) {
@@ -4248,220 +3436,26 @@ async function createSourceMapping(columns: FastScatterPointColumns): Promise<{
   return { identity: false, inverse };
 }
 
-function toInternalPackedStyleWords(
-  source: Uint32Array,
-  inputStrideBytes: 4 | 8 | 12,
-  startPoint: number,
-  sizeTable: FastScatterWebgpuSizeTable,
-  sizes: PointSizeWriter,
-  collect?: (pointIndex: number, size: number) => void,
-): Uint32Array {
-  if (inputStrideBytes === STYLE_STRIDE_BYTES) {
-    // 4-byte words already carry a lattice size code and upload unchanged.
-    sizeTable.reserveIdentityCodes(source);
-    if (collect !== undefined) {
-      for (let pointIndex = 0; pointIndex < source.length; pointIndex += 1) {
-        collect(startPoint + pointIndex, ((source[pointIndex] ?? 0) >>> 29) + 1);
-      }
-    }
-    return source;
-  }
-  const wordsPerPoint = inputStrideBytes / Uint32Array.BYTES_PER_ELEMENT;
-  const legacyFloats = inputStrideBytes === 12
-    ? new Float32Array(source.buffer, source.byteOffset, source.length)
-    : null;
-  const pointCount = Math.floor(source.length / wordsPerPoint);
-  const compact = new Uint32Array(pointCount);
-  for (let pointIndex = 0; pointIndex < pointCount; pointIndex += 1) {
-    const offset = pointIndex * wordsPerPoint;
-    const inputMeta = source[offset + 1] ?? 0;
-    let meta = inputMeta;
-    let size: number;
-    if (legacyFloats === null) {
-      size = ((inputMeta >>> 21) & 0x7ff) / 4;
-    } else {
-      // 12-byte meta: opacity and shape as in 8 bytes, 16-bit rotation, float size.
-      const rotation = Math.round((((inputMeta >>> 16) & 0xffff) / 65535) * 1023);
-      meta = ((inputMeta & 0x7ff) | (rotation << 11)) >>> 0;
-      size = legacyFloats[offset + 2] ?? 0;
-    }
-    compact[pointIndex] = compactStyleWords(
-      source[offset] ?? 0,
-      meta,
-      sizes.encode(sizeTable, startPoint + pointIndex, size),
-    );
-    collect?.(startPoint + pointIndex, size);
-  }
-  return compact;
-}
-
-function compactStyleWords(color: number, meta: number, sizeCode: number): number {
-  const red = color & 0xff;
-  const green = (color >>> 8) & 0xff;
-  const blue = (color >>> 16) & 0xff;
-  const alpha = (color >>> 24) & 0xff;
-  const rgb565 = Math.round((red / 255) * 31) |
-    (Math.round((green / 255) * 63) << 5) |
-    (Math.round((blue / 255) * 31) << 11);
-  const opacity = meta & 0xff;
-  const effectiveOpacity = Math.round(((opacity * alpha) / (255 * 255)) * 15);
-  const shape = (meta >>> 8) & 0x7;
-  const rotation = Math.round((((meta >>> 11) & 0x3ff) / 1023) * 63);
-  return (
-    rgb565 |
-    (effectiveOpacity << 16) |
-    (shape << 20) |
-    (rotation << 23) |
-    ((sizeCode & 0x7) << 29)
-  ) >>> 0;
-}
-
 function recreatePlotBindGroups(device: GPUDevice, gpu: GpuResources): void {
   for (const plot of gpu.plots) {
-    plot.bindGroup = createPlotBindGroup(
-      device,
-      gpu.bindGroupLayout,
-      plot.uniformBuffer,
-      gpu.x.buffer,
-      plot.y.buffer,
-      gpu.styleBuffer,
-      gpu.styleBufferHigh,
-      gpu.styleByteLength,
-      gpu.styleSplitBytes,
-      gpu.selectedBuffer,
-      gpu.rotationBuffer,
-      gpu.selectedBuffer,
-      gpu.visibleBuffer,
-      gpu.sizeBuffer,
-    );
-    plot.selectedBindGroup = createPlotBindGroup(
-      device,
-      gpu.bindGroupLayout,
-      plot.selectedUniformBuffer,
-      gpu.x.buffer,
-      plot.y.buffer,
-      gpu.styleBuffer,
-      gpu.styleBufferHigh,
-      gpu.styleByteLength,
-      gpu.styleSplitBytes,
-      gpu.selectedBuffer,
-      gpu.rotationBuffer,
-      gpu.selectedBuffer,
-      gpu.visibleBuffer,
-      gpu.sizeBuffer,
-    );
-    plot.overviewBindGroup = createPlotBindGroup(
-      device,
-      gpu.bindGroupLayout,
-      plot.overviewUniformBuffer,
-      gpu.x.buffer,
-      plot.y.buffer,
-      gpu.styleBuffer,
-      gpu.styleBufferHigh,
-      gpu.styleByteLength,
-      gpu.styleSplitBytes,
-      plot.overviewBuffer,
-      gpu.rotationBuffer,
-      gpu.selectedBuffer,
-      gpu.visibleBuffer,
-      gpu.sizeBuffer,
-    );
-    plot.selectedOverviewBindGroup = createPlotBindGroup(
-      device,
-      gpu.bindGroupLayout,
-      plot.selectedOverviewUniformBuffer,
-      gpu.x.buffer,
-      plot.y.buffer,
-      gpu.styleBuffer,
-      gpu.styleBufferHigh,
-      gpu.styleByteLength,
-      gpu.styleSplitBytes,
-      plot.overviewBuffer,
-      gpu.rotationBuffer,
-      gpu.selectedBuffer,
-      gpu.visibleBuffer,
-      gpu.sizeBuffer,
-    );
+    const buffers = getPointBuffers(gpu, plot);
+    plot.bindGroup = createScatterPointGroup(device, gpu.bindGroupLayout, plot.uniformBuffer, buffers);
+    plot.selectedBindGroup = createScatterPointGroup(device, gpu.bindGroupLayout, plot.selectedUniformBuffer, buffers);
   }
 }
 
-function createPlotBindGroup(
-  device: GPUDevice,
-  layout: GPUBindGroupLayout,
-  uniformBuffer: GPUBuffer,
-  xBuffer: GPUBuffer,
-  yBuffer: GPUBuffer,
-  styleBuffer: GPUBuffer,
-  styleBufferHigh: GPUBuffer,
-  styleByteLength: number,
-  styleSplitBytes: number,
-  pointIndexBuffer: GPUBuffer,
-  rotationBuffer: GPUBuffer,
-  selectedMembershipBuffer: GPUBuffer,
-  visibleMembershipBuffer: GPUBuffer,
-  pointSizeBuffer: GPUBuffer | null,
-): GPUBindGroup {
-  return device.createBindGroup({
-    entries: [
-      { binding: 0, resource: { buffer: uniformBuffer } },
-      { binding: 1, resource: { buffer: xBuffer } },
-      { binding: 2, resource: { buffer: yBuffer } },
-      {
-        binding: 3,
-        resource: {
-          buffer: styleBuffer,
-          size: styleSplitBytes === 0 ? styleByteLength : styleSplitBytes,
-        },
-      },
-      { binding: 4, resource: { buffer: pointIndexBuffer } },
-      { binding: 5, resource: { buffer: rotationBuffer } },
-      {
-        binding: 6,
-        // Unsplit styles leave this binding free for exact per-point sizes.
-        resource: styleSplitBytes === 0
-          ? pointSizeBuffer !== null
-            ? { buffer: pointSizeBuffer }
-            : { buffer: styleBuffer, size: styleByteLength }
-          : {
-              buffer: styleBufferHigh,
-              size: styleByteLength - styleSplitBytes,
-            },
-      },
-      { binding: 7, resource: { buffer: selectedMembershipBuffer } },
-      { binding: 8, resource: { buffer: visibleMembershipBuffer } },
-    ],
-    layout,
-  });
-}
-
-function createRotationLookupBuffer(device: GPUDevice): GPUBuffer {
-  const values = new Float32Array(ROTATION_LUT_SIZE * 2);
-  for (let index = 0; index < ROTATION_LUT_SIZE; index += 1) {
-    const angle = (index / (ROTATION_LUT_SIZE - 1)) * Math.PI * 2 - Math.PI;
-    values[index * 2] = Math.cos(angle);
-    values[index * 2 + 1] = Math.sin(angle);
-  }
-  // The shader reads 6-bit code c at floor(c * 1023 / 63). Without this entry
-  // unrotated glyphs lean by 2.9 degrees, which shows at larger point sizes.
-  const upright = Math.floor(
-    (FAST_SCATTER_WEBGPU_UPRIGHT_ROTATION_CODE * (ROTATION_LUT_SIZE - 1)) / 63,
-  );
-  values[upright * 2] = 1;
-  values[upright * 2 + 1] = 0;
-  const buffer = device.createBuffer({
-    label: 'm-scatter-webgpu/rotation-lut',
-    size: values.byteLength,
-    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
-  });
-  device.queue.writeBuffer(buffer, 0, values);
-  return buffer;
+function getPointBuffers(
+  gpu: Pick<GpuResources, 'selectedBuffer' | 'styles' | 'visibleBuffer' | 'x'>,
+  { y }: Pick<PlotResources, 'y'>,
+): ScatterPointBuffers {
+  return { selected: gpu.selectedBuffer, styles: gpu.styles, visible: gpu.visibleBuffer, x: gpu.x.buffer, y: y.buffer };
 }
 
 export function calculateFastScatterWebgpuAlignedStyleWindowBytes(
   maxStorageBufferBindingSize: number,
   minStorageBufferOffsetAlignment: number,
 ): number {
-  const alignment = Math.max(STYLE_STRIDE_BYTES, minStorageBufferOffsetAlignment);
+  const alignment = Math.max(4, minStorageBufferOffsetAlignment);
   return Math.floor(maxStorageBufferBindingSize / alignment) * alignment;
 }
 
@@ -4497,8 +3491,6 @@ function createCompositeBindGroup(
 }
 
 interface CompositeUniformInput {
-  cachedX: FastScatterRange;
-  cachedY: FastScatterRange;
   cacheCanvasHeight: number;
   cacheCanvasWidth: number;
   cachePlotHeight: number;
@@ -4507,6 +3499,7 @@ interface CompositeUniformInput {
   cachePlotY: number;
   canvasHeight: number;
   canvasWidth: number;
+  /** The view as a share of the cached ranges. */
   currentX: FastScatterRange;
   currentY: FastScatterRange;
   plotHeight: number;
@@ -4524,7 +3517,7 @@ function writeCompositeUniforms(
   const values = COMPOSITE_UNIFORM_SCRATCH;
   values.fill(0);
   values.set([input.currentX.min, input.currentX.max, input.currentY.min, input.currentY.max], 0);
-  values.set([input.cachedX.min, input.cachedX.max, input.cachedY.min, input.cachedY.max], 4);
+  values.set([0, 1, 0, 1], 4);
   values.set([input.canvasWidth, input.canvasHeight, input.plotX, input.plotY], 8);
   values.set([input.plotWidth, input.plotHeight, 0, 0], 12);
   values.set(input.subplotColor, 16);
@@ -4545,8 +3538,6 @@ function writeCompositeUniforms(
 }
 
 interface PlotUniformInput {
-  alphaWeight: number;
-  alphaScale: number;
   canvasHeight: number;
   canvasWidth: number;
   devicePixelRatio: number;
@@ -4557,12 +3548,10 @@ interface PlotUniformInput {
   plotX: number;
   plotY: number;
   pointIndexBase: number;
-  pointIndexStride: number;
   pointSizeScale: number;
-  /** Size of each 3-bit size code, and whether binding 6 holds exact per-point sizes. */
-  pointSizes: Pick<GpuResources, 'sizeBuffer' | 'sizeTable'>;
   selectedIndexMode: 0 | 1;
   selectedPass: boolean;
+  styles: ScatterPointStyles;
   theme: FastScatterTheme;
   xIndexOrigin: number;
   /** 0 = float, 1 and 2 = row number, 3 = Uint8, 4 = Uint16. */
@@ -4572,11 +3561,12 @@ interface PlotUniformInput {
   yStorageMode: 0 | 1 | 2;
 }
 
+type PointCanvas = Pick<PlotUniformInput, 'canvasHeight' | 'canvasWidth' | 'plotHeight' | 'plotWidth' | 'plotX' | 'plotY'>;
+
 function writePlotUniforms(
   device: GPUDevice,
-  plot: PlotResources,
+  buffer: GPUBuffer,
   input: PlotUniformInput,
-  target: 'default' | 'selected-overview' = 'default',
 ): void {
   const storage = PLOT_UNIFORM_SCRATCH;
   const f32 = new Float32Array(storage);
@@ -4587,7 +3577,7 @@ function writePlotUniforms(
   f32.set([input.plotWidth, input.plotHeight, input.devicePixelRatio, input.pointSizeScale], 8);
   f32.set([
     input.opacityScale,
-    input.alphaScale,
+    0,
     input.theme.alphaScaleMultiplier ?? 1,
     input.theme.colorMixAmount ?? 0,
   ], 12);
@@ -4599,9 +3589,7 @@ function writePlotUniforms(
   ], 16);
   f32.set(input.theme.selectedOverlayColor, 20);
   u32[24] = input.pointIndexBase >>> 0;
-  u32[25] = Math.max(1, input.pointIndexStride) >>> 0;
   u32[26] = (
-    (Math.max(1, input.alphaWeight) & 0x07ff_ffff) |
     (input.selectedIndexMode === 1 ? 0x0800_0000 : 0) |
     (input.yStorageMode << 28) |
     (input.indexedPass ? 0x4000_0000 : 0) |
@@ -4609,21 +3597,10 @@ function writePlotUniforms(
   ) >>> 0;
   u32[27] = input.xIndexOrigin >>> 0;
   f32.set(input.theme.subplotBackgroundColor, 28);
-  f32.set(input.pointSizes.sizeTable.sizes, 32);
-  u32[40] = input.pointSizes.sizeBuffer === null ? 0 : 1;
-  u32[41] = input.xReadMode;
-  const uniformBuffer = target === 'selected-overview'
-    ? plot.selectedOverviewUniformBuffer
-    : input.selectedPass
-      ? plot.selectedUniformBuffer
-    : input.indexedPass
-      ? plot.overviewUniformBuffer
-      : plot.uniformBuffer;
-  device.queue.writeBuffer(
-    uniformBuffer,
-    0,
-    storage,
-  );
+  f32.set(input.styles.getTint(input.theme.defaultPointColor), 32);
+  u32.set(input.styles.uniform, 36);
+  u32[38] = input.xReadMode;
+  device.queue.writeBuffer(buffer, 0, storage);
 }
 
 export function encodeFastScatterWebgpuIndexedRange(
@@ -4639,80 +3616,6 @@ export function encodeFastScatterWebgpuIndexedRange(
   };
 }
 
-export function calculateFastScatterWebgpuLodRange(
-  visibleStart: number,
-  visibleEnd: number,
-  maxPoints = FAST_SCATTER_WEBGPU_MAX_RENDERED_POINTS_PER_SUBPLOT,
-): { count: number; start: number; stride: number } {
-  const start = Math.max(0, Math.floor(visibleStart));
-  const end = Math.max(start, Math.floor(visibleEnd));
-  const visibleCount = end - start;
-  const budget = Math.max(1, Math.floor(maxPoints));
-  const stride = Math.max(1, Math.ceil(visibleCount / budget));
-  if (stride === 1) return { count: visibleCount, start, stride };
-  const alignedStart = Math.floor(start / stride) * stride;
-  const count = Math.max(1, Math.floor((end - alignedStart) / stride));
-  return { count, start: alignedStart, stride };
-}
-
-export function calculateFastScatterWebgpuLodPointIndex(
-  start: number,
-  instanceIndex: number,
-  stride: number,
-): number {
-  const normalizedStart = Math.max(0, Math.floor(start));
-  const normalizedInstanceIndex = Math.max(0, Math.floor(instanceIndex));
-  const normalizedStride = Math.max(1, Math.floor(stride));
-  if (normalizedStride === 1) return normalizedStart + normalizedInstanceIndex;
-  const bucketIndex = Math.floor(normalizedStart / normalizedStride) + normalizedInstanceIndex;
-  let value = (Math.imul(bucketIndex, 747_796_405) + 2_891_336_453) >>> 0;
-  value = Math.imul(
-    ((value >>> ((value >>> 28) + 4)) ^ value) >>> 0,
-    277_803_737,
-  ) >>> 0;
-  value = ((value >>> 22) ^ value) >>> 0;
-  return normalizedStart + normalizedInstanceIndex * normalizedStride +
-    (value % normalizedStride);
-}
-
-export function isFastScatterWebgpuLodPoint(
-  pointIndex: number,
-  start: number,
-  count: number,
-  stride: number,
-): boolean {
-  if (!Number.isInteger(pointIndex) || pointIndex < start || count <= 0) return false;
-  const normalizedStride = Math.max(1, Math.floor(stride));
-  const instanceIndex = Math.floor((pointIndex - start) / normalizedStride);
-  return instanceIndex >= 0 && instanceIndex < count &&
-    calculateFastScatterWebgpuLodPointIndex(start, instanceIndex, normalizedStride) === pointIndex;
-}
-
-function sortedUint32ArrayIncludes(values: Uint32Array, target: number): boolean {
-  const index = lowerBoundUint32(values, target);
-  return values[index] === target;
-}
-
-function countSortedUint32ValuesInRange(
-  values: Uint32Array,
-  start: number,
-  end: number,
-): number {
-  return Math.max(0, lowerBoundUint32(values, end) - lowerBoundUint32(values, start));
-}
-
-function lowerBoundUint32(values: Uint32Array, target: number): number {
-  let low = 0;
-  let high = values.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    const value = values[middle] ?? 0;
-    if (value < target) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-}
-
 function encodeXRangeForRender(
   range: FastScatterRange,
   encoding: ColumnEncoding,
@@ -4721,132 +3624,6 @@ function encodeXRangeForRender(
   return indexedMode === 0
     ? { origin: 0, range: encodeFastScatterWebgpuRange(range, encoding) }
     : encodeFastScatterWebgpuIndexedRange(range);
-}
-
-function encodeXRangesForComposite(
-  current: FastScatterRange,
-  cached: FastScatterRange,
-  encoding: ColumnEncoding,
-  indexedMode: 0 | 1 | 2,
-): { cached: FastScatterRange; current: FastScatterRange } {
-  if (indexedMode === 0) {
-    return {
-      cached: encodeFastScatterWebgpuRange(cached, encoding),
-      current: encodeFastScatterWebgpuRange(current, encoding),
-    };
-  }
-  const origin = clampInteger(
-    Math.floor(Math.min(current.min, current.max, cached.min, cached.max)),
-    0,
-    0xffff_ffff,
-  );
-  return {
-    cached: { max: cached.max - origin, min: cached.min - origin },
-    current: { max: current.max - origin, min: current.min - origin },
-  };
-}
-
-function resolveVisibleRange(
-  columns: FastScatterPointColumns,
-  range: FastScatterRange,
-  sorted: boolean,
-): { end: number; start: number } {
-  if (!sorted) return { end: columns.x.length, start: 0 };
-  const min = Math.min(range.min, range.max);
-  const max = Math.max(range.min, range.max);
-  return {
-    end: upperBound(columns.x, max),
-    start: lowerBound(columns.x, min),
-  };
-}
-
-function createClientViewDrawIndices(
-  evaluation: FastScatterClientViewEvaluation,
-): Uint32Array {
-  const xOrder = evaluation.renderColumns.xOrder;
-  if (xOrder === undefined) return evaluation.activeSourceIndices;
-  const ordered = new Uint32Array(evaluation.activeSourceIndices.length);
-  let count = 0;
-  for (const pointIndex of xOrder) {
-    if (((evaluation.activeMask[pointIndex >>> 5] ?? 0) & (1 << (pointIndex & 31))) === 0) {
-      continue;
-    }
-    ordered[count++] = pointIndex;
-  }
-  return count === ordered.length ? ordered : ordered.slice(0, count);
-}
-
-function resolveIndexedVisibleRange(
-  x: ArrayLike<number>,
-  indices: Uint32Array,
-  range: FastScatterRange,
-): { end: number; start: number } {
-  const min = Math.min(range.min, range.max);
-  const max = Math.max(range.min, range.max);
-  return {
-    end: upperBoundByIndex(x, indices, max),
-    start: lowerBoundByIndex(x, indices, min),
-  };
-}
-
-function lowerBoundByIndex(
-  values: ArrayLike<number>,
-  indices: Uint32Array,
-  target: number,
-): number {
-  let low = 0;
-  let high = indices.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    const raw = values[indices[mid] ?? 0];
-    const value = Number.isFinite(raw) ? raw! : Number.POSITIVE_INFINITY;
-    if (value < target) low = mid + 1;
-    else high = mid;
-  }
-  return low;
-}
-
-function upperBoundByIndex(
-  values: ArrayLike<number>,
-  indices: Uint32Array,
-  target: number,
-): number {
-  let low = 0;
-  let high = indices.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    const raw = values[indices[mid] ?? 0];
-    const value = Number.isFinite(raw) ? raw! : Number.POSITIVE_INFINITY;
-    if (value <= target) low = mid + 1;
-    else high = mid;
-  }
-  return low;
-}
-
-function lowerBound(values: ArrayLike<number>, target: number): number {
-  let low = 0;
-  let high = values.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    const raw = values[mid];
-    const value = Number.isFinite(raw) ? raw! : Number.POSITIVE_INFINITY;
-    if (value < target) low = mid + 1;
-    else high = mid;
-  }
-  return low;
-}
-
-function upperBound(values: ArrayLike<number>, target: number): number {
-  let low = 0;
-  let high = values.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    const raw = values[mid];
-    const value = Number.isFinite(raw) ? raw! : Number.POSITIVE_INFINITY;
-    if (value <= target) low = mid + 1;
-    else high = mid;
-  }
-  return low;
 }
 
 function validatePointColumns(columns: FastScatterPointColumns, spec: FastScatterPlotSpec): void {
@@ -4915,40 +3692,31 @@ function isIndexedXRangeCompatible(
 
 function destroyGpuResources(gpu: GpuResources): void {
   gpu.densityLayer?.destroy();
+  gpu.pointLayer?.destroy();
   const columns = new Set([gpu.sourceX, gpu.x]);
   const dataBuffers = new Set<GPUBuffer>([
-    gpu.sourceStyleBuffer,
-    gpu.sourceStyleBufferHigh,
-    gpu.styleBuffer,
-    gpu.styleBufferHigh,
     gpu.visibleBuffer,
     ...gpu.clientViewBuffers,
   ]);
-  if (gpu.sourceSizeBuffer !== null) dataBuffers.add(gpu.sourceSizeBuffer);
-  if (gpu.sizeBuffer !== null) dataBuffers.add(gpu.sizeBuffer);
+  for (const styles of new Set([gpu.sourceStyles, gpu.styles])) styles.destroy();
   for (const plot of gpu.plots) {
     columns.add(plot.sourceY);
     columns.add(plot.y);
-    dataBuffers.add(plot.sourceOverviewBuffer);
-    dataBuffers.add(plot.overviewBuffer);
   }
   for (const column of columns) releaseEncodedColumn(column);
   for (const buffer of dataBuffers) buffer.destroy();
-  gpu.rotationBuffer.destroy();
   gpu.selectedBuffer.destroy();
   gpu.cacheTexture.destroy();
   gpu.workTexture.destroy();
   for (const plot of gpu.plots) {
     plot.compositeUniformBuffer.destroy();
-    plot.overviewUniformBuffer.destroy();
     plot.uniformBuffer.destroy();
-    plot.selectedOverviewUniformBuffer.destroy();
     plot.selectedUniformBuffer.destroy();
   }
 }
 
 function calculateGpuResidentBytes(gpu: GpuResources): number {
-  const uniformBytes = gpu.plots.length * (PLOT_UNIFORM_BYTES * 4 + UNIFORM_BYTES);
+  const uniformBytes = gpu.plots.length * (PLOT_UNIFORM_BYTES * 2 + UNIFORM_BYTES);
   const coordinateBytes = gpu.sourceX.storageMode === 0
     ? encodedColumnAllocationBytes(gpu.sourceX.storageMode, gpu.pointCapacity)
     : EMPTY_BUFFER_BYTES;
@@ -4960,28 +3728,17 @@ function calculateGpuResidentBytes(gpu: GpuResources): number {
     ),
     0,
   );
-  const overviewBuffers = new Map<GPUBuffer, number>();
-  for (const plot of gpu.plots) {
-    overviewBuffers.set(
-      plot.sourceOverviewBuffer,
-      Math.max(EMPTY_BUFFER_BYTES, plot.sourceOverviewCount * Uint32Array.BYTES_PER_ELEMENT),
-    );
-  }
-  const overviewBytes = [...overviewBuffers.values()].reduce(
-    (total, bytes) => total + bytes,
-    0,
-  );
   const clientViewBytes = [...gpu.clientViewBuffers].reduce(
     (total, buffer) => total + buffer.size,
     0,
   );
-  return coordinateBytes + yBytes + gpu.sourceStyleByteLength + clientViewBytes +
-    (gpu.sourceSizeBuffer?.size ?? 0) +
-    gpu.visibleBufferBytes + overviewBytes +
+  return coordinateBytes + yBytes + gpu.sourceStyles.byteLength + clientViewBytes +
+    (gpu.styles === gpu.sourceStyles ? 0 : gpu.styles.byteLength) +
+    gpu.visibleBufferBytes +
     gpu.cacheWidth * gpu.cacheHeight * 8 +
     (gpu.densityLayer?.byteLength ?? 0) +
-    gpu.selectedCapacity * Uint32Array.BYTES_PER_ELEMENT + uniformBytes +
-    ROTATION_LUT_BYTES;
+    (gpu.pointLayer?.byteLength ?? 0) +
+    gpu.selectedCapacity * Uint32Array.BYTES_PER_ELEMENT + uniformBytes;
 }
 
 function cloneViewport(viewport: FastScatterViewport): FastScatterViewport {
@@ -4993,40 +3750,42 @@ function cloneViewport(viewport: FastScatterViewport): FastScatterViewport {
   };
 }
 
-function createOverscanViewport(
-  viewport: FastScatterViewport,
-  xScale: number,
-  yScale: number,
-): FastScatterViewport {
+/** The place of a plot in the cached frame, with whole pixels around it, so that the frame fits the canvas pixel by pixel. */
+function addMargins(rect: DeviceRect, overscan: number): DeviceRect {
+  const grow = (size: number) => size + 2 * Math.floor(size * (overscan - 1) / 2);
   return {
-    x: expandRange(viewport.x, xScale),
-    yByPlot: Object.fromEntries(
-      Object.entries(viewport.yByPlot).map(([plotId, range]) => [
-        plotId,
-        expandRange(range, yScale),
-      ]),
-    ),
+    ...rect,
+    heightCssPx: Math.max(1, grow(rect.heightCssPx)),
+    widthCssPx: Math.max(1, grow(rect.widthCssPx)),
+    // Leaves room for the margins of the plots before it.
+    xCssPx: Math.ceil(rect.xCssPx * overscan),
+    yCssPx: Math.ceil(rect.yCssPx * overscan),
   };
+}
+
+function addViewportMargins(
+  viewport: FastScatterViewport, rects: readonly DeviceRect[], larger: readonly DeviceRect[],
+): FastScatterViewport {
+  // All plots have the same width.
+  const width = Math.max(1, rects[0]?.widthCssPx ?? 1);
+  return {
+    x: expandRange(viewport.x, (larger[0]?.widthCssPx ?? width) / width),
+    yByPlot: Object.fromEntries(Object.entries(viewport.yByPlot).map(([plotId, range]) => {
+      const index = rects.findIndex(({ id }) => id === plotId);
+      return [plotId, index < 0 ? range : expandRange(range, larger[index]!.heightCssPx / Math.max(1, rects[index]!.heightCssPx))];
+    })),
+  };
+}
+
+function getImageShare(range: FastScatterRange, image: FastScatterRange, imageSize: number, size: number): FastScatterRange {
+  const [min, max] = locateInImage(range, image, imageSize, size);
+  return { max: max / imageSize, min: min / imageSize };
 }
 
 function expandRange(range: FastScatterRange, scale: number): FastScatterRange {
-  const center = (range.min + range.max) / 2;
-  const halfSpan = ((range.max - range.min) * Math.max(1, scale)) / 2;
-  return { max: center + halfSpan, min: center - halfSpan };
-}
-
-function scaleDeviceRect(
-  rect: ReturnType<typeof rectToDevicePixels>,
-  xScale: number,
-  yScale: number,
-): ReturnType<typeof rectToDevicePixels> {
-  return {
-    ...rect,
-    heightCssPx: Math.max(1, Math.round(rect.heightCssPx * yScale)),
-    widthCssPx: Math.max(1, Math.round(rect.widthCssPx * xScale)),
-    xCssPx: Math.round(rect.xCssPx * xScale),
-    yCssPx: Math.round(rect.yCssPx * yScale),
-  };
+  // From the ends and not from the middle, so that the same range stays exactly the same.
+  const margin = (range.max - range.min) * Math.max(0, scale - 1) / 2;
+  return { max: range.max + margin, min: range.min - margin };
 }
 
 function areViewportsEqual(
@@ -5099,8 +3858,4 @@ function clamp(value: number, min: number, max: number): number {
 
 function clampInteger(value: number, min: number, max: number): number {
   return Math.floor(clamp(value, min, Math.max(min, max)));
-}
-
-function yieldToBrowser(): Promise<void> {
-  return new Promise((resolve) => globalThis.setTimeout(resolve, 0));
 }

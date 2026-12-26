@@ -1,6 +1,10 @@
-import { createXValueReader, getPointIndexAtXOrder, getXScanRange, withScatterXOrder } from './xOrder.js';
-import { createSourceSelection, type SourceSelection } from './sourceSelection.js';
+import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, type HeatmapColumns } from './heatmap.js';
+import { BubbleCache } from './bubbleCache.js';
+import { setAllBubbles } from './bubbleLayer.js';
+import { BubbleRows, type BubbleColumns } from './bubbles.js';
+import { SelectedRows } from './selectionBits.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { runNow } from '../../plot-engine/core/rowWork.js';
 import type {
   FastScatterAggregationRequest,
   FastScatterAggregationSet,
@@ -58,90 +62,196 @@ export function buildFastScatterAggregation(
 }
 
 export function buildFastScatterBubbleAggregation(
-  columns: Pick<
-    FastScatterPointColumns,
-    'color' | 'colorFormat' | 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'
-  >,
+  columns: BubbleColumns,
   request: FastScatterBubbleAggregationRequest,
 ): FastScatterBubbleAggregationSet {
-  const buildStartedAt = performance.now();
-  columns = withScatterXOrder(columns);
-  const selection = createSourceSelection(request.selectedSourceIndices, columns.x.length);
-  const hoverSourceIndex = normalizeOptionalSourceIndex(request.hoverSourceIndex);
+  return snapshotAggregation(runNow(countBubbleAggregation(columns, request, Number.POSITIVE_INFINITY)));
+}
+
+const bubbleRows = new WeakMap<FastScatterBubbleSubplotAggregation, BubbleRows>();
+
+/** @internal The same with all columns filled, so that it stays as it is when the caller writes to the data afterwards. */
+export function snapshotAggregation<T extends FastScatterAggregationSet>(aggregation: T): T {
+  const result = { ...aggregation, subplots: aggregation.subplots.map((subplot) => ({ ...subplot })) } as T;
+  result.metrics = { ...aggregation.metrics, resultBytes: getFastScatterAggregationByteLength(result) };
+  return result;
+}
+
+/** @internal Like {@link buildFastScatterBubbleAggregation}, with pauses and at most `limit` bubbles per subplot. */
+export function* countBubbleAggregation(
+  columns: BubbleColumns, request: FastScatterBubbleAggregationRequest, limit: number, cache = new BubbleCache(false),
+): Generator<void, FastScatterBubbleAggregationSet> {
+  const clock = new WorkClock();
   const xRange = normalizeRange(request.xRange);
-  const subplots = request.subplots.map((subplot) =>
-    buildBubbleSubplotAggregation(columns, subplot, xRange, selection, hoverSourceIndex),
-  );
-  let totalAggregateCount = 0;
-
-  for (const subplot of subplots) {
-    totalAggregateCount += subplot.totalAggregateCount;
+  const hoverRows = findSourceRows(columns, normalizeOptionalSourceIndex(request.hoverSourceIndex));
+  const subplots: FastScatterBubbleSubplotAggregation[] = [];
+  for (const subplot of request.subplots) {
+    const { plotHeightPx, plotId, plotWidthPx, yKey, yRange } = subplot;
+    const yValues = columns.y[yKey];
+    if (yValues === undefined) {
+      subplots.push(createEmptyBubbleAggregation(subplot));
+      continue;
+    }
+    const { all, bubbles: { keys, ...bubbles }, places } = yield* clock.measure(cache.collect(
+      columns, yValues, request.selectedSourceIndices,
+      { hoverRows, limit: Math.max(1, Math.floor(limit)), plotHeightPx, plotId, plotWidthPx, xRange, yKey, yRange },
+    ));
+    const rows = new BubbleRows(columns, yValues, places, keys, bubbles.counts);
+    const aggregation = withLazyColumns<FastScatterBubbleSubplotAggregation>(
+      { ...bubbles, plotId, yKey },
+      {
+        ...createMembership(bubbles.counts, (offsets) => rows.list(offsets)),
+        representativeColor: () => rows.getFirstRows().map((row) =>
+          readPackedColorAtPoint(columns.color, columns.colorFormat, row)),
+      },
+    );
+    bubbleRows.set(aggregation, rows);
+    if (all !== null) setAllBubbles(aggregation, all);
+    subplots.push(aggregation);
   }
-
   const result: FastScatterBubbleAggregationSet = {
     kind: 'bubble',
-    metrics: {
-      aggregateBuildMs: 0,
-      resultBytes: 0,
-    },
+    metrics: { aggregateBuildMs: 0, resultBytes: 0 },
     pointCount: columns.x.length,
     subplots,
-    totalAggregateCount,
+    totalAggregateCount: subplots.reduce((total, { totalAggregateCount }) => total + totalAggregateCount, 0),
   };
-
   result.metrics.resultBytes = getFastScatterAggregationByteLength(result);
-  result.metrics.aggregateBuildMs = performance.now() - buildStartedAt;
-
+  result.metrics.aggregateBuildMs = clock.workMs;
   return result;
 }
 
 export function buildFastScatterHeatmapAggregation(
-  columns: Pick<
-    FastScatterPointColumns,
-    'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'
-  >,
+  columns: HeatmapColumns,
   request: FastScatterHeatmapAggregationRequest,
 ): FastScatterHeatmapAggregationSet {
-  const buildStartedAt = performance.now();
-  columns = withScatterXOrder(columns);
-  const selection = createSourceSelection(request.selectedSourceIndices, columns.x.length);
-  const hoverSourceIndex = normalizeOptionalSourceIndex(request.hoverSourceIndex);
+  return snapshotAggregation(runNow(countHeatmapAggregation(columns, request)));
+}
+
+/** @internal Like {@link buildFastScatterHeatmapAggregation}, with a chance to pause every few thousand rows. */
+export function* countHeatmapAggregation(
+  columns: HeatmapColumns, request: FastScatterHeatmapAggregationRequest, selectedRows = new SelectedRows(),
+): Generator<void, FastScatterHeatmapAggregationSet> {
+  const clock = new WorkClock();
+  const hoverRows = findSourceRows(columns, normalizeOptionalSourceIndex(request.hoverSourceIndex));
   const xRange = normalizeRange(request.xRange);
   const heatBinPx = normalizeHeatBinPx(request.heatBinPx);
-  const subplots = request.subplots.map((subplot) =>
-    buildHeatmapSubplotAggregation(
-      columns,
-      subplot,
+  const subplots: FastScatterHeatmapSubplotAggregation[] = [];
+  for (const subplot of request.subplots) {
+    const plotWidthPx = normalizePlotPixelSize(subplot.plotWidthPx);
+    const plotHeightPx = normalizePlotPixelSize(subplot.plotHeightPx);
+    const yRange = normalizeRange(subplot.yRange);
+    const grid = {
+      xBinCount: Math.max(1, Math.ceil(plotWidthPx / heatBinPx)),
       xRange,
+      yBinCount: Math.max(1, Math.ceil(plotHeightPx / heatBinPx)),
+      yRange,
+    };
+    const { attach, ...counts } = yield* clock.measure(countHeatmapRows(
+      columns, columns.y[subplot.yKey], grid, request.selectedSourceIndices, selectedRows, hoverRows,
+    ));
+    const aggregation: FastScatterHeatmapSubplotAggregation = withLazyColumns<FastScatterHeatmapSubplotAggregation>({
+      ...counts,
+      ...grid,
+      cellCount: grid.xBinCount * grid.yBinCount,
       heatBinPx,
-      selection,
-      hoverSourceIndex,
-    ),
-  );
-  let totalCellCount = 0;
-  let totalPopulatedCellCount = 0;
-
-  for (const subplot of subplots) {
-    totalCellCount += subplot.cellCount;
-    totalPopulatedCellCount += subplot.populatedCellCount;
+      plotHeightPx,
+      plotId: subplot.plotId,
+      plotWidthPx,
+      xBinSize: getBinSize(xRange, grid.xBinCount),
+      yBinSize: getBinSize(yRange, grid.yBinCount),
+      yKey: subplot.yKey,
+    }, createMembership(counts.counts, (offsets) => listHeatmapRows(aggregation, offsets)));
+    attach(aggregation);
+    subplots.push(aggregation);
   }
-
   const result: FastScatterHeatmapAggregationSet = {
     kind: 'heatmap',
-    metrics: {
-      aggregateBuildMs: 0,
-      resultBytes: 0,
-    },
+    metrics: { aggregateBuildMs: 0, resultBytes: 0 },
     pointCount: columns.x.length,
     subplots,
-    totalCellCount,
-    totalPopulatedCellCount,
+    totalCellCount: subplots.reduce((total, { cellCount }) => total + cellCount, 0),
+    totalPopulatedCellCount: subplots.reduce((total, { populatedCellCount }) => total + populatedCellCount, 0),
   };
-
   result.metrics.resultBytes = getFastScatterAggregationByteLength(result);
-  result.metrics.aggregateBuildMs = performance.now() - buildStartedAt;
-
+  result.metrics.aggregateBuildMs = clock.workMs;
   return result;
+}
+
+type LazyColumn = 'membershipCounts' | 'membershipOffsets' | 'representativeColor' | 'sourceIndices';
+
+/**
+ * Adds columns that are only computed when somebody reads them for the first
+ * time. A chart needs the counts for every view, but the rows behind them hardly ever.
+ */
+function withLazyColumns<T extends object>(
+  known: Omit<T, LazyColumn>, columns: Record<Extract<keyof T, LazyColumn>, (this: T) => Uint32Array>,
+): T {
+  const result = { ...known } as T;
+  for (const key of Object.keys(columns) as Extract<keyof T, LazyColumn>[]) {
+    let value: Uint32Array | undefined;
+    Object.defineProperty(result, key, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        value ??= columns[key].call(result);
+        // A result that the app has frozen keeps the getter.
+        if (Object.getOwnPropertyDescriptor(result, key)!.configurable) {
+          Object.defineProperty(result, key, { configurable: true, enumerable: true, value, writable: true });
+        }
+        return value;
+      },
+    });
+  }
+  return result;
+}
+
+function createMembership(counts: Uint32Array, list: (offsets: Uint32Array) => Uint32Array) {
+  return {
+    membershipCounts: () => counts.slice(),
+    membershipOffsets: () => {
+      const offsets = new Uint32Array(counts.length);
+      for (let index = 1; index < offsets.length; index += 1) offsets[index] = offsets[index - 1]! + counts[index - 1]!;
+      return offsets;
+    },
+    sourceIndices(this: { membershipOffsets: Uint32Array }) {
+      return list(this.membershipOffsets);
+    },
+  };
+}
+
+/** Columns that nobody has read yet take no memory. */
+function getLazyByteLength(result: object, keys: readonly LazyColumn[]): number {
+  return keys.reduce((total, key) => {
+    const column: unknown = Object.getOwnPropertyDescriptor(result, key)?.value;
+    return column instanceof Uint32Array ? total + column.byteLength : total;
+  }, 0);
+}
+
+/** Adds up the time between pauses. */
+class WorkClock {
+  workMs = 0;
+
+  *measure<T>(work: Generator<void, T>): Generator<void, T> {
+    for (;;) {
+      const startedAt = performance.now();
+      const step = work.next();
+      this.workMs += performance.now() - startedAt;
+      if (step.done === true) return step.value;
+      yield;
+    }
+  }
+}
+
+/** The shown rows with a source index. */
+function findSourceRows(
+  { activeMask, sourceIndex, x }: Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'x'>, source: number | null,
+): number[] {
+  if (source === null) return [];
+  const rows: number[] = [];
+  if (sourceIndex === undefined) rows.push(source);
+  else for (let row = sourceIndex.indexOf(source); row >= 0; row = sourceIndex.indexOf(source, row + 1)) rows.push(row);
+  return rows.filter((row) => row < x.length && clientRowIsActive(activeMask, row));
 }
 
 export function materializeFastScatterBubbleSourceIndices(
@@ -187,11 +297,8 @@ export function getFastScatterBubbleAggregateMembershipSpan(
     return null;
   }
 
-  return readAggregationMembershipSpan(
-    aggregation.sourceIndices,
-    aggregation.membershipOffsets,
-    aggregation.membershipCounts,
-    aggregateIndex,
+  return createMembershipSpan(
+    aggregation, aggregateIndex, bubbleRows.get(aggregation)?.getBounds(aggregateIndex) ?? null,
   );
 }
 
@@ -203,11 +310,18 @@ export function getFastScatterHeatmapCellMembershipSpan(
     return null;
   }
 
-  return readAggregationMembershipSpan(
-    aggregation.sourceIndices,
-    aggregation.membershipOffsets,
-    aggregation.membershipCounts,
-    cellIndex,
+  return createMembershipSpan(aggregation, cellIndex, getHeatmapCellBounds(aggregation, cellIndex));
+}
+
+/** @internal The lowest source indices of a bubble. */
+export function getFirstBubbleSourceIndices(
+  aggregation: FastScatterBubbleSubplotAggregation, aggregateIndex: number, limit: number,
+): Uint32Array {
+  const first = bubbleRows.get(aggregation)?.getFirst(aggregateIndex, limit);
+  if (first != null) return first;
+  const offset = aggregation.membershipOffsets[aggregateIndex] ?? 0;
+  return aggregation.sourceIndices.subarray(
+    offset, offset + Math.min(limit, aggregation.membershipCounts[aggregateIndex] ?? 0),
   );
 }
 
@@ -351,11 +465,8 @@ export function getFastScatterAggregationByteLength(
         subplot.centerY.byteLength +
         subplot.counts.byteLength +
         subplot.hovered.byteLength +
-        subplot.membershipCounts.byteLength +
-        subplot.membershipOffsets.byteLength +
-        subplot.representativeColor.byteLength +
         subplot.selectedCounts.byteLength +
-        subplot.sourceIndices.byteLength;
+        getLazyByteLength(subplot, ['membershipCounts', 'membershipOffsets', 'representativeColor', 'sourceIndices']);
     }
 
     return total;
@@ -367,10 +478,8 @@ export function getFastScatterAggregationByteLength(
     total +=
       subplot.counts.byteLength +
       subplot.hovered.byteLength +
-      subplot.membershipCounts.byteLength +
-      subplot.membershipOffsets.byteLength +
       subplot.selectedCounts.byteLength +
-      subplot.sourceIndices.byteLength;
+      getLazyByteLength(subplot, ['membershipCounts', 'membershipOffsets', 'sourceIndices']);
   }
 
   return total;
@@ -407,398 +516,20 @@ export function collectFastScatterAggregationTransferables(
   return Array.from(buffers);
 }
 
-function buildBubbleSubplotAggregation(
-  columns: Pick<
-    FastScatterPointColumns,
-    'color' | 'colorFormat' | 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'
-  >,
-  subplot: FastScatterAggregationSubplotRequest,
-  xRange: FastScatterRange,
-  selection: SourceSelection,
-  hoverSourceIndex: number | null,
-): FastScatterBubbleSubplotAggregation {
-  const yColumn = columns.y[subplot.yKey];
-  const readX = createXValueReader(columns.x);
-
-  if (yColumn === undefined) {
-    return createEmptyBubbleAggregation(subplot);
-  }
-
-  const scanRange = getXScanRange(columns, xRange);
-  const yRange = normalizeRange(subplot.yRange);
-  const counts: number[] = [];
-  const hovered: number[] = [];
-  const membershipByAggregate = new Map<number, number[]>();
-  const representativeColor: number[] = [];
-  const representativeSourceIndex: number[] = [];
-  const selectedCounts: number[] = [];
-  let singletonCount = 0;
-  const xValues: number[] = [];
-  const yValues: number[] = [];
-
-  let sortedIndex = scanRange.startIndex;
-  while (sortedIndex < scanRange.endIndex) {
-    const runPointIndex = getPointIndexAtXOrder(columns, sortedIndex);
-    const runXValue = readX(runPointIndex);
-
-    if (!Number.isFinite(runXValue)) {
-      sortedIndex += 1;
-      continue;
-    }
-
-    let runEndIndex = sortedIndex + 1;
-    while (runEndIndex < scanRange.endIndex) {
-      const nextPointIndex = getPointIndexAtXOrder(columns, runEndIndex);
-      const nextXValue = readX(nextPointIndex);
-      if (!Object.is(nextXValue, runXValue)) {
-        break;
-      }
-      runEndIndex += 1;
-    }
-
-    const aggregateIndexByYValue = new Map<number, number>();
-
-    for (let runIndex = sortedIndex; runIndex < runEndIndex; runIndex += 1) {
-      const pointIndex = getPointIndexAtXOrder(columns, runIndex);
-      if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
-      const yValue = yColumn[pointIndex];
-
-      if (
-        !Number.isFinite(yValue) ||
-        yValue < yRange.min ||
-        yValue > yRange.max
-      ) {
-        continue;
-      }
-
-      const sourceIndex = columns.sourceIndex?.[pointIndex] ?? pointIndex;
-      const aggregateIndex = aggregateIndexByYValue.get(yValue);
-
-      if (aggregateIndex === undefined) {
-        const nextAggregateIndex = counts.length;
-        aggregateIndexByYValue.set(yValue, nextAggregateIndex);
-        counts.push(1);
-        hovered.push(
-          hoverSourceIndex !== null && sourceIndex === hoverSourceIndex ? 1 : 0,
-        );
-        membershipByAggregate.set(nextAggregateIndex, [sourceIndex]);
-        representativeColor.push(
-          readPackedColorAtPoint(columns.color, columns.colorFormat, pointIndex),
-        );
-        representativeSourceIndex.push(sourceIndex);
-        selectedCounts.push(selection.has(sourceIndex) ? 1 : 0);
-        xValues.push(runXValue);
-        yValues.push(yValue);
-        continue;
-      }
-
-      counts[aggregateIndex] = (counts[aggregateIndex] ?? 0) + 1;
-      membershipByAggregate.get(aggregateIndex)?.push(sourceIndex);
-
-      if (selection.has(sourceIndex)) {
-        selectedCounts[aggregateIndex] = (selectedCounts[aggregateIndex] ?? 0) + 1;
-      }
-
-      if (hoverSourceIndex !== null && sourceIndex === hoverSourceIndex) {
-        hovered[aggregateIndex] = 1;
-      }
-
-      if (sourceIndex < representativeSourceIndex[aggregateIndex]) {
-        representativeSourceIndex[aggregateIndex] = sourceIndex;
-        representativeColor[aggregateIndex] = readPackedColorAtPoint(
-          columns.color,
-          columns.colorFormat,
-          pointIndex,
-        );
-      }
-    }
-
-    sortedIndex = runEndIndex;
-  }
-
-  for (const count of counts) {
-    if (count === 1) {
-      singletonCount += 1;
-    }
-  }
-
-  const totalAggregateCount = counts.length;
-  const order = createBubbleAggregateSortOrder(
-    counts.map((_, index) => index),
-    xValues,
-    yValues,
-  );
-
-  return finalizeBubbleAggregation(
-    subplot,
-    counts,
-    totalAggregateCount,
-    singletonCount,
-    hovered,
-    membershipByAggregate,
-    representativeColor,
-    selectedCounts,
-    xValues,
-    yValues,
-    order,
-  );
-}
-
-function buildHeatmapSubplotAggregation(
-  columns: Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'>,
-  subplot: FastScatterAggregationSubplotRequest,
-  xRange: FastScatterRange,
-  heatBinPx: number,
-  selection: SourceSelection,
-  hoverSourceIndex: number | null,
-): FastScatterHeatmapSubplotAggregation {
-  const yRange = normalizeRange(subplot.yRange);
-  const xBinCount = Math.max(1, Math.ceil(normalizePlotPixelSize(subplot.plotWidthPx) / heatBinPx));
-  const yBinCount = Math.max(1, Math.ceil(normalizePlotPixelSize(subplot.plotHeightPx) / heatBinPx));
-  const cellCount = xBinCount * yBinCount;
-  const counts = new Uint32Array(cellCount);
-  const hovered = new Uint8Array(cellCount);
-  const selectedCounts = new Uint32Array(cellCount);
-  const yColumn = columns.y[subplot.yKey];
-  const readX = createXValueReader(columns.x);
-  const scanRange = yColumn === undefined ? null : getXScanRange(columns, xRange);
-
-  if (yColumn !== undefined && scanRange !== null) {
-    for (
-      let sortedIndex = scanRange.startIndex;
-      sortedIndex < scanRange.endIndex;
-      sortedIndex += 1
-    ) {
-      const pointIndex = getPointIndexAtXOrder(columns, sortedIndex);
-      if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
-      const xValue = readX(pointIndex);
-      const yValue = yColumn[pointIndex];
-
-      if (
-        !Number.isFinite(xValue) ||
-        !Number.isFinite(yValue) ||
-        yValue < yRange.min ||
-        yValue > yRange.max
-      ) {
-        continue;
-      }
-
-      const cellIndex =
-        getBinIndex(yValue, yRange, yBinCount) * xBinCount +
-        getBinIndex(xValue, xRange, xBinCount);
-      const sourceIndex = columns.sourceIndex?.[pointIndex] ?? pointIndex;
-
-      counts[cellIndex] += 1;
-
-      if (selection.has(sourceIndex)) {
-        selectedCounts[cellIndex] += 1;
-      }
-
-      if (hoverSourceIndex !== null && sourceIndex === hoverSourceIndex) {
-        hovered[cellIndex] = 1;
-      }
-    }
-  }
-  const membershipOffsets = new Uint32Array(cellCount);
-  const membershipCounts = counts.slice();
-  let sourceIndexCount = 0;
-  let populatedCellCount = 0;
-  for (let cellIndex = 0; cellIndex < cellCount; cellIndex += 1) {
-    membershipOffsets[cellIndex] = sourceIndexCount;
-    sourceIndexCount += counts[cellIndex] ?? 0;
-    if ((counts[cellIndex] ?? 0) > 0) populatedCellCount += 1;
-  }
-  const sourceIndices = new Uint32Array(sourceIndexCount);
-  const writeOffsets = membershipOffsets.slice();
-  if (yColumn !== undefined && scanRange !== null) {
-    for (
-      let sortedIndex = scanRange.startIndex;
-      sortedIndex < scanRange.endIndex;
-      sortedIndex += 1
-    ) {
-      const pointIndex = getPointIndexAtXOrder(columns, sortedIndex);
-      if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
-      const xValue = readX(pointIndex);
-      const yValue = yColumn[pointIndex];
-      if (
-        !Number.isFinite(xValue) ||
-        !Number.isFinite(yValue) ||
-        yValue < yRange.min ||
-        yValue > yRange.max
-      ) {
-        continue;
-      }
-      const cellIndex =
-        getBinIndex(yValue, yRange, yBinCount) * xBinCount +
-        getBinIndex(xValue, xRange, xBinCount);
-      const writeOffset = writeOffsets[cellIndex] ?? 0;
-      sourceIndices[writeOffset] = columns.sourceIndex?.[pointIndex] ?? pointIndex;
-      writeOffsets[cellIndex] = writeOffset + 1;
-    }
-  }
-  if (columns.sourceIndex !== undefined || columns.xOrder !== undefined) {
-    for (let cellIndex = 0; cellIndex < cellCount; cellIndex += 1) {
-      const offset = membershipOffsets[cellIndex] ?? 0;
-      const count = membershipCounts[cellIndex] ?? 0;
-      if (count > 1) sourceIndices.subarray(offset, offset + count).sort();
-    }
-  }
-
-  return {
-    cellCount,
-    counts,
-    heatBinPx,
-    hovered,
-    membershipCounts,
-    membershipOffsets,
-    plotHeightPx: normalizePlotPixelSize(subplot.plotHeightPx),
-    plotId: subplot.plotId,
-    plotWidthPx: normalizePlotPixelSize(subplot.plotWidthPx),
-    populatedCellCount,
-    selectedCounts,
-    sourceIndices,
-    xBinCount,
-    xBinSize: getBinSize(xRange, xBinCount),
-    xRange,
-    yBinCount,
-    yBinSize: getBinSize(yRange, yBinCount),
-    yKey: subplot.yKey,
-    yRange,
-  };
-}
-
-function finalizeBubbleAggregation(
-  subplot: FastScatterAggregationSubplotRequest,
-  counts: readonly number[],
-  totalAggregateCount: number,
-  singletonCount: number,
-  hovered: readonly number[],
-  membershipByAggregate: ReadonlyMap<number, readonly number[]>,
-  representativeColor: readonly number[],
-  selectedCounts: readonly number[],
-  xValues: readonly number[],
-  yValues: readonly number[],
-  order: readonly number[],
-): FastScatterBubbleSubplotAggregation {
-  const aggregateCount = order.length;
-  const centerX = new Float64Array(aggregateCount);
-  const centerY = new Float64Array(aggregateCount);
-  const finalizedCounts = new Uint32Array(aggregateCount);
-  const finalizedHovered = new Uint8Array(aggregateCount);
-  const finalizedRepresentativeColor = new Uint32Array(aggregateCount);
-  const finalizedSelectedCounts = new Uint32Array(aggregateCount);
-  const orderedMembershipLists = new Array<number[]>(aggregateCount);
-
-  for (let outputIndex = 0; outputIndex < order.length; outputIndex += 1) {
-    const sourceIndex = order[outputIndex] ?? outputIndex;
-    centerX[outputIndex] = xValues[sourceIndex] ?? Number.NaN;
-    centerY[outputIndex] = yValues[sourceIndex] ?? Number.NaN;
-    finalizedCounts[outputIndex] = counts[sourceIndex] ?? 0;
-    finalizedHovered[outputIndex] = hovered[sourceIndex] ?? 0;
-    finalizedRepresentativeColor[outputIndex] =
-      representativeColor[sourceIndex] ?? DEFAULT_PACKED_COLOR;
-    finalizedSelectedCounts[outputIndex] = selectedCounts[sourceIndex] ?? 0;
-    orderedMembershipLists[outputIndex] = Array.from(
-      membershipByAggregate.get(sourceIndex) ?? [],
-    );
-  }
-
-  const finalizedMembership = flattenMembershipLists(orderedMembershipLists);
-
-  return {
-    aggregateCount,
-    centerX,
-    centerY,
-    counts: finalizedCounts,
-    hovered: finalizedHovered,
-    membershipCounts: finalizedMembership.counts,
-    membershipOffsets: finalizedMembership.offsets,
-    plotId: subplot.plotId,
-    representativeColor: finalizedRepresentativeColor,
-    selectedCounts: finalizedSelectedCounts,
-    singletonCount,
-    sourceIndices: finalizedMembership.sourceIndices,
-    totalAggregateCount,
-    yKey: subplot.yKey,
-  };
-}
-
-function flattenMembershipLists(
-  membershipLists: readonly number[][],
-): {
-  counts: Uint32Array;
-  offsets: Uint32Array;
-  populatedCount: number;
-  sourceIndices: Uint32Array;
-} {
-  const offsets = new Uint32Array(membershipLists.length);
-  const counts = new Uint32Array(membershipLists.length);
-  let totalSourceIndices = 0;
-  let populatedCount = 0;
-
-  for (let index = 0; index < membershipLists.length; index += 1) {
-    const sourceIndices = membershipLists[index] ?? [];
-    sourceIndices.sort((left, right) => left - right);
-    counts[index] = sourceIndices.length;
-    offsets[index] = totalSourceIndices;
-    totalSourceIndices += sourceIndices.length;
-    if (sourceIndices.length > 0) {
-      populatedCount += 1;
-    }
-  }
-
-  const flattened = new Uint32Array(totalSourceIndices);
-  let writeOffset = 0;
-
-  for (const sourceIndices of membershipLists) {
-    for (let index = 0; index < sourceIndices.length; index += 1) {
-      flattened[writeOffset] = normalizeSourceIndex(sourceIndices[index], writeOffset);
-      writeOffset += 1;
-    }
-  }
-
-  return {
-    counts,
-    offsets,
-    populatedCount,
-    sourceIndices: flattened,
-  };
-}
-
-function readAggregationMembershipSpan(
-  sourceIndices: Uint32Array,
-  offsets: Uint32Array,
-  counts: Uint32Array,
-  index: number,
+/** Reads the list of all rows only if the first and last one are not known without it. */
+function createMembershipSpan(
+  aggregation: FastScatterBubbleSubplotAggregation | FastScatterHeatmapSubplotAggregation, index: number,
+  known: { readonly max: number; readonly min: number } | null,
 ): FastScatterAggregationMembershipSpan {
-  const offset = offsets[index] ?? 0;
-  const count = counts[index] ?? 0;
-
+  const offset = aggregation.membershipOffsets[index] ?? 0;
+  const count = aggregation.membershipCounts[index] ?? 0;
+  if (count === 0) return { count, maxSourceIndex: null, minSourceIndex: null, offset };
   return {
     count,
-    maxSourceIndex: count === 0 ? null : (sourceIndices[offset + count - 1] ?? null),
-    minSourceIndex: count === 0 ? null : (sourceIndices[offset] ?? null),
+    maxSourceIndex: known?.max ?? aggregation.sourceIndices[offset + count - 1] ?? null,
+    minSourceIndex: known?.min ?? aggregation.sourceIndices[offset] ?? null,
     offset,
   };
-}
-
-function createBubbleAggregateSortOrder(
-  indices: readonly number[],
-  xValues: readonly number[],
-  yValues: readonly number[],
-): number[] {
-  const order = [...indices];
-
-  order.sort((left, right) => {
-    const xDelta = (xValues[left] ?? 0) - (xValues[right] ?? 0);
-    if (xDelta !== 0) {
-      return xDelta;
-    }
-
-    return (yValues[left] ?? 0) - (yValues[right] ?? 0);
-  });
-
-  return order;
 }
 
 function createEmptyBubbleAggregation(

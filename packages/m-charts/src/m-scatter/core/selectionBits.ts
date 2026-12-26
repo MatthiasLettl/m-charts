@@ -1,0 +1,96 @@
+import { countBits } from '../../client-data-view/core/rowMask.js';
+import { createSourceSelectionInSteps, type SourceSelection } from '../../client-data-view/core/sourceSelection.js';
+import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
+import type { FastScatterPointColumns } from './types.js';
+
+export interface SelectionBits {
+  readonly bitset: Uint32Array;
+  readonly count: number;
+  readonly pending: boolean;
+}
+
+/**
+ * One bit per row for the selected IDs. `capacity` leaves room for rows that
+ * arrive later, and `pending` tells whether some of them are selected already.
+ */
+export function createSelectionBits(
+  ids: Uint32Array,
+  pointCount: number,
+  sourceIndex?: Uint32Array,
+  inverse?: Uint32Array,
+  capacity = pointCount,
+): SelectionBits {
+  return runNow(createSelectionBitsInSteps(ids, pointCount, sourceIndex, inverse, capacity));
+}
+
+export function* createSelectionBitsInSteps(
+  ids: Uint32Array, pointCount: number, sourceIndex?: Uint32Array, inverse?: Uint32Array, capacity = pointCount,
+): RowWork<SelectionBits> {
+  const bitset = new Uint32Array(Math.ceil(capacity / 32));
+  let count = 0;
+  let pending = false;
+  if (sourceIndex && !inverse) {
+    // Widely spaced external IDs would require an unbounded inverse table.
+    // Scan the displayed rows directly and write one bit per matched row.
+    const selected = yield* createSourceSelectionInSteps(ids, pointCount);
+    for (let start = 0; start < pointCount; start += ROWS_PER_STEP) {
+      count += markRows(bitset, sourceIndex, selected, start, Math.min(pointCount, start + ROWS_PER_STEP));
+      yield;
+    }
+  } else {
+    for (let index = 0; index < ids.length; index++) {
+      if (index % ROWS_PER_STEP === 0) yield;
+      const id = ids[index]!;
+      const row = inverse ? inverse[id] : id;
+      if (row === undefined || row >= capacity) continue;
+      bitset[row >>> 5]! |= 1 << (row & 31);
+      if (row >= pointCount) pending = true;
+    }
+    // An ID can be there twice, so the bits tell the number of rows.
+    const words = pointCount >>> 5;
+    for (let word = 0; word < words; word++) count += countBits(bitset[word]!);
+    if (pointCount & 31) count += countBits(bitset[words]! & ((1 << (pointCount & 31)) - 1));
+  }
+  return { bitset, count, pending };
+}
+
+function markRows(
+  bitset: Uint32Array, sourceIndex: Uint32Array, selected: SourceSelection, start: number, end: number,
+): number {
+  let count = 0;
+  for (let row = start; row < end; row += 1) {
+    if (!selected.has(sourceIndex[row]!)) continue;
+    bitset[row >>> 5]! |= 1 << (row & 31);
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * Finds the rows of a selection once for all who ask, also while they still wait
+ * for it. The IDs must not change until `forget`.
+ */
+export class SelectedRows {
+  private lookup: {
+    readonly ids: Uint32Array; result?: SelectionBits; readonly rowCount: number;
+    readonly sourceIndex: Uint32Array | undefined; readonly work: RowWork<SelectionBits>;
+  } | null = null;
+
+  forget(): void {
+    this.lookup = null;
+  }
+
+  *find(ids: Uint32Array, { sourceIndex, x: { length: rowCount } }: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>): RowWork<SelectionBits> {
+    let { lookup } = this;
+    if (lookup?.ids !== ids || lookup.sourceIndex !== sourceIndex || lookup.rowCount !== rowCount) {
+      lookup = { ids, rowCount, sourceIndex, work: createSelectionBitsInSteps(ids, rowCount, sourceIndex) };
+      this.lookup = lookup;
+    }
+    while (lookup.result === undefined) {
+      const step = lookup.work.next();
+      if (step.done) lookup.result = step.value;
+      else yield;
+    }
+    return lookup.result;
+  }
+}

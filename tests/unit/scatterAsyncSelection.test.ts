@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 
 import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/index.js';
-import { encodeScatterSelectionOutline } from '../../packages/m-charts/src/m-scatter-webgpu/core/gpuSelection.js';
+import { encodeScatterSelectionOutline, selectScatterRowsWithGpu } from '../../packages/m-charts/src/m-scatter-webgpu/core/gpuSelection.js';
 import {
   rowsToSourceIndices, selectScatterRows, type ScatterSelectionShape,
 } from '../../packages/m-charts/src/m-scatter/core/asyncSelection.js';
-import { createPolygonGrid } from '../../packages/m-charts/src/m-scatter/core/polygonGrid.js';
+import { createPolygonGrid } from '../../packages/m-charts/src/xy-plot/core/polygonGrid.js';
 
 const rowCount = 200_000;
 let seed = 1;
@@ -73,5 +73,33 @@ const near = encodeScatterSelectionOutline(outline, unit, unit)!;
 const far = encodeScatterSelectionOutline(outline, { offset: -200, scale: 1 }, unit)!;
 assert.ok(far.tolerance > near.tolerance);
 assert.equal(encodeScatterSelectionOutline(outline, { offset: -1e9, scale: 1 }, unit), null);
+
+// A column can get another origin and buffer while the shader compiles. Both have to belong together.
+{
+  const written = new Map<string, ArrayBufferView | ArrayBuffer>();
+  let bound: unknown;
+  const column = { buffer: 'old' as unknown as GPUBuffer, encoding: unit, storageMode: 0 as const };
+  const pass = { dispatchWorkgroups() {}, end() {}, setBindGroup() {}, setPipeline() {} };
+  const device = {
+    createBindGroup: ({ entries }: { entries: { resource: { buffer: unknown } }[] }) => { bound = entries[1]!.resource.buffer; },
+    createBuffer: ({ label, size }: { label: string; size: number }) =>
+      ({ destroy() {}, getMappedRange: () => new ArrayBuffer(size), label, mapAsync: () => Promise.resolve() }),
+    createCommandEncoder: () => ({ beginComputePass: () => pass, copyBufferToBuffer() {}, finish() {} }),
+    createComputePipelineAsync() {
+      Object.assign(column, { buffer: 'new', encoding: { offset: 0.25, scale: 1 } });
+      return Promise.resolve({ getBindGroupLayout() {} });
+    },
+    createShaderModule() {},
+    limits: { maxComputeWorkgroupsPerDimension: 65_535, maxStorageBufferBindingSize: 2 ** 27 },
+    popErrorScope: () => Promise.resolve(null), pushErrorScope() {},
+    queue: { submit() {}, writeBuffer: ({ label }: { label: string }, _: number, data: ArrayBuffer) => written.set(label, data) },
+  } as unknown as GPUDevice;
+  Object.assign(globalThis, { GPUBufferUsage: {}, GPUMapMode: {} });
+  const request = { ...outline, x, y } as unknown as Parameters<typeof selectScatterRowsWithGpu>[1];
+  await selectScatterRowsWithGpu(device, request, column, { ...column }, always);
+  const [originX] = new Float32Array(written.get('m-scatter-webgpu/selection-params') as ArrayBuffer);
+  assert.equal(bound, 'new');
+  assert.equal(originX, Math.fround(grid.minX - 0.25));
+}
 
 console.log('scatter async selection tests passed');

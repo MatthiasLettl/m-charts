@@ -112,6 +112,27 @@ for (const renderer of renderers) {
     expect(result.zoomed.overview).toBe('points');
   });
 
+  test(`${renderer} shows glyphs for points without neighbors in the density overview`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const { group, lone, overview, stack } = await page.evaluate(
+      async ({ fixture, renderer }) => (await import(fixture)).measureLonePoint(renderer), { fixture, renderer },
+    );
+    expect(overview).toBe('density');
+    expect(lone).toBeGreaterThan(20);
+    // Many points at one place look like one, and points that are close share the area of one.
+    expect(stack).toBe(lone);
+    expect(group).toBeGreaterThan(10);
+    expect(group).toBeLessThan(lone * 1.5);
+  });
+
+  test(`${renderer} draws points at their place deep in a year of milliseconds`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const errors = await page.evaluate(
+      async ({ fixture, renderer }) => (await import(fixture)).measureDeepPoint(renderer), { fixture, renderer },
+    );
+    for (const error of errors) expect(error).toBeLessThan(1);
+  });
+
   test(`${renderer} previews, commits and cancels a linked lasso`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     // Space must not scroll the page.
@@ -166,6 +187,16 @@ for (const renderer of renderers) {
     await page.keyboard.up('Space');
     expect(await read()).toEqual({ events: ['brushcancel'], histogram: 120_000, selection: 0 });
     await page.evaluate(() => (globalThis as unknown as { gesture: { dispose(): void } }).gesture.dispose());
+  });
+}
+
+for (const renderer of renderers) {
+  test(`${renderer} histogram shows the same before and after its rows are in order`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(
+      async ({ fixture, renderer }) => (await import(fixture)).exerciseHistogramOrder(renderer), { fixture, renderer },
+    );
+    expect(result).toEqual({ hasSameCounts: [true, true], hasSamePixels: true, indexed: 1_000_000, isDrawn: true, selected: true });
   });
 }
 

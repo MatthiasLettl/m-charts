@@ -103,8 +103,9 @@ its own, its words would count as row numbers. `createRowMask` and
 Linked plots follow a gesture while it runs. Histograms count ranges on one
 column (a parallel axis or a histogram brush) from prepared tables, so each
 step costs well under a millisecond at any size. Plots that draw single rows
-follow up to `previewRowLimit` rows, 1,000,000 by default, and change at the
-end of the gesture above it. The same limit applies to histograms with more than
+follow up to `previewRowLimit` rows, 10,000,000 by default, and change at the
+end of the gesture above it. With many rows they can be a few frames behind the
+gesture, and plots that are out of view follow later. The same limit applies to histograms with more than
 64 colors, or with so many bins that a table would need more than 8 million cells.
 
 A gesture prepares the tables with its start, on parallel coordinates with its
@@ -181,4 +182,5 @@ The ways to combine selections (crossfilter, intersect, union and single) and th
 counts prepared in advance for instant previews follow ideas from
 [Mosaic](https://idl.uw.edu/mosaic/) by the UW Interactive Data Lab. Such counts are also
 described in [Falcon](https://doi.org/10.1145/3290605.3300924) by Dominik Moritz, Bill Howe
-and Jeffrey Heer (2019). The code of m-charts is its own.
+and Jeffrey Heer (2019). While a brush moves, only the rows that it adds or takes away are counted, an
+idea from [Crossfilter](https://github.com/crossfilter/crossfilter). The code of m-charts is its own.

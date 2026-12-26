@@ -135,7 +135,12 @@ export class PathLevelBuilder {
   private choose(maxRows: number): boolean {
     const { flags, kept, lastHeight, lastX, lastY, next, shift, source: { altitude, connectGaps, mask, positions: { count, valid, x, y }, series }, started } = this;
     const end = Math.min(count, this.position + maxRows);
+    const isSingle = series === undefined && altitude === undefined && shift > 0;
     for (let row = this.position; row < end; row += 1) {
+      if (isSingle && (flags[0]! & (HAS_ROW | IS_START)) === HAS_ROW) {
+        row = this.skipSquare(row, end);
+        if (row === end) break;
+      }
       const path = series === undefined ? 0 : series[row]!;
       const word = row >>> 5;
       const bit = 1 << (row & 31);
@@ -179,6 +184,19 @@ export class PathLevelBuilder {
     this.position = 0;
     this.step = 'sort';
     return true;
+  }
+
+  /** The next row of a single path that leaves the square of its last row or needs a closer look. */
+  private skipSquare(from: number, end: number): number {
+    const { lastX, lastY, shift, source: { mask, positions: { valid, x, y } } } = this;
+    const squareX = lastX[0]! >>> shift;
+    const squareY = lastY[0]! >>> shift;
+    const top = squareY * 2 ** shift;
+    if (isPolar(top) || isPolar(top + 2 ** shift - 1)) return from;
+    let row = from;
+    while (row < end && x[row]! >>> shift === squareX && y[row]! >>> shift === squareY &&
+      (valid === null || (valid[row >>> 5]! >>> (row & 31) & 1) === 1) && (mask === undefined || (mask[row >>> 5]! >>> (row & 31) & 1) === 1)) row += 1;
+    return row;
   }
 
   private sort(maxRows: number): boolean {

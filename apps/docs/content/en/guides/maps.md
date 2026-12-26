@@ -118,6 +118,9 @@ Paths and segments are straight on the flat map. They take the shorter way
 around the world, also across the 180th meridian. For a great circle add rows
 in between, for example with `moveMapPosition`.
 
+Up to 100,000 points of a layer, later rows lie on top of earlier ones. With more, an even
+sample of them lies on top, and it stays the same at every zoom.
+
 ## View
 
 A view has a `center`, a `zoom`, and optionally a `bearing` and a `pitch` in
@@ -177,9 +180,10 @@ Mountains and buildings never hide your data, since the plot lies above the map.
 
 ## Many rows
 
-- **Points.** Up to 3 million points per layer are drawn one by one. Above that,
-  the plot draws an even sample of the area in view, and zooming in shows every
-  row again. Hover and selection always use all rows.
+- **Points.** Up to 3 million points per layer are drawn at once. Above that, you
+  first see an even sample, and as soon as the view rests the plot adds all other
+  rows within a moment. Hover and selection always use all rows, and every selected
+  point shows.
 - **Paths.** Rows that are less than a pixel away from the one before are left
   out, since nobody could see them. The plot prepares these levels while it is idle.
   Until one is ready you see a coarser one for a moment. Above about 1 million
@@ -187,11 +191,13 @@ Mountains and buildings never hide your data, since the plot lies above the map.
   or when many paths are very short, you see an even sample of the ways between rows.
 - **Directions and direct routes.** Up to 500,000 per layer are drawn one by one,
   and fewer when they are long curves or cross a globe. Above that, the plot draws
-  an even sample as for points. Hover and selection use all rows here too.
-- **While the view moves,** it draws fewer points if the computer needs that.
+  an even sample, also at rest. Hover and selection use all rows here too.
+- **While the view moves,** a slow graphics card gets fewer points. When that is not enough on a flat
+  map without heights, the plot moves its last picture and draws the next one in short steps. At the
+  edges, new places then follow a moment later.
 
 The [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#maps)
-have measurements up to 25 million rows.
+have measurements up to 100 million rows.
 
 ## Gestures
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
-import { WIDTH_STEPS_PER_PX } from '../../packages/m-charts/src/m-map/core/buffers.ts';
+import { WIDTH_STEPS_PER_PX, type MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { describeMapRow, lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
 import { encodePositions, unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
@@ -104,11 +104,13 @@ for (const [name, camera] of Object.entries(cameras)) {
   const scene = createScene(points, { viewport: { center: { x: 11.5, y: 48.1 }, zoom: 9 } });
   const { order } = scene.getLayers()[0]!;
   assert.equal(new Set(order.order.subarray(0, order.length)).size, order.length);
-  const { runs, weight } = order.getVisible(null, 0, 0, count / 4);
+  const countRows = (runs: readonly number[]) => runs.reduce((sum, value, index) => index % 2 === 1 ? sum + value : sum, 0);
+  const { runs: [runs], weight } = order.getDrawn([null], 0, 0, count / 4);
   assert.equal(weight, 4);
-  assert.ok(Math.abs(runs[1]! - order.length / 4) <= 1);
-  const small = order.getVisible({ maxX: 1000, maxY: 1000, minX: -1000, minY: -1000 }, scene.camera.originX, scene.camera.originY, count);
-  assert.ok(small.runs.reduce((sum, value, index) => index % 2 === 1 ? sum + value : sum, 0) < 4000);
+  assert.equal(runs!.at(-2), 0);
+  assert.ok(Math.abs(countRows(runs!) - order.length / 4) <= 1);
+  const small = order.getDrawn([{ maxX: 1000, maxY: 1000, minX: -1000, minY: -1000 }], scene.camera.originX, scene.camera.originY, count);
+  assert.ok(countRows(small.runs[0]!) < 4000);
   // A small table draws later rows above earlier ones.
   const few = createScene(points, cameras.flat!, { ids: [], x: longitude.subarray(0, 500), y: { lat: latitude.subarray(0, 500) } }).getLayers()[0]!.order;
   assert.ok(few.order.subarray(0, few.length).every((row, index, rows) => index === 0 || rows[index - 1]! < row));
@@ -153,8 +155,16 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   scene.append(slice(2500));
   scene.getFrame(true);
   scene.append(slice(count));
-  const read = ({ looks, positions }: MapPointPart) => Array.from({ length: positions.length / 2 }, (_, index) =>
-    [positions.data[index * 2], positions.data[index * 2 + 1], looks.data[index * 2], looks.data[index * 2 + 1]].join()).sort();
+  const readValues = (values: MapRowValues) => {
+    const words = new Uint32Array(values.length * values.size);
+    values.write(0, values.length, words);
+    return words;
+  };
+  const read = ({ looks, positions }: MapPointPart) => {
+    const [places, styles] = [readValues(positions), readValues(looks as MapRowValues)];
+    return Array.from({ length: positions.length }, (_, index) =>
+      [places[index * 2], places[index * 2 + 1], styles[index * 2], styles[index * 2 + 1]].join()).sort();
+  };
   const all = createScene(points, cameras.flat!, slice(count));
   assert.deepEqual(read(scene.getFrame(false).parts[0] as MapPointPart), read(all.getFrame(false).parts[0] as MapPointPart));
 
@@ -257,12 +267,24 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   }
   const activeMask = new Uint32Array(Math.ceil(total / 32)).fill(0xaaaa_aaaa);
   const scene = createScene(points, { viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, { ...places, activeMask, ids: [] });
-  const { flags, runs, weight } = scene.getFrame(false).parts[0] as MapPointPart;
-  let visible = 0;
-  for (let index = 0; index < runs.length; index += 2) {
-    for (let at = runs[index]!; at < runs[index]! + runs[index + 1]!; at += 1) visible += flags!.data[at >>> 5]! >>> (at & 31) & 1;
-  }
-  assert.ok(weight === 2 && Math.abs(visible * weight / (total / 2) - 1) < 0.05, `${visible} ${weight}`);
+  // The first image is a sample of the table, and the order follows in small steps.
+  const draft = scene.getFrame(false).parts[0] as MapPointPart;
+  assert.ok(scene.isCoarse && draft.flags === null && draft.weight === 4 && draft.runs[1] === total / 8, `${draft.runs}`);
+  while (!scene.prepareOrders(5));
+  // The copies of the world next to this one only show a part of the rows.
+  const { allRuns, flags, runs, weight } = (scene.getFrame(false).parts as readonly MapPointPart[]).find(({ copy }) => copy === 0)!;
+  assert.ok(!scene.isCoarse);
+  const countVisible = (positions: readonly number[]) => {
+    let visible = 0;
+    for (let index = 0; index < positions.length; index += 2) {
+      for (let at = positions[index]!; at < positions[index]! + positions[index + 1]!; at += 1) visible += flags!.data[at >>> 5]! >>> (at & 31) & 1;
+    }
+    return visible;
+  };
+  const visible = countVisible(runs);
+  assert.ok(weight === 4 && Math.abs(visible * weight / (total / 2) - 1) < 0.05, `${visible} ${weight}`);
+  // An image of all rows takes its place.
+  assert.equal(countVisible(allRuns!), total / 2);
 }
 for (const pitch of [0, 80]) {
   const total = 5_000_000;
@@ -450,7 +472,7 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
   only[3] = 1 << 6;
   const order = new PointOrder(encodePositions(longitude, latitude));
   order.setMask(only);
-  const { runs, weight } = order.getVisible(null, 0, 0, 1000);
+  const { runs: [runs], weight } = order.getDrawn([null], 0, 0, 1000);
   assert.equal(weight, 1);
   assert.ok(runs[0]! <= order.order.indexOf(102) && runs[0]! + runs[1]! > order.order.indexOf(102));
 }

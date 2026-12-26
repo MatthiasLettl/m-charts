@@ -2,18 +2,34 @@ import type { FastScatterPointColumns, FastScatterRange, FastScatterViewport } f
 
 /**
  * How a scatter plot shows more than a million visible points. `points` draws
- * glyphs, of which the WebGPU renderer then takes a sample. `density` counts
- * every point per CSS pixel and colors by the average color and the count.
+ * the glyphs of all points over each other. `density` counts the points per CSS
+ * pixel and colors by the average color and the count, with glyphs for points
+ * without neighbors.
  */
 export type FastScatterOverviewMode = 'density' | 'points';
 
 export const SCATTER_DENSITY_MIN_POINTS = 1_000_000;
 /** Opacity of a pixel with a single point. */
 export const SCATTER_DENSITY_MIN_ALPHA = 0.35;
+/**
+ * Without neighbors a point also shows its glyph, as a single pixel is easy to
+ * miss. Points that are closer share the area of one glyph, so that places with
+ * few points never look fuller than places with many. To find neighbors, points
+ * are counted in blocks whose sides are this many times the radius of a glyph.
+ */
+const BLOCK_RADII = 10;
+export const SCATTER_DENSITY_MIN_BLOCK_SIZE = 8;
+const MAX_BLOCK_SIZE = 32;
 /** Selected points must stand out where they are few among many. */
 export const SCATTER_DENSITY_MIN_SELECTED_ALPHA = 0.6;
 
-const SAMPLE_ROWS = 65_536;
+/** Side of a block in CSS pixels, for glyphs with this radius. */
+export function getScatterDensityBlockSize(radiusCssPx: number): number {
+  return Math.min(MAX_BLOCK_SIZE, Math.max(SCATTER_DENSITY_MIN_BLOCK_SIZE, Math.ceil(radiusCssPx * BLOCK_RADII)));
+}
+
+/** Random rows are slow to read, and every frame needs this number. */
+const SAMPLE_ROWS = 16_384;
 const GOLDEN_RATIO = 0.618_033_988_749_895;
 /** A half float cannot add ones past 2048. */
 const MAX_FULL_COUNT = 2048;

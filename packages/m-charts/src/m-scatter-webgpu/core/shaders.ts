@@ -1,3 +1,40 @@
+import { COVERAGE_CULL_WGSL } from '../../plot-engine-webgpu/core/coverage.js';
+import { ROTATION_STEPS } from '../../m-scatter/core/pointStyles.js';
+import { FAST_SCATTER_WEBGPU_UPRIGHT_ROTATION_CODE } from './decodeStyles.js';
+
+/** Reads the styles of `ScatterPointStyles`. */
+const STYLE_WGSL = /* wgsl */ `
+const HAS_COLORS = 1u;
+const HAS_FORMS = 2u;
+const IS_COMPACT = 4u;
+const TURN = 6.283185307179586;
+
+struct Form {
+  shape: u32,
+  angle: f32,
+  size: f32,
+};
+
+fn unpackCompactColor(word: u32) -> vec4f {
+  return vec4f(
+    f32(word & 0x1fu) / 31.0,
+    f32((word >> 5u) & 0x3fu) / 63.0,
+    f32((word >> 11u) & 0x1fu) / 31.0,
+    f32((word >> 16u) & 0xfu) / 15.0,
+  );
+}
+
+fn unpackCompactForm(word: u32) -> Form {
+  let code = (word >> 23u) & 0x3fu;
+  let angle = select(f32(code) / 63.0 * TURN - TURN * 0.5, 0.0, code == ${FAST_SCATTER_WEBGPU_UPRIGHT_ROTATION_CODE}u);
+  return Form((word >> 20u) & 0x7u, angle, f32((word >> 29u) + 1u));
+}
+
+fn unpackForm(form: u32) -> Form {
+  return Form(form & 0x7u, f32((form >> 3u) & ${ROTATION_STEPS - 1}u) / ${ROTATION_STEPS}.0 * TURN, unpack2x16float(form).y);
+}
+`;
+
 export const FAST_SCATTER_WEBGPU_SHADER = /* wgsl */ `
 struct RenderUniforms {
   ranges: vec4f,
@@ -9,30 +46,22 @@ struct RenderUniforms {
   selectedColor: vec4f,
   flags: vec4u,
   subplotColor: vec4f,
-  // Point size of each 3-bit size code, per dataset.
-  pointSizes: array<vec4f, 2>,
-  // x = 1: binding 6 holds an exact size per point, or a negative value to use the code.
-  // y = how to read x, see readX.
-  pointSizeSource: vec4u,
-};
-
-struct PackedStyle {
-  packed: u32,
+  // Color of points without own colors, otherwise white.
+  tint: vec4f,
+  // How to read styles, the form of points without own forms, and how to read x.
+  style: vec4u,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: RenderUniforms;
 @group(0) @binding(1) var<storage, read> xValues: array<u32>;
 @group(0) @binding(2) var<storage, read> yValues: array<u32>;
-@group(0) @binding(3) var<storage, read> styles: array<PackedStyle>;
-@group(0) @binding(4) var<storage, read> selectedIndices: array<u32>;
-@group(0) @binding(5) var<storage, read> rotationVectors: array<vec2f>;
-@group(0) @binding(6) var<storage, read> stylesHigh: array<PackedStyle>;
-@group(0) @binding(7) var<storage, read> selectedMembership: array<u32>;
-@group(0) @binding(8) var<storage, read> visibleMembership: array<u32>;
-
-override STYLE_MODE: u32 = 0u;
-override CLIENT_MASK_OFFSET: u32 = 0u;
-override STYLE_SPLIT_POINT: u32 = 0xffffffffu;
+@group(0) @binding(3) var<storage, read> colors: array<u32>;
+@group(0) @binding(4) var<storage, read> rows: array<u32>;
+@group(0) @binding(5) var<storage, read> forms: array<u32>;
+@group(0) @binding(6) var<storage, read> selectedMembership: array<u32>;
+@group(0) @binding(7) var<storage, read> visibleMembership: array<u32>;
+${STYLE_WGSL}
+const IS_INDEXED = 8u;
 
 struct VertexOutput {
   @builtin(position) position: vec4f,
@@ -41,28 +70,29 @@ struct VertexOutput {
   @location(2) @interpolate(flat) shape: u32,
 };
 
-fn decodeRotationVector(packedMeta: u32) -> vec2f {
-  let rotation = (packedMeta >> 23u) & 0x3fu;
-  return rotationVectors[(rotation * 1023u) / 63u];
-}
-
-fn decodePointSize(packedMeta: u32, styleIndex: u32) -> f32 {
-  let code = (packedMeta >> 29u) & 0x7u;
-  let codeSize = uniforms.pointSizes[code >> 2u][code & 3u];
-  if (uniforms.pointSizeSource.x == 0u) {
-    return codeSize;
+fn getColor(pointIndex: u32) -> vec4f {
+  let flags = uniforms.style.x;
+  if ((flags & IS_INDEXED) != 0u) {
+    return vec4f(
+      f32(35u + (pointIndex * 17u) % 190u) / 255.0,
+      f32(55u + (pointIndex * 29u) % 170u) / 255.0,
+      f32(75u + (pointIndex * 43u) % 160u) / 255.0,
+      235.0 / 255.0 * (0.36 + f32(pointIndex % 5u) * 0.13),
+    );
   }
-  let exactSize = bitcast<f32>(stylesHigh[styleIndex].packed);
-  return select(codeSize, exactSize, exactSize >= 0.0);
+  if ((flags & HAS_COLORS) == 0u) { return uniforms.tint; }
+  if ((flags & IS_COMPACT) != 0u) { return unpackCompactColor(colors[pointIndex]); }
+  return unpack4x8unorm(colors[pointIndex]) * uniforms.tint;
 }
 
-fn decodeRgb565(packedMeta: u32) -> vec4f {
-  return vec4f(
-    f32(packedMeta & 0x1fu) / 31.0,
-    f32((packedMeta >> 5u) & 0x3fu) / 63.0,
-    f32((packedMeta >> 11u) & 0x1fu) / 31.0,
-    1.0,
-  );
+fn getForm(pointIndex: u32) -> Form {
+  let flags = uniforms.style.x;
+  if ((flags & IS_INDEXED) != 0u) {
+    return Form(pointIndex % 5u, f32(pointIndex % 360u) / 360.0 * TURN, 2.0 + f32(pointIndex % 7u) * 0.5);
+  }
+  if ((flags & IS_COMPACT) != 0u) { return unpackCompactForm(colors[pointIndex]); }
+  if ((flags & HAS_FORMS) != 0u) { return unpackForm(forms[pointIndex]); }
+  return unpackForm(uniforms.style.y);
 }
 
 fn readY(pointIndex: u32) -> f32 {
@@ -79,7 +109,7 @@ fn readY(pointIndex: u32) -> f32 {
 }
 
 fn readX(pointIndex: u32) -> f32 {
-  let mode = uniforms.pointSizeSource.y;
+  let mode = uniforms.style.z;
   if (mode == 0u) {
     return bitcast<f32>(xValues[pointIndex]);
   }
@@ -105,17 +135,6 @@ fn readX(pointIndex: u32) -> f32 {
   return f32(i32(pointIndex) - i32(uniforms.flags.w));
 }
 
-fn lodBucketOffset(pointBase: u32, instanceIndex: u32, stride: u32) -> u32 {
-  if (stride <= 1u) {
-    return 0u;
-  }
-  let bucketIndex = pointBase / stride + instanceIndex;
-  var value = bucketIndex * 747796405u + 2891336453u;
-  value = ((value >> ((value >> 28u) + 4u)) ^ value) * 277803737u;
-  value = (value >> 22u) ^ value;
-  return value % stride;
-}
-
 struct ResolvedPoint {
   // Theme color with the alpha of the point's own style.
   color: vec4f,
@@ -134,77 +153,50 @@ fn isMarked(word: u32, pointIndex: u32) -> bool {
   return (word & (1u << (pointIndex & 31u))) != 0u;
 }
 
-fn resolvePoint(instanceIndex: u32, readSelection: bool) -> ResolvedPoint {
-  let indexedPass = (uniforms.flags.z & 0x40000000u) != 0u;
-  let pointStride = max(uniforms.flags.y, 1u);
-  var pointIndex = uniforms.flags.x + instanceIndex * pointStride +
-    lodBucketOffset(uniforms.flags.x, instanceIndex, pointStride);
-  if (indexedPass) {
-    pointIndex = selectedIndices[pointIndex];
-  }
-  let indexedStyle = STYLE_MODE == 2u || STYLE_MODE == 3u;
-  let styleIndex = select(pointIndex, 0u, STYLE_MODE == 1u || STYLE_MODE == 2u);
-  var style: PackedStyle;
-  if (styleIndex < STYLE_SPLIT_POINT) {
-    style = styles[styleIndex];
-  } else {
-    style = stylesHigh[styleIndex - STYLE_SPLIT_POINT];
-  }
-  var rawColor = decodeRgb565(style.packed);
-  var opacity = f32((style.packed >> 16u) & 0xfu) / 15.0;
-  var shape = (style.packed >> 20u) & 0x7u;
-  var rotationVector = decodeRotationVector(style.packed);
-  var pointSize = decodePointSize(style.packed, styleIndex);
-  if (indexedStyle) {
-    rawColor = vec4f(
-      f32(35u + (pointIndex * 17u) % 190u) / 255.0,
-      f32(55u + (pointIndex * 29u) % 170u) / 255.0,
-      f32(75u + (pointIndex * 43u) % 160u) / 255.0,
-      235.0 / 255.0,
-    );
-    opacity = 0.36 + f32(pointIndex % 5u) * 0.13;
-    shape = pointIndex % 5u;
-    let indexedRotation = f32(pointIndex % 360u) / 180.0 * 3.141592653589793;
-    rotationVector = vec2f(cos(indexedRotation), sin(indexedRotation));
-    pointSize = 2.0 + f32(pointIndex % 7u) * 0.5;
-  }
-
-  if (STYLE_MODE == 3u) {
-    let assigned = visibleMembership[CLIENT_MASK_OFFSET + pointIndex];
-    if ((assigned & 0x0000ffffu) != 0u) { rawColor = decodeRgb565(style.packed); }
-    if ((assigned & 0x000fffffu) != 0u) {
-      opacity = f32((style.packed >> 16u) & 0xfu) / 15.0;
-      // Packed alpha already contains the source/computed color alpha.
-      rawColor.a = 1.0;
-    }
-    if ((assigned & 0x00700000u) != 0u) { shape = (style.packed >> 20u) & 0x7u; }
-    if ((assigned & 0x1f800000u) != 0u) { rotationVector = decodeRotationVector(style.packed); }
-    if ((assigned & 0xe0000000u) != 0u) { pointSize = decodePointSize(style.packed, styleIndex); }
-  }
-
+// Position inside the plot, from 0 to 1.
+fn getPosition(pointIndex: u32) -> vec2f {
   let xRange = uniforms.ranges.xy;
   let yRange = uniforms.ranges.zw;
-  let xSpan = max(xRange.y - xRange.x, 1e-12);
-  let ySpan = max(yRange.y - yRange.x, 1e-12);
-  let rawX = readX(pointIndex);
-  let normalizedX = (rawX - xRange.x) / xSpan;
-  let normalizedY = (readY(pointIndex) - yRange.x) / ySpan;
-  let invalid =
-    normalizedX != normalizedX || normalizedY != normalizedY ||
-    abs(normalizedX) > 1e20 || abs(normalizedY) > 1e20;
+  return vec2f(
+    (readX(pointIndex) - xRange.x) / max(xRange.y - xRange.x, 1e-30),
+    (readY(pointIndex) - yRange.x) / max(yRange.y - yRange.x, 1e-30),
+  );
+}
+
+fn hasPosition(position: vec2f) -> bool {
+  return !(position.x != position.x || position.y != position.y || abs(position.x) > 1e20 || abs(position.y) > 1e20);
+}
+
+fn getCenterPx(position: vec2f) -> vec2f {
+  return uniforms.canvasAndOrigin.zw + vec2f(position.x, 1.0 - position.y) * uniforms.plotAndScales.xy;
+}
+
+// Half of the side of a mark.
+fn getRadiusPx(size: f32, selectedPass: bool) -> f32 {
+  let boost = select(1.0, 1.0 + 0.65 * uniforms.mixColor.w, selectedPass);
+  let outline = select(0.0, 3.0 * uniforms.mixColor.w, selectedPass);
+  return max(size * uniforms.plotAndScales.w * boost * uniforms.plotAndScales.z + outline, 1.0);
+}
+
+fn resolvePoint(instanceIndex: u32, readSelection: bool) -> ResolvedPoint {
+  let indexedPass = (uniforms.flags.z & 0x40000000u) != 0u;
+  var pointIndex = uniforms.flags.x + instanceIndex;
+  if (indexedPass) {
+    pointIndex = rows[pointIndex];
+  }
+  let color = getColor(pointIndex);
+  let form = getForm(pointIndex);
+  let position = getPosition(pointIndex);
 
   var point: ResolvedPoint;
-  point.color = vec4f(
-    mix(rawColor.rgb, uniforms.mixColor.rgb, clamp(uniforms.alpha.w, 0.0, 1.0)),
-    rawColor.a * opacity,
-  );
-  point.normalized = vec2f(normalizedX, normalizedY);
-  point.rotationVector = rotationVector;
-  point.shape = shape;
-  point.size = pointSize;
+  point.color = vec4f(mix(color.rgb, uniforms.mixColor.rgb, clamp(uniforms.alpha.w, 0.0, 1.0)), color.a);
+  point.normalized = position;
+  point.rotationVector = vec2f(cos(form.angle), sin(form.angle));
+  point.shape = form.shape;
+  point.size = form.size;
   point.index = pointIndex;
   point.selected = readSelection && isMarked(selectedMembership[pointIndex >> 5u], pointIndex);
-  point.visible = !invalid && isMarked(visibleMembership[pointIndex >> 5u], pointIndex);
+  point.visible = hasPosition(position) && isMarked(visibleMembership[pointIndex >> 5u], pointIndex);
   return point;
 }
 
@@ -218,16 +210,8 @@ fn pointVertex(
   let normalizedX = point.normalized.x;
   let normalizedY = point.normalized.y;
   let canvasSize = max(uniforms.canvasAndOrigin.xy, vec2f(1.0));
-  let plotOrigin = uniforms.canvasAndOrigin.zw;
   let plotSize = uniforms.plotAndScales.xy;
-  let devicePixelRatio = uniforms.plotAndScales.z;
-  let userPointScale = uniforms.plotAndScales.w;
-  let selectedSizeBoost = select(1.0, 1.0 + 0.65 * uniforms.mixColor.w, selectedPass);
-  let selectedOutlinePx = select(0.0, 3.0 * uniforms.mixColor.w, selectedPass);
-  let sizePx = max(
-    point.size * userPointScale * selectedSizeBoost * devicePixelRatio + selectedOutlinePx,
-    1.0,
-  );
+  let sizePx = getRadiusPx(point.size, selectedPass);
 
   let corners = array<vec2f, 4>(
     vec2f(-1.0, -1.0),
@@ -239,10 +223,7 @@ fn pointVertex(
   let c = point.rotationVector.x;
   let s = point.rotationVector.y;
   let rotatedCorner = vec2f(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
-  let centerPx = vec2f(
-    plotOrigin.x + normalizedX * plotSize.x,
-    plotOrigin.y + (1.0 - normalizedY) * plotSize.y,
-  );
+  let centerPx = getCenterPx(point.normalized);
   // Glyphs are defined with +y up, as in WebGL2 clip space; pixel rows grow downward.
   let positionPx = centerPx + vec2f(rotatedCorner.x, -rotatedCorner.y) * sizePx;
   let clip = vec2f(
@@ -259,16 +240,14 @@ fn pointVertex(
     normalizedY < -normalizedPadding.y || normalizedY > 1.0 + normalizedPadding.y;
 
   let sourceAlpha = clamp(
-    point.color.a * uniforms.alpha.x * uniforms.alpha.y * uniforms.alpha.z,
+    point.color.a * uniforms.alpha.x * uniforms.alpha.z,
     0.0,
     1.0,
   );
-  let alphaWeight = f32(max(uniforms.flags.z & 0x07ffffffu, 1u));
-  let baseAlpha = 1.0 - pow(max(0.0, 1.0 - sourceAlpha), alphaWeight);
   var output: VertexOutput;
   output.position = select(vec4f(clip, 0.0, 1.0), vec4f(2.0, 2.0, 0.0, 1.0), culled);
   output.color = select(
-    vec4f(point.color.rgb, baseAlpha),
+    vec4f(point.color.rgb, sourceAlpha),
     uniforms.selectedColor,
     selectedPass,
   );
@@ -312,8 +291,7 @@ struct DensityVertexOutput {
 @vertex
 fn densityVertex(@builtin(vertex_index) vertexIndex: u32) -> DensityVertexOutput {
   let point = resolvePoint(vertexIndex, (uniforms.flags.z & 0x08000000u) != 0u);
-  let centerPx = uniforms.canvasAndOrigin.zw +
-    vec2f(point.normalized.x, 1.0 - point.normalized.y) * uniforms.plotAndScales.xy;
+  let centerPx = getCenterPx(point.normalized);
   let clip = centerPx / max(uniforms.canvasAndOrigin.xy, vec2f(1.0)) * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
   let inside = point.visible &&
     all(point.normalized >= vec2f(0.0)) && all(point.normalized <= vec2f(1.0));
@@ -359,21 +337,58 @@ fn backgroundFragment() -> @location(0) vec4f {
 }
 `;
 
+/** Finds the points that later points do not cover. */
+export const FAST_SCATTER_WEBGPU_CULL_SHADER = `${FAST_SCATTER_WEBGPU_SHADER}${COVERAGE_CULL_WGSL}
+fn isVisibleMark(pointIndex: u32) -> bool {
+  if (!isMarked(visibleMembership[pointIndex >> 5u], pointIndex)) { return false; }
+  let selectedPass = (uniforms.flags.z & 0x80000000u) != 0u;
+  if (selectedPass && !isMarked(selectedMembership[pointIndex >> 5u], pointIndex)) { return false; }
+  let position = getPosition(pointIndex);
+  if (!hasPosition(position)) { return false; }
+  let form = getForm(pointIndex);
+  let radius = getRadiusPx(form.size, selectedPass);
+  let padding = vec2f(radius) / max(uniforms.plotAndScales.xy, vec2f(1.0));
+  if (any(position < -padding) || any(position > 1.0 + padding)) { return false; }
+  // A circle looks the same with every rotation, the corners of other marks can stick out.
+  let isTurned = form.shape != 0u && form.angle != 0.0;
+  return !isCovered(getCenterPx(position), select(radius, radius * 1.4143, isTurned));
+}
+`;
+
+/** Puts the styles that a client view computed over those of the source. */
 export const FAST_SCATTER_WEBGPU_STYLE_COMPOSE_SHADER = /* wgsl */ `
-@group(0) @binding(0) var<storage, read> sourceStyles: array<u32>;
-@group(0) @binding(1) var<storage, read> overrideMasks: array<u32>;
-@group(0) @binding(2) var<storage, read_write> composedStyles: array<u32>;
+${STYLE_WGSL}
+@group(0) @binding(0) var<uniform> style: vec4u;
+@group(0) @binding(1) var<storage, read> sourceColors: array<u32>;
+@group(0) @binding(2) var<storage, read> sourceForms: array<u32>;
+@group(0) @binding(3) var<storage, read> masks: array<u32>;
+@group(0) @binding(4) var<storage, read_write> colors: array<u32>;
+@group(0) @binding(5) var<storage, read_write> forms: array<u32>;
+
+fn packForm(form: Form) -> u32 {
+  let turn = u32(round((form.angle / TURN + 1.0) * ${ROTATION_STEPS}.0)) & ${ROTATION_STEPS - 1}u;
+  return form.shape | (turn << 3u) | pack2x16float(vec2f(0.0, form.size));
+}
 
 @compute @workgroup_size(256)
 fn composeStyle(@builtin(global_invocation_id) invocation: vec3u) {
   let index = invocation.x;
-  if (index >= arrayLength(&composedStyles)) {
-    return;
+  if (index >= arrayLength(&masks)) { return; }
+  var color = 0xffffffffu;
+  var form = style.y;
+  if ((style.x & IS_COMPACT) != 0u) {
+    color = pack4x8unorm(unpackCompactColor(sourceColors[index]));
+    form = packForm(unpackCompactForm(sourceColors[index]));
+  } else {
+    if ((style.x & HAS_COLORS) != 0u) { color = sourceColors[index]; }
+    if ((style.x & HAS_FORMS) != 0u) { form = sourceForms[index]; }
   }
-  let mask = overrideMasks[index];
-  let overrideStyle = composedStyles[index];
-  composedStyles[index] =
-    (sourceStyles[index] & ~mask) | (overrideStyle & mask);
+  let mask = masks[index];
+  let colorMask = select(0u, 0x00ffffffu, (mask & 1u) != 0u) | select(0u, 0xff000000u, (mask & 2u) != 0u);
+  let formMask = select(0u, 0x7u, (mask & 4u) != 0u) | select(0u, 0xfff8u, (mask & 8u) != 0u) |
+    select(0u, 0xffff0000u, (mask & 16u) != 0u);
+  colors[index] = (color & ~colorMask) | (colors[index] & colorMask);
+  forms[index] = (form & ~formMask) | (forms[index] & formMask);
 }
 `;
 
@@ -412,8 +427,8 @@ fn compositeVertex(@builtin(vertex_index) vertexIndex: u32) -> CompositeOutput {
   let plotSize = uniforms.plotAndPadding.xy;
   let currentX = mix(uniforms.currentRanges.x, uniforms.currentRanges.y, corner.x);
   let currentY = mix(uniforms.currentRanges.w, uniforms.currentRanges.z, corner.y);
-  let cachedXSpan = max(uniforms.cachedRanges.y - uniforms.cachedRanges.x, 1e-12);
-  let cachedYSpan = max(uniforms.cachedRanges.w - uniforms.cachedRanges.z, 1e-12);
+  let cachedXSpan = max(uniforms.cachedRanges.y - uniforms.cachedRanges.x, 1e-30);
+  let cachedYSpan = max(uniforms.cachedRanges.w - uniforms.cachedRanges.z, 1e-30);
   let cachedNormalized = vec2f(
     (currentX - uniforms.cachedRanges.x) / cachedXSpan,
     (currentY - uniforms.cachedRanges.z) / cachedYSpan,
@@ -457,6 +472,8 @@ struct AggregateUniforms {
   themeMix: vec4f,
   borderColor: vec4f,
   params: vec4f,
+  // In CSS pixels. Cells: their size. Bubbles: the radius with one row, of every further row, and the largest one,
+  // then whether to leave out bubbles outside of the view.
   cellSize: vec4f,
 };
 
@@ -466,11 +483,24 @@ struct AggregateInstance {
   packedColor: u32,
   selectedFraction: f32,
   hovered: f32,
-  _padding: u32,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: AggregateUniforms;
-@group(0) @binding(1) var<storage, read> instances: array<AggregateInstance>;
+// One vector for a bubble, two for a cell or a point.
+@group(0) @binding(1) var<storage, read> instances: array<vec4u>;
+
+fn readInstance(index: u32) -> AggregateInstance {
+  if (uniforms.params.x < 0.5) {
+    let bubble = bitcast<vec4f>(instances[index]);
+    let hovered = select(0.0, 1.0, bubble.w >= 2.0);
+    // While the view moves, bubbles come in that were not there when the radii were chosen.
+    let radius = min(uniforms.cellSize.x + uniforms.cellSize.y * bubble.z, uniforms.cellSize.z);
+    return AggregateInstance(bubble.xy, vec2f(radius), 0u, bubble.w - 2.0 * hovered, hovered);
+  }
+  let place = bitcast<vec4f>(instances[index * 2u]);
+  let look = instances[index * 2u + 1u];
+  return AggregateInstance(place.xy, place.zw, look.x, bitcast<f32>(look.y), bitcast<f32>(look.z));
+}
 
 struct AggregateVertexOutput {
   @builtin(position) position: vec4f,
@@ -478,6 +508,7 @@ struct AggregateVertexOutput {
   @location(1) local: vec2f,
   @location(2) selectedFraction: f32,
   @location(3) hovered: f32,
+  // In device pixels for a radius, in CSS pixels for a cell, as in the WebGL2 renderer.
   @location(4) radiusOrMinHalfSizePx: f32,
 };
 
@@ -495,7 +526,7 @@ fn aggregateVertex(
   @builtin(vertex_index) vertexIndex: u32,
   @builtin(instance_index) instanceIndex: u32,
 ) -> AggregateVertexOutput {
-  let instance = instances[instanceIndex];
+  let instance = readInstance(instanceIndex);
   let corners = array<vec2f, 4>(
     vec2f(-1.0, -1.0),
     vec2f( 1.0, -1.0),
@@ -517,7 +548,7 @@ fn aggregateVertex(
   );
   var halfSizePx: vec2f;
   if (roundMode) {
-    halfSizePx = instance.extent.xx * uniforms.plotAndScale.zw * uniforms.cellSize.z;
+    halfSizePx = instance.extent.xx * uniforms.plotAndScale.zw;
   } else {
     halfSizePx = vec2f(
       (instance.extent.x / xSpan) * plotSize.x,
@@ -536,15 +567,19 @@ fn aggregateVertex(
     bubbleMode,
   );
   let themeAlpha = select(1.0, uniforms.params.w, bubbleMode);
+  // A buffer with all bubbles also has those that the counts for this view leave out.
+  let isOutside = bubbleMode && uniforms.cellSize.w > 0.0 && (
+    any(instance.center < uniforms.ranges.xz) || any(instance.center > uniforms.ranges.yw)
+  );
   var output: AggregateVertexOutput;
-  output.position = vec4f(clip, 0.0, 1.0);
+  output.position = select(vec4f(clip, 0.0, 1.0), vec4f(2.0, 2.0, 0.0, 1.0), isOutside);
   output.color = vec4f(mixedRgb, rawColor.a * uniforms.params.z * themeAlpha);
   output.local = corner;
   output.selectedFraction = clamp(instance.selectedFraction, 0.0, 1.0);
   output.hovered = instance.hovered;
   output.radiusOrMinHalfSizePx = select(
-    max(1.0, min(halfSizePx.x, halfSizePx.y)),
-    max(1.0, instance.extent.x * min(uniforms.plotAndScale.z, uniforms.plotAndScale.w) * uniforms.cellSize.z),
+    max(1.0, min(uniforms.cellSize.x, uniforms.cellSize.y) * 0.5),
+    max(1.0, instance.extent.x * min(uniforms.plotAndScale.z, uniforms.plotAndScale.w)),
     roundMode,
   );
   return output;
@@ -564,11 +599,7 @@ fn aggregateFragment(input: AggregateVertexOutput) -> @location(0) vec4f {
     discard;
   }
 
-  let edgeSoftness = select(
-    0.06,
-    max(0.75 / input.radiusOrMinHalfSizePx, 0.0025),
-    roundMode,
-  );
+  let edgeSoftness = max(0.75 / input.radiusOrMinHalfSizePx, 0.0025);
   let fillMask = select(
     1.0,
     1.0 - smoothstep(1.0 - edgeSoftness, 1.0, distanceFromCenter),
@@ -594,16 +625,17 @@ fn aggregateFragment(input: AggregateVertexOutput) -> @location(0) vec4f {
     min(5.0, max(2.0, input.radiusOrMinHalfSizePx * 0.14)),
     bubbleMode,
   );
+  let ringSoftness = select(0.06, edgeSoftness * 3.0, roundMode);
   let selectedThreshold = 1.0 - selectedRingPx / input.radiusOrMinHalfSizePx;
   let hoverThreshold = 1.0 - hoverRingPx / input.radiusOrMinHalfSizePx;
   let selectedRing = select(
     0.0,
-    smoothstep(selectedThreshold, min(1.0, selectedThreshold + edgeSoftness * 3.0), distanceFromCenter),
+    smoothstep(selectedThreshold, min(1.0, selectedThreshold + ringSoftness), distanceFromCenter),
     input.selectedFraction > 0.0,
   );
   let hoverRing = select(
     0.0,
-    smoothstep(hoverThreshold, min(1.0, hoverThreshold + edgeSoftness * 3.0), distanceFromCenter),
+    smoothstep(hoverThreshold, min(1.0, hoverThreshold + ringSoftness), distanceFromCenter),
     input.hovered > 0.5,
   );
 
@@ -617,7 +649,8 @@ fn aggregateFragment(input: AggregateVertexOutput) -> @location(0) vec4f {
     color = mix(color, vec4f(uniforms.borderColor.rgb, max(color.a, uniforms.borderColor.a)), borderMask * uniforms.params.y);
   }
   if (selectedRing > 0.0) {
-    color = mix(color, uniforms.selectedColor, selectedRing);
+    let ringAlpha = uniforms.selectedColor.a * select(1.0, min(1.0, 0.45 + 0.55 * input.selectedFraction), bubbleMode);
+    color = mix(color, vec4f(uniforms.selectedColor.rgb, ringAlpha), selectedRing);
   }
   if (hoverRing > 0.0) {
     color = mix(color, uniforms.hoverColor, hoverRing);

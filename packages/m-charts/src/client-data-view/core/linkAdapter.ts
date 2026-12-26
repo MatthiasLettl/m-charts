@@ -25,6 +25,13 @@ export interface LinkGesture {
   readonly range?: LinkRange & {
     /** Selected steps as `[start, end)`. */
     readonly steps: readonly (readonly [number, number])[];
+    /** Set when the steps and this test find the same rows as `rows()`. */
+    readonly exact?: {
+      /** Selected steps in which only some rows belong to the range. */
+      readonly partialSteps: readonly number[];
+      /** Tests a row of such a step. */
+      matches(row: number): boolean;
+    };
   };
 }
 
@@ -46,6 +53,8 @@ export interface LinkListener {
 
 export interface LinkTile {
   readonly cellCount: number;
+  /** Counts some more rows. The tile can show ranges once this is true. Without it, all rows are counted. */
+  work?(): boolean;
   show(steps: readonly (readonly [number, number])[]): void;
 }
 

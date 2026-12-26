@@ -3,6 +3,8 @@ import {
   createScatterClientDataView, createScatterPlot, type MapBasemap, type MapBasemapHandlers, type MapGesturePreset, type MapMarker, type MapPlotOptions, type MapPlotSpec,
   type MapProjection, type MapViewport, type ResolvedPlotRenderer,
 } from '@matthiaslettl/m-charts/plots';
+import { MapWebglRenderer } from '../../packages/m-charts/src/m-map/core/webglRenderer.js';
+import { MapWebgpuRenderer } from '../../packages/m-charts/src/m-map-webgpu/core/renderer.js';
 
 const host = document.querySelector<HTMLElement>('#host')!;
 const settle = (ms = 60) => new Promise<void>((done) => setTimeout(done, ms));
@@ -149,7 +151,200 @@ export async function openHidden(renderer: ResolvedPlotRenderer) {
   return { after, during, x };
 }
 
+/** So many points that their order takes a while. With `isDirect` the application waits for it. */
+export async function openLarge(renderer: ResolvedPlotRenderer, isDirect: boolean) {
+  const total = 1_500_000;
+  let state = 1;
+  const random = () => (state = Math.imul(state ^ state >>> 15, 0x2c1b_3c6d) + 0x9e37_79b9 | 0, (state >>> 0) / 2 ** 32);
+  const columns = {
+    color: Uint32Array.from({ length: total }, (_, row) => (Math.imul(row >>> 16, 0x9e37_7900) | 0x60) >>> 0), ids: [],
+    x: Float32Array.from({ length: total }, () => random() * random() * 8), y: { lat: Float32Array.from({ length: total }, () => 50 + random() * 6) },
+  };
+  const frames: { coarse: boolean; drawnPoints: number }[] = [];
+  plot = await createMapPlot(host, {
+    columns, onMetrics: ({ detail, phase }) => { if (phase === 'render') frames.push(JSON.parse(String(detail)) as typeof frames[number]); },
+    renderer, spec: { layers: [{ size: 1.5, type: 'point', yKey: 'lat' }] },
+  });
+  if (isDirect) plot.commands.render();
+  const find = () => ({
+    hover: plot.commands.hoverAtPoint({ pointerCssX: 300, pointerCssY: 300, source: 'shift-hover' })?.sourcePointIndex,
+    rows: plot.commands.selectRectangle({ bounds: { x: { max: 1, min: 0.98 }, y: { max: 52, min: 51 } } })?.selectedCount,
+  });
+  const early = find();
+  while (frames.at(-1)?.coarse !== false) await settle(20);
+  const late = find();
+  plot.commands.clearSelection();
+  plot.commands.setHoverSourceIndex(null);
+  await settle();
+  return { early, first: frames[0]!, last: frames.at(-1)!, late, total };
+}
+
+/** What the canvas shows on a white page, read in the same task as the frame. */
+function readCanvas() {
+  const { height, width } = host.querySelector('canvas')!;
+  const context = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })!;
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, width, height);
+  context.drawImage(host.querySelector('canvas')!, 0, 0);
+  return context.getImageData(0, 0, width, height).data;
+}
+
+function compare(left: ArrayLike<number>, right: ArrayLike<number>) {
+  let largest = 0;
+  let different = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    const distance = Math.abs(left[index]! - right[index]!);
+    largest = Math.max(largest, distance);
+    different += Number(distance > 2);
+  }
+  return { different: different / left.length, largest };
+}
+
+/**
+ * More visible points than one frame can draw. All of them have the same
+ * translucent color, so their order makes no difference and a simple reference
+ * can add up every single one. `isColorful` has looks and a selection instead.
+ */
+export async function openFull(renderer: ResolvedPlotRenderer, isColorful: boolean) {
+  const total = 3_300_000;
+  let state = 1;
+  const random = () => (state = Math.imul(state ^ state >>> 15, 0x2c1b_3c6d) + 0x9e37_79b9 | 0, (state >>> 0) / 2 ** 32);
+  // Dense places that hide most of their marks, and lone marks around them.
+  const x = Float64Array.from({ length: total }, (_, row) => (row % 200 === 0 ? 2 + random() * 4 : 2 + row % 3 * 1.5 + random() * random() * 0.8));
+  const lat = Float64Array.from({ length: total }, (_, row) => (row % 200 === 0 ? 53.4 + random() * 1.2 : 53.5 + row % 2 * 0.6 + random() * 0.3));
+  const size = Float32Array.from({ length: total }, () => 0.5 + Math.floor(random() * 40) / 16);
+  const color = [30, 90, 160] as const;
+  const frames: { coarse: boolean; drawnPoints: number; kind: string }[] = [];
+  let kind = 'start';
+  let picture = new Uint8ClampedArray(0);
+  plot = await createMapPlot(host, {
+    columns: {
+      ids: [], size, x, y: { lat },
+      ...(isColorful && { color: Uint32Array.from(x, (_, row) => (Math.imul(row, 0x9e37_7900) | 0x40 | row % 191) >>> 0), shape: Uint8Array.from(x, (_, row) => row % 5) }),
+    },
+    onMetrics: ({ detail, phase }) => {
+      if (phase !== 'render') return;
+      frames.push({ ...JSON.parse(String(detail)) as { coarse: boolean; drawnPoints: number }, kind });
+      if (!frames.at(-1)!.coarse) picture = readCanvas();
+    },
+    renderer, ...(isColorful && { selectedSourceIndices: Uint32Array.from({ length: total / 2 }, (_, index) => index * 2) }),
+    spec: { layers: [{ color: [...color, 255], opacity: 0.2, type: 'point', yKey: 'lat' }] }, viewport: start,
+  });
+  const finish = async () => {
+    await settle(20);
+    while (frames.at(-1)?.coarse !== false) await settle(20);
+    return picture;
+  };
+  const stepwise = await finish();
+  kind = 'gesture';
+  for (let step = 0; step < 6; step += 1) {
+    plot.commands.setViewport({ ...start, center: { x: 4 + step * 0.1, y: 54 } }, 'drag', 'preview');
+    // The third one has time to start with all rows, which the next one stops.
+    await settle(step === 2 ? 60 : 16);
+  }
+  plot.commands.setViewport(start, 'drag', 'commit');
+  kind = 'rest';
+  const again = await finish();
+  // Every row before the command returns.
+  kind = 'command';
+  plot.commands.setViewport({ ...start, zoom: 6.9 }, 'drag', 'commit');
+  plot.commands.setViewport(start, 'drag', 'commit');
+  plot.commands.render();
+  const atOnce = picture;
+  const { coarse } = frames.at(-1)!;
+
+  let reference: Uint8ClampedArray | null = null;
+  if (!isColorful) {
+    const { height, width } = host.querySelector('canvas')!;
+    const through = new Float64Array(width * height).fill(1);
+    const world = 512 * 2 ** start.zoom;
+    const mercator = (value: number) => 0.5 - Math.asinh(Math.tan(value * Math.PI / 180)) / (2 * Math.PI);
+    for (let row = 0; row < total; row += 1) {
+      const centerX = (x[row]! - 4) / 360 * world + width / 2;
+      const centerY = (mercator(lat[row]!) - mercator(54)) * world + height / 2;
+      const radius = Math.max(1, size[row]!);
+      for (let py = Math.max(0, Math.floor(centerY - radius - 1)); py <= Math.min(height - 1, centerY + radius + 1); py += 1) {
+        for (let px = Math.max(0, Math.floor(centerX - radius - 1)); px <= Math.min(width - 1, centerX + radius + 1); px += 1) {
+          const inside = Math.min(1, Math.max(0, 0.5 + radius - Math.hypot(px + 0.5 - centerX, py + 0.5 - centerY)));
+          through[py * width + px]! *= 1 - inside * 0.2;
+        }
+      }
+    }
+    reference = Uint8ClampedArray.from({ length: width * height * 4 }, (_, index) => {
+      const channel = index % 4;
+      return channel === 3 ? 255 : color[channel as 0 | 1 | 2] + (255 - color[channel as 0 | 1 | 2]) * through[index >>> 2]!;
+    });
+  }
+  return {
+    again: compare(stepwise, again), atOnce: compare(stepwise, atOnce), coarse, frames,
+    reference: reference && compare(stepwise, reference), total,
+  };
+}
+
 /** Marks near both poles in a small chart, which only a zoom below 0 shows together. */
+/** A gesture on a GPU that seems to need long for every frame, next to one that draws each frame anew. */
+export async function moveSlowly(renderer: ResolvedPlotRenderer) {
+  const [width, height] = [480, 320];
+  // Where both ships start.
+  const viewport: MapViewport = { center: { x: 2.4, y: 54 }, zoom: 7 };
+  const mount = async (delayMs: number) => {
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = `width:${width}px;height:${height}px`;
+    host.replaceChildren(canvas);
+    let isCoarse = false;
+    const options = {
+      camera: { viewport }, canvas, columns: createColumns(),
+      onMetrics: ({ detail, phase }: { detail?: unknown; phase: string }) => {
+        if (phase === 'render') ({ coarse: isCoarse } = JSON.parse(String(detail)) as { coarse: boolean });
+      },
+      spec,
+    };
+    const own = renderer === 'webgpu' ? new MapWebgpuRenderer(options) : new MapWebglRenderer(options);
+    const wait = own.waitForGpu.bind(own);
+    own.waitForGpu = () => wait().then(() => settle(delayMs));
+    own.resize(width, height, 1);
+    if ('ready' in own) await own.ready;
+    const show = (next: MapViewport, isPreview = true) => {
+      own.setCamera({ viewport: next }, { isImmediate: true, isPreview });
+      return { isCoarse, picture: readCanvas() };
+    };
+    return { own, show };
+  };
+  /** Without the edges, where a moved image can end. */
+  const compareMiddle = (left: ArrayLike<number>, right: ArrayLike<number>) => {
+    const middle = (data: ArrayLike<number>) => Uint8Array.from({ length: (width - 160) * (height - 160) * 4 }, (_, index) => {
+      const row = Math.floor(index / 4 / (width - 160)) + 80;
+      return data[(row * width + Math.floor(index / 4) % (width - 160) + 80) * 4 + index % 4]!;
+    });
+    return compare(middle(left), middle(right));
+  };
+  const slow = await mount(70);
+  // The view at rest tells that the GPU is slow, and becomes the first image.
+  await settle(1500);
+  const { camera } = slow.own.scene;
+  const panned = { ...viewport, center: camera.unprojectPosition(width / 2 + 31, height / 2 - 17)! };
+  const turned = { ...panned, bearing: 20, pitch: 45, zoom: 7.3 };
+  const moved = slow.show(panned);
+  slow.show(turned);
+  // The gesture goes on without a change until the next images are there.
+  for (let step = 0; step < 20; step += 1) {
+    await settle(80);
+    slow.show(turned);
+  }
+  const followed = slow.show(turned);
+  const rest = slow.show(turned, false);
+  slow.own.dispose();
+  const fast = await mount(0);
+  const [pan, turn] = [fast.show(panned), fast.show(turned)];
+  fast.own.dispose();
+  host.replaceChildren();
+  return {
+    coarse: [moved.isCoarse, followed.isCoarse, rest.isCoarse, pan.isCoarse],
+    followed: compareMiddle(followed.picture, turn.picture), moved: compareMiddle(moved.picture, pan.picture),
+    other: compareMiddle(pan.picture, turn.picture), rest: compare(rest.picture, turn.picture),
+  };
+}
+
 export async function openFarAway(renderer: ResolvedPlotRenderer) {
   const { cssText } = host.style;
   host.style.width = '390px';

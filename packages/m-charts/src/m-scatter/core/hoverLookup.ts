@@ -1,9 +1,15 @@
+import { getFirstHeatmapSourceIndices } from './heatmap.js';
+import { getHoverGrid, prepareHoverGrid } from './hoverGrid.js';
+import { BLOCK_ROWS, createRowBlock } from './rowBlocks.js';
 import { createXyPointRef as createFastScatterPointRef } from '../../xy-plot/core/pointRef.js';
-import { getPointIndexAtXOrder, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder } from './xOrder.js';
+import {
+  getPointIndexAtXOrder, isScatterXSorted, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder,
+} from './xOrder.js';
 import { resolveScatterId } from './sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import {
   getFastScatterBubbleAggregateMembershipSpan,
+  getFirstBubbleSourceIndices,
   getFastScatterHeatmapCellAxisBounds,
   getFastScatterHeatmapCellMembershipSpan,
   locateFastScatterHeatmapCellAtPixel,
@@ -69,6 +75,8 @@ export interface CreateFastScatterCompactHoverIndexOptions {
   readonly yKeys?: readonly string[];
 }
 
+/** Looking at more rows than this for one hover takes a grid. */
+const MAX_SCANNED_ROWS = 100_000;
 const COMPACT_HOVER_INVALID_BIN = 0xff;
 const OVERVIEW_REPRESENTATIVE_BLOCK_SIZE = 4_096;
 const OVERVIEW_CATEGORY_LIMIT = 16;
@@ -363,6 +371,19 @@ export interface FastScatterAggregateLookupResult {
   readonly hit: FastScatterAggregateHoverHit | null;
 }
 
+function isOrderedForHover({ x, xOrder }: Pick<FastScatterPointColumns, 'x' | 'xOrder'>): boolean {
+  return x.length <= MAX_SCANNED_ROWS || xOrder !== undefined || isScatterXSorted(x);
+}
+
+/** Null when a hover over this column is fast. */
+export function prepareScatterHover(
+  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder' | 'y'>, yKey: string, hoverIndex?: FastScatterHoverIndexSet | null,
+): Promise<void> | null {
+  const yValues = columns.y[yKey];
+  const isIndexed = hoverIndex?.pointCount === columns.x.length && hoverIndex.gridsByYKey[yKey] !== undefined;
+  return yValues === undefined || isIndexed || isOrderedForHover(columns) ? null : prepareHoverGrid(columns, yValues, yKey);
+}
+
 export function lookupFastScatterNearestPoint(
   input: FastScatterNearestPointLookupInput,
 ): FastScatterNearestPointLookupResult {
@@ -419,7 +440,11 @@ export function lookupFastScatterNearestPoint(
     };
   }
 
-  const ordered = withScatterXOrder(input.columns);
+  const rowCount = input.columns.x.length;
+  const ownIndex = input.hoverIndex?.pointCount === rowCount ? input.hoverIndex : undefined;
+  // Without an order, many rows are only searched one by one until their grid is there.
+  const isOrdered = isOrderedForHover(input.columns);
+  const ordered = isOrdered ? withScatterXOrder(input.columns) : input.columns;
   if (ordered !== input.columns) input = { ...input, columns: ordered };
   const xMin = pixelToAxis(
     input.pointerCssX - input.maxDistanceCssPx,
@@ -434,15 +459,15 @@ export function lookupFastScatterNearestPoint(
     plotRect.xCssPx + plotRect.widthCssPx,
   );
   const xRange = normalizeRange(xMin, xMax);
-  const scanStartIndex = lowerBoundByX(input.columns, xRange.min);
-  const scanEndIndex = upperBoundByX(input.columns, xRange.max);
+  const scanStartIndex = isOrdered ? lowerBoundByX(input.columns, xRange.min) : 0;
+  const scanEndIndex = isOrdered ? upperBoundByX(input.columns, xRange.max) : rowCount;
   const pointerAxisX = pixelToAxis(
     input.pointerCssX,
     input.viewport.x,
     plotRect.xCssPx,
     plotRect.xCssPx + plotRect.widthCssPx,
   );
-  const pointerXIndex = lowerBoundByX(input.columns, pointerAxisX);
+  const pointerXIndex = isOrdered ? lowerBoundByX(input.columns, pointerAxisX) : 0;
   const yMin = pixelToAxis(
     input.pointerCssY + input.maxDistanceCssPx,
     yRange,
@@ -523,15 +548,12 @@ export function lookupFastScatterNearestPoint(
     }
   };
 
-  const compactHover =
-    input.columns.xOrder === undefined &&
-    input.hoverIndex?.pointCount === input.columns.x.length
-      ? input.hoverIndex.compactByYKey?.[plot.yKey]
-      : undefined;
-  const hoverGrid =
-    input.hoverIndex?.pointCount === input.columns.x.length
-      ? input.hoverIndex.gridsByYKey[plot.yKey]
-      : undefined;
+  const compactHover = input.columns.xOrder === undefined ? ownIndex?.compactByYKey?.[plot.yKey] : undefined;
+  const ownGrid = ownIndex?.gridsByYKey[plot.yKey];
+  const builtGrid = compactHover === undefined && ownGrid === undefined && scanEndIndex - scanStartIndex > MAX_SCANNED_ROWS
+    ? getHoverGrid(input.columns, yColumn, plot.yKey)
+    : null;
+  const hoverGrid = ownGrid ?? builtGrid?.grid;
   if (compactHover !== undefined) {
     visitFastScatterCompactHoverCandidates(
       compactHover,
@@ -554,6 +576,8 @@ export function lookupFastScatterNearestPoint(
       },
       () => bestDistanceSquared,
     );
+  } else if (hoverGrid === undefined && !isOrdered) {
+    visitRowsInside(input.columns, yColumn, 0, rowCount, xRange, hoverYRange, considerPoint);
   } else if (hoverGrid === undefined) {
     if (input.columns.xOrder === undefined && input.isPointEligible === undefined) {
       visitNearestSortedXFallbackCandidates(
@@ -577,6 +601,8 @@ export function lookupFastScatterNearestPoint(
       candidateCount = scanEndIndex - scanStartIndex;
     }
   } else {
+    // Rows that came after the grid.
+    if (builtGrid !== null) visitRowsInside(input.columns, yColumn, builtGrid.rows, rowCount, xRange, hoverYRange, considerPoint);
     const pointerAxisY = pixelToAxis(
       input.pointerCssY,
       yRange,
@@ -639,6 +665,25 @@ export function lookupFastScatterNearestPoint(
     ),
     hit: bestHit,
   };
+}
+
+/** Visits all rows inside a rectangle, without an index. */
+function visitRowsInside(
+  { x }: Pick<FastScatterPointColumns, 'x'>, yValues: ArrayLike<number>, from: number, to: number,
+  xRange: FastScatterRange, yRange: FastScatterRange, visit: (row: number) => void,
+): void {
+  if (from >= to) return;
+  const block = createRowBlock({ x }, yValues);
+  for (let start = from; start < to; start += BLOCK_ROWS) {
+    const end = Math.min(to, start + BLOCK_ROWS);
+    block.read(start, end);
+    for (let index = 0; index < end - start; index += 1) {
+      const xValue = block.x[index]!;
+      if (!(xValue >= xRange.min && xValue <= xRange.max)) continue;
+      const yValue = block.y[index]!;
+      if (yValue >= yRange.min && yValue <= yRange.max) visit(start + index);
+    }
+  }
 }
 
 function visitNearestSortedXFallbackCandidates(
@@ -946,88 +991,40 @@ function lookupBubbleAggregateHit(
     xRange,
     maxRadiusCssPx,
   );
-  let bestHit: FastScatterBubbleAggregateHoverHit | null = null;
-
-  for (
-    let aggregateIndex = scanRange.startIndex;
-    aggregateIndex < scanRange.endIndex;
-    aggregateIndex += 1
-  ) {
-    const centerX = subplot.centerX[aggregateIndex];
-    const centerY = subplot.centerY[aggregateIndex];
-
-    if (!Number.isFinite(centerX) || !Number.isFinite(centerY)) {
-      continue;
-    }
-
-    const canvasX = axisToPixel(
-      centerX,
-      xRange,
-      plotRect.xCssPx,
-      plotRect.xCssPx + plotRect.widthCssPx,
-    );
+  let best = -1;
+  let bestDistancePx = Number.POSITIVE_INFINITY;
+  let bestRadiusCssPx = 0;
+  let canvasPoint: FastScatterCanvasPoint = { canvasX: 0, canvasY: 0 };
+  for (let index = scanRange.startIndex; index < scanRange.endIndex; index += 1) {
     const canvasY = axisToPixel(
-      centerY,
-      yRange,
-      plotRect.yCssPx + plotRect.heightCssPx,
-      plotRect.yCssPx,
+      subplot.centerY[index]!, yRange, plotRect.yCssPx + plotRect.heightCssPx, plotRect.yCssPx,
     );
-    const radiusCssPx = resolveBubbleRadiusCssPx(
-      radiusResolver,
-      subplot,
-      aggregateIndex,
+    if (maxRadiusCssPx !== undefined && Math.abs(canvasY - pointerCssY) > maxRadiusCssPx) continue;
+    const canvasX = axisToPixel(
+      subplot.centerX[index]!, xRange, plotRect.xCssPx, plotRect.xCssPx + plotRect.widthCssPx,
     );
     const distancePx = Math.hypot(canvasX - pointerCssX, canvasY - pointerCssY);
-
-    if (distancePx > radiusCssPx) {
-      continue;
+    if (!(distancePx <= bestDistancePx)) continue;
+    const radiusCssPx = resolveBubbleRadiusCssPx(radiusResolver, subplot, index);
+    if (distancePx > radiusCssPx) continue;
+    if (distancePx === bestDistancePx) {
+      const [left, right] = [index, best].map((candidate) => getFastScatterBubbleAggregateMembershipSpan(subplot, candidate));
+      if (left == null || right == null || compareAggregateTieBreak(left, right) >= 0) continue;
     }
-
-    const membership = getFastScatterBubbleAggregateMembershipSpan(subplot, aggregateIndex);
-
-    if (membership === null) {
-      continue;
-    }
-
-    const nextHit = createBubbleAggregateHoverHit(
-      subplot,
-      columns,
-      aggregateIndex,
-      {
-        x: {
-          center: centerX,
-          max: centerX,
-          min: centerX,
-        },
-        y: {
-          center: centerY,
-          max: centerY,
-          min: centerY,
-        },
-      },
-      membership,
-      {
-        canvasX,
-        canvasY,
-      },
-      distancePx,
-      radiusCssPx,
-      sampleSize,
-    );
-
-    if (
-      bestHit === null ||
-      nextHit.distancePx < bestHit.distancePx ||
-      (nextHit.distancePx === bestHit.distancePx &&
-        compareAggregateTieBreak(nextHit.membership, bestHit.membership) < 0)
-    ) {
-      bestHit = nextHit;
-    }
+    best = index;
+    bestDistancePx = distancePx;
+    bestRadiusCssPx = radiusCssPx;
+    canvasPoint = { canvasX, canvasY };
   }
-
+  const membership = getFastScatterBubbleAggregateMembershipSpan(subplot, best);
+  const x = subplot.centerX[best]!;
+  const y = subplot.centerY[best]!;
   return {
     candidateCount: scanRange.endIndex - scanRange.startIndex,
-    hit: bestHit,
+    hit: membership === null ? null : createBubbleAggregateHoverHit(
+      subplot, columns, best, { x: { center: x, max: x, min: x }, y: { center: y, max: y, min: y } },
+      membership, canvasPoint, bestDistancePx, bestRadiusCssPx, sampleSize,
+    ),
   };
 }
 
@@ -1093,7 +1090,9 @@ function createBubbleAggregateHoverHit(
     membership,
     plotId: subplot.plotId,
     radiusCssPx,
-    sampleIds: materializeSampleIds(columns, membership, subplot.sourceIndices, sampleSize),
+    sampleIds: materializeSampleIds(
+      columns, getFirstBubbleSourceIndices(subplot, aggregateIndex, normalizeSampleSize(sampleSize)),
+    ),
     yKey: subplot.yKey,
   };
 }
@@ -1124,7 +1123,9 @@ function createHeatmapAggregateHoverHit(
     count,
     membership,
     plotId: subplot.plotId,
-    sampleIds: materializeSampleIds(columns, membership, subplot.sourceIndices, sampleSize),
+    sampleIds: materializeSampleIds(
+      columns, getFirstHeatmapSourceIndices(subplot, cellIndex, normalizeSampleSize(sampleSize)),
+    ),
     xBin: axisBounds.xBin,
     yBin: axisBounds.yBin,
     yKey: subplot.yKey,
@@ -1169,21 +1170,9 @@ function compareAggregateTieBreak(
 }
 
 function materializeSampleIds(
-  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
-  membership: FastScatterAggregationMembershipSpan,
-  sourceIndices: Uint32Array,
-  sampleSize: number | undefined,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>, sourceIndices: Uint32Array,
 ): string[] {
-  const normalizedSampleSize = normalizeSampleSize(sampleSize);
-  const count = Math.min(normalizedSampleSize, membership.count);
-  const sampleIds = new Array<string>(count);
-
-  for (let index = 0; index < count; index += 1) {
-    const sourceIndex = sourceIndices[membership.offset + index];
-    sampleIds[index] = resolveScatterId(columns, sourceIndex) ?? String(sourceIndex);
-  }
-
-  return sampleIds;
+  return Array.from(sourceIndices, (sourceIndex) => resolveScatterId(columns, sourceIndex) ?? String(sourceIndex));
 }
 
 function resolveHeatmapCanvasPoint(
@@ -1368,12 +1357,6 @@ function visitFastScatterHoverGridCandidates(
     yStart: number;
   }) => boolean,
 ): void {
-  if (
-    xRange.max < grid.xMin || xRange.min > grid.xMax ||
-    yRange.max < grid.yMin || yRange.min > grid.yMax
-  ) {
-    return;
-  }
   const xStart = gridBinIndex(Math.max(xRange.min, grid.xMin), grid.xMin, grid.xMax, grid.xBinCount);
   const xEnd = gridBinIndex(Math.min(xRange.max, grid.xMax), grid.xMin, grid.xMax, grid.xBinCount);
   const yStart = gridBinIndex(Math.max(yRange.min, grid.yMin), grid.yMin, grid.yMax, grid.yBinCount);
@@ -1397,10 +1380,10 @@ function visitFastScatterHoverGridCandidates(
     const ringYEnd = Math.min(yEnd, centerY + ring);
     for (let yBin = ringYStart; yBin <= ringYEnd; yBin += 1) {
       const rowOffset = yBin * grid.xBinCount;
-      for (let xBin = ringXStart; xBin <= ringXEnd; xBin += 1) {
-        if (Math.max(Math.abs(xBin - centerX), Math.abs(yBin - centerY)) !== ring) {
-          continue;
-        }
+      // Only the first and last line of a ring are complete, the others have two cells of it.
+      const step = Math.abs(yBin - centerY) === ring ? 1 : Math.max(1, 2 * ring);
+      for (let xBin = step === 1 ? ringXStart : centerX - ring; xBin <= ringXEnd; xBin += step) {
+        if (xBin < ringXStart) continue;
         const cellIndex = rowOffset + xBin;
         const start = grid.cellOffsets[cellIndex];
         const end = grid.cellOffsets[cellIndex + 1];

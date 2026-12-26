@@ -4,6 +4,7 @@ import {
   createClientDataView, rowMaskToIndices, type ClientDataView, type RowMask,
 } from '../../packages/m-charts/src/client-data-view/index.js';
 import { createPlotLink, type PlotLinkResolution } from '../../packages/m-charts/src/plot-link/index.js';
+import { PreviewFrames } from '../../packages/m-charts/src/plot-link/previewFrames.js';
 import {
   registerLinkAdapter, type LinkGesture, type LinkListener, type LinkTileRequest,
 } from '../../packages/m-charts/src/client-data-view/core/linkAdapter.js';
@@ -58,6 +59,13 @@ function createFakePlot(
     get listener() { return listener!; },
     get previews() { return previews; },
     get rows() { return visible(view); },
+  };
+}
+
+/** An adapter for a plot that only shows single rows. */
+function withoutTiles(view: ClientDataView) {
+  return {
+    clear() {}, getSelection: () => null, observe: () => ({ dispose() {} }), rowCount, setHighlight() {}, showSelection() {}, view,
   };
 }
 
@@ -558,6 +566,98 @@ assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);
   assert.deepEqual(again.rows, [1, 2]);
   connection.dispose();
   assert.deepEqual(again.rows, all);
+}
+
+// A range with a test for its outer steps finds the same rows as `rows()`, without calling it.
+{
+  const { link, plots: [a, b] } = connect();
+  const stepOf = Int16Array.from({ length: rowCount }, (_, row) => row % 11 === 10 ? -1 : row % 10);
+  let stepCalls = 0;
+  const dimension = { createSteps: () => { stepCalls += 1; return stepOf; }, key: 'exact', stepCount: 10 };
+  const show = (steps: readonly (readonly [number, number])[], partialSteps: readonly number[], matches: (row: number) => boolean) => a.listener.preview({
+    kind: 'replace', range: { dimension, exact: { matches, partialSteps }, steps }, rows: () => assert.fail('not needed'),
+  });
+  // The fake plots count ranges themselves, so ask for the rows of the link.
+  const plain = createClientDataView({ dataset: { fields: {}, rowCount } });
+  registerLinkAdapter(plain, withoutTiles(plain));
+  link.connect('d', plain as unknown as Parameters<typeof link.connect>[1]);
+  for (const [first, end] of [[2, 6], [3, 6], [0, 10], [7, 9]] as const) {
+    show([[first, end]], [first], (row) => row % 2 === 0);
+    nextFrame();
+    const expected = all.filter((row) => stepOf[row]! >= first && stepOf[row]! < end && (stepOf[row] !== first || row % 2 === 0));
+    assert.deepEqual(visible(plain), expected);
+  }
+  assert.equal(stepCalls, 1, 'one gesture looks up the steps once');
+  assert.ok(b.previews > 0);
+  link.dispose();
+}
+
+// A frame without time left goes on in the next one. All plots get one shape before the next one, and the last one reaches them all.
+{
+  const { link, plots } = connect();
+  const [a, b, c] = plots;
+  const now = performance.now;
+  let time = 0;
+  performance.now = () => time;
+  try {
+    const next = async () => {
+      nextFrame();
+      await Promise.resolve();
+    };
+    for (const plot of [b, c]) plot.view.on('change', () => { time += 20; });
+    let reads = 0;
+    a.listener.preview({ kind: 'replace', rows: () => { reads += 1; return createRowMask([1, 2], rowCount); } });
+    await next();
+    assert.deepEqual([b.rows, c.rows], [[1, 2], all], 'one plot per frame');
+    a.listener.preview(gesture([1]));
+    await next();
+    assert.deepEqual([b.rows, c.rows], [[1, 2], [1, 2]], 'the plot that waits gets the same rows');
+    assert.equal(reads, 1, 'one look at the rows serves all plots');
+    await next();
+    assert.deepEqual([b.rows, c.rows], [[1], [1, 2]]);
+    await next();
+    assert.deepEqual([b.rows, c.rows], [[1], [1]]);
+    await next();
+    assert.equal(frames.length, 0, 'nothing is left to do');
+    a.listener.preview(gesture([3]));
+    await next();
+    a.listener.commit(gesture([4]));
+    assert.deepEqual([b.rows, c.rows], [[4], [4]], 'a commit reaches all plots at once');
+    await next();
+    assert.deepEqual([b.rows, c.rows], [[4], [4]]);
+  } finally { performance.now = now; }
+  link.dispose();
+}
+
+// Plots that draw in the next frame leave less time for others there.
+{
+  const now = performance.now;
+  let time = 0;
+  performance.now = () => time;
+  let timestamp = 0;
+  /** Runs a frame of the page, in which the plots draw before the link goes on. */
+  const run = (draw: number, look: (frame: PreviewFrames) => void) => {
+    time += 100;
+    timestamp += 1;
+    for (const frame of frames.splice(0)) frame(timestamp);
+    time += draw;
+    timing.begin(timestamp);
+    look(timing);
+  };
+  const timing = new PreviewFrames(1_000_000);
+  const [slow, quick] = [{}, {}];
+  try {
+    for (let step = 0; step < 8; step += 1) {
+      run(0, () => { assert.ok(timing.hasTime(slow), 'a free frame has time for any plot'); timing.run(slow, () => { time += 5; }); });
+      run(20, () => assert.equal(timing.hasTime(slow), false));
+      run(0, () => timing.run(quick, () => { time += 0.1; }));
+      run(1, () => { assert.ok(timing.hasTime(quick)); timing.run(quick, () => undefined); });
+    }
+    run(1, () => {
+      timing.run(quick, () => undefined);
+      assert.equal(timing.hasTime(slow), false, 'both would draw in the next frame');
+    });
+  } finally { performance.now = now; }
 }
 
 console.log('plot link tests passed');

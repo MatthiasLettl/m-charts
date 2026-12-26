@@ -1,7 +1,7 @@
 ---
 title: Alle Diagramme
 description: Was jedes Diagramm gemeinsam hat: anlegen, aktualisieren, die Instanz, Diagnose und gemeinsamer Grafikspeicher.
-source: f535c9dd1cda
+source: 61a3e70ca9bd
 ---
 
 Jedes Diagramm hat eine Funktion, die es anlegt. Alle sind asynchron und nehmen ein Element mit einer Höhe
@@ -20,8 +20,9 @@ und die Optionen des Diagramms.
 
 ::api{name="ScatterPlotOptions" only="renderer,signal,sharedGpu,clientView,theme"}
 
-Tabellen nehmen davon nur `signal`, `clientView` und `theme`. Streudiagramme, Histogramme und parallele
-Koordinaten haben außerdem `aggregationBackend`. Es legt fest, was die Zeilen zählt.
+Tabellen nehmen davon nur `signal`, `clientView` und `theme`. Histogramme haben außerdem
+`aggregationBackend`. Es legt fest, was die Balken zählt. Streudiagramme und parallele Koordinaten nehmen
+es weiterhin an, am Bild ändert es aber nichts.
 
 ## Die Instanz
 

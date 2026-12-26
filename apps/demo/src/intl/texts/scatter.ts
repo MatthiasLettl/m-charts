@@ -85,8 +85,8 @@ export const getScatterTexts = createTexts({
     'Eine kleine Vercel Function schickt eine JSON-Antwort Stück für Stück. Der Browser liest die Zeilen nach und nach in typisierte Arrays, ohne response.json() aufzurufen.',
   'Streaming uses the same renderer, axes, interaction bindings, and display modes. Browser-local batches use IndexedDB or the seeded worker; static HTTP batches arrive from small binary pages.':
     'Streaming nutzt denselben Renderer, dieselben Achsen, Gesten und Darstellungen. Im Browser kommen die Daten aus der IndexedDB oder aus einem Worker, über HTTP aus kleinen binären Seiten.',
-  'Denser views use a deterministic representative sample above one million points per subplot.':
-    'Bei mehr als einer Million Punkten pro Teildiagramm zeigen dichte Ansichten eine repräsentative, immer gleiche Stichprobe.',
+  'Every point in view is drawn, except where others cover it completely.':
+    'Gezeichnet wird jeder sichtbare Punkt, außer wo andere ihn ganz verdecken.',
   'Rectangle and lasso selection evaluate every source record.': 'Rechteck und Lasso prüfen immer jede Zeile.',
   'Plots': 'Teildiagramme',
 
@@ -97,8 +97,6 @@ export const getScatterTexts = createTexts({
   'Scatter': 'Punkte',
   'Bubble': 'Blasen',
   'Heat map': 'Heatmap',
-  'Running now: TypeScript fallback': 'Läuft gerade: TypeScript als Ersatz',
-  'Running now: external aggregation': 'Läuft gerade: externes Zusammenfassen',
   'Palette': 'Palette',
   'Heat-map color palette': 'Farbpalette der Heatmap',
   'm-scatter heat-map bin size': 'm-scatter, Größe der Kacheln',
@@ -189,7 +187,6 @@ export const getScatterTexts = createTexts({
   'Display mode': 'Darstellung',
   'Heat bins': 'Größe der Kacheln',
   'Aggregate status': 'Zusammenfassen: Stand',
-  'Aggregate requested': 'Zusammenfassen: gewünscht',
   'Aggregate active': 'Zusammenfassen: aktiv',
   'not applicable': 'entfällt',
   'Aggregate total': 'Zusammengefasste Elemente',

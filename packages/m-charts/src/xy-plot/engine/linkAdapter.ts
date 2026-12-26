@@ -2,9 +2,9 @@ import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import { createLinkHistory, hasPositionalRows, registerLinkAdapter, type LinkGesture } from '../../client-data-view/core/linkAdapter.js';
-import {
-  selectXySourceIndicesInBounds, selectXySourceIndicesInPolygon, type XyColumns, type XySelectionEvent,
-} from '../core/index.js';
+import type { XyColumns, XySelectionEvent } from '../core/index.js';
+import { createBrushSearch, type BrushSearch } from '../core/brushSearch.js';
+import { createRowSearch, getXySelectionPolygonBounds } from '../core/selection.js';
 import { getSelectionInput, hasOwnSelection } from './selectionState.js';
 import type { XyBrushEvent } from './events.js';
 import type { XyPlotInstance } from './types.js';
@@ -29,18 +29,42 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
   const rowCount = getColumns().x.length;
   if (!hasPositionalRows(getColumns().sourceIndex)) return;
 
-  /** Finds the rows inside a shape, also the ones other plots hide at the moment. */
-  function readShape(shape: XyLinkShape): () => RowMask {
-    return readAggregates?.(shape) ?? (() => selectPoints(shape));
+  /** For the brush that is moving at the moment. */
+  let brush: { readonly columns: Pick<XyColumns, 'x' | 'y'>; readonly key: string; readonly search: BrushSearch } | null = null;
+
+  function endBrush(): void {
+    brush?.search.dispose();
+    brush = null;
   }
 
-  function selectPoints({ points, x, y, yKeys }: XyLinkShape): RowMask {
-    const columns = { ...getColumns(), activeMask: undefined };
-    return yKeys
-      .map((yKey) => createRowMask(points === undefined
-        ? selectXySourceIndicesInBounds(columns, { x, y, yKey })
-        : selectXySourceIndicesInPolygon(columns, { points, yKey }).sourceIndices, rowCount))
-      .reduce((rows, next) => combineRowMasks(rows, next, 'union'), createRowMask([], rowCount));
+  /** Finds the rows inside a shape, also the ones other plots hide at the moment. */
+  function readShape(shape: XyLinkShape, isMoving = false): () => RowMask {
+    return readAggregates?.(shape) ?? (() => selectPoints(shape, isMoving));
+  }
+
+  function selectPoints({ plotId, points, x, y, yKeys }: XyLinkShape, isMoving: boolean): RowMask {
+    const columns = getColumns();
+    const found = yKeys.flatMap((yKey) => {
+      const values = columns.y[yKey];
+      const bounds = points === undefined ? { x, y } : getXySelectionPolygonBounds({ points, yKey });
+      if (values === undefined || bounds === null) return [];
+      const shape = { points, x: bounds.x, y: bounds.y };
+      if (isMoving && yKeys.length === 1) return [findBrush(columns, plotId, yKey).find(shape)];
+      const search = createRowSearch(columns, values, shape);
+      search.run(search.start, search.end);
+      return [search.rows];
+    });
+    return found.length === 1 ? found[0]! : found.reduce((rows, next) => combineRowMasks(rows, next, 'union'), createRowMask([], rowCount));
+  }
+
+  function findBrush(columns: XyColumns, plotId: string, yKey: string): BrushSearch {
+    const key = JSON.stringify([plotId, yKey]);
+    if (brush?.key !== key || brush.columns.x !== columns.x || brush.columns.y[yKey] !== columns.y[yKey]) {
+      endBrush();
+      const { x, yByPlot } = plot.commands.getStateSnapshot().viewport;
+      brush = { columns, key, search: createBrushSearch(columns, columns.y[yKey]!, { x, y: yByPlot[plotId] ?? { max: 1, min: 0 } }) };
+    }
+    return brush.search;
   }
 
   function readSelection(event: XySelectionEvent): LinkGesture {
@@ -60,11 +84,12 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
     const { range, selectionKind = 'replace', target: { plotId, yKey, yKeys = [yKey] } } = event;
     if (range?.x === undefined || range.y === undefined) return null;
     const { points, x, y } = range;
-    return { kind: selectionKind, rows: readShape({ plotId, points, x, y, yKeys }) };
+    return { kind: selectionKind, rows: readShape({ plotId, points, x, y, yKeys }, true) };
   }
 
   const history = createLinkHistory();
   plot.on('selectionchange', (event) => {
+    endBrush();
     history.add(readSelection(event), getSelectionInput(event)?.continues ?? false);
   });
 
@@ -73,15 +98,22 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
     getSelection: () => hasOwnSelection(plot) ? history.get() : null,
     observe(listener) {
       const subscriptions = [
+        plot.on('brushstart', ({ defaultAction, target: { plotId, yKey, yKeys = [yKey] } }) => {
+          if (defaultAction === 'select' && yKeys.length === 1 && getColumns().y[yKeys[0]!] !== undefined) {
+            findBrush(getColumns(), plotId, yKeys[0]!).prepare();
+          }
+        }),
         plot.on('brushpreview', (event) => {
           const gesture = event.defaultAction === 'select' ? readPreview(event) : null;
           if (gesture !== null) listener.preview(gesture);
         }),
         plot.on('brushcancel', (event) => {
+          endBrush();
           if (event.defaultAction === 'select') listener.cancel();
         }),
         history.listen(listener),
         plot.use(() => toDisposable(() => listener.dispose())),
+        toDisposable(endBrush),
       ];
       return toDisposable(() => disposeAll(subscriptions));
     },

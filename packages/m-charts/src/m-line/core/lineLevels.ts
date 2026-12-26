@@ -4,6 +4,8 @@ const BLOCK_MASK = BLOCK_SIZE - 1;
 const LEVEL_SHIFT = 2;
 /** Marks a block without a value. */
 export const NO_POSITION = 0xffff_ffff;
+/** Marks a block that nobody has asked for since its rows changed. */
+const UNREAD = 0xffff_fffe;
 
 interface Level {
   readonly max: Uint32Array;
@@ -14,95 +16,154 @@ interface Level {
  * Finds the smallest and largest value between two positions without reading
  * every row. The first level summarizes 32 rows, every further one four blocks
  * of the level below. It keeps positions and not values, so a line always goes
- * through rows that exist. It takes less than half a byte per row.
+ * through rows that exist. Blocks are read when they are needed for the first
+ * time. All of it takes less than half a byte per row.
  */
 export class LineLevels {
   /** Result of the last `find`. */
   max = NO_POSITION;
   min = NO_POSITION;
+  private high = -Infinity;
+  private low = Infinity;
   private levels: Level[] = [];
-  /** Rows without a value before each block of the first level. */
-  private missing = new Uint32Array(1);
+  /** One bit per word of `active` that has every or any of its bits. */
+  private full: Uint32Array = new Uint32Array(0);
+  private some: Uint32Array = new Uint32Array(0);
 
   constructor(
     /** Value at each position. */
     private values: ArrayLike<number>,
-    /** Row at each position, which the mask needs. */
-    private order: Uint32Array | null,
-    private mask: Uint32Array | undefined,
     private count: number,
+    /** One bit per position with a value. Null when all of them have one. */
+    private active: Uint32Array | null = null,
   ) {
-    this.build(0);
+    this.grow();
+    this.updateWords(0, count);
   }
 
-  /** Rows were added at the end. */
-  append(values: ArrayLike<number>, order: Uint32Array | null, mask: Uint32Array | undefined, count: number): void {
-    const first = this.count;
+  /** Whether there can be a position without a value. */
+  get hasGaps(): boolean {
+    return this.active !== null;
+  }
+
+  /** Rows were added, and the values before them stay the same. `active` belongs to them alone. */
+  update(values: ArrayLike<number>, count: number, start: number, end: number, active: Uint32Array | null): void {
     this.values = values;
-    this.order = order;
-    this.mask = mask;
-    this.count = count;
-    this.build(first);
+    this.count = Math.max(this.count, count);
+    this.grow();
+    if (active !== null || this.active !== null) this.setActive(start, end, active);
+    if (start >= end) return;
+    let first = start >>> BLOCK_SHIFT;
+    let last = end - 1 >>> BLOCK_SHIFT;
+    for (const { min } of this.levels) {
+      // Whatever summarizes an unread block is unread as well.
+      if (first === last && min[first] === UNREAD) return;
+      for (let block = first; block <= last; block += 1) min[block] = UNREAD;
+      first >>>= LEVEL_SHIFT;
+      last >>>= LEVEL_SHIFT;
+    }
+  }
+
+  /** Other positions have a value, and the values stay the same. Only blocks that lose their smallest or largest value are read again. */
+  replaceActive(next: Uint32Array | null): void {
+    const { active: previous, levels, values } = this;
+    this.active = next;
+    this.updateWords(0, this.count);
+    const [{ max, min }, ...others] = levels as [Level, ...Level[]];
+    // A block has as many rows as a word has bits.
+    for (let block = 0, end = rowWords(this.count); block < end; block += 1) {
+      const before = previous === null ? 0xffff_ffff : previous[block]!;
+      const after = next === null ? 0xffff_ffff : next[block]!;
+      if (before === after) continue;
+      const lowest = min[block]!;
+      if (lowest === UNREAD) continue;
+      const highest = max[block]!;
+      let isChanged = lowest === NO_POSITION || ((after >>> (lowest & 31)) & (after >>> (highest & 31)) & 1) === 0;
+      if (!isChanged) {
+        const low = values[lowest]!;
+        const high = values[highest]!;
+        for (let bits = after & ~before; bits !== 0 && !isChanged; bits &= bits - 1) {
+          const value = values[block * BLOCK_SIZE + getLowestBit(bits)]!;
+          // Among equal values, the first position counts.
+          isChanged = value <= low || value >= high;
+        }
+      }
+      if (!isChanged) continue;
+      min[block] = UNREAD;
+      let above = block;
+      for (const level of others) {
+        above >>>= LEVEL_SHIFT;
+        // Whatever summarizes an unread block is unread as well.
+        if (level.min[above] === UNREAD) break;
+        level.min[above] = UNREAD;
+      }
+    }
   }
 
   isActive(position: number): boolean {
-    if (!Number.isFinite(this.values[position])) return false;
-    if (this.mask === undefined) return true;
-    const row = this.order === null ? position : this.order[position]!;
-    return (this.mask[row >>> 5]! >>> (row & 31) & 1) === 1;
+    return this.active === null || (this.active[position >>> 5]! >>> (position & 31) & 1) === 1;
   }
 
   /** First position with a value, or `NO_POSITION`. */
   first(start: number, end: number): number {
-    for (let position = start; position < end;) {
-      if ((position & BLOCK_MASK) === 0) {
-        const size = this.emptySize(position, end);
-        if (size > 0) {
-          position += size;
-          continue;
-        }
-      }
-      if (this.isActive(position)) return position;
-      position += 1;
+    const { active, some } = this;
+    if (start >= end) return NO_POSITION;
+    if (active === null) return start;
+    const lastWord = end - 1 >>> 5;
+    let word = start >>> 5;
+    let bits = active[word]! & (-1 << (start & 31));
+    while (bits === 0) {
+      word += 1;
+      while ((word & 31) === 0 && word <= lastWord && some[word >>> 5] === 0) word += 32;
+      if (word > lastWord) return NO_POSITION;
+      bits = active[word]!;
     }
-    return NO_POSITION;
+    const position = word * 32 + getLowestBit(bits);
+    return position < end ? position : NO_POSITION;
   }
 
   /** Last position with a value, or `NO_POSITION`. */
   last(start: number, end: number): number {
-    for (let position = end - 1; position >= start;) {
-      if ((position & BLOCK_MASK) === BLOCK_MASK && position - BLOCK_SIZE + 1 >= start &&
-        this.levels[0]!.min[position >>> BLOCK_SHIFT] === NO_POSITION) {
-        position -= BLOCK_SIZE;
-        continue;
-      }
-      if (this.isActive(position)) return position;
-      position -= 1;
+    const { active, some } = this;
+    if (start >= end) return NO_POSITION;
+    if (active === null) return end - 1;
+    const firstWord = start >>> 5;
+    let word = end - 1 >>> 5;
+    let bits = active[word]! & (-1 >>> (31 - (end - 1 & 31)));
+    while (bits === 0) {
+      word -= 1;
+      while ((word & 31) === 31 && word >= firstWord && some[word >>> 5] === 0) word -= 32;
+      if (word < firstWord) return NO_POSITION;
+      bits = active[word]!;
     }
-    return NO_POSITION;
+    const position = word * 32 + 31 - Math.clz32(bits);
+    return position >= start ? position : NO_POSITION;
   }
 
-  /** Whether every row surely has a value. */
+  /** Whether every row has a value. */
   isComplete(start: number, end: number): boolean {
-    return start >= end || this.missing[(end - 1 >>> BLOCK_SHIFT) + 1] === this.missing[start >>> BLOCK_SHIFT];
+    return this.active === null || this.firstMissing(start, end) >= end;
   }
 
   /** First position without a value, or `end`. */
   firstMissing(start: number, end: number): number {
-    let position = start;
-    while (position < end) {
-      if ((position & BLOCK_MASK) === 0 && position + BLOCK_SIZE <= end && this.isComplete(position, position + BLOCK_SIZE)) {
-        position += BLOCK_SIZE;
-      } else if (this.isActive(position)) position += 1;
-      else return position;
+    const { active, full } = this;
+    if (active === null || start >= end) return end;
+    const lastWord = end - 1 >>> 5;
+    let word = start >>> 5;
+    let bits = ~active[word]! & (-1 << (start & 31));
+    while (bits === 0) {
+      word += 1;
+      while ((word & 31) === 0 && word <= lastWord && full[word >>> 5] === 0xffff_ffff) word += 32;
+      if (word > lastWord) return end;
+      bits = ~active[word]!;
     }
-    return end;
+    return Math.min(end, word * 32 + getLowestBit(bits));
   }
 
   /** Writes the positions of the smallest and the largest value to `min` and `max`. */
   find(start: number, end: number): void {
-    this.min = NO_POSITION;
-    this.max = NO_POSITION;
+    this.reset();
     let position = start;
     const firstBlock = Math.min(end, (start + BLOCK_MASK) & ~BLOCK_MASK);
     const lastBlock = Math.max(firstBlock, end & ~BLOCK_MASK);
@@ -117,8 +178,7 @@ export class LineLevels {
         size <<= LEVEL_SHIFT;
         level += 1;
       }
-      const { max, min } = this.levels[level]!;
-      this.take(min[block]!, max[block]!);
+      this.take(level, block);
       position += size;
     }
     this.scan(position, end);
@@ -126,111 +186,176 @@ export class LineLevels {
 
   /** Difference between the values of the last `find`. */
   getSpan(): number {
-    return this.min === NO_POSITION ? 0 : this.read(this.max) - this.read(this.min);
+    return this.min === NO_POSITION ? 0 : this.high - this.low;
+  }
+
+  private reset(): void {
+    this.min = NO_POSITION;
+    this.max = NO_POSITION;
+    this.low = Infinity;
+    this.high = -Infinity;
   }
 
   private scan(start: number, end: number): void {
-    const { mask, order, values } = this;
-    let min = this.min === NO_POSITION ? Infinity : this.read(this.min);
-    let max = this.max === NO_POSITION ? -Infinity : this.read(this.max);
+    const { active, values } = this;
+    if (active === null) return this.scanAll(start, end);
+    let { high, low } = this;
     for (let position = start; position < end; position += 1) {
-      if (mask !== undefined) {
-        const row = order === null ? position : order[position]!;
-        if ((mask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
-      }
+      if ((active[position >>> 5]! >>> (position & 31) & 1) === 0) continue;
       const value = values[position]!;
-      if (value < min && value !== -Infinity) {
-        min = value;
+      if (value < low) {
+        low = value;
         this.min = position;
       }
-      if (value > max && value !== Infinity) {
-        max = value;
+      if (value > high) {
+        high = value;
         this.max = position;
       }
     }
+    this.low = low;
+    this.high = high;
   }
 
-  private take(min: number, max: number): void {
-    if (min === NO_POSITION) return;
-    if (this.min === NO_POSITION || this.read(min) < this.read(this.min)) this.min = min;
-    if (this.max === NO_POSITION || this.read(max) > this.read(this.max)) this.max = max;
-  }
-
-  private read(position: number): number {
-    return this.values[position]!;
-  }
-
-  /** Size of the largest block without a value that starts at `position`, or 0. */
-  private emptySize(position: number, end: number): number {
-    let size = 0;
-    let block = position >>> BLOCK_SHIFT;
-    for (let level = 0; level < this.levels.length; level += 1) {
-      const next = BLOCK_SIZE << (level * LEVEL_SHIFT);
-      if (position + next > end || this.levels[level]!.min[block] !== NO_POSITION) break;
-      size = next;
-      if ((block & 3) !== 0) break;
-      block >>>= LEVEL_SHIFT;
-    }
-    return size;
-  }
-
-  private build(from: number): void {
-    const levels = this.levels;
-    let blockCount = Math.ceil(this.count / BLOCK_SIZE);
-    let firstBlock = from >>> BLOCK_SHIFT;
-    const rows = this.grow(0, blockCount);
-    if (this.missing.length <= blockCount) {
-      const missing = new Uint32Array(from === 0 ? blockCount + 1 : Math.max(blockCount + 1, this.missing.length * 2));
-      missing.set(this.missing);
-      this.missing = missing;
-    }
-    for (let block = firstBlock; block < blockCount; block += 1) {
-      this.min = NO_POSITION;
-      this.max = NO_POSITION;
-      const start = block << BLOCK_SHIFT;
-      const end = Math.min(this.count, start + BLOCK_SIZE);
-      let missing = end - start;
-      // A selection of a few rows leaves most blocks empty.
-      if (this.order !== null || this.mask === undefined || this.mask[block] !== 0) {
-        this.scan(start, end);
-        for (let position = start; position < end; position += 1) if (this.isActive(position)) missing -= 1;
+  private scanAll(start: number, end: number): void {
+    const { values } = this;
+    let { high, low, max, min } = this;
+    for (let position = start; position < end; position += 1) {
+      const value = values[position]!;
+      if (value < low) {
+        low = value;
+        min = position;
       }
-      this.missing[block + 1] = this.missing[block]! + missing;
-      rows.min[block] = this.min;
-      rows.max[block] = this.max;
-    }
-    let level = 1;
-    for (; blockCount > 4; level += 1) {
-      const { max: maxBelow, min: minBelow } = levels[level - 1]!;
-      const countBelow = blockCount;
-      blockCount = Math.ceil(blockCount / 4);
-      firstBlock >>>= LEVEL_SHIFT;
-      // A new level summarizes the rows before as well.
-      if (levels[level] === undefined) firstBlock = 0;
-      const { max, min } = this.grow(level, blockCount);
-      for (let block = firstBlock; block < blockCount; block += 1) {
-        this.min = NO_POSITION;
-        this.max = NO_POSITION;
-        const end = Math.min(countBelow, (block + 1) << LEVEL_SHIFT);
-        for (let below = block << LEVEL_SHIFT; below < end; below += 1) this.take(minBelow[below]!, maxBelow[below]!);
-        min[block] = this.min;
-        max[block] = this.max;
+      if (value > high) {
+        high = value;
+        max = position;
       }
     }
-    levels.length = level;
+    this.low = low;
+    this.high = high;
+    this.max = max;
+    this.min = min;
   }
 
-  /** Streams add rows often, so a level grows by more than it needs. */
-  private grow(level: number, blockCount: number): Level {
-    const current = this.levels[level];
-    if (current !== undefined && current.min.length >= blockCount) return current;
-    const size = current === undefined ? blockCount : Math.max(blockCount, current.min.length * 2);
-    const next = { max: new Uint32Array(size), min: new Uint32Array(size) };
-    if (current !== undefined) {
-      next.max.set(current.max);
-      next.min.set(current.min);
+  /** The same for a whole block. */
+  private scanBlock(block: number): void {
+    const { active, values } = this;
+    const bits = active === null ? -1 : active[block]! | 0;
+    const start = block * BLOCK_SIZE;
+    if (bits === -1) return this.scanAll(start, start + BLOCK_SIZE);
+    let high = -Infinity;
+    let highest = NO_POSITION;
+    let low = Infinity;
+    let lowest = NO_POSITION;
+    for (let rest = bits; rest !== 0; rest &= rest - 1) {
+      const position = start + getLowestBit(rest);
+      const value = values[position]!;
+      if (value < low) {
+        low = value;
+        lowest = position;
+      }
+      if (value > high) {
+        high = value;
+        highest = position;
+      }
     }
-    this.levels[level] = next;
-    return next;
+    this.low = low;
+    this.high = high;
+    this.min = lowest;
+    this.max = highest;
   }
+
+  private take(level: number, block: number): void {
+    const { max, min } = this.levels[level]!;
+    if (min[block] === UNREAD) this.read(level, block);
+    const lowest = min[block]!;
+    if (lowest === NO_POSITION) return;
+    const highest = max[block]!;
+    const low = this.values[lowest]!;
+    const high = this.values[highest]!;
+    if (low < this.low) {
+      this.low = low;
+      this.min = lowest;
+    }
+    if (high > this.high) {
+      this.high = high;
+      this.max = highest;
+    }
+  }
+
+  /** Summarizes a block, without a change of the current result. */
+  private read(level: number, block: number): void {
+    const { high, low, max, min } = this;
+    const own = this.levels[level]!;
+    this.reset();
+    if (level === 0) this.scanBlock(block);
+    else for (let below = block * 4; below < block * 4 + 4; below += 1) this.take(level - 1, below);
+    own.min[block] = this.min;
+    own.max[block] = this.max;
+    this.high = high;
+    this.low = low;
+    this.max = max;
+    this.min = min;
+  }
+
+  /** Makes room for all positions. A level that is too small doubles, since streams add rows often. */
+  private grow(): void {
+    const { levels } = this;
+    let level = 0;
+    for (let size = Math.ceil(this.count / BLOCK_SIZE); level === 0 || size > 1; size = Math.ceil(size / 4), level += 1) {
+      const current = levels[level];
+      if (current !== undefined && current.min.length >= size) continue;
+      const length = current === undefined ? size : Math.max(size, current.min.length * 2);
+      levels[level] = { max: growWords(current?.max, length, UNREAD), min: growWords(current?.min, length, UNREAD) };
+    }
+  }
+
+  private setActive(start: number, end: number, own: Uint32Array | null): void {
+    const length = rowWords(this.count);
+    // Every row so far had a value.
+    if (this.active === null || this.active.length < length) {
+      this.active = growWords(this.active ?? undefined, Math.max(length, (this.active?.length ?? 0) * 2), 0xffff_ffff);
+    }
+    const { active } = this;
+    if (own === null) for (let position = start; position < end; position += 1) active[position >>> 5]! |= 1 << (position & 31);
+    else {
+      for (let position = start; position < end; position += 1) {
+        const bit = 1 << (position & 31);
+        const isOn = (own[position - start >>> 5]! >>> (position - start & 31) & 1) === 1;
+        active[position >>> 5] = isOn ? active[position >>> 5]! | bit : active[position >>> 5]! & ~bit;
+      }
+    }
+    this.updateWords(start, end);
+  }
+
+  private updateWords(start: number, end: number): void {
+    const { active } = this;
+    if (active === null) return;
+    const length = rowWords(active.length);
+    if (this.full.length < length) {
+      this.full = growWords(undefined, length, 0);
+      this.some = growWords(undefined, length, 0);
+      start = 0;
+      end = active.length * 32;
+    }
+    for (let word = start >>> 5, last = Math.min(active.length, rowWords(end)); word < last; word += 1) {
+      const bit = 1 << (word & 31);
+      const bits = active[word]!;
+      if (bits === 0xffff_ffff) this.full[word >>> 5]! |= bit;
+      else this.full[word >>> 5]! &= ~bit;
+      if (bits !== 0) this.some[word >>> 5]! |= bit;
+      else this.some[word >>> 5]! &= ~bit;
+    }
+  }
+}
+
+const rowWords = (count: number) => Math.ceil(count / 32);
+
+function getLowestBit(bits: number): number {
+  return 31 - Math.clz32(bits & -bits);
+}
+
+function growWords(current: Uint32Array | undefined, length: number, fill: number): Uint32Array {
+  const next = new Uint32Array(length).fill(fill);
+  if (current !== undefined) next.set(current);
+  return next;
 }

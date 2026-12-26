@@ -4,10 +4,10 @@ import { expect, test } from '@playwright/test';
 const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
 const images = `/@fs${resolve('tests/browser/scatterInteractionImages.browser.ts')}`;
 const contracts = `/@fs${resolve('tests/browser/rendererContracts.browser.ts')}`;
-const same = { largest: 0, share: 0 };
 
 test.beforeEach(async ({ page }) => {
   await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  await page.exposeFunction('capture', async () => (await page.locator('#host').screenshot()).toString('base64'));
 });
 
 for (const [mode, rows] of [['points', 1_200_000], ['density', 5_000_000], ['selection', 1_200_000], ['bubble', 1_200_000], ['heatmap', 1_200_000]] as const) {
@@ -15,14 +15,18 @@ for (const [mode, rows] of [['points', 1_200_000], ['density', 5_000_000], ['sel
     test.skip(!hardware, 'Millions of points need a GPU.');
     const result = await page.evaluate(async ({ images, mode, rows }) =>
       (await import(images)).dragScatter(mode, rows), { images, mode, rows });
-    // At rest, after work outside the canvas and after a commit, no pixel differs.
-    expect(result).toMatchObject({ committed: same, error: 0, idle: same, lastShownMatches: true, settled: same });
-    expect(result.cached).toBeGreaterThan(0);
+    // At rest, after work outside the canvas and after a commit, the image is that of a new plot. Only the edge of
+    // a glyph can round differently in a larger texture, which happens to a few of the pixels.
+    expect(result).toMatchObject({ error: 0, lastShownMatches: true });
+    for (const { share } of [result.committed, result.idle, result.settled]) expect(share).toBeLessThan(2e-5);
+    // Cells and bubbles are drawn again in every frame.
     if (mode === 'bubble' || mode === 'heatmap') return;
-    expect(result.cached).toBeGreaterThan(30);
-    expect(result.complete).toEqual([]);
-    // Two plots in two frames, with at most a million rows each.
-    expect(result.mostRowsPerStep).toBeLessThanOrEqual(4_000_000);
+    // Slow GPUs move the last image in between, and quick ones draw every point in every frame.
+    expect(result.cached + result.fresh).toBeGreaterThan(30);
+    expect(result.fresh).toBeGreaterThan(0);
+    // Images follow each other as fast as the GPU draws them, but never more than one per plot and frame.
+    // Selected points take a second pass.
+    expect(result.mostRowsPerStep).toBeLessThanOrEqual((mode === 'selection' ? 8 : 4) * rows);
     expect(result.densityFrames > 0).toBe(mode === 'density');
     // The moved image may lie half a pixel off and shows the counts of its own window.
     expect(result.moving.share).toBeLessThan(0.05);
@@ -35,9 +39,127 @@ for (const [mode, rows] of [['points', 1_200_000], ['selection', 900_000], ['bub
     test.skip(!hardware);
     const { most, shares } = await page.evaluate(async ({ images, mode, rows }) =>
       (await import(images)).jumpScatter(mode, rows), { images, mode, rows });
-    expect(most).toBeLessThanOrEqual(1_000_000);
+    // An image can end and the next one start in the same frame.
+    expect(most).toBeLessThanOrEqual(2 * rows);
     // Small glyphs change at their edges when an image lies half a pixel off.
     expect(Math.max(...shares)).toBeLessThan(0.1);
+  });
+}
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  for (const reason of ['commit', 'preview'] as const) {
+    test(`${renderer} shows new points while the view moves all the time (${reason})`, async ({ page }) => {
+      test.skip(!hardware);
+      const result = await page.evaluate(async ({ images, reason, renderer }) =>
+        (await import(images)).flyScatter(renderer, 3_000_000, reason), { images, reason, renderer });
+      // Views come faster than their pictures and must not cancel them.
+      expect(result.new).toBeGreaterThan(10);
+      expect(result.moved + result.new).toBeGreaterThan(60);
+      expect(result.colorCount).toBeGreaterThan(2);
+      expect(result.settled.share).toBeLessThan(2e-5);
+    });
+  }
+}
+
+// WebGPU starts again with a large frame, but finishes one that it handed over as a whole.
+for (const [renderer, rows] of [['webgl2', 400_000], ['webgpu', 60_000]] as const) {
+  test(`${renderer} shows all rows of a stream that pauses while a frame is in work`, async ({ page }) => {
+    test.skip(!hardware);
+    const { first, last } = await page.evaluate(async ({ images, renderer, rows }) =>
+      (await import(images)).pauseStream(renderer, rows), { images, renderer, rows });
+    expect(first).toBeGreaterThan(20);
+    expect(last).toBeGreaterThan(20);
+  });
+}
+
+test('WebGPU shows the last view of a pan as soon as the GPU has time, also while a stream is open', async ({ page }) => {
+  test.skip(!hardware);
+  const { last, shown, whileBusy } = await page.evaluate(async (images) => (await import(images)).panOpenStream(60_000), images);
+  expect(whileBusy).toBeLessThan(last);
+  expect(shown).toBe(last);
+});
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} plots with the same Y column can be deep in different places of it`, async ({ page }) => {
+    test.skip(!hardware);
+    const result = await page.evaluate(async ({ images, renderer }) =>
+      (await import(images)).shareColumn(renderer, 20_000), { images, renderer });
+    expect(result.colorCount).toBeGreaterThan(2);
+    expect(result.share).toBeLessThan(2e-5);
+  });
+
+  for (const isCalculated of [false, true]) {
+    test(`${renderer} plots keep ${isCalculated ? 'calculated ' : ''}columns with a near origin while styles and rows change`, async ({ page }) => {
+      test.skip(!hardware);
+      const errors: string[] = [];
+      page.on('console', (message) => { if (/destroyed|invalid/iu.test(message.text())) errors.push(message.text()); });
+      const result = await page.evaluate(async ({ images, isCalculated, renderer }) =>
+        (await import(images)).restyleDeepPlots(renderer, 300_000, isCalculated), { images, isCalculated, renderer });
+      expect(errors).toEqual([]);
+      expect(result.colorCount).toBeGreaterThan(2);
+      // A near origin may be off by an eighth of a pixel.
+      expect(result.share).toBeLessThan(5e-4);
+      expect(result.movedColumns).toBe(0);
+    });
+  }
+}
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  for (const mode of ['bubble', 'points'] as const) {
+    test(`${renderer} ${mode} get another size`, async ({ page }) => {
+      test.skip(!hardware);
+      const { changed, settled } = await page.evaluate(async ({ images, mode, renderer }) =>
+        (await import(images)).resizeMarks(renderer, mode), { images, mode, renderer });
+      expect(changed).toBeGreaterThan(0.01);
+      expect(settled).toBe(0);
+    });
+  }
+}
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} leaves out bubbles beyond the edge of the view`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const { colorCount, shares } = await page.evaluate(async ({ images, renderer }) =>
+      (await import(images)).leaveBubbleOutside(renderer), { images, renderer });
+    expect(colorCount).toBeGreaterThan(2);
+    // On the edge it belongs to the view, and a millisecond next to it not yet.
+    expect(shares).toEqual([0, 0, 0, expect.any(Number)]);
+    expect(shares[3]).toBeGreaterThan(0.001);
+  });
+  test(`${renderer} draws the bubbles that an app counted as they are`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const { moved, shares: [, share] } = await page.evaluate(async ({ images, renderer }) => (await import(images)).drawOwnBubbles(renderer), { images, renderer });
+    expect(share).toBeGreaterThan(0.0001);
+    expect(moved).toBeGreaterThan(0.0001);
+  });
+  test(`${renderer} draws bubbles that lie exactly on the edge of the view`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    expect(await page.evaluate(async ({ images, renderer }) => (await import(images)).drawEdgeBubble(renderer), { images, renderer }))
+      .toBeGreaterThan(0.0001);
+  });
+  test(`${renderer} finds selected rows of a heatmap in short steps, and at once for points`, async ({ page }) => {
+    test.skip(!hardware);
+    const result = await page.evaluate(async ({ images, renderer }) => (await import(images)).selectWhileCounting(renderer), { images, renderer });
+    expect(result).toMatchObject({ atOnce: 0, later: [500_000], share: 0 });
+    expect(result.colorCount).toBeGreaterThan(2);
+  });
+}
+
+for (const renderer of ['webgl2', 'webgpu'] as const) for (const chart of ['scatter', 'heatmap', 'line', 'map', 'histogram', 'parallel'] as const) {
+  test(`${renderer} ${chart} keeps its picture while its size changes`, async ({ page }) => {
+    test.skip(!hardware);
+    const result = await page.evaluate(async ({ chart, contracts, renderer }) => (await import(contracts)).resizePlot(chart, renderer), { chart, contracts, renderer });
+    expect(result).toEqual({ empty: 0, expected: result.expected, width: result.expected });
+  });
+}
+
+for (const [chart, onlyHover, count] of [
+  ['scatter', false, 1], ['line', false, 1], ['map', false, 1], ['histogram', false, 1], ['parallel', false, 2], ['parallel', true, 1],
+] as const) {
+  test(`${chart} looks the same after it lost its ${onlyHover ? 'hovered lines' : 'contexts'}`, async ({ page }) => {
+    const result = await page.evaluate(async ({ chart, contracts, onlyHover }) =>
+      (await import(contracts)).loseContexts(chart, onlyHover), { chart, contracts, onlyHover });
+    expect(result).toEqual({ count, hovered: onlyHover, isEmpty: false, isSame: true });
   });
 }
 

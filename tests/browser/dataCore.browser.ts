@@ -18,7 +18,7 @@ export function createHost(width = 400, height = 300) {
 }
 
 /** Ids that take no memory. */
-const createIds = (length: number) => new Proxy([] as string[], {
+export const createIds = (length: number) => new Proxy([] as string[], {
   get: (target, key) => key === 'length' ? length
     : typeof key === 'string' && /^\d+$/.test(key) ? key : Reflect.get(target, key) as unknown,
 });
@@ -835,6 +835,74 @@ export async function exerciseDensity(renderer: ResolvedPlotRenderer) {
   }
 }
 
+/** Pixels of a point that is alone, next to a million at another place. */
+export async function measureLonePoint(renderer: ResolvedPlotRenderer) {
+  const rowCount = 1_200_000;
+  const columns = { color: new Uint32Array(rowCount).fill(0x2563ebff), x: new Float32Array(rowCount).fill(0.2), y: new Float32Array(rowCount).fill(0.2) };
+  columns.x[7] = 0.7;
+  columns.y[7] = 0.7;
+  // 16 points in four rows, 4 pixels apart at most.
+  for (let index = 0; index < 16; index += 1) {
+    columns.x[20 + index] = 0.45 + (index % 4) * 0.006;
+    columns.y[20 + index] = 0.45 + Math.floor(index / 4) * 0.006;
+  }
+  const { frames, host, plot } = await createDensityPlot(renderer, rowCount, { columns });
+  try {
+    await settle();
+    plot.commands.render();
+    if (renderer === 'webgpu') await frame();
+    const bitmap = await createImageBitmap(host.querySelector('canvas')!);
+    const copy = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+    copy.drawImage(bitmap, 0, 0);
+    const { heightCssPx, widthCssPx, xCssPx, yCssPx } = plot.commands.getLayout().plotRects[0]!;
+    const count = (at: number) => {
+      const { data } = copy.getImageData(Math.round(xCssPx + at * widthCssPx) - 10, Math.round(yCssPx + (1 - at) * heightCssPx) - 10, 20, 20);
+      let filled = 0;
+      for (let i = 0; i < data.length; i += 4) if (data[i + 2]! - data[i]! > 40) filled += 1;
+      return filled;
+    };
+    return { group: count(0.459), lone: count(0.7), overview: frames.overview, stack: count(0.2) };
+  } finally {
+    plot.dispose();
+    host.remove();
+  }
+}
+
+/** Distance in pixels between a row of a year in milliseconds and its place in views of a few seconds. */
+export async function measureDeepPoint(renderer: ResolvedPlotRenderer) {
+  const rowCount = 20_000;
+  const step = 365 * 864e5 / rowCount;
+  const x = Float64Array.from({ length: rowCount }, (_, row) => 1.7e12 + row * step + 0.25);
+  const host = createHost(600, 400);
+  const plot = await createScatterPlot(host, {
+    axisMode: 'xy', columns: { ids: createIds(rowCount), x, y: { y: new Float32Array(rowCount).fill(0.5) } }, mode: 'select',
+    navigatorCssPx: 0, preserveDrawingBuffer: true, renderer,
+    spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
+    viewport: { x: { max: 1.7e12 + rowCount * step, min: 1.7e12 }, yByPlot: { y: unit } },
+  });
+  try {
+    const { heightCssPx, widthCssPx, xCssPx, yCssPx } = plot.commands.getLayout().plotRects[0]!;
+    const errors: number[] = [];
+    for (const row of [19_003, 7001, 12_345]) {
+      plot.commands.setViewport({ x: { max: x[row]! + 700, min: x[row]! - 300 }, yByPlot: { y: unit } });
+      await settle();
+      plot.commands.render();
+      if (renderer === 'webgpu') await frame();
+      const bitmap = await createImageBitmap(host.querySelector('canvas')!);
+      const copy = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+      copy.drawImage(bitmap, 0, 0);
+      const { data } = copy.getImageData(Math.round(xCssPx), Math.round(yCssPx + heightCssPx / 2), Math.floor(widthCssPx), 1);
+      const columns = Array.from({ length: data.length / 4 }, (_, index) => index).filter((index) => data[index * 4]! < 160);
+      const middle = columns.reduce((sum, index) => sum + index + 0.5, 0) / columns.length;
+      errors.push(Math.abs(middle - (0.3 * widthCssPx + xCssPx - Math.round(xCssPx))));
+    }
+    return errors;
+  } finally {
+    plot.dispose();
+    host.remove();
+  }
+}
+
 export async function createGesturePlots(renderer: ResolvedPlotRenderer) {
   const plots = await createLinkedPlots(renderer, 120_000, { bindings: true });
   const events: string[] = [];
@@ -851,4 +919,57 @@ export async function createGesturePlots(renderer: ResolvedPlotRenderer) {
   const state = { box: { x: host.x + rect.xCssPx, y: host.y + rect.yCssPx, height: rect.heightCssPx, width: rect.widthCssPx }, read, settle, ...plots };
   Object.assign(globalThis, { gesture: state });
   return state.box;
+}
+
+/** Counts and pixels of the same view, before and after the rows are in order. */
+export async function exerciseHistogramOrder(renderer: ResolvedPlotRenderer) {
+  const rowCount = 1_000_000;
+  const { x, z } = createColumns(rowCount);
+  const palette = [0x2563ebff, 0x059669ff, 0xd97706ff];
+  const color = Uint32Array.from(x, (value) => palette[Math.floor(value * 3)]!);
+  const host = createHost();
+  const plot = await createHistogramPlot(host, {
+    aggregationBackend: 'auto', columns: { color, colorFormat: 'rgba32', ids: createIds(rowCount), valuesByParameter: { z } }, renderer,
+    spec: {
+      mode: 'histogram', parameters: [{ domain: unit, key: 'z', kind: 'numeric', label: 'Z' }],
+      subplots: [{ id: 'z', label: 'Z', parameterKey: 'z' }],
+    },
+  });
+  const { y } = plot.commands.getStateSnapshot().viewport.subplotById.z!;
+  const show = async (view: { max: number; min: number }) => {
+    plot.commands.setViewport({ subplotById: { z: { x: view, y } } });
+    plot.commands.render();
+    const bitmap = await createImageBitmap(host.querySelector('canvas')!);
+    const copy = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+    copy.drawImage(bitmap, 0, 0);
+    const { bins } = plot.commands.getStateSnapshot().aggregation.subplots[0]!;
+    return { bins, pixels: copy.getImageData(0, 0, bitmap.width, bitmap.height).data };
+  };
+  const view = { max: 0.7, min: 0.2 };
+  try {
+    const early = await show(view);
+    for (let i = 0; i < 600 && plot.getAggregationDiagnostics!().indexedRowCount < rowCount; i += 1) await frame();
+    await settle();
+    await show(unit);
+    const late = await show(view);
+    const stacks = late.bins.map(() => palette.map(() => 0));
+    for (let row = 0; row < rowCount; row += 1) {
+      if (z[row]! < view.min || z[row]! > view.max) continue;
+      const bin = late.bins.findLastIndex(({ descriptor }) => descriptor.min <= z[row]!);
+      stacks[bin]![palette.indexOf(color[row]!)]! += 1;
+    }
+    const read = (bins: typeof late.bins) => bins.map(({ stack }) =>
+      palette.map((entry) => stack.find((segment) => segment.color === entry)?.count ?? 0));
+    const event = plot.commands.selectBins({ binIndices: [3], subplotId: 'z' });
+    return {
+      hasSameCounts: [early, late].map(({ bins }) => read(bins).join() === stacks.join()),
+      hasSamePixels: early.pixels.every((channel, index) => channel === late.pixels[index]),
+      indexed: plot.getAggregationDiagnostics!().indexedRowCount,
+      isDrawn: new Set(late.pixels).size > 20,
+      selected: event!.selectedSourceCount === stacks[3]!.reduce((sum, count) => sum + count, 0),
+    };
+  } finally {
+    plot.dispose();
+    host.remove();
+  }
 }

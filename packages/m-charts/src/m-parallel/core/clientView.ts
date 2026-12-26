@@ -1,11 +1,13 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { decodeClientField, projectClientField } from '../../client-data-view/core/encoding.js';
+import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import {
   createClientDataView, type ClientDataField, type ClientDataSet,
   type ClientDataView, type ClientDataViewEvaluation, type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
 import { composeClientRowColors } from '../../client-data-view/core/chartProjection.js';
 import type { ParallelBuffers, ParallelRawValuesByAxis } from './buffers.js';
+import { boundParallelBuffers } from './keptLineCounts.js';
 
 export interface ParallelClientViewBinding {
   readonly view: ClientDataView;
@@ -98,10 +100,11 @@ export function evaluateParallelClientView(
       styleBuffers = color === undefined ? undefined : { color, colorFormat: 'rgba8', opacity: new Float32Array(0), styledRecordCount: source.recordCount };
     }
   }
-  const result = { ...evaluation, sourceStyleMode, buffers: { ...coordinates, activeMask: evaluation.activeMask, styleBuffers,
+  const result = extendEvaluation(evaluation, { sourceStyleMode, buffers: { ...coordinates, activeMask: evaluation.activeMask, styleBuffers,
     // Packed pages encode source styles; transformed styling must be repacked.
     webgpuPackedData: styleBuffers === source.styleBuffers ? coordinates.webgpuPackedData : undefined,
-  } };
+  } });
+  boundParallelBuffers.add(result.buffers);
   caches.set(binding, { source, fields: evaluation.fields, mapping, coordinates, result, fallback });
   return result;
 }

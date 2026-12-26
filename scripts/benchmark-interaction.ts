@@ -9,10 +9,12 @@ import type { InteractionRequest } from '../tests/browser/interactionPerformance
  *
  *   pnpm benchmark:interaction --browsers firefox --charts scatter --rows 1000000,5000000
  *   pnpm benchmark:interaction --charts line --lines 1,1000 --rows 1000000,25000000
+ *   pnpm benchmark:interaction --charts scatter --looks heatmap,bubble --rows 10000000
+ *   pnpm benchmark:interaction --charts parallel --axes 2,8 --rows 10000000
  *   pnpm benchmark:interaction --charts map --lines 0,10000 --rows 1000000,25000000
- *
  *   pnpm benchmark:interaction --charts table --looks text,colors,elements,overview --rows 1000000,25000000
  *
+ * `--motion zoom` also changes the scale of scatter plots, lines and maps, so that the last picture is not enough.
  * A map draws points with `--lines 0`, and otherwise that many paths. Headless Firefox on Linux has no GPU. Pass --headed there, with a display.
  */
 const list = (name: string, fallback: string) => {
@@ -52,12 +54,14 @@ try {
       for (const chart of list('charts', 'scatter')) {
         // A table draws without a GPU API.
         for (const renderer of chart === 'table' ? ['webgl2'] : list('renderers', 'webgl2,webgpu')) {
-          for (const [rows, lines] of list('rows', '1000000,5000000')
-            .flatMap((rows) => (chart === 'line' ? list('lines', '1') : chart === 'map' ? list('lines', '0,10000')
-              : chart === 'table' ? list('looks', 'text') : ['1']).map((lines) => [rows, lines]))) {
+          // The lines, axes or looks to measure at each number of rows.
+          const [option, variants] = chart === 'line' ? ['lines', list('lines', '1')] : chart === 'map' ? ['lines', list('lines', '0,10000')]
+            : chart === 'parallel' ? ['axes', list('axes', '2')] : chart === 'histogram' ? ['lines', ['1']]
+              : ['look', list('looks', chart === 'table' ? 'text' : 'points')] as const;
+          for (const [rows, variant] of list('rows', '1000000,5000000').flatMap((rows) => variants.map((variant) => [rows, variant]))) {
             const tab = await browser.newPage({ deviceScaleFactor: 1, viewport: { height: 800, width: 1200 } });
             await tab.goto(url);
-            const request = { chart, renderer, ...(chart === 'table' ? { look: lines } : { lines: Number(lines) }), rows: Number(rows), seconds: Number(list('seconds', '3')[0]) } as InteractionRequest;
+            const request = { chart, renderer, [option]: option === 'look' ? variant : Number(variant), motion: list('motion', 'drag')[0], rows: Number(rows), seconds: Number(list('seconds', '3')[0]) } as InteractionRequest;
             const result = await tab.evaluate((options) =>
               (globalThis as unknown as { benchmark: typeof import('../tests/browser/interactionPerformance.browser.js') })
                 .benchmark.measureInteraction(options), request)

@@ -1,53 +1,17 @@
-export interface FastScatterPointProgram {
-  attributes: {
-    color: number;
-    corner: number;
-    opacity: number;
-    rotation: number;
-    shape: number;
-    size: number;
-    x: number;
-    y: number;
-  };
-  metrics: FastScatterProgramMetrics;
-  program: WebGLProgram;
-  uniforms: {
-    alphaScale: WebGLUniformLocation;
-    devicePixelRatio: WebGLUniformLocation;
-    filterEnabled: WebGLUniformLocation;
-    firstRow: WebGLUniformLocation;
-    selectedMask: WebGLUniformLocation;
-    selectedMaskWidth: WebGLUniformLocation;
-    selectedOverlayColor: WebGLUniformLocation;
-    selectedOverlayEnabled: WebGLUniformLocation;
-    selectedPointGrowth: WebGLUniformLocation;
-    opacityScale: WebGLUniformLocation;
-    themeAlphaScaleMultiplier: WebGLUniformLocation;
-    themeColorMixAmount: WebGLUniformLocation;
-    themeColorMixColor: WebGLUniformLocation;
-    pointSizeScale: WebGLUniformLocation;
-    viewportSizePx: WebGLUniformLocation;
-    xRange: WebGLUniformLocation;
-    yRange: WebGLUniformLocation;
-  };
-}
-
 export interface FastScatterBubbleProgram {
   attributes: {
-    color: number;
+    /** X, Y, the rows past the first, and the selected share, plus 2 when hovered. */
+    bubble: number;
     corner: number;
-    hovered: number;
-    radiusPx: number;
-    selectedFraction: number;
-    x: number;
-    y: number;
   };
   metrics: FastScatterProgramMetrics;
   program: WebGLProgram;
   uniforms: {
-    devicePixelRatio: WebGLUniformLocation;
+    color: WebGLUniformLocation;
     hoverOverlayColor: WebGLUniformLocation;
     opacityScale: WebGLUniformLocation;
+    /** Device pixels of a bubble with one row, of every further row, and of the largest one. */
+    radii: WebGLUniformLocation;
     selectedOverlayColor: WebGLUniformLocation;
     themeAlphaScaleMultiplier: WebGLUniformLocation;
     themeColorMixAmount: WebGLUniformLocation;
@@ -90,155 +54,17 @@ export interface FastScatterProgramMetrics {
   vertexCompileMs: number;
 }
 
-const POINT_VERTEX_SHADER_SOURCE = `#version 300 es
-precision highp float;
-
-in float a_x;
-in float a_y;
-in vec4 a_color;
-in float a_opacity;
-in float a_rotation;
-in float a_shape;
-in float a_size;
-in vec2 a_corner;
-
-uniform vec2 u_xRange;
-uniform vec2 u_yRange;
-uniform float u_alphaScale;
-uniform float u_devicePixelRatio;
-uniform bool u_filterEnabled;
-uniform int u_firstRow;
-uniform sampler2D u_selectedMask;
-uniform int u_selectedMaskWidth;
-uniform vec4 u_selectedOverlayColor;
-uniform bool u_selectedOverlayEnabled;
-uniform float u_selectedPointGrowth;
-uniform float u_opacityScale;
-uniform float u_themeAlphaScaleMultiplier;
-uniform float u_themeColorMixAmount;
-uniform vec3 u_themeColorMixColor;
-uniform float u_pointSizeScale;
-uniform vec2 u_viewportSizePx;
-
-out vec4 v_color;
-flat out int v_shape;
-out vec2 v_local;
-
-void main() {
-  int sourceIndex = u_firstRow + gl_InstanceID;
-  float selectedMaskValue = 0.0;
-  if (u_selectedOverlayEnabled || u_filterEnabled) {
-    selectedMaskValue = texelFetch(
-      u_selectedMask,
-      ivec2(sourceIndex % u_selectedMaskWidth, sourceIndex / u_selectedMaskWidth),
-      0
-    ).r;
-  }
-
-  float xSpan = max(u_xRange.y - u_xRange.x, 0.000000001);
-  float ySpan = max(u_yRange.y - u_yRange.x, 0.000000001);
-  float clipX = ((a_x - u_xRange.x) / xSpan) * 2.0 - 1.0;
-  float clipY = ((a_y - u_yRange.x) / ySpan) * 2.0 - 1.0;
-  float selectedSizeBoost = u_selectedOverlayEnabled ? 1.0 + 0.65 * u_selectedPointGrowth : 1.0;
-  float selectedOutlinePx = u_selectedOverlayEnabled ? 3.0 * u_selectedPointGrowth : 0.0;
-  float sizePx = max(
-    a_size * u_pointSizeScale * selectedSizeBoost * u_devicePixelRatio
-      + selectedOutlinePx,
-    1.0
-  );
-  vec2 glyphClipSize = vec2(
-    (sizePx / max(u_viewportSizePx.x, 1.0)) * 2.0,
-    (sizePx / max(u_viewportSizePx.y, 1.0)) * 2.0
-  );
-  // R8 stores hidden (64), visible (0), or selected (255) in row order.
-  bool culled = (selectedMaskValue > 0.0 && selectedMaskValue < 0.5) ||
-    abs(clipX) > 1000000.0 ||
-    abs(clipY) > 1000000.0 ||
-    clipX < -1.0 - glyphClipSize.x ||
-    clipX > 1.0 + glyphClipSize.x ||
-    clipY < -1.0 - glyphClipSize.y ||
-    clipY > 1.0 + glyphClipSize.y;
-  float cosRotation = cos(a_rotation);
-  float sinRotation = sin(a_rotation);
-  mat2 rotation = mat2(cosRotation, sinRotation, -sinRotation, cosRotation);
-  vec2 rotatedCorner = rotation * a_corner;
-
-  vec4 baseColor = vec4(
-    mix(a_color.rgb, u_themeColorMixColor, clamp(u_themeColorMixAmount, 0.0, 1.0)),
-    a_color.a * clamp(a_opacity, 0.0, 1.0) * u_alphaScale * u_themeAlphaScaleMultiplier
-      * u_opacityScale
-  );
-  if (u_selectedOverlayEnabled) {
-    v_color = vec4(
-      u_selectedOverlayColor.rgb,
-      u_selectedOverlayColor.a * step(0.5, selectedMaskValue) * (culled ? 0.0 : 1.0)
-    );
-  } else {
-    v_color = vec4(baseColor.rgb, baseColor.a * (culled ? 0.0 : 1.0));
-  }
-  v_shape = int(a_shape + 0.5);
-  v_local = a_corner;
-  gl_Position = culled
-    ? vec4(2.0, 2.0, 0.0, 1.0)
-    : vec4(vec2(clipX, clipY) + rotatedCorner * glyphClipSize, 0.0, 1.0);
-}
-`;
-
-const POINT_FRAGMENT_SHADER_SOURCE = `#version 300 es
-precision mediump float;
-
-in vec4 v_color;
-flat in int v_shape;
-in vec2 v_local;
-
-out vec4 outColor;
-
-void main() {
-  bool visible = true;
-
-  if (v_shape == 0) {
-    visible = dot(v_local, v_local) <= 1.0;
-  } else if (v_shape == 2) {
-    visible = v_local.y >= -1.0 && v_local.y <= 1.0 - abs(v_local.x) * 2.0;
-  } else if (v_shape == 3) {
-    vec2 headLocal = vec2(v_local.x, v_local.y - 0.22);
-    bool head = dot(headLocal, headLocal) <= 0.3844;
-    bool point = v_local.y >= -1.0 && v_local.y <= -0.18
-      && abs(v_local.x) <= (v_local.y + 1.0) * 0.39;
-    visible = head || point;
-  } else if (v_shape == 4) {
-    bool shaft = v_local.y >= -1.0 && v_local.y <= 0.2 && abs(v_local.x) <= 0.28;
-    bool head = v_local.y >= 0.0 && v_local.y <= 1.0
-      && abs(v_local.x) <= (1.0 - v_local.y) * 0.82;
-    visible = shaft || head;
-  }
-
-  if (!visible) {
-    discard;
-  }
-
-  if (v_color.a <= 0.0) {
-    discard;
-  }
-
-  outColor = v_color;
-}
-`;
-
 const BUBBLE_VERTEX_SHADER_SOURCE = `#version 300 es
 precision highp float;
 
-in float a_x;
-in float a_y;
-in vec4 a_color;
-in float a_radiusPx;
-in float a_selectedFraction;
-in float a_hovered;
+in vec4 a_bubble;
 in vec2 a_corner;
 
 uniform vec2 u_xRange;
 uniform vec2 u_yRange;
-uniform float u_devicePixelRatio;
+uniform vec4 u_color;
+// The radius with one row, of every further row, and the largest one. Then whether to leave out bubbles outside of the view.
+uniform vec4 u_radii;
 uniform float u_opacityScale;
 uniform float u_themeAlphaScaleMultiplier;
 uniform float u_themeColorMixAmount;
@@ -252,31 +78,29 @@ out float v_selectedFraction;
 out vec2 v_local;
 
 void main() {
-  float xSpan = max(u_xRange.y - u_xRange.x, 0.000000001);
-  float ySpan = max(u_yRange.y - u_yRange.x, 0.000000001);
-  float clipX = ((a_x - u_xRange.x) / xSpan) * 2.0 - 1.0;
-  float clipY = ((a_y - u_yRange.x) / ySpan) * 2.0 - 1.0;
-  float radiusPx = max(a_radiusPx * u_devicePixelRatio, 1.0);
+  float xSpan = max(u_xRange.y - u_xRange.x, 1e-9);
+  float ySpan = max(u_yRange.y - u_yRange.x, 1e-9);
+  float clipX = ((a_bubble.x - u_xRange.x) / xSpan) * 2.0 - 1.0;
+  float clipY = ((a_bubble.y - u_yRange.x) / ySpan) * 2.0 - 1.0;
+  // While the view moves, bubbles come in that were not there when the radii were chosen.
+  float radiusPx = max(min(u_radii.x + u_radii.y * a_bubble.z, u_radii.z), 1.0);
   vec2 glyphClipSize = vec2(
     (radiusPx / max(u_viewportSizePx.x, 1.0)) * 2.0,
     (radiusPx / max(u_viewportSizePx.y, 1.0)) * 2.0
   );
-  bool culled =
-    abs(clipX) > 1000000.0 ||
-    abs(clipY) > 1000000.0 ||
-    clipX < -1.0 - glyphClipSize.x ||
-    clipX > 1.0 + glyphClipSize.x ||
-    clipY < -1.0 - glyphClipSize.y ||
-    clipY > 1.0 + glyphClipSize.y;
+  // A buffer with all bubbles also has those that the counts for this view leave out.
+  bool culled = u_radii.w > 0.0 && (
+    a_bubble.x < u_xRange.x || a_bubble.x > u_xRange.y ||
+    a_bubble.y < u_yRange.x || a_bubble.y > u_yRange.y);
 
   v_color = vec4(
-    mix(a_color.rgb, u_themeColorMixColor, clamp(u_themeColorMixAmount, 0.0, 1.0)),
-    a_color.a * clamp(u_themeAlphaScaleMultiplier * u_opacityScale, 0.0, 4.0)
+    mix(u_color.rgb, u_themeColorMixColor, clamp(u_themeColorMixAmount, 0.0, 1.0)),
+    u_color.a * clamp(u_themeAlphaScaleMultiplier * u_opacityScale, 0.0, 4.0)
       * (culled ? 0.0 : 1.0)
   );
-  v_hovered = a_hovered;
+  v_hovered = a_bubble.w >= 2.0 ? 1.0 : 0.0;
   v_radiusPx = radiusPx;
-  v_selectedFraction = clamp(a_selectedFraction, 0.0, 1.0);
+  v_selectedFraction = clamp(a_bubble.w - 2.0 * v_hovered, 0.0, 1.0);
   v_local = a_corner;
 
   gl_Position = culled
@@ -373,8 +197,8 @@ out float v_selectedFraction;
 out vec2 v_local;
 
 void main() {
-  float xSpan = max(u_xRange.y - u_xRange.x, 0.000000001);
-  float ySpan = max(u_yRange.y - u_yRange.x, 0.000000001);
+  float xSpan = max(u_xRange.y - u_xRange.x, 1e-9);
+  float ySpan = max(u_yRange.y - u_yRange.x, 1e-9);
   float clipX = ((a_centerX - u_xRange.x) / xSpan) * 2.0 - 1.0;
   float clipY = ((a_centerY - u_yRange.x) / ySpan) * 2.0 - 1.0;
   float clipHalfWidth = (a_halfWidthAxis / xSpan) * 2.0;
@@ -466,107 +290,6 @@ void main() {
 }
 `;
 
-export function createFastScatterPointProgram(
-  gl: WebGL2RenderingContext,
-): FastScatterPointProgram {
-  const createdProgram = createProgram(
-    gl,
-    POINT_VERTEX_SHADER_SOURCE,
-    POINT_FRAGMENT_SHADER_SOURCE,
-  );
-  const { metrics, program } = createdProgram;
-  const cornerLocation = gl.getAttribLocation(program, 'a_corner');
-  const xLocation = gl.getAttribLocation(program, 'a_x');
-  const yLocation = gl.getAttribLocation(program, 'a_y');
-  const colorLocation = gl.getAttribLocation(program, 'a_color');
-  const opacityLocation = gl.getAttribLocation(program, 'a_opacity');
-  const rotationLocation = gl.getAttribLocation(program, 'a_rotation');
-  const shapeLocation = gl.getAttribLocation(program, 'a_shape');
-  const sizeLocation = gl.getAttribLocation(program, 'a_size');
-  const xRangeLocation = gl.getUniformLocation(program, 'u_xRange');
-  const yRangeLocation = gl.getUniformLocation(program, 'u_yRange');
-  const alphaScaleLocation = gl.getUniformLocation(program, 'u_alphaScale');
-  const devicePixelRatioLocation = gl.getUniformLocation(program, 'u_devicePixelRatio');
-  const filterEnabledLocation = gl.getUniformLocation(program, 'u_filterEnabled');
-  const firstRowLocation = gl.getUniformLocation(program, 'u_firstRow');
-  const selectedMaskLocation = gl.getUniformLocation(program, 'u_selectedMask');
-  const selectedMaskWidthLocation = gl.getUniformLocation(program, 'u_selectedMaskWidth');
-  const selectedOverlayColorLocation = gl.getUniformLocation(program, 'u_selectedOverlayColor');
-  const selectedOverlayEnabledLocation = gl.getUniformLocation(program, 'u_selectedOverlayEnabled');
-  const selectedPointGrowthLocation = gl.getUniformLocation(program, 'u_selectedPointGrowth');
-  const opacityScaleLocation = gl.getUniformLocation(program, 'u_opacityScale');
-  const themeAlphaScaleMultiplierLocation = gl.getUniformLocation(program, 'u_themeAlphaScaleMultiplier');
-  const themeColorMixAmountLocation = gl.getUniformLocation(program, 'u_themeColorMixAmount');
-  const themeColorMixColorLocation = gl.getUniformLocation(program, 'u_themeColorMixColor');
-  const pointSizeScaleLocation = gl.getUniformLocation(program, 'u_pointSizeScale');
-  const viewportSizePxLocation = gl.getUniformLocation(program, 'u_viewportSizePx');
-
-  if (
-    cornerLocation < 0 ||
-    xLocation < 0 ||
-    yLocation < 0 ||
-    colorLocation < 0 ||
-    opacityLocation < 0 ||
-    rotationLocation < 0 ||
-    shapeLocation < 0 ||
-    sizeLocation < 0 ||
-    xRangeLocation === null ||
-    yRangeLocation === null ||
-    alphaScaleLocation === null ||
-    devicePixelRatioLocation === null ||
-    filterEnabledLocation === null ||
-    firstRowLocation === null ||
-    selectedMaskLocation === null ||
-    selectedMaskWidthLocation === null ||
-    selectedOverlayColorLocation === null ||
-    selectedOverlayEnabledLocation === null ||
-    selectedPointGrowthLocation === null ||
-    opacityScaleLocation === null ||
-    themeAlphaScaleMultiplierLocation === null ||
-    themeColorMixAmountLocation === null ||
-    themeColorMixColorLocation === null ||
-    pointSizeScaleLocation === null ||
-    viewportSizePxLocation === null
-  ) {
-    gl.deleteProgram(program);
-    throw new Error('Fast scatter WebGL2 point shader bindings could not be resolved.');
-  }
-
-  return {
-    attributes: {
-      color: colorLocation,
-      corner: cornerLocation,
-      opacity: opacityLocation,
-      rotation: rotationLocation,
-      shape: shapeLocation,
-      size: sizeLocation,
-      x: xLocation,
-      y: yLocation,
-    },
-    metrics,
-    program,
-    uniforms: {
-      alphaScale: alphaScaleLocation,
-      devicePixelRatio: devicePixelRatioLocation,
-      filterEnabled: filterEnabledLocation,
-      firstRow: firstRowLocation,
-      selectedMask: selectedMaskLocation,
-      selectedMaskWidth: selectedMaskWidthLocation,
-      selectedOverlayColor: selectedOverlayColorLocation,
-      selectedOverlayEnabled: selectedOverlayEnabledLocation,
-      selectedPointGrowth: selectedPointGrowthLocation,
-      opacityScale: opacityScaleLocation,
-      themeAlphaScaleMultiplier: themeAlphaScaleMultiplierLocation,
-      themeColorMixAmount: themeColorMixAmountLocation,
-      themeColorMixColor: themeColorMixColorLocation,
-      pointSizeScale: pointSizeScaleLocation,
-      viewportSizePx: viewportSizePxLocation,
-      xRange: xRangeLocation,
-      yRange: yRangeLocation,
-    },
-  };
-}
-
 export function createFastScatterBubbleProgram(
   gl: WebGL2RenderingContext,
 ): FastScatterBubbleProgram {
@@ -576,18 +299,14 @@ export function createFastScatterBubbleProgram(
     BUBBLE_FRAGMENT_SHADER_SOURCE,
   );
   const { metrics, program } = createdProgram;
+  const bubbleLocation = gl.getAttribLocation(program, 'a_bubble');
   const cornerLocation = gl.getAttribLocation(program, 'a_corner');
-  const xLocation = gl.getAttribLocation(program, 'a_x');
-  const yLocation = gl.getAttribLocation(program, 'a_y');
-  const colorLocation = gl.getAttribLocation(program, 'a_color');
-  const radiusPxLocation = gl.getAttribLocation(program, 'a_radiusPx');
-  const selectedFractionLocation = gl.getAttribLocation(program, 'a_selectedFraction');
-  const hoveredLocation = gl.getAttribLocation(program, 'a_hovered');
   const xRangeLocation = gl.getUniformLocation(program, 'u_xRange');
   const yRangeLocation = gl.getUniformLocation(program, 'u_yRange');
-  const devicePixelRatioLocation = gl.getUniformLocation(program, 'u_devicePixelRatio');
+  const colorLocation = gl.getUniformLocation(program, 'u_color');
   const hoverOverlayColorLocation = gl.getUniformLocation(program, 'u_hoverOverlayColor');
   const opacityScaleLocation = gl.getUniformLocation(program, 'u_opacityScale');
+  const radiiLocation = gl.getUniformLocation(program, 'u_radii');
   const selectedOverlayColorLocation = gl.getUniformLocation(program, 'u_selectedOverlayColor');
   const themeAlphaScaleMultiplierLocation = gl.getUniformLocation(program, 'u_themeAlphaScaleMultiplier');
   const themeColorMixAmountLocation = gl.getUniformLocation(program, 'u_themeColorMixAmount');
@@ -596,15 +315,11 @@ export function createFastScatterBubbleProgram(
 
   if (
     cornerLocation < 0 ||
-    xLocation < 0 ||
-    yLocation < 0 ||
-    colorLocation < 0 ||
-    radiusPxLocation < 0 ||
-    selectedFractionLocation < 0 ||
-    hoveredLocation < 0 ||
+    bubbleLocation < 0 ||
     xRangeLocation === null ||
     yRangeLocation === null ||
-    devicePixelRatioLocation === null ||
+    colorLocation === null ||
+    radiiLocation === null ||
     hoverOverlayColorLocation === null ||
     opacityScaleLocation === null ||
     selectedOverlayColorLocation === null ||
@@ -618,21 +333,14 @@ export function createFastScatterBubbleProgram(
   }
 
   return {
-    attributes: {
-      color: colorLocation,
-      corner: cornerLocation,
-      hovered: hoveredLocation,
-      radiusPx: radiusPxLocation,
-      selectedFraction: selectedFractionLocation,
-      x: xLocation,
-      y: yLocation,
-    },
+    attributes: { bubble: bubbleLocation, corner: cornerLocation },
     metrics,
     program,
     uniforms: {
-      devicePixelRatio: devicePixelRatioLocation,
+      color: colorLocation,
       hoverOverlayColor: hoverOverlayColorLocation,
       opacityScale: opacityScaleLocation,
+      radii: radiiLocation,
       selectedOverlayColor: selectedOverlayColorLocation,
       themeAlphaScaleMultiplier: themeAlphaScaleMultiplierLocation,
       themeColorMixAmount: themeColorMixAmountLocation,

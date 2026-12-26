@@ -1,54 +1,45 @@
-import type { AggregationBackend, ResolvedAggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
-import { buildFastScatterAggregation } from './aggregation.js';
-import { buildScatterBubbleLod } from './bubbleLod.js';
-import { ScatterWasmAggregationSession } from './wasmAggregation.js';
-import { withScatterXOrder } from './xOrder.js';
-import type {
-  FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPlotSpec, FastScatterPointColumns,
-} from './types.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
+import { countBubbleAggregation, countHeatmapAggregation } from './aggregation.js';
+import { BubbleCache } from './bubbleCache.js';
+import { getBubbleSource, prepareBubbleInstances } from './bubbleLayer.js';
+import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT } from './bubbles.js';
+import { SelectedRows, type SelectionBits } from './selectionBits.js';
+import type { FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns } from './types.js';
 
-/** One resident session per renderer. Call reset when coordinates, order or schema change. */
+/** Counts heat maps and bubbles for one renderer. Call reset when the data or its filter changes. */
 export class ScatterAggregationProvider {
-  private session: ScatterWasmAggregationSession | null | undefined;
-  backend: ResolvedAggregationBackend = 'typescript';
+  private selectedRows = new SelectedRows();
+  private bubbles = new BubbleCache(true, this.selectedRows);
 
-  reset() {
-    this.session = undefined;
-    this.backend = 'typescript';
+  reset(): void {
+    this.selectedRows = new SelectedRows();
+    this.bubbles = new BubbleCache(true, this.selectedRows);
   }
 
-  updateActiveMask(mask: Uint32Array | undefined) {
-    try {
-      this.session?.updateActiveMask(mask);
-    } catch {
-      this.session = null;
-    }
+  /** Call this when the selection changes, as its array may be an earlier one with other IDs. */
+  forgetSelection(): void {
+    this.selectedRows.forget();
   }
 
-  getWasmDiagnostics() {
-    return this.session?.getDiagnostics();
+  findSelectedRows(ids: Uint32Array, columns: FastScatterPointColumns): RowWork<SelectionBits> {
+    return this.selectedRows.find(ids, columns);
   }
 
-  build(
-    columns: FastScatterPointColumns, spec: FastScatterPlotSpec, request: FastScatterAggregationRequest,
-    preference: AggregationBackend, sorted?: boolean,
-  ): FastScatterAggregationSet {
-    const input = withScatterXOrder(columns, sorted);
-    if (this.session === undefined) {
-      this.session = preference === 'typescript' ? null : ScatterWasmAggregationSession.create(input, spec, true);
-    }
-    try {
-      const result = this.session?.build(request);
-      if (result) {
-        this.backend = 'rust-wasm';
-        return result;
-      }
-    } catch {
-      this.session = null;
-    }
-    this.backend = 'typescript';
-    return request.mode === 'bubble'
-      ? buildScatterBubbleLod(input, request)
-      : buildFastScatterAggregation(input, request);
+  start(columns: FastScatterPointColumns, request: FastScatterAggregationRequest): RowWork<FastScatterAggregationSet> {
+    if (!request.selectedSourceIndices?.length) this.forgetSelection();
+    return request.mode === 'heatmap'
+      ? countHeatmapAggregation(columns, request, this.selectedRows)
+      : countBubbles(columns, request, this.bubbles);
   }
+}
+
+function* countBubbles(
+  columns: FastScatterPointColumns, request: Extract<FastScatterAggregationRequest, { mode: 'bubble' }>, cache: BubbleCache,
+): RowWork<FastScatterAggregationSet> {
+  const aggregation = yield* countBubbleAggregation(columns, request, MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, cache);
+  for (const [index, subplot] of aggregation.subplots.entries()) {
+    const { yRange } = request.subplots[index] ?? { yRange: request.xRange };
+    yield* prepareBubbleInstances(getBubbleSource(subplot, request.xRange, yRange));
+  }
+  return aggregation;
 }

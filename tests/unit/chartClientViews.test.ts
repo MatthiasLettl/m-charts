@@ -4,7 +4,6 @@ import {
   createParallelClientDataSet, selectParallelRecordIdsByBrushes,
 } from '../../packages/m-charts/src/m-parallel/index.ts';
 import { ParallelWebgpuWasmSelectionSession } from '../../packages/m-charts/src/m-parallel-webgpu/core/wasmSelection.ts';
-import { selectParallelRecordsFromCandidateMask } from '../../packages/m-charts/src/m-parallel-webgpu/core/selectionCandidates.ts';
 import { createParallelRepresentativeSourceIndices } from '../../packages/m-charts/src/m-parallel-webgpu/core/representativeSampling.ts';
 import {
   createHistogramClientDataView, evaluateHistogramClientView, buildHistogramAggregation,
@@ -39,7 +38,6 @@ for (const brushes of [{}, { b: { min: -80, max: -10 } }, { a: { min: 1, max: 3 
   const wasm = ParallelWebgpuWasmSelectionSession.create(projected.buffers)!;
   assert.ok(wasm);
   assert.deepEqual(wasm.select(brushes).sourceIndices, cpu.sourceIndices);
-  assert.deepEqual(selectParallelRecordsFromCandidateMask(projected.buffers, brushes, new Uint32Array([15])).sourceIndices, cpu.sourceIndices);
 }
 assert.deepEqual(Array.from(await createParallelRepresentativeSourceIndices(projected.buffers, 100)), [0, 2]);
 const coordinates = projected.buffers.rawValuesByAxis;

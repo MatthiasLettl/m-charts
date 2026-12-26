@@ -21,8 +21,7 @@ export const getLabTexts = createTexts({
   'less than {$value}': 'weniger als {$value}',
   'Points processed': 'Verarbeitete Punkte',
   'Of these drawn': 'Davon gezeichnet',
-  'all': 'alle',
-  '{$count :number}, a sample. Zoom in and you see all of them.': '{$count :number}, eine Stichprobe. Zoome hinein, und du siehst alle.',
+  'all, except hidden ones': 'alle, außer verdeckten',
   'One picture in 20 took longer than': 'Eins von 20 Bildern dauerte länger als',
   'JavaScript per picture': 'JavaScript pro Bild',
   'Graphics card per picture': 'Grafikkarte pro Bild',
@@ -91,12 +90,12 @@ export const getLabTexts = createTexts({
   'Last time the page closed at {$count :number} points. That is probably where the memory of this browser ends.':
     'Beim letzten Mal schloss sich die Seite bei {$count :number} Punkten. Vermutlich endet dort der Speicher dieses Browsers.',
   'How many points can this device handle?': 'Wie viele Punkte schafft dieses Gerät?',
-  'The test flies through a galaxy of {$from :number} to {$to :number} points, and every picture is drawn anew. It usually takes less than a minute. Keep this page visible.':
-    'Der Test fliegt durch eine Galaxie mit {$from :number} bis {$to :number} Punkten und zeichnet jedes Bild neu. Meist dauert er weniger als eine Minute. Lass diese Seite sichtbar.',
+  'The test flies through a galaxy of {$from :number} to {$to :number} points and measures every picture. It usually takes less than a minute. Keep this page visible.':
+    'Der Test fliegt durch eine Galaxie mit {$from :number} bis {$to :number} Punkten und misst jedes Bild. Meist dauert er weniger als eine Minute. Lass diese Seite sichtbar.',
   'What it draws': 'Was er zeichnet',
   'Start the test': 'Test starten',
-  'Points: like a normal scatter plot. WebGPU draws a sample when there are more than a million.':
-    'Punkte: wie ein normales Streudiagramm. WebGPU zeichnet bei mehr als einer Million eine Stichprobe.',
+  'Points: like a normal scatter plot. The graphics card leaves out points that others cover completely.':
+    'Punkte: wie ein normales Streudiagramm. Punkte, die andere ganz verdecken, lässt die Grafikkarte weg.',
   'Density: counts the points in each pixel when more than a million are visible. Much harder for the graphics card.':
     'Dichte: zählt bei mehr als einer Million sichtbaren Punkten, wie viele auf jedem Pixel liegen. Das fordert die Grafikkarte viel stärker.',
   'Measuring the screen…': 'Der Bildschirm wird gemessen …',
@@ -108,19 +107,22 @@ export const getLabTexts = createTexts({
   '{$fps :number} fps': '{$fps :number} fps',
   '{$value} s': '{$value} s',
   'Slowest pictures': 'Langsamste Bilder',
-  'Per second': 'Pro Sekunde',
+  'Drawn anew': 'Neu gezeichnet',
+  '{$count :number}/s': '{$count :number}/s',
   'Start': 'Start',
   'Complete': 'Vollständig',
   'Selection': 'Auswahl',
   'slowest': 'langsamste',
   'start': 'Start',
   'complete': 'vollständig',
+  'drawn anew': 'neu gezeichnet',
+  '{$count :number} per second': '{$count :number} pro Sekunde',
   'selection': 'Auswahl',
   'Copied': 'Kopiert',
   'Copy result': 'Ergebnis kopieren',
   'Test again': 'Noch einmal testen',
   'Change the test': 'Test ändern',
-  'Go on to 100 million (at least {$gigabytes :number} GB of memory)': 'Weiter bis 100 Millionen (mindestens {$gigabytes :number} GB Speicher)',
+  'Go on to 250 million (at least {$gigabytes :number} GB of memory)': 'Weiter bis 250 Millionen (mindestens {$gigabytes :number} GB Speicher)',
   'The test stopped because the page was hidden.': 'Der Test wurde beendet, weil die Seite nicht sichtbar war.',
   'The test stopped because the size of the chart or the screen changed.': 'Der Test wurde beendet, weil sich die Diagrammgröße oder die Bildschirmauflösung geändert hat.',
   'Some comparisons could not run, so the cause is unclear.': 'Manche Vergleiche liefen nicht, deshalb ist der Grund unklar.',
@@ -131,8 +133,9 @@ export const getLabTexts = createTexts({
   'Smooth up to {$count :number} points.': 'Flüssig bis {$count :number} Punkte.',
   'At {$count :number} points, more than one picture in 20 took longer than {$limit}\u00A0ms in both runs. That is when movement starts to look choppy.':
     'Bei {$count :number} Punkten dauerte in beiden Durchläufen mehr als eins von 20 Bildern länger als {$limit}\u00A0ms. Ab da ruckelt die Bewegung.',
-  'At {$count :number} points, movement was too slow in one run, and the complete picture took longer than a second in the other.':
-    'Bei {$count :number} Punkten war in einem Durchlauf die Bewegung zu langsam, und im anderen dauerte das vollständige Bild länger als eine Sekunde.',
+  'At {$count :number} points, movement was smooth, but the chart often took longer than {$limit}\u00A0ms to draw the points anew. Until then it moves the last picture, which gets blurred and has empty edges.':
+    'Bei {$count :number} Punkten war die Bewegung flüssig, aber das Diagramm brauchte oft länger als {$limit}\u00A0ms, um die Punkte neu zu zeichnen. So lange bewegt es das letzte Bild, das dabei unscharf wird und leere Ränder bekommt.',
+  'At {$count :number} points, both runs were too slow, each in its own way.': 'Bei {$count :number} Punkten waren beide Durchläufe zu langsam, jeder auf seine Art.',
   'At {$count :number} points, the complete picture took longer than a second in both runs.': 'Bei {$count :number} Punkten dauerte das vollständige Bild in beiden Durchläufen länger als eine Sekunde.',
   'At {$count :number} points, the memory ran out.': 'Bei {$count :number} Punkten reichte der Speicher nicht mehr.',
   'At {$count :number} points, the graphics card gave up.': 'Bei {$count :number} Punkten gab die Grafikkarte auf.',
@@ -149,12 +152,12 @@ export const getLabTexts = createTexts({
   'Neither fewer pixels nor fewer points helped much. Other programs or the processor may be the limit.':
     'Weder weniger Pixel noch weniger Punkte halfen viel. Vielleicht bremsen andere Programme oder der Prozessor.',
   'This browser draws without the graphics card. With one it would be much faster.': 'Dieser Browser zeichnet ohne Grafikkarte. Mit einer wäre es viel schneller.',
-  'WebGPU draws at most a million points at once, chosen so that the shape stays. WebGL2 draws all of them. Selecting always checks every point.':
-    'WebGPU zeichnet höchstens eine Million Punkte auf einmal und wählt sie so, dass die Form bleibt. WebGL2 zeichnet alle. Eine Auswahl prüft immer jeden Punkt.',
   'At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.':
     'Am Ende brauchte die erste Stufe {$share} länger als zu Beginn. Das Gerät wurde langsamer, zum Beispiel durch Wärme.',
   '19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.':
     '19 von 20 Bildern brauchten höchstens die angezeigte Zeit. Der Strich steht für die Grenze von {$limit}\u00A0ms. Vollständig: wie lange das fertige Bild braucht, sobald die Kamera hält.',
+  'Drawn anew: how often every point got its new place. In between the chart moves the last picture.':
+    'Neu gezeichnet: wie oft jeder Punkt seinen neuen Ort bekam. Dazwischen bewegt das Diagramm das letzte Bild.',
   'Before the test, this browser showed about {$count :number} pictures per second. No chart is faster than the screen.':
     'Vor dem Test zeigte dieser Browser rund {$count :number} Bilder pro Sekunde. Kein Diagramm ist schneller als der Bildschirm.',
 

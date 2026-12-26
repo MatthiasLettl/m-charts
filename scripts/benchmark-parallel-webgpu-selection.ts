@@ -8,7 +8,6 @@ import {
 import {
   ParallelWebgpuWasmSelectionSession,
 } from '../packages/m-charts/src/m-parallel-webgpu/index.ts';
-import { selectParallelRecordsFromCandidateMask } from '../packages/m-charts/src/m-parallel-webgpu/core/selectionCandidates.ts';
 
 const pointCount = parsePointCount(process.argv.slice(2));
 const first = new Float32Array(pointCount);
@@ -39,17 +38,6 @@ const brushes = {
 const typescript = time(() =>
   selectParallelRecordIdsByBrushes(build.result, brushes),
 );
-const candidateMask = new Uint32Array(Math.ceil(pointCount / 32));
-for (const sourceIndex of typescript.result.sourceIndices) {
-  candidateMask[sourceIndex >>> 5] |= 1 << (sourceIndex & 31);
-}
-const candidateFinalization = time(() =>
-  selectParallelRecordsFromCandidateMask(build.result, brushes, candidateMask),
-);
-assert.deepEqual(
-  [...candidateFinalization.result.sourceIndices],
-  [...typescript.result.sourceIndices],
-);
 const sessionBuild = time(() =>
   ParallelWebgpuWasmSelectionSession.create(build.result),
 );
@@ -68,7 +56,6 @@ console.log(JSON.stringify({
   compactCpuBytes:
     pointCount * build.result.axisCount *
     (Float32Array.BYTES_PER_ELEMENT * 2),
-  candidateFinalizationMs: candidateFinalization.ms,
   pointCount,
   selectedCount: typescript.result.selectedCount,
   typescriptSelectionMs: typescript.ms,

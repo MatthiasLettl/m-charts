@@ -16,13 +16,13 @@ export interface ParallelWebgpuPlotOptions extends ParallelFastPlotOptions {
   clientView?: ParallelClientViewBinding;
   /** Exact CPU finalization preference. Rust/WASM falls back to TypeScript. */
   aggregationBackend?: ParallelWebgpuAggregationBackend;
-  /** Pairwise screen-bin resolution. Creation-only. */
+  /** Bins along each axis in the density modes. Default: one per row of pixels. Creation-only. */
   binResolution?: number;
   /** Maximum directly rendered adjacent-axis segments. Creation-only. */
   directSegmentLimit?: number;
   /** Controls automatic direct/density selection. Creation-only. */
   renderMode?: ParallelWebgpuRenderMode;
-  /** Maximum exact-style records overlaid in density mode. Creation-only. */
+  /** Without effect on the picture, because the counts hold every row. Creation-only. */
   representativeRecordLimit?: number;
   /** Requests optional GPU timestamp-query support. Creation-only. */
   requestTimestampQuery?: boolean;

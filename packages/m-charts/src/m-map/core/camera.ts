@@ -128,6 +128,15 @@ export class MapCamera {
     }
   }
 
+  /** The same view with more space on every side, in CSS pixels. */
+  withRoom(room: number): MapCamera {
+    const [width, height] = [this.width + 2 * room, this.height + 2 * room];
+    const shrink = (matrix: Float64Array) => matrix.map((value, index) =>
+      (index % 4 === 0 ? value * this.width / width : index % 4 === 1 ? value * this.height / height : value));
+    const changes = { clip: new Float64Array(4), globe: shrink(this.globe), height, inverse: undefined, mercator: shrink(this.mercator), width };
+    return Object.assign(Object.create(MapCamera.prototype) as MapCamera, this, changes);
+  }
+
   private fromMercatorMatrix(m: MapMatrix): Float64Array {
     const x = this.originX / WORLD_UNITS;
     const y = this.originY / WORLD_UNITS;

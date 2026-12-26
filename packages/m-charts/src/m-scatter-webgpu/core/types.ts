@@ -15,7 +15,7 @@ export type FastScatterWebgpuAggregationBackend =
 
 export interface FastScatterWebgpuRendererOptions
   extends FastScatterRendererOptions {
-  /** Preferred built-in aggregate backend. Rust/WASM requests fall back to TypeScript if unavailable. */
+  /** Accepted for compatibility. Has no effect: rows are counted without WebAssembly, which is faster. */
   aggregationBackend?: FastScatterWebgpuAggregationBackend;
   /** Optional prepared domain used for stable high-precision column encoding. */
   dataDomain?: FastScatterDataDomain;

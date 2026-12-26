@@ -33,9 +33,8 @@ commands, events and gestures are those of the normal charts.
 
 - **Nothing falls back.** Listen to `renderstatechange` and `contextlost`, or wait for `ready`
   with WebGPU.
-- **WebGL2 counts in JavaScript**, unless you set `aggregationBackend: 'auto'`.
-- **Histograms with WebGL2** apply a bar width to all subplots of a parameter, unless you set
-  `aggregationBackend`.
+- **Histograms with WebGL2** count in JavaScript and apply a bar width to all subplots of a
+  parameter, unless you set `aggregationBackend`.
 - **WebGPU** has more: `interactive` resolves with the first image, `ready` with the complete
   one, `getWebgpuDiagnostics()` shows times and memory, and `waitForGpuIdle()` waits for all
   work so far.

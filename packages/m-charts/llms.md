@@ -2,7 +2,7 @@
 
 # m-charts: the complete documentation
 
-m-charts 1.4.0, last changed 2026-12-24
+m-charts 1.4.0, last changed 2026-12-26
 
 All pages of the documentation in one file, for agents and for reading offline. Import everything from
 `@matthiaslettl/m-charts`. The examples with HTML are complete. Shorter blocks leave out imports and
@@ -559,8 +559,12 @@ There are three ways to style points, from simple to flexible:
 
 ### Bubbles, heatmap and density
 
-With many points per pixel, single points say little. `visualizationMode` counts
-them instead:
+A plot shows every point in view, also with 25 million of them. Points that others cover
+completely are left out while drawing, which changes nothing in the picture
+([how it works](https://m-charts.matthiaslettl.com/docs/explanation/how-it-works.md#nothing-that-others-cover)).
+
+With many points per pixel, single points still say little, because you only see the
+topmost ones. `visualizationMode` counts them instead:
 
 ```ts
 plot.update({ visualizationMode: 'heatmap', heatmapBinSizePx: 12, heatmapPalette: 'viridis' });
@@ -571,8 +575,8 @@ plot.update({ visualizationMode: 'points', overviewMode: 'density' });
 - `heatmap` colors cells by the number of points in them.
 - `bubble` draws a circle per group of points, sized by their number.
 - `overviewMode: 'density'` stays with points, but shows a density image while more
-  than about a million of them are visible. It keeps the colors of the points. After
-  zooming in, you see single points again.
+  than about a million of them are visible. It keeps the colors of the points, and points
+  without neighbors stay as large as before. After zooming in, you see single points again.
 
 The count changes as you zoom. `plot.commands.getAggregation()` returns it.
 
@@ -631,12 +635,13 @@ To zoom with the wheel instead, [change the gesture](https://m-charts.matthiasle
 
 ### What to expect with many points
 
-- Up to a million visible points per subplot are always all drawn.
-- Above that, WebGL2 still draws every point once the view stands still. WebGPU
-  draws a fixed selection of up to a million points, which keeps the extremes, the
-  largest marks and every category. Zooming in shows the rest.
-- Selections and counts always cover all rows, no matter what is drawn.
-- While you drag, both renderers may move the last image for a moment.
+- Every point in view shows, in both renderers and however many rows there are.
+- Later rows lie on top of earlier ones. There is one exception: if more than a million
+  visible rows are sorted by X and have their own colors, a fixed mixed order takes
+  its place. Otherwise the points on the right would cover those on the left.
+- Selections and counts always cover all rows.
+- While the view moves, a plot with many points moves the last image until the next one is
+  complete. This goes for gestures and for your own animations.
 
 [How it works](https://m-charts.matthiaslettl.com/docs/explanation/how-it-works.md) explains the reasons, and
 [Speed](https://m-charts.matthiaslettl.com/docs/guides/speed.md) what you can do on slow computers.
@@ -829,9 +834,11 @@ idea comes from
 [M4: A Visualization-Oriented Time Series Data Aggregation](https://doi.org/10.14778/2732951.2732953)
 by Jugel, Jerzak, Hackenbroich and Markl (2014). The implementation is our own.
 
-All lines together get up to 1.5 million points per image, and fewer while the view
-moves if the computer needs that. With thousands of long lines, neighboring pixels
-then share four points. The peaks stay.
+With many lines, the chart draws those in front first and leaves out what they hide.
+Lines further behind share four points between neighboring pixels once an image needs
+more than about 750,000 points. The peaks stay. While the view moves, the graphics
+card moves an image that is a little larger than the window, and the chart prepares
+the next one beside it.
 
 ---
 
@@ -991,6 +998,9 @@ Paths and segments are straight on the flat map. They take the shorter way
 around the world, also across the 180th meridian. For a great circle add rows
 in between, for example with `moveMapPosition`.
 
+Up to 100,000 points of a layer, later rows lie on top of earlier ones. With more, an even
+sample of them lies on top, and it stays the same at every zoom.
+
 ### View
 
 A view has a `center`, a `zoom`, and optionally a `bearing` and a `pitch` in
@@ -1050,9 +1060,10 @@ Mountains and buildings never hide your data, since the plot lies above the map.
 
 ### Many rows
 
-- **Points.** Up to 3 million points per layer are drawn one by one. Above that,
-  the plot draws an even sample of the area in view, and zooming in shows every
-  row again. Hover and selection always use all rows.
+- **Points.** Up to 3 million points per layer are drawn at once. Above that, you
+  first see an even sample, and as soon as the view rests the plot adds all other
+  rows within a moment. Hover and selection always use all rows, and every selected
+  point shows.
 - **Paths.** Rows that are less than a pixel away from the one before are left
   out, since nobody could see them. The plot prepares these levels while it is idle.
   Until one is ready you see a coarser one for a moment. Above about 1 million
@@ -1060,11 +1071,13 @@ Mountains and buildings never hide your data, since the plot lies above the map.
   or when many paths are very short, you see an even sample of the ways between rows.
 - **Directions and direct routes.** Up to 500,000 per layer are drawn one by one,
   and fewer when they are long curves or cross a globe. Above that, the plot draws
-  an even sample as for points. Hover and selection use all rows here too.
-- **While the view moves,** it draws fewer points if the computer needs that.
+  an even sample, also at rest. Hover and selection use all rows here too.
+- **While the view moves,** a slow graphics card gets fewer points. When that is not enough on a flat
+  map without heights, the plot moves its last picture and draws the next one in short steps. At the
+  edges, new places then follow a moment later.
 
 The [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#maps)
-have measurements up to 25 million rows.
+have measurements up to 100 million rows.
 
 ### Gestures
 
@@ -1398,7 +1411,8 @@ keep a tooltip open.
 - WebAssembly counts if every parameter has a `domain` and a typed array, with categories
   numbered from 0. Otherwise JavaScript does, which is slower and gives the same bars.
   `plot.getDiagnostics().aggregationBackend` tells which one worked.
-- Zooming out or making bars wider reuses the sorted values from the first count.
+- The first image counts all rows once. The chart then puts them in order in the background, and
+  later views, selections and filters need no pass over the rows.
 
 ---
 
@@ -1528,8 +1542,16 @@ A zoom does not change which rows are selected.
 ### Many lines
 
 Up to two million line segments, about 500,000 rows with five axes, the chart draws every
-line. Above that, single lines would only fill the space. It then counts all rows between
-each pair of axes, draws the counts as density, and adds up to 120,000 real lines on top.
+line. Above that, single lines would only fill the space. It then counts for each pair of
+neighboring axes how many rows go from each pixel to each other pixel, and draws these
+counts. Every row is in the picture, and lines with a large share of the rows stay sharp.
+
+While someone drags an axis or zooms, the chart draws from the same counts, so it stays
+fluid with 25 million rows as well.
+
+Counting rows per pair of axes and drawing these counts is also how
+[Stumpfegger and others](https://doi.org/10.1016/j.cag.2022.10.008) (2022) show billions of rows. They
+build on the binned plots of Matej Novotny and Helwig Hauser (2006).
 
 These options change that, and can only be set at creation:
 
@@ -1537,8 +1559,8 @@ These options change that, and can only be set at creation:
 | --- | --- | --- |
 | `renderMode` | `'auto'` | `'direct'` always draws every line, `'density'` only the counts. |
 | `directSegmentLimit` | 2,000,000 | Where `auto` switches. |
-| `representativeRecordLimit` | 120,000 | Real lines on top of the density. |
-| `binResolution` | 256 | Steps per axis when counting. |
+| `binResolution` | One per row of pixels | Steps per axis when counting. |
+| `representativeRecordLimit` | 120,000 | Lines that stand for all rows if WebGL2 cannot count on this device. |
 
 Selections and hover always cover all rows. `Shift` and moving the mouse highlights every
 line near the pointer, also those hidden in the density.
@@ -1965,7 +1987,7 @@ and has larger targets for fingers.
   are made in the background once you zoom out, in at most 5 ms per frame.
 
 The [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#tables)
-have measurements up to 25 million rows.
+have measurements up to 100 million rows.
 
 The overview follows the idea of the [Table Lens](https://doi.org/10.1145/191666.191776)
 by Ramana Rao and Stuart K. Card (1994). [HighTable](https://rednegra.net/blog/20260212-virtual-scroll/)
@@ -2064,7 +2086,7 @@ How to name categories and times on an axis is described under
 
 ### From a server, only what is needed
 
-A chart takes 25 million rows, and a database may have more. Then load the aggregate or
+A chart takes tens of millions of rows, and a database may have more. Then load the aggregate or
 the range that people look at. `viewportchange` with `phase: 'commit'` tells you the
 visible range, and the `filters` in `selectionchange` describe a selection as conditions
 for your query:
@@ -2502,8 +2524,9 @@ its own, its words would count as row numbers. `createRowMask` and
 Linked plots follow a gesture while it runs. Histograms count ranges on one
 column (a parallel axis or a histogram brush) from prepared tables, so each
 step costs well under a millisecond at any size. Plots that draw single rows
-follow up to `previewRowLimit` rows, 1,000,000 by default, and change at the
-end of the gesture above it. The same limit applies to histograms with more than
+follow up to `previewRowLimit` rows, 10,000,000 by default, and change at the
+end of the gesture above it. With many rows they can be a few frames behind the
+gesture, and plots that are out of view follow later. The same limit applies to histograms with more than
 64 colors, or with so many bins that a table would need more than 8 million cells.
 
 A gesture prepares the tables with its start, on parallel coordinates with its
@@ -2580,7 +2603,8 @@ The ways to combine selections (crossfilter, intersect, union and single) and th
 counts prepared in advance for instant previews follow ideas from
 [Mosaic](https://idl.uw.edu/mosaic/) by the UW Interactive Data Lab. Such counts are also
 described in [Falcon](https://doi.org/10.1145/3290605.3300924) by Dominik Moritz, Bill Howe
-and Jeffrey Heer (2019). The code of m-charts is its own.
+and Jeffrey Heer (2019). While a brush moves, only the rows that it adds or takes away are counted, an
+idea from [Crossfilter](https://github.com/crossfilter/crossfilter). The code of m-charts is its own.
 
 ---
 
@@ -3546,21 +3570,23 @@ before you copy it. Axes are an SVG in `plot.overlayElement`, which you can draw
 
 What makes a chart fast or slow, how many rows are realistic, and how to find the cause when it stutters.
 
-With the defaults, a million rows feel instant on any computer of the last years, and 10 to
-25 million work on a good one. This page is for the cases where that is not enough.
+With the defaults, 5 million rows are fluid even on an office laptop from 2016, and 25 million on
+any good computer. This page is for the cases where that is not enough.
 
 ### How many rows
 
 | | Realistic |
 | --- | --- |
 | Phones | 1 million |
-| Office laptops without a graphics card | 1 to 3 million |
-| Current laptops and desktop computers | 10 to 25 million |
+| Office laptops without a separate graphics card | 5 million |
+| Current laptops and desktop computers | 25 million, and up to 100 million with enough memory |
 
 Two numbers decide. **Memory:** each row takes 4 bytes per `Float32` column in your page, and
 about the same on the graphics card. **Pixels:** a large window on a high-resolution screen
 costs more than more rows do. Measured numbers are in the
-[benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
+[benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), and the
+[device test](https://m-charts.matthiaslettl.com/lab) of the demo finds the limit of your own
+computer.
 
 ### Is the graphics card used at all?
 
@@ -3585,7 +3611,8 @@ acceleration when available" is off.
 
 ### Prepare the data
 
-- **Sort by X.** Scatter plots and lines start faster then.
+- **Sort by X.** Lines start faster then, and scatter plots find the point under the pointer at
+  once.
 - **Use `Float32Array`** where seven digits are enough.
 - **Pass what you know.** `dataDomain` in scatter plots and lines and `domain` in histograms
   each save a scan over all rows.
@@ -3647,7 +3674,7 @@ from npm. Otherwise use the package: you get updates with one command, and bundl
 out what you do not use.
 
 The code has the MIT license. Keep the `LICENSE` file, and `THIRD_PARTY_NOTICES.md` for the
-WebAssembly part.
+WebAssembly part and the colors of the heatmap.
 
 ### Copy
 
@@ -3703,9 +3730,11 @@ That is why the library asks you for columns, even though objects would be more 
 Your columns are uploaded once. Zooming and panning only change a few numbers that tell the
 graphics card which part to show. A selection sends one mark per row, and a filter one bit.
 
-The bars of a histogram and the cells of a heatmap are counted on the processor, with code that
-was compiled to [WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly). Only the
-result, a few thousand rectangles, goes to the graphics card.
+The bars of a histogram, the cells of a heatmap and the groups of bubbles are counted on the
+processor, in slices between two images, so that no gesture waits for them. Only the result, a few
+thousand marks, goes to the graphics card. Histograms count once and then put the rows in order in
+the background. After that, another view or a selection needs a few lookups instead of a pass over
+the rows.
 
 ### No more marks than pixels
 
@@ -3715,28 +3744,43 @@ value and draws only those. No peak gets lost, and the picture is practically th
 all values, as the authors of this method show in
 [M4](https://doi.org/10.14778/2732951.2732953) (Jugel et al., 2014). Prepared tables with the lowest and highest values make the lookup quick at any zoom.
 
-The same idea applies elsewhere:
+### Nothing that others cover
+
+Ten million points in a window of two million pixels mostly lie on top of each other. You see the
+last ones, and the others cost time without changing the picture. So a scatter plot draws its rows
+in portions, starting with those on top, and notes which pixels are full. The graphics card asks
+these notes first and leaves out every point that would only touch full pixels. The picture is the
+same as if every point had been drawn, one after the other.
+
+The method comes from
+[Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang and others, 1997): draw what
+lies on top, keep how much it covers in coarser and coarser summaries, and ask these before drawing the
+rest. An earlier method, [Hierarchical Z-Buffer Visibility](https://doi.org/10.1145/166117.166147) (Greene,
+Kass and Miller, 1993), asks such summaries of the depth. Charts with thousands of lines work the same way, with
+[masks per pixel](https://doi.org/10.1145/237170.237207) (Greene, 1996).
+
+### What you see with many rows
 
 | Chart | With very many rows |
 | --- | --- |
-| Lines | The first, lowest, highest and last value per pixel column |
-| Scatter, WebGL2 | Every visible point when the view stands still |
-| Scatter, WebGPU | A fixed selection of up to a million visible points, with the extremes and every category |
-| Map | An even sample of the area in view. Paths keep the rows that shape them |
+| Scatter | Every visible point, except those that others cover |
+| Bubbles, heatmap and density | Every row is counted |
+| Lines | The first, lowest, highest and last value per pixel column, except where other lines cover them |
+| Map | Every visible point, except those that others cover. An even sample of more than 4 million visible rows of paths, or 500,000 directions |
 | Histogram | Every row is counted |
-| Parallel coordinates | Every row is counted as density, with 120,000 real lines on top |
+| Parallel coordinates | Every row counts for each pair of axes. Lines with a large share of the rows are drawn as lines |
 | Table | Only the rows in view, or bars over many rows in the overview |
 
 This only concerns the picture. Selections, filters, counts and exports always work with every
-row. Drawing less is the only way to be fast, and hiding it would be dishonest. That is why
-this page exists.
+row.
 
 ### Moving comes first
 
 While you drag, a chart has about 8 to 16 milliseconds per image, since screens show 60 to 120
 of them per second. If the full picture takes
 longer, the library moves the last one, which was drawn a little larger than the window, and
-draws the exact one as soon as you stop.
+prepares the next one in slices beside it. That one takes its place as soon as it is complete,
+usually many times per second.
 
 This is about more than looks. In [a study](https://doi.org/10.1109/TVCG.2014.2346452) by Zhicheng
 Liu and Jeffrey Heer (2014), half a second of extra delay was enough for people to look at less of
@@ -3748,7 +3792,7 @@ its old search is dropped.
 ### Little on top
 
 The library has no framework, no layout engine and no animations. It creates a few elements,
-and one chart with gestures and axes adds between 40 and 170 KB, compressed, to your page. Your app draws
+and one chart with gestures and axes adds between 40 and 130 KB, compressed, to your page. Your app draws
 the rest with its own means.
 
 Where the limits are is shown in the
@@ -3801,22 +3845,21 @@ A table draws text on a normal canvas. It needs neither, takes no `renderer`, an
 | --- | --- | --- |
 | Browsers | Current Chrome and Edge, Safari from macOS 26 and iOS 26, Firefox depending on the system ([list](https://caniuse.com/webgpu)) | All current ones ([list](https://caniuse.com/webgl2)) |
 | Page | Only [over HTTPS and on `localhost`](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts) | Any |
-| Scatter plot above a million visible points | A selection of a million | All, as soon as the view stands still |
 | Several charts | Can [share one device](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md#share-one-gpu-device) and their columns | Each has its own |
 | Rectangles and lassos in the background | On the graphics card in scatter plots from 100,000 rows on | In slices on the processor |
-| Largest number of rows | Depends on the memory | Also on the largest texture, usually above 200 million |
 
-Lines, maps, histograms and parallel coordinates look the same. Smoothed edges can differ
-slightly.
+All charts look the same with both. Smoothed edges can differ slightly.
 
 ### Who counts
 
-Independent of the renderer, `aggregationBackend` decides who counts bars, bubbles and heatmaps:
+Independent of the renderer, `aggregationBackend` decides who counts the bars of a histogram:
 
-- `'auto'`, the default, takes WebAssembly and otherwise JavaScript.
+- `'auto'`, the default, takes [WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly)
+  and otherwise JavaScript.
 - `'typescript'` always takes JavaScript, for example if your security rules forbid WebAssembly.
 
 Both give the same numbers. `plot.getDiagnostics().aggregationBackend` tells which one worked.
+Bubbles and heatmaps count in JavaScript, which is as fast for them.
 
 ### Lost graphics card
 
@@ -4020,8 +4063,9 @@ height and the options of the chart.
 | `clientView` | `FastScatterClientViewBinding` | Optional additive resident client-side data view. Creation-only. |
 | `theme` | `FastScatterTheme` | Colors of the background, points and selection. |
 
-Tables only take `signal`, `clientView` and `theme` of these. Scatter plots, histograms and parallel
-coordinates also have `aggregationBackend`, which picks what counts the rows.
+Tables only take `signal`, `clientView` and `theme` of these. Histograms also have
+`aggregationBackend`, which picks what counts the bars. Scatter plots and parallel coordinates still
+take it, but it changes nothing in the picture.
 
 ### The instance
 
@@ -4093,7 +4137,7 @@ How to use them is described in [Scatter plots](https://m-charts.matthiaslettl.c
 | `axisMode` (required) | `'x' \| 'y' \| 'xy'` | For bindings of your own. The default gestures take their axes from `gestures`. |
 | `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
-| `aggregationBackend` | `'auto' \| 'rust-wasm' \| 'typescript'` | WebGPU aggregation implementation preference. Creation-only. |
+| `aggregationBackend` | `'auto' \| 'rust-wasm' \| 'typescript'` | Accepted for compatibility. Has no effect: rows are counted without WebAssembly, which is faster. |
 | `indexedStyle` | `boolean` | Enables generated styles when explicit style columns are absent. Creation-only. |
 | `packedStyles` | `FastScatterWebgpuPackedStyles` | Supplies prepacked WebGPU style storage. Creation-only. |
 | `pointCapacity` | `number` | Optional initial GPU point capacity. Creation-only. |
@@ -5119,10 +5163,10 @@ How to use them is described in [Parallel coordinates](https://m-charts.matthias
 | `theme` | `ParallelFastTheme` | Colors of the background, lines and selection. |
 | `selectedSourceIndices` | `Uint32Array` | Source rows shown as selected. |
 | `onMetrics` | `(event: ParallelFastRendererMetricsEvent) => void` | Called with every `metrics`. |
-| `binResolution` | `number` | Pairwise screen-bin resolution. Creation-only. |
+| `binResolution` | `number` | Bins along each axis in the density modes. Default: one per row of pixels. Creation-only. |
 | `directSegmentLimit` | `number` | Maximum directly rendered adjacent-axis segments. Creation-only. |
 | `renderMode` | `'auto' \| 'density' \| 'direct'` | Controls automatic direct/density selection. Creation-only. |
-| `representativeRecordLimit` | `number` | Maximum exact-style records overlaid in density mode. Creation-only. |
+| `representativeRecordLimit` | `number` | Without effect on the picture, because the counts hold every row. Creation-only. |
 | `axisViewports` | `ParallelAxisViewports` | Visible range per axis. An axis without one shows all of its data. |
 | `baseCanvasClassName` | `string` | CSS class of the canvas with the lines. |
 | `baseCanvasLabel` | `string` | Accessible name of the canvas with the lines. |
@@ -5640,7 +5684,7 @@ How to use it is described in [Linked plots](https://m-charts.matthiaslettl.com/
 | --- | --- | --- |
 | `rowCount` (required) | `number` | Number of rows that all linked charts share. |
 | `resolve` | `'crossfilter' \| 'intersect' \| 'single' \| 'union'` | Defaults to `crossfilter`. |
-| `previewRowLimit` | `number` | While a gesture is running, plots that draw single rows follow it up to this many rows. Above it they change when the gesture ends. Histograms follow ranges on one column at any size. Defaults to 1,000,000. |
+| `previewRowLimit` | `number` | While a gesture is running, plots that draw single rows follow it up to this many rows. Above it they change when the gesture ends. Histograms follow ranges on one column at any size. Defaults to 10,000,000, where linked plots can be a few frames behind the pointer. |
 
 ### Methods
 
@@ -5957,9 +6001,8 @@ commands, events and gestures are those of the normal charts.
 
 - **Nothing falls back.** Listen to `renderstatechange` and `contextlost`, or wait for `ready`
   with WebGPU.
-- **WebGL2 counts in JavaScript**, unless you set `aggregationBackend: 'auto'`.
-- **Histograms with WebGL2** apply a bar width to all subplots of a parameter, unless you set
-  `aggregationBackend`.
+- **Histograms with WebGL2** count in JavaScript and apply a bar width to all subplots of a
+  parameter, unless you set `aggregationBackend`.
 - **WebGPU** has more: `interactive` resolves with the first image, `ready` with the complete
   one, `getWebgpuDiagnostics()` shows times and memory, and `waitForGpuIdle()` waits for all
   work so far.

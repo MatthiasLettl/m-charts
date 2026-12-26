@@ -20,6 +20,7 @@ import {
   FAST_SCATTER_SHAPE_CODES,
   axisToPixel,
   buildFastScatterBubbleAggregation,
+  buildFastScatterHeatmapAggregation,
 } from '../../packages/m-charts/src/m-scatter/core/index.ts';
 
 interface ListenerRecord {
@@ -510,6 +511,35 @@ assert.equal(aggregateHoverEvents.at(-1)?.aggregate?.kind, 'bubble');
 assert.equal(aggregateHoverEvents.at(-1)?.aggregate?.count, 2);
 assert.deepEqual(aggregateRenderers[0]!.updates.at(-1), { hoverSourceIndex: 0 });
 
+// A renderer can keep the counts of the last heat map. While points or bubbles show, a shape selects points and not cells.
+{
+  const unit = { max: 1, min: 0 };
+  const rows = { ids: ['0', '1'], x: Float64Array.of(0.1, 0.4), y: { y: Float64Array.of(0.1, 0.4) } };
+  const heatmap = buildFastScatterHeatmapAggregation(rows, {
+    heatBinPx: 100, mode: 'heatmap', subplots: [{ plotHeightPx: 100, plotId: 'plot-y', plotWidthPx: 100, yKey: 'y', yRange: unit }], xRange: unit,
+  });
+  const modeRenderer: MockRenderer & { completeAggregation?: () => void } = new MockRenderer(() => {});
+  const modePlot = createFastScatterPlot(aggregateHost as unknown as HTMLElement, {
+    ...aggregateOptions, columns: rows, mode: 'select', visualizationMode: 'heatmap',
+    rendererFactory: () => Object.assign(modeRenderer, { aggregation: heatmap }),
+  });
+  const select = (max: number) => [...modePlot.commands.selectRectangle({ bounds: { x: { max, min: 0 }, y: unit }, plotId: 'plot-y' })!.sourceIndices];
+  assert.deepEqual([select(0.2), select(0.6)], [[], [0, 1]]);
+  for (const visualizationMode of ['points', 'bubble'] as const) {
+    modePlot.update({ visualizationMode });
+    assert.deepEqual([select(0.2), modePlot.commands.getAggregation(), modePlot.commands.getRenderSnapshot().aggregation], [[0], null, null]);
+  }
+  // A shape does not wait for counts that belong to an earlier filter.
+  modePlot.update({ visualizationMode: 'heatmap' });
+  modeRenderer.completeAggregation = () => {
+    modeRenderer.aggregation = buildFastScatterHeatmapAggregation({ ...rows, activeMask: Uint32Array.of(0b10) }, {
+      heatBinPx: 100, mode: 'heatmap', subplots: [{ plotHeightPx: 100, plotId: 'plot-y', plotWidthPx: 100, yKey: 'y', yRange: unit }], xRange: unit,
+    });
+  };
+  assert.deepEqual(select(0.6), [1]);
+  modePlot.dispose();
+}
+
 aggregatePlot.update({ visualizationMode: 'points' });
 const pointModeHover = aggregatePlot.commands.hoverAtPoint({
   pointerCssX: aggregatePointer.xCssPx,
@@ -608,25 +638,26 @@ assert.equal(snapshot.render.renderState, 'ready');
 
 const markerHost = new FakeElement(document);
 markerHost.setRect(360, 240);
+const markerColumns = {
+  ids: ['marker-0', 'marker-1'],
+  x: new Float64Array([0.25, 0.75]),
+  rotation: new Float32Array([0, (Math.PI * 3) / 2]),
+  shape: new Uint8Array([
+    FAST_SCATTER_SHAPE_CODES.circle,
+    FAST_SCATTER_SHAPE_CODES.pin,
+  ]),
+  size: new Float32Array([4, 10]),
+  sourceIndex: new Uint32Array([1, 0]),
+  y: {
+    y: new Float64Array([0.5, 0.75]),
+    z: new Float64Array([0.25, Number.NaN]),
+  },
+};
 const markerPlot = createFastScatterPlot(
   markerHost as unknown as HTMLElement,
   {
     ...createOptions((rendererOptions) => new MockRenderer(rendererOptions.onMetrics ?? (() => {}))),
-    columns: {
-      ids: ['marker-0', 'marker-1'],
-      x: new Float64Array([0.25, 0.75]),
-      rotation: new Float32Array([0, (Math.PI * 3) / 2]),
-      shape: new Uint8Array([
-        FAST_SCATTER_SHAPE_CODES.circle,
-        FAST_SCATTER_SHAPE_CODES.pin,
-      ]),
-      size: new Float32Array([4, 10]),
-      sourceIndex: new Uint32Array([1, 0]),
-      y: {
-        y: new Float64Array([0.5, 0.75]),
-        z: new Float64Array([0.25, Number.NaN]),
-      },
-    },
+    columns: markerColumns,
     spec: {
       plots: [
         { id: 'plot-y', label: 'Y', yKey: 'y' },
@@ -672,6 +703,10 @@ assert.ok(
   'pin marker should align to the visual center to the right of the data anchor',
 );
 const firstMarkerX = firstMarker?.line.xCssPx;
+// Both names of the rotation place the marker.
+const { rotation: markerRotation, ...unrotatedColumns } = markerColumns;
+markerPlot.update({ columns: { ...unrotatedColumns, rotationRadians: markerRotation } });
+assert.equal(markerPlot.commands.getOverlays().find((overlay) => overlay.kind === 'point-marker')?.line.xCssPx, firstMarkerX);
 markerPlot.commands.setViewport(
   {
     x: { max: 0.5, min: 0 },

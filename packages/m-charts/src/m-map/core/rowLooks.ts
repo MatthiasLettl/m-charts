@@ -112,6 +112,45 @@ export class RowLooks {
     return color;
   }
 
+  /** Color and style of points for the GPU, one after the other. */
+  writePoints(rows: Uint32Array, start: number, count: number, out: Uint32Array): void {
+    this.writeColors(rows, start, count, out);
+    this.writePointStyles(rows, start, count, out);
+  }
+
+  /** Large tables mostly have one source of colors, which needs no look at the other ones for every row. */
+  private writeColors(rows: Uint32Array, start: number, count: number, out: Uint32Array): void {
+    const { colors, opacities, ownColors, rowOpacity, series } = this;
+    if (rowOpacity === undefined && ownColors === undefined) {
+      if (series === undefined) for (let index = 0; index < count; index += 1) out[index * 2] = colors[0]!;
+      else for (let index = 0; index < count; index += 1) out[index * 2] = colors[series[rows[start + index]!]!]!;
+      return;
+    }
+    if (rowOpacity === undefined && series === undefined && ownColors instanceof Uint32Array) {
+      const alphas = Uint32Array.from({ length: 256 }, (_, alpha) => Math.round(alpha * opacities[0]!) << 24);
+      for (let index = 0; index < count; index += 1) {
+        const own = ownColors[rows[start + index]!]!;
+        out[index * 2] = (own & 255) === 0 ? colors[0]! : own >>> 24 | own >>> 8 & 0xff00 | (own & 0xff00) << 8 | alphas[own & 255]!;
+      }
+      return;
+    }
+    for (let index = 0; index < count; index += 1) out[index * 2] = this.getColor(rows[start + index]!);
+  }
+
+  private writePointStyles(rows: Uint32Array, start: number, count: number, out: Uint32Array): void {
+    const { angles, pointStyle, rotation, shape, shapes, size, sizes } = this;
+    if (pointStyle !== undefined) {
+      for (let index = 0; index < count; index += 1) out[index * 2 + 1] = pointStyle;
+    } else if (sizes instanceof Float32Array && angles === undefined && rotation === undefined && shapes === undefined) {
+      for (let index = 0; index < count; index += 1) {
+        const own = sizes[rows[start + index]!]!;
+        out[index * 2 + 1] = packPointStyle(own > 0 ? own : size, shape, 0, false);
+      }
+    } else {
+      for (let index = 0; index < count; index += 1) out[index * 2 + 1] = this.getPointStyle(rows[start + index]!);
+    }
+  }
+
   /** Radius of a point in CSS pixels. */
   getRadius(row: number): number {
     const own = this.sizes?.[row] ?? 0;

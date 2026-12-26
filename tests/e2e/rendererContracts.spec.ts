@@ -13,7 +13,7 @@ test.beforeEach(async ({ page }) => {
   errors.set(page, messages);
   page.on('pageerror', (error) => messages.push(error.message));
   page.on('console', (message) => {
-    if (message.type() === 'error' || /INVALID_OPERATION|INVALID_VALUE|GPUValidationError/.test(message.text())) messages.push(message.text());
+    if (message.type() === 'error' || /INVALID_OPERATION|INVALID_VALUE|GPUValidationError|Invalid CommandBuffer/.test(message.text())) messages.push(message.text());
   });
   await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
 });
@@ -326,8 +326,9 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
           const api = await import(fixture);
           return api[{ scatter: 'exerciseScatter', parallel: 'exerciseParallel', histogram: 'exerciseHistogram' }[chart]](renderer, backend);
         }, { fixture, renderer, preference, chart });
+        // Scatter plots count without WebAssembly, whatever was asked for.
         if (chart === 'scatter') expect(result).toEqual({
-          backend, changes: [0.75], value: 0.75, changed: true, selection: [1, 2], total: 2,
+          backend: 'typescript', changes: [0.75], value: 0.75, changed: true, selection: [1, 2], total: 2,
         });
         if (chart === 'histogram') expect(result).toEqual({
           backend, initial: 4, filtered: 2, color: 0xff0000ff, hoverColor: 0xff0000ff, restored: 4, hover: null,
@@ -402,10 +403,10 @@ for (const grow of [false, true]) {
       (await import(fixture)).measureWebglStream(grow), { fixture, grow });
     expect(result.total).toBe(3_072);
     expect(result.equal).toBe(true);
-    // 25 bytes per row including one Y series. Geometric reallocation can
-    // revisit a prefix, but never once per batch.
-    expect(result.uploaded).toBeGreaterThanOrEqual(25 * result.total);
-    expect(result.uploaded).toBeLessThan(25 * result.total * (grow ? 3 : 1.1));
+    // 12 bytes per row: X, one Y series and the color. Equal sizes take none.
+    // Geometric reallocation can revisit a prefix, but never once per batch.
+    expect(result.uploaded).toBeGreaterThanOrEqual(12 * result.total);
+    expect(result.uploaded).toBeLessThan(12 * result.total * (grow ? 3 : 1.1));
   });
 }
 
@@ -443,8 +444,19 @@ test('fixed WebGL2 factories keep TypeScript defaults, neutral factories opt int
     }
     return { backends, legacy, selection };
   }, fixture);
-  expect(result).toEqual({ backends: Array(3).fill('rust-wasm'), legacy: 0, selection: [1, 2] });
+  expect(result).toEqual({ backends: ['typescript', 'rust-wasm', 'rust-wasm'], legacy: 0, selection: [1, 2] });
 });
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} scatter plots select the rows of the current view while they still count`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).selectWhileCounting(renderer), { fixture, renderer });
+    expect(result).toEqual({
+      bubbles: true, early: null, external: [0, 0, 0], filtered: { count: expect.any(Number), same: true }, hidden: true, zoomed: { count: expect.any(Number), same: true },
+    });
+    expect(result.filtered.count).toBeGreaterThan(400_000);
+  });
+}
 
 test('disposing WebGL2 plots releases outstanding GPU timer queries', async ({ page }) => {
   const result = await page.evaluate(async (url) => {
@@ -614,21 +626,32 @@ test('WebGL2 parallel switches to hybrid density above the direct limit and keep
     };
     getDensityDiagnostics(): { densityVisible: boolean; lastAggregationPairCount: number; renderMode: string };
   };
-  const mount = (options: { rows: number; directSegmentLimit?: number; withoutFloatBlend?: boolean }) => page.evaluate(
+  const mount = (options: { rows: number; clientView?: boolean; directSegmentLimit?: number; missingExtension?: string }) => page.evaluate(
     async ({ fixture, options }) => (await import(fixture)).mountDensityParallel('webgl2', options), { fixture, options });
   const dispose = () => page.evaluate(() => (window as unknown as { densityParallel: { dispose(): void } }).densityParallel.dispose());
   // 4 adjacent pairs: a 40,000-segment limit draws up to 10,000 rows directly.
   const below = await mount({ rows: 10_000, directSegmentLimit: 40_000 });
   expect(below.diagnostics).toMatchObject({ renderer: 'webgl2', renderMode: 'direct', densityVisible: false });
   await dispose();
-  // A context without float blending never fails to render: it draws directly.
-  const fallback = await mount({ rows: 12_000, directSegmentLimit: 40_000, withoutFloatBlend: true });
-  expect(fallback.density).toMatchObject({ renderMode: 'direct', densityFallbackReason: expect.stringMatching(/EXT_float_blend/) });
+  // Many phones cannot blend 32-bit floats, which the density does not need.
+  const phone = await mount({ rows: 12_000, directSegmentLimit: 40_000, missingExtension: 'EXT_float_blend' });
+  expect(phone.density).toMatchObject({ renderMode: 'hybrid', densityVisible: true });
+  await dispose();
+  // A context without float textures to draw to never fails to render: it draws directly.
+  const fallback = await mount({ rows: 12_000, clientView: true, directSegmentLimit: 40_000, missingExtension: 'EXT_color_buffer_float' });
+  expect(fallback.density).toMatchObject({ renderMode: 'direct', densityFallbackReason: expect.stringMatching(/EXT_color_buffer_float/) });
+  // Hiding every row leaves an empty picture.
+  await page.evaluate(async (fixture) => (await import(fixture)).hideDensityParallelRows(), fixture);
+  const empty = await page.screenshot({ clip: fallback.box });
+  expect(await page.evaluate(async ({ fixture, png }) => (await import(fixture)).comparePngs(png, png),
+    { fixture, png: empty.toString('base64') })).toMatchObject({ painted: 0 });
   await dispose();
 
   const { box, diagnostics, density } = await mount({ rows: 12_000, directSegmentLimit: 40_000 });
-  expect(diagnostics).toMatchObject({ renderer: 'webgl2', renderMode: 'hybrid', densityVisible: true, binCount: 4 * 259 ** 2 });
-  expect(density).toMatchObject({ binResolution: 256, directRecordCount: 10_000, representativeRecordCount: 12_000 });
+  // One bin per row of pixels along the axis, which takes up 88% of the height, and three for other values.
+  const binResolution = Math.round(box.height * 0.88);
+  expect(diagnostics).toMatchObject({ renderer: 'webgl2', renderMode: 'hybrid', densityVisible: true, binCount: 4 * (binResolution + 3) ** 2 });
+  expect(density).toMatchObject({ binResolution, directRecordCount: 10_000, representativeRecordCount: 12_000 });
   const before = await page.screenshot({ clip: box });
   // Zooming the first axis re-aggregates only the pair next to it.
   await page.evaluate(async (fixture) => {
@@ -713,6 +736,28 @@ test('WebGL2 parallel density matches the WebGPU density', async ({ page }) => {
   }
 });
 
+test('WebGPU parallel shows no rows of a brush that is cleared at once or shortly after', async ({ page }) => {
+  test.skip(!hardware);
+  await page.evaluate(async (fixture) => { await (await import(fixture)).mountDensityParallel('webgpu', { rows: 60_000 }); }, fixture);
+  for (const delayMs of [0, 20]) {
+    const selected = await page.evaluate(async ({ delayMs, fixture }) => {
+      const { densityParallel: plot } = window as unknown as { densityParallel: {
+        commands: { clearBrushes(): void; commitBrushIntervals(intervals: object): void }; getWebgpuDiagnostics(): { selectedCount: number };
+      } };
+      plot.commands.commitBrushIntervals({ c: { min: 19, max: 25 } });
+      if (delayMs > 0) await new Promise((done) => setTimeout(done, delayMs));
+      const during = plot.getWebgpuDiagnostics().selectedCount;
+      plot.commands.clearBrushes();
+      await new Promise((done) => setTimeout(done, 200));
+      await (await import(fixture)).settleDensityParallel();
+      return { during, after: plot.getWebgpuDiagnostics().selectedCount };
+    }, { delayMs, fixture });
+    expect(selected.after).toBe(0);
+    if (delayMs > 0) expect(selected.during).toBeGreaterThan(0);
+  }
+  await page.evaluate(() => (window as unknown as { densityParallel: { dispose(): void } }).densityParallel.dispose());
+});
+
 test('parallel density follows record colors that a client view adds and removes', async ({ page }) => {
   const shots: Record<string, Buffer[]> = {};
   for (const renderer of hardware ? ['webgl2', 'webgpu'] as const : ['webgl2'] as const) {
@@ -728,7 +773,8 @@ test('parallel density follows record colors that a client view adds and removes
     const colors = await page.evaluate(async ({ fixture, png }) => (await import(fixture)).countDensityColors(png),
       { fixture, png: styled.toString('base64') });
     expect(colors.blue).toBeGreaterThan(0.05);
-    expect(colors.orange, `${renderer} keeps 4% opaque records visible`).toBeGreaterThan(0.02);
+    // They show where no opaque records are. Where both meet, the opaque ones have 25 times their weight.
+    expect(colors.orange, `${renderer} keeps 4% opaque records visible`).toBeGreaterThan(0.005);
     expect(colors.green, `${renderer} ignores fully transparent records`).toBe(0);
     shots[renderer] = [plain, styled];
   }
@@ -741,9 +787,9 @@ test('parallel density follows record colors that a client view adds and removes
   }
 });
 
-test('WebGL2 preserves parallel lines across texture rows and uploads only the zoomed axis', async ({ page }) => {
-  const result = await page.evaluate(async (url) => (await import(url)).checkParallelTextureBoundary(), fixture);
-  expect(result).toEqual({ identical: true, moved: true, highlighted: true, columnsUploaded: 1, draws: [2, 4] });
+test('WebGL2 draws the last of many parallel rows like the first and zooms without uploads', async ({ page }) => {
+  const result = await page.evaluate(async (url) => (await import(url)).checkParallelLastRow(), fixture);
+  expect(result).toEqual({ identical: true, moved: true, highlighted: true, uploads: 0 });
 });
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
@@ -908,6 +954,24 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       values: [['a', 'a', 6], ['Second', 'second', 2]],
     });
   });
+
+  for (const look of ['opaque', 'transparent', 'gaps', 'area', 'selected'] as const) {
+    test(`${renderer} prepares the same picture of many ${look} lines as with every segment`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const shots: string[] = [];
+      for (const isReference of [false, true]) {
+        const plot = await page.evaluateHandle(async ({ fixture, renderer, look, isReference }) =>
+          (await import(fixture)).mountManyLines(renderer, look, isReference), { fixture, renderer, look, isReference });
+        shots.push((await page.locator('#host canvas').screenshot()).toString('base64'));
+        await plot.evaluate((instance) => instance.dispose());
+      }
+      const difference = await page.evaluate(async ({ fixture, shots }) => (await import(fixture)).comparePngs(...shots), { fixture, shots });
+      expect(difference.painted).toBeGreaterThan(0.2);
+      // Wide lines have round ends. The selection gives them to every line of the reference, but not to those of a picture.
+      expect(difference.mean).toBeLessThan(look === 'selected' ? 1 : 0.02);
+      expect(difference.strong).toBeLessThan(look === 'selected' ? 0.005 : 0.0002);
+    });
+  }
 
   test(`${renderer} line plot draws colors, gaps, dashes and areas where the data is`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);

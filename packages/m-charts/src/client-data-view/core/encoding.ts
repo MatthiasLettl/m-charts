@@ -1,5 +1,7 @@
-import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
+import { createBlockReader, createRowReader, isNumberArray } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
+import { getFieldDecoding, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
+import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
 
 export interface ClientAxisEncoding {
   kind: ClientDataFieldKind;
@@ -11,51 +13,84 @@ export interface ClientAxisEncoding {
   encodedOffset?: number;
   domain?: { min: number; max: number };
 }
-const sources = new WeakMap<object, ArrayLike<number>>();
-
-/** Decode display coordinates once; retain the original column for a no-op projection. */
+/** Decode display coordinates when they are read; retain the original column for a no-op projection. */
 export function decodeClientField(values: ArrayLike<ClientDataValue>, encoding?: ClientAxisEncoding, lazy = false): ClientDataField {
   const kind = encoding?.kind ?? 'numeric';
   if (kind === 'numeric' && encoding?.encodedScale === undefined && encoding?.encodedOffset === undefined) return { kind, values };
-  const categories = new Map(encoding?.categories?.map((c) => [c.encoded, c.value]));
-  const origin = encoding?.datetimeOriginNs === undefined ? null : BigInt(encoding.datetimeOriginNs);
-  const compactRead = (values as { __parallelCompactGetValue?: (index: number) => number }).__parallelCompactGetValue;
-  const decode = (row: number): ClientDataValue => {
-    const value = compactRead === undefined ? values[row] : compactRead(row);
-    if (value == null || typeof value === 'number' && !Number.isFinite(value)) return null;
-    if (kind === 'boolean') return value === true || value === 1 ? true : value === false || value === 0 ? false : null;
-    if (kind === 'categorical') {
-      return typeof value === 'number' && encoding?.categories !== undefined ? categories.get(value) ?? null : value;
-    }
-    if (kind === 'datetime-ns') {
-      // The encoded values are all there is without an exact one.
-      const exact = encoding?.epochNsValues?.[row];
-      if (exact) return datetimeBigInt(exact);
-      if (typeof value === 'number' && origin !== null) return origin + BigInt(Math.round(value * (encoding?.encodedScaleMs ?? 1) * 1_000_000));
-      return datetimeBigInt(value);
-    }
-    const numeric = finiteNumeric(value);
-    return numeric === null ? null : numeric * (encoding?.encodedScale ?? 1) + (encoding?.encodedOffset ?? 0);
-  };
+  const decoding = createDecoding(values, kind, encoding);
+  const { decode, readSource } = decoding;
+  if (!lazy) {
+    // Filters read the numbers behind a field. Its own values can take many times their memory, so they wait for an application that wants them.
+    let decoded: readonly ClientDataValue[] | undefined;
+    const field: ClientDataField = {
+      kind,
+      get values() { return decoded ??= Array.from({ length: values.length }, (_, row) => decode(readSource(row), row)); },
+    };
+    setFieldDecoding(field, decoding);
+    return field;
+  }
   // Compact parallel columns can describe tens of millions of rows. Decode
   // semantics on access; an untouched view must not allocate boxed columns.
-  const decoded: ArrayLike<ClientDataValue> = lazy ? new Proxy({ length: values.length }, {
+  const decoded: ArrayLike<ClientDataValue> = new Proxy({ length: values.length }, {
     get(target, property) {
       if (property === 'length') return target.length;
       if (typeof property !== 'string') return undefined;
       const row = Number(property);
-      return Number.isInteger(row) && row >= 0 && row < target.length && String(row) === property ? decode(row) : undefined;
+      return Number.isInteger(row) && row >= 0 && row < target.length && String(row) === property ? decode(readSource(row), row) : undefined;
     },
-  }) : Array.from({ length: values.length }, (_, row) => decode(row));
-  // Encoded chart columns use numbers; semantic raw string arrays have no
-  // reusable numeric representation and must be encoded on projection.
-  if (ArrayBuffer.isView(values) || Array.from({ length: Math.min(values.length, 1) }, (_, i) => values[i]).every((v) => typeof v === 'number')) {
-    sources.set(decoded, values as ArrayLike<number>);
-  }
+  });
+  setFieldDecoding(decoded, decoding);
   return { kind, values: decoded };
 }
+
+function createDecoding(values: ArrayLike<ClientDataValue>, kind: ClientDataFieldKind, encoding: ClientAxisEncoding | undefined): FieldDecoding {
+  const categories = new Map(encoding?.categories?.map((c) => [c.encoded, c.value]));
+  const origin = encoding?.datetimeOriginNs === undefined ? null : BigInt(encoding.datetimeOriginNs);
+  const compactRead = (values as { __parallelCompactGetValue?: (index: number) => number }).__parallelCompactGetValue;
+  const readSource = compactRead ?? ((row: number) => values[row]);
+  const { encodedOffset = 0, encodedScale = 1, encodedScaleMs = 1, epochNsValues } = encoding ?? {};
+  const isNumbers = compactRead !== undefined || isNumberArray(values);
+  const read = compactRead === undefined ? createBlockReader(values) : createRowReader(compactRead);
+  const hasOwnTimes = kind === 'datetime-ns' && Boolean(epochNsValues?.length);
+  const convert = kind === 'numeric' ? (value: number) => value * encodedScale + encodedOffset
+    : kind === 'datetime-ns' && isNumbers && origin !== null && !hasOwnTimes
+      ? (value: number) => Math.round(value * encodedScaleMs * 1_000_000) : null;
+  return {
+    hasOwnTimes,
+    length: values.length,
+    numbers: convert && { convert, isFalling: (kind === 'numeric' ? encodedScale : encodedScaleMs) < 0, read },
+    origin: origin ?? undefined,
+    readSource,
+    source: values,
+    // Encoded chart columns use numbers; semantic raw string arrays have no
+    // reusable numeric representation and must be encoded on projection.
+    sourceNumbers: ArrayBuffer.isView(values) || values.length === 0 || typeof values[0] === 'number' ? values as ArrayLike<number> : undefined,
+    decode(value, row) {
+      if (value == null || typeof value === 'number' && !Number.isFinite(value)) return null;
+      if (kind === 'boolean') return value === true || value === 1 ? true : value === false || value === 0 ? false : null;
+      if (kind === 'categorical') {
+        return typeof value === 'number' && encoding?.categories !== undefined ? categories.get(value) ?? null : value;
+      }
+      if (kind === 'datetime-ns') {
+        // The encoded values are all there is without an exact one.
+        const exact = epochNsValues?.[row];
+        if (exact) return datetimeBigInt(exact);
+        if (typeof value === 'number' && origin !== null) return origin + BigInt(Math.round(value * encodedScaleMs * 1_000_000));
+        return datetimeBigInt(value);
+      }
+      const numeric = finiteNumeric(value);
+      return numeric === null ? null : numeric * encodedScale + encodedOffset;
+    },
+  };
+}
+
 export function originalClientValues(field: ClientDataField): ArrayLike<number> | undefined {
-  return sources.get(field.values);
+  return getFieldDecoding(field)?.sourceNumbers;
+}
+
+/** Whether a field shows a column as it is. Reads its own values last, as that can decode all of them. */
+export function isClientSource(field: ClientDataField, source: ArrayLike<ClientDataValue>): boolean {
+  return originalClientValues(field) === source || field.values === source;
 }
 
 export function projectClientField(field: ClientDataField, source: ArrayLike<ClientDataValue>, encoding?: ClientAxisEncoding): {
@@ -63,7 +98,7 @@ export function projectClientField(field: ClientDataField, source: ArrayLike<Cli
   encoding: ClientAxisEncoding;
   changed: boolean;
 } {
-  if (field.values === source || originalClientValues(field) === source) {
+  if (isClientSource(field, source)) {
     return { values: source as ArrayLike<number>, encoding: encoding ?? { kind: field.kind }, changed: false };
   }
   if (field.kind === 'numeric' && (field.values instanceof Float64Array || field.values instanceof Float32Array || field.values instanceof Uint32Array || field.values instanceof Uint16Array || field.values instanceof Uint8Array)) {
@@ -75,6 +110,7 @@ export function projectClientField(field: ClientDataField, source: ArrayLike<Cli
     ? [{ encoded: 0, label: 'False', value: false }, { encoded: 1, label: 'True', value: true }]
     : field.kind === 'categorical' ? [...(encoding?.kind === 'categorical' ? encoding.categories ?? [] : [])] : undefined;
   const categoryCodes = new Map(categories?.map((c) => [`${typeof c.value}:${c.value}`, c.encoded]));
+  const knownCodes = new Map<ClientDataValue, number>();
   let nextCode = categories?.reduce((max, c) => Math.max(max, c.encoded + 1), 0) ?? 0;
   const values = new Float64Array(field.values.length);
   let min = Infinity; let max = -Infinity;
@@ -87,9 +123,13 @@ export function projectClientField(field: ClientDataField, source: ArrayLike<Cli
     const value = field.values[row];
     let numeric = finiteNumeric(value) ?? NaN;
     if (field.kind === 'categorical' && value != null) {
-      const key = `${typeof value}:${value}`;
-      let code = categoryCodes.get(key);
-      if (code === undefined) { code = nextCode++; categoryCodes.set(key, code); categories!.push({ encoded: code, label: String(value), value: value as string | number | boolean }); }
+      let code = knownCodes.get(value);
+      if (code === undefined) {
+        const key = `${typeof value}:${value}`;
+        code = categoryCodes.get(key);
+        if (code === undefined) { code = nextCode++; categoryCodes.set(key, code); categories!.push({ encoded: code, label: String(value), value: value as string | number | boolean }); }
+        if (knownCodes.size < 65_536) knownCodes.set(value, code);
+      }
       numeric = code;
     }
     if (field.kind === 'boolean') numeric = value === true || value === 1 ? 1 : value === false || value === 0 ? 0 : NaN;

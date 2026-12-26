@@ -25,7 +25,7 @@ import { useLabParam } from './useLabParam.ts';
 import { isMemoryError, useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
 
 const FIRST = 1_000_000;
-const LARGE = ['5000000', '1000000', '10000000'] as const;
+const LARGE = ['5000000', '1000000', '10000000', '25000000'] as const;
 const SMALL = ['1000000', '200000', '5000000'] as const;
 /** Without a graphics card. */
 const SMALLEST = ['200000', '1000000'] as const;

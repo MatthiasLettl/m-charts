@@ -1,4 +1,7 @@
-/** Numbers from 0 to 1, the same ones for the same seed. */
+/**
+ * Numbers from 0 to 1, the same ones for the same seed. This is Mulberry32 by Tommy Ettinger, which is in the public domain:
+ * https://gist.github.com/tommyettinger/46a874533244883189143505d203312c
+ */
 export function createRandom(seed: number): () => number {
   let state = seed | 0;
   return () => {

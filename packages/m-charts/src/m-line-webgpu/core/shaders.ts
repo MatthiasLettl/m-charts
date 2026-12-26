@@ -4,6 +4,8 @@ struct Uniforms {
   canvas: vec2f,
   opacity: f32,
   baseline: f32,
+  // Scale and place of a prepared picture.
+  transform: vec4f,
   steps: i32,
 }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -27,6 +29,10 @@ struct LineOutput {
 
 const HIDDEN = vec4f(2.0, 2.0, 2.0, 1.0);
 
+fn toCanvas(point: vec2f) -> vec2f {
+  return point * uniforms.transform.xy + uniforms.transform.zw;
+}
+
 fn toClip(pixel: vec2f, style: u32, layer: f32) -> vec4f {
   let depth = 1.0 - (f32(style >> 16u) + 1.0) / 65537.0;
   return vec4f(
@@ -42,7 +48,8 @@ fn toClip(pixel: vec2f, style: u32, layer: f32) -> vec4f {
     return output;
   }
   let dash = (point.style >> 13u) & 7u;
-  let delta = point.end - point.start;
+  let start = toCanvas(point.start);
+  let delta = toCanvas(point.end) - start;
   let len = length(delta);
   let along = select(vec2f(1.0, 0.0), delta / max(len, 1e-20), len > 0.0);
   let radius = width * 0.5;
@@ -57,7 +64,7 @@ fn toClip(pixel: vec2f, style: u32, layer: f32) -> vec4f {
     select(corner.x * radius, len - corner.x * radius, isEnd),
     select(-1.0, 1.0, vertex % 2u == 0u) * corner.y * radius,
   );
-  let pixel = point.start + along * position.x + vec2f(-along.y, along.x) * position.y;
+  let pixel = start + along * position.x + vec2f(-along.y, along.x) * position.y;
   output.clip = toClip(pixel, point.style, 0.0);
   output.color = point.color;
   output.position = position;
@@ -69,6 +76,11 @@ fn toClip(pixel: vec2f, style: u32, layer: f32) -> vec4f {
 fn beyond(at: f32, center: f32, size: f32, period: f32) -> f32 {
   let shifted = at - center + period * 0.5;
   return abs(shifted - period * floor(shifted / period) - period * 0.5) - size * 0.5;
+}
+
+// Solid lines do without \`discard\`, which keeps some GPUs from skipping hidden pixels early.
+@fragment fn solidFragment(input: LineOutput) -> @location(0) vec4f {
+  return vec4f(input.color.rgb, input.color.a * uniforms.opacity);
 }
 
 @fragment fn lineFragment(input: LineOutput) -> @location(0) vec4f {
@@ -104,15 +116,17 @@ struct AreaOutput {
     return output;
   }
   let edge = uniforms.baseline;
-  let above = point.start.y - edge;
-  let below = point.end.y - edge;
+  let start = toCanvas(point.start);
+  let end = toCanvas(point.end);
+  let above = start.y - edge;
+  let below = end.y - edge;
   let crosses = above * below < 0.0;
-  let crossing = mix(point.start, point.end, select(0.0, above / (above - below), crosses));
-  let startEdge = vec2f(point.start.x, edge);
-  let endEdge = vec2f(point.end.x, edge);
-  let middle = select(point.end, crossing, crosses);
+  let crossing = mix(start, end, select(0.0, above / (above - below), crosses));
+  let startEdge = vec2f(start.x, edge);
+  let endEdge = vec2f(end.x, edge);
+  let middle = select(end, crossing, crosses);
   var corners = array<vec2f, 6>(
-    point.start, startEdge, middle, middle, select(startEdge, endEdge, crosses), select(endEdge, point.end, crosses),
+    start, startEdge, middle, middle, select(startEdge, endEdge, crosses), select(endEdge, end, crosses),
   );
   output.clip = toClip(corners[vertex], point.style, 0.5);
   output.color = point.color;

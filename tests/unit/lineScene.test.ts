@@ -21,8 +21,8 @@ function createScene(columns: Partial<LineColumns> & Pick<LineColumns, 'x' | 'y'
 }
 
 /** Runs of connected points as [x, y] in data coordinates, and what they look like. */
-function readLines({ draws, points }: LineFrame, kind: 'line' | 'mark' = 'line', viewport = { x: range(0, 10), y: range(0, 10) }) {
-  return draws.filter((draw) => draw.kind === kind).flatMap(({ count, first, scissor }) => {
+function readLines({ draws }: LineFrame, kind: 'line' | 'mark' = 'line', viewport = { x: range(0, 10), y: range(0, 10) }) {
+  return draws.filter((draw) => draw.kind === kind).flatMap(({ count, first, points, scissor }) => {
     const lines: { color: number; points: number[][]; style: number }[] = [];
     let open: (typeof lines)[number] | null = null;
     for (let point = first; point < first + count; point += 1) {
@@ -73,8 +73,7 @@ function readLines({ draws, points }: LineFrame, kind: 'line' | 'mark' = 'line',
     color: Uint32Array.of(0, 0xff0000ff, 0), opacity: Float32Array.of(1, 0.5, 1),
     width: Float32Array.of(0, 4, 0), x: Float64Array.of(1, 2, 3), y: { a: Float64Array.of(1, 1, 1) },
   });
-  const { draws, points } = scene.getFrame();
-  const { first } = draws.find(({ kind }) => kind === 'line')!;
+  const { first, points } = scene.getFrame().draws.find(({ kind }) => kind === 'line')!;
   const line = packLineColor(DEFAULT_LINE_COLORS[0]!);
   assert.deepEqual([0, 1].map((point) => points.words[(first + point) * 5 + 2]), [line, packLineColor([255, 0, 0, 255], 0.5)]);
   assert.deepEqual([0, 1].map((point) => (points.words[(first + point) * 5 + 3]! & 8191) / 32), [1.5, 4]);
@@ -93,15 +92,14 @@ function readLines({ draws, points }: LineFrame, kind: 'line' | 'mark' = 'line',
   const frame = scene.getFrame();
   const [line, ...rest] = readLines(frame);
   assert.equal(rest.length, 0);
-  assert.ok(frame.points.count < 4 * 1_000 + 10, `${frame.points.count} points`);
+  assert.ok(scene.pointCount < 4 * 1_000 + 10, `${scene.pointCount} points`);
   assert.equal(Math.max(...line!.points.map(([, y]) => y!)), 9);
   assert.equal(Math.min(...line!.points.map(([, y]) => y!)), 1);
   for (let point = 1; point < line!.points.length; point += 1) {
     assert.ok(line!.points[point]![0]! >= line!.points[point - 1]![0]!, 'A line goes from left to right.');
   }
   // The extremes of any pixel column are the ones of its rows.
-  const { floats } = frame.points;
-  const { count: drawn, first, scissor } = frame.draws.find(({ kind }) => kind === 'line')!;
+  const { count: drawn, first, points: { floats }, scissor } = frame.draws.find(({ kind }) => kind === 'line')!;
   for (const column of [100, 333, 700]) {
     const inColumn = Array.from({ length: drawn }, (_, point) => first + point)
       .filter((point) => Math.floor(floats[point * 5]! - scissor.x) === column).map((point) => floats[point * 5 + 1]!);
@@ -139,7 +137,8 @@ function readLines({ draws, points }: LineFrame, kind: 'line' | 'mark' = 'line',
     x: Float64Array.from({ length: count }, (_, row) => row % rowCount / rowCount * 10), y: { a: new Float64Array(count).map((_, row) => row % 7) },
   });
   scene.resize(1_500, 400, 1_500);
-  assert.ok(scene.getFrame().points.count < 1_510_000, `${scene.pointCount} points`);
+  scene.getFrame();
+  assert.ok(scene.pointCount < 1_510_000, `${scene.pointCount} points`);
 }
 
 // Gaps and cut lines count as well.
@@ -151,10 +150,11 @@ for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN
     x: Float64Array.from({ length: count }, (_, row) => row % rowCount / rowCount * 10), y: { a: Float64Array.from({ length: count }, (_, row) => value(row)) },
   });
   scene.resize(1_500, 400, 1_500);
-  assert.ok(scene.getFrame().points.count < 1_650_000, `${name}: ${scene.pointCount} points`);
+  scene.getFrame();
+  assert.ok(scene.pointCount < 1_650_000, `${name}: ${scene.pointCount} points`);
 }
 
-// Thousands of selected lines get fewer pixel columns instead of more points.
+// Thousands of selected lines get wider pixel columns instead of more points. The lines behind them stay as they are.
 {
   const [seriesCount, rowCount] = [10_000, 256];
   const count = seriesCount * rowCount;
@@ -162,7 +162,8 @@ for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN
     series: Uint16Array.from({ length: count }, (_, row) => row / rowCount),
     x: Float64Array.from({ length: count }, (_, row) => row % rowCount / rowCount * 10), y: { a: Float64Array.from({ length: count }, (_, row) => [4, 8, 2, 6][row % 4]!) },
   }, { selectedSourceIndices: Uint32Array.from({ length: count }, (_, row) => row) });
-  assert.ok(scene.getFrame().points.count < 1_650_000, `${scene.pointCount} points`);
+  scene.getFrame();
+  assert.ok(scene.pointCount < 2_400_000, `${scene.pointCount} points`);
 }
 
 // Several rows at the end of the view keep their peak.
@@ -357,8 +358,7 @@ for (const [inside, expected] of [[0.05, [0, 1]], [10.1, [0]]] as const) {
   });
   const phases = [1024, 1025, 1026].map((min) => {
     scene.update({ viewport: { x: range(min, min + 100), yByPlot: { p: range(0, 10) } } });
-    const { draws, points } = scene.getFrame();
-    const { count: pointCount, first, scissor } = draws.find(({ kind }) => kind === 'line')!;
+    const { count: pointCount, first, points, scissor } = scene.getFrame().draws.find(({ kind }) => kind === 'line')!;
     const at = Array.from({ length: pointCount }, (_, point) => first + point)
       .find((point) => Math.abs((points.floats[point * 5]! - scissor.x) / scissor.width * 100 + min - 1030) < 0.01)!;
     return points.floats[at * 5 + 4]!;
@@ -375,8 +375,7 @@ for (const [inside, expected] of [[0.05, [0, 1]], [10.1, [0]]] as const) {
   });
   const phases = [0, 0.1].map((min) => {
     scene.update({ viewport: { x: range(min, min + 5), yByPlot: { p: range(0, 10) } } });
-    const { draws, points } = scene.getFrame();
-    const { first, scissor } = draws.find(({ kind }) => kind === 'line')!;
+    const { first, points, scissor } = scene.getFrame().draws.find(({ kind }) => kind === 'line')!;
     // Phase that the axis had at 0, since the first drawn row changes.
     const px = points.floats[first * 5]! - scissor.x + min / 5 * scissor.width;
     return ((points.floats[first * 5 + 4]! - px) % 24 + 24) % 24;
@@ -399,9 +398,8 @@ for (const [inside, expected] of [[0.05, [0, 1]], [10.1, [0]]] as const) {
   });
   const [before, after] = [1.9, 3.9].map((min) => {
     scene.update({ viewport: { x: range(min, min + 5), yByPlot: { p: range(0, 10) } } });
-    const { draws, points } = scene.getFrame();
-    const last = draws.find(({ kind }) => kind === 'line')!;
-    return points.floats[(last.first + last.count - 2) * 5 + 4]!;
+    const last = scene.getFrame().draws.find(({ kind }) => kind === 'line')!;
+    return last.points.floats[(last.first + last.count - 2) * 5 + 4]!;
   });
   assert.ok(Math.abs(before! - after!) < 0.01);
 }
@@ -434,6 +432,23 @@ for (const next of [Float64Array.of(1, 2, 3, 4), Float64Array.of(1, 2, 4, 3)]) {
   // Values on the edge of an area still need some height.
   const flat = calculateLineDomain({ ids: toIds(2), x: Float64Array.of(1, 2), y: { a: Float64Array.of(0, 0) } }, spec, { areaBaseline: 0 });
   assert.ok(flat.yByPlot.p!.max > 0 && flat.yByPlot.p!.min === 0);
+}
+
+// Pictures of a subplot go with it.
+{
+  const x = Float64Array.from({ length: 40_000 }, (_, row) => row / 4_000);
+  const plots = ['p', 'q', 'r'].map((id) => ({ id, label: id, yKey: 'a' }));
+  const scene = createScene({ x, y: { a: x } }, { spec: { plots, xLabel: 'X' } });
+  // Too many points for a single frame.
+  Object.assign(scene, { countPoints: () => Infinity });
+  const { pictures } = scene as unknown as { pictures: ReadonlyMap<string, unknown> };
+  for (let count = 3; count > 0; count -= 1) {
+    const spec = resolveLineSpec({ plots: plots.slice(0, count), xLabel: 'X' });
+    scene.update({ selectedSourceIndices: Uint32Array.of(7, 8), spec, viewport: { x: range(0, 10), yByPlot: { p: range(0, 10), q: range(0, 10), r: range(0, 10) } } });
+    assert.ok(pictures.size <= count * 2);
+    scene.getFrame();
+    assert.equal(pictures.size, count * 2);
+  }
 }
 
 assert.throws(() => createScene({ x: Float64Array.of(1), y: {} }), /needs the column "a"/u);

@@ -1,3 +1,4 @@
+import { mixBits } from '../../plot-engine/core/mixBits.js';
 import type { MapPositions } from './mercator.js';
 
 /** Rows per block. Looking at a block costs about as much as looking at one row. */
@@ -6,17 +7,111 @@ export const BLOCK_ROWS = 64;
 /** Bounds of every `BLOCK_ROWS` rows: smallest X, largest X, smallest Y, largest Y. */
 export type Blocks = Uint32Array;
 
+/** Blocks with common bounds, so that a search can skip most of them at once. */
+const GROUP_BLOCKS = 64;
+
+/** The coarsest sample has every 64th row, or fewer when that would still be too many for a frame. */
+const MIN_SAMPLE_STEPS = 6;
+const MAX_SAMPLE_ROWS = 400_000;
+/** How often the coarsest sample leaves out every second row. */
+export const getSampleSteps = (rows: number): number => Math.max(MIN_SAMPLE_STEPS, Math.ceil(Math.log2(rows / MAX_SAMPLE_ROWS)));
+/** Bits of a square that choose its part of the first pass. */
+const PART_BITS = 11;
+const PARTS = 2 ** PART_BITS;
+const REST_BITS = 32 - PART_BITS;
+const DIGIT = 2048;
+const DIGIT_BITS = 11;
+/** Rows of one step, less than a millisecond. */
+const STEP_ROWS = 131_072;
+
+export interface SampledOrder {
+  readonly blocks: Blocks;
+  readonly length: number;
+  /** Rows by position in the order. Has room for as many rows as the positions. */
+  readonly order: Uint32Array;
+  /** Where each finer sample starts. */
+  readonly starts: readonly number[];
+}
+
 /**
- * Rows with a position, close ones next to each other. The view and the pointer
- * then only touch a few runs of rows, however the table is sorted. Rows of the
- * same small square stay in the order of the table.
+ * Sorts the rows with a position by squares along a Z curve, so that close ones
+ * are next to each other, and rows of the same small square stay in the order
+ * of the table. Then it puts the coarsest sample first, followed by the rows
+ * that each finer one adds. Of every two rows one is part of the next coarser
+ * sample. Stops often, so that the page can work in between.
+ *
+ * The first pass moves the positions together with the rows, so everything
+ * after it only touches a small part of the memory at a time.
  */
-export function createSpatialOrder({ count, valid, x, y }: MapPositions): Uint32Array {
-  let [minX, minY, maxX, maxY] = [0xffff_ffff, 0xffff_ffff, 0, 0];
-  let total = 0;
-  const has = (row: number) => valid === null || (valid[row >>> 5]! >>> (row & 31) & 1) === 1;
-  for (let row = 0; row < count; row += 1) {
-    if (!has(row)) continue;
+export function* createSampledOrder(positions: MapPositions): Generator<undefined, SampledOrder> {
+  const { count } = positions;
+  const range = Float64Array.of(0xffff_ffff, 0, 0xffff_ffff, 0, 0);
+  for (let row = 0; row < count; row += STEP_ROWS) {
+    measureRange(positions, row, Math.min(count, row + STEP_ROWS), range);
+    yield;
+  }
+  const [minX, maxX, minY, maxY, total] = range as unknown as [number, number, number, number, number];
+  const grid: Grid = {
+    minX, minY, shiftX: Math.max(0, 16 - Math.clz32(maxX - minX)), shiftY: Math.max(0, 16 - Math.clz32(maxY - minY)),
+  };
+  const starts = new Uint32Array(PARTS + 1);
+  for (let row = 0; row < count; row += STEP_ROWS) {
+    countParts(positions, grid, row, Math.min(count, row + STEP_ROWS), starts);
+    yield;
+  }
+  let largest = 0;
+  for (let part = 0; part < PARTS; part += 1) {
+    largest = Math.max(largest, starts[part + 1]!);
+    starts[part + 1]! += starts[part]!;
+  }
+  const moved: Places = { rows: new Uint32Array(total), x: new Uint32Array(total), y: new Uint32Array(total) };
+  const next = starts.slice();
+  for (let row = 0; row < count; row += STEP_ROWS) {
+    moveToParts(positions, grid, row, Math.min(count, row + STEP_ROWS), next, moved);
+    yield;
+  }
+  const writer = new SampleWriter(total, positions.x.length);
+  const sorter = new PartSorter(largest);
+  let done = 0;
+  for (let part = 0; part < PARTS; part += 1) {
+    const [start, end] = [starts[part]!, starts[part + 1]!];
+    if (start === end) continue;
+    const places = yield* sorter.sort(moved, grid, start, end);
+    for (let from = start; from < end; from += STEP_ROWS) {
+      const to = Math.min(end, from + STEP_ROWS);
+      writer.add(moved, start, places, from, to);
+      done += to - from;
+      if (done >= STEP_ROWS) {
+        done = 0;
+        yield;
+      }
+    }
+  }
+  return writer.finish();
+}
+
+interface Grid {
+  readonly minX: number;
+  readonly minY: number;
+  readonly shiftX: number;
+  readonly shiftY: number;
+}
+
+/** Rows with their positions. */
+interface Places {
+  readonly rows: Uint32Array;
+  readonly x: Uint32Array;
+  readonly y: Uint32Array;
+}
+
+/** Whether a row has a bit in a mask. Null means that all of them have one. */
+export const hasPosition = (valid: Uint32Array | null, row: number): boolean => valid === null || (valid[row >>> 5]! >>> (row & 31) & 1) === 1;
+
+/** Smallest and largest X and Y, and the number of rows with a position. */
+function measureRange({ valid, x, y }: MapPositions, from: number, to: number, range: Float64Array): void {
+  let [minX, maxX, minY, maxY, total] = range as unknown as [number, number, number, number, number];
+  for (let row = from; row < to; row += 1) {
+    if (!hasPosition(valid, row)) continue;
     total += 1;
     const px = x[row]!;
     const py = y[row]!;
@@ -25,34 +120,178 @@ export function createSpatialOrder({ count, valid, x, y }: MapPositions): Uint32
     if (py < minY) minY = py;
     if (py > maxY) maxY = py;
   }
-  const shiftX = Math.max(0, 16 - Math.clz32(maxX - minX));
-  const shiftY = Math.max(0, 16 - Math.clz32(maxY - minY));
-  // Squares along a Z curve, sorted by their number in two passes of 16 bits.
-  const keys = new Uint32Array(total);
-  let order = new Uint32Array(total);
-  let index = 0;
-  for (let row = 0; row < count; row += 1) {
-    if (!has(row)) continue;
-    keys[index] = spread((x[row]! - minX) >>> shiftX) | spread((y[row]! - minY) >>> shiftY) << 1;
-    order[index] = row;
-    index += 1;
+  range.set([minX, maxX, minY, maxY, total]);
+}
+
+function countParts({ valid, x, y }: MapPositions, { minX, minY, shiftX, shiftY }: Grid, from: number, to: number, starts: Uint32Array): void {
+  for (let row = from; row < to; row += 1) {
+    if (!hasPosition(valid, row)) continue;
+    const square = spread((x[row]! - minX) >>> shiftX) | spread((y[row]! - minY) >>> shiftY) << 1;
+    starts[(square >>> REST_BITS) + 1]! += 1;
   }
-  let sorted = new Uint32Array(total);
-  let sortedKeys = new Uint32Array(total);
-  let currentKeys = keys;
-  for (const bit of [0, 16]) {
-    const starts = new Uint32Array(65_537);
-    for (let position = 0; position < total; position += 1) starts[(currentKeys[position]! >>> bit & 0xffff) + 1]! += 1;
-    for (let code = 0; code < 65_536; code += 1) starts[code + 1]! += starts[code]!;
-    for (let position = 0; position < total; position += 1) {
-      const target = starts[currentKeys[position]! >>> bit & 0xffff]!++;
-      sorted[target] = order[position]!;
-      sortedKeys[target] = currentKeys[position]!;
+}
+
+function moveToParts(
+  { valid, x, y }: MapPositions, { minX, minY, shiftX, shiftY }: Grid, from: number, to: number, next: Uint32Array, out: Places,
+): void {
+  const { rows: outRows, x: outX, y: outY } = out;
+  for (let row = from; row < to; row += 1) {
+    if (!hasPosition(valid, row)) continue;
+    const px = x[row]!;
+    const py = y[row]!;
+    const square = spread((px - minX) >>> shiftX) | spread((py - minY) >>> shiftY) << 1;
+    const target = next[square >>> REST_BITS]!++;
+    outX[target] = px;
+    outY[target] = py;
+    outRows[target] = row;
+  }
+}
+
+/** Sorts one part by the rest of the square, in two passes that keep the order of equal ones. */
+class PartSorter {
+  private keys: Uint32Array;
+  private movedKeys: Uint32Array;
+  private movedPlaces: Uint32Array;
+  private places: Uint32Array;
+  private readonly low = new Uint32Array(DIGIT + 1);
+  private readonly high = new Uint32Array(DIGIT + 1);
+
+  constructor(length: number) {
+    this.keys = new Uint32Array(length);
+    this.movedKeys = new Uint32Array(length);
+    this.movedPlaces = new Uint32Array(length);
+    this.places = new Uint32Array(length);
+  }
+
+  /** Returns places from `start` on in their order. The next call uses the same memory. */
+  * sort(from: Places, grid: Grid, start: number, end: number): Generator<undefined, Uint32Array> {
+    const count = end - start;
+    const { high, low } = this;
+    low.fill(0);
+    high.fill(0);
+    for (const pass of [this.readKeys, this.moveLow, this.moveHigh]) {
+      for (let at = 0; at < count; at += STEP_ROWS) {
+        pass.call(this, at, Math.min(count, at + STEP_ROWS), from, grid, start);
+        if (count > STEP_ROWS) yield;
+      }
+      if (pass !== this.readKeys) continue;
+      for (let digit = 0; digit < DIGIT; digit += 1) {
+        low[digit + 1]! += low[digit]!;
+        high[digit + 1]! += high[digit]!;
+      }
     }
-    [order, sorted] = [sorted, order];
-    [currentKeys, sortedKeys] = [sortedKeys, currentKeys];
+    return this.places;
   }
-  return order;
+
+  private readKeys(from: number, to: number, { x, y }: Places, { minX, minY, shiftX, shiftY }: Grid, start: number): void {
+    const { high, keys, low } = this;
+    for (let index = from; index < to; index += 1) {
+      const square = spread((x[start + index]! - minX) >>> shiftX) | spread((y[start + index]! - minY) >>> shiftY) << 1;
+      const key = square & (1 << REST_BITS) - 1;
+      keys[index] = key;
+      low[(key & DIGIT - 1) + 1]! += 1;
+      high[(key >>> DIGIT_BITS) + 1]! += 1;
+    }
+  }
+
+  private moveLow(from: number, to: number): void {
+    const { keys, low, movedKeys, movedPlaces } = this;
+    for (let index = from; index < to; index += 1) {
+      const key = keys[index]!;
+      const target = low[key & DIGIT - 1]!++;
+      movedKeys[target] = key;
+      movedPlaces[target] = index;
+    }
+  }
+
+  private moveHigh(from: number, to: number): void {
+    const { high, movedKeys, movedPlaces, places } = this;
+    for (let index = from; index < to; index += 1) places[high[movedKeys[index]! >>> DIGIT_BITS]!++] = movedPlaces[index]!;
+  }
+}
+
+/** Puts sorted rows into their samples and measures the blocks of the result. */
+class SampleWriter {
+  private readonly blocks: Blocks;
+  /** Rows of the sorted order that belong together, as every sample has one of every 1, 2, 4, … of them. */
+  private readonly chunk: Places;
+  private readonly chunkRows: number;
+  private index = 0;
+  private readonly next: number[];
+  private readonly order: Uint32Array;
+  private readonly picked: Uint32Array;
+  private readonly sizes: readonly number[];
+  private readonly steps: number;
+
+  constructor(private readonly total: number, capacity: number) {
+    this.steps = getSampleSteps(total);
+    const size = this.chunkRows = 2 ** this.steps;
+    this.chunk = { rows: new Uint32Array(size), x: new Uint32Array(size), y: new Uint32Array(size) };
+    this.picked = new Uint32Array(size);
+    this.order = new Uint32Array(capacity);
+    this.blocks = new Uint32Array(Math.ceil(total / BLOCK_ROWS) * 4);
+    for (let at = 0; at < this.blocks.length; at += 2) this.blocks[at] = 0xffff_ffff;
+    this.sizes = Array.from({ length: this.steps + 2 }, (_, steps) => (steps > this.steps ? 0 : Math.ceil(total / 2 ** steps)));
+    this.next = this.sizes.slice(1);
+  }
+
+  /** The rows at some places of a part that starts at `start`. */
+  add(from: Places, start: number, places: Uint32Array, first: number, end: number): void {
+    const { chunk: { rows, x, y }, chunkRows } = this;
+    let { index } = this;
+    for (let at = first - start; at < end - start; at += 1) {
+      const place = start + places[at]!;
+      const target = index & chunkRows - 1;
+      rows[target] = from.rows[place]!;
+      x[target] = from.x[place]!;
+      y[target] = from.y[place]!;
+      index += 1;
+      if (target === chunkRows - 1) this.writeChunk(index / chunkRows - 1);
+    }
+    this.index = index;
+  }
+
+  finish(): SampledOrder {
+    const { chunkRows, index, sizes, total } = this;
+    for (let position = index - index % chunkRows; position < index; position += 1) {
+      let steps = 0;
+      for (let place = position; steps < this.steps; steps += 1) {
+        const isAlone = (place ^ 1) >= sizes[steps]!;
+        if (!isAlone && (place & 1) !== pickOfTwo(place >>> 1)) break;
+        place >>>= 1;
+      }
+      this.write(position % chunkRows, this.next[steps]!++);
+    }
+    return { blocks: this.blocks, length: total, order: this.order, starts: sizes.slice(0, -1).reverse() };
+  }
+
+  private writeChunk(chunk: number): void {
+    const { chunkRows, next, picked } = this;
+    for (let place = 0; place < chunkRows; place += 1) picked[place] = place;
+    for (let steps = 0, pairs = chunkRows / 2; steps < this.steps; steps += 1, pairs /= 2) {
+      let target = next[steps]!;
+      for (let pair = 0; pair < pairs; pair += 1) {
+        const pick = pickOfTwo(chunk * pairs + pair);
+        this.write(picked[pair * 2 + 1 - pick]!, target);
+        picked[pair] = picked[pair * 2 + pick]!;
+        target += 1;
+      }
+      next[steps] = target;
+    }
+    this.write(picked[0]!, next[this.steps]!++);
+  }
+
+  private write(place: number, target: number): void {
+    const { blocks, chunk: { rows, x, y }, order } = this;
+    order[target] = rows[place]!;
+    const px = x[place]!;
+    const py = y[place]!;
+    const at = (target >>> 6) * 4;
+    if (px < blocks[at]!) blocks[at] = px;
+    if (px > blocks[at + 1]!) blocks[at + 1] = px;
+    if (py < blocks[at + 2]!) blocks[at + 2] = py;
+    if (py > blocks[at + 3]!) blocks[at + 3] = py;
+  }
 }
 
 /**
@@ -61,10 +300,11 @@ export function createSpatialOrder({ count, valid, x, y }: MapPositions): Uint32
  * repeats, such as the way back of a path or every second row of a filter.
  */
 export function pickInGroup(group: number, size: number): number {
-  let bits = Math.imul(group ^ group >>> 16, 0x045d_9f3b);
-  bits = Math.imul(bits ^ bits >>> 16, 0x045d_9f3b);
-  return Math.floor(((bits ^ bits >>> 16) >>> 0) / 2 ** 32 * size);
+  return Math.floor(mixBits(group) / 2 ** 32 * size);
 }
+
+/** The same for groups of two. */
+const pickOfTwo = (group: number): number => mixBits(group) >>> 31;
 
 /** Whether a sample of one row of every `size` rows has this one. */
 export const isInSample = (row: number, size: number): boolean => size === 1 || row % size === pickInGroup(Math.floor(row / size), size);
@@ -80,31 +320,44 @@ function spread(value: number): number {
 
 /** Bounds of the rows of `order`. With `ends` they contain a line from every row to its end. */
 export function createBlocks(
-  { x, y }: MapPositions, order: Uint32Array, count: number,
+  positions: MapPositions, order: Uint32Array, count: number,
   { ends, previous }: {
-    readonly ends?: MapPositions & { readonly isCurved?: boolean };
+    readonly ends?: BlockEnds;
     /** Blocks that are full already. */
     readonly previous?: Blocks;
   } = {},
 ): Blocks {
   const blocks = new Uint32Array(Math.ceil(count / BLOCK_ROWS) * 4);
   if (previous !== undefined) blocks.set(previous);
-  for (let block = (previous?.length ?? 0) / 4; block * 4 < blocks.length; block += 1) {
+  fillBlocks(blocks, positions, order, (previous?.length ?? 0) / 4 * BLOCK_ROWS, count, ends);
+  return blocks;
+}
+
+type BlockEnds = MapPositions & { readonly isCurved?: boolean };
+
+/** The same for the blocks between two positions of the order. Both are the start of a block or the end of all rows. */
+export function fillBlocks(
+  blocks: Blocks, { x, y }: MapPositions, order: Uint32Array, from: number, to: number, ends?: BlockEnds,
+): void {
+  for (let start = from; start < to; start += BLOCK_ROWS) {
     let [minX, minY, maxX, maxY] = [0xffff_ffff, 0xffff_ffff, 0, 0];
-    const add = (px: number, py: number) => {
+    const end = Math.min(to, start + BLOCK_ROWS);
+    for (let position = start; position < end; position += 1) {
+      const row = order[position]!;
+      const px = x[row]!;
+      const py = y[row]!;
       if (px < minX) minX = px;
       if (px > maxX) maxX = px;
       if (py < minY) minY = py;
       if (py > maxY) maxY = py;
-    };
-    const end = Math.min(count, (block + 1) * BLOCK_ROWS);
-    for (let position = block * BLOCK_ROWS; position < end; position += 1) {
-      const row = order[position]!;
-      const px = x[row]!;
-      add(px, y[row]!);
-      if (ends === undefined || (ends.valid !== null && (ends.valid[row >>> 5]! >>> (row & 31) & 1) === 0)) continue;
-      add(ends.x[row]!, ends.y[row]!);
-      const width = Math.abs(px - ends.x[row]!);
+      if (ends === undefined || !hasPosition(ends.valid, row)) continue;
+      const endX = ends.x[row]!;
+      const endY = ends.y[row]!;
+      if (endX < minX) minX = endX;
+      if (endX > maxX) maxX = endX;
+      if (endY < minY) minY = endY;
+      if (endY > maxY) maxY = endY;
+      const width = Math.abs(px - endX);
       if (width > 0x8000_0000) {
         // The shorter way crosses the antimeridian.
         minX = 0;
@@ -117,9 +370,12 @@ export function createBlocks(
         maxY = Math.min(0xffff_ffff, maxY + room);
       }
     }
-    blocks.set([minX, maxX, minY, maxY], block * 4);
+    const at = start / BLOCK_ROWS * 4;
+    blocks[at] = minX;
+    blocks[at + 1] = maxX;
+    blocks[at + 2] = minY;
+    blocks[at + 3] = maxY;
   }
-  return blocks;
 }
 
 /** An area as steps from an origin, see `UnitArea`. */
@@ -150,6 +406,74 @@ export function createBlockTest(blocks: Blocks, area: Area | null, originX: numb
     return blocks[at + 2]! <= bottom && blocks[at + 3]! >= top && minX <= maxX &&
       ((minX <= end && maxX >= start) || (minX + world <= end));
   };
+}
+
+/** Whether an area contains a block. */
+function createInsideTest(blocks: Blocks, area: Area | null, originX: number, originY: number): (block: number) => boolean {
+  if (area === null) return () => true;
+  const world = 0x1_0000_0000;
+  const spanX = area.maxX - area.minX;
+  const left = originX + area.minX;
+  const top = originY + area.minY;
+  const bottom = originY + area.maxY;
+  const start = left - Math.floor(left / world) * world;
+  const end = start + spanX;
+  return (block) => {
+    const at = block * 4;
+    if (blocks[at + 2]! < top || blocks[at + 3]! > bottom) return false;
+    if (spanX >= world) return true;
+    const minX = blocks[at]!;
+    const maxX = blocks[at + 1]!;
+    return (minX >= start && maxX <= end) || (minX + world >= start && maxX + world <= end);
+  };
+}
+
+const groupsByBlocks = new WeakMap<Blocks, Blocks>();
+
+/** Bounds of every `GROUP_BLOCKS` blocks. Blocks never change. */
+function getGroups(blocks: Blocks): Blocks {
+  let groups = groupsByBlocks.get(blocks);
+  if (groups !== undefined) return groups;
+  groups = new Uint32Array(Math.ceil(blocks.length / 4 / GROUP_BLOCKS) * 4);
+  for (let group = 0; group < groups.length; group += 4) {
+    let [minX, maxX, minY, maxY] = [0xffff_ffff, 0, 0xffff_ffff, 0];
+    const end = Math.min(blocks.length, (group + 4) * GROUP_BLOCKS);
+    for (let at = group * GROUP_BLOCKS; at < end; at += 4) {
+      minX = Math.min(minX, blocks[at]!);
+      maxX = Math.max(maxX, blocks[at + 1]!);
+      minY = Math.min(minY, blocks[at + 2]!);
+      maxY = Math.max(maxY, blocks[at + 3]!);
+    }
+    groups[group] = minX;
+    groups[group + 1] = maxX;
+    groups[group + 2] = minY;
+    groups[group + 3] = maxY;
+  }
+  groupsByBlocks.set(blocks, groups);
+  return groups;
+}
+
+/** The blocks that can have positions inside of an area, as the first one and the one after the last, one after the other. */
+export function findBlocks(blocks: Blocks, area: Area | null, originX: number, originY: number): number[] {
+  const found: number[] = [];
+  const add = (from: number, to: number) => {
+    const last = found.length - 1;
+    if (last >= 0 && found[last] === from) found[last] = to;
+    else found.push(from, to);
+  };
+  const groups = getGroups(blocks);
+  const isGroupVisible = createBlockTest(groups, area, originX, originY);
+  const isGroupInside = createInsideTest(groups, area, originX, originY);
+  const isVisible = createBlockTest(blocks, area, originX, originY);
+  const count = blocks.length / 4;
+  for (let group = 0; group * GROUP_BLOCKS < count; group += 1) {
+    if (!isGroupVisible(group)) continue;
+    const start = group * GROUP_BLOCKS;
+    const end = Math.min(count, start + GROUP_BLOCKS);
+    if (isGroupInside(group)) add(start, end);
+    else for (let block = start; block < end; block += 1) if (isVisible(block)) add(block, block + 1);
+  }
+  return found;
 }
 
 /** Whether a way between two rows can be inside of an area. */

@@ -27,6 +27,7 @@ import {
 } from '@matthiaslettl/m-charts/plots';
 
 import { createHistogramPlot as createLegacyHistogram } from '../../packages/m-charts/src/m-histogram/engine/index.js';
+import { LineScene } from '../../packages/m-charts/src/m-line/core/lineScene.js';
 import { createParallelFastBuffers, ParallelWebgl2SegmentRenderer } from '../../packages/m-charts/src/m-parallel/core/index.js';
 import { createParallelPlot as createLegacyParallel } from '../../packages/m-charts/src/m-parallel/engine/index.js';
 import { createFastScatterPlot as createLegacyScatter } from '../../packages/m-charts/src/m-scatter/engine/index.js';
@@ -81,6 +82,71 @@ export async function startup(chart: keyof typeof plots, renderer?: PlotRenderer
   } finally {
     plot.dispose();
   }
+}
+
+/** Whether a canvas loses its picture in a frame that does not draw it again, while the size of the plot changes. */
+export async function resizePlot(chart: keyof typeof plots | 'heatmap', renderer: ResolvedPlotRenderer) {
+  const isHeatmap = chart === 'heatmap';
+  const createHeatmap = (rows: number) => {
+    const values = Float32Array.from({ length: rows }, (_, row) => row * 0.618 % 1);
+    return { ...scatter, columns: { ids: { length: rows } as unknown as string[], x: values, y: { y: values } }, visualizationMode: 'heatmap' as const };
+  };
+  const plot = isHeatmap ? await createScatterPlot(host, { renderer, ...createHeatmap(1_000) }) : await plots[chart]({ renderer });
+  await plot.ready;
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  // Counting this many rows takes several frames.
+  if (isHeatmap) (plot as { update(options: object): void }).update(createHeatmap(8_000_000));
+  const canvas = host.querySelector('canvas')!;
+  let draws = 0;
+  const methods = renderer === 'webgpu' ? [[GPUQueue.prototype, 'submit']] as const
+    : (['drawArrays', 'drawArraysInstanced', 'drawElements', 'drawElementsInstanced'] as const).map((name) => [WebGL2RenderingContext.prototype, name] as const);
+  const restore = methods.map(([owner, name]) => {
+    const method = Reflect.get(owner, name) as (...values: unknown[]) => unknown;
+    Reflect.set(owner, name, function count(this: unknown, ...values: unknown[]) { draws += 1; return method.apply(this, values); });
+    return () => Reflect.set(owner, name, method);
+  });
+  const { cssText } = host.style;
+  const widths = [canvas.width];
+  let empty = 0;
+  // Runs after the observer of the plot and before the browser shows the frame.
+  const observer = new ResizeObserver(() => { if (canvas.width !== widths.at(-1) && draws === 0) empty += 1; });
+  observer.observe(host);
+  for (let step = 1; step <= 6; step += 1) {
+    await frame();
+    draws = 0;
+    widths.push(canvas.width);
+    host.style.width = `${600 - step * 20}px`;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const result = { empty, expected: Math.floor(480 * devicePixelRatio), width: canvas.width };
+  observer.disconnect();
+  restore.forEach((action) => action());
+  plot.dispose();
+  host.style.cssText = cssText;
+  return result;
+}
+
+/** Loses the WebGL2 contexts of a plot, like when the graphics card starts again. Whether it looks the same afterwards. */
+export async function loseContexts(chart: keyof typeof plots, onlyHover = false) {
+  const { capture } = window as unknown as { capture(): Promise<string> };
+  const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+  const empty = await capture();
+  const plot = await plots[chart]({ renderer: 'webgl2' });
+  await plot.ready;
+  await wait(300);
+  const idle = await capture();
+  if (onlyHover) (plot as Awaited<ReturnType<typeof plots.parallel>>).commands.setHoverState({ dimBackground: false, sourceIndex: 1 });
+  await wait(100);
+  const before = await capture();
+  const contexts = Array.from(host.querySelectorAll('canvas')).slice(onlyHover ? 1 : 0).flatMap((canvas) => canvas.getContext('webgl2') ?? []);
+  const extensions = contexts.map((context) => context.getExtension('WEBGL_lose_context')!);
+  extensions.forEach((extension) => extension.loseContext());
+  await wait(100);
+  extensions.forEach((extension) => extension.restoreContext());
+  await wait(500);
+  const after = await capture();
+  plot.dispose();
+  return { count: contexts.length, hovered: idle !== before, isEmpty: before === empty, isSame: after === before };
 }
 
 export async function exerciseParallel(
@@ -560,6 +626,65 @@ export async function exerciseScatter(renderer: ResolvedPlotRenderer, aggregatio
   } finally { plot.dispose(); }
 }
 
+/** Rows of a shape right after a change that a chart still counts for, next to those it finds later. */
+export async function selectWhileCounting(renderer: ResolvedPlotRenderer) {
+  const rows = 3_000_000;
+  let seed = 7;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const x = Float64Array.from({ length: rows }, random);
+  const y = Float64Array.from({ length: rows }, random);
+  const columns = { ids: new Array<string>(rows).fill('row'), x, y: { y } };
+  const view = createScatterClientDataView({ ...scatter, columns });
+  const plot = await createScatterPlot(host, {
+    ...scatter, columns, renderer, clientView: { view }, selectedSourceIndices: Uint32Array.of(1, 2, 3), visualizationMode: 'heatmap',
+  });
+  try {
+    const { commands } = plot;
+    const bounds = { x: { max: 0.61, min: 0.13 }, y: { max: 0.7, min: 0.2 }, yKey: 'y' };
+    const select = () => commands.selectRectangle({ bounds, plotId: 'y' })!.sourceIndices;
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 700));
+    const compare = async (change: () => void) => {
+      await settle();
+      change();
+      const early = select();
+      await settle();
+      const late = select();
+      return { count: early.length, same: early.length === late.length && early.every((row, index) => row === late[index]) };
+    };
+    const filtered = await compare(() => view.addFilter({ id: 'left', predicate: { field: 'x', op: 'lt', value: 0.5 } }));
+    const zoomed = await compare(() => commands.setViewport({ x: { max: 0.7, min: 0.1 }, yByPlot: { y: unit } }));
+    await settle();
+    const shown = select().length;
+    host.style.display = 'none';
+    commands.resize();
+    await settle();
+    const hidden = select().length === shown;
+    host.style.display = '';
+    commands.resize();
+    await settle();
+    // Cells that the app brings along take the place of those that are still counted.
+    const counted = commands.getAggregation();
+    if (counted?.kind !== 'heatmap') throw new Error('The heatmap has no cells.');
+    const cells = counted.subplots[0]!;
+    const own = { ...counted, subplots: [{ ...cells, counts: new Uint32Array(cells.cellCount), populatedCellCount: 0 }] };
+    commands.setViewport({ x: { max: 0.71, min: 0.1 }, yByPlot: { y: unit } });
+    for (let frame = 0; frame < 2; frame++) await new Promise((resolve) => requestAnimationFrame(resolve));
+    plot.update({ aggregation: own });
+    const external = [select().length, (await commands.selectRectangleAsync({ bounds, plotId: 'y' }))!.sourceIndices.length];
+    await settle();
+    external.push(select().length);
+    plot.update({ visualizationMode: 'bubble' });
+    const early = commands.getAggregation()?.kind ?? null;
+    const bubbles = select();
+    let inside = 0;
+    for (let row = 0; row < rows; row++) if (x[row]! < 0.5 && x[row]! >= 0.13 && y[row]! >= 0.2 && y[row]! <= 0.7) inside++;
+    return { bubbles: bubbles.length === inside, early, external, filtered, hidden, zoomed };
+  } finally {
+    host.style.display = '';
+    plot.dispose();
+  }
+}
+
 const lineRange = { min: 0, max: 10 };
 const lineSpec = {
   xLabel: 'X',
@@ -626,6 +751,47 @@ export async function mountLine(renderer: ResolvedPlotRenderer, options: Partial
   await frame();
   checkGL(renderer);
   return plot;
+}
+
+/** Lines in a moved and zoomed view, from a prepared picture or from every segment in the view. */
+export async function mountManyLines(renderer: ResolvedPlotRenderer, look: 'area' | 'gaps' | 'opaque' | 'selected' | 'transparent', isReference: boolean) {
+  const [seriesCount, rowCount] = [600, 200];
+  const count = seriesCount * rowCount;
+  const levels = new Float64Array(seriesCount);
+  let state = 5;
+  const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+  const y = Float32Array.from({ length: count }, (_, row) => {
+    const series = row % seriesCount;
+    levels[series]! += random() - 0.5;
+    return look === 'gaps' && random() < 0.1 ? Number.NaN : levels[series]! + (random() - 0.5) * 4;
+  });
+  const scene = LineScene.prototype as unknown as { countPoints(): number };
+  const { countPoints } = scene;
+  // Few points are drawn without a picture.
+  if (isReference) scene.countPoints = () => 0;
+  try {
+    const plot = await createLinePlot(host, {
+      columns: {
+        ids: [], series: Uint16Array.from({ length: count }, (_, row) => row % seriesCount),
+        x: Float64Array.from({ length: count }, (_, row) => Math.floor(row / seriesCount)), y: { y },
+      },
+      ...(look === 'area' && { visualizationMode: 'area' }), ...(look === 'transparent' && { opacityScale: 0.2 }),
+      ...(look === 'selected' && { selectedSourceIndices: Uint32Array.from({ length: 2_000 }, (_, index) => 30_000 + index * 7) }),
+      axisMode: 'xy', mode: 'pan', renderer, spec: { plots: [{ id: 'p', label: 'Y', lines: [{ yKey: 'y' }] }], xLabel: 'X' },
+      viewport: { x: { min: 20, max: 160 }, yByPlot: { p: { min: -12, max: 12 } } },
+    });
+    await frame();
+    const views = [[20, 160, -12, 12], [20.7, 160.7, -12, 12], [35.3, 175.3, -10.6, 13.4], [71.2, 141.2, -7, 6]] as const;
+    for (const [xMin, xMax, yMin, yMax] of views) {
+      plot.update({ viewport: { x: { min: xMin, max: xMax }, yByPlot: { p: { min: yMin, max: yMax } } } });
+      await frame();
+    }
+    plot.commands.render();
+    if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
+    await frame();
+    checkGL(renderer);
+    return plot;
+  } finally { scene.countPoints = countPoints; }
 }
 
 export async function mountShiftedScatter(
@@ -1349,7 +1515,8 @@ export async function inspectExpandedMissingValues() {
   } finally { plot.dispose(); }
 }
 
-export function checkParallelTextureBoundary() {
+/** The first and the last row draw the same line, and a zoom uploads no column of the data. */
+export function checkParallelLastRow() {
   const count = 4097;
   const draw = (row: number) => {
     const values = new Float32Array(count);
@@ -1364,10 +1531,10 @@ export function checkParallelTextureBoundary() {
     const renderer = new ParallelWebgl2SegmentRenderer(canvas, buffers, { preserveDrawingBuffer: true });
     const gl = canvas.getContext('webgl2')!;
     const upload = gl.texSubImage2D;
-    let columnsUploaded = 0;
+    let uploads = 0;
     gl.texSubImage2D = new Proxy(upload, {
       apply(target, context, args) {
-        if (args[7] === gl.FLOAT) columnsUploaded++;
+        uploads++;
         return Reflect.apply(target, context, args);
       },
     });
@@ -1375,13 +1542,13 @@ export function checkParallelTextureBoundary() {
       renderer.draw();
       const original = canvas.toDataURL();
       renderer.updateAxisViewports({ y: { min: 0, max: 0.5 } });
-      const base = renderer.draw();
+      renderer.draw();
       const zoomed = canvas.toDataURL();
       renderer.updateSelectedSourceIndices(buffers, new Uint32Array([row]));
-      const overlay = renderer.draw();
+      renderer.draw();
       const selected = canvas.toDataURL();
       checkGL('webgl2');
-      return { original, zoomed, selected, columnsUploaded, draws: [base?.drawCallCount, overlay?.drawCallCount] };
+      return { original, zoomed, selected, uploads };
     } finally {
       gl.texSubImage2D = upload;
       renderer.dispose();
@@ -1394,8 +1561,7 @@ export function checkParallelTextureBoundary() {
     identical: first.original === last.original && first.zoomed === last.zoomed && first.selected === last.selected,
     moved: last.original !== last.zoomed,
     highlighted: last.zoomed !== last.selected,
-    columnsUploaded: last.columnsUploaded,
-    draws: last.draws,
+    uploads: last.uploads,
   };
 }
 
@@ -1618,7 +1784,7 @@ type DensityParallelPlot = Awaited<ReturnType<typeof createParallelPlot>>;
  */
 export async function mountDensityParallel(
   renderer: ResolvedPlotRenderer,
-  options: { rows: number; renderMode?: 'density' | 'direct'; directSegmentLimit?: number; withoutFloatBlend?: boolean; clientView?: boolean; constantAxis?: boolean },
+  options: { rows: number; renderMode?: 'density' | 'direct'; directSegmentLimit?: number; missingExtension?: string; clientView?: boolean; constantAxis?: boolean },
 ) {
   const axes = ['a', 'b', 'c', 'd', 'e', ...options.constantAxis ? ['f'] : []];
   let seed = 3;
@@ -1638,9 +1804,9 @@ export async function mountDensityParallel(
   const buffers = createParallelPlotBuffers(densityInput);
   const view = createParallelClientDataView({ buffers });
   const getExtension = WebGL2RenderingContext.prototype.getExtension;
-  if (options.withoutFloatBlend) {
+  if (options.missingExtension !== undefined) {
     WebGL2RenderingContext.prototype.getExtension = function (this: WebGL2RenderingContext, name: string) {
-      return name === 'EXT_float_blend' ? null : Reflect.apply(getExtension, this, [name]);
+      return name === options.missingExtension ? null : Reflect.apply(getExtension, this, [name]);
     } as typeof getExtension;
   }
   let plot: DensityParallelPlot;
@@ -1685,6 +1851,13 @@ export async function styleDensityParallel(styled: boolean) {
   } else {
     for (const id of ['hidden', 'opaque', 'faint']) densityView.removeStyle(id);
   }
+  await settleDensityParallel();
+}
+
+/** Hides every row of a density plot with a client view. */
+export async function hideDensityParallelRows() {
+  const { densityView } = window as unknown as { densityView: ReturnType<typeof createParallelClientDataView> };
+  densityView.addFilter({ id: 'none', predicate: { op: 'lt', field: 'a', value: -1 } });
   await settleDensityParallel();
 }
 

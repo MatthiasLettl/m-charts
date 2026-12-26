@@ -186,11 +186,11 @@ export async function selectScatterRowsWithGpu(
     workgroups > device.limits.maxComputeWorkgroupsPerDimension ||
     resultBytes > device.limits.maxStorageBufferBindingSize
   ) return null;
+  const pipeline = await getPipeline(device);
+  // While the pipeline compiled, the columns may have been replaced, or got another origin.
+  if (!isCurrent()) return null;
   const outline = encodeScatterSelectionOutline(request, x.encoding, y.encoding);
   if (outline === null) return null;
-  const pipeline = await getPipeline(device);
-  // The columns may have been replaced while the pipeline compiled.
-  if (!isCurrent()) return null;
 
   const params = new ArrayBuffer(PARAMS_BYTES);
   new Float32Array(params, 0, 4).set([...outline.origin, ...outline.inverseCell]);

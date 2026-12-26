@@ -1,0 +1,362 @@
+import { packValues } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.js';
+import { createParallelPlot, createParallelPlotBuffers } from '../../packages/m-charts/src/plots/index.js';
+import type { ParallelAxisViewports } from '../../packages/m-charts/src/plots/index.js';
+
+interface Case {
+  axes?: number;
+  brush?: { max: number; min: number };
+  /** Colors with this opacity from 0 to 255 instead of the two usual ones. */
+  faint?: number;
+  /** Hides the plot while it still counts. */
+  hides?: boolean;
+  renderer: 'webgl2' | 'webgpu';
+  rows: number;
+  styled?: boolean;
+  viewports?: ParallelAxisViewports;
+}
+
+const LINE_COLOR = [25, 95, 170];
+const SELECTED_COLOR = [250, 184, 20];
+const DENSITY_ALPHA = 0.1;
+const FIRST_ALPHA = 0.22;
+const SELECTED_ALPHA = 0.92 * 0.95;
+
+/** Compares the picture of a plot with one that adds up every line on its own. */
+export async function compareWithReference({ axes = 3, brush, faint, hides = false, renderer, rows, styled = false, viewports = {} }: Case) {
+  let seed = 11;
+  const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  const names = Array.from({ length: axes }, (_, axis) => `v${axis}`);
+  const valuesByAxis = Object.fromEntries(names.map((name, axis) => [name, Float32Array.from({ length: rows }, (_, row) =>
+    row === 0 ? 0 : row === 1 ? 100 : axis === 1 && row % 50 === 0 ? Number.NaN : axis === 2 ? row % 9 * 12.5 : (random() + random() + random()) * 100 / 3)]));
+  const color = new Uint8Array(rows * 4);
+  for (let row = 0; row < rows; row++) color.set(valuesByAxis.v0![row]! > 60 ? [230, 60, 20, faint ?? 255] : [20, 140, 60, faint ?? 90], row * 4);
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const plot = await createParallelPlot(host, {
+    buffers: createParallelPlotBuffers({
+      axisOrder: names, ids: { length: rows } as unknown as string[], valuesByAxis,
+      ...(styled ? { color, colorFormat: 'rgba8' as const } : {}),
+    }),
+    renderMode: 'density', renderer,
+  });
+  try {
+    plot.commands.setAxisViewports(viewports);
+    if (brush) plot.commands.commitBrushIntervals({ v0: brush });
+    if (hides) {
+      host.style.display = 'none';
+      plot.commands.resize();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      host.style.display = '';
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const canvas = host.querySelector('canvas')!;
+    const { height, width } = canvas;
+    const copy = new OffscreenCanvas(width, height).getContext('2d')!;
+    plot.commands.render();
+    copy.drawImage(canvas, 0, 0);
+    const drawn = copy.getImageData(0, 0, width, height).data;
+    const expected = drawReference();
+    return measure(drawn, expected, width, height);
+
+    function drawReference(): Float32Array {
+      // A value belongs to one row of pixels, and values between two rows to the upper one.
+      const place = (value: number, name: string) => {
+        const { max, min } = viewports[name] ?? { max: 100, min: 0 };
+        const edge = value >= min && value <= max ? 1 / 32 : 0;
+        const at = Number.isNaN(value) ? 0.04 : value < min ? 0.06 : value > max ? 0.99 : 0.08 + (value - min) / (max - min) * 0.88;
+        return Math.floor(at * height + edge) + 0.5;
+      };
+      const layers = [new Float32Array(width * height), new Float32Array(width * height)];
+      const shares = new Float32Array(width * height * 4);
+      const column = (axis: number) => Math.ceil(axis * width / (axes - 1) - 0.5);
+      for (let row = 0; row < rows; row++) {
+        const start = valuesByAxis.v0![row]!;
+        const selected = brush !== undefined && start >= brush.min && start <= brush.max;
+        const alpha = styled ? color[row * 4 + 3]! / 255 : 1;
+        for (let pair = 0; pair + 1 < axes; pair++) {
+          const a = place(valuesByAxis[names[pair]!]![row]!, names[pair]!);
+          const b = place(valuesByAxis[names[pair + 1]!]![row]!, names[pair + 1]!);
+          const left = column(pair);
+          const spacing = column(pair + 1) - left;
+          const add = (x: number, y: number) => {
+            const at = (height - 1 - y) * width + x;
+            layers[0]![at]! += alpha;
+            if (selected) layers[1]![at]!++;
+          };
+          // The color of a line goes to all pixels it touches, by the share that lies in each.
+          const steps = styled ? Math.ceil(Math.max(1, Math.abs(b - a) / spacing)) : 0;
+          for (let step = 0; step < spacing * steps; step++) {
+            const t = (step + 0.5) / (spacing * steps);
+            const size = Math.max(t, 1 - t);
+            const low = a + (b - a) * t - size / 2;
+            for (let y = Math.floor(low); y < low + size; y++) {
+              const at = ((height - 1 - y) * width + left + Math.floor(step / steps)) * 4;
+              const share = alpha * (Math.min(low + size, y + 1) - Math.max(low, y)) / size;
+              for (let channel = 0; channel < 3; channel++) shares[at + channel]! += share * color[row * 4 + channel]!;
+              shares[at + 3]! += share;
+            }
+          }
+          // One pixel per column, or per row for steep lines, as GPUs draw them.
+          if (Math.abs(b - a) <= spacing) {
+            for (let x = left; x < left + spacing; x++) {
+              add(x, Math.floor(a + (b - a) * (x + 0.5 - left) / spacing));
+            }
+          } else {
+            for (let y = Math.floor(Math.min(a, b)); y <= Math.floor(Math.max(a, b)); y++) {
+              add(Math.min(width - 1, Math.floor(left + (y + 0.5 - a) / (b - a) * spacing)), y);
+            }
+          }
+        }
+      }
+      const picture = new Float32Array(width * height * 4);
+      const cover = (lines: number, first: number, next: number) => 1 - (1 - first) ** Math.min(lines, 1) * (1 - next) ** Math.max(lines - 1, 0);
+      for (let at = 0; at < picture.length; at += 4) {
+        const lines = layers[0]![at / 4]!;
+        const mean = [0, 1, 2].map((channel) => !styled ? LINE_COLOR[channel]! : lines > 0 ? shares[at + channel]! / shares[at + 3]! : 0);
+        const gray = mean[0]! * 0.2126 + mean[1]! * 0.7152 + mean[2]! * 0.0722;
+        const over = cover(lines, FIRST_ALPHA, DENSITY_ALPHA) * (brush ? 0.62 : 1);
+        const selected = cover(layers[1]![at / 4]!, SELECTED_ALPHA, SELECTED_ALPHA);
+        for (let channel = 0; channel < 3; channel++) {
+          const line = brush ? mean[channel]! + (gray - mean[channel]!) * 0.22 : mean[channel]!;
+          const below = 255 + (line - 255) * over;
+          picture[at + channel] = below + (SELECTED_COLOR[channel]! - below) * selected;
+        }
+      }
+      return picture;
+    }
+  } finally {
+    plot.dispose();
+  }
+}
+
+/**
+ * Two colored fans of lines cross. `far` is the share of pixels whose color
+ * is far from the mean of all rows at their exact places.
+ */
+export async function compareCrossingColors({ renderer, rows }: { renderer: 'webgl2' | 'webgpu'; rows: number }) {
+  let seed = 11;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const colors = [[230, 60, 20], [20, 140, 200]] as const;
+  const start = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : row % 2 === 0 ? 25 : 75);
+  const end = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : row % 2 === 0 ? 30 + random() * 70 : random() * 80);
+  const color = new Uint8Array(rows * 4);
+  for (let row = 0; row < rows; row++) color.set([...colors[row % 2]!, 255], row * 4);
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const plot = await createParallelPlot(host, {
+    buffers: createParallelPlotBuffers({
+      axisOrder: ['start', 'end'], color, colorFormat: 'rgba8', ids: { length: rows } as unknown as string[], valuesByAxis: { end, start },
+    }),
+    renderMode: 'density', renderer,
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const canvas = host.querySelector('canvas')!;
+    const { height, width } = canvas;
+    const copy = new OffscreenCanvas(width, height).getContext('2d')!;
+    plot.commands.render();
+    copy.drawImage(canvas, 0, 0);
+    const drawn = copy.getImageData(0, 0, width, height).data;
+    const counts = [new Float32Array(width * height), new Float32Array(width * height)];
+    for (let row = 0; row < rows; row++) {
+      const a = (0.08 + start[row]! * 0.0088) * height;
+      const step = (end[row]! - start[row]!) * 0.0088 * height / width;
+      for (let x = 0; x < width; x++) counts[row % 2]![(height - 1 - Math.floor(a + step * (x + 0.5))) * width + x]!++;
+    }
+    let far = 0;
+    let mixed = 0;
+    for (let at = 0; at < counts[0]!.length; at++) {
+      const [first, second] = [counts[0]![at]!, counts[1]![at]!];
+      if (Math.min(first, second) < 30) continue;
+      mixed++;
+      const mean = [0, 1, 2].map((channel) => (first * colors[0][channel]! + second * colors[1][channel]!) / (first + second));
+      if (mean.some((value, channel) => Math.abs(value - drawn[at * 4 + channel]!) > 14)) far++;
+    }
+    return { far: far / mixed, mixed: mixed / counts[0]!.length };
+  } finally {
+    plot.dispose();
+  }
+}
+
+/** Pixels where many lines are missing, or that are painted without any, next to a slanted edge of a crowd of lines. */
+export async function countRaggedPixels({ height: cssHeight, renderer }: { height: number; renderer: 'webgl2' | 'webgpu' }) {
+  const rows = 600_000;
+  let seed = 17;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const start = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : random() * 100);
+  const end = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : 5.5 + random() * 94.5);
+  const host = document.querySelector<HTMLElement>('#host')!;
+  host.style.height = `${cssHeight}px`;
+  const plot = await createParallelPlot(host, {
+    buffers: createParallelPlotBuffers({ axisOrder: ['start', 'end'], ids: { length: rows } as unknown as string[], valuesByAxis: { end, start } }),
+    renderMode: 'density', renderer,
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const canvas = host.querySelector('canvas')!;
+    const { height, width } = canvas;
+    const copy = new OffscreenCanvas(width, height).getContext('2d')!;
+    plot.commands.render();
+    copy.drawImage(canvas, 0, 0);
+    const drawn = copy.getImageData(0, 0, width, height).data;
+    const place = (value: number) => Math.floor((0.08 + value * 0.0088) * height + 1 / 32);
+    const cells = new Map<number, number>();
+    for (let row = 2; row < rows; row++) {
+      const cell = place(start[row]!) * height + place(end[row]!);
+      cells.set(cell, (cells.get(cell) ?? 0) + 1);
+    }
+    const lines = new Uint32Array(width * height);
+    for (const [cell, count] of cells) {
+      const a = Math.floor(cell / height) + 0.5;
+      const step = (cell % height + 0.5 - a) / width;
+      for (let x = 0; x < width; x++) lines[(height - 1 - Math.floor(a + step * (x + 0.5))) * width + x]! += count;
+    }
+    let ragged = 0;
+    for (let at = 0; at < lines.length; at++) {
+      const red = drawn[at * 4]!;
+      if (lines[at]! >= 10 ? red > 240 : lines[at] === 0 && red < 160) ragged++;
+    }
+    return { cells: cells.size, ragged };
+  } finally {
+    plot.dispose();
+    host.style.height = '';
+  }
+}
+
+/** How far the lines stand out from the background: at first, with a brush but no selected rows, and with both set at once. */
+export async function compareBrushWithoutRows({ renderer }: { renderer: 'webgl2' | 'webgpu' }) {
+  const rows = 5_000;
+  const column = (step: number) => Float32Array.from({ length: rows }, (_, row) => row * step % 101);
+  const buffers = createParallelPlotBuffers({
+    axisOrder: ['a', 'b'], ids: { length: rows } as unknown as string[], valuesByAxis: { a: column(37), b: column(53) },
+  });
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const measureStrength = async (steps: readonly ('brush' | 'rows' | 'wait')[]) => {
+    const plot = await createParallelPlot(host, { buffers, renderMode: 'density', renderer });
+    try {
+      for (const step of steps) {
+        if (step === 'brush') plot.commands.commitBrushIntervals({ a: { max: 40, min: 20 } });
+        else if (step === 'rows') plot.commands.setSelectedSourceIndices(new Uint32Array(0));
+        else await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      const canvas = host.querySelector('canvas')!;
+      const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!;
+      plot.commands.render();
+      copy.drawImage(canvas, 0, 0);
+      const { data } = copy.getImageData(0, 0, canvas.width, canvas.height);
+      let strength = 0;
+      for (let at = 0; at < data.length; at += 4) strength += Math.abs(data[at]! - data[0]!);
+      return strength / (data.length / 4);
+    } finally {
+      plot.dispose();
+    }
+  };
+  return {
+    apart: await measureStrength(['brush', 'wait', 'rows', 'wait']),
+    none: await measureStrength(['wait']),
+    together: await measureStrength(['brush', 'rows', 'wait']),
+  };
+}
+
+/** Share of pixels that differ between a plot whose rows arrive in thousands of small pages and one that packs them itself. */
+export async function compareSmallPages() {
+  const pageRows = 64;
+  const rows = 4_200 * pageRows;
+  const start = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : Math.floor(row / pageRows) % 2 * 60 + 20);
+  const end = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : Math.floor(row / pageRows) % 3 * 30 + 15);
+  const color = new Uint8Array(rows * 4);
+  // Only the first row of each page is visible, and hardly so.
+  for (let row = 0; row < rows; row += pageRows) color.set([128, 0, 0, 1], row * 4);
+  const buffers = createParallelPlotBuffers({
+    axisOrder: ['start', 'end'], color, colorFormat: 'rgba8', ids: { length: rows } as unknown as string[], valuesByAxis: { end, start },
+  });
+  const webgpuPackedData = {
+    async *createPages() {
+      for (let first = 0; first < rows; first += pageRows) {
+        const values = new Uint32Array(pageRows);
+        packValues(buffers, first, pageRows, new Uint16Array(values.buffer));
+        yield { count: pageRows, densityStyles: new Uint32Array(pageRows / 2), start: first, values };
+      }
+    },
+  };
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const draw = async (source: typeof buffers) => {
+    const plot = await createParallelPlot(host, { buffers: source, renderMode: 'density', renderer: 'webgpu' });
+    try {
+      let previous = '';
+      for (let same = 0; same < 4;) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        plot.commands.render();
+        const picture = host.querySelector('canvas')!.toDataURL();
+        same = picture === previous ? same + 1 : 0;
+        previous = picture;
+      }
+      const image = new Image();
+      image.src = previous;
+      await image.decode();
+      const copy = new OffscreenCanvas(image.width, image.height).getContext('2d')!;
+      copy.drawImage(image, 0, 0);
+      return copy.getImageData(0, 0, image.width, image.height).data;
+    } finally {
+      plot.dispose();
+    }
+  };
+  const expected = await draw(buffers);
+  const drawn = await draw({ ...buffers, webgpuPackedData });
+  let differs = 0;
+  let painted = 0;
+  for (let at = 0; at < expected.length; at += 4) {
+    if (expected[at]! - expected[at + 1]! > 30) painted++;
+    if (Math.max(Math.abs(expected[at]! - drawn[at]!), Math.abs(expected[at + 1]! - drawn[at + 1]!)) > 2) differs++;
+  }
+  return { differs: differs / (expected.length / 4), painted: painted / (expected.length / 4) };
+}
+
+/**
+ * Steps of a slanted line may sit one pixel further. So `missing` and `extra`
+ * are shares of pixels that differ from all pixels around them in the other
+ * picture, and `tone` is the largest difference between averages of 16 by 16.
+ */
+function measure(drawn: ArrayLike<number>, expected: ArrayLike<number>, width: number, height: number) {
+  const outside = (from: ArrayLike<number>, to: ArrayLike<number>) => {
+    let count = 0;
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const at = (y * width + x) * 4;
+        for (let channel = 0; channel < 3; channel++) {
+          let low = 255;
+          let high = 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const near = to[at + (dy * width + dx) * 4 + channel]!;
+              low = Math.min(low, near);
+              high = Math.max(high, near);
+            }
+          }
+          const value = from[at + channel]!;
+          if (value < low - 12 || value > high + 12) {
+            count++;
+            break;
+          }
+        }
+      }
+    }
+    return count / (width * height);
+  };
+  let painted = 0;
+  for (let at = 0; at < expected.length; at += 4) if (expected[at]! < 250) painted++;
+  let tone = 0;
+  for (let y = 0; y + 16 <= height; y += 16) {
+    for (let x = 0; x + 16 <= width; x += 16) {
+      for (let channel = 0; channel < 3; channel++) {
+        let sum = 0;
+        for (let row = y; row < y + 16; row++) {
+          for (let column = x; column < x + 16; column++) {
+            const at = (row * width + column) * 4 + channel;
+            sum += drawn[at]! - expected[at]!;
+          }
+        }
+        tone = Math.max(tone, Math.abs(sum) / 256);
+      }
+    }
+  }
+  return { extra: outside(drawn, expected), missing: outside(expected, drawn), painted: painted / (width * height), tone };
+}

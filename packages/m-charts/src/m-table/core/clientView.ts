@@ -1,5 +1,5 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
-import { decodeClientField, originalClientValues } from '../../client-data-view/core/encoding.js';
+import { decodeClientField, isClientSource } from '../../client-data-view/core/encoding.js';
 import {
   createClientDataView, type ClientDataField, type ClientDataSet, type ClientDataView, type ClientDataViewEvaluation, type ClientDataViewState,
   type CreateClientDataViewOptions,
@@ -74,7 +74,7 @@ export function createTableViewReader({ fieldByKey, view }: TableClientViewBindi
       if (field === undefined) throw new TypeError(`Client-view field "${name}" is missing.`);
       const own = columns.values[key];
       const shown = own && resolveIndexDisplay(own, columns.axisByColumn?.[key]).values;
-      const isUnchanged = own !== undefined && (field.values === shown || originalClientValues(field) === shown);
+      const isUnchanged = own !== undefined && isClientSource(field, shown!);
       return [getColumnId(column), isUnchanged
         ? createColumnSource(own, rowCount, columns.axisByColumn?.[key], kind) : createColumnSource(field.values, rowCount, undefined, kind ?? field.kind)];
     }));

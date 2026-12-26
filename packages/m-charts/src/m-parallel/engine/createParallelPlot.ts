@@ -1,5 +1,6 @@
 import { ParallelWasmSelectionSession } from '../core/wasmSelection.js';
-import { selectParallelRecordIdsByBrushes, type ParallelBuffers } from '../core/buffers.js';
+import { selectParallelRecordIdsByBrushes } from '../core/brushSelection.js';
+import type { ParallelBuffers } from '../core/buffers.js';
 import { prepareParallelBinding } from './clientBinding.js';
 import {
   createWebGlContextLifecycle,
@@ -17,6 +18,8 @@ import type {
 
 const WEBGL_UNAVAILABLE_MESSAGE =
   'WebGL2 is unavailable in this browser. Use a browser or device with WebGL2 enabled.';
+
+const firstPictures = new WeakMap<ParallelFastPlotInstance, () => Promise<void> | undefined>();
 
 export function createParallelFastPlot(
   hostElement: HTMLElement,
@@ -112,7 +115,7 @@ export function createParallelGl(
   );
   binding?.attach(plot);
   plot.use(() => () => { session = null; indexed = undefined; renderer = null; });
-  return Object.assign(plot, {
+  const result = Object.assign(plot, {
     getAggregationDiagnostics: () => ({ backend: session ? 'rust-wasm' as const : 'typescript' as const }),
     getGpuInfo: () => renderer?.getGpuInfo() ?? {},
     getDensityDiagnostics: (): ParallelWebgl2DensityDiagnostics => renderer?.getDensityDiagnostics() ?? {
@@ -121,6 +124,17 @@ export function createParallelGl(
       lastAggregationMs: 0, lastAggregationPairCount: 0, renderMode: 'direct', representativeRecordCount: 0,
     },
   });
+  firstPictures.set(result, () => renderer?.interactive);
+  return result;
+}
+
+/** @internal Like the other renderers, resolves with a plot that shows its data already, unless it is hidden. */
+export async function mountParallelGl(hostElement: HTMLElement, options: ParallelFastPlotOptions): Promise<ParallelFastPlotInstance> {
+  const plot = createParallelGl(hostElement, options, 'overlap');
+  // Animation frames do not run in background tabs.
+  plot.commands.render();
+  await firstPictures.get(plot)!();
+  return plot;
 }
 
 export const createParallelPlot = createParallelFastPlot;

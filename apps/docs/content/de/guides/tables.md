@@ -1,7 +1,7 @@
 ---
 title: Tabellen
 description: Scrolle, sortiere, wähle aus und zoome in bis zu 25 Millionen Zeilen, mit den Gesten und Verknüpfungen der Diagramme.
-source: 611b799c1444
+source: c395ad2d14e8
 ---
 
 `createTablePlot` zeigt Zeilen und Spalten mit den Werten der anderen Diagramme. Datenformat, Gesten,
@@ -274,7 +274,7 @@ und hat größere Ziele für Finger.
   im Hintergrund, sobald du herauszoomst, in höchstens 5 ms pro Bild.
 
 Die [Messungen](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#tables) reichen
-bis 25 Millionen Zeilen.
+bis 100 Millionen Zeilen.
 
 Die Übersicht folgt der Idee der [Table Lens](https://doi.org/10.1145/191666.191776) von Ramana Rao und
 Stuart K. Card (1994). [HighTable](https://rednegra.net/blog/20260212-virtual-scroll/) beschreibt, wie

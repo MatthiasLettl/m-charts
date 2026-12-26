@@ -55,6 +55,13 @@ async function countColors(page: Page, clip?: Clip): Promise<number> {
   for (let at = 0; at < pixels.length; at += 4) colors.add(pixels.readUInt32LE(at));
   return colors.size;
 }
+/** How much the pixels differ from white, on average per pixel. */
+async function measureInk(page: Page, clip: Clip): Promise<number> {
+  const pixels = await readPixels(page, clip);
+  let ink = 0;
+  for (let at = 0; at < pixels.length; at += 4) ink += 765 - pixels[at]! - pixels[at + 1]! - pixels[at + 2]!;
+  return ink * 4 / pixels.length;
+}
 /** How many pixels have almost this color. */
 async function countNear(page: Page, clip: Clip, color: readonly number[]): Promise<number> {
   const pixels = await readPixels(page, clip);
@@ -184,16 +191,16 @@ test('dragging zooms into the drawn box, also in a rule', async ({ page }) => {
   // Between the arms and the edge of the picture there are few stars.
   const edge = { height: 300, width: 100, x: 40, y: 330 };
   await page.waitForTimeout(1000);
-  const before = await countColors(page, edge);
+  const before = await measureInk(page, edge);
   await page.getByTestId('lab-drag-choice').getByText('zooms').click();
   await page.mouse.move(640, 370);
   await page.mouse.down();
   await page.mouse.move(800, 450, { steps: 6 });
   await page.mouse.up();
-  await expect.poll(() => countColors(page, edge)).toBeGreaterThan(before * 2);
+  await expect.poll(() => measureInk(page, edge)).toBeGreaterThan(before * 2);
   // And back, also out of a small box.
   await page.mouse.dblclick(640, 370);
-  await expect.poll(() => countColors(page, edge)).toBeLessThan(before * 1.5);
+  await expect.poll(() => measureInk(page, edge)).toBeLessThan(before * 1.5);
 });
 
 test('a word stays in the address, and the point cloud stays a word', async ({ page }) => {
@@ -357,7 +364,7 @@ test('stars that do not arrive leave the ones before, and say so', async ({ page
   if (!HAS_GPU) return;
   // The same rows are other stars after a change.
   await page.evaluate(() => { Object.assign(window, { isFull: false }); });
-  await stars.getByRole('radio', { checked: false }).last().click();
+  await stars.getByRole('radio', { checked: false }).first().click();
   await expect(page.getByTestId('lab-selected')).toHaveCount(0);
   await expect(page.getByTestId('lab-arriving')).toHaveCount(0);
 });

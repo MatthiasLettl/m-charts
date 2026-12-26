@@ -1,6 +1,7 @@
 import { withProjectedXOrder } from './xOrder.js';
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
-import { decodeClientField, projectClientField, originalClientValues } from '../../client-data-view/core/encoding.js';
+import { decodeClientField, isClientSource, projectClientField } from '../../client-data-view/core/encoding.js';
+import { createEvaluation } from '../../client-data-view/core/evaluation.js';
 import type { XyEncodedAxis } from './encodedAxis.js';
 import {
   createClientDataView,
@@ -106,7 +107,7 @@ export function evaluateXyClientView(
     previous.fields === evaluation.fields && previous.mapping === mapping;
   const xFieldKey = binding.xField ?? sourceColumns.xKey ?? 'x';
   const xField = requireXyCoordinateField(evaluation, xFieldKey);
-  const transformedX = xField.values !== sourceColumns.x && originalClientValues(xField) !== sourceColumns.x;
+  const transformedX = !isClientSource(xField, sourceColumns.x);
   const transformedYKeys = reuseCoordinates ? previous.result.transformedYKeys : new Set<string>();
   let coordinates: XyColumns;
   if (reuseCoordinates) {
@@ -127,7 +128,7 @@ export function evaluateXyClientView(
       const fieldKey = binding.yFieldByKey?.[yKey] ?? yKey;
       const field = requireXyCoordinateField(evaluation, fieldKey);
       y[yKey] = project(yKey, field, sourceValues);
-      if (field.values !== sourceValues && originalClientValues(field) !== sourceValues) (transformedYKeys as Set<string>).add(yKey);
+      if (!isClientSource(field, sourceValues)) (transformedYKeys as Set<string>).add(yKey);
     }
     const x = project(sourceColumns.xKey ?? 'x', xField, sourceColumns.x);
     coordinates = Object.assign({ ...sourceColumns, x, y }, { axisByColumn });
@@ -145,9 +146,8 @@ export function evaluateXyClientView(
     ? Object.assign({ ...previous.result.renderColumns, x: coordinates.x, xOrder: coordinates.xOrder, y: coordinates.y }, { axisByColumn: (coordinates as XyColumns & { axisByColumn?: Record<string, XyEncodedAxis> }).axisByColumn })
     : applyComputedStyles(coordinates, evaluation, sourceStyleMode, fallbackColor, defaultSize);
   const interactionColumns = { ...renderColumns, activeMask: evaluation.activeMask };
-  const result: XyClientViewEvaluation = {
+  const result: XyClientViewEvaluation = createEvaluation({
     activeMask: evaluation.activeMask,
-    activeSourceIndices: evaluation.activeSourceIndices,
     interactionColumns,
     metrics: evaluation.metrics,
     renderColumns,
@@ -156,7 +156,7 @@ export function evaluateXyClientView(
     styles: evaluation.styles,
     transformedX,
     transformedYKeys,
-  };
+  });
   xyViewCaches.set(binding, {
     source: sourceColumns, fields: evaluation.fields, mapping, coordinates, result, fallbackColor,
   });

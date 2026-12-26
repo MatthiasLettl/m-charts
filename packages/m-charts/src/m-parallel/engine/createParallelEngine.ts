@@ -2,6 +2,7 @@ import {
   DisposableStack,
   createEmitter,
   createResizeLifecycle,
+  createWebGlContextLifecycle,
   normalizeBrushNumericRange,
   snapshotBrushModifiers,
   toDisposable,
@@ -123,7 +124,8 @@ export function createParallelEngine(
   }
 
   let disposed = false;
-  let webglContextLost = false;
+  /** The canvases that wait for the graphics card. It gives each one back on its own. */
+  const lostCanvases = new Set<HTMLCanvasElement>();
   let optionsState = normalizeOptions(options);
   let renderer: ParallelFastRendererLike | null = null;
   let hoverRenderer: ParallelFastHoverRendererLike | null = null;
@@ -148,6 +150,8 @@ export function createParallelEngine(
   let hasAppliedPreselectedVisual = false;
   let hasAppliedSelectedVisual = false;
   let selectionRequestSequence = 0;
+  /** The last request that a renderer has not answered yet. */
+  let openSelectionRequest: number | null = null;
   let axisViewports = cloneAxisViewports(optionsState.axisViewports);
   let axisViewportPreviewOrigin: ParallelAxisViewports | null = null;
   // The committed brushes while a gesture previews other ones.
@@ -402,14 +406,18 @@ export function createParallelEngine(
     options: { scheduleVisualUpdate: boolean },
   ): void {
     const requestSequence = ++selectionRequestSequence;
+    // A brush without rows changes the picture too, and some renderers show the rows of a brush on their own.
+    hasAppliedSelectedVisual = true;
     const selectionBrushIntervals = cloneBrushIntervals(nextBrushIntervals);
     const selectionResult = computeSelectionForBrushIntervals(
       selectionBrushIntervals,
     );
     if (selectionResult instanceof Promise) {
+      openSelectionRequest = requestSequence;
       void selectionResult.then(
         (result) => {
           if (disposed || requestSequence !== selectionRequestSequence) return;
+          openSelectionRequest = null;
           commitSelectionResult(
             result,
             selectionBrushIntervals,
@@ -420,6 +428,7 @@ export function createParallelEngine(
         },
         (error: unknown) => {
           if (disposed || requestSequence !== selectionRequestSequence) return;
+          openSelectionRequest = null;
           handleSetupError(error, 'Parallel selection failed.');
         },
       );
@@ -562,15 +571,13 @@ export function createParallelEngine(
   function createRenderers(): void {
     // Streams can still update buffers and selection during a context loss.
     // Rebuild once with the latest state when WebGL2 is available again.
-    if (disposed || webglContextLost || renderer !== null) {
+    if (disposed || lostCanvases.has(canvas) || renderer !== null) {
       return;
     }
     emitRenderState('rendering');
     firstReadyReported = false;
     hasAppliedPreselectedVisual = false;
     hasAppliedSelectedVisual = false;
-    hoverState = { dimBackground: false, sourceIndex: null };
-    canvas.style.opacity = '';
 
     setupStartedAt = performance.now();
     const generation = ++rendererGeneration;
@@ -578,9 +585,7 @@ export function createParallelEngine(
       !disposed && generation === rendererGeneration;
     const rendererFactory =
       optionsState.rendererFactory ?? dependencies.rendererFactory;
-    const hoverRendererFactory =
-      optionsState.hoverRendererFactory ?? dependencies.hoverRendererFactory;
-    if (rendererFactory === undefined || hoverRendererFactory === undefined) {
+    if (rendererFactory === undefined || getHoverRendererFactory() === undefined) {
       throw new Error('Parallel engine renderer dependencies are missing.');
     }
     renderer = rendererFactory(
@@ -629,11 +634,10 @@ export function createParallelEngine(
     );
     renderer.updateAxisViewports?.(axisViewports);
     renderer.updateBrushIntervals?.(committedBrushIntervals ?? brushIntervals);
-    hoverRenderer = hoverRendererFactory(hoverCanvas, optionsState.buffers, {
-      preserveDrawingBuffer: optionsState.preserveDrawingBuffer,
-      theme: optionsState.theme,
-    });
-    hoverRenderer.updateAxisViewports?.(axisViewports);
+    createHoverRenderer();
+    // Hovering goes on after a lost context.
+    canvas.style.opacity = hoverState.dimBackground ? '0.25' : '';
+    if (hoverState.dimBackground && optionsState.rendererFactory) renderer.setHoverFocusActive(true);
 
     const rendererSetupMs = performance.now() - setupStartedAt;
     emitMetrics({
@@ -702,6 +706,28 @@ export function createParallelEngine(
         scheduleVisualUpdate: true,
       });
     }
+  }
+
+  function getHoverRendererFactory() {
+    return optionsState.hoverRendererFactory ?? dependencies.hoverRendererFactory;
+  }
+
+  function createHoverRenderer(): void {
+    if (lostCanvases.has(hoverCanvas)) return;
+    hoverRenderer = getHoverRendererFactory()?.(hoverCanvas, optionsState.buffers, {
+      preserveDrawingBuffer: optionsState.preserveDrawingBuffer,
+      theme: optionsState.theme,
+    }) ?? null;
+    hoverRenderer?.updateAxisViewports?.(axisViewports);
+    if (hoverRenderer !== null && (hoverState.sourceIndex !== null || hoverState.sourceIndices !== undefined)) {
+      setHoverRows(hoverRenderer, hoverState);
+    }
+  }
+
+  function setHoverRows(target: ParallelFastHoverRendererLike, { sourceIndex, sourceIndices }: ParallelFastHoverVisualState) {
+    return sourceIndices !== undefined && target.setHoverSourceIndices !== undefined
+      ? target.setHoverSourceIndices(optionsState.buffers, sourceIndices)
+      : target.setHoverSourceIndex(optionsState.buffers, sourceIndex);
   }
 
   function destroyRenderers(): void {
@@ -844,8 +870,18 @@ export function createParallelEngine(
     }
   }
 
+  /** Rows of an app replace those of a brush that a renderer is still looking for. */
+  function setSelectedRows(source: NonNullable<ParallelFastBrushCommandOptions['source']>, explicit = false): void {
+    const isSelecting = openSelectionRequest === selectionRequestSequence;
+    selectionRequestSequence += 1;
+    emitProgrammaticSelectionChange(optionsState.selectedSourceIndices, source, explicit);
+    if (isSelecting) applySelectedVisual();
+    else scheduleSelectedVisualUpdate();
+  }
+
   function applySelectedVisual(): void {
-    if (renderer === null) {
+    // The rows of a brush come with its picture.
+    if (renderer === null || openSelectionRequest === selectionRequestSequence) {
       return;
     }
     if (
@@ -906,7 +942,7 @@ export function createParallelEngine(
   function applyHoverVisualState(
     state: ParallelFastHoverVisualState,
   ): ParallelWebgl2HoverUpdateMetrics | null {
-    if (disposed || renderer === null || hoverRenderer === null) {
+    if (disposed) {
       return null;
     }
     const resolvedState = {
@@ -914,6 +950,11 @@ export function createParallelEngine(
       sourceIndex: state.sourceIndex,
       sourceIndices: state.sourceIndices,
     };
+    if (renderer === null) {
+      // The next renderer starts with it.
+      hoverState = resolvedState;
+      return null;
+    }
 
     const previousState = hoverState;
     const sourceChanged = previousState.sourceIndex !== resolvedState.sourceIndex ||
@@ -937,10 +978,9 @@ export function createParallelEngine(
     hoverState = { ...resolvedState };
     // Both built-in renderers can dim the base canvas without redrawing any rows.
     canvas.style.opacity = resolvedState.dimBackground ? '0.25' : '';
-    const hoverMetrics = sourceChanged
-      ? resolvedState.sourceIndices !== undefined && hoverRenderer.setHoverSourceIndices !== undefined
-        ? hoverRenderer.setHoverSourceIndices(optionsState.buffers, resolvedState.sourceIndices)
-        : hoverRenderer.setHoverSourceIndex(optionsState.buffers, resolvedState.sourceIndex)
+    // Without its canvas, the lines follow when the graphics card gives it back.
+    const hoverMetrics = sourceChanged && hoverRenderer !== null
+      ? setHoverRows(hoverRenderer, resolvedState)
       : {
           baseRedrawMs: null,
           changed: false,
@@ -966,7 +1006,7 @@ export function createParallelEngine(
         rendererState: 'ready',
       });
     }
-    const hoverDrawMetrics = hoverMetrics.changed ? hoverRenderer.draw() : null;
+    const hoverDrawMetrics = hoverMetrics.changed ? hoverRenderer?.draw() ?? null : null;
     const result = {
       ...hoverMetrics,
       baseRedrawMs,
@@ -1065,24 +1105,39 @@ export function createParallelEngine(
   ) {
     disposables.add(
       dependencies.attachContextLifecycle(canvas, {
-      onLost(event) {
-        if (disposed) {
-          return;
-        }
-        webglContextLost = true;
-        emitMetrics({ rendererKind: optionsState.rendererKind, rendererState: 'rendering' });
-        emitter.emit('contextlost', { originalEvent: event });
-        emitRenderState('rendering', 'WebGL2 context lost; waiting for restore.');
-        destroyRenderers();
-      },
-      onRestored(event) {
-        if (disposed) {
-          return;
-        }
-        emitter.emit('contextrestored', { originalEvent: event });
-        webglContextLost = false;
-        recreateRenderers();
-      },
+        onLost(event) {
+          if (disposed) return;
+          lostCanvases.add(canvas);
+          emitMetrics({ rendererKind: optionsState.rendererKind, rendererState: 'rendering' });
+          emitter.emit('contextlost', { originalEvent: event });
+          emitRenderState('rendering', 'WebGL2 context lost; waiting for restore.');
+          destroyRenderers();
+        },
+        onRestored(event) {
+          if (disposed) return;
+          lostCanvases.delete(canvas);
+          emitter.emit('contextrestored', { originalEvent: event });
+          recreateRenderers();
+        },
+      }),
+    );
+    disposables.add(
+      createWebGlContextLifecycle(hoverCanvas, {
+        onLost() {
+          lostCanvases.add(hoverCanvas);
+          hoverRenderer?.dispose();
+          hoverRenderer = null;
+        },
+        onRestored() {
+          lostCanvases.delete(hoverCanvas);
+          if (disposed || renderer === null) return;
+          try {
+            createHoverRenderer();
+            scheduleRender();
+          } catch (error) {
+            handleSetupError(error, 'Unknown parallel-fast hover renderer setup error.');
+          }
+        },
       }),
     );
   }
@@ -1092,7 +1147,8 @@ export function createParallelEngine(
       if (disposed) {
         return;
       }
-      syncCanvasSize();
+      // A canvas that changes its size is empty, so the last picture stays until the next one is drawn.
+      if (renderer === null) syncCanvasSize();
       scheduleRender();
       emitLayoutChange('resize');
     }),
@@ -1276,8 +1332,7 @@ export function createParallelEngine(
       }
       cancelScheduledSelectedVisualUpdate();
       optionsState = { ...optionsState, selectedSourceIndices: sourceIndices };
-      emitProgrammaticSelectionChange(sourceIndices, options?.source ?? 'command', true);
-      scheduleSelectedVisualUpdate();
+      setSelectedRows(options?.source ?? 'command', true);
     },
     updateLineOpacityScale(lineOpacityScale) {
       if (disposed || renderer === null) {
@@ -1390,6 +1445,8 @@ export function createParallelEngine(
           return;
         }
         cancelScheduledSelectedVisualUpdate();
+        // The hovered row can be another one now.
+        hoverState = { dimBackground: false, sourceIndex: null };
         // A brush that is still being dragged stays a preview.
         const preview = partialOptions.brushIntervals === undefined && committedBrushIntervals !== null
           ? brushIntervals
@@ -1484,11 +1541,15 @@ export function createParallelEngine(
       }
       if (partialOptions.selectedSourceIndices !== undefined) {
         cancelScheduledSelectedVisualUpdate();
-        emitProgrammaticSelectionChange(
-          optionsState.selectedSourceIndices,
-          'command',
-        );
-        scheduleSelectedVisualUpdate();
+        if (partialOptions.brushIntervals === undefined) {
+          setSelectedRows('command');
+        } else {
+          emitProgrammaticSelectionChange(
+            optionsState.selectedSourceIndices,
+            'command',
+          );
+          scheduleSelectedVisualUpdate();
+        }
       }
     },
     use(binding: ParallelFastBinding): Disposable {

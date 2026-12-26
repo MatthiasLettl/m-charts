@@ -15,6 +15,12 @@ layout(location = 2) in uint a_style;
 layout(location = 3) in float a_distance;
 layout(location = 4) in vec2 a_to;
 uniform vec2 u_canvas;
+// Scale and place of a prepared picture.
+uniform vec4 u_transform;
+
+vec2 toCanvas(vec2 point) {
+  return point * u_transform.xy + u_transform.zw;
+}
 
 // Later lines are in front. A line never covers itself twice, so that
 // transparent lines have the same color everywhere. Areas have the layer 0
@@ -43,7 +49,8 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  vec2 delta = a_to - a_from;
+  vec2 start = toCanvas(a_from);
+  vec2 delta = toCanvas(a_to) - start;
   float len = length(delta);
   vec2 along = len > 0.0 ? delta / len : vec2(1.0, 0.0);
   float radius = width * 0.5;
@@ -55,7 +62,7 @@ void main() {
     corner = vec2(-cos(angle), sin(angle));
   }
   vec2 position = vec2(isEnd ? len - corner.x * radius : corner.x * radius, (gl_VertexID % 2 == 0 ? 1.0 : -1.0) * corner.y * radius);
-  vec2 pixel = a_from + along * position.x + vec2(-along.y, along.x) * position.y;
+  vec2 pixel = start + along * position.x + vec2(-along.y, along.x) * position.y;
   gl_Position = toClip(pixel, -1.0);
   v_color = a_color;
   v_position = position;
@@ -65,6 +72,16 @@ void main() {
   v_stretch = dash > 4u && len > 0.0 ? abs(delta.x) / len : 1.0;
   v_radius = radius;
   v_dash = dash & 3u;
+}`;
+
+/** `discard` keeps some GPUs from skipping hidden pixels early, so solid lines do without it. */
+export const SOLID_LINE_FRAGMENT_SHADER = `${HEADER}
+in vec4 v_color;
+uniform float u_opacity;
+out vec4 color;
+
+void main() {
+  color = vec4(v_color.rgb, v_color.a * u_opacity);
 }`;
 
 export const LINE_FRAGMENT_SHADER = `${HEADER}
@@ -107,23 +124,18 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  float from = a_from.y - u_baseline;
-  float to = a_to.y - u_baseline;
+  vec2 start = toCanvas(a_from);
+  vec2 end = toCanvas(a_to);
+  float from = start.y - u_baseline;
+  float to = end.y - u_baseline;
   bool crosses = from * to < 0.0;
-  vec2 crossing = mix(a_from, a_to, crosses ? from / (from - to) : 0.0);
+  vec2 crossing = mix(start, end, crosses ? from / (from - to) : 0.0);
   vec2 corners[6] = vec2[6](
-    a_from, vec2(a_from.x, u_baseline), crosses ? crossing : a_to,
-    crosses ? crossing : a_to, crosses ? vec2(a_to.x, u_baseline) : vec2(a_from.x, u_baseline), crosses ? a_to : vec2(a_to.x, u_baseline)
+    start, vec2(start.x, u_baseline), crosses ? crossing : end,
+    crosses ? crossing : end, crosses ? vec2(end.x, u_baseline) : vec2(start.x, u_baseline), crosses ? end : vec2(end.x, u_baseline)
   );
   gl_Position = toClip(corners[gl_VertexID], 0.0);
   v_color = a_color;
 }`;
 
-export const AREA_FRAGMENT_SHADER = `${HEADER}
-in vec4 v_color;
-uniform float u_opacity;
-out vec4 color;
-
-void main() {
-  color = vec4(v_color.rgb, v_color.a * u_opacity);
-}`;
+export const AREA_FRAGMENT_SHADER = SOLID_LINE_FRAGMENT_SHADER;

@@ -83,8 +83,16 @@ A zoom does not change which rows are selected.
 ## Many lines
 
 Up to two million line segments, about 500,000 rows with five axes, the chart draws every
-line. Above that, single lines would only fill the space. It then counts all rows between
-each pair of axes, draws the counts as density, and adds up to 120,000 real lines on top.
+line. Above that, single lines would only fill the space. It then counts for each pair of
+neighboring axes how many rows go from each pixel to each other pixel, and draws these
+counts. Every row is in the picture, and lines with a large share of the rows stay sharp.
+
+While someone drags an axis or zooms, the chart draws from the same counts, so it stays
+fluid with 25 million rows as well.
+
+Counting rows per pair of axes and drawing these counts is also how
+[Stumpfegger and others](https://doi.org/10.1016/j.cag.2022.10.008) (2022) show billions of rows. They
+build on the binned plots of Matej Novotny and Helwig Hauser (2006).
 
 These options change that, and can only be set at creation:
 
@@ -92,8 +100,8 @@ These options change that, and can only be set at creation:
 | --- | --- | --- |
 | `renderMode` | `'auto'` | `'direct'` always draws every line, `'density'` only the counts. |
 | `directSegmentLimit` | 2,000,000 | Where `auto` switches. |
-| `representativeRecordLimit` | 120,000 | Real lines on top of the density. |
-| `binResolution` | 256 | Steps per axis when counting. |
+| `binResolution` | One per row of pixels | Steps per axis when counting. |
+| `representativeRecordLimit` | 120,000 | Lines that stand for all rows if WebGL2 cannot count on this device. |
 
 Selections and hover always cover all rows. `Shift` and moving the mouse highlights every
 line near the pointer, also those hidden in the density.

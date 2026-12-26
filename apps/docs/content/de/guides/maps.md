@@ -1,7 +1,7 @@
 ---
 title: Karten
 description: Zeig Millionen Positionen und Wege, flach oder als Globus, über einer Karte deiner Wahl oder ohne.
-source: bda6fb65c68f
+source: cdf730ed6408
 ---
 
 `createMapPlot` zeichnet Punkte, Wege, Strahlen und Verbindungen über Längen- und Breitengrad.
@@ -93,6 +93,9 @@ Wege und Verbindungen sind auf der flachen Karte gerade. Sie nehmen den kürzere
 über den 180. Längengrad. Für einen Großkreis fügst du Zeilen dazwischen ein, zum Beispiel mit
 `moveMapPosition`.
 
+Bis 100.000 Punkte je Ebene liegen spätere Zeilen über früheren. Bei mehr Punkten liegt eine
+gleichmäßige Stichprobe oben, und zwar in jeder Zoomstufe dieselbe.
+
 ## Ansicht
 
 Eine Ansicht hat eine Mitte (`center`), eine Zoomstufe (`zoom`) und auf Wunsch eine Drehung
@@ -130,21 +133,23 @@ deine Daten nie, denn das Diagramm liegt über der Karte.
 
 ## Viele Zeilen
 
-- **Punkte.** Bis zu 3 Millionen Punkte pro Ebene werden einzeln gezeichnet. Darüber zeichnet das
-  Diagramm eine gleichmäßige Stichprobe des sichtbaren Gebiets, und beim Hineinzoomen erscheint wieder
-  jede Zeile. Hover und Auswahl nutzen immer alle Zeilen.
+- **Punkte.** Bis zu 3 Millionen Punkte pro Ebene werden sofort gezeichnet. Darüber siehst du zuerst
+  eine gleichmäßige Stichprobe, und sobald die Ansicht ruht, ergänzt das Diagramm in einem Moment alle
+  übrigen Zeilen. Hover und Auswahl nutzen immer alle Zeilen, und jeder ausgewählte Punkt ist zu sehen.
 - **Wege.** Zeilen, die weniger als einen Pixel von der vorigen entfernt sind, fallen weg, denn niemand
   könnte sie sehen. Das Diagramm bereitet diese Stufen vor, wenn es nichts anderes zu tun hat. Bis eine
   fertig ist, siehst du kurz eine gröbere. Ab etwa 1 Million sichtbaren Zeilen fallen auch Ecken von
   wenigen Pixeln weg. Ab 4 Millionen, oder wenn viele Wege sehr kurz sind, siehst du eine gleichmäßige
   Stichprobe der Stücke zwischen den Zeilen.
 - **Richtungen und direkte Verbindungen.** Bis zu 500.000 pro Ebene werden einzeln gezeichnet, weniger,
-  wenn es lange Kurven sind oder sie über einen Globus laufen. Darüber zeichnet das Diagramm wie bei
-  Punkten eine gleichmäßige Stichprobe. Hover und Auswahl nutzen auch hier alle Zeilen.
-- **Während sich die Ansicht bewegt,** zeichnet es weniger Punkte, falls der Rechner das braucht.
+  wenn es lange Kurven sind oder sie über einen Globus laufen. Darüber zeichnet das Diagramm
+  eine gleichmäßige Stichprobe, auch in Ruhe. Hover und Auswahl nutzen auch hier alle Zeilen.
+- **Während sich die Ansicht bewegt,** bekommt eine langsame Grafikkarte weniger Punkte. Reicht das auf
+  einer flachen Karte ohne Höhen nicht, verschiebt das Diagramm sein letztes Bild und zeichnet das
+  nächste in kurzen Schritten. An den Rändern kommen neue Orte dann einen Moment später dazu.
 
 Die [Messungen](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#maps) reichen bis
-25 Millionen Zeilen.
+100 Millionen Zeilen.
 
 ## Gesten
 

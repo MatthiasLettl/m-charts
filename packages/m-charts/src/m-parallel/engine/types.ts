@@ -119,7 +119,7 @@ export interface ParallelFastPlotOptions {
   /** Accessible name of the canvas with the lines. */
   baseCanvasLabel?: string;
   baseCanvasRenderer?: string;
-  /** Pairwise screen-bin resolution of the density modes. Creation-only. */
+  /** Bins along each axis in the density modes. Default: one per row of pixels. Creation-only. */
   binResolution?: number;
   /** The data, prepared with `createParallelPlotBuffers`. */
   buffers: ParallelBuffers;
@@ -151,7 +151,7 @@ export interface ParallelFastPlotOptions {
   rendererKind?: ParallelFastRendererKind;
   /** Controls automatic direct/density selection. Creation-only. */
   renderMode?: ParallelRenderMode;
-  /** Maximum exact-style records overlaid in hybrid mode. Creation-only. */
+  /** Lines that stand for all rows where WebGL2 cannot count them. Otherwise the counts hold every row. Creation-only. */
   representativeRecordLimit?: number;
   /** Source rows shown as selected. */
   selectedSourceIndices?: Uint32Array;

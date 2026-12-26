@@ -105,6 +105,12 @@ export interface ScatterWasmAggregationDiagnostics {
   zeroCopyBuilds: true;
 }
 
+/**
+ * Counts with WebAssembly. The charts no longer use it, since they count without
+ * a copy of the columns and without an order of their rows.
+ *
+ * @deprecated Kept for apps that use it directly.
+ */
 export class ScatterWasmAggregationSession {
   private buildCount = 0;
   private lastBuildMs = 0;

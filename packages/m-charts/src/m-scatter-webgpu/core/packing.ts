@@ -36,7 +36,7 @@ export function packFastScatterWebgpuStyle(
 ): FastScatterWebgpuPackedStyle {
   const opacity = clamp(columns.opacity?.[index] ?? 1, 0, 1);
   const shape = clampInteger(columns.shape?.[index] ?? 0, 0, 4);
-  const rotation = normalizeRotation(columns.rotation?.[index] ?? 0);
+  const rotation = normalizeRotation((columns.rotation ?? columns.rotationRadians)?.[index] ?? 0);
   const encodedRotation = clampInteger(
     Math.round(((rotation + Math.PI) / (Math.PI * 2)) * 1023),
     0,

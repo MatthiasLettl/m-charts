@@ -1,3 +1,4 @@
+import { copyHistogramSubplot } from '../core/aggregation.js';
 import type {
   HistogramAggregationSet,
   HistogramBinDescriptor,
@@ -66,8 +67,7 @@ export function applyHistogramAggregationColorRules(
   }
 
   let addedSegmentCount = 0;
-  const subplots = aggregation.subplots.map((subplot) => ({
-    ...subplot,
+  const subplots = aggregation.subplots.map((subplot) => copyHistogramSubplot(subplot, {
     bins: subplot.bins.map((bin) => {
       const rule = rules.find(
         (candidate) =>

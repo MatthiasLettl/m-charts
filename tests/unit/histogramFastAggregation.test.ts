@@ -4,11 +4,13 @@ import { performance } from 'node:perf_hooks';
 import {
   buildHistogramAggregation,
   materializeHistogramBinSourceIndices,
+  prepareHistogramAggregationState,
   resolveHistogramContinuousBinSize,
   type HistogramAggregationRequest,
   type HistogramColumns,
   type HistogramPlotSpec,
 } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { collectSourceIndices } from '../../packages/m-charts/src/m-histogram/core/sourceIndices.ts';
 
 const numericSpec = {
   mode: 'histogram',
@@ -340,6 +342,140 @@ assert.deepEqual(
   sharedAggregation.subplots[0]?.bins.map((bin) => bin.totalCount),
   [2, 2],
 );
+
+// The arrays of a request can get other values between two calls.
+{
+  const columns = { ...numericColumns, activeMask: new Uint32Array([0b1111_1111]) };
+  const plotSpec = numericSpec;
+  const preparedState = prepareHistogramAggregationState(columns, plotSpec);
+  const selectedSourceIndices = Uint32Array.of(0, 1);
+  const build = () => {
+    const known = buildHistogramAggregation(columns, { plotSpec, preparedState, selectedSourceIndices });
+    const fresh = buildHistogramAggregation({ ...columns }, { plotSpec, selectedSourceIndices: selectedSourceIndices.slice() });
+    const read = ({ subplots: [subplot] }: typeof known) => ({
+      counts: subplot!.bins.map(({ totalCount }) => totalCount), selected: subplot!.bins.map(({ selectedCount }) => selectedCount),
+    });
+    assert.deepEqual(read(known), read(fresh));
+    return read(known);
+  };
+  const first = build();
+  selectedSourceIndices.set([4, 5]);
+  const second = build();
+  assert.notDeepEqual(second.selected, first.selected);
+  columns.activeMask[0] = 0b1100_1100;
+  assert.notDeepEqual(build().counts, second.counts);
+}
+
+// The same with a mask of several words, and with categories.
+{
+  const rowCount = 64;
+  const activeMask = new Uint32Array(2).fill(0xffff_ffff);
+  const rows = Float64Array.from({ length: rowCount }, (_, row) => row % 2);
+  const columns: HistogramColumns = { activeMask, ids: new Array<string>(rowCount).fill(''), valuesByParameter: { category: rows, value: rows } };
+  const plotSpec: HistogramAggregationRequest['plotSpec'] = {
+    parameters: [
+      { domain: { max: 2, min: 0 }, key: 'value', kind: 'numeric', label: 'Value' },
+      { categories: [{ encoded: 0, label: 'Even', value: 0 }, { encoded: 1, label: 'Odd', value: 1 }], key: 'category', kind: 'categorical', label: 'Category' },
+    ],
+    subplots: ['value', 'category'].map((key) => ({ id: key, label: key, parameterKey: key })),
+  };
+  const preparedState = prepareHistogramAggregationState(columns, plotSpec);
+  const read = () => buildHistogramAggregation(columns, {
+    binSizes: [{ binSize: 1, mode: 'continuous', parameterKey: 'value', subplotId: 'value' }], plotSpec, preparedState,
+  }).subplots.map(({ bins }) => bins.map(({ totalCount }) => totalCount));
+  assert.deepEqual(read(), [[32, 32], [32, 32]]);
+  activeMask.fill(0);
+  assert.deepEqual(read(), [[0, 0], [0, 0]]);
+  activeMask[1] = 0b111;
+  assert.deepEqual(read(), [[2, 1], [2, 1]]);
+
+  // Bits past the last row are no rows.
+  const short = buildHistogramAggregation(
+    { activeMask: new Uint32Array(1).fill(0xffff_ffff), ids: ['', '', ''], valuesByParameter: { category: Float64Array.of(0, 1, 7) } },
+    { plotSpec: { parameters: [plotSpec.parameters[1]!], subplots: [plotSpec.subplots[1]!] } },
+  );
+  assert.equal(short.metrics.excludedValueCount, 1);
+
+  // A plan stays as it is, too.
+  const values = Float64Array.of(3, 1, 2);
+  const plan = prepareHistogramAggregationState({ ids: ['', '', ''], valuesByParameter: { value: values } }, {
+    parameters: [{ key: 'value', kind: 'numeric', label: 'Value' }],
+  }).parameterPlanByKey.get('value')!;
+  values.fill(50);
+  assert.deepEqual(plan.domain.range, { max: 3, min: 1 });
+  assert.deepEqual('sortedValues' in plan && [...plan.sortedValues], [1, 2, 3]);
+}
+
+// A prepared state keeps its numbers, while categories always come from the columns.
+{
+  const category = Uint8Array.of(0, 0, 1, 1);
+  const value = Float64Array.of(0, 0, 1, 1);
+  const columns: HistogramColumns = { ids: ['', '', '', ''], valuesByParameter: { category, value } };
+  const plotSpec: HistogramAggregationRequest['plotSpec'] = {
+    parameters: [
+      { domain: { max: 2, min: 0 }, key: 'value', kind: 'numeric', label: 'Value' },
+      { categories: [{ encoded: 0, label: 'Even', value: 0 }, { encoded: 1, label: 'Odd', value: 1 }], key: 'category', kind: 'categorical', label: 'Category' },
+    ],
+    subplots: ['value', 'category'].map((key) => ({ id: key, label: key, parameterKey: key })),
+  };
+  const preparedState = prepareHistogramAggregationState(columns, plotSpec);
+  const read = (input: HistogramColumns, state = preparedState) => buildHistogramAggregation(input, {
+    binSizes: [{ binSize: 1, mode: 'continuous', parameterKey: 'value', subplotId: 'value' }], plotSpec, preparedState: state,
+  }).subplots.map((subplot) => [subplot.bins.map(({ totalCount }) => totalCount), [...materializeHistogramBinSourceIndices(subplot, 1)]]);
+  assert.deepEqual(read(columns), [[[2, 2], [2, 3]], [[2, 2], [2, 3]]]);
+  value.set([1, 0, 0, 0]);
+  category.fill(1);
+  const expected = [[[2, 2], [2, 3]], [[0, 4], [0, 1, 2, 3]]];
+  assert.deepEqual(read(columns), expected);
+  // The same with other columns, and with a state that did not come from the library.
+  assert.deepEqual(read({ ...columns, valuesByParameter: { ...columns.valuesByParameter } }), expected);
+  assert.deepEqual(read(columns, {
+    parameterPlanByKey: new Map([...preparedState.parameterPlanByKey].map(([key, plan]) => [key, { ...plan }])),
+  }), expected);
+
+  // A copy of a `Buffer` is one, too, and columns can hide from loops over their keys.
+  const bytes = Buffer.from([0, 0, 1, 1]);
+  const hidden: HistogramColumns = { ...columns, valuesByParameter: Object.defineProperty({ category }, 'value', { value: bytes }) };
+  const hiddenState = prepareHistogramAggregationState(hidden, plotSpec);
+  bytes.fill(1);
+  assert.deepEqual(read(hidden, hiddenState), expected.with(0, [[2, 2], [2, 3]]));
+  // Columns can also be getters of a class.
+  class Columns {
+    get activeMask() { return Uint32Array.of(0b0111); }
+    get ids() { return columns.ids; }
+    get valuesByParameter() { return columns.valuesByParameter; }
+  }
+  const { activeMask, ids, valuesByParameter } = new Columns();
+  const plain = { activeMask, ids, valuesByParameter };
+  assert.deepEqual(read(new Columns(), prepareHistogramAggregationState(new Columns(), plotSpec)), read(plain, prepareHistogramAggregationState(plain, plotSpec)));
+  assert.deepEqual(read(new Columns())[1], [[0, 3], [0, 1, 2]]);
+}
+
+// Callers may write to their arrays, also to the ones that a selection returned.
+{
+  const rowCount = 20_000;
+  const values = Float64Array.from({ length: rowCount }, (_, row) => row * 7 % 100);
+  const columns: HistogramColumns = { ids: new Array<string>(rowCount).fill(''), valuesByParameter: { value: values.slice() } };
+  const request: HistogramAggregationRequest = {
+    binSizes: [{ binSize: 10, mode: 'continuous', parameterKey: 'value', subplotId: 'value' }],
+    plotSpec: {
+      mode: 'histogram',
+      parameters: [{ domain: { max: 100, min: 0 }, key: 'value', kind: 'numeric', label: 'Value' }],
+      subplots: [{ id: 'value', label: 'Value', parameterKey: 'value' }],
+    },
+  };
+  const aggregation = buildHistogramAggregation(columns, request);
+  (columns.valuesByParameter.value as Float64Array).fill(0);
+  const rowsOfBin = (bin: number) => Array.from(values.keys()).filter((row) => Math.floor(values[row]! / 10) === bin);
+  assert.deepEqual(Array.from(materializeHistogramBinSourceIndices(aggregation.subplots[0]!, 3)).sort((left, right) => left - right), rowsOfBin(3));
+  (columns.valuesByParameter.value as Float64Array).set(values);
+  const selectedSourceIndices = collectSourceIndices([Uint32Array.from(rowsOfBin(3)), ...[1, 2, 4, 5].map((bin) => Uint32Array.from(rowsOfBin(bin)))]);
+  const readSelected = () => buildHistogramAggregation(columns, { ...request, selectedSourceIndices }).subplots[0]!.bins
+    .map(({ selectedCount }) => selectedCount);
+  assert.deepEqual(readSelected(), [0, 2_000, 2_000, 2_000, 2_000, 2_000, 0, 0, 0, 0]);
+  selectedSourceIndices.fill(rowsOfBin(9)[0]!);
+  assert.deepEqual(readSelected(), [0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+}
 
 const timingRequest = createTimingRequest();
 const timingStartedAt = performance.now();

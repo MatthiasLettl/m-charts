@@ -1,3 +1,4 @@
+import { getCoverWeight, type LineCover } from './lineCover.js';
 import { NO_POSITION, type LineLevels } from './lineLevels.js';
 import type { LineColor, LineDash } from './types.js';
 
@@ -17,6 +18,7 @@ export const MAX_POINTS = 1_500_000;
 const MAX_PARTS = 4;
 
 const WIDTH_BITS = 13;
+const WIDTH_MASK = (1 << WIDTH_BITS) - 1;
 const WIDTH_STEPS_PER_PX = 32;
 const DASH_CODES: Readonly<Record<LineDash, number>> = { solid: 0, dashed: 1, dotted: 2, 'dash-dot': 3 };
 /** Adds to the code of a pattern that follows X instead of the length of the line. */
@@ -40,27 +42,28 @@ export interface LineArea {
   readonly yScale: number;
 }
 
+/** A line, or some of its rows. Whoever adds many of them can use one object again. */
 export interface LineRun {
   readonly area: LineArea;
   /** Rows that interrupt the line even with `connectGaps`, unless the line contains them. */
   readonly breaks?: LineLevels | undefined;
   /** Positions where pixel columns start. Null draws every row. */
-  readonly columnStarts: Uint32Array | null;
-  readonly columnCount: number;
+  columnStarts: Uint32Array | null;
+  columnCount: number;
   readonly connectGaps: boolean;
   readonly dash: LineDash;
   /** The pattern follows X instead of the length of the line. */
   readonly dashAlongX: boolean;
   readonly dotWidthPx: number;
   /** Positions of the visible rows. */
-  readonly end: number;
+  end: number;
   /** Lines with a higher index are in front. */
   readonly index: number;
   readonly levels: LineLevels;
   readonly order: Uint32Array | null;
   readonly seriesEnd: number;
   readonly seriesStart: number;
-  readonly start: number;
+  start: number;
   readonly style: LineRowStyle;
   /** Values by position. */
   readonly x: ArrayLike<number>;
@@ -83,7 +86,7 @@ export function packLineColor([red, green, blue, alpha]: LineColor, opacity = 1)
 
 /** @internal Width 0 ends a line. */
 export function packLineStyle(index: number, widthPx: number, dash = 0): number {
-  const width = Math.min((1 << WIDTH_BITS) - 1, Math.round(widthPx * WIDTH_STEPS_PER_PX));
+  const width = Math.min(WIDTH_MASK, Math.round(widthPx * WIDTH_STEPS_PER_PX));
   return ((index << 16) | (dash << WIDTH_BITS) | width) >>> 0;
 }
 
@@ -98,17 +101,35 @@ const MIN_DASH_WIDTH_PX = 2;
 export class LinePoints {
   count = 0;
   floats = new Float32Array(0);
+  /** Whether a line has a dash pattern, which takes a larger shader. */
+  hasDashes = false;
   /** Largest width of a line since `reset`. */
   maxWidthPx = 0;
+  /** Nobody draws these points again, so that their memory on the GPU is free. */
+  isReleased = false;
+  /** The points stay as they are, so the GPU can keep the only copy. */
+  isFinal = false;
+  /** Whether every line hides what is behind. */
+  isOpaque = true;
+  /** Whether the draw call makes them transparent. */
+  isFaded = false;
+  /** Whether the first lines are in front. Blending needs them the other way round. */
+  isFrontFirst = false;
+  /** Changes with the points. */
+  version = 0;
+  /** Points are only added while this stays the same. */
+  generation = 0;
   words = new Uint32Array(0);
   /** Rows without a neighbor: x, y, color and style of each. */
-  private dots: number[] = [];
+  private readonly dots: number[] = [];
 
   // The point before the next one.
   private area!: LineArea;
   private color = 0;
   private distance = 0;
-  private hasStart = false;
+  /** Whether the last written point leads to the next one. */
+  private isDrawing = false;
+  private hasSegment = false;
   private isOpen = false;
   private outX = 0;
   private outY = 0;
@@ -121,9 +142,60 @@ export class LinePoints {
   private x = 0;
   private y = 0;
 
+  constructor(
+    /** Leaves out what is hidden behind the lines before. Lines then have to come from front to back. */
+    private readonly cover: LineCover | null = null,
+    /** How far the ends of a line surely reach, as a share of its radius. */
+    private readonly endShare = 1,
+  ) {}
+
   reset(): void {
     this.count = 0;
+    this.hasDashes = false;
+    this.isOpaque = true;
     this.maxWidthPx = 0;
+    this.generation += 1;
+    this.version += 1;
+  }
+
+  /** Forgets the points, except for their number. */
+  dropCopy(): void {
+    this.floats = new Float32Array(0);
+    this.words = new Uint32Array(0);
+  }
+
+  release(): void {
+    this.dropCopy();
+    this.isReleased = true;
+  }
+
+  /** The points for the GPU. Lines that let others shine through come from back to front. */
+  getUpload(): Float32Array {
+    return this.isReversed ? this.toReversed() : this.floats;
+  }
+
+  /** The first point that is missing on the GPU, which has `count` points of a generation. */
+  getFirstNew(generation: number, count: number): number {
+    return generation === this.generation && !this.isReversed ? count : 0;
+  }
+
+  /** Whether the first lines are the last ones on the GPU. */
+  get isReversed(): boolean {
+    return this.isFrontFirst && (this.isFaded || !this.isOpaque);
+  }
+
+  private toReversed(): Float32Array {
+    const { count, floats, words } = this;
+    const reversed = new Float32Array(count * LINE_POINT_WORDS);
+    let target = 0;
+    for (let end = count; end > 0;) {
+      let start = end - 1;
+      while (start > 0 && (words[(start - 1) * LINE_POINT_WORDS + 3]! & WIDTH_MASK) !== 0) start -= 1;
+      reversed.set(floats.subarray(start * LINE_POINT_WORDS, end * LINE_POINT_WORDS), target);
+      target += (end - start) * LINE_POINT_WORDS;
+      end = start;
+    }
+    return reversed;
   }
 
   /** Adds the visible part of one line. */
@@ -160,13 +232,23 @@ export class LinePoints {
     this.close();
   }
 
-  /** Moves the single points behind the lines, so that they can have rounder ends. */
-  addDots(): void {
+  /** Points that `addDots` will add. */
+  get dotPointCount(): number {
+    return this.dots.length / 2;
+  }
+
+  /** Moves the single points behind the lines, or to other marks, so that they can have rounder ends. */
+  addDots(marks: LinePoints = this): void {
     const { dots } = this;
+    if (dots.length === 0) return;
     for (let dot = 0; dot < dots.length; dot += 4) {
-      this.addMark(dots[dot]!, dots[dot + 1]!, dots[dot]!, dots[dot + 1]!, dots[dot + 2]!, dots[dot + 3]!);
+      marks.addMark(dots[dot]!, dots[dot + 1]!, dots[dot]!, dots[dot + 1]!, dots[dot + 2]!, dots[dot + 3]!);
     }
-    this.dots = [];
+    this.dropDots();
+  }
+
+  dropDots(): void {
+    this.dots.length = 0;
   }
 
   /** A segment of its own. */
@@ -228,7 +310,8 @@ export class LinePoints {
       else this.close();
     }
     if (!this.isOpen) {
-      this.hasStart = false;
+      this.hasSegment = false;
+      this.isDrawing = false;
       this.isOpen = true;
       this.outX = x;
       this.outY = y;
@@ -240,9 +323,11 @@ export class LinePoints {
     this.color = style.getColor?.(row) ?? style.color;
     this.period = run.dash === 'solid' ? 0 : getDashPeriodPx(run.dash, width);
     if (run.dash !== 'solid') {
+      this.hasDashes = true;
+      this.isOpaque = false;
       // A pattern along X starts at 0 on the axis, so that it moves with the data.
       if (run.dashAlongX) this.distance = x - area.left + positiveModulo(area.xMin * area.xScale, this.period);
-      else if (Math.floor(position / DASH_RESTART_ROWS) !== Math.floor(this.position / DASH_RESTART_ROWS)) this.distance = 0;
+      else if (getDashBlock(run, position) !== getDashBlock(run, this.position)) this.distance = 0;
     }
     this.styleWord = packLineStyle(
       run.index, width, run.dash === 'solid' ? 0 : DASH_CODES[run.dash] + (run.dashAlongX ? DASH_ALONG_X : 0),
@@ -253,6 +338,11 @@ export class LinePoints {
   }
 
   private addSegment(nextX: number, nextY: number): void {
+    this.hasSegment = true;
+    if (this.cover !== null) {
+      this.addVisible(this.cover, nextX, nextY);
+      return;
+    }
     const { area, color, styleWord } = this;
     const left = area.left - CUT_MARGIN_PX;
     const right = area.right + CUT_MARGIN_PX;
@@ -298,16 +388,51 @@ export class LinePoints {
       this.outY = clamp(endY);
     }
     this.distance += length;
-    this.hasStart = true;
+    this.isDrawing = true;
+  }
+
+  /** Adds the part of a segment that no line in front of it hides, and none at all outside of the mask. */
+  private addVisible(cover: LineCover, nextX: number, nextY: number): void {
+    const { color, styleWord, x, y } = this;
+    const { dash, dashAlongX } = this.run;
+    const length = dash === 'solid' ? 0 : dashAlongX ? nextX - x : Math.hypot(nextX - x, nextY - y);
+    const radius = (styleWord & WIDTH_MASK) / WIDTH_STEPS_PER_PX / 2;
+    const alpha = color >>> 24;
+    if (alpha === 0 || !cover.find(x, y, nextX, nextY, radius)) this.pause();
+    else {
+      const { from, to } = cover;
+      if (from > 0) this.pause();
+      this.write(x + from * (nextX - x), y + from * (nextY - y), color, styleWord, this.distance + from * length);
+      this.outX = x + to * (nextX - x);
+      this.outY = y + to * (nextY - y);
+      this.isDrawing = true;
+      if (to < 1) this.pause();
+      if (dash === 'solid') cover.add(x, y, nextX, nextY, radius, radius * this.endShare, COVER_WEIGHTS[alpha]!);
+    }
+    this.distance += length;
+  }
+
+  /** Ends the written line, although the line itself goes on. */
+  private pause(): void {
+    if (this.isDrawing) this.write(this.outX, this.outY, this.color, 0, 0);
+    this.isDrawing = false;
   }
 
   /** Ends the current line. A row without neighbors becomes a dot. */
   private close(): void {
     if (!this.isOpen) return;
     this.isOpen = false;
-    if (this.hasStart) this.write(this.outX, this.outY, this.color, 0, 0);
-    else if (this.x >= this.area.left && this.x <= this.area.right) {
-      const width = Math.max(this.run.dotWidthPx, (this.styleWord & ((1 << WIDTH_BITS) - 1)) / WIDTH_STEPS_PER_PX);
+    this.pause();
+    // The rows around the run may have their neighbors on the other side.
+    if (this.hasSegment) return;
+    if (this.position >= this.run.start && this.position < this.run.end) {
+      const width = Math.max(this.run.dotWidthPx, (this.styleWord & WIDTH_MASK) / WIDTH_STEPS_PER_PX);
+      if (this.cover !== null) {
+        if (!this.cover.find(this.x, this.y, this.x, this.y, width / 2)) return;
+        // The largest part of the circle that is a wide segment.
+        const reach = 0.39 * width;
+        this.cover.add(this.x - reach, this.y, this.x + reach, this.y, 0.29 * width, 0, COVER_WEIGHTS[this.color >>> 24]!);
+      }
       this.dots.push(this.x, this.y, this.color, packLineStyle(this.run.index, width));
     }
   }
@@ -317,7 +442,7 @@ export class LinePoints {
     const { xScale, yScale } = area;
     let distance = 0;
     let previous = -1;
-    for (let at = Math.max(seriesStart, position - position % DASH_RESTART_ROWS); at <= position; at += 1) {
+    for (let at = seriesStart + getDashBlock(this.run, position) * DASH_RESTART_ROWS; at <= position; at += 1) {
       if (!levels.isActive(at)) continue;
       // The pattern stops in a gap, as it does for the drawn rows.
       if (previous >= 0 && this.isConnected(previous, at)) distance += Math.hypot((x[at]! - x[previous]!) * xScale, (y[at]! - y[previous]!) * yScale);
@@ -334,6 +459,7 @@ export class LinePoints {
     floats[at + 1] = y;
     words[at + 2] = color;
     words[at + 3] = style;
+    if (color >>> 24 !== 255) this.isOpaque = false;
     // Close to the start of the pattern, since the GPU has few digits.
     floats[at + 4] = this.period === 0 ? 0 : distance % this.period;
     this.count += 1;
@@ -345,6 +471,14 @@ export class LinePoints {
     this.floats = floats;
     this.words = new Uint32Array(floats.buffer);
   }
+}
+
+/** By the alpha of a color from 0 to 255. */
+const COVER_WEIGHTS = Uint8Array.from({ length: 256 }, (_, alpha) => getCoverWeight(alpha / 255));
+
+/** Counts from the start of the line, since rows of a stream can move together. */
+function getDashBlock({ seriesStart }: LineRun, position: number): number {
+  return Math.floor((position - seriesStart) / DASH_RESTART_ROWS);
 }
 
 function positiveModulo(value: number, divisor: number): number {

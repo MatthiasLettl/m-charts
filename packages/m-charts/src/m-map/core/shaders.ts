@@ -1,7 +1,9 @@
+import { COVERAGE_GLSL } from '../../plot-engine/core/webglCoverage.js';
 import { POLAR_STEPS, POLAR_STRETCH } from './mercator.js';
 import { MAP_UNIFORM_FIELDS } from './uniforms.js';
 
-const HEADER = `#version 300 es
+const VERSION = '#version 300 es\n';
+const HEADER = `
 precision highp float;
 precision highp int;
 layout(std140) uniform Values {
@@ -69,7 +71,8 @@ vec4 toOutput(vec4 color) {
 }
 `;
 
-export const POINT_VERTEX_SHADER = `${HEADER}${PROJECTION}
+// Images of many rows leave out covered marks. They have one vertex per row when the GPU has points of that size, or else squares as well.
+const POINT_VERTEX_SHADER = `${HEADER}${PROJECTION}
 layout(location = 0) in uvec2 a_position;
 layout(location = 1) in uvec2 a_look;
 layout(location = 2) in float a_altitude;
@@ -79,11 +82,25 @@ out vec2 v_local;
 flat out vec4 v_color;
 flat out float v_radius;
 flat out uint v_shape;
+#ifdef COVERAGE
+// Room around the image, since a point with its center outside of it does not show at all.
+uniform float u_padding;
+flat out vec2 v_center;
+flat out vec2 v_up;
+${COVERAGE_GLSL}
+#endif
 
 void main() {
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+#ifdef COVERAGE
+  gl_PointSize = 1.0;
+#endif
   if (u.origin.z == 1u) {
+#ifdef POINTS
+    uint row = u_first + uint(gl_VertexID);
+#else
     uint row = u_first + uint(gl_InstanceID);
+#endif
     uint word = row >> 5u;
     if ((texelFetch(u_flags, ivec2(word & 2047u, word >> 11u), 0).r >> (row & 31u) & 1u) == 0u) return;
   }
@@ -104,19 +121,40 @@ void main() {
   }
   // Room for smooth edges.
   float size = radius + 1.0;
+  float raise = shape == 3u ? radius - u.look.z * u.view.z : 0.0;
+#ifdef COVERAGE
+  v_center = (center * 0.5 + 0.5) * u.view.xy + up * raise;
+  // A turned square reaches further.
+  float reach = size * (shape == 0u ? 1.0 : abs(up.x) + abs(up.y));
+  if (isCovered(v_center, reach)) return;
+  v_up = up;
+  vec2 place = v_center;
+#ifdef POINTS
+  gl_PointSize = reach * 2.0;
+#else
+  place += (vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0) * reach;
+#endif
+  gl_Position = vec4((place + u_padding) / (u.view.xy + 2.0 * u_padding) * 2.0 - 1.0, 0.0, 1.0);
+#else
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
-  vec2 offset = vec2(up.y, -up.x) * corner.x * size + up * (corner.y * size + (shape == 3u ? radius - u.look.z * u.view.z : 0.0));
+  vec2 offset = vec2(up.y, -up.x) * corner.x * size + up * (corner.y * size + raise);
   gl_Position = vec4(center + offset * 2.0 / u.view.xy, 0.0, 1.0);
   v_local = corner * size / radius;
+#endif
   v_color = toOutput(u.look.z > 0.0 ? u.haloColor : unpackColor(a_look.x));
   v_radius = radius;
   v_shape = shape;
 }`;
 
-export const POINT_FRAGMENT_SHADER = `#version 300 es
+const POINT_FRAGMENT_SHADER = `
 precision highp float;
 precision highp int;
+#ifdef COVERAGE
+flat in vec2 v_center;
+flat in vec2 v_up;
+#else
 in vec2 v_local;
+#endif
 flat in vec4 v_color;
 flat in float v_radius;
 flat in uint v_shape;
@@ -139,12 +177,24 @@ float getDistance(vec2 p) {
 }
 
 void main() {
-  float alpha = v_color.a * clamp(0.5 - getDistance(v_local) * v_radius, 0.0, 1.0);
+#ifdef COVERAGE
+  vec2 offset = (gl_FragCoord.xy - v_center) / v_radius;
+  vec2 local = vec2(dot(offset, vec2(v_up.y, -v_up.x)), dot(offset, v_up));
+#else
+  vec2 local = v_local;
+#endif
+  float alpha = v_color.a * clamp(0.5 - getDistance(local) * v_radius, 0.0, 1.0);
   color = vec4(v_color.rgb * alpha, alpha);
 }`;
 
+/** `POINTS` needs one vertex per row instead of four, and `COVERAGE` leaves out marks that others hide. */
+export const createPointShaders = (...names: readonly ('COVERAGE' | 'POINTS')[]): readonly [vertex: string, fragment: string] => {
+  const head = VERSION + names.map((name) => `#define ${name}\n`).join('');
+  return [head + POINT_VERTEX_SHADER, head + POINT_FRAGMENT_SHADER];
+};
+
 /** A strip around the way from one point to the next one, with square or round ends. */
-export const STROKE_VERTEX_SHADER = `${HEADER}${PROJECTION}
+export const STROKE_VERTEX_SHADER = `${VERSION}${HEADER}${PROJECTION}
 layout(location = 0) in uvec2 a_from;
 layout(location = 1) in uvec2 a_look;
 layout(location = 2) in uint a_distance;

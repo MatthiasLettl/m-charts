@@ -1,7 +1,7 @@
 ---
 title: Verknüpfte Diagramme
 description: Lass eine Auswahl in einem Diagramm alle anderen filtern, mit Vorschau beim Ziehen und einer gemeinsam genutzten Grafikkarte.
-source: 7f08786c0775
+source: a1bea7b178a7
 ---
 
 `createPlotLink` verbindet Streudiagramme, Linien, Karten, Histogramme, parallele Koordinaten und
@@ -79,8 +79,9 @@ beiden um.
 Verknüpfte Diagramme folgen einer Geste, während sie läuft. Histogramme zählen Bereiche auf einer
 Spalte, also auf einer parallelen Achse oder in einem Histogramm, aus vorbereiteten Tabellen. Jeder
 Schritt kostet so bei jeder Größe deutlich weniger als eine Millisekunde. Diagramme, die einzelne Zeilen
-zeichnen, folgen bis `previewRowLimit` Zeilen, standardmäßig 1.000.000, und ändern sich darüber erst am
-Ende der Geste. Dieselbe Grenze gilt für Histogramme mit mehr als 64 Farben, oder mit so vielen Balken,
+zeichnen, folgen bis `previewRowLimit` Zeilen, standardmäßig 10.000.000, und ändern sich darüber erst am
+Ende der Geste. Bei vielen Zeilen können sie der Geste ein paar Bilder hinterher sein, und Diagramme
+außerhalb des Bildschirms folgen später. Dieselbe Grenze gilt für Histogramme mit mehr als 64 Farben, oder mit so vielen Balken,
 dass eine Tabelle mehr als 8 Millionen Felder bräuchte.
 
 Eine Geste bereitet die Tabellen mit ihrem Beginn vor, bei parallelen Koordinaten mit der ersten
@@ -136,4 +137,5 @@ Die Arten, eine Auswahl zu kombinieren (crossfilter, intersect, union und single
 vorbereiteten Zählungen für die sofortige Vorschau folgen Ideen aus
 [Mosaic](https://idl.uw.edu/mosaic/) vom UW Interactive Data Lab. Solche Zählungen beschreiben auch
 Dominik Moritz, Bill Howe und Jeffrey Heer in [Falcon](https://doi.org/10.1145/3290605.3300924) (2019).
-Der Code von m-charts ist eigenständig.
+Bewegt sich eine Auswahl, zählen die Diagramme nur die Zeilen, die dazukommen oder wegfallen. Diese Idee
+stammt von [Crossfilter](https://github.com/crossfilter/crossfilter). Der Code von m-charts ist eigenständig.

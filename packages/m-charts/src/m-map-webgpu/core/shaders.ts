@@ -1,5 +1,6 @@
 import { POLAR_STEPS, POLAR_STRETCH } from '../../m-map/core/mercator.js';
 import { MAP_UNIFORM_FIELDS } from '../../m-map/core/uniforms.js';
+import { createCoverageTest } from '../../plot-engine-webgpu/core/coverage.js';
 
 /** The shaders of the WebGL2 renderer in WGSL. */
 export const MAP_WEBGPU_SHADER = `
@@ -9,6 +10,7 @@ ${MAP_UNIFORM_FIELDS.map(([name, type]) => `  ${name}: vec4${type === 'uint' ? '
 
 @group(0) @binding(0) var<uniform> u: Values;
 @group(1) @binding(0) var<storage, read> flags: array<u32>;
+@group(2) @binding(0) var coveredLevels: texture_2d_array<f32>;
 
 const PI = 3.14159265359;
 const WORLD = 4294967296.0;
@@ -77,19 +79,24 @@ struct PointOutput {
   @location(3) @interpolate(flat) shape: u32,
 }
 
-@vertex fn pointVertex(
-  @builtin(vertex_index) vertex: u32, @builtin(instance_index) row: u32,
-  @location(0) position: vec2u, @location(1) look: vec2u, @location(2) altitude: f32,
-) -> PointOutput {
-  var out: PointOutput;
-  out.position = HIDDEN;
+struct Mark {
+  // In clip space.
+  center: vec2f,
+  isVisible: bool,
+  radius: f32,
+  shape: u32,
+  up: vec2f,
+}
+
+fn placeMark(row: u32, position: vec2u, look: vec2u, altitude: f32) -> Mark {
+  var mark: Mark;
   if (u.origin.z == 1u && ((flags[row >> 5u] >> (row & 31u)) & 1u) == 0u) {
-    return out;
+    return mark;
   }
   let delta = fromCenter(position);
   let clip = project(delta, altitude);
   if (clip.z < u.center.w || clip.w < 0.0) {
-    return out;
+    return mark;
   }
   let style = look.y;
   let radius = max(f32(style & 4095u) / 16.0 * u.view.w * u.view.z, 1.0) + u.look.z * u.view.z;
@@ -105,17 +112,53 @@ struct PointOutput {
       up = normalize(way);
     }
   }
+  return Mark(center, true, radius, shape, up);
+}
+
+// The center of a pin is above its position.
+fn getRaise(mark: Mark) -> f32 {
+  return select(0.0, mark.radius - u.look.z * u.view.z, mark.shape == 3u);
+}
+
+fn drawMark(mark: Mark, vertex: u32, look: vec2u) -> PointOutput {
+  var out: PointOutput;
+  out.position = HIDDEN;
+  if (!mark.isVisible) {
+    return out;
+  }
+  let up = mark.up;
   // Room for smooth edges.
-  let size = radius + 1.0;
+  let size = mark.radius + 1.0;
   let corner = vec2f(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - 1.0;
-  let raise = select(0.0, radius - u.look.z * u.view.z, shape == 3u);
-  let offset = vec2f(up.y, -up.x) * corner.x * size + up * (corner.y * size + raise);
-  out.position = vec4f(center + offset * 2.0 / u.view.xy, 0.0, 1.0);
-  out.local = corner * size / radius;
+  let offset = vec2f(up.y, -up.x) * corner.x * size + up * (corner.y * size + getRaise(mark));
+  out.position = vec4f(mark.center + offset * 2.0 / u.view.xy, 0.0, 1.0);
+  out.local = corner * size / mark.radius;
   out.color = toOutput(select(unpack4x8unorm(look.x), u.haloColor, u.look.z > 0.0));
-  out.radius = radius;
-  out.shape = shape;
+  out.radius = mark.radius;
+  out.shape = mark.shape;
   return out;
+}
+
+@vertex fn pointVertex(
+  @builtin(vertex_index) vertex: u32, @builtin(instance_index) row: u32,
+  @location(0) position: vec2u, @location(1) look: vec2u, @location(2) altitude: f32,
+) -> PointOutput {
+  return drawMark(placeMark(row, position, look, altitude), vertex, look);
+}
+${createCoverageTest('u.origin.w')}
+// The same for images of many rows, without the marks that others cover.
+@vertex fn imageVertex(
+  @builtin(vertex_index) vertex: u32, @builtin(instance_index) row: u32,
+  @location(0) position: vec2u, @location(1) look: vec2u, @location(2) altitude: f32,
+) -> PointOutput {
+  var mark = placeMark(row, position, look, altitude);
+  let up = mark.up;
+  let raise = getRaise(mark);
+  let center = (mark.center * vec2f(0.5, -0.5) + 0.5) * u.view.xy + vec2f(up.x, -up.y) * raise;
+  // A turned square reaches further.
+  let reach = (mark.radius + 1.0) * select(abs(up.x) + abs(up.y), 1.0, mark.shape == 0u);
+  mark.isVisible = mark.isVisible && !isCovered(center, reach);
+  return drawMark(mark, vertex, look);
 }
 
 // Distance from the edge of a shape with the size 1. Negative inside.

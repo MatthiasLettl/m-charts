@@ -1,0 +1,82 @@
+import { resolve } from 'node:path';
+import { expect, test } from '@playwright/test';
+
+const fixture = `/@fs${resolve('tests/browser/parallelReference.browser.ts')}`;
+const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+
+const cases = {
+  'every line of colored rows': { rows: 60_000, styled: true },
+  'very transparent rows': { faint: 2, rows: 60_000, styled: true },
+  'a deep zoom': { rows: 60_000, viewports: { v0: { max: 50.5, min: 50 }, v1: { max: 41, min: 40 } } },
+  'a selection in a zoomed view': { brush: { max: 80, min: 70 }, rows: 60_000, viewports: { v0: { max: 90, min: 30 } } },
+  'many axes': { axes: 8, rows: 40_000 },
+  'more rows than the CPU counts for WebGPU': { rows: 250_000 },
+  'a few lines': { rows: 60 },
+  'a plot that was hidden while it counted': { hides: true, rows: 250_000, viewports: { v0: { max: 90, min: 10 } } },
+};
+
+test('webgpu parallel plots look the same when their rows arrive in thousands of small pages', async ({ page }) => {
+  test.skip(!hardware);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  const result = await page.evaluate(async (fixture) => (await import(fixture)).compareSmallPages(), fixture);
+  expect(errors).toEqual([]);
+  expect(result.painted).toBeGreaterThan(0.002);
+  expect(result.differs).toBe(0);
+});
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  // Few rows are drawn one by one, others from their counts.
+  for (const rows of [20_000, 200_000]) {
+    test(`${renderer} parallel plots mix the colors of ${rows} crossing lines evenly`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareCrossingColors(options),
+        { fixture, options: { renderer, rows } });
+      expect(result.mixed).toBeGreaterThan(0.05);
+      expect(result.far).toBeLessThan(0.05);
+    });
+  }
+
+  // Few different lines are all drawn as lines, many are added up in blocks.
+  for (const height of [200, 500]) {
+    test(`${renderer} parallel plots draw clean edges with a height of ${height} pixels`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).countRaggedPixels(options),
+        { fixture, options: { height, renderer } });
+      expect(result.cells > 65_536).toBe(height > 200);
+      expect(result.ragged).toBeLessThan(10);
+    });
+  }
+
+  test(`${renderer} parallel plots keep a brush when the app selects other rows right after it`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+    const { apart, none, together } = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).compareBrushWithoutRows({ renderer }),
+      { fixture, renderer });
+    expect(apart).toBeLessThan(none * 0.8);
+    expect(together).toBeCloseTo(apart, 3);
+  });
+
+  for (const [name, options] of Object.entries(cases)) {
+    test(`${renderer} parallel plots match a reference that draws each line: ${name}`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareWithReference(options),
+        { fixture, options: { ...options, renderer } });
+      expect(errors).toEqual([]);
+      expect(result.painted).toBeGreaterThan(0.01);
+      // Up to 65,536 lines are drawn one by one. Thin lines of more rows can be a row of pixels off in places.
+      const limit = options.rows > 65_536 ? { pixels: 0.005, tone: 6 } : { pixels: 0.0015, tone: 4.5 };
+      expect(result.missing).toBeLessThan(limit.pixels);
+      expect(result.extra).toBeLessThan(limit.pixels);
+      expect(result.tone).toBeLessThan(limit.tone);
+    });
+  }
+}

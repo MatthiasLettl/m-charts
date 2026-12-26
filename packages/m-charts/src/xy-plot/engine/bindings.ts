@@ -52,6 +52,7 @@ import {
   type XySelectionPoint,
   type XyViewport,
 } from '../core/index.js';
+import { prepareHover } from './hoverPreparation.js';
 import type { XyPlotInstance } from './types.js';
 import type {
   XyBrushDefaultAction,
@@ -170,15 +171,21 @@ export function createDefaultXyBindings<Plot extends XyPlotInstance>(
       let shiftHeld = false;
       let wheelCommitTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
       let pendingWheel: NormalizedWheelEvent | null = null;
+      let preparingHover: NormalizedPointerEvent | null = null;
       const hoverScheduler = createLatestRafScheduler<NormalizedPointerEvent>((event) => {
         if (gestures('move', event.modifiers)?.action !== 'inspect' || pointerDrag !== null) {
           return;
         }
-        const hover = plot.commands.hoverAtPoint({
-          pointerCssX: event.host.x,
-          pointerCssY: event.host.y,
-          source: 'shift-hover',
-        });
+        const { x: pointerCssX, y: pointerCssY } = event.host;
+        const preparation = prepareHover(plot.commands, pointerCssX, pointerCssY);
+        if (preparation !== null) {
+          preparingHover = event;
+          void preparation.then(() => {
+            if (preparingHover === event) hoverScheduler.schedule(event);
+          });
+          return;
+        }
+        const hover = plot.commands.hoverAtPoint({ pointerCssX, pointerCssY, source: 'shift-hover' });
         if (hover !== null) {
           plot.commands.setCursorState('default', 'pointer');
         }

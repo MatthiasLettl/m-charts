@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+
+import { continueHoverGrids, prepareHoverGrid } from '../../packages/m-charts/src/m-scatter/core/hoverGrid.js';
+import { lookupFastScatterNearestPoint } from '../../packages/m-charts/src/m-scatter/core/hoverLookup.js';
+import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.js';
+
+const ROWS = 150_000;
+const PLOT = { heightCssPx: 500, id: 'p', label: 'y', widthCssPx: 800, xCssPx: 40, yCssPx: 20, yKey: 'y' };
+const NEAR = 18;
+
+let seed = 7;
+const random = (): number => {
+  seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+  return seed / 2_147_483_648;
+};
+
+/** A dense cloud with far outliers and rows without a value. */
+function createValues(rows: number): { x: Float32Array; y: Float32Array } {
+  const x = new Float32Array(rows);
+  const y = new Float32Array(rows);
+  for (let row = 0; row < rows; row += 1) {
+    const far = random() < 0.002 ? 40 : 1;
+    x[row] = (random() + random() - 1) * far;
+    y[row] = random() < 0.01 ? Number.NaN : (random() + random() - 1) * far;
+  }
+  return { x, y };
+}
+
+const createColumns = ({ x, y }: { x: Float32Array; y: Float32Array }, activeMask?: Uint32Array): FastScatterPointColumns => ({
+  ...(activeMask && { activeMask }), ids: [], x, y: { y },
+});
+
+function getNearest(columns: FastScatterPointColumns, pointer: { x: number; y: number }, span: number, center: { x: number; y: number }) {
+  const viewport = {
+    x: { max: center.x + span / 2, min: center.x - span / 2 },
+    yByPlot: { p: { max: center.y + span / 2, min: center.y - span / 2 } },
+  };
+  const { hit } = lookupFastScatterNearestPoint({
+    columns, maxDistanceCssPx: NEAR, plotRects: [PLOT], pointerCssX: pointer.x, pointerCssY: pointer.y,
+    spec: { plots: [PLOT], xLabel: 'x' }, viewport,
+  });
+  const { x } = columns;
+  const y = columns.y.y!;
+  let best = Infinity;
+  for (let row = 0; row < x.length; row += 1) {
+    if (columns.activeMask && (columns.activeMask[row >>> 5]! & (1 << (row & 31))) === 0) continue;
+    const across = PLOT.xCssPx + (x[row]! - viewport.x.min) / span * PLOT.widthCssPx;
+    const down = PLOT.yCssPx + (viewport.yByPlot.p.max - y[row]!) / span * PLOT.heightCssPx;
+    if (across < PLOT.xCssPx || across > PLOT.xCssPx + PLOT.widthCssPx || down < PLOT.yCssPx || down > PLOT.yCssPx + PLOT.heightCssPx) continue;
+    const distance = Math.hypot(across - pointer.x, down - pointer.y);
+    if (distance < best) best = distance;
+  }
+  return { expected: best <= NEAR ? best : null, found: hit?.distancePx ?? null };
+}
+
+function check(columns: FastScatterPointColumns, name: string): void {
+  let hits = 0;
+  for (const span of [100, 10, 2, 0.05]) {
+    for (let index = 0; index < 25; index += 1) {
+      const pointer = { x: 440 + (random() - 0.5) * 300, y: 270 + (random() - 0.5) * 300 };
+      // Every fourth view looks at an outlier.
+      let row = Math.floor(random() * columns.x.length);
+      while (Number.isNaN(columns.y.y![row]!) || (index % 4 === 0 && Math.abs(columns.x[row]!) < 5)) row = (row + 1) % columns.x.length;
+      const center = { x: columns.x[row]!, y: columns.y.y![row]! };
+      if (index % 4 === 0) Object.assign(pointer, { x: 445, y: 265 });
+      const { expected, found } = getNearest(columns, pointer, span, center);
+      if (expected === null || found === null) assert.equal(found, expected, `${name}, span ${span}`);
+      else {
+        hits += 1;
+        assert(Math.abs(found - expected) < 1e-3, `${name}, span ${span}: ${found} instead of ${expected}`);
+      }
+    }
+  }
+  assert(hits > 40, `${name}: ${hits} hits`);
+}
+
+const values = createValues(ROWS);
+const columns = createColumns(values);
+check(columns, 'without a grid');
+await prepareHoverGrid(columns, values.y, 'y');
+assert.equal(prepareHoverGrid(columns, values.y, 'y'), null, 'the grid is kept');
+check(columns, 'with a grid');
+check(createColumns(values, new Uint32Array(Math.ceil(ROWS / 32)).fill(0xaaaa5555)), 'filtered');
+
+// A stream keeps the grid, and finds its new rows without it.
+const added = createValues(20_000);
+const join = (first: Float32Array, second: Float32Array): Float32Array => {
+  const joined = new Float32Array(first.length + second.length);
+  joined.set(first);
+  joined.set(second, first.length);
+  return joined;
+};
+const longer = { x: join(values.x, added.x), y: join(values.y, added.y) };
+const next = createColumns(longer);
+continueHoverGrids(columns, next);
+assert.equal(prepareHoverGrid(next, longer.y, 'y'), null, 'a stream continues the grid');
+check(next, 'streamed');
+
+// All rows at one place, and none with a value.
+const same = createColumns({ x: new Float32Array(ROWS).fill(2), y: new Float32Array(ROWS).fill(3) });
+same.x[0] = 5;
+await prepareHoverGrid(same, same.y.y!, 'y');
+assert.equal(getNearest(same, { x: 440, y: 270 }, 10, { x: 2, y: 3 }).found, 0);
+const none = createColumns({ x: createValues(ROWS).x, y: new Float32Array(ROWS).fill(Number.NaN) });
+await prepareHoverGrid(none, none.y.y!, 'y');
+assert.equal(getNearest(none, { x: 440, y: 270 }, 10, { x: 0, y: 0 }).found, null);

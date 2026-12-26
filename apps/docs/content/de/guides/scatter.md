@@ -1,7 +1,7 @@
 ---
 title: Streudiagramme
 description: Zeichne Millionen Punkte, gestalte jeden einzeln, und wechsle zu Blasen, einer Heatmap oder einem Dichtebild.
-source: fc00c1ce8df2
+source: a73ac968936c
 ---
 
 `createScatterPlot` zeichnet einen Punkt pro Zeile, in einem oder mehreren Teildiagrammen mit
@@ -51,15 +51,20 @@ Du kannst Punkte auf drei Arten gestalten, von einfach bis flexibel:
 
 ## Blasen, Heatmap und Dichte
 
-Bei vielen Punkten pro Pixel sagen einzelne Punkte wenig. `visualizationMode` zählt sie stattdessen:
+Ein Diagramm zeigt jeden Punkt im sichtbaren Bereich, auch bei 25 Millionen. Punkte, die andere ganz
+verdecken, lässt es beim Zeichnen weg. Am Bild ändert das nichts
+([so funktioniert es](/explanation/how-it-works/#nichts-was-andere-verdecken)).
+
+Bei vielen Punkten pro Pixel sagen einzelne trotzdem wenig, weil du nur die obersten siehst.
+`visualizationMode` zählt sie stattdessen:
 
 ::code{name="modes"}
 
 - `heatmap` färbt Felder nach der Zahl der Punkte darin.
 - `bubble` zeichnet einen Kreis pro Gruppe von Punkten, je mehr Punkte, desto größer.
 - `overviewMode: 'density'` bleibt bei Punkten, zeigt aber ein Dichtebild, solange mehr als etwa eine
-  Million davon sichtbar ist. Die Farben der Punkte bleiben erhalten. Nach dem Hineinzoomen siehst du
-  wieder einzelne Punkte.
+  Million davon sichtbar ist. Die Farben der Punkte bleiben erhalten, und Punkte ohne Nachbarn bleiben
+  so groß wie vorher. Nach dem Hineinzoomen siehst du wieder einzelne Punkte.
 
 Beim Zoomen wird neu gezählt. `plot.commands.getAggregation()` liefert das Ergebnis.
 
@@ -99,12 +104,13 @@ Soll das Mausrad stattdessen zoomen, [ändere die Geste](/guides/gestures/).
 
 ## Was dich bei vielen Punkten erwartet
 
-- Bis zu einer Million sichtbare Punkte pro Teildiagramm werden immer alle gezeichnet.
-- Darüber zeichnet WebGL2 weiterhin jeden Punkt, sobald die Ansicht stillsteht. WebGPU zeichnet eine
-  feste Stichprobe von bis zu einer Million Punkten, mit den Extremwerten, den größten Zeichen und
-  jeder Kategorie. Beim Hineinzoomen erscheint der Rest.
-- Auswahl und Zählungen umfassen immer alle Zeilen, egal, was gezeichnet ist.
-- Während du ziehst, verschieben beide manchmal kurz das letzte Bild.
+- Jeder Punkt im sichtbaren Bereich ist zu sehen, mit WebGPU und WebGL2 und bei jeder Zahl von Zeilen.
+- Spätere Zeilen liegen über früheren. Es gibt eine Ausnahme: Sind mehr als eine Million sichtbare
+  Zeilen nach X sortiert und haben eigene Farben, gilt eine feste gemischte Reihenfolge. Sonst würden
+  die Punkte rechts die links davon verdecken.
+- Auswahl und Zählungen umfassen immer alle Zeilen.
+- Während sich die Ansicht bewegt, verschiebt ein Diagramm mit vielen Punkten das letzte Bild, bis das
+  nächste fertig ist. Das gilt für Gesten und für deine eigenen Animationen.
 
 [Warum es schnell ist](/explanation/how-it-works/) erklärt die Gründe, und
 [Tempo](/guides/speed/), was du auf langsamen Rechnern tun kannst.

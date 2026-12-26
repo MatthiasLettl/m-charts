@@ -1,4 +1,5 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
+import { findRowsInRanges } from '../../client-data-view/core/columnScan.js';
 import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
@@ -31,15 +32,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
   function findRows(brushes: readonly ParallelActiveBrushInterval[]): RowMask {
     let result: RowMask | null = null;
     for (const axis of new Set(brushes.map((brush) => brush.parameter))) {
-      const values = getBuffers().rawValuesByAxis[axis]!;
-      const mask = new Uint32Array(Math.ceil(rowCount / 32));
-      for (const { max, min, parameter } of brushes) {
-        if (parameter !== axis) continue;
-        for (let row = 0; row < rowCount; row += 1) {
-          const value = values[row]!;
-          if (value >= min && value <= max) mask[row >>> 5]! |= 1 << (row & 31);
-        }
-      }
+      const mask = findRowsInRanges(getBuffers().rawValuesByAxis[axis]!, rowCount, brushes.filter(({ parameter }) => parameter === axis));
       result = result === null ? mask : combineRowMasks(result, mask, 'intersect');
     }
     return result ?? new Uint32Array(Math.ceil(rowCount / 32));
@@ -77,6 +70,17 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     };
   }
 
+  /** The brushes end within steps. Undefined when they reach values that no step has. */
+  function createExactTest(axis: string, brushes: readonly ParallelActiveBrushInterval[]): NonNullable<LinkGesture['range']>['exact'] {
+    const values = getBuffers().rawValuesByAxis[axis]!;
+    const { max, min, toStep } = getSteps(axis);
+    if (brushes.some((brush) => brush.min < min || brush.max > max)) return undefined;
+    return {
+      matches: (row) => brushes.some((brush) => values[row]! >= brush.min && values[row]! <= brush.max),
+      partialSteps: brushes.flatMap((brush) => [toStep(brush.min), toStep(brush.max)]),
+    };
+  }
+
   function createGesture(intervals: ParallelBrushIntervals, committed: ParallelBrushIntervals): LinkGesture {
     const brushes = normalize(intervals);
     const before = normalize(committed);
@@ -90,7 +94,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
       kind: 'replace',
       range: axis === undefined || dragged.length === 0
         ? undefined
-        : { ...getRange(axis, brushes), steps: mergeSteps(dragged, getSteps(axis)) },
+        : { ...getRange(axis, brushes), exact: createExactTest(axis, dragged), steps: mergeSteps(dragged, getSteps(axis)) },
       rows: () => findRows(brushes),
     };
   }

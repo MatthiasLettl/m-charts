@@ -30,6 +30,8 @@ import type {
 export interface FastScatterRendererLike extends FastScatterController {
   applyClientView?(evaluation: FastScatterClientViewEvaluation): Promise<void> | void;
   appendData?(options: FastScatterRendererAppendOptions): Promise<void> | void;
+  /** Finishes the counts of the current view and rows before it returns, if they are not ready. */
+  completeAggregation?(): void;
   finishDataAppend?(): Promise<void> | void;
   getAggregation?(): FastScatterAggregationSet | null;
   isPointRendered?(pointIndex: number, plotId: string): boolean;
@@ -120,7 +122,7 @@ export interface FastScatterEngineBackend {
 }
 
 export interface FastScatterPlotOptions extends FastScatterEngineOptions {
-  /** Creation-only. Omit on the legacy WebGL2 factory for complete, owned aggregate memberships. */
+  /** Accepted for compatibility. Has no effect: rows are counted without WebAssembly, which is faster. */
   aggregationBackend?: AggregationBackend;
   /** Creation-only pipeline over resident source rows. */
   clientView?: FastScatterClientViewBinding;

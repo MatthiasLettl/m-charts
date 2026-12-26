@@ -78,6 +78,20 @@ test('both renderers draw the same flat, tilted and round map', async ({ page })
   }
 });
 
+test('both renderers draw the same picture of many selected points', async ({ page }) => {
+  test.skip(!hardware, 'Requires a WebGPU adapter.');
+  const pictures: Buffer[] = [];
+  for (const renderer of RENDERERS) {
+    const { again, atOnce, frames, total } = await call(page, 'openFull', renderer, true);
+    for (const { largest } of [again, atOnce]) expect(largest).toBeLessThanOrEqual(2);
+    // Every row, and every second one as a mark with an outline.
+    expect(frames.at(-1)!.drawnPoints).toBeGreaterThan(total * 1.9);
+    pictures.push(await page.locator('#host').screenshot());
+    await call(page, 'close');
+  }
+  expect((await differ(page, pictures[0]!, pictures[1]!)).different).toBeLessThan(0.0001);
+});
+
 for (const renderer of RENDERERS) {
   test(`${renderer} selects points and lines, shows rows and measures`, async ({ page }) => {
     await call(page, 'open', renderer);
@@ -125,6 +139,45 @@ for (const renderer of RENDERERS) {
 
   test(`${renderer} keeps a view for a hidden host and shows many arrows again after a gesture`, async ({ page }) => {
     expect(await call(page, 'openHidden', renderer)).toEqual({ after: true, during: false, x: 40 });
+  });
+
+  test(`${renderer} shows many points at once and ends with the same picture as without a sample`, async ({ page }) => {
+    const { early, first, last, late, total } = await call(page, 'openLarge', renderer, false);
+    expect(first.coarse).toBe(true);
+    expect(first.drawnPoints).toBe(total / 2);
+    expect(last).toMatchObject({ coarse: false, drawnPoints: total });
+    expect(early).toEqual(late);
+    expect(early.hover).toBeGreaterThanOrEqual(0);
+    expect(early.rows).toBeGreaterThan(100);
+    const picture = await page.locator('#host').screenshot();
+    await call(page, 'close');
+    await call(page, 'openLarge', renderer, true);
+    expect((await differ(page, picture, await page.locator('#host').screenshot())).different).toBe(0);
+    await call(page, 'close');
+  });
+
+  test(`${renderer} shows every point at rest, with more of them than one frame can draw`, async ({ page }) => {
+    const { again, atOnce, coarse, frames, reference, total } = await call(page, 'openFull', renderer, false);
+    expect(frames[0]!.coarse).toBe(true);
+    for (const kind of ['start', 'rest', 'command']) {
+      const last = frames.filter((frame) => frame.kind === kind).at(-1)!;
+      expect(last.coarse).toBe(false);
+      expect(last.drawnPoints).toBeGreaterThan(total * 0.99);
+    }
+    for (const frame of frames.filter(({ kind }) => kind === 'gesture')) expect(frame.drawnPoints).toBeLessThan(total / 2);
+    expect(coarse).toBe(false);
+    expect(reference!.different).toBeLessThan(0.0005);
+    for (const { largest } of [again, atOnce]) expect(largest).toBeLessThanOrEqual(2);
+    await call(page, 'close');
+  });
+
+  test(`${renderer} moves an image while the GPU is too slow for every frame of a gesture`, async ({ page }) => {
+    const { coarse, followed, moved, other, rest } = await call(page, 'moveSlowly', renderer);
+    expect(coarse).toEqual([true, true, false, false]);
+    // Whole pixels, and a tilted view once its own image is there.
+    for (const { largest } of [moved, followed]) expect(largest).toBeLessThanOrEqual(3);
+    expect(other.different).toBeGreaterThan(0.02);
+    expect(rest.largest).toBeLessThanOrEqual(1);
   });
 
   test(`${renderer} goes as far away as the application allows`, async ({ page }) => {

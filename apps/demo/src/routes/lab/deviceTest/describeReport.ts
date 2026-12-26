@@ -1,7 +1,7 @@
 import type { LabTexts } from '../../../intl/texts/lab.ts';
 import { SITE_URL } from '../../../pageMeta.ts';
 import type { PlotInfo } from '../useLabRun.ts';
-import { SLOWER, type TestReport } from './runDeviceTest.ts';
+import { LATE_MS, SLOWER, type TestReport } from './runDeviceTest.ts';
 
 export interface DeviceInfo {
   readonly gpu: string | null;
@@ -31,14 +31,14 @@ export function describeHeadline(report: TestReport, t: LabTexts): string {
 }
 
 /** Why it ended there, and what else to know about the numbers. */
-export function describeNotes(report: TestReport, { isSoftware, looks }: DeviceInfo, t: LabTexts): readonly string[] {
+export function describeNotes(report: TestReport, { isSoftware }: DeviceInfo, t: LabTexts): readonly string[] {
   const { cause, end, failedAt, later, limitMs, screenMs, slowdown, steps, variants } = report;
   const count = failedAt ?? 0;
-  const isSample = [...steps, ...(cause === 'renderer' ? variants : [])].some(({ count: all, drawnPoints }) => drawnPoints !== null && drawnPoints < all * 0.9);
   const hasBoth = variants.some(({ isSmall }) => isSmall) && variants.some(({ count: all }) => all < count);
   const notes = [
     end === 'slow' ? t('At {$count :number} points, more than one picture in 20 took longer than {$limit}\u00A0ms in both runs. That is when movement starts to look choppy.', { count, limit: String(Math.round(limitMs)) }) : null,
-    end === 'mixed' ? t('At {$count :number} points, movement was too slow in one run, and the complete picture took longer than a second in the other.', { count }) : null,
+    end === 'late' ? t('At {$count :number} points, movement was smooth, but the chart often took longer than {$limit}\u00A0ms to draw the points anew. Until then it moves the last picture, which gets blurred and has empty edges.', { count, limit: String(LATE_MS) }) : null,
+    end === 'mixed' ? t('At {$count :number} points, both runs were too slow, each in its own way.', { count }) : null,
     end === 'incomplete' ? t('At {$count :number} points, the complete picture took longer than a second in both runs.', { count }) : null,
     end === 'memory' ? t('At {$count :number} points, the memory ran out.', { count }) : null,
     end === 'lost' ? t('At {$count :number} points, the graphics card gave up.', { count }) : null,
@@ -54,7 +54,6 @@ export function describeNotes(report: TestReport, { isSoftware, looks }: DeviceI
     later === 'lost' ? t('After that, the graphics card gave up, and the test ended there.') : null,
     later === 'failed' ? t('After that, the first level did not start again.') : null,
     isSoftware ? t('This browser draws without the graphics card. With one it would be much faster.') : null,
-    isSample && looks === 'points' ? t('WebGPU draws at most a million points at once, chosen so that the shape stays. WebGL2 draws all of them. Selecting always checks every point.') : null,
     slowdown !== null && slowdown > SLOWER ? t('At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.', {
       share: t.number(slowdown - 1, { style: 'percent' }),
     }) : null,
@@ -72,7 +71,7 @@ export function writeReport(report: TestReport, device: DeviceInfo, t: LabTexts)
     [renderer === 'webgpu' ? 'WebGPU' : 'WebGL2', gpu, `${width} × ${height} px`, looks === 'density' ? t('Density') : t('Points')].filter((part) => part !== null).join(' · '),
     '',
     ...report.steps.map((step) => `${t.number(step.count)}: ${t('{$fps :number} fps', { fps: Math.round(step.fps) })}, ${t('slowest')} ${formatMs(step.slowestMs, t)}, ${
-      t('start')} ${formatMs(step.startMs, t)}, ${t('complete')} ${formatMs(step.completeMs, t)}, ${t('selection')} ${formatMs(step.selectMs, t)}`),
+      t('drawn anew')} ${t('{$count :number} per second', { count: Math.round(step.newPointsPerSecond) })}, ${t('start')} ${formatMs(step.startMs, t)}, ${t('complete')} ${formatMs(step.completeMs, t)}, ${t('selection')} ${formatMs(step.selectMs, t)}`),
     '',
     ...describeNotes(report, device, t),
     `${SITE_URL}/lab?experiment=test`,

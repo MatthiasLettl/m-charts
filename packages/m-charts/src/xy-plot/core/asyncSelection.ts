@@ -1,13 +1,15 @@
-import { combineRowMasks, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { runInSlices } from '../../client-data-view/core/slices.js';
 import { createPolygonGrid, type PolygonGrid } from './polygonGrid.js';
-import { createRowTest, type SelectionColumns } from './selection.js';
+import { createRowSearch, createRowTest, type RowShape, type SelectionColumns } from './selection.js';
+
+export { yieldToPage } from '../../plot-engine/core/rowWork.js';
+export { rowsToSourceIndices } from './selection.js';
 
 /** Fewer rows are faster on the CPU than a round trip to the GPU. */
 const MIN_GPU_ROWS = 100_000;
 /** Coarse on purpose: the GPU also runs the exact test near the sides. */
 const GPU_GRID_SIZE = 256;
-/** An exact test against a long outline takes microseconds per row. */
-const ROWS_PER_CHECK = 1024;
 const SLICE_MS = 8;
 
 interface Point {
@@ -16,10 +18,7 @@ interface Point {
 }
 
 /** A rectangle, or the outline `points` with their bounds as `x` and `y`. */
-export interface SelectionShape {
-  readonly points?: readonly Point[];
-  readonly x: { readonly max: number; readonly min: number };
-  readonly y: { readonly max: number; readonly min: number };
+export interface SelectionShape extends RowShape {
   readonly yKey: string;
 }
 
@@ -77,54 +76,23 @@ export async function selectRows(
     const result = await selectOnGpu!(request);
     if (!isCurrent()) return null;
     if (result !== null) {
-      const test = createRowTest({ ...columns, activeMask: undefined }, y, shape, false);
+      const test = createRowTest({ x: columns.x, xOrder: columns.xOrder }, y, shape, false);
       const rows = result.inside;
       const uncertain = rowMaskToIndices(result.uncertain);
-      const finished = await runInSlices(0, uncertain.length, isCurrent, (index) => {
-        const row = uncertain[index]!;
-        if (test.matches(row)) rows[row >>> 5]! |= 1 << (row & 31);
-        else rows[row >>> 5]! &= ~(1 << (row & 31));
+      const finished = await runInSlices(0, uncertain.length, SLICE_MS, isCurrent, (from, to) => {
+        for (let index = from; index < to; index += 1) {
+          const row = uncertain[index]!;
+          if (test.matches(row)) rows[row >>> 5]! |= 1 << (row & 31);
+          else rows[row >>> 5]! &= ~(1 << (row & 31));
+        }
       });
       return finished ? { backend: 'webgpu', rows } : null;
     }
   }
 
   // Looking for a sorted X column would block the page like the search itself.
-  const test = createRowTest({ ...columns, activeMask: undefined }, y, shape, false);
-  const rows = new Uint32Array(Math.ceil(rowCount / 32));
-  const finished = await runInSlices(test.startIndex, test.endIndex, isCurrent, (index) => {
-    const row = test.order === undefined ? index : test.order[index]!;
-    if (test.matches(row)) rows[row >>> 5]! |= 1 << (row & 31);
-  });
-  return finished ? { backend: 'cpu', rows } : null;
-}
-
-/** Visits every index and lets the page work in between. Stops with false once `isCurrent` is false. */
-async function runInSlices(
-  start: number, end: number, isCurrent: () => boolean, visit: (index: number) => void,
-): Promise<boolean> {
-  let deadline = performance.now() + SLICE_MS;
-  for (let from = start; from < end; from += ROWS_PER_CHECK) {
-    const to = Math.min(end, from + ROWS_PER_CHECK);
-    for (let index = from; index < to; index += 1) visit(index);
-    if (to < end && performance.now() >= deadline) {
-      await yieldToPage();
-      if (!isCurrent()) return false;
-      deadline = performance.now() + SLICE_MS;
-    }
-  }
-  return true;
-}
-
-/** Sorted source indices of the rows that are also active. */
-export function rowsToSourceIndices(
-  rows: RowMask,
-  { activeMask, sourceIndex }: Pick<SelectionColumns, 'activeMask' | 'sourceIndex'>,
-): Uint32Array {
-  const indices = rowMaskToIndices(
-    activeMask === undefined ? rows : combineRowMasks(rows, activeMask, 'intersect'),
-  );
-  return sourceIndex === undefined ? indices : indices.map((row) => sourceIndex[row] ?? row).sort();
+  const { end, rows, run, start } = createRowSearch(columns, y, shape, false);
+  return await runInSlices(start, end, SLICE_MS, isCurrent, run) ? { backend: 'cpu', rows } : null;
 }
 
 function createGpuRequest(
@@ -156,16 +124,4 @@ function getOutlineTolerance(points: readonly Point[], { cellHeight, cellWidth }
     if (length > 0) distance = Math.max(distance, 1e-9 / length);
   });
   return 2 * distance / Math.min(cellWidth, cellHeight);
-}
-
-/** @internal Unlike timers, messages are not delayed in nested calls or background tabs. */
-export function yieldToPage(): Promise<void> {
-  return new Promise((resolve) => {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = () => {
-      port1.close();
-      resolve();
-    };
-    port2.postMessage(null);
-  });
 }

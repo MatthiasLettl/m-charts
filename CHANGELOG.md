@@ -6,14 +6,124 @@ should remain unchanged.
 
 ## Unreleased
 
+Scatter plots with WebGPU and maps with points now show every row instead of a sample. Most charts
+start faster, and they stay fluid with many more rows, also on laptops without a separate graphics
+card. Maps still show an even sample of more than 4 million visible rows of paths, or 500,000
+directions. Updating from 1.4.0 needs no code changes, since nothing was removed or renamed.
+
+| Pictures per second with 25 million rows | 1.4.0 | Now |
+| --- | ---: | ---: |
+| 1,000 lines | 65 to 69 | 120 |
+| 10,000 lines | 8 to 12 | 120 |
+| Histogram | 2 | 113 |
+| Parallel coordinates, 8 axes, 10 million rows | 10 to 45 | 120 |
+| New pictures of a scatter plot while dragging, WebGPU | 0 | 88 |
+| **Until the first picture, in seconds** | | |
+| Scatter plot | 0.4 to 0.6 | 0.1 to 0.2 |
+| Map with points | 1.7 to 1.8 | 0.1 |
+| Histogram | 4.7 to 4.9 | 0.1 |
+
+Measured on an Apple M4 Pro in Chromium. On an office laptop from 2016 with 5 million rows,
+histograms went from 3 to 54 pictures per second, 1,000 lines from 2 to 45, and paths on a map
+from 8 to 55. All numbers are in the
+[benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
+
+### Faster
+
+- **Scatter plots** show every point, however many there are. WebGPU drew a sample of up to a
+  million before. Points that others cover completely are left out while drawing, which changes
+  nothing in the picture. The idea comes from
+  [Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang and others, 1997).
+- **Moving views** no longer wait for the picture. The chart moves the last one and prepares the next
+  one beside it, for gestures and for views that your app sets.
+- **Heatmaps and bubbles** count in short slices, so no gesture waits for them. Until a million or more
+  rows are counted for the first time, bubbles of a sample are visible.
+- **Lines** draw from front to back and leave out what others hide. A plot with thousands of lines is
+  as fluid as one with a single line, new rows only change their own line, and hovering is instant.
+- **Maps** show every point and every selected point once the view rests. Before, more than 3 million
+  points were an even sample. This takes 8 to 16 bytes of graphics memory per row. On a slow graphics
+  card, a gesture moves the last picture while the next one is drawn in steps.
+- **Histograms** count all rows once, then put them in order in the background. After that, zooming
+  and selecting need no pass over the rows.
+- **Parallel coordinates** count on the graphics card how many rows go from each pixel to each other
+  pixel between two axes. Dragging an axis draws from these counts.
+- **Linked plots** follow a brush up to 10 million rows by default, before up to 1 million, and look
+  only at the rows that it adds or removes. `previewRowLimit` changes the limit, as before.
+- **Client views** filter, style and calculate in blocks of rows, several times faster.
+- **Hovering** in a scatter plot of unsorted rows no longer blocks the page. The first time took
+  0.6 seconds with 25 million rows.
+- Charts need less memory in the page and on the graphics card. A scatter plot adds 124 KiB instead of
+  165 to your page, compressed, histograms and parallel coordinates about as much as before, lines 71
+  instead of 54, and maps 94 instead of 70. `@matthiaslettl/m-charts` still has no dependencies apart
+  from types.
+
+### Changed
+
+- Large scatter plots with WebGPU look fuller, since all points show, and their marks have sharp edges
+  like with WebGL2.
+- With more than a million visible rows that are sorted by X and have their own colors, a fixed mixed
+  order decides which point lies on top. In the order of the rows, the points on the right would
+  cover those on the left.
+- `overviewMode: 'density'` draws points without neighbors as large as before, so outliers stay easy
+  to see.
+- With more than a million bubbles, up to four stay per pixel instead of a random sample, so no place
+  with data looks empty. Rows between bubbles no longer count as hovered.
+- Parallel coordinates with many rows count one bin per row of pixels by default, not 256.
+  Lines that many rows share are drawn as lines. Where colored groups cross, a pixel shows the mean
+  color of all its rows, not the rows that come last. `representativeRecordLimit` only matters where
+  WebGL2 cannot count.
+- `calculateFastScatterWebgpuLodPointIndex` and the sample behind `representativeRecordLimit` still pick
+  one row from each group, but another one.
+- On maps with more than 100,000 points, an even sample lies on top, the same at every zoom. Before,
+  neighbors covered each other like scales, which hid the shapes and colors of most points.
+- Rows selected in a heatmap are listed in the order of the data, not cell by cell.
+- `aggregationBackend` has no effect in scatter plots anymore, since counting without WebAssembly is as
+  fast. Histograms use it as before.
+- `THIRD_PARTY_NOTICES.md` also names where the colors of the heatmap palettes come from, and their licenses.
+
+### Fixed
+
+- Points were up to 10 pixels off in deep views of a wide range, such as seconds within a year of
+  milliseconds.
+- Pages with more than 32 WebGPU charts work.
+- Histograms with very narrow bars in a wide range lost rows past the 2^32nd bar.
+- Parallel coordinates have no gap at an axis between two columns anymore, and selected lines cover
+  the ones below exactly.
+- WebGPU draws selected cells of heatmaps and their borders like WebGL2.
+- Bubbles at 0 and -0 are one bubble. `buildFastScatterWebgpuBubbleAggregation` returns the colors of the
+  first rows as `representativeColor`, like `buildFastScatterBubbleAggregation`. It was always white.
+- WebGPU scatter plots drew points in the wrong places in views that show less than a 10^12th of the
+  range of all values.
+- `createParallelPlotBuffers` rounded times to about two minutes, so the rows of an hour were in the
+  wrong places. Columns whose values are that far from zero now keep all digits.
+- Charts were empty while their size changed, such as when someone drags the edge of a window or a
+  panel. Scatter plots, lines and parallel coordinates now keep their canvas as it is until they draw
+  the next picture, which is one frame later.
+- With WebGL2, histograms and parallel coordinates stayed empty after the graphics card had started
+  again, for example after a crash of its driver. Now they draw their picture again like all others.
+- Scatter plots with WebGL2 ignored `rotationRadians`. Only `rotation` turned their marks. On both renderers,
+  the labels of pinned points did not follow it either.
+- After a scatter plot with WebGL2 had changed from a heatmap to points, a rectangle or lasso still selected
+  whole cells of the heatmap. `commands.getAggregation()` and `getRenderSnapshot().aggregation` still
+  returned its counts. They are `null` now until something of the current mode is counted.
+- With WebGPU, rows that your app selected in parallel coordinates right after a brush could be replaced by
+  those of the brush.
+- With WebGL2, a brush without any rows did not dim the density of parallel coordinates until the next change.
+- `createParallelBuffers` returned an infinite domain for an axis without any values. It goes from 0 to 0 now, as
+  with `createParallelPlotBuffers`.
+- Scatter streams that paused while the GPU was busy did not show their last rows until the next change.
+- Streams of parallel coordinates drew all values of an axis as 0 when its batches came as
+  `Float64Array`.
+
 ### Demo
 
+- The explorer marks the rows of a drag in all charts up to 5 million rows, before up to 1 million.
 - A lab at https://m-charts.matthiaslettl.com/lab with eight experiments: fly into a galaxy
-  of up to 10 million stars, style millions of rows with a rule of your own, link up to 48
+  of up to 25 million stars, style millions of rows with a rule of your own, link up to 48
   charts, write with a million points, follow half a million new rows per second, turn a
   globe with thousands of planes, and compare up to 50,000 lines. Every experiment tells how
   fast it draws, what it draws with, and what slows it down.
-- The lab tests your device with 1 to 25 million points, or up to 100 million on request. It
+- The lab tests your device with 1 to 25 million points, or up to 250 million on request. It
   says where the limit is and why, and the result is text to copy.
 
 ### Logo

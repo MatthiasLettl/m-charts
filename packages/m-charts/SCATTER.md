@@ -105,8 +105,12 @@ There are three ways to style points, from simple to flexible:
 
 ## Bubbles, heatmap and density
 
-With many points per pixel, single points say little. `visualizationMode` counts
-them instead:
+A plot shows every point in view, also with 25 million of them. Points that others cover
+completely are left out while drawing, which changes nothing in the picture
+([how it works](https://m-charts.matthiaslettl.com/docs/explanation/how-it-works/#nothing-that-others-cover)).
+
+With many points per pixel, single points still say little, because you only see the
+topmost ones. `visualizationMode` counts them instead:
 
 ```ts
 plot.update({ visualizationMode: 'heatmap', heatmapBinSizePx: 12, heatmapPalette: 'viridis' });
@@ -117,8 +121,8 @@ plot.update({ visualizationMode: 'points', overviewMode: 'density' });
 - `heatmap` colors cells by the number of points in them.
 - `bubble` draws a circle per group of points, sized by their number.
 - `overviewMode: 'density'` stays with points, but shows a density image while more
-  than about a million of them are visible. It keeps the colors of the points. After
-  zooming in, you see single points again.
+  than about a million of them are visible. It keeps the colors of the points, and points
+  without neighbors stay as large as before. After zooming in, you see single points again.
 
 The count changes as you zoom. `plot.commands.getAggregation()` returns it.
 
@@ -177,12 +181,13 @@ To zoom with the wheel instead, [change the gesture](GESTURES.md#gestures).
 
 ## What to expect with many points
 
-- Up to a million visible points per subplot are always all drawn.
-- Above that, WebGL2 still draws every point once the view stands still. WebGPU
-  draws a fixed selection of up to a million points, which keeps the extremes, the
-  largest marks and every category. Zooming in shows the rest.
-- Selections and counts always cover all rows, no matter what is drawn.
-- While you drag, both renderers may move the last image for a moment.
+- Every point in view shows, in both renderers and however many rows there are.
+- Later rows lie on top of earlier ones. There is one exception: if more than a million
+  visible rows are sorted by X and have their own colors, a fixed mixed order takes
+  its place. Otherwise the points on the right would cover those on the left.
+- Selections and counts always cover all rows.
+- While the view moves, a plot with many points moves the last image until the next one is
+  complete. This goes for gestures and for your own animations.
 
 [How it works](https://m-charts.matthiaslettl.com/docs/explanation/how-it-works/) explains the reasons, and
 [Speed](https://m-charts.matthiaslettl.com/docs/guides/speed/) what you can do on slow computers.
@@ -202,7 +207,7 @@ How to use them is described in [Scatter plots](#scatter-plots).
 | `axisMode` (required) | `'x' \| 'y' \| 'xy'` | For bindings of your own. The default gestures take their axes from `gestures`. |
 | `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
-| `aggregationBackend` | `'auto' \| 'rust-wasm' \| 'typescript'` | WebGPU aggregation implementation preference. Creation-only. |
+| `aggregationBackend` | `'auto' \| 'rust-wasm' \| 'typescript'` | Accepted for compatibility. Has no effect: rows are counted without WebAssembly, which is faster. |
 | `indexedStyle` | `boolean` | Enables generated styles when explicit style columns are absent. Creation-only. |
 | `packedStyles` | `FastScatterWebgpuPackedStyles` | Supplies prepacked WebGPU style storage. Creation-only. |
 | `pointCapacity` | `number` | Optional initial GPU point capacity. Creation-only. |

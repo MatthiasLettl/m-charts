@@ -1,5 +1,5 @@
 import { collectSourceIndices } from './sourceIndices.js';
-import { materializeHistogramBinSourceIndices } from './aggregation.js';
+import { readHistogramBinRows } from './aggregation.js';
 import type {
   HistogramAggregationSet,
   HistogramBin,
@@ -950,14 +950,9 @@ function materializeSampleIds(
     return undefined;
   }
 
-  const sourceIndices = materializeHistogramBinSourceIndices(subplot, binIndex);
-  if (sourceIndices.length === 0) {
-    return [];
-  }
-
+  const sourceIndices = readHistogramBinRows(subplot, binIndex, { isOrdered: true, limit: Math.ceil(sampleSize) });
   const sampleIds: string[] = [];
-  const count = Math.min(sourceIndices.length, Math.max(0, sampleSize));
-  for (let index = 0; index < count; index += 1) {
+  for (let index = 0; index < sourceIndices.length; index += 1) {
     const sourceIndex = sourceIndices[index];
     const id = sourceIndex === undefined ? undefined : ids[sourceIndex];
     if (id !== undefined) {
@@ -1003,9 +998,10 @@ function createSelectionResult(input: {
     }
 
     if (materializeSourceIndices) {
-      const binSourceIndices = materializeHistogramBinSourceIndices(
+      const binSourceIndices = readHistogramBinRows(
         selectedBin.subplot,
         selectedBin.binIndex,
+        { isOrdered: false, limit: Infinity },
       );
       if (binSourceIndices.length < membership.count) {
         sourceIndicesAvailable = false;

@@ -407,7 +407,7 @@ and has larger targets for fingers.
   are made in the background once you zoom out, in at most 5 ms per frame.
 
 The [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#tables)
-have measurements up to 25 million rows.
+have measurements up to 100 million rows.
 
 The overview follows the idea of the [Table Lens](https://doi.org/10.1145/191666.191776)
 by Ramana Rao and Stuart K. Card (1994). [HighTable](https://rednegra.net/blog/20260212-virtual-scroll/)

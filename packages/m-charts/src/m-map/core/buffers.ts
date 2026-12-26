@@ -9,13 +9,54 @@ export interface MapBuffer {
   version: number;
 }
 
+/**
+ * Values per row that a renderer asks for in parts of `PART_ROWS`, once it
+ * draws them for the first time. So they need no copy outside of the GPU.
+ */
+export interface MapRowValues {
+  /** Rows with values. More of them can follow at the end. */
+  length: number;
+  /** 32-bit values per row. */
+  readonly size: number;
+  version: number;
+  /** Floats are written as their bits. */
+  write: (start: number, count: number, out: Uint32Array) => void;
+}
+
+/** Rows that share a buffer on the GPU. */
+export const PART_ROWS = 131_072;
+/** Values of one part on their way to the GPU. */
+export const partWords = new Uint32Array(PART_ROWS * 2);
+
+/** Splits runs of rows, one after the other as first row and count, where a new part begins. */
+export function visitParts(runs: readonly number[], visit: (part: number, first: number, count: number) => void): void {
+  for (let index = 0; index < runs.length; index += 2) {
+    const end = runs[index]! + runs[index + 1]!;
+    for (let start = runs[index]!; start < end;) {
+      const part = Math.floor(start / PART_ROWS);
+      const next = Math.min(end, (part + 1) * PART_ROWS);
+      visit(part, start - part * PART_ROWS, next - start);
+      start = next;
+    }
+  }
+}
+
 let nextVersion = 1;
 
 export const createMapBuffer = (data: MapBuffer['data'], length = data.length): MapBuffer =>
   ({ data, length, version: nextVersion++ });
 
+export const createRowValues = (size: number, length: number, write: MapRowValues['write']): MapRowValues =>
+  ({ length, size, version: nextVersion++, write });
+
+/** Values that are all there already. */
+export function copyRowValues(size: number, data: Float32Array | Uint32Array): MapRowValues {
+  const words = new Uint32Array(data.buffer, data.byteOffset, data.length);
+  return createRowValues(size, data.length / size, (start, count, out) => out.set(words.subarray(start * size, (start + count) * size)));
+}
+
 /** A buffer that a renderer has never seen. */
-export function touchMapBuffer(buffer: MapBuffer): void {
+export function touchMapBuffer(buffer: { version: number }): void {
   buffer.version = nextVersion++;
 }
 

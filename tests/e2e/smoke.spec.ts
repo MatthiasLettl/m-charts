@@ -1513,9 +1513,6 @@ test('m-scatter WebGPU configurable styles and transforms feed WASM aggregation'
   const bubble = page.getByRole('radio', { name: 'Bubble', exact: true });
   await bubble.click();
   await expect(bubble).toBeChecked();
-  const wasm = page.getByRole('radio', { name: 'Rust/WASM', exact: true });
-  await wasm.click();
-  await expect(wasm).toBeChecked();
   await panel.getByText('Transformations', { exact: true }).click();
   await page.getByLabel('Scale factor', { exact: true }).fill('0');
   await page.getByLabel('Offset', { exact: true }).fill('42');
@@ -1523,9 +1520,6 @@ test('m-scatter WebGPU configurable styles and transforms feed WASM aggregation'
   await page.getByTestId('client-filter-range').click();
   await page.getByTestId('client-style-inspect').click();
   await page.getByRole('button', { name: 'Reset viewport', exact: true }).click();
-  await expect.poll(() => page.evaluate(() =>
-    window.__scatterFastRouteStateTestHook?.getWebgpuDiagnostics()?.aggregationBackend,
-  )).toBe('rust-wasm');
   await expect(page.getByTestId('client-view-source-upload')).toHaveText('0 B');
   await expect(chart).toHaveAttribute('data-render-state', 'ready');
   const viewport = await page.evaluate(() => window.__scatterFastRouteStateTestHook?.getFastViewport());
@@ -1925,7 +1919,7 @@ test('m-scatter WebGPU combines its selected primary size with the fixed seconda
   await datasetDetails.getByText('Dataset details', { exact: true }).click();
   await expect(datasetDetails).toHaveAttribute('open', '');
   await expect(datasetDetails).toContainText(
-    'Denser views use a deterministic representative sample',
+    'Every point in view is drawn',
   );
 
   const tableModeControl = page.getByTestId('scatter-webgpu-table-mode');
@@ -2134,72 +2128,6 @@ test('m-scatter WebGPU opt-in renders and preserves pan and selection interactio
       'data-renderer',
       `webgpu-${visualizationMode}`,
     );
-    await expect.poll(() => page.evaluate(() => {
-      const hook = (globalThis as typeof globalThis & {
-        __scatterFastRouteStateTestHook?: {
-          getWebgpuDiagnostics(): { aggregationBackend: string } | null;
-        };
-      }).__scatterFastRouteStateTestHook;
-      return hook?.getWebgpuDiagnostics()?.aggregationBackend ?? null;
-    })).toBe('rust-wasm');
-    await expect(page.getByTestId('scatter-fast-route-diagnostics')).toHaveAttribute(
-      'data-aggregate-backend-preference',
-      'auto',
-    );
-    const activeBackendIndicator = page.getByTestId(
-      'scatter-fast-aggregation-backend-active-indicator',
-    );
-    await expect(activeBackendIndicator).toHaveAttribute('data-backend', 'rust-wasm');
-    await expect(activeBackendIndicator).toHaveText('Running now: Rust/WASM');
-    const backendSelector = page.getByTestId('scatter-fast-aggregation-backend-select');
-    await backendSelector.getByRole('radio', { name: 'TypeScript' }).click();
-    await expect(
-      backendSelector.getByRole('radio', { name: 'TypeScript' }),
-    ).toBeChecked();
-    await expect(chart).toHaveAttribute('data-render-state', 'ready', { timeout: 60_000 });
-    await expect(page).toHaveURL(/aggregationBackend=typescript/u);
-    await expect(page.getByTestId('scatter-fast-route-diagnostics')).toHaveAttribute(
-      'data-aggregate-backend-preference',
-      'typescript',
-    );
-    await expect.poll(() => page.evaluate(() => {
-      const hook = (globalThis as typeof globalThis & {
-        __scatterFastRouteStateTestHook?: {
-          getWebgpuDiagnostics(): {
-            aggregationBackend: string;
-            aggregationBackendPreference: string;
-          } | null;
-        };
-      }).__scatterFastRouteStateTestHook;
-      const diagnostics = hook?.getWebgpuDiagnostics();
-      return diagnostics === null || diagnostics === undefined
-        ? null
-        : `${diagnostics.aggregationBackendPreference}/${diagnostics.aggregationBackend}`;
-    })).toBe('typescript/typescript');
-    await expect(activeBackendIndicator).toHaveAttribute('data-backend', 'typescript');
-    await expect(activeBackendIndicator).toHaveText('Running now: TypeScript');
-    await backendSelector.getByRole('radio', { name: 'Rust/WASM' }).click();
-    await expect(
-      backendSelector.getByRole('radio', { name: 'Rust/WASM' }),
-    ).toBeChecked();
-    await expect(chart).toHaveAttribute('data-render-state', 'ready', { timeout: 60_000 });
-    await expect(page).toHaveURL(/aggregationBackend=rust-wasm/u);
-    await expect.poll(() => page.evaluate(() => {
-      const hook = (globalThis as typeof globalThis & {
-        __scatterFastRouteStateTestHook?: {
-          getWebgpuDiagnostics(): {
-            aggregationBackend: string;
-            aggregationBackendPreference: string;
-          } | null;
-        };
-      }).__scatterFastRouteStateTestHook;
-      const diagnostics = hook?.getWebgpuDiagnostics();
-      return diagnostics === null || diagnostics === undefined
-        ? null
-        : `${diagnostics.aggregationBackendPreference}/${diagnostics.aggregationBackend}`;
-    })).toBe('rust-wasm/rust-wasm');
-    await expect(activeBackendIndicator).toHaveAttribute('data-backend', 'rust-wasm');
-    await expect(activeBackendIndicator).toHaveText('Running now: Rust/WASM');
     const aggregateAttribute = visualizationMode === 'bubble'
       ? 'data-aggregate-count'
       : 'data-aggregate-populated-cell-count';
