@@ -1,6 +1,6 @@
 import {
   LINE_CELLS_SHADER, LINE_COMPOSITE_SHADER, LINE_COPY_SHADER, LINE_COUNT_SHADER, LINE_DRAW_SHADER, LINE_FILLED_CELLS_SHADER, LINE_FIRST_SUMS_SHADER, LINE_HEAVY_CELLS_SHADER,
-  LINE_HEAVY_LINES_SHADER, LINE_HEAVY_SHARES_SHADER, LINE_MEANS_SHADER, LINE_PICTURE_SHADER, LINE_SECOND_SUMS_SHADER, LINE_SHARES_SHADER, LINE_SUM_SHADER,
+  LINE_HEAVY_LINES_SHADER, LINE_HEAVY_SHARES_SHADER, LINE_MEANS_SHADER, LINE_PICTURE_SHADER, LINE_SECOND_SUMS_SHADER, LINE_SHARES_SHADER, LINE_SUM_SHADER, LINE_UNPACK_SHADER,
 } from './lineShaders.js';
 
 type Channels = 1 | 4;
@@ -30,8 +30,11 @@ const RENDER_STEPS = {
 
 const COMPUTE_STEPS = {
   change: LINE_COUNT_SHADER, columns: LINE_SUM_SHADER, count: LINE_COUNT_SHADER, filledCells: LINE_FILLED_CELLS_SHADER, heavyCells: LINE_HEAVY_CELLS_SHADER,
-  rows: LINE_SUM_SHADER, rowsInside: LINE_COUNT_SHADER,
+  rows: LINE_SUM_SHADER, rowsInside: LINE_COUNT_SHADER, unpack: LINE_UNPACK_SHADER,
 };
+type ComputeStep = keyof typeof COMPUTE_STEPS;
+/** Counted colors can share a word, which takes five words per cell. */
+export type CountChannels = Channels | 5;
 
 /** Creates the pipelines of the line pictures when they are needed, or ahead of time without blocking. */
 export class GpuLinePipelines {
@@ -40,7 +43,7 @@ export class GpuLinePipelines {
 
   constructor(private readonly device: GPUDevice) {}
 
-  compute(name: keyof typeof COMPUTE_STEPS, channels: Channels): GPUComputePipeline {
+  compute(name: ComputeStep, channels: CountChannels): GPUComputePipeline {
     const key = `${name} ${channels}`;
     let pipeline = this.pipelines.get(key) as GPUComputePipeline | undefined;
     if (pipeline === undefined) this.pipelines.set(key, pipeline = this.device.createComputePipeline(this.computeDescriptor(name, channels)));
@@ -79,17 +82,20 @@ export class GpuLinePipelines {
         add(`${name} ${channels} ${format}`, () => this.device.createRenderPipelineAsync(this.renderDescriptor(name, channels, format)));
       }
       if (!countsOnGpu) continue;
-      for (const name of Object.keys(COMPUTE_STEPS) as (keyof typeof COMPUTE_STEPS)[]) {
-        if (channels === 4 && name === 'rowsInside') continue;
-        add(`${name} ${channels}`, () => this.device.createComputePipelineAsync(this.computeDescriptor(name, channels)));
+      for (const name of Object.keys(COMPUTE_STEPS) as ComputeStep[]) {
+        if (name === (channels === 4 ? 'rowsInside' : 'unpack')) continue;
+        const isCount = name === 'change' || name === 'count';
+        for (const own of channels === 4 && isCount ? [4, 5] as const : [channels]) {
+          add(`${name} ${own}`, () => this.device.createComputePipelineAsync(this.computeDescriptor(name, own)));
+        }
       }
     }
   }
 
-  private computeDescriptor(name: keyof typeof COMPUTE_STEPS, channels: Channels): GPUComputePipelineDescriptor {
+  private computeDescriptor(name: ComputeStep, channels: CountChannels): GPUComputePipelineDescriptor {
     const label = `parallel line ${name}`;
     return {
-      compute: { constants: { CHANNELS: channels }, entryPoint: name, module: this.device.createShaderModule({ code: COMPUTE_STEPS[name], label }) },
+      compute: { constants: name === 'unpack' ? {} : { CHANNELS: channels }, entryPoint: name, module: this.device.createShaderModule({ code: COMPUTE_STEPS[name], label }) },
       label, layout: 'auto',
     };
   }

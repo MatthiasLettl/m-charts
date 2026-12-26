@@ -75,6 +75,7 @@ struct Brushes {
 /** The rows that the table has already. */
 @group(0) @binding(6) var<storage, read> before: array<u32>;
 @group(0) @binding(7) var<uniform> brushes: Brushes;
+/** One count, four parts of a color, or five words with packed colors, see \`LINE_UNPACK_SHADER\`. */
 override CHANNELS: u32 = 1u;
 
 fn colorOf(row: u32) -> u32 {
@@ -111,10 +112,21 @@ fn addLine(row: u32, step: u32) {
   // As in countColoredLines: every row rounds at another place.
   let weight = alpha * 257u + 1u;
   let place = (((uniforms.firstRow + row) * 0x9e3779b1u) >> (40u - shift)) << 8u;
-  atomicAdd(&table[cell * 4u], (((color & 255u) * weight + place) >> shift) * step);
-  atomicAdd(&table[cell * 4u + 1u], ((((color >> 8u) & 255u) * weight + place) >> shift) * step);
-  atomicAdd(&table[cell * 4u + 2u], ((((color >> 16u) & 255u) * weight + place) >> shift) * step);
-  atomicAdd(&table[cell * 4u + 3u], ((255u * weight + place) >> shift) * step);
+  let parts = (vec4<u32>(color & 255u, (color >> 8u) & 255u, (color >> 16u) & 255u, 255u) * weight + place) >> vec4<u32>(shift);
+  if (CHANNELS == 4u) {
+    for (var channel = 0u; channel < 4u; channel++) { atomicAdd(&table[cell * 4u + channel], parts[channel] * step); }
+    return;
+  }
+  let added = parts.x | (parts.y << 8u) | (parts.z << 16u) | (parts.w << 24u);
+  let old = atomicAdd(&table[cell * 5u], added * step);
+  let next = old + added * step;
+  let isAdded = step == 1u;
+  let low = select(next, old, isAdded);
+  let high = select(old, next, isAdded);
+  // The top bit of each byte tells whether adding these colors to the lower sum ran over.
+  for (var carry = ((low & added) | ((low | added) & ~high)) & 0x80808080u; carry != 0u; carry &= carry - 1u) {
+    atomicAdd(&table[cell * 5u + 1u + (firstTrailingBit(carry) >> 3u)], step);
+  }
 }
 
 @compute @workgroup_size(256)
@@ -183,6 +195,28 @@ fn rowsInside(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
   let row = word * 32u - uniforms.firstRow;
   let rows = pageBits(row) & select(0xffffffffu, mask[word], uniforms.masked != 0u) & insideBits(row, 0u, brushes.nowCount);
   atomicAdd(&table[index & 255u], countOneBits(rows));
+}
+`;
+
+/**
+ * Adding four numbers per row takes four times as long as one. With many rows, each part of a color only adds a few
+ * bits, so all of them share a word, a byte each. Every byte that runs over adds one to its own word behind it, and
+ * one to the next byte.
+ */
+export const LINE_UNPACK_SHADER = /* wgsl */ `
+struct Uniforms { width: u32, height: u32 }
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var<storage, read_write> table: array<vec4<u32>>;
+@group(0) @binding(2) var<storage, read> colors: array<u32>;
+
+@compute @workgroup_size(256)
+fn unpack(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+  let column = group.x * 256u + local;
+  if (column >= uniforms.width) { return; }
+  let cell = group.y * uniforms.width + column;
+  let at = cell * 5u;
+  let carries = vec4<u32>(colors[at + 1u], colors[at + 2u], colors[at + 3u], colors[at + 4u]);
+  table[cell] += ((vec4<u32>(colors[at]) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u)) + carries * 256u - vec4<u32>(0u, carries.xyz);
 }
 `;
 
