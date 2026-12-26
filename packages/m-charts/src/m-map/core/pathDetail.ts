@@ -1,7 +1,7 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { FIELD_OF_VIEW, type MapCamera } from './camera.js';
-import { WORLD_UNITS, type MapPositions } from './mercator.js';
-import { STROKE_START, type PathLevel } from './pathRows.js';
+import { WORLD_UNITS } from './mercator.js';
+import { STROKE_START, type PathLevel } from './pathLevels.js';
 import { isInSample, pickInGroup } from './spatialOrder.js';
 
 const DEGREES = Math.PI / 180;
@@ -95,27 +95,27 @@ export class PathDetail {
    * one of `size` ways, however coarse the level is that draws them.
    */
   visit(
-    levels: readonly PathLevel[], { x, y }: MapPositions, mask: RowMask | undefined, sample: PathWaySample,
+    levels: readonly PathLevel[], mask: RowMask | undefined, sample: PathWaySample,
     /** `hasNext` draws the way to the row of the next call. `isCut` ends a way where only the sample leaves its path. */
-    add: (row: number, hasNext: boolean, isCut?: boolean) => boolean,
+    add: (row: number, x: number, y: number, hasNext: boolean, isCut?: boolean) => boolean,
   ): boolean {
     const { originX, originY } = this;
     const finest = levels[levels.length - 1]!;
     let isOpen = false;
     /** `isWhole` when the row is part of a way that already belongs to the sample. */
     const visitRow = (depth: number, index: number, isWhole: boolean, isAlone: boolean): boolean => {
-      const { count, rows, shift } = levels[depth]!;
+      const { count, rows, shift, x, y } = levels[depth]!;
       const size = 2 ** shift;
       const entry = rows[index]!;
       const row = entry >= STROKE_START ? entry - STROKE_START : entry;
-      const nextRow = index + 1 < count && rows[index + 1]! < STROKE_START ? rows[index + 1]! : -1;
+      const hasNext = index + 1 < count && rows[index + 1]! < STROKE_START;
       // All rows up to the next one are in the same square.
-      const px = x[row]!;
-      const py = y[row]!;
+      const px = x[index]!;
+      const py = y[index]!;
       const centerX = shift === 0 ? 0 : (px >>> shift) * size + size / 2 - px;
       const centerY = shift === 0 ? 0 : (py >>> shift) * size + size / 2 - py;
-      const wayX = nextRow < 0 ? 0 : (x[nextRow]! - px) | 0;
-      const wayY = nextRow < 0 ? 0 : y[nextRow]! - py;
+      const wayX = hasNext ? (x[index + 1]! - px) | 0 : 0;
+      const wayY = hasNext ? y[index + 1]! - py : 0;
       const square = this.getSquare(
         ((px - originX) | 0) + (centerX + wayX) / 2, py - originY + (centerY + wayY) / 2, Math.hypot(wayX - centerX, wayY - centerY) / 2 + size * 0.71,
       );
@@ -125,19 +125,19 @@ export class PathDetail {
         if (!visitLevel(depth + 1, inner[index]!, inner[index + 1]!, isWhole)) return false;
       } else if (!isWhole && !isInSample(row, sample.size)) {
         return true;
-      } else if (nextRow >= 0 && isVisible) {
+      } else if (hasNext && isVisible) {
         isOpen = true;
-        if (!add(row, true)) return false;
+        if (!add(row, px, py, true)) return false;
       } else if (isOpen) {
         isOpen = false;
-        if (!add(row, false)) return false;
+        if (!add(row, px, py, false)) return false;
       } else if (isVisible && entry >= STROKE_START) {
         // A path of one point is a dot.
-        if (!add(row, true) || !add(row, false)) return false;
+        if (!add(row, px, py, true) || !add(row, px, py, false)) return false;
       }
       if (!isAlone || !isOpen) return true;
       isOpen = false;
-      return add(nextRow, false, index + 2 < count && rows[index + 2]! < STROKE_START);
+      return add(rows[index + 1]!, x[index + 1]!, y[index + 1]!, false, index + 2 < count && rows[index + 2]! < STROKE_START);
     };
     const visitLevel = (depth: number, from: number, to: number, isWhole: boolean): boolean => {
       if (isWhole || depth < sample.depth) {

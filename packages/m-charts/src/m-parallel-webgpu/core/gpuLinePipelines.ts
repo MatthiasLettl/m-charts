@@ -30,7 +30,7 @@ const RENDER_STEPS = {
 
 const COMPUTE_STEPS = {
   change: LINE_COUNT_SHADER, columns: LINE_SUM_SHADER, count: LINE_COUNT_SHADER, filledCells: LINE_FILLED_CELLS_SHADER, heavyCells: LINE_HEAVY_CELLS_SHADER,
-  rows: LINE_SUM_SHADER,
+  rows: LINE_SUM_SHADER, rowsInside: LINE_COUNT_SHADER,
 };
 
 /** Creates the pipelines of the line pictures when they are needed, or ahead of time without blocking. */
@@ -80,6 +80,7 @@ export class GpuLinePipelines {
       }
       if (!countsOnGpu) continue;
       for (const name of Object.keys(COMPUTE_STEPS) as (keyof typeof COMPUTE_STEPS)[]) {
+        if (channels === 4 && name === 'rowsInside') continue;
         add(`${name} ${channels}`, () => this.device.createComputePipelineAsync(this.computeDescriptor(name, channels)));
       }
     }

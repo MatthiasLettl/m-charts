@@ -67,6 +67,8 @@ export interface ParallelFastRendererLike {
     options?: { phase: 'commit' | 'preview' },
   ): void;
   updateBrushIntervals?(brushIntervals: ParallelBrushIntervals): void;
+  /** @internal Shows the rows inside of brushes that are still being dragged instead of the selected ones, until it gets null. */
+  previewBrushes?(brushIntervals: ParallelBrushIntervals | null): void;
   selectByBrushes?(
     buffers: ParallelBuffers,
     brushIntervals: ParallelBrushIntervals,

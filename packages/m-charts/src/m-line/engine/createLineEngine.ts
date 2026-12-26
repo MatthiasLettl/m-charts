@@ -2,8 +2,8 @@ import { createXyEngine } from '../../xy-plot/engine/createXyEngine.js';
 import type { XyChart, XyEngineBackend } from '../../xy-plot/engine/types.js';
 import type { XyHoverEvent } from '../../xy-plot/core/types.js';
 import type { LineRenderer, LineRendererOptions } from '../core/lineRenderer.js';
-import { calculateLineDomain, getLineYKeys, resolveLineSpec, type ResolvedLineSubplotSpec } from '../core/spec.js';
-import type { LineColumns, LineHoverEvent } from '../core/types.js';
+import { getLineYKeys, resolveLineSpec, type ResolvedLineSubplotSpec } from '../core/spec.js';
+import type { LineHoverEvent } from '../core/types.js';
 import type { LinePlotCommands, LineStateSnapshot } from './lineCommands.js';
 import type { LineWidthAdjustRequestEvent } from './lineEvents.js';
 import type { LineEngineOptions, LinePlotInstance, LinePlotUpdateOptions, LineXyOptions } from './types.js';
@@ -64,7 +64,6 @@ function isSameHover(left: LineHoverEvent, right: LineHoverEvent): boolean {
 }
 
 const lineChart: XyChart<LineXyOptions, LineRenderer> = {
-  calculateDomain: (columns, spec) => calculateLineDomain(columns as LineColumns, spec as LineXyOptions['spec']),
   commands: (context): Pick<LinePlotCommands, 'getLines' | 'requestLineWidthAdjust'> => ({
     getLines: () => context.getRenderer()?.getLines() ?? [],
     requestLineWidthAdjust({ delta, lineWidthScale, source = 'command' }) {

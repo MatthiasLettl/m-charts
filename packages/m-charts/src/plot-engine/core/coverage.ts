@@ -26,6 +26,8 @@ export const COVERAGE_BLOCK_ROWS = 2_048;
 const MAX_STEP = 32;
 /** Up to this many rows that are sorted by X are all drawn. */
 const MAX_SORTED_ROWS = 1_000_000;
+/** Masks have a word for so many rows. */
+const WORD_ROWS = 32;
 
 /**
  * `last-first` finds the covered marks of rows in any order.
@@ -51,6 +53,12 @@ export interface CoveragePhase {
   readonly isRefreshed: boolean;
   readonly start: number;
   readonly step: number;
+}
+
+/** The same for whole words of rows. Each phase takes `run` words after every `stride` ones. */
+export interface CoverageWordPhase extends CoveragePhase {
+  readonly run?: number;
+  readonly stride?: number;
 }
 
 interface CoverageOptions {
@@ -88,13 +96,15 @@ export function* iterateCoveragePhases(
   for (const part of parts) {
     let left = Math.ceil((end - first - part.offset) / part.step);
     while (left > 0) {
-      const count = Math.min(getLimit(), size, left);
+      const most = Math.min(getLimit(), size, left);
+      // Whole blocks are left for the other phases, so that shaders can read masks by the word.
+      const count = left - Math.ceil((left - most) / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS;
       const isRefreshed = marks >= REFRESH_MARKS;
       if (isRefreshed) marks = 0;
       left -= count;
       yield { count, isAbove: false, isRefreshed, start: first + part.offset + left * part.step, step: part.step };
       marks += count * visibleShare;
-      if (count === size) size *= 2;
+      if (most === size) size *= 2;
     }
   }
 }
@@ -104,6 +114,36 @@ export function createCoveragePhases(
   start: number, end: number, { maxRows, ...options }: CoverageOptions & { readonly maxRows: number },
 ): CoveragePhase[] {
   return [...iterateCoveragePhases(start, end, { ...options, getMaxRows: () => maxRows })];
+}
+
+/**
+ * Phases like `any` for shaders, which read rows in words. All phases take words
+ * from everywhere, so that also the first ones see every pattern in the rows.
+ * The odd distance keeps them from following one that repeats. As the order does
+ * not matter, each phase can go above the ones before it, which needs no second image.
+ */
+export function createScatteredPhases(
+  start: number, end: number, { maxRows, share = 1 }: { readonly maxRows: number; readonly share?: number },
+): CoverageWordPhase[] {
+  const first = start - start % WORD_ROWS;
+  const wordCount = Math.ceil((end - first) / WORD_ROWS);
+  const limit = Math.max(1, Math.floor(maxRows / WORD_ROWS));
+  const size = Math.min(limit, FIRST_PHASE_MARKS / WORD_ROWS / Math.min(1, Math.max(1e-6, share)));
+  const stride = Math.max(1, Math.floor(wordCount / size)) | 1;
+  const groups = Math.ceil(wordCount / stride);
+  const lastWords = wordCount - (groups - 1) * stride;
+  const maxRun = Math.max(1, Math.floor(limit / groups));
+  const phases: CoverageWordPhase[] = [];
+  for (let offset = 0; offset < stride;) {
+    const run = Math.min(Math.max(1, offset), maxRun, stride - offset);
+    const inLast = Math.min(run, Math.max(0, lastWords - offset));
+    // The last word can have fewer rows.
+    const missing = inLast > 0 && offset + inLast === lastWords ? first + wordCount * WORD_ROWS - end : 0;
+    const count = ((groups - 1) * run + inLast) * WORD_ROWS - missing;
+    if (count > 0) phases.push({ count, isAbove: true, isRefreshed: offset > 0, run, start: first + offset * WORD_ROWS, step: 1, stride });
+    offset += run;
+  }
+  return phases;
 }
 
 /**

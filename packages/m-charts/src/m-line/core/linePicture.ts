@@ -384,6 +384,7 @@ export class LineStrip {
     const to = Math.min(seriesEnd, end + 1);
     const isScanned = end - start <= MAX_SCANNED_ROWS * groupCount && levels.isComplete(from, to);
     if (!isScanned && !connectGaps && levels.first(from, to) === NO_POSITION) return;
+    if (!isScanned) levels.prepare(from, to);
     const visibleCount = isScanned ? this.findGroups(layer, cover, start, end) : this.findGroupsWithGaps(layer, cover, start, end);
     if (visibleCount === 0 && !hasArea) return;
 
@@ -424,7 +425,7 @@ export class LineStrip {
   private findAreaGroups({ levels, seriesEnd, seriesStart, style }: LineLayer, cover: LineCover): boolean {
     const { area: { xMin }, baseline, bottoms, content: { areaOpacity, x }, edges, isVisible, tops } = this;
     // A color of each row can be transparent, and a gap leaves a hole.
-    const weight = style.getColor === undefined && levels.isComplete(seriesStart, seriesEnd)
+    const weight = style.hasRowColors !== true && levels.isComplete(seriesStart, seriesEnd)
       ? getCoverWeight((style.color >>> 24) / 255 * areaOpacity) : 0;
     let hasVisible = false;
     for (let group = 0; group < cover.groupCount; group += 1) {

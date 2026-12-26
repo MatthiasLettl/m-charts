@@ -9,6 +9,7 @@ import {
   type HistogramPlotSpec,
   type HistogramViewport,
 } from '../core/index.js';
+import { getDrawnHistogramViewport } from './linkAdapter.js';
 import type { HistogramPlotInstance } from './types.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -124,7 +125,7 @@ function mountDefaultHistogramAxes(
     root.setAttribute('class', [ROOT_CLASS, options.className].filter(Boolean).join(' '));
   }
 
-  function redraw(viewport = plot.commands.getStateSnapshot().viewport, layout = plot.commands.getLayout()): void {
+  function redraw(viewport = getDrawnHistogramViewport(plot), layout = plot.commands.getLayout()): void {
     if (disposed) return;
     const spec = plot.commands.getSpec();
     root.setAttribute(

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  COVERAGE_BLOCK_ROWS, createCoveragePhases, getCoverageLevels,
+  COVERAGE_BLOCK_ROWS, createCoveragePhases, createScatteredPhases, getCoverageLevels,
 } from '../../packages/m-charts/src/plot-engine/core/coverage.js';
 import { isCachedViewNear, isCachedViewOutdated, locateInImage } from '../../packages/m-charts/src/m-scatter/core/cachedView.js';
 
@@ -34,6 +34,21 @@ for (const [start, end, maxRows, share] of ranges.slice(1)) {
 const spread = createCoveragePhases(0, 25_000_000, { maxRows: 2 ** 30, order: 'any' });
 assert.ok(spread[0]!.count * spread[0]!.step > 25_000_000 / 4, 'The first phase already takes rows from everywhere');
 assert.ok(spread.length < 16);
+// Phases of words have every row once as well, and only rows before the start of a word can come on top of that.
+for (const [start, end, maxRows, share] of [...ranges.slice(1), [40, 3_000_017, 2 ** 20, 0.01], [0, 9_000_000, 2 ** 23, 1]] as const) {
+  const seen = new Uint8Array(end);
+  for (const { count, run = 1, start: first, stride = 1 } of createScatteredPhases(start, end, { maxRows, share })) {
+    assert.ok(count > 0 && first % 32 === 0);
+    for (let index = 0; index < count; index += 1) {
+      const word = index >>> 5;
+      seen[first + (Math.floor(word / run) * stride + word % run) * 32 + (index & 31)]! += 1;
+    }
+  }
+  assert.ok(seen.every((times, row) => times === (row < start - start % 32 ? 0 : 1)));
+}
+const scattered = createScatteredPhases(0, 100_000_000, { maxRows: 2 ** 23 });
+assert.ok(scattered.length < 20);
+assert.ok(scattered.every(({ stride }) => stride! % 2 === 1), 'Patterns with a power of two do not hide rows from a phase');
 // Up to a million sorted rows are all drawn in their order.
 const inOrder = createCoveragePhases(5, 1_000_000, { maxRows: 2 ** 18, order: 'sorted' });
 assert.deepEqual(inOrder.map(({ start }) => start), [0, 1, 2, 3].map((index) => 5 + index * 2 ** 18));

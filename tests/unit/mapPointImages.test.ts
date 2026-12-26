@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
-import type { MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
+import { countRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { PART_ROWS } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { PointImages, type PointImageBackend, type PointImageStep } from '../../packages/m-charts/src/m-map/core/pointImages.ts';
 import { MapScene, type MapFrame, type MapImage, type MapImagePart, type MapPointPart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
@@ -55,8 +56,8 @@ class FakeBackend implements PointImageBackend {
 
   releaseImageWork(): void {}
 
-  uploadRows(source: MapRowValues, part: number): void {
-    this.uploads.add(`${source.version} ${part}`);
+  uploadRows({ positions }: MapPointPart, part: number): void {
+    this.uploads.add(`${positions.version} ${part}`);
   }
 
   async waitForGpu(): Promise<void> {
@@ -192,16 +193,18 @@ const start = () => {
   scene.update({ hoverSourceIndex: 5 });
   assert.ok(kinds(apply()).startsWith('image stroke image point point'));
   assert.equal(backend.images.length, 2);
-  scene.update({ hoverSourceIndex: null, selectedSourceIndices: Uint32Array.from({ length: total / 2 }, (_, index) => index * 2) });
+  scene.update({ hoverSourceIndex: null, selectedRows: Uint32Array.from({ length: total / 2 }, (_, index) => index * 2) });
   const selected = apply();
   assert.equal(kinds(selected), 'image stroke image image stroke stroke image');
   assert.deepEqual(readImage(selected[3]).map(({ halo, layerId }) => `${layerId} ${halo}`).filter((name, index, all) => name !== all[index - 1]), ['b false', 'b true', 'a false', 'a true']);
   assert.ok(selected[0] !== undefined && (selected[0] as MapImagePart).image === (parts[0] as MapImagePart).image);
   // Only the selected rows, whatever their number is.
-  for (const part of (selected[3] as MapImagePart).parts) assert.equal(part.flags!.data.reduce((sum, word) => {
-    for (let bits = word; bits !== 0; bits &= bits - 1) sum += 1;
-    return sum;
-  }, 0), total / 2);
+  for (const part of (selected[3] as MapImagePart).parts) {
+    const { flags } = part as MapPointPart;
+    let count = 0;
+    for (let index = 0; index * PART_ROWS < flags!.length; index += 1) count += countRowMask(flags!.readPart(index));
+    assert.equal(count, total / 2);
+  }
   images.dispose();
   assert.ok(backend.images.every(({ isDisposed }) => isDisposed));
 }

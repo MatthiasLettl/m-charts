@@ -1,5 +1,5 @@
-import { checkZones, KERNEL_ROWS, TYPES, typeOf } from './rowKernelProgram.js';
-import type { BlockJob, BlockOutput, KernelModule } from './rowKernels.js';
+import { checkZones, getOutputLength, KERNEL_ROWS, TYPES, typeOf, type BlockOutput } from './rowKernelProgram.js';
+import type { BlockJob, KernelModule } from './rowKernels.js';
 
 /**
  * Runs kernels on all processor cores while the page waits. That needs columns
@@ -42,7 +42,7 @@ onmessage = ({ data }) => {
     postMessage(0);
     return;
   }
-  const { bytes, columns, control, foundCount, from, groupCount, opCount, output, results, stride, table, tableAt, to, zoned } = data;
+  const { bytes, columns, control, foundCount, from, groupCount, opCount, output, results, stride, table, tableAt, tally, to, zoned } = data;
   const { base, exports: { memory, run } } = kernels;
   const missing = (table ? tableAt + table.byteLength : base + bytes.byteLength) - memory.buffer.byteLength;
   if (missing > 0) memory.grow(Math.ceil(missing / 65536));
@@ -53,6 +53,8 @@ onmessage = ({ data }) => {
   const first = new Uint32Array(buffer, kernels.first, 1);
   const written = output && new TYPES[output.type](buffer, kernels[output.place], ${KERNEL_ROWS});
   const slots = columns.map(({ type }, slot) => new TYPES[type](buffer, kernels.columns + slot * ${KERNEL_ROWS * 8}, ${KERNEL_ROWS}));
+  // As in \`getOutputLength\`.
+  const lengthOf = (rows) => output.blockLength ? Math.ceil(rows / ${KERNEL_ROWS}) * output.blockLength : Math.ceil(rows / (output.place === 'mask' ? 32 : 1));
   let start, end;
   load = (slot) => {
     const { at, shift, values } = columns[slot];
@@ -74,9 +76,13 @@ onmessage = ({ data }) => {
       found.fill(0);
       results[block * stride] = run(base, opCount, end - start);
       results.set(found, block * stride + 1);
-      if (output) output.out.set(written.subarray(0, Math.ceil((end - start) / 2 ** output.shift)), output.at + (block * ${KERNEL_ROWS} >>> output.shift));
+      if (output) output.out.set(written.subarray(0, lengthOf(end - start)), output.at + lengthOf(block * ${KERNEL_ROWS}));
     }
-    if (!table) Atomics.add(control, ${DONE_GROUPS}, 1);
+    if (!table && !tally) Atomics.add(control, ${DONE_GROUPS}, 1);
+  }
+  if (tally && doneCount > 0) {
+    tally.out.set(own.subarray(base + tally.start, base + tally.end));
+    Atomics.add(control, ${DONE_GROUPS}, doneCount);
   }
   if (!table || doneCount === 0) return;
   // Every thread starts at another part.
@@ -177,7 +183,7 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
 export function runOnThreads(
   kernels: KernelModule, job: BlockJob, createLoop: (job: BlockJob) => (firstBlock: number, endBlock: number) => void,
 ): BlockJob | null {
-  const { from, output, program: { bytes, columns, foundCount, opCount, zoned }, results, stride, table, to } = job;
+  const { from, output, program: { bytes, columns, foundCount, opCount, tally, zoned }, results, stride, table, tallies, to } = job;
   if (to - from < Math.max(MIN_ROWS, (table?.length ?? 0) * MIN_ROWS_PER_CELL) || !columns.every(({ shift, values }) => shift === 5 || isShared(values)) ||
     !columns.some(({ values }) => isShared(values))) return null;
   if (threads === undefined) threads = startThreads(kernels);
@@ -188,8 +194,7 @@ export function runOnThreads(
   const control = new Int32Array(new SharedArrayBuffer((LOCKS + TABLE_PARTS) * 4));
   const sharedResults = new Float64Array(new SharedArrayBuffer(results.byteLength));
   let sharedOutput = output;
-  const shift = output?.place === 'mask' ? 5 : 0;
-  const outputLength = Math.ceil((to - from) / 2 ** shift);
+  const outputLength = output === undefined ? 0 : getOutputLength(output, to - from);
   if (output !== undefined && !isShared(output.out)) {
     const byteLength = outputLength * output.out.BYTES_PER_ELEMENT;
     if (threads.output === null || threads.output.byteLength < byteLength) threads.output = new SharedArrayBuffer(byteLength);
@@ -204,7 +209,7 @@ export function runOnThreads(
       const at = from >>> shift;
       return { at, shift, type: typeOf(values), values: copyToSharedMemory((values as Uint32Array).subarray(at, Math.ceil(to / 2 ** shift))) };
     }),
-    control, foundCount, from, groupCount, opCount, output: sharedOutput && { ...sharedOutput, shift, type: typeOf(sharedOutput.out) },
+    control, foundCount, from, groupCount, opCount, output: sharedOutput && { ...sharedOutput, type: typeOf(sharedOutput.out) },
     results: sharedResults, stride, table: sharedTable, tableAt: table?.byteOffset, to,
     zoned: zoned.map(({ at, step }) => ({
       at,
@@ -215,7 +220,8 @@ export function runOnThreads(
     })),
   };
   const helpers = threads.ready.slice(0, groupCount - 1);
-  for (const worker of helpers) worker.postMessage(message);
+  const counted = tally ? helpers.map(() => new Uint8Array(new SharedArrayBuffer(tally.end - tally.start))) : [];
+  helpers.forEach((worker, index) => { worker.postMessage({ ...message, tally: tally && { ...tally, out: counted[index] } }); });
 
   const run = createLoop({ ...job, output: sharedOutput, results: sharedResults });
   const isOwn = new Uint8Array(groupCount);
@@ -237,6 +243,7 @@ export function runOnThreads(
   }
   if (table !== undefined) for (let cell = 0; cell < table.length; cell += 1) table[cell] = (table[cell]! + sharedTable![cell]!) | 0;
   results.set(sharedResults);
+  tallies.push(...counted);
   if (output !== undefined && sharedOutput !== output) {
     output.out.set(sharedOutput!.out, output.at);
   }

@@ -1,8 +1,7 @@
 import {
-  createRowPainter, type KernelNumbers, type NumberKernel, type RowKernel, type RowPaint, type RowPainter, type RowPainting,
+  createRowPainter, type CellPaint, type KernelNumbers, type NumberKernel, type RowKernel, type RowPaint, type RowPainter, type RowPainting,
 } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelStyleBuffers } from './buffers.js';
-import { PARALLEL_DENSITY_VALUE_STEPS } from './density.js';
 
 interface PaintedRows {
   readonly painter: RowPainter;
@@ -76,18 +75,19 @@ export function getOnlyColumn(painting: RowPainting): KernelColumn | null | unde
 const RAMP_PART = 2 ** -8;
 
 /**
- * The colors of values that are stored in steps, as a graphics card has them, and at the end the one of no value.
- * Null if the steps could mix up values with different colors.
+ * The colors of all values that a graphics card can store with these bits, from the first one on. Values that are not
+ * stored exactly have one more for no value. Null if the steps could mix up values with different colors.
  */
-export function createPalette(painting: RowPainting, column: KernelColumn, { max, min }: { max: number; min: number }): Uint32Array | null {
+export function createPalette(
+  painting: RowPainting, column: KernelColumn, { bits, exact, first, step }: { bits: number; exact: boolean; first: number; step: number },
+): Uint32Array | null {
   if (column instanceof BigInt64Array) return null;
   const isWhole = !(column instanceof Float32Array || column instanceof Float64Array);
-  const step = (max - min) / PARALLEL_DENSITY_VALUE_STEPS;
   if (!(isWhole && step <= 1) && !painting.paints.every((paint) => paint.rows.op === 'all' &&
     (paint.op === 'constant' || paint.op === 'ramp' && step <= Math.abs(paint.ramp.span) * RAMP_PART))) return null;
-  const values = createColumn(column, PARALLEL_DENSITY_VALUE_STEPS + 2);
-  for (let index = 0; index < values.length; index++) values[index] = isWhole ? Math.round(min + index * step) : min + index * step;
-  values[PARALLEL_DENSITY_VALUE_STEPS + 1] = NaN;
+  const values = createColumn(column, 2 ** bits);
+  for (let index = 0; index < values.length; index++) values[index] = isWhole ? Math.round(first + index * step) : first + index * step;
+  if (!exact) values[values.length - 1] = NaN;
   return paintAll(replaceColumns(painting, () => values, (mask) => mask), values.length);
 }
 
@@ -126,6 +126,7 @@ function replaceColumns(
       case 'lte':
       case 'ne': return { ...kernel, numbers: [swapNumber(kernel.numbers[0]), swapNumber(kernel.numbers[1])] };
       case 'mask': return { mask: replaceMask(kernel.mask), op: 'mask' };
+      case 'places': return { ...kernel, arg: swapRows(kernel.arg), places: replaceColumns(kernel.places, replace, replaceMask) };
       case 'not':
       case 'count': return { ...kernel, arg: swapRows(kernel.arg) };
     }
@@ -136,9 +137,10 @@ function replaceColumns(
     if (kernel.op === 'pick') return { ...kernel, number: swapNumber(kernel.number), otherwise: swapNumber(kernel.otherwise), rows: swapRows(kernel.rows) };
     return 'number' in kernel ? { ...kernel, number: swapNumber(kernel.number) } : { ...kernel, numbers: [swapNumber(kernel.numbers[0]), swapNumber(kernel.numbers[1])] };
   };
-  const swapPaint = (paint: RowPaint): RowPaint => {
+  const swapPaint = (paint: CellPaint | RowPaint): CellPaint | RowPaint => {
     const rows = swapRows(paint.rows);
     if (paint.op === 'constant') return { ...paint, rows };
+    if (paint.op === 'cells') return { ...paint, cells: { ...paint.cells, values: swap(paint.cells.values) }, rows };
     return paint.op === 'codes' ? { ...paint, rows, values: swap(paint.values) } : { ...paint, rows, values: swap(paint.values) };
   };
   return { ...painting, base: typeof base === 'number' ? base : swap(base), paints: paints.map(swapPaint) };

@@ -18,10 +18,14 @@ export interface ScatterGpuSelectionColumn {
 const WORKGROUP_SIZE = 64;
 const ROWS_PER_WORKGROUP = WORKGROUP_SIZE * 32;
 /** Rounding of the test itself stays far below this distance from a side, in cells. */
-const MIN_TOLERANCE = 1 / 64;
+const MIN_TOLERANCE = 1 / 512;
 /** Cells next to a side are edge cells, so this is safe with room to spare. */
 const MAX_TOLERANCE = 1 / 2;
 const PARAMS_BYTES = 48;
+const PARAMS_STRIDE = 256;
+/** Rows that go to the GPU at once, so that it can show frames in between. */
+const PART_ROWS = 2 ** 24;
+const MIN_LIST_ROWS = 2 ** 14;
 
 const SHADER = /* wgsl */ `
 struct Params {
@@ -34,7 +38,13 @@ struct Params {
   xMode: u32,
   yMode: u32,
   tolerance: f32,
-  padding: u32,
+  // The rows of this part start here.
+  firstRow: u32,
+};
+
+struct RowList {
+  count: atomic<u32>,
+  rows: array<u32>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -42,8 +52,12 @@ struct Params {
 @group(0) @binding(2) var<storage, read> yValues: array<u32>;
 // Two bits per grid cell, then the outline in cell units.
 @group(0) @binding(3) var<storage, read> outline: array<u32>;
-// One bit per row inside the outline, then one bit per row that is too close to a side.
+// One bit per row inside the outline.
 @group(0) @binding(4) var<storage, read_write> rows: array<u32>;
+@group(0) @binding(5) var<storage, read_write> marks: array<atomic<u32>>;
+// The rows of this part in cells with a side, and all that are too close to one. How many there are comes first.
+@group(0) @binding(6) var<storage, read_write> edges: RowList;
+@group(0) @binding(7) var<storage, read_write> uncertain: RowList;
 
 fn wordIndex(row: u32, mode: u32) -> u32 {
   if (mode > 2u) { return 0u; }
@@ -93,49 +107,70 @@ fn testOutline(point: vec2f) -> u32 {
   return select(0u, 1u, inside);
 }
 
+struct Place {
+  isFinite: bool,
+  // In cells of the grid.
+  point: vec2f,
+};
+
+fn getPlace(row: u32) -> Place {
+  let xWord = xValues[wordIndex(row, params.xMode)];
+  let yWord = yValues[wordIndex(row, params.yMode)];
+  return Place(isFinite(xWord, params.xMode) && isFinite(yWord, params.yMode),
+    (vec2f(decode(xWord, row, params.xMode), decode(yWord, row, params.yMode)) - params.origin) * params.inverseCell);
+}
+
+fn addUncertain(row: u32) {
+  let index = atomicAdd(&uncertain.count, 1u);
+  if (index < arrayLength(&uncertain.rows)) { uncertain.rows[index] = row; }
+}
+
 @compute @workgroup_size(${WORKGROUP_SIZE})
 fn selectRows(@builtin(global_invocation_id) invocation: vec3u) {
-  let maskWords = (params.rowCount + 31u) / 32u;
-  if (invocation.x >= maskWords) { return; }
+  let start = params.firstRow + invocation.x * 32u;
+  if (start >= params.rowCount) { return; }
   var inside = 0u;
-  var uncertain = 0u;
-  let start = invocation.x * 32u;
+  var open = 0u;
+  let size = f32(params.gridSize);
   for (var bit = 0u; bit < min(32u, params.rowCount - start); bit += 1u) {
-    let row = start + bit;
-    let xWord = xValues[wordIndex(row, params.xMode)];
-    let yWord = yValues[wordIndex(row, params.yMode)];
-    if (!isFinite(xWord, params.xMode) || !isFinite(yWord, params.yMode)) { continue; }
-    let point = (vec2f(decode(xWord, row, params.xMode), decode(yWord, row, params.yMode)) -
-      params.origin) * params.inverseCell;
-    let size = f32(params.gridSize);
-    if (!(point.x >= 0.0 && point.y >= 0.0 && point.x < size && point.y < size)) { continue; }
-    let cell = u32(point.y) * params.gridSize + u32(point.x);
-    var state = (outline[cell >> 4u] >> ((cell & 15u) * 2u)) & 3u;
-    if (state == 2u) { state = testOutline(point); }
+    let place = getPlace(start + bit);
+    if (!place.isFinite || !(all(place.point >= vec2f(0.0)) && all(place.point < vec2f(size)))) { continue; }
+    let cell = u32(place.point.y) * params.gridSize + u32(place.point.x);
+    let state = (outline[cell >> 4u] >> ((cell & 15u) * 2u)) & 3u;
     inside |= select(0u, 1u, state == 1u) << bit;
-    uncertain |= select(0u, 1u, state == 2u) << bit;
+    open |= select(0u, 1u, state == 2u) << bit;
   }
-  rows[invocation.x] = inside;
-  rows[maskWords + invocation.x] = uncertain;
+  rows[start >> 5u] = inside;
+  if (open == 0u) { return; }
+  // Rows next to each other would wait for each other's tests, so these come all together afterwards.
+  var index = atomicAdd(&edges.count, countOneBits(open));
+  for (; open != 0u; open &= open - 1u) {
+    if (index < arrayLength(&edges.rows)) { edges.rows[index] = start + firstTrailingBit(open); }
+    index += 1u;
+  }
+}
+
+@compute @workgroup_size(256)
+fn testRows(@builtin(global_invocation_id) invocation: vec3u) {
+  if (invocation.x >= min(atomicLoad(&edges.count), arrayLength(&edges.rows))) { return; }
+  let row = edges.rows[invocation.x];
+  let state = testOutline(getPlace(row).point);
+  if (state == 1u) { atomicOr(&marks[row >> 5u], 1u << (row & 31u)); }
+  if (state == 2u) { addUncertain(row); }
 }
 `;
 
-const pipelines = new WeakMap<GPUDevice, Promise<GPUComputePipeline>>();
+const pipelines = new WeakMap<GPUDevice, Promise<GPUComputePipeline[]>>();
 
-function getPipeline(device: GPUDevice): Promise<GPUComputePipeline> {
-  let pipeline = pipelines.get(device);
-  if (pipeline === undefined) {
-    pipeline = device.createComputePipelineAsync({
-      compute: {
-        entryPoint: 'selectRows',
-        module: device.createShaderModule({ code: SHADER, label: 'm-scatter-webgpu/selection' }),
-      },
-      label: 'm-scatter-webgpu/selection',
-      layout: 'auto',
-    });
-    pipelines.set(device, pipeline);
+function getPipelines(device: GPUDevice): Promise<GPUComputePipeline[]> {
+  let known = pipelines.get(device);
+  if (known === undefined) {
+    const module = device.createShaderModule({ code: SHADER, label: 'm-scatter-webgpu/selection' });
+    known = Promise.all(['selectRows', 'testRows'].map((entryPoint) =>
+      device.createComputePipelineAsync({ compute: { entryPoint, module }, label: `m-scatter-webgpu/${entryPoint}`, layout: 'auto' })));
+    pipelines.set(device, known);
   }
-  return pipeline;
+  return known;
 }
 
 /** The outline in the units of the stored columns, or null when 32-bit floats are too coarse for it. */
@@ -179,25 +214,27 @@ export async function selectScatterRowsWithGpu(
   isCurrent: () => boolean,
 ): Promise<ScatterGpuSelectionResult | null> {
   const rowCount = request.x.length;
-  const maskWords = Math.ceil(rowCount / 32);
-  const resultBytes = maskWords * 8;
-  const workgroups = Math.ceil(rowCount / ROWS_PER_WORKGROUP);
-  if (
-    workgroups > device.limits.maxComputeWorkgroupsPerDimension ||
-    resultBytes > device.limits.maxStorageBufferBindingSize
-  ) return null;
-  const pipeline = await getPipeline(device);
-  // While the pipeline compiled, the columns may have been replaced, or got another origin.
+  const maskBytes = Math.ceil(rowCount / 32) * 4;
+  const partCount = Math.max(1, Math.ceil(rowCount / PART_ROWS));
+  const edgeBytes = getListBytes(Math.min(rowCount, PART_ROWS) / 4);
+  const uncertainBytes = getListBytes(rowCount / 256);
+  if (maskBytes > device.limits.maxStorageBufferBindingSize) return null;
+  const [selectRows, testRows] = await getPipelines(device);
+  // While the pipelines compiled, the columns may have been replaced, or got another origin.
   if (!isCurrent()) return null;
   const outline = encodeScatterSelectionOutline(request, x.encoding, y.encoding);
   if (outline === null) return null;
 
-  const params = new ArrayBuffer(PARAMS_BYTES);
-  new Float32Array(params, 0, 4).set([...outline.origin, ...outline.inverseCell]);
-  new Uint32Array(params, 16, 6).set([
-    rowCount, outline.size, outline.pointOffset, outline.pointCount, x.storageMode, y.storageMode,
-  ]);
-  new Float32Array(params, 40, 1)[0] = outline.tolerance;
+  const params = new ArrayBuffer(partCount * PARAMS_STRIDE);
+  for (let part = 0; part < partCount; part += 1) {
+    const at = part * PARAMS_STRIDE;
+    new Float32Array(params, at, 4).set([...outline.origin, ...outline.inverseCell]);
+    new Uint32Array(params, at + 16, 6).set([
+      rowCount, outline.size, outline.pointOffset, outline.pointCount, x.storageMode, y.storageMode,
+    ]);
+    new Float32Array(params, at + 40, 1)[0] = outline.tolerance;
+    new Uint32Array(params, at + 44, 1)[0] = part * PART_ROWS;
+  }
 
   const buffers: GPUBuffer[] = [];
   const createBuffer = (label: string, size: number, usage: number) => {
@@ -211,24 +248,41 @@ export async function selectScatterRowsWithGpu(
   let readback: GPUBuffer;
   try {
     const { COPY_DST, COPY_SRC, MAP_READ, STORAGE, UNIFORM } = GPUBufferUsage;
-    const paramsBuffer = createBuffer('params', PARAMS_BYTES, UNIFORM | COPY_DST);
+    const paramsBuffer = createBuffer('params', params.byteLength, UNIFORM | COPY_DST);
     const outlineBuffer = createBuffer('outline', outline.words.byteLength, STORAGE | COPY_DST);
-    const resultBuffer = createBuffer('rows', resultBytes, STORAGE | COPY_SRC);
-    readback = createBuffer('readback', resultBytes, MAP_READ | COPY_DST);
+    const rows = createBuffer('rows', maskBytes, STORAGE | COPY_SRC);
+    const edges = createBuffer('edges', edgeBytes, STORAGE | COPY_DST | COPY_SRC);
+    const uncertain = createBuffer('uncertain', uncertainBytes, STORAGE | COPY_SRC);
+    readback = createBuffer('readback', maskBytes + uncertainBytes + partCount * 4, MAP_READ | COPY_DST);
     device.queue.writeBuffer(paramsBuffer, 0, params);
     device.queue.writeBuffer(outlineBuffer, 0, outline.words);
-    const encoder = device.createCommandEncoder({ label: 'm-scatter-webgpu/selection' });
-    const pass = encoder.beginComputePass({ label: 'm-scatter-webgpu/selection' });
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, device.createBindGroup({
-      entries: [paramsBuffer, x.buffer, y.buffer, outlineBuffer, resultBuffer]
-        .map((buffer, binding) => ({ binding, resource: { buffer } })),
-      layout: pipeline.getBindGroupLayout(0),
-    }));
-    pass.dispatchWorkgroups(workgroups);
-    pass.end();
-    encoder.copyBufferToBuffer(resultBuffer, 0, readback, 0, resultBytes);
-    device.queue.submit([encoder.finish()]);
+    const columns = [x.buffer, y.buffer, outlineBuffer];
+    for (let part = 0; part < partCount; part += 1) {
+      const encoder = device.createCommandEncoder({ label: 'm-scatter-webgpu/selection' });
+      encoder.clearBuffer(edges, 0, 4);
+      const pass = encoder.beginComputePass({ label: 'm-scatter-webgpu/selection' });
+      const dispatch = (pipeline: GPUComputePipeline, buffers: Record<number, GPUBuffer>, count: number) => {
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, device.createBindGroup({
+          entries: [
+            { binding: 0, resource: { buffer: paramsBuffer, offset: part * PARAMS_STRIDE, size: PARAMS_BYTES } },
+            ...columns.map((buffer, index) => ({ binding: index + 1, resource: { buffer } })),
+            ...Object.entries(buffers).map(([binding, buffer]) => ({ binding: Number(binding), resource: { buffer } })),
+          ],
+          layout: pipeline.getBindGroupLayout(0),
+        }));
+        pass.dispatchWorkgroups(count);
+      };
+      dispatch(selectRows!, { 4: rows, 6: edges }, Math.ceil(Math.min(PART_ROWS, rowCount - part * PART_ROWS) / ROWS_PER_WORKGROUP));
+      dispatch(testRows!, { 5: rows, 6: edges, 7: uncertain }, Math.ceil((edgeBytes / 4 - 1) / 256));
+      pass.end();
+      encoder.copyBufferToBuffer(edges, 0, readback, maskBytes + uncertainBytes + part * 4, 4);
+      if (part === partCount - 1) {
+        encoder.copyBufferToBuffer(rows, 0, readback, 0, maskBytes);
+        encoder.copyBufferToBuffer(uncertain, 0, readback, maskBytes, uncertainBytes);
+      }
+      device.queue.submit([encoder.finish()]);
+    }
   } finally {
     errors = Promise.all([device.popErrorScope(), device.popErrorScope()]);
     // Losing the device also rejects the readback, which reports it.
@@ -239,9 +293,16 @@ export async function selectScatterRowsWithGpu(
       errors, promptGpuSignal(device.queue, readback.mapAsync(GPUMapMode.READ)),
     ]);
     if (failures.some((failure) => failure !== null)) return null;
-    const mapped = new Uint32Array(readback.getMappedRange());
-    return { inside: mapped.slice(0, maskWords), uncertain: mapped.slice(maskWords) };
+    const words = new Uint32Array(readback.getMappedRange());
+    const [first, uncertainCount] = [maskBytes / 4 + 1, words[maskBytes / 4]!];
+    const edgeCounts = words.subarray((maskBytes + uncertainBytes) / 4);
+    // Too many rows for the lists.
+    if (edgeCounts.some((count) => count * 4 + 4 > edgeBytes) || uncertainCount * 4 + 4 > uncertainBytes) return null;
+    return { inside: words.slice(0, first - 1), uncertain: words.slice(first, first + uncertainCount) };
   } finally {
     for (const buffer of buffers) buffer.destroy();
   }
 }
+
+/** Room for this many rows, after their number. */
+const getListBytes = (rows: number): number => 4 + Math.max(MIN_LIST_ROWS, Math.ceil(rows / 256) * 256) * 4;
