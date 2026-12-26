@@ -384,6 +384,7 @@ export class LineStrip {
     const to = Math.min(seriesEnd, end + 1);
     const isScanned = end - start <= MAX_SCANNED_ROWS * groupCount && levels.isComplete(from, to);
     if (!isScanned && !connectGaps && levels.first(from, to) === NO_POSITION) return;
+    if (!isScanned) levels.prepare(from, to);
     const visibleCount = isScanned ? this.findGroups(layer, cover, start, end) : this.findGroupsWithGaps(layer, cover, start, end);
     if (visibleCount === 0 && !hasArea) return;
 

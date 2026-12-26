@@ -557,6 +557,7 @@ export class LineScene {
     const visible = this.getVisibleRows(seriesStart, seriesEnd);
     // Finding the peaks of a line with few more rows takes longer than drawing them.
     const isDense = visible.end - visible.start > 2 * POINTS_PER_COLUMN * (area.right - area.left);
+    if (isDense) levels.prepare(visible.start, visible.end);
     const pixelColumns = isDense ? this.getPixelColumns(area, visible) : null;
     this.points.addLine({
       area, breaks, columnCount: pixelColumns?.count ?? 0, columnStarts: pixelColumns?.starts ?? null, connectGaps,
