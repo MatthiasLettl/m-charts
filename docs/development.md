@@ -136,6 +136,8 @@ loaded, stored or sent.
 - Makers use neither objects per row nor `Math.sin` and the like, which browsers may round
   differently. One loop per column and flat arrays make them fast.
 - Row ids and table names are made when somebody asks for them, see `createLazyIndexedArray`.
+- `routes/pages.tsx` loads the code of a page and starts the workers before React renders. If
+  React itself had to wait for the code, it would hold back the page for 300 ms.
 - Another size, table mode or stream starts the page anew inside the same document, see
   `DataPage` in `App.tsx`.
 

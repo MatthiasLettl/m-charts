@@ -1,24 +1,14 @@
-import { Fragment, lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
+import { Fragment, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
 import { useTexts } from './intl/LanguageProvider.tsx';
 import { getCommonTexts } from './intl/texts/common.ts';
 import { NOT_FOUND_TITLE, PAGES, SITE_URL } from './pageMeta.ts';
 import { OverviewPage } from './routes/OverviewPage.tsx';
+import {
+  ExplorerPage, LabPage, MHistogramPackageFixture, MHistogramPlotRoute, MLinePlotRoute, MMapPlotRoute, MParallelPackageFixture,
+  MParallelPlotRoute, MScatterPackageFixture, MScatterPlotRoute, MTablePlotRoute, NotFoundPage,
+} from './routes/pages.tsx';
 import { AGGREGATION_BACKEND_PARAM } from './state/aggregationBackend.ts';
-
-// The start page does not wait for the code of the charts.
-const ExplorerPage = lazy(async () => ({ default: (await import('./routes/ExplorerPage.tsx')).ExplorerPage }));
-const LabPage = lazy(async () => ({ default: (await import('./routes/LabPage.tsx')).LabPage }));
-const NotFoundPage = lazy(async () => ({ default: (await import('./routes/NotFoundPage.tsx')).NotFoundPage }));
-const MParallelPlotRoute = lazy(async () => ({ default: (await import('./routes/MParallelPlotRoute.tsx')).MParallelPlotRoute }));
-const MParallelPackageFixture = lazy(async () => ({ default: (await import('./routes/MParallelPackageFixture.tsx')).MParallelPackageFixture }));
-const MScatterPackageFixture = lazy(async () => ({ default: (await import('./routes/MScatterPackageFixture.tsx')).MScatterPackageFixture }));
-const MScatterPlotRoute = lazy(async () => ({ default: (await import('./routes/MScatterPlotRoute.tsx')).MScatterPlotRoute }));
-const MLinePlotRoute = lazy(async () => ({ default: (await import('./routes/MLinePlotRoute.tsx')).MLinePlotRoute }));
-const MMapPlotRoute = lazy(async () => ({ default: (await import('./routes/MMapPlotRoute.tsx')).MMapPlotRoute }));
-const MTablePlotRoute = lazy(async () => ({ default: (await import('./routes/MTablePlotRoute.tsx')).MTablePlotRoute }));
-const MHistogramPackageFixture = lazy(async () => ({ default: (await import('./routes/MHistogramPackageFixture.tsx')).MHistogramPackageFixture }));
-const MHistogramPlotRoute = lazy(async () => ({ default: (await import('./routes/MHistogramPlotRoute.tsx')).MHistogramPlotRoute }));
 
 // Start each newly opened page at the top. Back/Forward and same-page URL updates
 // (search params, hashes) keep the browser's scroll position.
