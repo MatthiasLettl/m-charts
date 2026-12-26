@@ -7561,8 +7561,11 @@ async function createFastScatterNavigatorSummaryCooperatively({
   });
   let maxCount = 0;
   let sliceStartedAt = performance.now();
+  // The strip only shows how full each part is, and a million rows are enough to tell.
+  const step = Math.max(1, Math.floor(x.length / 1_000_000));
 
-  for (let index = 0; index < x.length; index += 1) {
+  for (let row = 0; row * step < x.length; row += 1) {
+    const index = row * step;
     const value = x[index];
     if (Number.isFinite(value)) {
       const binIndex = Math.min(
@@ -7574,7 +7577,7 @@ async function createFastScatterNavigatorSummaryCooperatively({
       maxCount = Math.max(maxCount, bin.count);
     }
     if (
-      index > 0 && index % 4_096 === 0 &&
+      row > 0 && row % 4_096 === 0 &&
       performance.now() - sliceStartedAt >= 4
     ) {
       await yieldToAnimationFrame();

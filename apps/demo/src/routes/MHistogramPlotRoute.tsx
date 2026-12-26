@@ -87,6 +87,7 @@ import { getHistogramTexts, type HistogramTexts } from '../intl/texts/histogram.
 import { translateAll } from '../intl/translateAll.ts';
 
 const HISTOGRAM_MODE_PARAM = 'histMode';
+const TEXT_PARAMETERS = ['phase'];
 const HISTOGRAM_BIN_SIZE_PARAM = 'binSize';
 const HISTOGRAM_BIN_SIZE_PREFIX = 'histBinSize';
 const HISTOGRAM_FOCUSED_SUBPLOT_PARAM = 'subplot';
@@ -2199,7 +2200,7 @@ export function MHistogramPlotRoute() {
                 : 'copied' in exportStatus ? t('Copied {$count :number} selected IDs.', { count: exportStatus.copied })
                   : t('Downloaded {$count :number} selected records.', { count: exportStatus.downloaded })}</p>
             </section>
-            {clientViewBinding && <ClientViewControls chart="histogram" view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? []}
+            {clientViewBinding && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? []}
               selectedCount={selection?.selectedSourceCount ?? 0}
               resolveSelectedSourceIndices={() => {
                 const plot = plotRef.current;
