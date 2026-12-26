@@ -134,8 +134,14 @@ export interface RowPainting<Paint = RowPaint> {
   readonly paints: readonly Paint[];
 }
 
+/** Gives each row the number that the column has for it. */
+export interface CodePaint {
+  readonly op: 'numbers';
+  readonly values: Uint8Array | Uint16Array;
+}
+
 /** Can also give each row a number that follows from its cell. */
-export type CellPainting = RowPainting<CellPaint | RowPaint>;
+export type CellPainting = RowPainting<CellPaint | CodePaint | RowPaint>;
 
 /** Which rows to count, by the cell of their value. */
 export interface RowCounting {
@@ -232,6 +238,7 @@ const COUNT_LINES = 41;
 export const TABLE_AT = 2 ** 20;
 const STEPS_BYTES = 48;
 export const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array] as const;
+const U32 = 4;
 const F32 = 6;
 const POLYGON_BYTES = 88;
 const CELLS_BYTES = 56;
@@ -387,7 +394,11 @@ export function compile(kernel: CellPainting | LineCounting | NumberCounting | R
       }
     }
   };
-  const paint = (node: CellPaint | RowPaint): Step[] => {
+  const paint = (node: CellPaint | CodePaint | RowPaint): Step[] => {
+    if (node.op === 'numbers') {
+      const palette = Uint32Array.from({ length: 256 ** node.values.BYTES_PER_ELEMENT }, (_, code) => code);
+      return paint({ ...node, op: 'codes', palette, rows: { op: 'all' } });
+    }
     const rows = node.op === 'ramp'
       ? write({ args: [node.rows, { max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: node.values }], op: 'and' })
       : write(node.rows);
@@ -416,7 +427,11 @@ export function compile(kernel: CellPainting | LineCounting | NumberCounting | R
     const table = createTallyTable(counting);
     isPossible &&= table !== null;
     const steps = [...(marked === undefined ? [] : write(marked)), ...write(rows)];
-    const last: Step[] = [...(classes === undefined ? [] : paintAll(classes)), {
+    // Rows that have the number of their class in a column need no paint for it.
+    const [paint] = classes?.paints ?? [];
+    const codes = classes?.paints.length === 1 && paint!.op === 'numbers' ? paint!.values : null;
+    if (table !== null) new Uint32Array(table.buffer, 68, 2).set(codes ? [typeOf(codes), slot(codes) + 1] : [U32, 0]);
+    const last: Step[] = [...(classes === undefined || codes ? [] : paintAll(classes)), {
       a: slot(cells.values), b: typeOf(cells.values), code: TALLY, max: Number(marked !== undefined), pointers: TALLY_POINTERS, table: table ?? undefined,
     }];
     return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
@@ -617,26 +632,22 @@ function createCellsTable({ starts, values }: KernelCells, size = CELLS_BYTES): 
   return bytes;
 }
 
-const TALLY_POINTERS = [...CELLS_POINTERS, 56, 64, 68, 72];
+const TALLY_POINTERS = [...CELLS_POINTERS, 56, 64];
+/** Each class of a cell has its smallest value in 64 bits, its count and its first row. */
+export const PLACE_BYTES = 16;
 
-/** Where the counts are, in bytes from the first one. */
-export function planTally({ cells, classes }: RowCounting): Record<'counts' | 'end' | 'marked' | 'rows', number> {
+/** Where the marked rows of each cell are, in bytes from the first count. */
+export function planTally({ cells, classes }: RowCounting): Record<'end' | 'marked', number> {
   const cellCount = cells.starts.length;
-  const classCount = classes?.count ?? 0;
-  const counts = cellCount * classCount * 8;
-  const rows = counts + cellCount * (classCount || TALLY_TABLES) * 4;
-  const marked = rows + cellCount * classCount * 4;
-  return { counts, end: marked + cellCount * 4, marked, rows };
+  const marked = cellCount * (classes ? classes.count * PLACE_BYTES : TALLY_TABLES * 4);
+  return { end: marked + cellCount * 4, marked };
 }
 
-/** Starts with the smallest values and the counts, whose places do not depend on the cells. */
+/** Starts with the counts, whose places do not depend on the cells. */
 function createTallyTable(counting: RowCounting): Uint8Array | null {
-  const { counts, end, marked, rows } = planTally(counting);
+  const { end, marked } = planTally(counting);
   const bytes = createCellsTable(counting.cells, TALLY_BYTES + end);
   if (bytes === null) return null;
-  const view = new DataView(bytes.buffer);
-  [counts, 0, 0, rows, marked].forEach((value, index) => { view.setUint32(56 + index * 4, TALLY_BYTES + value, true); });
-  view.setUint32(60, counting.classes?.count ?? 0, true);
-  new Float64Array(bytes.buffer, TALLY_BYTES, counts / 8).fill(Infinity);
+  new Uint32Array(bytes.buffer, 56, 3).set([TALLY_BYTES, counting.classes?.count ?? 0, TALLY_BYTES + marked]);
   return bytes;
 }

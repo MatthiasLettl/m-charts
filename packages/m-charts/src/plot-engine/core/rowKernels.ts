@@ -7,7 +7,7 @@ import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
 import { createArrayLike, isShared, runOnOtherThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
-  BINARY_STEPS, KERNEL_ROWS, UNARY_STEPS, type CellPaint, type CellPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelZones, type LineCounting,
+  BINARY_STEPS, KERNEL_ROWS, UNARY_STEPS, type CellPaint, type CellPainting, type CodePaint, type KernelCells, type KernelEntries, type KernelNumbers, type KernelZones, type LineCounting,
   type NumberKernel, type RowCounting, type RowKernel, type RowPaint, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
@@ -269,28 +269,18 @@ export function createRowCounter(counting: RowCounting): RowCounter | null {
   const cellCount = starts.length;
   const classCount = classes?.count ?? 0;
   const add = (tallies: readonly Uint8Array[]) => {
-      const result: RowCounts = {
-        counts: new Uint32Array(cellCount * (classCount || 1)), firstRows: new Uint32Array(cellCount * classCount),
-        firstValues: new Float64Array(cellCount * classCount).fill(Infinity), marked: new Uint32Array(marked === undefined ? 0 : cellCount),
-      };
-      const { counts, firstRows, firstValues } = result;
-      for (const { buffer, byteOffset } of tallies) {
-        const tables = new Uint32Array(buffer, byteOffset + places.counts, cellCount * (classCount || TALLY_TABLES));
-        const width = tables.length / counts.length;
-        for (let at = classCount || 1; at < counts.length; at += 1) {
-          for (let table = 0; table < width; table += 1) counts[at]! += tables[at * width + table]!;
-        }
-        new Uint32Array(buffer, byteOffset + places.marked, result.marked.length)
-          .forEach((count, cell) => { result.marked[cell]! += cell && count; });
-        const rows = new Uint32Array(buffer, byteOffset + places.rows, firstRows.length);
-        new Float64Array(buffer, byteOffset, firstValues.length).forEach((value, at) => {
-          // A thread without a block left everything empty.
-          if (tables[at] === 0 || value > firstValues[at]! || value === firstValues[at] && rows[at]! > firstRows[at]!) return;
-          firstValues[at] = value;
-          firstRows[at] = rows[at]!;
-        });
-      }
-      return result;
+    const result: RowCounts = {
+      counts: new Uint32Array(cellCount * (classCount || 1)), firstRows: new Uint32Array(cellCount * classCount),
+      firstValues: new Float64Array(cellCount * classCount).fill(Infinity), marked: new Uint32Array(marked === undefined ? 0 : cellCount),
+    };
+    for (const { buffer, byteOffset } of tallies) {
+      const words = new Uint32Array(buffer, byteOffset, places.marked / 4);
+      if (classCount > 0) addPlaces(result, words, new Float64Array(buffer, byteOffset, places.marked / 8), classCount);
+      else for (let at = TALLY_TABLES; at < words.length; at += 1) result.counts[Math.floor(at / TALLY_TABLES)]! += words[at]!;
+      const marks = new Uint32Array(buffer, byteOffset + places.marked, result.marked.length);
+      for (let cell = 1; cell < marks.length; cell += 1) result.marked[cell]! += marks[cell]!;
+    }
+    return result;
   };
   return run && {
     count: (from, to) => add(run(from, to).tallies),
@@ -299,6 +289,20 @@ export function createRowCounter(counting: RowCounting): RowCounter | null {
       return job && add(job.tallies);
     },
   };
+}
+
+/** Adds what a thread has counted, see `PLACE_BYTES`. */
+function addPlaces({ counts, firstRows, firstValues }: RowCounts, words: Uint32Array, values: Float64Array, firstPlace: number): void {
+  for (let place = firstPlace; place < counts.length; place += 1) {
+    const count = words[place * 4 + 2]!;
+    if (count === 0) continue;
+    counts[place]! += count;
+    const value = values[place * 2]!;
+    const row = words[place * 4 + 3]!;
+    if (value > firstValues[place]! || (value === firstValues[place] && row > firstRows[place]!)) continue;
+    firstValues[place] = value;
+    firstRows[place] = row;
+  }
 }
 
 /** The smallest and largest finite value of each block, so that ranges can skip or accept whole blocks. */

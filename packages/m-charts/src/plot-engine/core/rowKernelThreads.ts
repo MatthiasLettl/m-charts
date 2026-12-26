@@ -223,7 +223,8 @@ function startJob(kernels: KernelModule, job: BlockJob, answers = false): Starte
   }
   const sharedTable = table && new Int32Array(new SharedArrayBuffer(table.byteLength));
   const message = {
-    answers, bytes,
+    // One copy for all of them.
+    answers, bytes: copyToSharedMemory(bytes),
     columns: columns.map(({ shift, values }) => {
       if (isShared(values)) return { at: 0, shift, type: typeOf(values), values };
       const at = from >>> shift;
@@ -309,8 +310,8 @@ function stopThreads(): void {
   threads = null;
 }
 
-function copyToSharedMemory(values: Uint32Array): Uint32Array {
-  const copy = new Uint32Array(new SharedArrayBuffer(values.byteLength));
+function copyToSharedMemory<T extends Uint8Array | Uint32Array>(values: T): T {
+  const copy = new (values.constructor as new (buffer: SharedArrayBuffer) => T)(new SharedArrayBuffer(values.byteLength));
   copy.set(values);
   return copy;
 }

@@ -1,6 +1,7 @@
-import type { CellPaint, CellPainting, KernelNumbers, RowPaint, RowPainting } from '../../plot-engine/core/rowKernels.js';
+import type { CellPaint, CellPainting, KernelNumbers, RowPainting } from '../../plot-engine/core/rowKernels.js';
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { appendValues, type GrownValues } from '../../plot-engine/core/growingColumn.js';
+import { getOnlyColumn, paintAll, replaceColumns } from '../../plot-engine/core/paintedColumns.js';
 import { createRowPainter } from '../../plot-engine/core/rowKernels.js';
 import { findStart, roundUp } from './binGrid.js';
 
@@ -17,6 +18,8 @@ export interface RowColors {
 }
 
 export interface RowClasses {
+  /** The column with these numbers, if there is one. */
+  readonly codes?: Uint8Array | Uint16Array;
   /** Gives each row the number of its class. */
   readonly painting: CellPainting;
   /** The same for the loops without a kernel. */
@@ -84,7 +87,7 @@ export function createColorEncoder(): ColorEncoder {
       }
     }
     codes = firstRow === 0 ? { values: added } : appendValues(codes, added);
-    const next = { classes: count > 1 ? classifyCodes(codes.values, count) : null, palette: palette.slice(0, count) };
+    const next = { classes: count > 1 ? classifyCodes(codes.values) : null, palette: palette.slice(0, count) };
     if (last !== null) markAppended(next, last);
     return last = next;
   };
@@ -92,17 +95,29 @@ export function createColorEncoder(): ColorEncoder {
 
 export const encodeColors: ColorEncoder = (rowCount, readColors) => createColorEncoder()(rowCount, readColors);
 
-function classifyCodes(codes: Uint8Array | Uint16Array, count: number): RowClasses {
+function classifyCodes(codes: Uint8Array | Uint16Array): RowClasses {
   return {
-    painting: { base: 0, paints: [{ op: 'codes', palette: Uint32Array.from({ length: count }, (_, code) => code), rows: { op: 'all' }, values: codes }] },
+    codes, painting: { base: 0, paints: [{ op: 'numbers', values: codes }] },
     read(start, target) { for (let index = 0; index < target.length; index += 1) target[index] = codes[start + index]!; },
   };
 }
 
+/** With so few classes, all bins of a column of 16 bits follow from one count, see `createNumberBins`. */
+const MAX_FEW_CLASSES = 4;
+
 /** Classes for the colors of a painting, or null when it has too many of them. `base` has classes of its own if it differs by row. */
-export function classifyColors({ base, paints }: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
+export function classifyColors(painting: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
+  const colors = classifyPaints(painting, encodeBase);
+  const column = colors !== null && colors.palette.length > MAX_FEW_CLASSES ? getOnlyColumn(painting) : null;
+  if (!(column instanceof Uint8Array)) return colors;
+  // With its numbers as classes, the counts stay the same for all colors that follow from them.
+  const numbers = Uint8Array.from({ length: 256 }, (_, number) => number);
+  return { classes: classifyCodes(column), palette: paintAll(replaceColumns(painting, () => numbers, (mask) => mask), numbers.length) };
+}
+
+function classifyPaints({ base, paints }: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
   const palette: number[] = [];
-  const classPaints: (CellPaint | RowPaint)[] = [];
+  const classPaints: CellPainting['paints'][number][] = [];
   if (typeof base === 'number') palette.push(base);
   else {
     const colors = encodeBase();

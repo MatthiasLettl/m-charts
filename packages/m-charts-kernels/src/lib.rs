@@ -337,15 +337,14 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 }
                 TALLY => {
                     let marked = (op.max == 1.0).then(|| &masks[depth - 2]);
-                    count::tally(
-                        column(op.a),
-                        op.b,
-                        &*(op.c as *const count::Tally),
-                        (FIRST_ROW, rows),
-                        &masks[depth - 1],
-                        marked,
-                        &PAINTED.0,
-                    );
+                    let tally = &*(op.c as *const count::Tally);
+                    let classes = match tally.class_column {
+                        0 => (&raw const PAINTED.0).cast(),
+                        slot => column(slot - 1),
+                    };
+                    let rows = (FIRST_ROW, rows);
+                    let shown = &masks[depth - 1];
+                    count::tally(column(op.a), op.b, tally, rows, shown, marked, classes);
                 }
                 COUNT_NUMBERS => {
                     depth -= 1;

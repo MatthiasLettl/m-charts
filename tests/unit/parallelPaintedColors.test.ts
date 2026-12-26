@@ -7,7 +7,8 @@ import { createParallelClientDataView, evaluateParallelClientView } from '../../
 import { CpuLineCount, countActiveRows, gatherLines, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { createRowGrid, createRowSteps, readLineColors } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
 import { readColumnRange, type NumericColumn } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
-import { createPalette, getOnlyColumn, getPaintedRows } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.ts';
+import { createPalette, getPaintedRows } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.ts';
+import { getOnlyColumn } from '../../packages/m-charts/src/plot-engine/core/paintedColumns.ts';
 import { createColumnPacker } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
 import { createLineCounter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
