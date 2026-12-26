@@ -1,4 +1,7 @@
 import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { isNumberArray } from '../../client-data-view/core/columnScan.js';
+import { findStart, roundUp } from '../../plot-engine/core/numberSteps.js';
+import { createRowRunner, type KernelNumbers, type RowKernel, type RowRunner } from '../../plot-engine/core/rowKernels.js';
 import { sortRows, sortRowsInSteps } from '../../plot-engine/core/sortRows.js';
 import type { BubblePlaces } from './bubblePlaces.js';
 import { BLOCK_ROWS, createRowBlock, isAscending, type RowBlock } from './rowBlocks.js';
@@ -15,6 +18,9 @@ export const MAX_LIVE_BUBBLES = 200_000;
 /** Four bubbles on top of each other hide what is below them. */
 const MAX_PER_CELL = 4;
 const SCAN_WORDS = BLOCK_ROWS / 32;
+/** Rows that a kernel looks through at once. */
+const STEP_ROWS = 2 ** 20;
+const FILTER_STEPS = 4;
 
 export type BubbleColumns = Pick<
   FastScatterPointColumns, 'activeMask' | 'color' | 'colorFormat' | 'sourceIndex' | 'x' | 'xOrder' | 'y'
@@ -42,7 +48,7 @@ export type BubbleCounts = Pick<
 
 export function* countSelectedPlaces(
   columns: BubbleColumns, yValues: ArrayLike<number>, places: BubblePlaces, bits: Uint32Array,
-): Generator<void, BubbleSelection> {
+): RowWork<BubbleSelection> {
   const counts = new Uint32Array(places.count);
   for (let start = 0; start < bits.length; start += SCAN_WORDS) {
     visitMarkedRows(places.isShared, bits, start, columns.activeMask, (row) => {
@@ -72,7 +78,7 @@ function visitMarkedRows(
  */
 export function* collectBubbles(
   columns: BubbleColumns, yValues: ArrayLike<number>, places: BubblePlaces, selection: BubbleSelection | null, view: BubbleView,
-): Generator<void, BubbleCounts> {
+): RowWork<BubbleCounts> {
   const { xRange: { max: xMax, min: xMin }, yRange } = view;
   const yMin = Math.min(yRange.min, yRange.max);
   const yMax = Math.max(yRange.min, yRange.max);
@@ -92,12 +98,27 @@ export function* collectBubbles(
   // Half of the limit is left for places with several rows, unless they need less.
   const limit = Math.max(view.limit - placeCount, Math.floor(view.limit / 2));
   const singles = new PixelPicker(limit, rows.end - rows.start > limit, selection !== null, view, bounds);
-  const block = createRowBlock(columns, yValues);
-  for (let end = rows.end; end > rows.start; end -= BLOCK_ROWS) {
-    const start = Math.max(rows.start, end - BLOCK_ROWS);
-    block.read(start, end);
-    yield* singles.addBlock(block, start, end - start, places.isShared, selection?.bits);
+  // The mask of the places already tells which rows are hidden.
+  const block = createRowBlock({ x: xValues }, yValues);
+  const findSingles = createSingleFinder(xValues, yValues, places.isSingle, bounds);
+  const dropHidden = singles.createFilter(xValues, yValues, selection?.bits);
+  for (let end = rows.end; end > rows.start;) {
+    const start = Math.max(rows.start - rows.start % 32, Math.ceil(end / STEP_ROWS - 1) * STEP_ROWS);
+    const { count, marks } = findSingles(start, end);
     yield;
+    const leftCount = count === null ? null : dropHidden?.(marks, start, end) ?? null;
+    if (leftCount !== null) {
+      singles.total += count! - leftCount;
+      yield;
+    }
+    for (let first = start + Math.floor((end - 1 - start) / BLOCK_ROWS) * BLOCK_ROWS; first >= start; first -= BLOCK_ROWS) {
+      const next = Math.min(end, first + BLOCK_ROWS);
+      if (marks.subarray(first / 32, Math.ceil(next / 32)).every((word) => word === 0)) continue;
+      block.read(first, next);
+      yield* singles.addBlock(block, first, next - first, marks, selection?.bits);
+      yield;
+    }
+    end = start;
   }
   const shownRows = yield* singles.finish();
   yield;
@@ -173,6 +194,20 @@ export function* collectBubbles(
     if (index % ROWS_PER_STEP === 0) yield;
   }
   return result;
+}
+
+/** Gives the marks of the rows from a multiple of 32 on. A kernel counts them, and leaves out those outside of the bounds. */
+function createSingleFinder(
+  x: ArrayLike<number>, y: ArrayLike<number>, isSingle: Uint32Array, { xMax, xMin, yMax, yMin }: Bounds,
+): (start: number, end: number) => { readonly count: number | null; readonly marks: Uint32Array } {
+  const runner = isNumberArray(x) && isNumberArray(y) ? createRowRunner({
+    args: [
+      { mask: isSingle, op: 'mask' }, { max: xMax, min: xMin, op: 'range', values: x }, { max: yMax, min: yMin, op: 'range', values: y },
+    ], op: 'and',
+  }) : null;
+  if (runner === null) return () => ({ count: null, marks: isSingle });
+  const marks = new Uint32Array(isSingle.length);
+  return (start, end) => ({ count: runner.run(start, end, marks).markedCount, marks });
 }
 
 /** The same bubbles with another selection. */
@@ -302,32 +337,83 @@ class PixelPicker {
     }
   }
 
-  /** Rows of a block from the last to the first, without those that share their place. */
+  /** The marked rows of a block from the last to the first. */
   *addBlock(
-    { x, y }: RowBlock, firstRow: number, length: number, isShared: Uint32Array, selected: Uint32Array | undefined,
+    { x, y }: RowBlock, firstRow: number, length: number, marks: Uint32Array, selected: Uint32Array | undefined,
   ): RowWork<void> {
     this.reserve(length);
     const { bounds: { xMax, xMin, yMax, yMin }, items, used } = this;
     let next = this.length;
     let total = 0;
-    for (let index = length - 1; index >= 0; index -= 1) {
-      const xValue = x[index]!;
-      const yValue = y[index]!;
-      if (!(xValue >= xMin && xValue <= xMax && yValue >= yMin && yValue <= yMax)) continue;
-      const row = firstRow + index;
-      const bit = 1 << (row & 31);
-      if ((isShared[row >>> 5]! & bit) !== 0) continue;
-      total += 1;
-      if (used !== null) {
-        const rank = this.rank(xValue, yValue, selected !== undefined && (selected[row >>> 5]! & bit) !== 0);
-        if (rank === MAX_PER_CELL && this.isThinned) continue;
-        this.ranks[next] = rank;
+    // The last word can have rows after the block.
+    let known = 0xffff_ffff >>> (-length & 31);
+    for (let word = (length - 1) >>> 5; word >= 0; word -= 1, known = -1) {
+      for (let bits = marks[(firstRow >>> 5) + word]! & known; bits !== 0;) {
+        const place = 31 - Math.clz32(bits);
+        bits ^= 1 << place;
+        const index = word * 32 + place;
+        const xValue = x[index]!;
+        const yValue = y[index]!;
+        if (!(xValue >= xMin && xValue <= xMax && yValue >= yMin && yValue <= yMax)) continue;
+        const row = firstRow + index;
+        total += 1;
+        if (used !== null) {
+          const rank = this.rank(xValue, yValue, selected !== undefined && (selected[row >>> 5]! & (1 << place)) !== 0);
+          if (rank === MAX_PER_CELL && this.isThinned) continue;
+          this.ranks[next] = rank;
+        }
+        items[next++] = row;
       }
-      items[next++] = row;
     }
     this.length = next;
     this.total += total;
     if (!this.isThinned && next > this.limit) yield* this.thin(MAX_PER_CELL);
+  }
+
+  /**
+   * Clears the marks of rows whose cell takes no more items, which is most of them when there are many. Tells how
+   * many are left, or null before anything is thinned out. Null when only the loop over the rows can tell.
+   */
+  createFilter(
+    x: ArrayLike<number>, y: ArrayLike<number>, selected: Uint32Array | undefined,
+  ): ((marks: Uint32Array, start: number, end: number) => number | null) | null {
+    const { columnCount, lineCount, used, xOrigin, xScale, yOrigin, yScale } = this;
+    if (used === null || !isNumberArray(x) || !isNumberArray(y) || !(xScale > 0 && yScale > 0)) return null;
+    const findStarts = (values: KernelNumbers, count: number, scale: number, origin: number) => {
+      const starts = Float64Array.from({ length: count }, (_, cell) => {
+        const guess = (origin + cell) / scale;
+        return roundUp(values, findStart(guess, Math.abs(guess), (value) => Math.floor(value * scale) - origin < cell));
+      });
+      // Everything past the last cell belongs to it.
+      return Float64Array.of(...starts, roundUp(values, Number.MAX_VALUE));
+    };
+    const [xStarts, yStarts] = [findStarts(x, columnCount, xScale, xOrigin), findStarts(y, lineCount, yScale, yOrigin)];
+    const rows = { op: 'all' } as const;
+    const places = {
+      base: 0,
+      paints: [
+        { cells: { starts: yStarts, values: y }, factor: columnCount, first: 0, op: 'cells' as const, rows },
+        { cells: { starts: xStarts, values: x }, first: 0, isAdded: true, op: 'cells' as const, rows },
+      ],
+    };
+    const cellCount = columnCount * lineCount;
+    let runner: RowRunner | null = null;
+    let steps = 0;
+    return (marks, start, end) => {
+      if (!this.isThinned) return null;
+      // Between two looks at the cells, some more get full.
+      if (steps++ % FILTER_STEPS === 0) {
+        const isOpen = new Uint32Array(Math.ceil((cellCount + columnCount + 1) / 32));
+        for (let cell = 0, place = columnCount + 1; cell < cellCount; cell += 1, place += 1) {
+          if (used[cell]! < MAX_PER_CELL) isOpen[place >>> 5]! |= 1 << (place & 31);
+        }
+        const open: RowKernel = { arg: { mask: marks, op: 'mask' }, marks: isOpen, op: 'places', places };
+        // Selected items have cells of their own.
+        runner = createRowRunner(selected === undefined ? open
+          : { args: [{ args: [{ mask: marks, op: 'mask' }, { mask: selected, op: 'mask' }], op: 'and' }, open], op: 'or' });
+      }
+      return runner && runner.run(start, end, marks).markedCount;
+    };
   }
 
   *finish(): RowWork<Uint32Array> {

@@ -14,6 +14,7 @@ import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import { getStreamPreviewMs, ScatterAggregationProvider } from './aggregationProvider.js';
 import { MAX_LIVE_BUBBLES } from './bubbles.js';
+import { createScatterSample } from './scatterSample.js';
 import type { ScatterWasmAggregationDiagnostics } from './wasmAggregation.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
@@ -309,6 +310,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<object>();
   private readonly styleRun = new WorkRun<object>();
+  /** Puts the rows of a new chart on the GPU. Until then it shows some of them. */
+  private readonly uploadRun = new WorkRun<{ readonly bytes: number }>();
+  private uploadStartedAt = 0;
+  private sample: { readonly count: number; readonly points: ScatterWebglPoints } | null = null;
   private readonly selectionRun = new WorkRun<SelectionBits>();
   private bubbleBuffers: BubbleBuffers[] = [];
   private bubblePlots: BubblePlot[] = [];
@@ -435,7 +440,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.selectedRows = getRows(options, 'selectedSourceIndices') ?? this.selectedRows;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.unitQuadBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, UNIT_QUAD_TRIANGLES, gl.STATIC_DRAW);
-    this.uploadColumnsWithMetrics(options.columns, options.spec);
+    this.uploadColumnsWithMetrics(options.columns, options.spec, true);
     this.updateSelection();
   }
 
@@ -521,7 +526,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
     if (reuseCoordinates && (columnsChanged || themeChanged)) {
       if (rowsChanged) {
-        this.aggregationProvider.reset();
+        this.aggregationProvider.forgetFilter();
         this.rowsDirty = true;
         this.selectionDirty = this.selectionDirty || getRowsCount(this.selectedRows) > 0;
         this.followBrush(followsBrush);
@@ -653,6 +658,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** Many rows take several frames. Until then the points keep their look. */
   private updateStyles(columns: FastScatterPointColumns): void {
+    this.completeUpload();
     this.styleRun.start(this.points.writeStyles(columns), () => {
       this.dropImages();
       this.scheduleDraw();
@@ -678,6 +684,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (startPoint !== this.options.columns.x.length || count < startPoint) {
       throw new Error(`Streamed scatter append starts at ${startPoint}; expected ${this.options.columns.x.length}.`);
     }
+    this.completeUpload();
     const startedAt = performance.now();
     const grow = count > this.streamCapacity;
     if (grow) this.streamCapacity = Math.max(count, capacity);
@@ -814,6 +821,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.originRun.cancel();
     this.styleRun.cancel();
     this.selectionRun.cancel();
+    this.uploadRun.cancel();
+    this.sample?.points.dispose();
     window.clearTimeout(this.previewTimer);
     window.clearTimeout(this.followEndTimer);
     window.clearTimeout(this.gestureEndTimer);
@@ -845,23 +854,64 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private uploadColumnsWithMetrics(
     columns: FastScatterPointColumns,
     spec: FastScatterPlotSpec,
+    isFirst = false,
   ): void {
-    const startedAt = performance.now();
+    this.uploadStartedAt = performance.now();
     this.msPerRow = 0;
     this.streamCapacity = 0;
     this.isStreaming = false;
     this.originRun.cancel();
     this.styleRun.cancel();
     this.plotColumns = spec.plots.map(({ id, yKey }) => ({ plotId: id, yKey }));
-    const uploadBytes = this.points.setColumns(columns, this.plotColumns);
     this.points.setActive(columns.activeMask);
+    const work = this.points.writeColumns(columns, this.plotColumns);
+    const sample = isFirst ? createScatterSample(columns, this.plotColumns.map(({ yKey }) => yKey)) : null;
+    if (sample === null) {
+      this.finishUpload(this.uploadRun.complete(work)!.bytes);
+      return;
+    }
+    this.sample = { count: sample.x.length, points: new ScatterWebglPoints(this.gl) };
+    this.sample.points.setColumns(sample, this.plotColumns);
+    const result = this.uploadRun.start(work, ({ bytes }) => {
+      this.finishUpload(bytes);
+      this.scheduleDraw();
+    });
+    if (result !== null) this.finishUpload(result.bytes);
+  }
+
+  /** Puts the rows on the GPU that are not there yet. */
+  private completeUpload(): void {
+    const result = this.uploadRun.complete();
+    if (result !== null) this.finishUpload(result.bytes);
+  }
+
+  private finishUpload(uploadBytes: number): void {
+    this.sample?.points.dispose();
+    this.sample = null;
     this.emitMetrics({
-      durationMs: performance.now() - startedAt,
+      durationMs: performance.now() - this.uploadStartedAt,
       phase: 'buffer-upload',
-      pointCount: columns.x.length,
+      pointCount: this.options.columns.x.length,
       uploadBytes,
       detail: JSON.stringify({ uploadBytes }),
     });
+  }
+
+  private drawSample(plan: FastScatterSubplotRenderPlan, { count, points }: NonNullable<typeof this.sample>): void {
+    const { gl } = this;
+    const { look, theme } = this.resolvePointScene(plan);
+    this.clearCanvas();
+    for (const { deviceRect, plotId, sharedXRange: xRange, yRange } of plan.items) {
+      if (deviceRect.widthCssPx <= 0 || deviceRect.heightCssPx <= 0) continue;
+      applyDeviceViewport(gl, this.heightPx, deviceRect);
+      gl.clearColor(...theme.subplotBackgroundColor);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      points.draw({ count, isSelected: false, plotId, rect: toGlRect(deviceRect, this.heightPx), start: 0, xRange, yRange }, look);
+    }
+    gl.bindVertexArray(null);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.flush();
+    this.options.onViewportRender?.(this.options.viewport);
   }
 
   private updatePlotRects(): void {
@@ -1233,6 +1283,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const pointCount = this.options.columns.x.length;
     const { pixelRatio } = this;
     const { renderPlan, viewport } = partialFrame ?? { renderPlan: this.createRenderPlan(), viewport: this.options.viewport };
+    if (complete) this.completeUpload();
+    if (this.sample !== null && normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points') {
+      this.drawSample(renderPlan, this.sample);
+      return;
+    }
     if (partialFrame === null && !complete && this.drawImageFrame(renderPlan, startedAt)) return;
     const visualizationMode = normalizeFastScatterVisualizationMode(
       this.options.visualizationMode,

@@ -1033,7 +1033,7 @@ export function createXyEngine<
   Object.assign(commands, chart.commands?.(context));
   setHoverPreparation(commands, (pointerCssX, pointerCssY) => {
     const plot = disposed ? null : commands.getPlotRectAtPoint(pointerCssX, pointerCssY);
-    return plot === null ? null : chart.prepareHover?.(plot.id, context) ?? null;
+    return plot === null ? null : chart.prepareHover?.(plot.id, context, { pointerCssX, pointerCssY }) ?? null;
   });
 
   interface ShapeSelection {
