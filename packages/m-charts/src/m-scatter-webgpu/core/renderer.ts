@@ -42,7 +42,7 @@ import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
-import { createCoveragePhases, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
+import { createCoveragePhases, createScatteredPhases, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
 import {
   FAST_SCATTER_WEBGPU_AGGREGATE_SHADER,
   FAST_SCATTER_WEBGPU_COMPOSITE_SHADER,
@@ -223,8 +223,8 @@ const UPLOAD_CHUNK_POINTS = 262_144;
 const UPLOAD_FLUSH_CHUNKS = 16;
 const MAX_UPLOAD_STAGING_BYTES =
   UPLOAD_FLUSH_CHUNKS * UPLOAD_CHUNK_POINTS * 4;
-/** At most this many rows of a frame are in work at once. */
-const MAX_PHASE_ROWS = 2 ** 22;
+/** Rows of a frame that are in work at once. */
+const PHASE_ROWS = { max: 2 ** 23, min: 2 ** 18 } as const;
 /** The GPU gets about this much of a frame at once, so that cached frames can come in between. */
 const EXACT_SLICE_MS = 16;
 /** The same during a gesture, which needs a cached frame for each image of the screen. */
@@ -297,7 +297,7 @@ function learnMarkDuration(kind: MarkKind, durationMs: number, count: number): v
 }
 
 /** Rows for the GPU at once, so that they take about this long. */
-const getMaxPhaseRows = (sliceMs: number) => Math.round(Math.min(MAX_PHASE_ROWS, Math.max(MAX_PHASE_ROWS / 16, sliceMs / msPerMark.row)));
+const getMaxPhaseRows = (sliceMs: number) => Math.round(Math.min(PHASE_ROWS.max, Math.max(PHASE_ROWS.min, sliceMs / msPerMark.row)));
 const getMaxBubbles = (sliceMs: number) => Math.max(MIN_LEARNED_MARKS.bubble, Math.floor(sliceMs / msPerMark.bubble));
 
 interface CachedFrameSnapshot {
@@ -1636,20 +1636,17 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       ? gpu.plots.flatMap((plot, index): ScatterDensityPlot[] => {
           const rect = renderPlan[index];
           return rect === undefined || easterEggFrame?.plotId === plot.plotId ? [] : [{
-            bindGroup: plot.bindGroup,
+            buffers: getPointBuffers(gpu, plot),
             fullCount: overview.fullCounts[index]!,
             id: plot.plotId,
             rect: { height: rect.heightCssPx, width: rect.widthCssPx, x: rect.xCssPx, y: rect.yCssPx },
+            uniforms: plot.uniformBuffer,
           }];
         })
       : [];
     let drawCalls = densityPlots.length;
     if (densityPlots.length > 0) {
-      const layer = gpu.densityLayer ??= new ScatterDensityLayer(context.device, {
-        format: context.format,
-        layout: context.device.createPipelineLayout({ bindGroupLayouts: [gpu.bindGroupLayout] }),
-        module: gpu.shaderModule,
-      });
+      const layer = gpu.densityLayer ??= new ScatterDensityLayer(context.device, context.format);
       layer.resize(gpu.cacheWidth, gpu.cacheHeight, this.devicePixelRatio);
     }
     const encodedX = encodeXRangeForRender(renderViewport.x, gpu.x.encoding, gpu.xIndexedMode);
@@ -1667,8 +1664,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       selectedPass,
       theme,
       xIndexOrigin: encodedX.origin,
-      // The buffer can change with a client view or a stream.
-      xReadMode: gpu.xIndexedMode || (gpu.x.storageMode && gpu.x.storageMode + 2),
+      xReadMode: getXReadMode(gpu),
       xRange: encodedX.range,
       yRange: encodeFastScatterWebgpuRange(yRange, plot.y.encoding),
       yStorageMode: plot.y.storageMode,
@@ -1688,11 +1684,17 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       ? undefined
       : { ...timingFrame.timestampWrites, endOfPassWriteIndex: undefined };
     if (densityPlots.length > 0) {
-      const maxRows = getMaxPhaseRows(frame.sliceMs);
-      for (let first = 0; first < visibleCount; first += maxRows) {
-        const count = Math.min(maxRows, visibleCount - first);
-        yield count * densityPlots.length;
-        gpu.densityLayer!.accumulate(frame.encoder, densityPlots, { count, first }, startWrites);
+      const [red, green, blue] = theme.colorMixColor ?? [255, 255, 255];
+      const steps = gpu.densityLayer!.count(densityPlots, {
+        ...visibleRange,
+        color: gpu.styles.getTint(theme.defaultPointColor),
+        hasColors: !gpu.styles.hasOneColor,
+        maxRows: getMaxPhaseRows(frame.sliceMs),
+        mix: [red / 255, green / 255, blue / 255, Math.min(1, Math.max(0, theme.colorMixAmount ?? 0))],
+      });
+      for (const { encode, rows } of steps) {
+        yield rows;
+        encode(frame.encoder, startWrites);
         startWrites = undefined;
       }
       for (const plot of densityPlots) {
@@ -1718,12 +1720,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       startWrites = undefined;
       isCleared = true;
       pass.setViewport(0, 0, gpu.cacheWidth, gpu.cacheHeight, 0, 1);
-      pass.setScissorRect(
-        clampInteger(rect.xCssPx, 0, gpu.cacheWidth),
-        clampInteger(rect.yCssPx, 0, gpu.cacheHeight),
-        clampInteger(rect.widthCssPx, 1, gpu.cacheWidth - clampInteger(rect.xCssPx, 0, gpu.cacheWidth)),
-        clampInteger(rect.heightCssPx, 1, gpu.cacheHeight - clampInteger(rect.yCssPx, 0, gpu.cacheHeight)),
-      );
+      setScissor(pass, rect, { height: gpu.cacheHeight, width: gpu.cacheWidth });
       return pass;
     };
     const closePass = () => {
@@ -1867,11 +1864,13 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           indexedPass: true,
           pointIndexBase: 0,
         });
-        const phases = createCoveragePhases(visibleRange.start, visibleRange.end, {
-          maxRows: getMaxPhaseRows(frame.sliceMs),
-          order: selectedPass || gpu.styles.hasOneColor ? 'any' : gpu.xSorted ? 'sorted' : 'last-first',
-          share: selectedPass ? share * gpu.selectedCount / options.columns.x.length : share,
-        });
+        const maxRows = getMaxPhaseRows(frame.sliceMs);
+        const markShare = selectedPass ? share * gpu.selectedCount / options.columns.x.length : share;
+        const phases = selectedPass || gpu.styles.hasOneColor
+          ? createScatteredPhases(visibleRange.start, visibleRange.end, { maxRows, share: markShare })
+          : createCoveragePhases(visibleRange.start - visibleRange.start % 32, visibleRange.end, {
+              maxRows, order: gpu.xSorted ? 'sorted' : 'last-first', share: markShare,
+            });
         const steps = layer.prepare({
           buffers: getPointBuffers(gpu, plot),
           height: imageHeight,
@@ -2363,12 +2362,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         plotY: rect.yCssPx,
         subplotColor: theme.subplotBackgroundColor,
       });
-      pass.setScissorRect(
-        clampInteger(rect.xCssPx, 0, canvas.width),
-        clampInteger(rect.yCssPx, 0, canvas.height),
-        clampInteger(rect.widthCssPx, 1, canvas.width - clampInteger(rect.xCssPx, 0, canvas.width)),
-        clampInteger(rect.heightCssPx, 1, canvas.height - clampInteger(rect.yCssPx, 0, canvas.height)),
-      );
+      setScissor(pass, rect, canvas);
       pass.setBindGroup(0, plot.compositeBindGroup);
       pass.draw(4);
       drawCalls += 1;
@@ -3024,7 +3018,7 @@ async function createGpuResources(
       size: PLOT_UNIFORM_BYTES,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
     });
-    const buffers = getPointBuffers({ selectedBuffer, styles, visibleBuffer, x }, { y });
+    const buffers = getPointBuffers({ selectedBuffer, styles, visibleBuffer, x, xIndexedMode: indexedXMode }, { y });
     const compositeUniformBuffer = device.createBuffer({
       label: `m-scatter-webgpu/composite-uniforms/${plot.id}`,
       size: UNIFORM_BYTES,
@@ -3492,11 +3486,18 @@ function recreatePlotBindGroups(device: GPUDevice, gpu: GpuResources): void {
   }
 }
 
+/** The buffer can change with a client view or a stream. */
+const getXReadMode = ({ x, xIndexedMode }: Pick<GpuResources, 'x' | 'xIndexedMode'>): number =>
+  xIndexedMode || (x.storageMode && x.storageMode + 2);
+
 function getPointBuffers(
-  gpu: Pick<GpuResources, 'selectedBuffer' | 'styles' | 'visibleBuffer' | 'x'>,
+  gpu: Pick<GpuResources, 'selectedBuffer' | 'styles' | 'visibleBuffer' | 'x' | 'xIndexedMode'>,
   { y }: Pick<PlotResources, 'y'>,
 ): ScatterPointBuffers {
-  return { selected: gpu.selectedBuffer, styles: gpu.styles, visible: gpu.visibleBuffer, x: gpu.x.buffer, y: y.buffer };
+  return {
+    modes: { x: getXReadMode(gpu), y: y.storageMode }, selected: gpu.selectedBuffer, styles: gpu.styles, visible: gpu.visibleBuffer,
+    x: gpu.x.buffer, y: y.buffer,
+  };
 }
 
 export function calculateFastScatterWebgpuAlignedStyleWindowBytes(
@@ -3607,6 +3608,11 @@ interface PlotUniformInput {
   xRange: FastScatterRange;
   yRange: FastScatterRange;
   yStorageMode: 0 | 1 | 2;
+}
+
+function setScissor(pass: GPURenderPassEncoder, rect: DeviceRect, { height, width }: { height: number; width: number }): void {
+  const [x, y] = [clampInteger(rect.xCssPx, 0, width), clampInteger(rect.yCssPx, 0, height)];
+  pass.setScissorRect(x, y, clampInteger(rect.widthCssPx, 1, width - x), clampInteger(rect.heightCssPx, 1, height - y));
 }
 
 type PointCanvas = Pick<PlotUniformInput, 'canvasHeight' | 'canvasWidth' | 'plotHeight' | 'plotWidth' | 'plotX' | 'plotY'>;
