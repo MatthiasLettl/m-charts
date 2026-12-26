@@ -18,24 +18,53 @@ fn spread2(bits: u32) -> v128 {
 
 /// The smallest and largest finite value, and how many values are finite.
 pub unsafe fn measure(values: *const u8, kind: u32, rows: usize, mask: &Mask) -> (f64, f64, u32) {
+    let mask = &mask[..rows.div_ceil(32)];
+    // Values that are not finite and rows without a mark become NaN, which no comparison accepts. Every other step has
+    // results of its own, so that it does not wait for the one before.
+    macro_rules! measure {
+        ($values:expr, $steps:literal, $spread:ident, $splat:ident, $add:ident, $mul:ident, $min:ident, $max:ident, $eq:ident, $sub:ident) => {{
+            let values = $values.cast::<v128>();
+            let mut min = [$splat(f64::INFINITY as _); 2];
+            let mut max = [$splat(f64::NEG_INFINITY as _); 2];
+            let mut finite = [i32x4_splat(0); 2];
+            for (at, &word) in mask.iter().enumerate() {
+                if word == 0 {
+                    continue;
+                }
+                for step in 0..$steps {
+                    let value = unsafe { v128_load(values.add(at * $steps + step)) };
+                    let value = $add($mul(value, $splat(0.0)), value);
+                    let value = if word == u32::MAX {
+                        value
+                    } else {
+                        v128_or(value, v128_not($spread(word >> (step * 32 / $steps))))
+                    };
+                    let turn = step % 2;
+                    min[turn] = $min(min[turn], value);
+                    max[turn] = $max(max[turn], value);
+                    finite[turn] = $sub(finite[turn], $eq(value, value));
+                }
+            }
+            (
+                $min(min[0], min[1]),
+                $max(max[0], max[1]),
+                $sub(finite[0], $sub(i32x4_splat(0), finite[1])),
+            )
+        }};
+    }
     if kind == F32 {
-        let infinity = f32x4_splat(f32::INFINITY);
-        let mut min = infinity;
-        let mut max = f32x4_neg(infinity);
-        let mut finite = i32x4_splat(0);
-        for (at, &word) in mask[..rows.div_ceil(32)].iter().enumerate() {
-            if word == 0 {
-                continue;
-            }
-            for four in 0..8 {
-                let value = unsafe { v128_load(values.cast::<v128>().add(at * 8 + four)) };
-                let is_finite = f32x4_lt(f32x4_abs(value), infinity);
-                let is_used = v128_and(is_finite, spread4(word >> (four * 4)));
-                min = f32x4_pmin(min, v128_bitselect(value, infinity, is_used));
-                max = f32x4_pmax(max, v128_bitselect(value, f32x4_neg(infinity), is_used));
-                finite = i32x4_sub(finite, is_used);
-            }
-        }
+        let (min, max, finite) = measure!(
+            values,
+            8,
+            spread4,
+            f32x4_splat,
+            f32x4_add,
+            f32x4_mul,
+            f32x4_pmin,
+            f32x4_pmax,
+            f32x4_eq,
+            i32x4_sub
+        );
         let low = f32x4_pmin(min, i32x4_shuffle::<2, 3, 0, 1>(min, min));
         let high = f32x4_pmax(max, i32x4_shuffle::<2, 3, 0, 1>(max, max));
         let pairs = i32x4_add(finite, i32x4_shuffle::<2, 3, 0, 1>(finite, finite));
@@ -45,24 +74,18 @@ pub unsafe fn measure(values: *const u8, kind: u32, rows: usize, mask: &Mask) ->
             u32x4_extract_lane::<0>(pairs) + u32x4_extract_lane::<1>(pairs),
         );
     }
-    let values = widen(values, kind, rows, 0);
-    let infinity = f64x2_splat(f64::INFINITY);
-    let mut min = infinity;
-    let mut max = f64x2_neg(infinity);
-    let mut finite = i64x2_splat(0);
-    for (at, &word) in mask[..rows.div_ceil(32)].iter().enumerate() {
-        if word == 0 {
-            continue;
-        }
-        for two in 0..16 {
-            let value = unsafe { v128_load(values.cast::<v128>().add(at * 16 + two)) };
-            let is_finite = f64x2_lt(f64x2_abs(value), infinity);
-            let is_used = v128_and(is_finite, spread2(word >> (two * 2)));
-            min = f64x2_pmin(min, v128_bitselect(value, infinity, is_used));
-            max = f64x2_pmax(max, v128_bitselect(value, f64x2_neg(infinity), is_used));
-            finite = i64x2_sub(finite, is_used);
-        }
-    }
+    let (min, max, finite) = measure!(
+        widen(values, kind, rows, 0),
+        16,
+        spread2,
+        f64x2_splat,
+        f64x2_add,
+        f64x2_mul,
+        f64x2_pmin,
+        f64x2_pmax,
+        f64x2_eq,
+        i64x2_sub
+    );
     (
         f64x2_extract_lane::<0>(min).min(f64x2_extract_lane::<1>(min)),
         f64x2_extract_lane::<0>(max).max(f64x2_extract_lane::<1>(max)),

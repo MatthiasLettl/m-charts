@@ -11,10 +11,12 @@ export function isNumericColumn(values: unknown): values is NumericColumn {
 
 /** Smallest and largest value and the number of NaN values, or null if there are infinite ones. */
 export function readColumnRange(values: NumericColumn): { max: number; min: number; missing: number } | null {
-  const found = findRows({ arg: { max: Infinity, min: -Infinity, op: 'range', values }, op: 'measure', values }, values.length);
-  if (found != null) {
-    const { finiteCount, max, min } = found.ranges[0]!;
-    return finiteCount === found.markedCount ? { max, min, missing: values.length - finiteCount } : null;
+  const found = findRows({ arg: { op: 'all' }, op: 'measure', values }, values.length)?.ranges[0];
+  if (found !== undefined) {
+    const { finiteCount, max, min } = found;
+    const isInfinite = finiteCount < values.length &&
+      findRows({ max: Infinity, min: -Infinity, op: 'range', values }, values.length)!.markedCount > finiteCount;
+    return isInfinite ? null : { max, min, missing: values.length - finiteCount };
   }
   const range = { max: -Infinity, min: Infinity, missing: 0 };
   // Engines optimize many short calls much better than one long loop.
