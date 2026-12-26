@@ -1,6 +1,6 @@
 import type { MapCamera } from './camera.js';
 import { BLOCK_ROWS } from './buffers.js';
-import { createHiddenPoints, FULL, getRoomySize, MAX_BOXES, MAX_OPEN_BOXES, type HiddenPoints } from './hiddenPoints.js';
+import { createHiddenPoints, getRoomySize, MAX_BOXES, MAX_OPEN_BOXES, type HiddenPoints } from './hiddenPoints.js';
 import { WORLD_UNITS } from './mercator.js';
 import type { RowFlags } from './rowFlags.js';
 import type { Blocks } from './spatialOrder.js';
@@ -10,8 +10,6 @@ const MIN_ROWS = 4_000_000;
 const MAX_SHARE = 0.5;
 /** Marks that reach further than this are too few to hide each other. */
 const MAX_REACH_PX = 128;
-/** Nobody sees what is behind marks that let less than this part of the light through. */
-const VISIBLE_SHARE = 1 / 512;
 /** Marks between two looks for the areas that they fill. */
 const FRESH_MARKS = 8192;
 /** See `HiddenView`. Circle, square, triangle, pin, whose place is at its end, and arrow, which has two parts. */
@@ -89,18 +87,14 @@ export class PointCuller {
     const shift = copy * WORLD_UNITS;
     const rows = [0, 1, 3].map((row) => [m[row]! * pxPerUnit, m[row + 4]! * pxPerUnit, m[row + 12]! + m[row]! * pxPerUnit * shift]);
     const room = 2 * reach;
-    const layers = Uint8Array.from({ length: 256 }, (_, byte) => {
-      const alpha = Math.min(1, haloAlpha ?? byte / 255 * opacity);
-      return Math.min(FULL, Math.floor(Math.log(1 - alpha) / Math.log(VISIBLE_SHARE) * FULL));
-    });
     const hidden = createHiddenPoints({
-      ...getRoomySize(widthPx, heightPx, reach), covers: COVERS, depths: DEPTHS, haloPx, layers,
+      ...getRoomySize(widthPx, heightPx, reach), covers: COVERS, depths: DEPTHS, haloPx,
       matrix: [0, 1, 2].flatMap((column) => [
         rows[0]![column]! * widthPx / 2 + rows[2]![column]! * (widthPx / 2 + room),
         -rows[1]![column]! * heightPx / 2 + rows[2]![column]! * (heightPx / 2 + room),
         rows[2]![column]!,
       ]),
-      near, originX, originY, reach, reaches: REACHES, stepPx,
+      near, opacity: haloAlpha ?? opacity, originX, originY, reach, reaches: REACHES, stepPx,
     }, widthPx, heightPx, hasKernels);
     return new PointCuller(view, hidden);
   }

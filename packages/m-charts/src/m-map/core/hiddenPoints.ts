@@ -12,7 +12,9 @@ const GROUP = 64;
 const TILE = 8;
 const MAX_TILES = 24;
 /** What a pixel needs until nothing shows behind it. */
-export const FULL = 250;
+const FULL = 250;
+/** Nobody sees what is behind marks that let less than this part of the light through. */
+const VISIBLE_SHARE = 1 / 512;
 /** Kernels read 16 bytes at once. */
 const SPARE = 16;
 
@@ -28,12 +30,12 @@ export interface HiddenView {
   /** How far the pixels in there are from an edge or a seam at least. */
   readonly depths: readonly number[];
   readonly haloPx: number;
-  /** What a mark takes from the pixels that it covers, by the byte of its opacity. */
-  readonly layers: Uint8Array;
   readonly lines: number;
   /** From steps around the origin to pixels: X, Y and W for X, for Y and for the origin. */
   readonly matrix: readonly number[];
   readonly near: number;
+  /** Of all marks, besides their own opacities. */
+  readonly opacity: number;
   readonly originX: number;
   readonly originY: number;
   /** Pixels that the largest mark can reach. */
@@ -122,14 +124,18 @@ export function createHiddenPoints(view: HiddenView, widthPx: number, heightPx: 
 }
 
 function writeView(view: HiddenView, buffer: ArrayBuffer, at: number): void {
-  const { columns, covers, depths, haloPx, layers, lines, matrix, near, originX, originY, reach, reaches, stepPx } = view;
+  const { columns, covers, depths, haloPx, lines, matrix, near, opacity, originX, originY, reach, reaches, stepPx } = view;
   new Float64Array(buffer, at, 10).set([...matrix, near]);
   new Uint32Array(buffer, at + 80, 5).set([originX, originY, columns, lines, reach]);
   const floats = new Float32Array(buffer, at, LAYERS_AT / 4);
-  floats.set([stepPx, haloPx], 25);
+  floats.set([stepPx, haloPx, opacity], 25);
   [covers, depths, reaches].forEach((shares, index) => floats.set(shares, SHAPES_AT + index * 8));
-  new Uint8Array(buffer, at + LAYERS_AT, 256).set(layers);
+  new Uint8Array(buffer, at + LAYERS_AT, 256).set(createLayers(opacity));
 }
+
+/** What a mark takes from the pixels that it covers, by the byte of its opacity. */
+const createLayers = (opacity: number): Uint8Array => Uint8Array.from({ length: 256 }, (_, byte) =>
+  Math.min(FULL, Math.floor(Math.log(1 - Math.min(1, byte / 255 * opacity)) / Math.log(VISIBLE_SHARE) * FULL)));
 
 interface PlainMemory extends Pick<HiddenPoints, 'bounds' | 'boxes' | 'looks' | 'places' | 'rows' | 'shown' | 'visible'> {
   readonly left: Uint8Array;
@@ -139,7 +145,11 @@ interface PlainMemory extends Pick<HiddenPoints, 'bounds' | 'boxes' | 'looks' | 
 
 /** The same without WebAssembly. */
 class PlainPoints {
-  constructor(private readonly view: HiddenView, private readonly memory: PlainMemory) {}
+  private readonly layers: Uint8Array;
+
+  constructor(private readonly view: HiddenView, private readonly memory: PlainMemory) {
+    this.layers = createLayers(view.opacity);
+  }
 
   findTiles(): void {
     const { memory: { left, tiles }, view: { columns, lines } } = this;
@@ -190,30 +200,41 @@ class PlainPoints {
   }
 
   hide(count: number): number {
-    const { memory: { left, looks, pixels, visible }, view: { covers, depths, haloPx, layers, reaches, stepPx } } = this;
+    const { layers, memory: { left, looks, pixels, visible }, view: { covers, depths, haloPx, opacity: allOpacity, reaches, stepPx } } = this;
     let found = 0;
     for (let mark = 0; mark < count; mark += 1) {
       const [x, y] = [pixels[mark * 2]!, pixels[mark * 2 + 1]!];
       const style = looks[mark * 2 + 1]!;
-      const opacity = looks[mark * 2]! >>> 24;
+      const byte = looks[mark * 2]! >>> 24;
       const radius = fround(Math.max(fround((style & 4095) * fround(stepPx)), 1) + fround(haloPx));
       const shape = style >>> 12 & 7;
-      if (opacity === 0) continue;
+      if (byte === 0) continue;
       let isVisible = false;
-      this.visitCircle(x, y, fround(fround(radius * fround(reaches[shape]!)) + 0.5), (from, to) => {
-        for (let pixel = from; pixel < to; pixel += 1) isVisible ||= left[pixel] !== 0;
+      this.visitLines(x, y, fround(fround(radius * fround(reaches[shape]!)) + 0.5), (start, _, first, last) => {
+        const to = Math.floor(fround(last + 0.5));
+        for (let column = Math.ceil(fround(first - 0.5)); column < to; column += 1) isVisible ||= left[start + column] !== 0;
         return isVisible;
       });
       if (!isVisible) continue;
       visible[found++] = mark;
-      // The middle of its own pixel is always this close. A small mark covers it only in part.
-      const covered = fround(radius * fround(covers[shape]!));
-      const inner = Math.max(fround(covered - 0.5), fround(0.7072));
-      const share = Math.min(1, Math.max(0, Math.min(fround(fround(covered + 0.5) - inner), fround(fround(radius * fround(depths[shape]!)) + 0.5))));
-      const own = layers[Math.floor(fround(opacity * share))]!;
-      if (own === 0) continue;
-      this.visitCircle(x, y, inner, (from, to) => {
-        for (let pixel = from; pixel < to; pixel += 1) left[pixel] = Math.max(0, left[pixel]! - own);
+      const end = fround(fround(radius * fround(covers[shape]!)) + 0.5);
+      const most = Math.min(1, fround(fround(radius * fround(depths[shape]!)) + 0.5));
+      const opacity = fround(fround(byte / fround(255)) * fround(allOpacity));
+      this.visitLines(x, y, end, (start, height, first, last) => {
+        const [from, to] = [Math.floor(first), Math.floor(fround(last + 0.5))];
+        const square = fround(height * height);
+        for (let column = from; column < to; column += 1) {
+          // The kernel adds up to 15 to the first way of 16.
+          const lane = (column - from) & 15;
+          const way = fround(fround(fround(fround(column - lane + 0.5) - x) + (lane & 12)) + (lane & 3));
+          const share = Math.min(most, Math.max(0, fround(end - fround(Math.sqrt(fround(fround(way * way) + square))))));
+          if (share === 0) continue;
+          const alpha = fround(share * opacity);
+          const alphas = fround(alpha * alpha);
+          const depth = fround(fround(alpha + fround(alphas * 0.5)) + fround(fround(alphas * alpha) * fround(1 / 3)));
+          const own = share >= 1 ? layers[byte]! : Math.floor(fround(depth * DEPTH_PER_LOG));
+          left[start + column] = Math.max(0, left[start + column]! - own);
+        }
         return false;
       });
     }
@@ -258,22 +279,21 @@ class PlainPoints {
     return false;
   }
 
-  /** The pixels of each line whose middles are inside of a circle, until `visit` returns true. */
-  private visitCircle(x: number, y: number, radius: number, visit: (from: number, to: number) => boolean): void {
+  /** Lines with a pixel whose middle is this close to a mark, and the way to each side of the mark, until `visit` returns true. */
+  private visitLines(x: number, y: number, radius: number, visit: (start: number, height: number, first: number, last: number) => boolean): void {
     const { columns } = this.view;
     const bottom = Math.floor(fround(fround(y + radius) + 0.5));
     for (let line = Math.ceil(fround(fround(y - radius) - 0.5)); line < bottom; line += 1) {
       const height = fround(fround(line + 0.5) - y);
-      const width = fround(Math.sqrt(Math.max(0, fround(fround(radius * radius) - fround(height * height)))));
-      const from = Math.ceil(fround(fround(x - width) - 0.5));
-      const to = Math.floor(fround(fround(x + width) + 0.5));
-      if (to > from && visit(line * columns + from, line * columns + to)) return;
+      const way = fround(Math.sqrt(Math.max(0, fround(fround(radius * radius) - fround(height * height)))));
+      if (visit(line * columns, height, fround(x - way), fround(x + way))) return;
     }
   }
 }
 
 /** The kernels work with 32-bit floats here. */
 const { fround } = Math;
+const DEPTH_PER_LOG = fround(FULL / fround(6.238_325));
 
 /** Y on a flat map, which ends before the poles. */
 const toFlat = (y: number): number => (!isPolar(y) ? y : y < WORLD_UNITS / 2 ? 0 : WORLD_UNITS);

@@ -28,7 +28,8 @@ pub struct View {
     /// Pixels per step of a radius, and around every mark.
     step: f32,
     halo: f32,
-    unused: u32,
+    /// Of every mark.
+    opacity: f32,
     /// By shape and as a share of the radius: what a mark covers in every direction, how far the pixels in there are from
     /// an edge or a seam at least, and how far it reaches.
     covers: [f32; 8],
@@ -37,6 +38,9 @@ pub struct View {
     /// What a mark takes from the pixels that it covers, by its opacity.
     layers: [u8; 256],
 }
+
+/// What a pixel needs until nothing shows behind it, for each power of e of the light.
+const DEPTH_PER_LOG: f32 = 250.0 / 6.238_325;
 
 /// The last `count` bytes of 16 start at `16 - count`, and the first ones at `32 - count`.
 static ENDS: [u8; 48] = {
@@ -217,38 +221,97 @@ pub unsafe fn find_rows(
     found
 }
 
-/// Calls `visit` with the pixels of each line whose middles are inside of a circle, and how many there are, until it
-/// returns true.
+/// Lines with a pixel whose middle is this close to a mark, and the way to each side of the mark on every line.
 #[inline(always)]
-unsafe fn visit_circle(
-    view: &View,
-    left: *mut u8,
+fn visit_lines(
     [x, y]: [f32; 2],
     radius: f32,
-    mut visit: impl FnMut(*mut u8, usize) -> bool,
+    mut visit: impl FnMut(usize, f32, f32, f32) -> bool,
 ) -> bool {
-    // A whole number that is not below zero, since there is room around the view.
-    let ceil = |value: f32| {
-        let whole = value as usize;
-        whole + usize::from(whole as f32 != value)
-    };
-    let (top, bottom) = (ceil(y - radius - 0.5), (y + radius + 0.5) as usize);
-    for line in top..bottom {
+    // The numbers are never below zero, since there is room around the view.
+    for line in ceil(y - radius - 0.5)..(y + radius + 0.5) as usize {
         let height = line as f32 + 0.5 - y;
-        let width = f32x4_extract_lane::<0>(f32x4_sqrt(f32x4_splat(
+        let way = f32x4_extract_lane::<0>(f32x4_sqrt(f32x4_splat(
             (radius * radius - height * height).max(0.0),
         )));
-        let (from, to) = (ceil(x - width - 0.5), (x + width + 0.5) as usize);
-        if to > from
-            && visit(
-                unsafe { left.add(line * view.columns as usize + from) },
-                to - from,
-            )
-        {
+        if visit(line, height, x - way, x + way) {
             return true;
         }
     }
     false
+}
+
+#[inline(always)]
+fn ceil(value: f32) -> usize {
+    let whole = value as usize;
+    whole + usize::from(whole as f32 != value)
+}
+
+/// Whether a mark shows something in one of the pixels that it reaches.
+#[inline(always)]
+unsafe fn is_visible(view: &View, left: *const u8, at: [f32; 2], radius: f32) -> bool {
+    visit_lines(at, radius, |line, _, first, last| {
+        let (from, to) = (ceil(first - 0.5), (last + 0.5) as usize);
+        let mut open = u8x16_splat(0);
+        for part in (from..to).step_by(LANES) {
+            unsafe {
+                let own = v128_load(left.add(line * view.columns as usize + part).cast());
+                open = v128_or(open, v128_and(own, first_bytes((to - part).min(LANES))));
+            }
+        }
+        v128_any_true(open)
+    })
+}
+
+/// Takes the light of a mark from its pixels. `full` is for the ones that it covers completely. Edges are smooth, so
+/// the ones around them get a part of it, up to `most`.
+#[inline(always)]
+unsafe fn cover(
+    view: &View,
+    left: *mut u8,
+    [x, y]: [f32; 2],
+    covered: f32,
+    most: f32,
+    opacity: f32,
+    full: u8,
+) {
+    let (end, most, full) = (
+        f32x4_splat(covered + 0.5),
+        f32x4_splat(most.min(1.0)),
+        f32x4_splat(full.into()),
+    );
+    let (one, opacity) = (f32x4_splat(1.0), f32x4_splat(opacity));
+    visit_lines([x, y], covered + 0.5, |line, height, first, last| {
+        let (from, to) = (first as usize, (last + 0.5) as usize);
+        let height = f32x4_splat(height * height);
+        for part in (from..to).step_by(LANES) {
+            let start = part as f32 + 0.5 - x;
+            let four = |lane: f32| {
+                let way = f32x4_add(f32x4_splat(start + lane), f32x4(0.0, 1.0, 2.0, 3.0));
+                let distance = f32x4_sqrt(f32x4_add(f32x4_mul(way, way), height));
+                let share =
+                    f32x4_pmin(most, f32x4_pmax(f32x4_splat(0.0), f32x4_sub(end, distance)));
+                // The first parts of the logarithm, which are less than all of it.
+                let alpha = f32x4_mul(share, opacity);
+                let square = f32x4_mul(alpha, alpha);
+                let depth = f32x4_add(
+                    f32x4_add(alpha, f32x4_mul(square, f32x4_splat(0.5))),
+                    f32x4_mul(f32x4_mul(square, alpha), f32x4_splat(1.0 / 3.0)),
+                );
+                let part = f32x4_mul(depth, f32x4_splat(DEPTH_PER_LOG));
+                i32x4_trunc_sat_f32x4(v128_bitselect(full, part, f32x4_ge(share, one)))
+            };
+            let own = u8x16_narrow_i16x8(
+                i16x8_narrow_i32x4(four(0.0), four(4.0)),
+                i16x8_narrow_i32x4(four(8.0), four(12.0)),
+            );
+            unsafe {
+                let cells = left.add(line * view.columns as usize + part).cast();
+                v128_store(cells, u8x16_sub_sat(v128_load(cells), own));
+            }
+        }
+        false
+    });
 }
 
 /// Goes through marks from the front to the back, and lists the ones that show. `left` has what each pixel needs until
@@ -268,51 +331,23 @@ pub unsafe fn hide(
         let shape = (style >> 12 & 7) as usize;
         let opacity = color >> 24;
         // Half a pixel more, since edges are smooth.
-        let is_visible = opacity > 0
-            && unsafe {
-                visit_circle(
-                    view,
-                    left,
-                    at,
-                    radius * view.reaches[shape] + 0.5,
-                    |line, count| {
-                        let mut open = u8x16_splat(0);
-                        for part in (0..count).step_by(LANES) {
-                            let own = v128_load(line.add(part).cast());
-                            open = v128_or(
-                                open,
-                                v128_and(own, first_bytes((count - part).min(LANES))),
-                            );
-                        }
-                        v128_any_true(open)
-                    },
-                )
-            };
-        if !is_visible {
+        let reach = radius * view.reaches[shape] + 0.5;
+        if opacity == 0 || !unsafe { is_visible(view, left, at, reach) } {
             continue;
         }
-        unsafe { *out.add(found) = mark as u32 };
-        found += 1;
-        // The middle of its own pixel is always this close. A small mark covers it only in part.
-        let covered = radius * view.covers[shape];
-        let inner = (covered - 0.5).max(0.7072);
-        let share = (covered + 0.5 - inner)
-            .min(radius * view.depths[shape] + 0.5)
-            .clamp(0.0, 1.0);
-        let layers = view.layers[(opacity as f32 * share) as usize];
-        if layers > 0 {
-            let layers = u8x16_splat(layers);
-            unsafe {
-                visit_circle(view, left, at, inner, |line, count| {
-                    for part in (0..count).step_by(LANES) {
-                        let cells = line.add(part).cast();
-                        let own = v128_and(layers, first_bytes((count - part).min(LANES)));
-                        v128_store(cells, u8x16_sub_sat(v128_load(cells), own));
-                    }
-                    false
-                })
-            };
+        unsafe {
+            *out.add(found) = mark as u32;
+            cover(
+                view,
+                left,
+                at,
+                radius * view.covers[shape],
+                radius * view.depths[shape] + 0.5,
+                opacity as f32 / 255.0 * view.opacity,
+                view.layers[opacity as usize],
+            );
         }
+        found += 1;
     }
     found
 }
