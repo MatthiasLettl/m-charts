@@ -1,7 +1,7 @@
 import type { ExplorerTable } from './explorerTable.ts';
-import type { ReadLimits, ReadNotes, TableFileProblem } from './readTableFile.ts';
+import type { ReadLimits, ReadNotes, TableFileData, TableFileProblem } from './readTableFile.ts';
 import type { SampleId } from './sampleTables.ts';
-import type { TableFileReply } from './tableFile.worker.ts';
+import type { TableFileQuestion, TableFileReply } from './tableFile.worker.ts';
 
 const DAMAGED = 'This file could not be read. It may be damaged or use an unusual format.';
 
@@ -13,7 +13,9 @@ export interface FileTable extends ExplorerTable, ReadNotes {
 }
 
 /** Runs a worker for one answer. `read` returns undefined for messages before the answer. */
-function ask<T>(worker: Worker, question: unknown, signal: AbortSignal, read: (message: unknown) => T | undefined): Promise<T> {
+function ask<T>(
+  worker: Worker, question: unknown, signal: AbortSignal, read: (message: unknown) => T | undefined, transfer: Transferable[] = [],
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason);
     signal.addEventListener('abort', abort, { once: true });
@@ -25,7 +27,7 @@ function ask<T>(worker: Worker, question: unknown, signal: AbortSignal, read: (m
     };
     worker.onerror = (event) => reject(new Error(event.message || 'The worker did not start.'));
     if (signal.aborted) abort();
-    else worker.postMessage(question);
+    else worker.postMessage(question, transfer);
   }).finally(() => worker.terminate());
 }
 
@@ -62,20 +64,38 @@ function findSoftwareRenderer(): boolean {
   return isSoftwareName(unmasked);
 }
 
-/** Reads a file of the visitor in this browser. Rejects with text for the page, or with null for unexpected errors. */
-export async function loadTableFile(file: File, signal: AbortSignal, onProgress: (share: number) => void): Promise<FileTable> {
+export interface LoadOptions {
+  readonly onProgress?: (share: number) => void;
+  /** Gets the first rows, and more of them a few times, while the rest is on its way. */
+  readonly onRows?: (data: TableFileData) => void;
+  /** Bytes of a stream, if somebody knows them. */
+  readonly size?: number;
+}
+
+/**
+ * Reads a CSV or Parquet file in this browser: a file of the visitor, a file on a server, or the bytes of a running
+ * response. Rejects with text for the page, or with null for unexpected errors.
+ */
+export function loadTableData(
+  input: Blob | ReadableStream<Uint8Array> | URL, signal: AbortSignal, { onProgress, onRows, size }: LoadOptions = {},
+): Promise<TableFileData> {
   const limits: ReadLimits = isSmallDevice() ? { rows: 1_000_000, values: 10_000_000 } : { rows: 5_000_000, values: 50_000_000 };
   const worker = new Worker(new URL('./tableFile.worker.ts', import.meta.url), { type: 'module' });
-  const data = await ask(worker, { file, limits }, signal, (message) => {
+  const question: TableFileQuestion = {
+    input: input instanceof URL ? input.href : input, limits, showsRows: onRows !== undefined, size: size ?? null,
+  };
+  return ask(worker, question, signal, (message) => {
     const reply = message as TableFileReply;
-    if (reply.type === 'progress') {
-      onProgress(reply.share);
-      return undefined;
-    }
+    if (reply.type === 'done') return reply.data;
     if (reply.type === 'error') throw new TableReadError(reply.problem);
-    return reply.data;
-  });
-  return { ...data, fileSize: file.size, name: file.name, rowsLabel: 'rows' };
+    if (reply.type === 'progress') onProgress?.(reply.share);
+    else onRows?.(reply.data);
+    return undefined;
+  }, input instanceof ReadableStream ? [input] : []);
+}
+
+export async function loadTableFile(file: File, signal: AbortSignal, onProgress: (share: number) => void): Promise<FileTable> {
+  return { ...await loadTableData(file, signal, { onProgress }), fileSize: file.size, name: file.name, rowsLabel: 'rows' };
 }
 
 /** The page shows the problem in the language of the visitor. */
