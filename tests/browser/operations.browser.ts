@@ -10,11 +10,12 @@ const unit = { max: 1, min: 0 };
 const round = (value: number) => Math.round(value * 10) / 10;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Values in clusters, with a pattern between the columns. */
-export function createOperationColumns(rowCount: number) {
-  const x = new Float32Array(rowCount);
-  const y = new Float32Array(rowCount);
-  const z = new Float32Array(rowCount);
+/** Values in clusters, with a pattern between the columns. In shared memory, workers can read them as well. */
+export function createOperationColumns(rowCount: number, isShared = false) {
+  const create = () => new Float32Array(isShared ? new SharedArrayBuffer(rowCount * 4) as unknown as ArrayBuffer : new ArrayBuffer(rowCount * 4));
+  const x = create();
+  const y = create();
+  const z = create();
   let seed = 7;
   const random = () => ((seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b_3c6d) + 0x9e37_79b9 | 0) >>> 0) / 2 ** 32;
   for (let row = 0; row < rowCount; row += 1) {
@@ -69,8 +70,8 @@ const lasso = (shift = 0) => ({
 });
 
 /** Every step of working with one chart, or with three linked ones. */
-export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: 'bubble' | 'heatmap' | 'points' = 'points') {
-  const { x, y, z } = createOperationColumns(rowCount);
+export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: 'bubble' | 'heatmap' | 'points' = 'points', isShared = false) {
+  const { x, y, z } = createOperationColumns(rowCount, isShared);
   const ids = createIds(rowCount);
   let picture = 0;
   const onMetrics = () => { picture = performance.now(); };
