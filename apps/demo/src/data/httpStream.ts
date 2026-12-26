@@ -3,7 +3,7 @@ import { COLUMN_TYPES, type RowColumns } from './rowMaker.ts';
 
 /** The sample that the scatter plot reads page by page over HTTP. `scripts/generate-data.ts` writes the files. */
 export const HTTP_STREAM_ROWS = 100_000;
-export const HTTP_STREAM_PAGE_ROWS = 25_000;
+const HTTP_STREAM_PAGE_ROWS = 25_000;
 export const HTTP_STREAM_PAGES = HTTP_STREAM_ROWS / HTTP_STREAM_PAGE_ROWS;
 export const getHttpStreamPath = (page: number) => `/data/benchmark-rows-${page}.bin`;
 

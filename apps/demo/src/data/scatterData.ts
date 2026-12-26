@@ -17,7 +17,7 @@ import { type BenchmarkTables, getRange, loadBenchmarkTables, nameRows } from '.
 import { createLazyIndexedArray } from './identity.ts';
 import type { MixedTableRecord } from './mixedTableFixtures.ts';
 
-export const SCATTER_SCHEMA: FastScatterDatasetSchema = {
+const SCATTER_SCHEMA: FastScatterDatasetSchema = {
   version: 1,
   columns: [
     { key: 'id', role: 'id' },
