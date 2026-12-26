@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 
 import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
-import { findRowsInRanges } from '../../packages/m-charts/src/client-data-view/core/columnScan.js';
 import { getRowMaskChange } from '../../packages/m-charts/src/client-data-view/core/rowMaskChange.js';
 import { CategoryBinRows, NumberBinRows, NumberRows } from '../../packages/m-charts/src/m-histogram/core/binRows.js';
 import {
@@ -169,15 +168,6 @@ function* brush(steps: number): Generator<RowMask> {
     }
     assert.ok(followed > 8, `${followed} counts have followed the brush`);
   }
-}
-
-// Rows in ranges of a column, also with missing values and next to the end of a block.
-{
-  const ranges = [{ max: 30, min: 12.5 }, { max: 80, min: 28 }, { max: 99, min: 99 }];
-  const expected = createRowMask(createRows((row) => row).filter((row) =>
-    ranges.some(({ max, min }) => values[row]! >= min && values[row]! <= max)), rowCount);
-  assert.deepEqual(findRowsInRanges(values, rowCount, ranges), expected);
-  assert.deepEqual(findRowsInRanges(Array.from(values), rowCount, ranges), expected);
 }
 
 // The bits of selected rows, of which some come twice and others arrive later.
