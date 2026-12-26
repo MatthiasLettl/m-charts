@@ -1,14 +1,12 @@
-import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
 import { ClientViewControls } from '../components/ClientViewControls';
-import { demoClientFields, useClientViewState } from '../state/demoClientView';
+import { type DemoClientFields, loadDemoClientFields, useClientViewState } from '../state/demoClientView';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
@@ -25,16 +23,14 @@ import {
   type ParallelBuffers,
 } from '../data/parallelBuffers.ts';
 import {
-  MIXED_TABLE_FIXTURE_URL,
   parseFastRouteTableMode,
   type FastRouteTableMode,
 } from '../data/fastRouteDataMode.ts';
 import {
   loadFastPlotMixedTableFixture,
-  FAST_PLOT_E2E_SCHEMA_DATA_URL_PARAM,
-  FAST_PLOT_E2E_SCHEMA_URL_PARAM,
-  loadScatterFastBenchmarkSource,
+  loadScatterFastFixture,
   resolveFastPlotFixtureUrl,
+  resolveScatterFastSchemaUrls,
 } from '../data/fastPlotTableSources.ts';
 import {
   loadParallelDatasetWithMetrics,
@@ -108,22 +104,11 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { assertWebglDatasetFits } from '../data/webglDatasetLimit.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
-import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
-import type { LoadedScatterFastBenchmarkSource } from '../data/fastPlotTableSources.ts';
-import {
-  LocalParallelWebgpuDatasetUnavailableError,
-  loadParallelWebgpuDataset,
-  type LoadedParallelWebgpuDataset,
-} from '../data/parallelWebgpuDatasetAdapter.ts';
-import { prepareParallelWebgpuDemoStream } from '../data/webgpuStreamingAdapters.ts';
-import {
-  SCATTER_WEBGPU_DEMO_POINT_COUNTS,
-  deleteStoredScatterWebgpuDataset,
-  generateAndStoreScatterWebgpuDataset,
-} from '../data/scatterWebgpuDatasetStore.ts';
-import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
+import { describeRouteVariant, parseStreamKind } from '../state/demoRouteMeta.ts';
+import { parseDemoRows, ROWS_PARAM, useRowCheck } from '../state/demoRows.ts';
+import { loadSecondaryRows, PRIMARY_TABLE } from '../data/benchmarkTables.ts';
+import { loadParallelData, openParallelStream, type ParallelData } from '../data/parallelData.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getParallelTexts, type ParallelTexts } from '../intl/texts/parallel.ts';
 import { translateAll } from '../intl/translateAll.ts';
@@ -131,41 +116,24 @@ import { LOCALES } from '../intl/language.ts';
 
 type ParallelFastDatasetLoadState =
   | { status: 'loading' }
-  | {
-      status: 'missing';
-      /** The renderer whose capacity check this state passed. */
-      capacityRenderer?: ResolvedDemoRenderer;
-      message?: string;
-      pointCount: number;
-    }
-  | {
-      status: 'generating';
-      /** Started by an overview `?generate=auto` link, not the Generate button. */
-      automatic?: boolean;
-      completedPages: number;
-      pageCount: number;
-      pointCount: number;
-    }
-  | {
-      status: 'error';
-      message: string;
-      /** The renderer whose capacity check failed. */
-      capacityRenderer?: ResolvedDemoRenderer;
-    }
+  | { message: string; status: 'error' }
   | {
       status: 'loaded';
       dataset:
-        | LoadedParallelWebgpuDataset
-        | LoadedScatterFastBenchmarkSource
+        | LoadedScatterFastFixture
         | MixedTableFixture
+        | ParallelData
         | ParallelDataset;
+      clientFields: DemoClientFields | undefined;
       datasetKind:
         | 'legacy-parallel'
         | 'mixed-tables'
         | 'scatter-fast-benchmark'
-        | 'webgpu-buffers';
+        | 'generated';
       loadTimeMs: number;
     };
+
+type LoadedScatterFastFixture = Awaited<ReturnType<typeof loadScatterFastFixture>>;
 
 interface ParallelFastTableMetadata {
   tableCount: number;
@@ -365,7 +333,6 @@ const PARALLEL_TRY_THIS_ITEMS = [
   },
 ] as const;
 
-const PARALLEL_WEBGPU_POINT_COUNTS = SCATTER_WEBGPU_DEMO_POINT_COUNTS;
 // Plot options with an update effect. Attaching a plot re-applies the ones that
 // changed during its asynchronous startup.
 const PARALLEL_STARTUP_OPTION_KEYS = [
@@ -394,26 +361,12 @@ export function MParallelPlotRoute() {
   const expectedRenderer: ResolvedDemoRenderer = renderer !== 'auto'
     ? renderer
     : resolvedRenderer ?? ('gpu' in navigator ? 'webgpu' : 'webgl2');
-  const expectedRendererRef = useRef(expectedRenderer);
-  useEffect(() => {
-    expectedRendererRef.current = expectedRenderer;
-  }, [expectedRenderer]);
   const [searchParams, setSearchParams] = useSearchParams();
   const { themeMode, themePreference } = useThemeMode();
   const plotTheme = useMemo(() => getParallelFastTheme(themeMode), [themeMode]);
   const [datasetState, setDatasetState] = useState<ParallelFastDatasetLoadState>({
     status: 'loading',
   });
-  const [datasetRefreshVersion, setDatasetRefreshVersion] = useState(0);
-  // A renderer switch keeps loaded data, but retries a failed capacity check.
-  if (
-    (datasetState.status === 'error' || datasetState.status === 'missing') &&
-    datasetState.capacityRenderer !== undefined &&
-    datasetState.capacityRenderer !== expectedRenderer
-  ) {
-    setDatasetState({ status: 'loading' });
-    setDatasetRefreshVersion((version) => version + 1);
-  }
   const [bufferState, setBufferState] = useState<ParallelFastBufferState>({
     status: 'idle',
   });
@@ -455,7 +408,6 @@ export function MParallelPlotRoute() {
     sourceIndices: Uint32Array;
   } | null>(null);
   const componentActiveRef = useRef(true);
-  const datasetGenerationAbortRef = useRef<AbortController | null>(null);
 
   const baseReadyBuffers = bufferState.status === 'ready' ? bufferState.buffers : null;
   const readyBuffers = streamedBuffers ?? baseReadyBuffers;
@@ -516,11 +468,11 @@ export function MParallelPlotRoute() {
   const plotInteractionActive = isPlotInteractionGateActive(plotInteractionGate);
   const plotInteractionActiveRef = useRef(plotInteractionActive);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
-  const pagedDataset = usesPagedDataset(searchParams);
   const webgpuPointCount = useMemo(
-    () => parseParallelWebgpuPointCount(searchParams),
+    () => parseDemoRows(searchParams),
     [searchParams],
   );
+  const hasRowsParam = searchParams.has(ROWS_PARAM);
   const webgpuStreamingKind = parseStreamKind(searchParams);
   const webgpuStreaming = webgpuStreamingKind !== null;
   const streamRendererKey = webgpuStreaming ? renderer : null;
@@ -531,33 +483,22 @@ export function MParallelPlotRoute() {
     setSeenStreamRendererKey(streamRendererKey);
     if (streamRendererKey !== null && datasetState.status === 'loaded') setDatasetState({ status: 'loading' });
   }
-  // Loading checks WebGL2 limits once. A later switch to WebGL2 keeps the loaded
-  // data, so check again and show the limit instead of mounting oversized buffers.
-  // Only an explicit request counts: Auto's resolved renderer resets on unmount,
-  // which would toggle this check and remount the plot in a loop.
-  const webglCapacityError = useMemo(() => {
-    if (renderer !== 'webgl2' || !pagedDataset || webgpuStreamingKind === 'function' || datasetState.status !== 'loaded') {
-      return null;
-    }
-    try {
-      assertWebglDatasetFits(webgpuPointCount);
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error);
-    }
-  }, [datasetState.status, renderer, pagedDataset, webgpuPointCount, webgpuStreamingKind]);
+  // This only holds back a stream, so a renderer switch keeps loaded rows.
+  const webglCapacityError = useRowCheck(expectedRenderer === 'webgl2' && webgpuStreamingKind !== 'function' ? webgpuPointCount : null, 'webgl2');
+  const waitsForCheck = webgpuStreaming && webglCapacityError !== null;
   const [streamingViewport, setStreamingViewport] = useState<ReturnType<typeof getStreamingViewport>>(null);
   const webgpuStreamingSource =
-    datasetState.status === 'loaded' && datasetState.datasetKind === 'webgpu-buffers'
-      ? (datasetState.dataset as LoadedParallelWebgpuDataset).streamingSource
+    datasetState.status === 'loaded' && datasetState.datasetKind === 'generated'
+      ? (datasetState.dataset as ParallelData).streamingSource
       : undefined;
-  const clientDatasetVersion = datasetState.status === 'loaded' && datasetState.datasetKind === 'webgpu-buffers'
-    ? (datasetState.dataset as LoadedParallelWebgpuDataset).datasetVersion : undefined;
+  const clientDatasetVersion = datasetState.status === 'loaded' && datasetState.datasetKind === 'generated'
+    ? (datasetState.dataset as ParallelData).version : undefined;
+  const clientFields = datasetState.status === 'loaded' ? datasetState.clientFields : undefined;
   const clientViewBinding = useMemo<ParallelClientViewBinding | undefined>(() =>
-    webgpuStreaming || readyBuffers === null ? undefined : {
+    clientFields === undefined || readyBuffers === null ? undefined : {
       view: createParallelClientDataView({ buffers: readyBuffers, datasetKey: 'parallel-webgpu-demo',
-        datasetVersion: clientDatasetVersion, fingerprint: clientDatasetVersion === undefined, asyncEvaluator: createDemoAsyncEvaluator(), fields: demoClientFields(readyBuffers.recordCount) }),
-    }, [readyBuffers, webgpuStreaming, clientDatasetVersion]);
+        datasetVersion: clientDatasetVersion, fingerprint: clientDatasetVersion === undefined, asyncEvaluator: createDemoAsyncEvaluator(), fields: clientFields }),
+    }, [readyBuffers, clientFields, clientDatasetVersion]);
   useDisposeClientView(clientViewBinding?.view);
   const clientViewState = useClientViewState(clientViewBinding?.view);
   const clientDisplayBuffers = useMemo(() => clientViewBinding === undefined || readyBuffers === null
@@ -565,122 +506,17 @@ export function MParallelPlotRoute() {
   // State invalidates the cached projection after a client edit.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   [clientViewBinding, readyBuffers, clientViewState]);
-  const webgpuManifestUrl = useMemo(() => {
-    if (searchParams.get('webgpuData') !== 'http') return undefined;
-    return searchParams.get('__e2eParallelWebgpuManifest') ??
-      (webgpuPointCount > 10_000_000
-        ? '/data/scatter-webgpu-25m.json'
-        : '/data/scatter-webgpu-10m.json');
-  }, [searchParams, webgpuPointCount]);
   const datasetOverrideUrl = useMemo(
     () => getParallelFastDatasetOverrideUrl(location.search),
     [location.search],
   );
   const mixedTableFixtureUrl = useMemo(
-    () => resolveFastPlotFixtureUrl(searchParams, MIXED_TABLE_FIXTURE_URL),
+    () => resolveFastPlotFixtureUrl(searchParams),
     [searchParams],
   );
-  // Zoom, brushing and theme URL changes must not reload the dataset.
-  const sourceParams = new URLSearchParams();
-  if (!pagedDataset) {
-    for (const key of [FAST_PLOT_E2E_SCHEMA_DATA_URL_PARAM, FAST_PLOT_E2E_SCHEMA_URL_PARAM]) {
-      const value = searchParams.get(key);
-      if (value !== null) sourceParams.set(key, value);
-    }
-  }
-  const nonWebgpuDatasetSearch = sourceParams.toString();
-
-  const selectWebgpuPointCount = useCallback((pointCount: number) => {
-    if (pagedDataset && pointCount === webgpuPointCount) return;
-    const next = new URL(window.location.href);
-    next.searchParams.set('points', String(pointCount));
-    window.location.assign(next.href);
-  }, [pagedDataset, webgpuPointCount]);
-
-  const generateWebgpuDataset = useCallback(async (options: { automatic?: boolean } = {}) => {
-    datasetGenerationAbortRef.current?.abort();
-    const controller = new AbortController();
-    datasetGenerationAbortRef.current = controller;
-    const automatic = options.automatic === true;
-    setDatasetState({
-      automatic,
-      completedPages: 0,
-      pageCount: Math.ceil(webgpuPointCount / 250_000),
-      pointCount: webgpuPointCount,
-      status: 'generating',
-    });
-    try {
-      await generateAndStoreScatterWebgpuDataset({
-        onProgress: ({ completedPages, pageCount }) => {
-          if (componentActiveRef.current && !controller.signal.aborted) {
-            setDatasetState({
-              automatic,
-              completedPages,
-              pageCount,
-              pointCount: webgpuPointCount,
-              status: 'generating',
-            });
-          }
-        },
-        pointCount: webgpuPointCount,
-        signal: controller.signal,
-      });
-      // The dataset is stored even when Cancel landed after the last write, so
-      // leave the progress screen for the loading state either way.
-      if (componentActiveRef.current && datasetGenerationAbortRef.current === controller) {
-        setDatasetState({ status: 'loading' });
-        setDatasetRefreshVersion((version) => version + 1);
-      }
-    } catch (error) {
-      if (!componentActiveRef.current || datasetGenerationAbortRef.current !== controller) return;
-      setDatasetState({
-        ...(controller.signal.aborted
-          ? {}
-          : {
-              message: error instanceof Error
-                ? error.message
-                : 'Unknown dataset generation error.',
-            }),
-        pointCount: webgpuPointCount,
-        status: 'missing',
-      });
-    } finally {
-      if (datasetGenerationAbortRef.current === controller) {
-        datasetGenerationAbortRef.current = null;
-      }
-    }
-  }, [webgpuPointCount]);
-
-  const generateWebgpuDatasetAutomatically = useCallback(
-    (options: { automatic: true }) => void generateWebgpuDataset(options),
-    [generateWebgpuDataset],
-  );
-  const autoGeneratePending = useWebgpuAutoGenerate({
-    datasetStatus: datasetState.status,
-    enabled: pagedDataset,
-    generate: generateWebgpuDatasetAutomatically,
-    pointCount: webgpuPointCount,
-    searchParams,
-    setSearchParams,
-  });
-
-  const deleteWebgpuDataset = useCallback(async () => {
-    datasetGenerationAbortRef.current?.abort();
-    // A run that settles after this delete must not change the screen.
-    datasetGenerationAbortRef.current = null;
-    try {
-      await deleteStoredScatterWebgpuDataset(webgpuPointCount);
-      setBufferState({ status: 'idle' });
-      setDatasetState({ pointCount: webgpuPointCount, status: 'missing' });
-    } catch (error) {
-      setDatasetState({
-        message: error instanceof Error
-          ? error.message
-          : 'Could not delete the local dataset.',
-        status: 'error',
-      });
-    }
-  }, [webgpuPointCount]);
+  const schemaFixtureUrls = resolveScatterFastSchemaUrls(searchParams);
+  const schemaFixtureDataUrl = schemaFixtureUrls?.datasetUrl ?? null;
+  const schemaFixtureUrl = schemaFixtureUrls?.schemaUrl ?? null;
 
   const updateLineOpacityScale = useCallback(
     (scale: number) => {
@@ -751,90 +587,43 @@ export function MParallelPlotRoute() {
     componentActiveRef.current = true;
     return () => {
       componentActiveRef.current = false;
-      datasetGenerationAbortRef.current?.abort();
     };
   }, []);
 
   useEffect(() => {
+    if (waitsForCheck) return;
     let isActive = true;
     const startedAt = performance.now();
     const controller = new AbortController();
 
     async function loadDataset() {
-      const capacityRenderer = expectedRendererRef.current;
       try {
         setStreamProgress(null);
         setStreamedBuffers(null);
-        // Read through a ref: a renderer switch keeps the loaded dataset.
-        if (capacityRenderer === 'webgl2' && pagedDataset && webgpuStreamingKind !== 'function') {
-          try {
-            assertWebglDatasetFits(webgpuPointCount);
-          } catch (error) {
-            if (isActive) {
-              setDatasetState({
-                capacityRenderer,
-                message: error instanceof Error ? error.message : String(error),
-                status: 'error',
-              });
-            }
-            return;
-          }
-        }
-        const loaded =
-          pagedDataset
-            ? await (webgpuStreaming
-              ? prepareParallelWebgpuDemoStream({
-                  kind: webgpuStreamingKind ?? 'local',
-                  pointCount: webgpuPointCount,
-                  ...(tableMode === 'multi'
-                    ? {
-                        secondaryFixtureUrl: mixedTableFixtureUrl.replace(
-                          /\.json(?=($|[?#]))/u,
-                          '.secondary.json',
-                        ),
-                      }
-                    : {}),
-                  signal: controller.signal,
-                  startedAt,
-                })
-              : loadParallelWebgpuDataset({
-                residentClientView: true,
-                fixtureUrl: mixedTableFixtureUrl,
-                ...(webgpuManifestUrl === undefined
-                  ? {}
-                  : { manifestUrl: webgpuManifestUrl }),
-                pointCount: webgpuPointCount,
-                signal: controller.signal,
-                startedAt,
-                tableMode,
-              })).then((dataset) => ({
-                dataset,
-                datasetKind: 'webgpu-buffers' as const,
-                metrics: {
-                  fetchMs: dataset.loadMs,
-                  parseMs: 0,
-                },
-              }))
-            : datasetOverrideUrl !== null
-            ? await loadParallelFastRouteDataset(datasetOverrideUrl)
-            : tableMode === 'multi'
-              ? await loadMixedTableParallelFastRouteDataset(mixedTableFixtureUrl)
-              : await loadScatterFastBenchmarkSource(
-                  new URLSearchParams(nonWebgpuDatasetSearch),
-                ).then((dataset) => ({
+        const { signal } = controller;
+        const isMulti = tableMode === 'multi';
+        const loaded = webgpuStreamingKind === null && !hasRowsParam && datasetOverrideUrl !== null
+          ? await loadParallelFastRouteDataset(datasetOverrideUrl)
+          : webgpuStreamingKind === null && !hasRowsParam && isMulti && mixedTableFixtureUrl !== null
+            ? await loadMixedTableParallelFastRouteDataset(mixedTableFixtureUrl)
+            : webgpuStreamingKind === null && !hasRowsParam && !isMulti && schemaFixtureDataUrl !== null && schemaFixtureUrl !== null
+              ? await loadScatterFastFixture({ datasetUrl: schemaFixtureDataUrl, schemaUrl: schemaFixtureUrl }).then((dataset) => ({
                   dataset,
                   datasetKind: 'scatter-fast-benchmark' as const,
-                  metrics: {
-                    fetchMs: dataset.fetchMs,
-                    parseMs: dataset.parseMs + dataset.decodeMs,
-                  },
-                }));
+                  metrics: { fetchMs: dataset.fetchMs, parseMs: dataset.parseMs + dataset.decodeMs },
+                }))
+              : await loadGeneratedParallelDataset(
+                  webgpuPointCount, isMulti ? await loadSecondaryRows(mixedTableFixtureUrl, signal) : [], webgpuStreamingKind, signal,
+                );
+        const recordCount = getParallelFastRouteRecordCount(loaded.dataset, tableMode);
+        const clientFields = webgpuStreaming ? undefined : await loadDemoClientFields(recordCount, signal);
 
         if (!isActive) {
           return;
         }
 
         setDatasetState({
+          clientFields,
           dataset: loaded.dataset,
           datasetKind: loaded.datasetKind,
           loadTimeMs: performance.now() - startedAt,
@@ -844,22 +633,11 @@ export function MParallelPlotRoute() {
           ...currentDiagnostics,
           datasetFetchMs: loaded.metrics.fetchMs,
           datasetParseMs: loaded.metrics.parseMs,
-          recordCount: getParallelFastRouteRecordCount(loaded.dataset, tableMode),
+          recordCount,
           tableMode,
         }));
       } catch (error) {
         if (!isActive) {
-          return;
-        }
-
-        if (
-          error instanceof LocalParallelWebgpuDatasetUnavailableError && pagedDataset
-        ) {
-          setDatasetState({
-            capacityRenderer,
-            pointCount: webgpuPointCount,
-            status: 'missing',
-          });
           return;
         }
 
@@ -881,14 +659,14 @@ export function MParallelPlotRoute() {
     };
   }, [
     datasetOverrideUrl,
-    datasetRefreshVersion,
+    hasRowsParam,
     mixedTableFixtureUrl,
-    nonWebgpuDatasetSearch,
-    pagedDataset,
+    schemaFixtureDataUrl,
+    schemaFixtureUrl,
     // A stream is consumed once. A renderer switch replays it from the start.
     streamRendererKey,
     tableMode,
-    webgpuManifestUrl,
+    waitsForCheck,
     webgpuPointCount,
     webgpuStreaming,
     webgpuStreamingKind,
@@ -911,22 +689,8 @@ export function MParallelPlotRoute() {
       try {
         const bufferStartedAt = performance.now();
         const routeBuffers =
-          datasetState.datasetKind === 'webgpu-buffers'
-            ? {
-                buffers: (datasetState.dataset as LoadedParallelWebgpuDataset)
-                  .buffers,
-                tableMetadata: {
-                  tableCount: (
-                    datasetState.dataset as LoadedParallelWebgpuDataset
-                  ).tableNames.length,
-                  tableNames: (
-                    datasetState.dataset as LoadedParallelWebgpuDataset
-                  ).tableNames,
-                  tableRecordCounts: (
-                    datasetState.dataset as LoadedParallelWebgpuDataset
-                  ).tableRecordCounts,
-                },
-              }
+          datasetState.datasetKind === 'generated'
+            ? getGeneratedRouteBuffers(datasetState.dataset as ParallelData)
             : createParallelFastRouteBuffers(
                 datasetState,
                 {
@@ -1406,19 +1170,7 @@ export function MParallelPlotRoute() {
       <section className="workspace">
         <div className="workspace-grid parallel-workspace-grid">
           <section className="parallel-main-panel" aria-label={t('Parallel fast chart panel')}>
-            {datasetState.status === 'missing' ||
-            datasetState.status === 'generating' ? (
-              <ParallelWebgpuDatasetSetup
-                rendererBackend={expectedRenderer}
-                automaticPending={autoGeneratePending}
-                datasetState={datasetState}
-                onCancel={() => datasetGenerationAbortRef.current?.abort()}
-                onGenerate={() => void generateWebgpuDataset()}
-                onSelectPointCount={selectWebgpuPointCount}
-                pointCount={webgpuPointCount}
-              />
-            ) : null}
-            {datasetState.status === 'loading' ? (
+            {datasetState.status === 'loading' && typeof webglCapacityError !== 'string' ? (
               <div className="workspace-placeholder" role="status">
                 {t('Loading parallel dataset...')}
               </div>
@@ -1428,7 +1180,7 @@ export function MParallelPlotRoute() {
                 {t.known(datasetState.message)}
               </div>
             ) : null}
-            {datasetState.status === 'loaded' && webglCapacityError !== null ? (
+            {datasetState.status !== 'error' && typeof webglCapacityError === 'string' ? (
               <div className="workspace-placeholder lc-status-error" role="alert">
                 {webglCapacityError}
               </div>
@@ -1550,9 +1302,7 @@ export function MParallelPlotRoute() {
               <div className="scatter-webgpu-dataset-controls">
                 <DatasetControls
                   chart="parallel"
-                  disabled={datasetState.status === 'generating'}
-                  onPointCount={selectWebgpuPointCount}
-                  pointCount={datasetOverrideUrl === null || pagedDataset ? webgpuPointCount : null}
+                  pointCount={webgpuPointCount}
                   renderer={expectedRenderer}
                   streamKind={webgpuStreamingKind}
                   tableMode={tableMode}
@@ -1573,16 +1323,6 @@ export function MParallelPlotRoute() {
                     <p className="compact-note">
                       {t('Exact hover and axis brush selection resolve against the complete source data. Multiple tables adds a second table of 1,000 records.')}
                     </p>
-                    {pagedDataset && datasetState.status === 'loaded' && webgpuManifestUrl === undefined && !webgpuStreaming ? (
-                      <button
-                        className="secondary-link"
-                        data-testid="parallel-webgpu-delete-dataset"
-                        onClick={() => void deleteWebgpuDataset()}
-                        type="button"
-                      >
-                        {t('Delete local dataset')}
-                      </button>
-                    ) : null}
                   </div>
                 </details>
                 {streamProgress !== null ? (
@@ -1607,7 +1347,7 @@ export function MParallelPlotRoute() {
                   label="Records"
                   value={
                     datasetPending
-                      ? describePendingDataset(datasetState.status)
+                      ? datasetState.status === 'error' ? 'unavailable' : 'loading'
                       : (streamProgress?.loadedCount ?? diagnostics.recordCount)
                   }
                 />
@@ -3371,139 +3111,21 @@ function clampNumber(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
-function ParallelWebgpuDatasetSetup({
-  rendererBackend,
-  automaticPending,
-  datasetState,
-  onCancel,
-  onGenerate,
-  onSelectPointCount,
-  pointCount,
-}: {
-  rendererBackend: 'webgpu' | 'webgl2';
-  automaticPending: boolean;
-  datasetState: Extract<
-    ParallelFastDatasetLoadState,
-    { status: 'generating' | 'missing' }
-  >;
-  onCancel: () => void;
-  onGenerate: () => void;
-  onSelectPointCount: (pointCount: number) => void;
-  pointCount: number;
-}) {
-  const t = useTexts(getParallelTexts);
-  const progress = datasetState.status === 'generating' && datasetState.pageCount > 0
-    ? datasetState.completedPages / datasetState.pageCount
-    : 0;
-  const automatic = datasetState.status === 'generating'
-    ? datasetState.automatic === true
-    : automaticPending;
-  const headingId = useId();
-  return (
-    <div
-      className="workspace-placeholder scatter-webgpu-dataset-setup"
-      data-automatic={automatic ? 'true' : undefined}
-      data-testid="parallel-webgpu-dataset-setup"
-    >
-      <span aria-hidden="true" className="dataset-setup-icon">
-        <DatabaseZap />
-      </span>
-      {automatic ? (
-        <>
-          <h2 id={headingId}>{t('Preparing {$count} rows', { count: t.label(formatCompactParallelPointCount(pointCount)) })}</h2>
-          <p>
-            {t('Generated once in this browser and kept for future visits. Nothing is uploaded.')}
-          </p>
-        </>
-      ) : (
-        <>
-          <h2>{t('Generate the shared demo dataset')}</h2>
-          <p>
-            {t('The shared scatter, histogram, and parallel dataset is generated in this browser and retained in IndexedDB. Nothing is uploaded. It uses about {$size} of browser storage.', {
-              size: t.label(formatParallelBytes(pointCount * 8)),
-            })}
-          </p>
-        </>
-      )}
-      {datasetState.status === 'missing' && datasetState.message !== undefined ? (
-        <p role="alert">{datasetState.message}</p>
-      ) : null}
-      <div
-        aria-label={t('{$chart} dataset size', { chart: `${rendererBackend === 'webgpu' ? 'WebGPU' : 'WebGL2'} ${t('parallel')}` })}
-        className="segmented-control"
-        hidden={automatic}
-      >
-        {PARALLEL_WEBGPU_POINT_COUNTS.map((candidate) => (
-          <button
-            className={pointCount === candidate ? 'is-active' : undefined}
-            disabled={datasetState.status === 'generating'}
-            key={candidate}
-            onClick={() => onSelectPointCount(candidate)}
-            type="button"
-          >
-            {t('{$count} rows', { count: t.label(formatCompactParallelPointCount(candidate)) })}
-          </button>
-        ))}
-      </div>
-      {datasetState.status === 'generating' || automatic ? (
-        <div
-          aria-live="polite"
-          className="scatter-webgpu-generation-progress"
-          role="status"
-        >
-          <progress
-            aria-label={automatic ? undefined : t('Dataset generation progress')}
-            aria-labelledby={automatic ? headingId : undefined}
-            max={1}
-            value={progress}
-          />
-          <span>
-            {t('{$done} of {$total} rows', {
-              done: t.label(formatCompactParallelPointCount(Math.round(progress * pointCount))),
-              total: t.label(formatCompactParallelPointCount(pointCount)),
-            })}
-          </span>
-          {datasetState.status === 'generating' ? (
-            <button className="secondary-link" onClick={onCancel} type="button">
-              {t('Cancel')}
-            </button>
-          ) : null}
-        </div>
-      ) : (
-        <button
-          className="dataset-setup-generate"
-          data-testid="parallel-webgpu-generate-dataset"
-          onClick={onGenerate}
-          type="button"
-        >
-          {t('Generate {$count} rows locally', { count: t.label(formatCompactParallelPointCount(pointCount)) })}
-        </button>
-      )}
-    </div>
-  );
+async function loadGeneratedParallelDataset(
+  rows: number,
+  secondary: Awaited<ReturnType<typeof loadSecondaryRows>>,
+  streamKind: 'function' | 'local' | null,
+  signal: AbortSignal,
+): Promise<{ dataset: ParallelData; datasetKind: 'generated'; metrics: { fetchMs: number; parseMs: number } }> {
+  const startedAt = performance.now();
+  const dataset = streamKind === null
+    ? await loadParallelData(rows, secondary, signal)
+    : await openParallelStream({ kind: streamKind, rows, secondary, signal });
+  return { dataset, datasetKind: 'generated', metrics: { fetchMs: performance.now() - startedAt, parseMs: 0 } };
 }
 
-function formatCompactParallelPointCount(pointCount: number): string {
-  if (pointCount >= 999_500) return `${Number((pointCount / 1_000_000).toFixed(2))}M`;
-  if (pointCount >= 1_000) return `${Math.round(pointCount / 1_000)}K`;
-  return String(pointCount);
-}
-
-function formatParallelBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(bytes >= 100 * 1024 * 1024 ? 0 : 1)} MiB`;
-}
-
-function parseParallelWebgpuPointCount(
-  searchParams: URLSearchParams,
-): number {
-  const parsed = Number(searchParams.get('points'));
-  // Like scatter, HTTP manifests can serve a small prefix of a stored sample.
-  if (searchParams.get('webgpuData') === 'http' && Number.isSafeInteger(parsed) &&
-      parsed > 0 && parsed < PARALLEL_WEBGPU_POINT_COUNTS[0]) return parsed;
-  return PARALLEL_WEBGPU_POINT_COUNTS.find((count) => count === parsed) ??
-    PARALLEL_WEBGPU_POINT_COUNTS[0];
-}
+const getGeneratedRouteBuffers = ({ buffers, tableNames, tableRecordCounts }: ParallelData) =>
+  ({ buffers, tableMetadata: { tableCount: tableNames.length, tableNames, tableRecordCounts } });
 
 async function loadParallelFastRouteDataset(
   url: string,
@@ -3566,13 +3188,13 @@ async function loadMixedTableParallelFastRouteDataset(
 
 function getParallelFastRouteRecordCount(
   dataset:
-    | LoadedParallelWebgpuDataset
-    | LoadedScatterFastBenchmarkSource
+    | LoadedScatterFastFixture
+    | ParallelData
     | MixedTableFixture
     | ParallelDataset,
   tableMode: FastRouteTableMode,
 ): number {
-  if ('buffers' in dataset && 'storedBytes' in dataset) {
+  if ('buffers' in dataset) {
     return dataset.buffers.recordCount;
   }
   if ('columns' in dataset && 'spec' in dataset) {
@@ -3595,7 +3217,7 @@ function createParallelFastRouteBuffers(
 ): { buffers: ParallelBuffers; tableMetadata: ParallelFastTableMetadata } {
   if (datasetState.datasetKind === 'scatter-fast-benchmark') {
     const adapted = adaptScatterBenchmarkForParallelFast(
-      datasetState.dataset as LoadedScatterFastBenchmarkSource,
+      { ...(datasetState.dataset as LoadedScatterFastFixture), tableName: PRIMARY_TABLE },
       options,
     );
 

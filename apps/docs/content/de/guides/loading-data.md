@@ -1,7 +1,7 @@
 ---
 title: Daten laden
 description: Mach aus JSON, CSV, Parquet oder einem Datenbankergebnis die Spalten, die ein Diagramm liest.
-source: 9fca72326776
+source: 7421f4b67b4d
 ---
 
 Die Diagramme laden selbst nichts. Sie lesen typisierte Arrays, eines pro Spalte, und jedes Format kann
@@ -29,8 +29,9 @@ Ersetze sie ebenfalls in der Abfrage, zum Beispiel mit `coalesce(fare, 'nan')::F
 
 Nimm einen Parser, den du magst, bei großen Dateien in einem [Web Worker](#große-dateien). Füll die
 Arrays dann wie oben. Der [Explorer der Demo](https://m-charts.matthiaslettl.com/explorer) öffnet
-Dateien in CSV und Parquet, und
-sein Quellcode zeigt, wie sich
+Dateien in CSV und Parquet, mit `/explorer?file=https://…` auch von deinem Server, wenn er
+[andere Websites zulässt](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS). Die ersten
+Zeilen erscheinen, während der Rest noch lädt. Der Quellcode zeigt, wie sich
 [Zeiten, Kategorien und Dezimalkommas erkennen](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/readings.ts)
 lassen und wie
 [mehrere Worker eine große Datei lesen](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/loadTable.ts).

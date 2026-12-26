@@ -77,3 +77,6 @@ function create(rowCount: number, visible: RowMask | null = null) {
 }
 
 console.log('Explorer selection tests passed');
+
+// Other tests in this process bring their own page.
+for (const name of ['cancelAnimationFrame', 'document', 'requestAnimationFrame']) Reflect.deleteProperty(globalThis, name);

@@ -68,7 +68,7 @@ export const getOverviewTexts = createTexts({
   'Every chart runs on WebGPU and WebGL2. Only the table needs neither. Pick a renderer.':
     'Jedes Diagramm läuft mit WebGPU und WebGL2. Nur die Tabelle braucht keins von beiden. Wähle einen Renderer.',
   'Renderer': 'Renderer',
-  'up to 25M rows': 'bis 25 Mio. Zeilen',
+  'up to {$count} rows': 'bis {$count} Zeilen',
   'checking…': 'wird geprüft …',
   'not available': 'nicht verfügbar',
   'in every browser': 'in jedem Browser',

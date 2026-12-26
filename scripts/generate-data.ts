@@ -1,61 +1,37 @@
 import { createWriteStream } from 'node:fs';
 import { copyFile, mkdir, readdir, writeFile } from 'node:fs/promises';
-import { basename, dirname, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { once } from 'node:events';
 import { finished } from 'node:stream/promises';
 
+import { benchmarkRowMaker } from '../apps/demo/src/data/benchmarkRows.ts';
+import {
+  createHttpStreamPage, getHttpStreamPath, HTTP_STREAM_COLUMNS, HTTP_STREAM_PAGES, HTTP_STREAM_ROWS,
+} from '../apps/demo/src/data/httpStream.ts';
 import { MIXED_TABLE_NAMES } from '../apps/demo/src/data/mixedTableFixtures.ts';
+import { makeRows } from '../apps/demo/src/data/rowMaker.ts';
 import {
-  createScatterWebgpuDatasetGenerator,
-  SCATTER_WEBGPU_SCHEMA,
-  type ScatterWebgpuGeneratedPage,
-} from '../apps/demo/src/data/scatterWebgpuDatasetFormat.ts';
-import {
-  appendScatterFastColumnarRecord,
+  clamp,
   createMetadata,
   createMixedTableMetadata,
   createMixedTableRecord,
   createRandom,
-  createScatterFastColumnarBuilder,
-  createScatterFastColumnarChunks,
   createScatterFastRecord,
-  createStyleRangeSample,
-  clamp,
-  normalizeDegrees,
   deterministicCreatedAt,
   round,
-  type ScatterFastColumnarBuilder,
-  type ScatterFastRecord,
 } from '../apps/demo/src/data/sampleRecords.ts';
-import { createDemoColumns, createSecondaryTable, DEMO_SAMPLES } from '../apps/demo/src/data/demoSamples.ts';
-
-import {
-  PARALLEL_PARAMETERS,
-  SCATTER_CATEGORIES,
-  SCATTER_SHAPES,
-  SCATTER_STYLE_GROUPS,
-  SCATTER_STYLE_LIMITS,
-  type ParallelDatasetMetadata,
-  type ParallelRecord,
-  type ScatterShape,
-  type ScatterRecord,
-  type ScatterStyleGroup,
-} from '../apps/demo/src/data/types.ts';
+import { PARALLEL_PARAMETERS, type ParallelDatasetMetadata, type ParallelRecord } from '../apps/demo/src/data/types.ts';
 import type { FastScatterDatasetSchema } from '@matthiaslettl/m-charts/m-scatter';
 
 type DatasetKind =
-  | 'scatter'
   | 'scatter-fast'
-  | 'scatter-webgpu'
   | 'parallel'
   | 'mixed-tables'
   | 'histogram-bars';
 
 interface GeneratorOptions {
-  columnarOut?: string;
   count: number;
   kind: DatasetKind;
-  pageSize: number;
   schemaOut?: string;
   secondaryCount: number;
   secondaryOut?: string;
@@ -65,47 +41,35 @@ interface GeneratorOptions {
 
 const DEFAULT_OPTIONS: GeneratorOptions = {
   count: 1_000_000,
-  kind: 'scatter',
-  pageSize: 250_000,
+  kind: 'scatter-fast',
   secondaryCount: 1_000,
   seed: 1,
-  out: 'apps/demo/public/data/scatter-sample.json',
+  out: 'apps/demo/public/data/scatter-fast-sample.json',
 };
 
 const PARALLEL_DEFAULT_COUNT = 100_000;
 const PARALLEL_DEFAULT_OUT = 'apps/demo/public/data/parallel-sample.json';
-const SCATTER_FAST_DEFAULT_OUT = 'apps/demo/public/data/scatter-fast-sample.json';
 const SCATTER_FAST_DEFAULT_SCHEMA_OUT = 'apps/demo/public/data/scatter-fast-schema.json';
-const SCATTER_WEBGPU_DEFAULT_OUT = 'apps/demo/public/data/scatter-webgpu-10m.json';
-const SCATTER_WEBGPU_DEFAULT_COUNT = 10_000_000;
 const MIXED_TABLES_DEFAULT_OUT = 'apps/demo/public/data/mixed-table-fixture.json';
 const MIXED_TABLES_DEFAULT_COUNT = 1_000_000;
 const MIXED_TABLES_DEFAULT_SECONDARY_COUNT = 1_000;
 const HISTOGRAM_BARS_DEFAULT_OUT = 'apps/demo/public/data/histogram-bars-sample.json';
 const HISTOGRAM_BARS_DEFAULT_COUNT = 48;
 
-const USAGE = `Usage: pnpm generate:data -- [--kind scatter|scatter-fast|scatter-webgpu|parallel|mixed-tables|histogram-bars] [--count <records-or-bars>] [--page-size <records>] [--secondary-count <records>] [--secondary-out <path>] [--seed <integer>] [--out <path>] [--schema-out <path>] [--columnar-out <path>]
+const USAGE = `Writes the files that tests and benchmarks read. The demo makes its rows itself.
+
+Usage: pnpm generate:data -- [--kind scatter-fast|parallel|mixed-tables|histogram-bars] [--count <records-or-bars>] [--secondary-count <records>] [--secondary-out <path>] [--seed <integer>] [--out <path>] [--schema-out <path>]
 
 Defaults:
   --kind ${DEFAULT_OPTIONS.kind}
   --count ${DEFAULT_OPTIONS.count}
   --seed ${DEFAULT_OPTIONS.seed}
   --out ${DEFAULT_OPTIONS.out}
+  --schema-out ${SCATTER_FAST_DEFAULT_SCHEMA_OUT}
 
 Parallel defaults when --kind parallel is set without explicit --count/--out:
   --count ${PARALLEL_DEFAULT_COUNT}
   --out ${PARALLEL_DEFAULT_OUT}
-
-Scatter-fast defaults when --kind scatter-fast is set without explicit --out/schema-out:
-  --out ${SCATTER_FAST_DEFAULT_OUT}
-  --schema-out ${SCATTER_FAST_DEFAULT_SCHEMA_OUT}
-  --columnar-out ${deriveColumnarManifestPath(SCATTER_FAST_DEFAULT_OUT)}
-
-Scatter WebGPU streaming defaults when --kind scatter-webgpu is set without explicit --count/out:
-  --count ${SCATTER_WEBGPU_DEFAULT_COUNT}
-  --page-size ${DEFAULT_OPTIONS.pageSize}
-  --out ${SCATTER_WEBGPU_DEFAULT_OUT}
-  --schema-out ${SCATTER_FAST_DEFAULT_SCHEMA_OUT}
 
 Mixed-table defaults when --kind mixed-tables is set without explicit --count/out:
   --count ${MIXED_TABLES_DEFAULT_COUNT} primary records
@@ -156,22 +120,6 @@ function parseArgs(argv: string[]): GeneratorOptions {
           if (!outWasProvided) {
             options.out = PARALLEL_DEFAULT_OUT;
           }
-        } else if (options.kind === 'scatter-fast') {
-          if (!countWasProvided) {
-            options.count = DEFAULT_OPTIONS.count;
-          }
-          if (!outWasProvided) {
-            options.out = SCATTER_FAST_DEFAULT_OUT;
-          }
-          options.schemaOut ??= SCATTER_FAST_DEFAULT_SCHEMA_OUT;
-        } else if (options.kind === 'scatter-webgpu') {
-          if (!countWasProvided) {
-            options.count = SCATTER_WEBGPU_DEFAULT_COUNT;
-          }
-          if (!outWasProvided) {
-            options.out = SCATTER_WEBGPU_DEFAULT_OUT;
-          }
-          options.schemaOut ??= SCATTER_FAST_DEFAULT_SCHEMA_OUT;
         } else if (options.kind === 'mixed-tables') {
           if (!countWasProvided) {
             options.count = MIXED_TABLES_DEFAULT_COUNT;
@@ -199,9 +147,6 @@ function parseArgs(argv: string[]): GeneratorOptions {
         options.count = parseCount(value);
         countWasProvided = true;
         break;
-      case '--page-size':
-        options.pageSize = parsePositiveCount(value, '--page-size');
-        break;
       case '--secondary-count':
         options.secondaryCount = parseCount(value);
         break;
@@ -218,9 +163,6 @@ function parseArgs(argv: string[]): GeneratorOptions {
       case '--schema-out':
         options.schemaOut = value;
         break;
-      case '--columnar-out':
-        options.columnarOut = value;
-        break;
       default:
         throw new Error(`Unknown option: ${flag}.\n\n${USAGE}`);
     }
@@ -231,9 +173,7 @@ function parseArgs(argv: string[]): GeneratorOptions {
 
 function parseKind(value: string): DatasetKind {
   if (
-    value === 'scatter' ||
     value === 'scatter-fast' ||
-    value === 'scatter-webgpu' ||
     value === 'parallel' ||
     value === 'mixed-tables' ||
     value === 'histogram-bars'
@@ -242,16 +182,8 @@ function parseKind(value: string): DatasetKind {
   }
 
   throw new Error(
-    `--kind must be "scatter", "scatter-fast", "scatter-webgpu", "parallel", "mixed-tables", or "histogram-bars". Received: ${value}`,
+    `--kind must be "scatter-fast", "parallel", "mixed-tables", or "histogram-bars". Received: ${value}`,
   );
-}
-
-function parsePositiveCount(value: string, flag: string): number {
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new Error(`${flag} must be a positive safe integer. Received: ${value}`);
-  }
-  return parsed;
 }
 
 function parseCount(value: string): number {
@@ -442,56 +374,6 @@ function createHistogramBarColorCounts(
   );
 }
 
-function createRecord(
-  index: number,
-  count: number,
-  random: () => number,
-  idWidth: number,
-): ScatterRecord {
-  const progress = count > 1 ? index / (count - 1) : 0;
-  const t = progress * Math.PI * 28;
-  const xJitter = index === 0 || index === count - 1 ? 0 : (random() - 0.5) * 0.35;
-  const x = round(index + xJitter, 6);
-
-  const anomalyRoll = random();
-  const baseCategoryIndex = Math.floor(progress * 9 + random() * 2) % 3;
-  const category =
-    anomalyRoll > 0.985 ? SCATTER_CATEGORIES[3] : SCATTER_CATEGORIES[baseCategoryIndex];
-  const styleOffset = category === 'anomaly' ? 3 : baseCategoryIndex;
-  const styleGroup =
-    SCATTER_STYLE_GROUPS[(index * 7 + styleOffset + Math.floor(random() * 3)) % SCATTER_STYLE_GROUPS.length];
-  const pointStyle = createPointStyle(index, baseCategoryIndex, styleGroup, category === 'anomaly');
-
-  const clusterOffset = (baseCategoryIndex - 1) * 8;
-  const longTrend = (progress - 0.5) * 30;
-  const pulse = Math.sin(t * 0.17 + baseCategoryIndex) * 9;
-  const aNoise = (random() - 0.5) * 7;
-  const bNoise = (random() - 0.5) * 5;
-  const cNoise = (random() - 0.5) * 6;
-  const anomalyBoost = category === 'anomaly' ? 26 + random() * 18 : 0;
-
-  const a = Math.sin(t) * 32 + Math.cos(t * 0.23) * 12 + longTrend + clusterOffset + aNoise + anomalyBoost;
-  const b = a * 0.45 + Math.cos(t * 0.74) * 24 - longTrend * 0.2 + bNoise - anomalyBoost * 0.35;
-  const c = (a - b) * 0.35 + Math.sin(t * 1.31) * 18 + pulse + cNoise + anomalyBoost * 0.2;
-  const rotation = createPointRotation(index, a, b, c, category === 'anomaly');
-  const rangeSample = createStyleRangeSample(index, count);
-
-  return {
-    id: `pt-${String(index).padStart(idWidth, '0')}`,
-    x,
-    a: round(a, 4),
-    b: round(b, 4),
-    c: round(c, 4),
-    category,
-    styleGroup,
-    color: pointStyle.color,
-    opacity: rangeSample?.opacity ?? pointStyle.opacity,
-    rotation: rangeSample?.rotation ?? rotation,
-    size: rangeSample?.size ?? pointStyle.size,
-    shape: pointStyle.shape,
-  };
-}
-
 function createParallelRecord(
   index: number,
   count: number,
@@ -603,75 +485,6 @@ function createScatterFastSchema(): FastScatterDatasetSchema {
   };
 }
 
-const CATEGORY_COLORS = ['#2563EB', '#059669', '#D97706', '#DC2626'] as const;
-
-const STYLE_GROUP_OPACITY: Record<ScatterStyleGroup, number> = {
-  accent: 0.82,
-  default: 0.72,
-  highlight: 0.95,
-  large: 0.88,
-  'low-opacity': 0.35,
-  muted: 0.55,
-};
-
-const STYLE_GROUP_SIZE: Record<ScatterStyleGroup, number> = {
-  accent: 4,
-  default: 3,
-  highlight: 5,
-  large: 7,
-  'low-opacity': 3,
-  muted: 2.5,
-};
-
-interface PointStyle {
-  color: string;
-  opacity: number;
-  shape: ScatterShape;
-  size: number;
-}
-
-function createPointStyle(
-  index: number,
-  categoryIndex: number,
-  styleGroup: ScatterStyleGroup,
-  isAnomaly: boolean,
-): PointStyle {
-  const color = isAnomaly
-    ? CATEGORY_COLORS[3]
-    : CATEGORY_COLORS[(categoryIndex + index) % 3];
-  const opacity = clamp(
-    STYLE_GROUP_OPACITY[styleGroup] + ((index % 4) - 1) * 0.04 + (isAnomaly ? 0.08 : 0),
-    SCATTER_STYLE_LIMITS.opacity.min,
-    SCATTER_STYLE_LIMITS.opacity.max,
-  );
-  const size = clamp(
-    STYLE_GROUP_SIZE[styleGroup] + (index % 3) * 0.5 + (isAnomaly ? 1 : 0),
-    SCATTER_STYLE_LIMITS.size.min,
-    SCATTER_STYLE_LIMITS.size.max,
-  );
-  const shape = SCATTER_SHAPES[(index + categoryIndex) % SCATTER_SHAPES.length];
-
-  return {
-    color,
-    opacity: round(opacity, 2),
-    shape,
-    size: round(size, 2),
-  };
-}
-
-function createPointRotation(
-  index: number,
-  a: number,
-  b: number,
-  c: number,
-  isAnomaly: boolean,
-): number {
-  const signalAngle = (Math.atan2(b - a, c - b) * 180) / Math.PI;
-  const anomalyOffset = isAnomaly ? 37 : 0;
-
-  return round(normalizeDegrees(signalAngle + index * 11 + anomalyOffset), 1);
-}
-
 async function writeChunk(
   stream: NodeJS.WritableStream,
   chunk: string | Uint8Array,
@@ -684,11 +497,6 @@ async function writeChunk(
 async function writeDataset(options: GeneratorOptions): Promise<void> {
   const outPath = resolve(options.out);
   await mkdir(dirname(outPath), { recursive: true });
-
-  if (options.kind === 'scatter-webgpu') {
-    await writeScatterWebgpuPagedDataset(options, outPath);
-    return;
-  }
 
   if (options.kind === 'histogram-bars') {
     await writeHistogramBarsDataset(options, outPath);
@@ -706,10 +514,6 @@ async function writeDataset(options: GeneratorOptions): Promise<void> {
 
   const random = createRandom(options.seed);
   const idWidth = Math.max(6, String(Math.max(0, options.count - 1)).length);
-  const scatterFastColumnar =
-    options.kind === 'scatter-fast'
-      ? createScatterFastColumnarBuilder(options.count, idWidth)
-      : null;
   const metadata =
     options.kind === 'parallel' ? createParallelMetadata(options) : createMetadata(options);
   const stream = createWriteStream(outPath, { encoding: 'utf8' });
@@ -723,12 +527,7 @@ async function writeDataset(options: GeneratorOptions): Promise<void> {
     const record =
       options.kind === 'parallel'
         ? createParallelRecord(index, options.count, random, idWidth)
-        : options.kind === 'scatter-fast'
-          ? createScatterFastRecord(index, options.count, random, idWidth)
-          : createRecord(index, options.count, random, idWidth);
-    if (scatterFastColumnar !== null) {
-      appendScatterFastColumnarRecord(scatterFastColumnar, index, record as ScatterFastRecord);
-    }
+        : createScatterFastRecord(index, options.count, random, idWidth);
     const suffix = index === options.count - 1 ? '\n' : ',\n';
     await writeChunk(stream, `    ${JSON.stringify(record)}${suffix}`);
   }
@@ -741,52 +540,6 @@ async function writeDataset(options: GeneratorOptions): Promise<void> {
     `Wrote ${options.count} ${options.kind} records to ${outPath} using seed ${options.seed}. ` +
       'metadata.createdAt is deterministic from seed and count.',
   );
-
-  if (scatterFastColumnar !== null) {
-    await writeScatterFastColumnar(options, scatterFastColumnar);
-  }
-}
-
-async function writeScatterWebgpuPagedDataset(
-  options: GeneratorOptions,
-  manifestPath: string,
-): Promise<void> {
-  await writeScatterFastSchema(options, SCATTER_WEBGPU_SCHEMA);
-  const generator = createScatterWebgpuDatasetGenerator({
-    count: options.count,
-    pageSize: options.pageSize,
-    seed: options.seed,
-  });
-  for (let pageIndex = 0; pageIndex < generator.pageCount; pageIndex += 1) {
-    const page = generator.createNextPage();
-    if (page === null) break;
-    await writeScatterWebgpuPage(dirname(manifestPath), page);
-    console.log(
-      `Wrote WebGPU scatter page ${pageIndex + 1}/${generator.pageCount} (${page.manifest.count} records).`,
-    );
-  }
-  const manifest = generator.createManifest();
-  const stream = createWriteStream(manifestPath, { encoding: 'utf8' });
-  const done = finished(stream);
-  stream.end(`${JSON.stringify(manifest, null, 2)}\n`);
-  await done;
-  console.log(
-    `Wrote ${options.count} deterministic scatter-fast records as ${manifest.pages.length} streamed WebGPU pages to ${manifestPath}.`,
-  );
-}
-
-async function writeScatterWebgpuPage(
-  directory: string,
-  page: ScatterWebgpuGeneratedPage,
-): Promise<void> {
-  const stream = createWriteStream(resolve(directory, page.manifest.binary));
-  const done = finished(stream);
-  stream.end(new Uint8Array(page.coordinateBuffer));
-  await done;
-  const styleStream = createWriteStream(resolve(directory, page.manifest.styleBinary));
-  const stylesDone = finished(styleStream);
-  styleStream.end(new Uint8Array(page.styleBuffer));
-  await stylesDone;
 }
 
 async function writeHistogramBarsDataset(options: GeneratorOptions, outPath: string): Promise<void> {
@@ -904,135 +657,42 @@ function createMixedTableCounts(count: number, secondaryCount: number): number[]
   return [count, secondaryCount];
 }
 
-async function writeScatterFastSchema(
-  options: GeneratorOptions,
-  schema = createScatterFastSchema(),
-): Promise<void> {
+async function writeScatterFastSchema(options: GeneratorOptions): Promise<void> {
   const schemaOutPath = resolve(options.schemaOut ?? SCATTER_FAST_DEFAULT_SCHEMA_OUT);
   await mkdir(dirname(schemaOutPath), { recursive: true });
   const stream = createWriteStream(schemaOutPath, { encoding: 'utf8' });
   const finishedWriting = finished(stream);
 
-  stream.end(`${JSON.stringify(schema, null, 2)}\n`);
+  stream.end(`${JSON.stringify(createScatterFastSchema(), null, 2)}\n`);
   await finishedWriting;
 }
 
-async function writeScatterFastColumnar(
-  options: GeneratorOptions,
-  builder: ScatterFastColumnarBuilder,
-): Promise<void> {
-  const manifestPath = resolve(options.columnarOut ?? deriveColumnarManifestPath(options.out));
-  const binaryPath = manifestPath.replace(/\.json$/u, '.bin');
-  await mkdir(dirname(manifestPath), { recursive: true });
-  await mkdir(dirname(binaryPath), { recursive: true });
-
-  const chunks = createScatterFastColumnarChunks(builder);
-  const binaryStream = createWriteStream(binaryPath);
-  const finishedWriting = finished(binaryStream);
-  for (const chunk of chunks) {
-    await writeChunk(binaryStream, chunk.padding);
-    await writeChunk(binaryStream, Buffer.from(chunk.array.buffer));
-  }
-  binaryStream.end();
-  await finishedWriting;
-
-  await writeColumnarManifest(manifestPath, binaryPath, builder, chunks);
-  console.log(
-    `Wrote ${options.count} scatter-fast columnar records to ${manifestPath} and ${binaryPath}.`,
-  );
-}
-
-async function writeColumnarManifest(
-  manifestPath: string,
-  binaryPath: string,
-  builder: ScatterFastColumnarBuilder,
-  chunks: ReturnType<typeof createScatterFastColumnarChunks>,
-): Promise<void> {
-  const manifest = {
-    version: 1,
-    count: builder.x.length,
-    idPrefix: builder.idPrefix,
-    idWidth: builder.idWidth,
-    binary: basename(binaryPath),
-    timestampOriginNs: (builder.timestampOriginNs ?? 0n).toString(),
-    domains: {
-      accepted: { min: 0, max: 1 },
-      phase: { min: -0.5, max: 3.5 },
-      signalValue: calculateDomain(builder.signalValue),
-      timestampNs: {
-        min: builder.x[0] ?? 0,
-        max: builder.x[builder.x.length - 1] ?? 0,
-      },
-    },
-    columns: Object.fromEntries(
-      chunks.map((chunk) => [
-        chunk.name,
-        {
-          byteLength: chunk.array.byteLength,
-          byteOffset: chunk.byteOffset,
-          length: chunk.length,
-          type: chunk.type,
-        },
-      ]),
-    ),
-  };
-  const manifestStream = createWriteStream(manifestPath, { encoding: 'utf8' });
-  const manifestFinished = finished(manifestStream);
-  manifestStream.end(`${JSON.stringify(manifest, null, 2)}\n`);
-  await manifestFinished;
-}
-
-function calculateDomain(values: Float64Array): { max: number; min: number } {
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-
-  for (const value of values) {
-    min = Math.min(min, value);
-    max = Math.max(max, value);
-  }
-
-  return {
-    max: Number.isFinite(max) ? max : 0,
-    min: Number.isFinite(min) ? min : 0,
-  };
-}
-
-function deriveColumnarManifestPath(outPath: string): string {
-  return outPath.replace(/\.json$/u, '.columnar.json');
-}
-
-// Write only the small sidecars needed by the hosted demo. Never copy or
-// delete the developer's local benchmark datasets.
-async function writeHostedAssets(): Promise<void> {
-  const dir = resolve('apps/demo/dist/data');
-  await mkdir(dir, { recursive: true });
-  // Icons and link previews. The folder in there has the local datasets.
-  for (const file of await readdir('apps/demo/public', { withFileTypes: true })) {
-    if (file.isFile()) await copyFile(`apps/demo/public/${file.name}`, resolve(dir, '..', file.name));
-  }
+/** The small files that the demo loads: ready-made bars, and the pages that the scatter plot streams over HTTP. */
+async function writeSamples(publicDir: string): Promise<void> {
   await writeDataset({
     ...DEFAULT_OPTIONS, kind: 'histogram-bars', count: HISTOGRAM_BARS_DEFAULT_COUNT,
-    out: resolve(dir, 'histogram-bars-sample.json'),
+    out: resolve(publicDir, 'data/histogram-bars-sample.json'),
   });
-  await writeDataset({
-    ...DEFAULT_OPTIONS, kind: 'scatter-webgpu', count: 100_000, pageSize: 25_000,
-    out: resolve(dir, 'scatter-webgpu-stream.json'),
-    schemaOut: resolve(dir, 'scatter-fast-schema.json'),
-  });
-  const random = createRandom(DEMO_SAMPLES.seed);
-  const builder = createDemoColumns(DEMO_SAMPLES, random);
-  await writeColumnarManifest(
-    resolve(dir, 'scatter-fast-sample.columnar.json'),
-    'scatter-fast-sample.columnar.bin', builder, createScatterFastColumnarChunks(builder),
-  );
-  // The primary table draws exactly the same random values as the columns.
-  const secondary = createSecondaryTable(DEMO_SAMPLES, random);
-  await writeFile(resolve(dir, 'mixed-table-fixture.secondary.json'), JSON.stringify(secondary));
+  const rows = makeRows(benchmarkRowMaker, { columns: HTTP_STREAM_COLUMNS, rows: HTTP_STREAM_ROWS });
+  for (let page = 0; page < HTTP_STREAM_PAGES; page += 1) {
+    await writeFile(resolve(publicDir, `.${getHttpStreamPath(page)}`), createHttpStreamPage(rows, page));
+  }
+  console.log(`Wrote ${HTTP_STREAM_ROWS} rows in ${HTTP_STREAM_PAGES} pages for the HTTP stream.`);
+}
+
+/** The build leaves out `public`, because the test files next to the samples are large. */
+async function copyPublicFiles(target: string): Promise<void> {
+  for (const file of await readdir('apps/demo/public', { withFileTypes: true })) {
+    if (file.isFile()) await copyFile(`apps/demo/public/${file.name}`, resolve(target, file.name));
+  }
 }
 
 try {
   if (process.argv[2] === '--hosted-assets') {
-    await writeHostedAssets();
+    await copyPublicFiles('apps/demo/dist');
+    await writeSamples('apps/demo/dist');
+  } else if (process.argv[2] === '--samples') {
+    await writeSamples('apps/demo/public');
   } else {
     await writeDataset(parseArgs(process.argv.slice(2)));
   }

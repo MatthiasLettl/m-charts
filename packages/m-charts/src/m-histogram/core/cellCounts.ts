@@ -139,7 +139,7 @@ export class CellCounts {
 const canAdd = (before: RowColors | null, colors: RowColors | null): boolean => (before?.codes ?? null) !== null || (colors?.codes ?? null) === null;
 
 /** `added` only has rows after the ones of `before`, and maybe more colors. */
-function addCounts(before: BinCounts, added: BinCounts, beforeColors: RowColors | null, colors: RowColors | null): BinCounts {
+export function addCounts(before: BinCounts, added: BinCounts, beforeColors: RowColors | null, colors: RowColors | null): BinCounts {
   const colorCount = colors?.codes ? colors.palette.length : 1;
   const oldCount = beforeColors?.codes ? beforeColors.palette.length : 1;
   const { counts, firstRows, firstValues } = added;

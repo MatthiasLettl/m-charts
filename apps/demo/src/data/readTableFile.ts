@@ -44,12 +44,16 @@ export interface TableFileData extends ReadNotes {
 export type TableFileProblem =
   | 'Every row of this file has more cells than its header.'
   | 'Save the spreadsheet as CSV first. This page opens CSV and Parquet files.'
+  | 'The connection broke off before the end of the file.'
+  | 'The server does not hand out this file.'
+  | 'There is no file at this address.'
   | 'This file has no columns with numbers, dates or a few repeated values.'
   | 'This file has no rows.'
   | 'This file is empty.'
   | 'This file needs more memory than this browser has.'
   | 'This file only has nested columns.'
-  | 'This is not a CSV or Parquet file.';
+  | 'This is not a CSV or Parquet file.'
+  | 'This server does not answer, or does not let other websites read its files (CORS).';
 
 export class TableFileError extends Error {
   readonly problem: TableFileProblem;
@@ -83,23 +87,29 @@ const NO_NOTES: FileNotes = { longRows: 0, shortRows: 0, skippedLines: 0, unname
 /** What the readers found so far, and how the caller gets it. */
 class TableBuilder {
   rowCount = 0;
+  private isEnding = false;
   private shownRows = 0;
   private showing: Promise<void> | null = null;
 
   constructor(readonly columns: readonly ColumnMerge[], private readonly skipped: readonly string[], private readonly options: ReadOptions) {}
 
   /** Hands out the first rows, and again when there are several times as many. */
-  showRows(notes: FileNotes): void {
+  showRows(getNotes: () => FileNotes): void {
     const { onRows } = this.options;
-    if (onRows === undefined || this.showing !== null || this.rowCount === 0 || this.rowCount < this.shownRows * 4) return;
+    if (onRows === undefined || this.showing !== null || this.isEnding || this.rowCount === 0 || this.rowCount < this.shownRows * 4) return;
     this.shownRows = this.rowCount;
-    this.showing = this.build(notes, null, false).then(onRows, (error: unknown) => {
+    this.showing = this.build(getNotes(), null, false).then(onRows, (error: unknown) => {
       // The rest of the file can still have a column for the plots.
       if (!(error instanceof TableFileError)) throw error;
-    }).finally(() => { this.showing = null; });
+    }).finally(() => {
+      this.showing = null;
+      // Many rows may have come meanwhile, and the next ones can take long.
+      this.showRows(getNotes);
+    });
   }
 
   async finish(notes: FileNotes, totalRows: number | null): Promise<TableFileData> {
+    this.isEnding = true;
     await this.showing;
     return this.build(notes, totalRows, true);
   }
@@ -377,7 +387,7 @@ async function readRows(
       checked += 1;
       source.release(Math.min(start, part.to - 1));
       if (source.expectedSize !== null) onProgress(Math.min(1, start / source.expectedSize));
-      table.showRows(getNotes());
+      table.showRows(getNotes);
     }
     if (isFull) break;
     const isDone = source.size !== null && next >= source.size;
@@ -494,7 +504,7 @@ async function readParquet(
         column.add({ column: 0, id: doneGroups * names.length + index, reader, rowCount: end - start }, report);
       });
       table.rowCount = end;
-      table.showRows(NO_NOTES);
+      table.showRows(() => NO_NOTES);
     }
   };
   await runJobs(readers, [...names.keys()], (column, reader) => read(column, 0, groups.length, reader));
@@ -509,8 +519,19 @@ async function readParquet(
 }
 
 async function openUrl(url: URL): Promise<{ readonly size: number | null; readonly stream: ReadableStream<Uint8Array> }> {
-  const response = await fetch(url);
-  if (!response.ok || response.body === null) throw new Error(`${url.href} answered with ${response.status}.`);
+  const response = await fetch(url).catch(() => {
+    // The browser keeps the reason to itself.
+    throw new TableFileError('This server does not answer, or does not let other websites read its files (CORS).');
+  });
+  if (!response.ok || response.body === null) {
+    void response.body?.cancel();
+    throw new TableFileError(response.status === 404 || response.status === 410 ? 'There is no file at this address.' : 'The server does not hand out this file.');
+  }
+  // The page around a file, or one that says that there is none.
+  if (/^text\/html\b/iu.test(response.headers.get('content-type') ?? '')) {
+    void response.body.cancel();
+    throw new TableFileError('This is not a CSV or Parquet file.');
+  }
   const length = Number(response.headers.get('content-length') ?? NaN);
   // A compressed answer has more bytes than its header says.
   return { size: length > 0 && !response.headers.has('content-encoding') ? length : null, stream: response.body };

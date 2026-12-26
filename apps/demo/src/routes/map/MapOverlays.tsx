@@ -4,8 +4,7 @@ import type { MapColumns, MapGesturePreset, MapHoverEvent, MapPlotInstance } fro
 
 import { Button } from '../../components/ui/button.tsx';
 import { SegmentedControl, SegmentedControlItem } from '../../components/ui/segmented-control.tsx';
-import type { Flight } from '../../data/flights.ts';
-import { ALTITUDE_COLORS, MAX_ALTITUDE_METERS } from '../../data/mapDemoData.ts';
+import { ALTITUDE_COLORS, type Flight, FLIGHTS_START_MS, MAX_ALTITUDE_METERS } from '../../data/flights.ts';
 import { Tooltip, Value } from '../PlotTooltip.tsx';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getMapTexts } from '../../intl/texts/map.ts';
@@ -102,10 +101,10 @@ function FlightTooltip({ columns, flight, hover, layout }: {
 }) {
   const t = useTexts(getMapTexts);
   const read = (key: string) => columns?.y[key]?.[hover.sourcePointIndex] ?? Number.NaN;
-  const time = read('time');
+  const hour = read('hour');
   return (
     <Tooltip layout={layout} place={hover.canvasPoint} subtitle={t('{$from} to {$to}', { from: t.known(flight.from), to: t.known(flight.to) })} testId="map-tooltip" title={t('Flight {$name}', { name: flight.name })}>
-      <Value label={t('Time (UTC)')} value={Number.isFinite(time) ? new Date(time).toISOString().slice(11, 19) : t('missing')} />
+      <Value label={t('Time (UTC)')} value={Number.isFinite(hour) ? new Date(FLIGHTS_START_MS + hour * 3_600_000).toISOString().slice(11, 19) : t('missing')} />
       <Value label={t('Altitude')} value={`${t.number(Math.round(read('altitude')))} m`} />
       <Value label={t('Speed')} value={`${t.number(Math.round(read('speed')))} km/h`} />
       {flight.note === undefined ? null : <Value label={t('Note')} value={t.known(flight.note)} />}

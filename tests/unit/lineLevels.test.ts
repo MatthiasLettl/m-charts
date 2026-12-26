@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 
 import { LineLevels, NO_POSITION } from '../../packages/m-charts/src/m-line/core/lineLevels.ts';
 import {
-  appendLineRows, appendLineValues, createActiveBits, createLineRows, createLineValues, createStreamedRows, findNearPosition, findPosition, findRowPosition,
+  appendLineRows, appendLineValues, createActiveBits, createLineRows, createLineValues, createStreamedRows, findNearPosition, findPosition,
+  findRowPosition, moveLineValues,
 } from '../../packages/m-charts/src/m-line/core/lineRows.ts';
 import type { LineColumns } from '../../packages/m-charts/src/m-line/core/types.ts';
 
@@ -120,9 +121,11 @@ for (const [seriesCount, lateness] of [[1, 0], [1, 5], [7, 0], [7, 40], [300, 3]
     const columns = read(count);
     let changes = appendLineRows(rows, columns, from);
     if (changes === null) {
-      changes = appendLineRows(createStreamedRows(rows), columns, from)!;
+      const roomy = createStreamedRows(rows, count);
+      column = moveLineValues(column, rows, roomy);
+      changes = appendLineRows(roomy, columns, from)!;
       rows = changes.rows;
-      column = createLineValues(columns.y.a!, rows);
+      column = appendLineValues(column, columns.y.a!, changes);
       levels = new LineLevels(column.values, rows.size, createActiveBits(column, rows.order, undefined, 0, rows.size));
     } else {
       rows = changes.rows;

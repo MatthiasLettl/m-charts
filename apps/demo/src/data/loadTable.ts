@@ -1,6 +1,7 @@
 import type { ExplorerTable } from './explorerTable.ts';
+import { loadRows } from './loadRows.ts';
 import type { ReadLimits, ReadNotes, TableFileData, TableFileProblem } from './readTableFile.ts';
-import type { SampleId } from './sampleTables.ts';
+import { type SampleId, SAMPLES } from './sampleTables.ts';
 import { sendStream, type TableInput } from './tableSource.ts';
 import type { TableFileQuestion, TableFileReply } from './tableFile.worker.ts';
 
@@ -8,7 +9,8 @@ const DAMAGED = 'This file could not be read. It may be damaged or use an unusua
 
 /** A table from a file, and what the page tells about reading it. */
 export interface FileTable extends ExplorerTable, ReadNotes {
-  readonly fileSize: number;
+  /** Where it came from, or the size of a file of the visitor. */
+  readonly origin: { readonly host: string } | { readonly size: number };
   /** Null when the file goes on after the rows shown. */
   readonly totalRows: number | null;
 }
@@ -32,9 +34,9 @@ function ask<T>(
   }).finally(() => worker.terminate());
 }
 
-export function loadSampleTable(id: SampleId, count: number, signal: AbortSignal): Promise<ExplorerTable> {
-  const worker = new Worker(new URL('./sampleTable.worker.ts', import.meta.url), { type: 'module' });
-  return ask(worker, { count, id }, signal, (table) => table as ExplorerTable);
+export async function loadSampleTable(id: SampleId, count: number, signal: AbortSignal): Promise<ExplorerTable> {
+  const { describe, getRequest, maker } = SAMPLES[id];
+  return describe(await loadRows(maker, getRequest(count), signal));
 }
 
 /** Phones and computers with few cores or without a GPU start with fewer rows. */
@@ -103,7 +105,34 @@ export function loadTableData(
 }
 
 export async function loadTableFile(file: File, signal: AbortSignal, onProgress: (share: number) => void): Promise<FileTable> {
-  return { ...await loadTableData(file, signal, { onProgress }), fileSize: file.size, name: file.name, rowsLabel: 'rows' };
+  return { ...await loadTableData(file, signal, { onProgress }), name: file.name, origin: { size: file.size }, rowsLabel: 'rows' };
+}
+
+/** Reads a file from a server. `onRows` gets the first rows long before the end of a large one. */
+export async function loadTableAddress(
+  address: URL, signal: AbortSignal, onProgress: (share: number) => void, onRows: (table: FileTable) => void,
+): Promise<FileTable> {
+  const about = { name: nameAddress(address), origin: { host: address.host }, rowsLabel: 'rows' };
+  const data = await loadTableData(address, signal, { onProgress, onRows: (rows) => { if (!signal.aborted) onRows({ ...rows, ...about }); } });
+  return { ...data, ...about };
+}
+
+/** The last part of the path, as a download would be called. */
+export function nameAddress({ host, pathname }: URL): string {
+  const name = pathname.split('/').filter((part) => part !== '').at(-1);
+  if (name === undefined) return host;
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
+/** The address of a file on a server, or null for other texts. */
+export function parseAddress(text: string | null): URL | null {
+  if (text === null || !URL.canParse(text)) return null;
+  const address = new URL(text);
+  return /^https?:$/u.test(address.protocol) ? address : null;
 }
 
 /** The page shows the problem in the language of the visitor. */

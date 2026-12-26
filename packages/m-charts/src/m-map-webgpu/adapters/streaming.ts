@@ -5,7 +5,7 @@ import {
 } from '../../plot-engine/core/streamingViewport.js';
 import { getMapLayerKeys } from '../../m-map/core/spec.js';
 import type { MapBounds, MapColumns, MapPlotSpec } from '../../m-map/core/types.js';
-import { calculateMapDomain } from '../../m-map/core/viewport.js';
+import { extendMapDomain } from '../../m-map/core/viewport.js';
 import { getMapInternals } from '../../m-map/engine/createMapEngine.js';
 import type { MapPlotInstance } from '../../m-map/engine/types.js';
 import type { XyPlotSpec } from '../../xy-plot/core/types.js';
@@ -99,7 +99,7 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
 
   let bounds: MapBounds | null = dataSource.domain ?? null;
   const extendBounds = (columns: MapColumns) => {
-    if (dataSource.domain === undefined) bounds = mergeMapBounds(bounds, calculateMapDomain(columns, spec));
+    if (dataSource.domain === undefined) bounds = extendMapDomain(bounds, columns, spec);
   };
   let plot: T;
   let storage: XyStreamStorage;
@@ -226,18 +226,3 @@ function readRotation(batch: XyStreamBatch): XyStreamBatch {
 
 const equalMapBounds = (left: MapBounds, right: MapBounds) =>
   left.altitude === right.altitude && left.x.min === right.x.min && left.x.max === right.x.max && left.y.min === right.y.min && left.y.max === right.y.max;
-
-/** Longitudes form a circle, so the second area moves to where both together stay smallest. */
-function mergeMapBounds(left: MapBounds | null, right: MapBounds | null): MapBounds | null {
-  if (left === null || right === null) return left ?? right;
-  const altitude = Math.max(left.altitude ?? 0, right.altitude ?? 0);
-  const shared = { ...(altitude > 0 && { altitude }), y: mergeRange(left.y, right.y) };
-  const [x] = [0, -360, 360]
-    .map((shift) => ({ max: Math.max(left.x.max, right.x.max + shift), min: Math.min(left.x.min, right.x.min + shift) }))
-    .sort((first, second) => first.max - first.min - (second.max - second.min));
-  if (x!.max - x!.min >= 360) return { ...shared, x: { max: 180, min: -180 } };
-  const offset = x!.min < -180 ? 360 : x!.min >= 180 ? -360 : 0;
-  return { ...shared, x: { max: x!.max + offset, min: x!.min + offset } };
-}
-
-const mergeRange = (left: MapBounds['y'], right: MapBounds['y']) => ({ max: Math.max(left.max, right.max), min: Math.min(left.min, right.min) });

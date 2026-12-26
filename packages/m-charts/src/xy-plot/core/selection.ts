@@ -1,5 +1,5 @@
 import { BLOCK_ROWS, createBlockReader, createRangeTest, createShapeSearch, runBlocks } from '../../client-data-view/core/columnScan.js';
-import { combineRowMasks, countRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { resolveRowId } from './sourceSelection.js';
 import {
   classifyPolygonCell, createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE,
@@ -89,8 +89,7 @@ export function estimateXySelectionCandidateCount(
 
   const { max, min } = limitRange(bounds.x);
   const rows = new Uint32Array(rowMaskLength(columns.x.length));
-  runBlocks(createRangeTest(createBlockReader(columns.x), min, max), 0, columns.x.length, rows);
-  return countRowMask(rows);
+  return runBlocks(createRangeTest(createBlockReader(columns.x), min, max), 0, columns.x.length, rows);
 }
 
 export function selectXySourceIndicesInPolygon(

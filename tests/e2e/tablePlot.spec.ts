@@ -660,6 +660,15 @@ test('a stream appends rows and follows them until somebody scrolls', async ({ p
   await call(page, 'close');
 });
 
+test('the overview of a stream shows the same as that of all its rows', async ({ page }) => {
+  for (const sort of [[], [{ columnId: 'value', direction: 'descending' }]]) {
+    const { colors, different } = await call(page, 'streamOverview', sort);
+    expect(colors).toBeGreaterThan(20);
+    expect(different).toBe(0);
+    await call(page, 'close');
+  }
+});
+
 test('a table leaves nothing behind', async ({ page }) => {
   const before = await call(page, 'leftovers');
   await call(page, 'open', { extras: true });

@@ -12,6 +12,8 @@ const MAX_RUNS = 48;
 /** New rows of a stream stay unsorted up to this share of the table. */
 const MAX_TAIL_SHARE = 0.25;
 const MIN_TAIL = 65_536;
+/** So many new rows at once start with an even sample of them. */
+const MIN_SAMPLED_TAIL = 65_536;
 /** Up to this size later rows are always drawn above earlier ones. Every frame has room for all of them. */
 const MAX_TABLE_ORDER = 100_000;
 /** The order of more rows takes too long for one frame. */
@@ -44,6 +46,14 @@ interface RowFlags {
   readonly active: Uint8Array;
   /** One bit per position. */
   readonly buffer: MapBuffer;
+}
+
+/** Positions of new rows, which have no place between the sorted ones yet. */
+interface TailPart {
+  readonly end: number;
+  /** Whether every beginning of the part is an even sample of it. */
+  readonly isSampled: boolean;
+  readonly start: number;
 }
 
 /** Rows to draw in some areas. */
@@ -85,6 +95,8 @@ type RowVisitor = (row: number) => void;
  * that needs more than that finishes the order at once.
  */
 export class PointOrder {
+  /** Another object as soon as other rows show. It stays the same when they only get another position. */
+  contents: object = {};
   /** Changes when rows get another position in the order, also when it takes the place of a sample. */
   version = 0;
   private blocks: Blocks = new Uint32Array(0);
@@ -103,6 +115,8 @@ export class PointOrder {
   /** Where each finer sample starts. */
   private starts: readonly number[] = [];
   private steps: Generator<undefined, void> | null = null;
+  /** The rows behind the sorted ones. */
+  private tail: readonly TailPart[] = [];
   /** Orders of the few rows that a mask lets through, or null when there are too many of them. */
   private sparseOrders = new WeakMap<RowMask, PointOrder | null>();
   private readonly values: MapRowValues;
@@ -211,6 +225,7 @@ export class PointOrder {
     }
     this.mask = mask;
     this.draft = null;
+    this.contents = {};
   }
 
   /** The ends of strokes that use this order. Their blocks belong to its work. */
@@ -224,7 +239,7 @@ export class PointOrder {
       this.extend(encodePositions(columns.x, columns.y, { previous: this.known, start: this.known.count }), mask);
     } else {
       this.columns = columns;
-      this.setMask(mask);
+      this.setMask(mask, true);
     }
     this.hash = null;
   }
@@ -307,7 +322,8 @@ export class PointOrder {
 
   /** How often a sample leaves out every second row to stay below a budget. */
   private getSteps(count: number, budget: number): number {
-    return Math.min(this.starts.length - 1, getSteps(count, budget));
+    const mostSteps = this.tail.some(({ isSampled }) => isSampled) ? getSampleSteps(this.count) : this.starts.length - 1;
+    return Math.min(mostSteps, getSteps(count, budget));
   }
 
   /**
@@ -319,9 +335,9 @@ export class PointOrder {
     const { count: length, starts } = this;
     const last = starts.length - 1;
     const sorted = starts[last]!;
-    // Rows of a stream are not part of a sample yet.
-    const ranges: (readonly [number, number])[] = [[sorted, length]];
-    for (let level = 0; level <= last - steps; level += 1) ranges.unshift([starts[level - 1] ?? 0, starts[level]!]);
+    const ranges: (readonly [number, number])[] = steps === 0 ? [[sorted, length]]
+      : this.tail.map(({ end, isSampled, start }) => [start, isSampled ? start + Math.ceil((end - start) / 2 ** steps) : end]);
+    for (let level = 0; level <= Math.max(0, last - steps); level += 1) ranges.unshift([starts[level - 1] ?? 0, starts[level]!]);
     for (let gap = 1; ; gap *= 4) {
       const runs: number[] = [];
       for (const [start, end] of ranges) {
@@ -335,7 +351,7 @@ export class PointOrder {
           else runs.push(from, to - from);
         }
       }
-      if (runs.length <= MAX_RUNS * 2) return runs;
+      if (runs.length <= Math.max(MAX_RUNS, ranges.length) * 2) return runs;
     }
   }
 
@@ -418,17 +434,30 @@ export class PointOrder {
       }
       this.version += 1;
       for (const [ends, blocks] of endBlocks) this.endBlocks.set(ends, { blocks, length: sorted.length, version: this.version });
-      this.isSorted = true;
       this.draft = null;
-      this.forgetMasks();
-      this.blocks = sorted.blocks;
-      this.count = this.values.length = sorted.length;
-      this.rows = sorted.order;
       this.starts = sorted.starts;
+      if (this.isSorted) this.replaceRows(sorted);
+      else {
+        this.isSorted = true;
+        this.blocks = sorted.blocks;
+        this.count = this.values.length = sorted.length;
+        this.rows = sorted.order;
+        this.addRows(known.count);
+      }
+      this.forgetMasks();
       touchMapBuffer(this.values);
-      this.addRows(known.count);
       yield;
     } while (this.hasLongTail());
+  }
+
+  /** The rows behind the sorted ones keep their positions, since a new order has as many rows as the old one had until then. */
+  private replaceRows({ blocks, length, order }: SampledOrder): void {
+    this.rows.set(order.subarray(0, length));
+    this.blocks.set(blocks);
+    this.tail = this.tail.flatMap((part) => (part.end <= length ? [] : [{ ...part, start: Math.max(part.start, length) }]));
+    // This block can also have rows from behind.
+    const start = length - length % BLOCK_ROWS;
+    if (start < length) fillBlocks(this.blocks, this.known, this.rows, start, Math.min(this.count, start + BLOCK_ROWS));
   }
 
   /** After rows got another position. */
@@ -462,6 +491,7 @@ export class PointOrder {
       sparse.count = sparse.values.length = length;
       sparse.rows = own;
       sparse.starts = ownStarts.slice(0, -1);
+      sparse.tail = [{ end: length, isSampled: false, start: sparse.starts.at(-1)! }];
     }
     this.sparseOrders.set(mask, sparse);
     return sparse;
@@ -474,7 +504,7 @@ export class PointOrder {
 
   /** Puts the rows from `start` on behind the other ones. */
   private addRows(start: number): void {
-    const { count, valid, x } = this.known;
+    const { count, x } = this.known;
     if (start === count) return;
     this.forgetMasks();
     const last = this.count;
@@ -483,9 +513,40 @@ export class PointOrder {
       rows.set(this.rows);
       this.rows = rows;
     }
-    for (let row = start; row < count; row += 1) if (hasPosition(valid, row)) this.rows[this.count++] = row;
+    const isSampled = count - start >= MIN_SAMPLED_TAIL && count > MAX_TABLE_ORDER;
+    if (isSampled) {
+      // Rows that follow each other are often close to each other as well, so whole blocks of them change places.
+      const blocks = Math.ceil((count - start) / BLOCK_ROWS);
+      const step = getSpreadStep(blocks);
+      for (let index = 0, block = 0; index < blocks; index += 1, block = (block + step) % blocks) {
+        this.listRows(start + block * BLOCK_ROWS, Math.min(count, start + (block + 1) * BLOCK_ROWS));
+      }
+    } else this.listRows(start, count);
+    const before = this.tail.at(-1);
+    this.tail = !isSampled && before?.isSampled === false ? [...this.tail.slice(0, -1), { ...before, end: this.count }]
+      : [...this.tail, { end: this.count, isSampled, start: last }];
     this.values.length = this.count;
-    this.blocks = createBlocks(this.known, this.rows, this.count, { previous: this.blocks.subarray(0, Math.floor(last / BLOCK_ROWS) * 4) });
+    this.addBlocks(last);
+  }
+
+  private listRows(start: number, end: number): void {
+    const { known: { valid }, rows } = this;
+    let { count } = this;
+    for (let row = start; row < end; row += 1) if (hasPosition(valid, row)) rows[count++] = row;
+    this.count = count;
+  }
+
+  /** Measures the blocks from a position on, in memory with room for the ones that follow. */
+  private addBlocks(position: number): void {
+    const length = Math.ceil(this.count / BLOCK_ROWS) * 4;
+    let { buffer } = this.blocks;
+    if (buffer.byteLength < length * 4) {
+      const blocks = new Uint32Array(Math.ceil(this.rows.length / BLOCK_ROWS) * 4);
+      blocks.set(this.blocks);
+      ({ buffer } = blocks);
+    }
+    this.blocks = new Uint32Array(buffer, 0, length);
+    fillBlocks(this.blocks, this.known, this.rows, position - position % BLOCK_ROWS, this.count);
   }
 
   private findEndBlocks(ends: MapPositions) {
@@ -566,6 +627,14 @@ export class PointOrder {
     }
     return { active, buffer: createMapBuffer(words) };
   }
+}
+
+/** Steps of this size from place to place visit all of them, and spread evenly from the start. */
+function getSpreadStep(places: number): number {
+  const getDivisor = (left: number, right: number): number => (right === 0 ? left : getDivisor(right, left % right));
+  let step = Math.max(1, Math.round(places * 0.618));
+  while (getDivisor(places, step) !== 1) step += 1;
+  return step;
 }
 
 const getSteps = (count: number, budget: number): number => Math.max(0, Math.ceil(Math.log2(count / budget)));

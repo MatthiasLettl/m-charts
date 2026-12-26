@@ -229,6 +229,7 @@ await assert.rejects(readTableFile(new ReadableStream({
     requests.push(range ?? 'all');
     const parts = /^bytes=(\d+)-(\d*)$/u.exec(range ?? '');
     if (url === '/missing') response.writeHead(404).end();
+    else if (url === '/page') response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html>');
     else if (url === '/whole' || parts === null) response.writeHead(200, { 'content-length': bytes.length }).end(bytes);
     else {
       const [from, to] = [Number(parts[1]), parts[2] === '' ? bytes.length - 1 : Math.min(bytes.length - 1, Number(parts[2]))];
@@ -241,7 +242,9 @@ await assert.rejects(readTableFile(new ReadableStream({
     assert.deepEqual(await read(new URL(`http://127.0.0.1:${port}/parts`), LIMITS, options()), whole);
     assert.ok(requests.length > 10);
     assert.deepEqual(await read(new URL(`http://127.0.0.1:${port}/whole`), LIMITS, options()), whole);
-    await assert.rejects(readTableFile(new URL(`http://127.0.0.1:${port}/missing`), LIMITS), /404/u);
+    await assert.rejects(readTableFile(new URL(`http://127.0.0.1:${port}/missing`), LIMITS), /no file at this address/u);
+    await assert.rejects(readTableFile(new URL(`http://127.0.0.1:${port}/page`), LIMITS), /not a CSV or Parquet file/u);
+    await assert.rejects(readTableFile(new URL('http://127.0.0.1:1/'), LIMITS), /does not answer/u);
   } finally {
     server.closeAllConnections();
     server.close();

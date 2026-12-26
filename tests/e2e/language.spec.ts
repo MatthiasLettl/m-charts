@@ -61,12 +61,12 @@ test('the pages are English until the visitor picks German, and links keep the c
 
 for (const [name, path, texts, axis] of [
   ['explorer', '/explorer?renderer=webgl2&points=5000', getExplorerTexts, ['Distance (km)', 'Strecke (km)']],
-  ['scatter plot', '/m-scatter?renderer=webgl2&points=10000&webgpuData=http', getScatterTexts, ['Process phase', 'Prozessphase']],
+  ['scatter plot', '/m-scatter?renderer=webgl2&points=10000', getScatterTexts, ['Process phase', 'Prozessphase']],
   ['line chart', '/m-line?renderer=webgl2&points=10000', getLineTexts, null],
   ['map', '/m-map?renderer=webgl2&points=10000', getMapTexts, null],
-  ['histogram', '/m-histogram?renderer=webgl2&points=10000&webgpuData=http', getHistogramTexts, ['Process phase', 'Prozessphase']],
+  ['histogram', '/m-histogram?renderer=webgl2&points=10000', getHistogramTexts, ['Process phase', 'Prozessphase']],
   ['table', '/m-table?points=1000000', getTableTexts, null],
-  ['parallel coordinates', '/m-parallel?renderer=webgl2&points=10000&webgpuData=http', getParallelTexts, ['Process phase', 'Prozessphase']],
+  ['parallel coordinates', '/m-parallel?renderer=webgl2&points=10000', getParallelTexts, ['Process phase', 'Prozessphase']],
 ] as const) {
   test(`switching the language of the ${name} keeps the chart and its view`, async ({ page }) => {
     await page.setViewportSize({ height: 900, width: 1280 });
@@ -112,7 +112,7 @@ for (const [name, path, texts, axis] of [
 }
 
 test('the histogram keeps its selection in the language menu, and the language in later zooms', async ({ page }) => {
-  await page.goto('/m-histogram?renderer=webgl2&points=10000&webgpuData=http');
+  await page.goto('/m-histogram?renderer=webgl2&points=10000');
   await expect(page.getByTestId('histogram-fast-route-host')).toHaveAttribute('data-render-state', 'ready');
   const frame = (await page.locator('.histogram-fast-overlay-plot-frame').last().boundingBox())!;
   const drag = async (button: 'left' | 'right') => {

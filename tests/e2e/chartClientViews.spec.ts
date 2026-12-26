@@ -3,6 +3,7 @@ import { test, expect, type Page, type Locator } from '@playwright/test';
 import type { ParallelWebgpuPlotInstance, ParallelBuffers } from '../../packages/m-charts/src/m-parallel-webgpu/index.ts';
 import type { HistogramWebgpuPlotInstance, HistogramColumns } from '../../packages/m-charts/src/m-histogram-webgpu/index.ts';
 import type { ClientDataView } from '../../packages/m-charts/src/client-data-view/index.ts';
+import { countRowTasks, readRowTasks } from './rowTasks.ts';
 import { chooseTheme } from './theme.ts';
 
 declare global {
@@ -183,7 +184,7 @@ test('resident demo pipelines: filters, transforms, styles, state import and the
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
-  // Histogram generates the shared local dataset; parallel then reads it.
+  await countRowTasks(page);
   for (const chart of ['histogram', 'parallel']) {
     await page.goto(`/m-${chart}-webgpu?points=1000000&theme=light`);
     const panel = page.getByTestId('client-view-panel');
@@ -193,11 +194,8 @@ test('resident demo pipelines: filters, transforms, styles, state import and the
     await expect(panel.getByTestId('client-view-visible-count')).toHaveText('1,000,000');
     const canvas = page.locator(chart === 'histogram' ? '.histogram-fast-webgpu-canvas' : '.parallel-fast-webgpu-canvas-base');
     const baseline = await canvas.screenshot();
-    let requests = 0;
-    const requestListener = (request: import('@playwright/test').Request) => {
-      if (/\/data\/|\/api\//u.test(request.url())) requests += 1;
-    };
-    page.on('request', requestListener);
+    const tasks = await readRowTasks(page);
+    expect(tasks).toBeGreaterThan(0);
     await panel.getByTestId('client-filter-category').click();
     await expectPipeline(panel.getByTestId('client-view-visible-count')).toHaveText('400,000');
     await panel.getByText('Transformations', { exact: true }).click();
@@ -220,8 +218,7 @@ test('resident demo pipelines: filters, transforms, styles, state import and the
     await panel.getByRole('button', { name: 'Import state', exact: true }).click();
     await expectPipeline(panel.getByTestId('client-view-visible-count')).toHaveText('400,000');
     await panel.getByTestId('client-view-reset').click();
-    expect(requests).toBe(0);
-    page.off('request', requestListener);
+    expect(await readRowTasks(page)).toBe(tasks);
     await expect(page.getByText('Preparing parallel plot', { exact: true })).toHaveCount(0);
   }
   expect(errors).toEqual([]);

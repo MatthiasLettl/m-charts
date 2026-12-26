@@ -1,5 +1,5 @@
 import type { ServerResponse } from 'node:http';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Connect, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
@@ -12,7 +12,7 @@ export default defineConfig({
   build: { copyPublicDir: process.env.VITE_BROWSER_FIXTURES !== '1', license: { fileName: 'licenses.md' } },
   // They load with the first Parquet file or map. Finding them only then would reload the page in development.
   optimizeDeps: { include: ['hyparquet', 'hyparquet-compressors', 'maplibre-gl'] },
-  plugins: [react(), tailwindcss(), webgpuServerStreamDevelopmentPlugin(), staticPagesPlugin()],
+  plugins: [isolationPlugin(), react(), tailwindcss(), webgpuServerStreamDevelopmentPlugin(), staticPagesPlugin()],
   resolve: {
     alias: {
       '@matthiaslettl/m-charts/plots': new URL('../../packages/m-charts/src/plots/index.ts', import.meta.url).pathname,
@@ -32,6 +32,23 @@ export default defineConfig({
     },
   },
 });
+
+/**
+ * The workers of a page may only share memory when nothing from another origin gets in without its consent.
+ * `vercel.json` sends the same headers, and neither sends them with the documentation.
+ */
+function isolationPlugin(): Plugin {
+  const isolate = ({ middlewares }: { readonly middlewares: Connect.Server }) => {
+    middlewares.use((request, response, next) => {
+      if (!/^\/docs(?:[/?]|$)/u.test(request.url ?? '/')) {
+        response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+        response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      }
+      next();
+    });
+  };
+  return { name: 'm-charts-isolation', configurePreviewServer: isolate, configureServer: isolate };
+}
 
 function staticPagesPlugin(): Plugin {
   return {

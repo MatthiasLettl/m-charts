@@ -144,6 +144,11 @@ export class HistogramRows {
     }
   }
 
+  /** The same while a stream adds rows, as far as views need it. */
+  *workOnParts(): RowWork<void> {
+    for (const { rows } of this.numbers.values()) yield* rows.prepareParts();
+  }
+
   countOrderedRows(): number {
     return [...this.numbers.values()].reduce((count, { rows }) => count + rows.countOrderedRows(), 0);
   }

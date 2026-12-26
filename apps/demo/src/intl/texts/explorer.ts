@@ -24,6 +24,12 @@ export const getExplorerTexts = createTexts({
   'Open another file': 'Andere Datei öffnen',
   'CSV or Parquet. The file stays in this browser.': 'CSV oder Parquet. Die Datei bleibt in diesem Browser.',
   'CSV or Parquet file': 'CSV- oder Parquet-Datei',
+  'Open from a server': 'Von einem Server öffnen',
+  'Address of a CSV or Parquet file': 'Adresse einer CSV- oder Parquet-Datei',
+  'Open': 'Öffnen',
+  'The first rows appear while the rest is on its way. The file comes straight from its server, which has to allow other websites (CORS).':
+    'Die ersten Zeilen erscheinen, während der Rest noch lädt. Die Datei kommt direkt von ihrem Server. Er muss andere Websites zulassen (CORS).',
+  'Please enter an address with https://': 'Bitte gib eine Adresse mit https:// ein',
   'Drop a CSV or Parquet file': 'CSV- oder Parquet-Datei hier ablegen',
   'It stays in this browser.': 'Sie bleibt in diesem Browser.',
   'Reading {$name}…': '{$name} wird gelesen …',
@@ -45,6 +51,11 @@ export const getExplorerTexts = createTexts({
   'This is not a CSV or Parquet file.': 'Das ist keine CSV- oder Parquet-Datei.',
   'This file only has nested columns.': 'Diese Datei hat nur verschachtelte Spalten.',
   'This file is empty.': 'Diese Datei ist leer.',
+  'There is no file at this address.': 'Unter dieser Adresse gibt es keine Datei.',
+  'The server does not hand out this file.': 'Der Server gibt diese Datei nicht heraus.',
+  'This server does not answer, or does not let other websites read its files (CORS).':
+    'Dieser Server antwortet nicht oder lässt andere Websites seine Dateien nicht lesen (CORS).',
+  'The connection broke off before the end of the file.': 'Die Verbindung brach vor dem Ende der Datei ab.',
   'Save the spreadsheet as CSV first. This page opens CSV and Parquet files.': 'Speichere die Tabelle zuerst als CSV. Diese Seite öffnet CSV- und Parquet-Dateien.',
 
   'rows': 'Zeilen',
@@ -52,6 +63,7 @@ export const getExplorerTexts = createTexts({
   'Column {$number}': 'Spalte {$number}',
   '({$count} others)': '({$count} weitere)',
   '({$size}) stays in this browser.': '({$size}) bleibt in diesem Browser.',
+  'from {$host}.': 'von {$host}.',
   'Shows the first {$shown :number} rows.': 'Zeigt die ersten {$shown :number} Zeilen.',
   'Shows the first {$shown :number} of {$total :number} rows.': 'Zeigt die ersten {$shown :number} von {$total :number} Zeilen.',
   'Left out, because the charts need numbers, dates or a few repeated values: {$names}.':
