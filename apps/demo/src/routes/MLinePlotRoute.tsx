@@ -10,13 +10,13 @@ import { ClientViewControls } from '../components/ClientViewControls.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { formatTick } from '../data/explorerTable.ts';
 import { createTurbineBatches, loadServerSource, loadTurbineColumns } from '../data/lineDemoData.ts';
-import { SCATTER_WEBGPU_DEMO_POINT_COUNTS } from '../data/scatterWebgpuDatasetStore.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
 import { createTurbineSpec, createTurbineViewport, FLEET_SIZE, TIME_FORMAT, TURBINE_FORMATS } from '../data/windTurbines.ts';
-import { createDemoAsyncEvaluator, demoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
+import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { parseStreamKind } from '../state/demoRouteMeta.ts';
+import { getDemoSizes, parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
 import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { getLineTheme } from '../theme/plotTheme.ts';
@@ -92,24 +92,15 @@ const FLEET_ITEMS = [
 ] as const;
 
 interface Request { readonly rows: number; readonly streamKind: StreamKind; readonly turbines: number }
-type Data = { readonly columns: LineColumns; readonly request: Request } | null;
+type Data = { readonly columns: LineColumns; readonly fields: DemoClientFields; readonly request: Request } | null;
 interface Mounted { readonly plot: LinePlotInstance; readonly renderer: ResolvedDemoRenderer }
 
 function readRequest(params: URLSearchParams): Request {
-  const points = Number(params.get('points'));
   return {
-    rows: (SCATTER_WEBGPU_DEMO_POINT_COUNTS as readonly number[]).includes(points) ? points : SCATTER_WEBGPU_DEMO_POINT_COUNTS[0],
+    rows: parseDemoRows(params),
     streamKind: parseStreamKind(params),
     turbines: params.get('turbines') === String(FLEET_SIZE) ? FLEET_SIZE : 1,
   };
-}
-
-/** Another dataset is another page. The look and the theme stay. */
-function openRequest(change: (params: URLSearchParams) => void) {
-  const next = new URL(window.location.href);
-  for (const key of [...next.searchParams.keys()]) if (key === 'x' || key === 'subplot' || key.startsWith('y.')) next.searchParams.delete(key);
-  change(next.searchParams);
-  window.location.assign(next.href);
 }
 
 function createSpec(t: LineTexts, { turbines }: Request, themeMode: ThemeMode, hidden: ReadonlySet<string>): LinePlotSpec {
@@ -123,12 +114,19 @@ const toPlotLook = ({ area, connectGaps, opacity, width }: LineLook) => ({
 
 export function MLinePlotRoute() {
   const t = useTexts(getLineTexts);
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
   const [request] = useState(() => readRequest(searchParams));
   const { rows, streamKind, turbines } = request;
   const isServerStream = streamKind === 'function';
+  /** Other rows start the page anew, see `DataPage`. The look and the theme stay. */
+  const openRequest = (change: (params: URLSearchParams) => void) => {
+    const next = new URLSearchParams(window.location.search);
+    for (const key of [...next.keys()]) if (key === 'x' || key === 'subplot' || key.startsWith('y.')) next.delete(key);
+    change(next);
+    setSearchParams(next);
+  };
 
   const hostRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<LineZoom | null>(null);
@@ -161,8 +159,8 @@ export function MLinePlotRoute() {
   useEffect(() => {
     if (streamKind !== null) return;
     const loading = new AbortController();
-    loadTurbineColumns({ rows, turbines }, loading.signal).then((columns) => {
-      if (!loading.signal.aborted) setData({ columns, request });
+    Promise.all([loadTurbineColumns({ rows, turbines }, loading.signal), loadDemoClientFields(rows, loading.signal)]).then(([columns, fields]) => {
+      if (!loading.signal.aborted) setData({ columns, fields, request });
     }, (error: unknown) => {
       if (!loading.signal.aborted) setState({ message: String(error), status: 'error' });
     });
@@ -170,11 +168,9 @@ export function MLinePlotRoute() {
   }, [request, rows, streamKind, turbines]);
 
   const columns = data?.columns;
-  const clientView = useMemo(() => (columns === undefined ? undefined : {
-    view: createLineClientDataView({
-      asyncEvaluator: createDemoAsyncEvaluator(), columns, datasetKey: 'line-demo', fields: demoClientFields(columns.ids.length),
-    }),
-  }), [columns]);
+  const clientView = useMemo(() => (data === null ? undefined : {
+    view: createLineClientDataView({ ...data, asyncEvaluator: createDemoAsyncEvaluator(), datasetKey: 'line-demo' }),
+  }), [data]);
   useDisposeClientView(clientView?.view);
 
   useEffect(() => {
@@ -420,8 +416,8 @@ export function MLinePlotRoute() {
               {isServerStream ? <p className="compact-note">{t('The stream that also feeds the scatter plot. It has 5,000 records.')}</p> : (
                 <Choice
                   label={t('Rows')}
-                  onChange={(value) => openRequest((params) => params.set('points', value))}
-                  options={SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((count) => [String(count), t.compact(count)])}
+                  onChange={(value) => openRequest((params) => params.set(ROWS_PARAM, value))}
+                  options={getDemoSizes().map((count) => [String(count), t.compact(count)])}
                   testId="line-rows"
                   value={String(rows)}
                 />

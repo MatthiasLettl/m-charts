@@ -19,7 +19,7 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'line' | 'his
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
-    // Exercise the same controls on SwiftShader with a small HTTP prefix.
+    // Exercise the same controls on SwiftShader with few rows.
     // The hardware suite always runs a million records on each renderer.
     const rows = hardware || chart === 'histogram' || chart === 'line' ? 1_000_000 : 1000;
     const formatted = rows.toLocaleString('en-US');
@@ -32,13 +32,9 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'line' | 'his
       await expect(labels.first()).toBeVisible();
       // Keep count labels compact on the signal axis below and above 10K.
       expect((await labels.allTextContents()).some((label) => /\d,\d{3}/u.test(label))).toBe(false);
-    } else {
-      await page.route('**/data/scatter-webgpu-10m.json', (route) =>
-        route.fulfill({ path: 'apps/demo/public/data/scatter-webgpu-stream.json' }));
     }
-    const query = 'points=' + rows + (hardware ? '' : '&webgpuData=http');
-    if (chart === 'parallel') await page.goto(`/m-parallel?renderer=${renderer}&${query}&__e2eParallelFastBrushHook=1`);
-    if (chart === 'scatter') await page.goto(`/m-scatter?renderer=${renderer}&${query}`);
+    if (chart === 'parallel') await page.goto(`/m-parallel?renderer=${renderer}&points=${rows}&__e2eParallelFastBrushHook=1`);
+    if (chart === 'scatter') await page.goto(`/m-scatter?renderer=${renderer}&points=${rows}`);
     const panel = page.getByTestId(chart === 'scatter' ? 'scatter-client-view-panel' : 'client-view-panel');
     await expect(panel).toBeVisible({ timeout: 60_000 });
     await openClientPipeline(panel);

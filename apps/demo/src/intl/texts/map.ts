@@ -51,7 +51,7 @@ export const getMapTexts = createTexts({
   'The map did not load. The data shows without it.': 'Die Karte wurde nicht geladen. Die Daten siehst du trotzdem.',
   'The map could not start.': 'Die Karte konnte nicht starten.',
   'One day of flights': 'Flüge eines Tages',
-  'Made-up flights between real airports, one position about every half minute.':
+  'Made-up flights between real airports, one position about every half minute or more often.':
     'Erfundene Flüge zwischen echten Flughäfen, etwa alle halbe Minute eine Position.',
   'Map': 'Karte',
   'Basemap': 'Kartenhintergrund',

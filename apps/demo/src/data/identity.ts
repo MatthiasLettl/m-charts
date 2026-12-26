@@ -80,8 +80,10 @@ export function createLazyIndexedArray<T>(
 ): readonly T[] {
   const normalizedLength = Math.max(0, Math.floor(length));
 
-  return new Proxy(new Array<T>(normalizedLength), {
+  // An array that really has this length can reserve memory for every entry.
+  return new Proxy<T[]>([], {
     get(target, property, receiver) {
+      if (property === 'length') return normalizedLength;
       if (typeof property === 'string' && isArrayIndex(property, normalizedLength)) {
         return getValue(Number(property));
       }

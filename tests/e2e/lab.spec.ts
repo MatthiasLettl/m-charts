@@ -585,6 +585,8 @@ test('the globe comes back to its size while it turns, and a double click comes 
 });
 
 test('the lab opens every experiment without a network, once it runs', async ({ context, page }) => {
+  const [galaxy, ...others] = EXPERIMENTS;
+  const all = [galaxy, ['billion', /star/u], ...others] as const;
   const loaded = new Set<string>();
   let latest = 0;
   page.on('requestfinished', (request) => {
@@ -594,10 +596,10 @@ test('the lab opens every experiment without a network, once it runs', async ({ 
   await open(page, 'experiment=stream&renderer=webgl2');
   await ready(page);
   // The others come after the first picture, each with its own modules.
-  await expect.poll(() => loaded.size === EXPERIMENTS.length && Date.now() - latest > 1500).toBe(true);
+  await expect.poll(() => loaded.size === all.length && Date.now() - latest > 1500).toBe(true);
   await context.setOffline(true);
   // The workers are part of the page only in the build, so this looks no further than the names.
-  for (const [index, [, title]] of EXPERIMENTS.entries()) {
+  for (const [index, [, title]] of all.entries()) {
     await page.getByRole('navigation', { name: 'Experiments' }).getByRole('link').nth(index).click();
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(title);
   }
