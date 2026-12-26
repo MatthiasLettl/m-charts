@@ -16,7 +16,7 @@ import { normalizeParallelBrushIntervals, type ParallelBrushIntervals, type Para
 import { promptGpuSignal, waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import type { ParallelGpuPage, ParallelGpuPages } from './gpuPages.js';
 import { GpuLinePipelines } from './gpuLinePipelines.js';
-import { LINE_BRUSH_LIMIT, LINE_VALUE_STEPS } from './lineShaders.js';
+import { LINE_BRUSH_LIMIT, LINE_COUNT_LINES, LINE_VALUE_STEPS } from './lineShaders.js';
 
 /** Fewer rows are counted on the CPU at once. */
 const GPU_COUNT_ROWS = 200_000;
@@ -508,7 +508,8 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
           this.pushUniforms(layer, next, request, colorShift), { buffer: page.values }, { buffer: source ?? page.values }, { buffer: table },
           ...pages.colorResources(page), changes ? { buffer: beforeMask ?? page.values } : undefined, brushes,
         ]));
-        pass.dispatchWorkgroups(Math.ceil(next.count / (changes ? WORKGROUP_WORDS : WORKGROUP_ROWS)));
+        if (changes) pass.dispatchWorkgroups(Math.ceil(next.count / WORKGROUP_WORDS));
+        else pass.dispatchWorkgroups(Math.ceil(next.count / WORKGROUP_ROWS / LINE_COUNT_LINES), LINE_COUNT_LINES);
         // Most of the time goes into adding lines, and only a few rows change.
         rows += changes ? next.count * 32 / 4 : next.count;
       }

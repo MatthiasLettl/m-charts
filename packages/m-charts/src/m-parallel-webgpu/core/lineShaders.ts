@@ -12,9 +12,13 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32>
 /** Brushes that a shader can look at, before and after a change together. */
 export const LINE_BRUSH_LIMIT = 32;
 
+/** Apple's graphics cards count half as many rows again when their groups lie in two lines instead of one. */
+export const LINE_COUNT_LINES = 2;
+
 /** Counts the rows of one page. The entries of a table are explained in `lineTables.ts`. */
 export const LINE_COUNT_SHADER = /* wgsl */ `
 const LINE_BRUSH_LIMIT = ${LINE_BRUSH_LIMIT};
+const COUNT_LINES = ${LINE_COUNT_LINES}u;
 /** Where a page has the values of a column. */
 struct Column {
   /** The bit where the first value starts, and the distance to the one of the next row. */
@@ -131,7 +135,7 @@ fn addLine(row: u32, step: u32) {
 
 @compute @workgroup_size(256)
 fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-  let index = group.x * 256u + local;
+  let index = (group.x * COUNT_LINES + group.y) * 256u + local;
   if (index >= uniforms.rows) { return; }
   let row = uniforms.start + index;
   let source = uniforms.firstRow + row;
