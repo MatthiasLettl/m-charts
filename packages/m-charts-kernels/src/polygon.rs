@@ -39,48 +39,64 @@ struct Side {
     last_y: f64,
 }
 
-/// Clears the marked rows that are outside.
+/// Clears the marked rows that are outside. They have to be next to the grid at most, whose first and last cells are outside.
 pub unsafe fn keep(x: *const u8, y: *const u8, polygon: &Polygon, rows: usize, out: &mut Mask) {
     let last = u32x4_splat((1 << polygon.shift) - 1);
     let index = |column: v128, line: v128| {
-        let line = u32x4_shl(u32x4_min(line, last), polygon.shift);
-        v128_or(line, u32x4_min(column, last))
+        v128_or(
+            u32x4_shl(v128_and(line, last), polygon.shift),
+            v128_and(column, last),
+        )
     };
+    let point =
+        |row: usize| unsafe { (read(x, polygon.kind_x, row), read(y, polygon.kind_y, row)) };
     unsafe {
-        if polygon.is_precise == 0 && polygon.kind_x == F32 && polygon.kind_y == F32 {
-            let (x, y) = (x.cast::<f32>(), y.cast::<f32>());
-            let place = |values: *const f32, four: usize, min: f64, scale: f64| {
-                let value = v128_load(values.cast::<v128>().add(four));
-                let from_min = f32x4_sub(value, f32x4_splat(min as f32));
-                u32x4_trunc_sat_f32x4(f32x4_mul(from_min, f32x4_splat(scale as f32)))
+        if polygon.is_precise == 0 {
+            let place = |values: *const u8, kind: u32, room: usize, min: f64, scale: f64| {
+                let values = narrow(values, kind, rows, room).cast::<v128>();
+                // The sum has the rounded number in its lowest bits.
+                let min = f32x4_splat((min + 0.5 / scale) as f32);
+                let scale = f32x4_splat(scale as f32);
+                move |four: usize| {
+                    let value = f32x4_sub(v128_load(values.add(four)), min);
+                    f32x4_add(f32x4_mul(value, scale), f32x4_splat(8_388_608.0))
+                }
             };
-            let find = |four: usize| {
-                index(
-                    place(x, four, polygon.min_x, polygon.scale_x),
-                    place(y, four, polygon.min_y, polygon.scale_y),
-                )
+            let column = place(x, polygon.kind_x, 0, polygon.min_x, polygon.scale_x);
+            let line = place(y, polygon.kind_y, 1, polygon.min_y, polygon.scale_y);
+            keep_cells(
+                polygon,
+                rows,
+                out,
+                |four| index(column(four), line(four)),
+                point,
+            );
+        } else {
+            let place = |values: *const u8, kind: u32, room: usize, min: f64, scale: f64| {
+                let values = widen(values, kind, rows, room).cast::<v128>();
+                let min = f64x2_splat(min + 0.5 / scale);
+                let scale = f64x2_splat(scale);
+                move |four: usize| {
+                    let half = |two: usize| {
+                        let value = f64x2_sub(v128_load(values.add(two)), min);
+                        f64x2_add(
+                            f64x2_mul(value, scale),
+                            f64x2_splat(4_503_599_627_370_496.0),
+                        )
+                    };
+                    i32x4_shuffle::<0, 2, 4, 6>(half(four * 2), half(four * 2 + 1))
+                }
             };
-            let point = |row: usize| (f64::from(*x.add(row)), f64::from(*y.add(row)));
-            return keep_cells(polygon, rows, out, find, point);
+            let column = place(x, polygon.kind_x, 0, polygon.min_x, polygon.scale_x);
+            let line = place(y, polygon.kind_y, 1, polygon.min_y, polygon.scale_y);
+            keep_cells(
+                polygon,
+                rows,
+                out,
+                |four| index(column(four), line(four)),
+                point,
+            );
         }
-        let x = widen(x, polygon.kind_x, rows, 0);
-        let y = widen(y, polygon.kind_y, rows, 1);
-        let place = |values: *const f64, four: usize, min: f64, scale: f64| {
-            let half = |two: usize| {
-                let value = v128_load(values.cast::<v128>().add(two));
-                let from_min = f64x2_sub(value, f64x2_splat(min));
-                u32x4_trunc_sat_f64x2_zero(f64x2_mul(from_min, f64x2_splat(scale)))
-            };
-            i64x2_shuffle::<0, 2>(half(four * 2), half(four * 2 + 1))
-        };
-        let find = |four: usize| {
-            index(
-                place(x, four, polygon.min_x, polygon.scale_x),
-                place(y, four, polygon.min_y, polygon.scale_y),
-            )
-        };
-        let point = |row: usize| (*x.add(row), *y.add(row));
-        keep_cells(polygon, rows, out, find, point);
     }
 }
 
@@ -97,21 +113,36 @@ unsafe fn keep_cells(
         if *word == 0 {
             continue;
         }
-        let mut inside = 0;
-        let mut edge = 0;
-        for four in 0..8 {
-            let cells = find(at * 8 + four);
-            let look = |cell: u32| u32::from(unsafe { *polygon.cells.add(cell as usize) });
-            let found = look(u32x4_extract_lane::<0>(cells))
-                | look(u32x4_extract_lane::<1>(cells)) << 4
-                | look(u32x4_extract_lane::<2>(cells)) << 8
-                | look(u32x4_extract_lane::<3>(cells)) << 12;
-            // Gathers the lowest bit of each group of four.
-            let gather = |bits: u32| (bits & 0x1111).wrapping_mul(0x1248) >> 12 & 15;
-            inside |= gather(found) << (four * 4);
-            edge |= gather(found >> 1) << (four * 4);
-        }
-        let mut rest = edge & *word;
+        let half = |first: usize| {
+            let mut found = u8x16_splat(0);
+            macro_rules! look {
+                ($four:literal, $a:literal, $b:literal, $c:literal, $d:literal) => {
+                    let cells = find(first + $four);
+                    let (low, high) = (
+                        u64x2_extract_lane::<0>(cells),
+                        u64x2_extract_lane::<1>(cells),
+                    );
+                    unsafe {
+                        let cell = |index: u64| polygon.cells.add(index as u32 as usize);
+                        found = v128_load8_lane::<$a>(found, cell(low));
+                        found = v128_load8_lane::<$b>(found, cell(low >> 32));
+                        found = v128_load8_lane::<$c>(found, cell(high));
+                        found = v128_load8_lane::<$d>(found, cell(high >> 32));
+                    }
+                };
+            }
+            look!(0, 0, 1, 2, 3);
+            look!(1, 4, 5, 6, 7);
+            look!(2, 8, 9, 10, 11);
+            look!(3, 12, 13, 14, 15);
+            (
+                u32::from(i8x16_bitmask(i8x16_shl(found, 7))),
+                u32::from(i8x16_bitmask(i8x16_shl(found, 6))),
+            )
+        };
+        let (low, high) = (half(at * 8), half(at * 8 + 4));
+        let mut inside = low.0 | high.0 << 16;
+        let mut rest = (low.1 | high.1 << 16) & *word;
         while rest != 0 {
             let row = at * 32 + rest.trailing_zeros() as usize;
             let (x, y) = point(row);

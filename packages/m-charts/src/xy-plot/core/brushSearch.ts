@@ -1,5 +1,5 @@
 import {
-  CELL_EDGE, CELL_INSIDE, createCellSearch, createPlaceTest, MIN_CELL_SEARCH_ROWS, type CellSearch, type CellShape,
+  CELL_EDGE, CELL_INSIDE, createCellSearch, createPlaceTest, needsCellSearch, type CellSearch, type CellShape,
 } from '../../client-data-view/core/cellSearch.js';
 import { BLOCK_ROWS, createBlockReader } from '../../client-data-view/core/columnScan.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
@@ -29,7 +29,7 @@ export function createBrushSearch(
   /** The outline that `cellSearch` found last. */
   let lastPoints: RowShape['points'];
   const prepare = () => {
-    if (cellSearch !== null || rowCount < MIN_CELL_SEARCH_ROWS || xCells === null || yCells === null) return;
+    if (cellSearch !== null || !needsCellSearch(rowCount, [columns.x, y]) || xCells === null || yCells === null) return;
     cellSearch = createCellSearch(rowCount, createLayout(columns.x, y, xCells, yCells));
   };
   return {

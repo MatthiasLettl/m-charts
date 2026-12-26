@@ -121,6 +121,11 @@ export function findRowsInRanges(
   values: ArrayLike<ClientDataValue>, rowCount: number, ranges: readonly { readonly max: number; readonly min: number }[],
 ): Uint32Array {
   const rows = new Uint32Array(Math.ceil(rowCount / 32));
+  const runner = isNumberArray(values) && createRowRunner({ args: ranges.map(({ max, min }) => ({ max, min, op: 'range', values })), op: 'or' });
+  if (runner) {
+    runner.run(0, rowCount, rows);
+    return rows;
+  }
   const block = new Float64Array(BLOCK_ROWS);
   const words = new Uint32Array(BLOCK_WORDS);
   const read = createBlockReader(values);
@@ -157,50 +162,6 @@ export function writeCodes(
     for (let shift = 0; shift < 32; shift += 4, row += 4) {
       bits |= (marks[codes[row]!]! | marks[codes[row + 1]!]! << 1 | marks[codes[row + 2]!]! << 2 |
         marks[codes[row + 3]!]! << 3) << shift;
-    }
-    out[word] = bits;
-  }
-  trimBlock(count, out, at);
-}
-
-/**
- * Rows whose step is marked with one, and those in steps marked with two that
- * pass the test. Rows with the step -1 never match.
- */
-export function markSteps(steps: Int16Array | Int32Array, marks: Uint8Array, matches: (row: number) => boolean): Uint32Array {
-  const rows = new Uint32Array(Math.ceil(steps.length / 32));
-  const block = new Int32Array(BLOCK_ROWS);
-  const words = new Uint32Array(BLOCK_WORDS);
-  // The step -1 comes first.
-  const inside = new Uint8Array(marks.length + 1);
-  const tested = new Uint8Array(marks.length + 1);
-  marks.forEach((mark, step) => {
-    inside[step + 1] = Number(mark === 1);
-    tested[step + 1] = Number(mark === 2);
-  });
-  const isTested = tested.includes(1);
-  for (let start = 0; start < steps.length; start += BLOCK_ROWS) {
-    const count = Math.min(BLOCK_ROWS, steps.length - start);
-    block.set(steps.subarray(start, start + count));
-    writeSteps(block, count, inside, rows, start >>> 5);
-    if (!isTested) continue;
-    writeSteps(block, count, tested, words, 0);
-    for (let word = 0; word < Math.ceil(count / 32); word += 1) {
-      for (let bits = words[word]!; bits !== 0; bits &= bits - 1) {
-        const lowest = bits & -bits;
-        if (matches(start + word * 32 + 31 - Math.clz32(lowest))) rows[(start >>> 5) + word]! |= lowest;
-      }
-    }
-  }
-  return rows;
-}
-
-function writeSteps(steps: Int32Array, count: number, marks: Uint8Array, out: Uint32Array, at: number): void {
-  for (let row = 0, word = at; row < count; word += 1) {
-    let bits = 0;
-    for (let shift = 0; shift < 32; shift += 4, row += 4) {
-      bits |= (marks[steps[row]! + 1]! | marks[steps[row + 1]! + 1]! << 1 | marks[steps[row + 2]! + 1]! << 2 |
-        marks[steps[row + 3]! + 1]! << 3) << shift;
     }
     out[word] = bits;
   }

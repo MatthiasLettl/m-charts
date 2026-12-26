@@ -9,6 +9,7 @@ export interface LinkDimension {
   /** Equal keys mean equal steps for every row. */
   readonly key: string;
   readonly stepCount: number;
+  readonly values: ArrayLike<unknown>;
   /** The step of every row, or -1 for a row that no range reaches. */
   createSteps(): Int16Array | Int32Array;
 }

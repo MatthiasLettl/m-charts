@@ -17,6 +17,45 @@ pub const F64: u32 = 7;
 struct Wide([[f64; BLOCK]; 2]);
 static mut WIDE: Wide = Wide([[0.0; BLOCK]; 2]);
 
+/// The value of one row.
+pub unsafe fn read(values: *const u8, kind: u32, row: usize) -> f64 {
+    macro_rules! at {
+        ($type:ty) => {
+            f64::from(unsafe { *values.cast::<$type>().add(row) })
+        };
+    }
+    match kind {
+        U8 => at!(u8),
+        I8 => at!(i8),
+        U16 => at!(u16),
+        I16 => at!(i16),
+        U32 => at!(u32),
+        I32 => at!(i32),
+        F32 => at!(f32),
+        _ => at!(f64),
+    }
+}
+
+/// The values as 32-bit floats, in the first or the second room when they have another type.
+pub fn narrow(values: *const u8, kind: u32, rows: usize, room: usize) -> *const f32 {
+    if kind == F32 {
+        return values.cast();
+    }
+    let wide = widen(values, kind, rows, room);
+    let out = (&raw mut WIDE).cast::<[f64; BLOCK]>();
+    unsafe {
+        // Never past the 64-bit floats that are still to be read.
+        let out = out.add(room).cast::<f32>();
+        for four in 0..rows.div_ceil(4) {
+            let read =
+                |two: usize| f32x4_demote_f64x2_zero(v128_load(wide.cast::<v128>().add(two)));
+            let value = i64x2_shuffle::<0, 2>(read(four * 2), read(four * 2 + 1));
+            v128_store(out.cast::<v128>().add(four), value);
+        }
+        out
+    }
+}
+
 /// The values as 64-bit floats, in the first or the second room when they have another type.
 pub fn widen(values: *const u8, kind: u32, rows: usize, room: usize) -> *const f64 {
     if kind == F64 {

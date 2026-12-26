@@ -112,7 +112,6 @@ const PAINT_CODES = 16;
 const PAINT_RAMP = 17;
 const SWAP_PAINT = 18;
 export const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array] as const;
-const F32 = 6;
 const POLYGON_BYTES = 88;
 
 interface Step {
@@ -308,7 +307,7 @@ function createPolygonTable(
   // 32-bit floats need some steps left within a cell.
   const isTooFine = (min: number, cell: number) =>
     Math.max(Math.abs(min), Math.abs(min + cell * size)) * 2 ** -23 * 16 > cell || cell < 1e-30 || cell > 1e30;
-  const isPrecise = xType !== F32 || yType !== F32 || isTooFine(minX, cellWidth) || isTooFine(minY, cellHeight);
+  const isPrecise = isTooFine(minX, cellWidth) || isTooFine(minY, cellHeight);
   [cellsAt, Math.log2(size), startsAt, sidesAt, xType, yType, Number(isPrecise), Number(outline.startsAtLast)]
     .forEach((value, index) => { view.setUint32(48 + index * 4, value, true); });
   bytes.set(toBytes(outline.sides), sidesAt);

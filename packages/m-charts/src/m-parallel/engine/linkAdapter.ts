@@ -64,6 +64,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
         },
         key: JSON.stringify([axis, objectKey(values), min, max]),
         stepCount: AXIS_STEP_COUNT,
+        values,
       },
       ...(others.length === 0 ? {} : {
         required: { key: JSON.stringify(others), rows: () => findRows(others) },

@@ -6,9 +6,8 @@ import {
   markLinkedRowMask, rowMaskToIndices, type RowMask,
 } from '../client-data-view/core/rowMask.js';
 import {
-  CELL_EDGE, CELL_INSIDE, createCellSearch, createRowsTest, MIN_CELL_SEARCH_ROWS, type CellSearch,
+  CELL_EDGE, CELL_INSIDE, createCellSearch, createRowsTest, needsCellSearch, type CellSearch,
 } from '../client-data-view/core/cellSearch.js';
-import { markSteps } from '../client-data-view/core/columnScan.js';
 import { disposeAll, toDisposable, type Disposable } from '../plot-engine/core/disposable.js';
 import { createEmitter, type Unsubscribe } from '../plot-engine/core/emitter.js';
 import { createLatestRafScheduler } from '../plot-engine/core/scheduler.js';
@@ -40,8 +39,8 @@ export interface CreatePlotLinkOptions {
   /**
    * While a gesture is running, plots that draw single rows follow it up to
    * this many rows. Above it they change when the gesture ends. Histograms
-   * follow ranges on one column at any size. Defaults to 10,000,000, where
-   * linked plots can be a few frames behind the pointer.
+   * follow ranges on one column at any size. Without a limit, plots with more
+   * than 10,000,000 rows follow as long as the browser keeps up.
    */
   readonly previewRowLimit?: number;
 }
@@ -137,12 +136,13 @@ interface PreviewGesture extends Omit<LinkGesture, 'kind'> {
   readonly kind: PlotLinkSelectionKind;
 }
 
-const DEFAULT_PREVIEW_ROW_LIMIT = 10_000_000;
+/** Plots with fewer rows follow every gesture, unless the limit is lower. */
+const ALWAYS_PREVIEW_ROWS = 10_000_000;
 /** Four bytes each. One tile may use half of it. */
 const MAX_TILE_CELLS = 16_000_000;
 
 export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
-  const { rowCount, resolve = 'crossfilter', previewRowLimit = DEFAULT_PREVIEW_ROW_LIMIT } = options;
+  const { rowCount, resolve = 'crossfilter', previewRowLimit = Infinity } = options;
   assertRowCount(rowCount);
   if (!['crossfilter', 'intersect', 'single', 'union'].includes(resolve)) {
     throw new TypeError('resolve must be crossfilter, intersect, single or union.');
@@ -290,6 +290,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
 
   function endPreview(): void {
     scheduler.cancel();
+    if (previewing) for (const connection of connections.values()) frames.retry(connection);
     previewing = false;
     current = null;
     preview = null;
@@ -382,31 +383,31 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
 
   function readRows(gesture: PreviewGesture): RowMask {
     const { range } = gesture;
-    return range?.exact === undefined ? gesture.rows() : readRange(range, range.exact);
+    const known = range?.exact !== undefined && needsCellSearch(rowCount, [range.dimension.values]) ? readRange(range, range.exact) : null;
+    return known ?? gesture.rows();
   }
 
-  /** Looks up the step of every row, or only touches the rows of steps that changed. */
+  /** Only touches the rows of steps that changed. Null while the rows are not grouped yet. */
   function readRange(
     { dimension, required: condition, steps: runs }: NonNullable<LinkGesture['range']>,
     { matches, partialSteps }: NonNullable<NonNullable<LinkGesture['range']>['exact']>,
-  ): RowMask {
+  ): RowMask | null {
     const column = getSteps(dimension);
     const { stepCount } = dimension;
     const cells = new Uint8Array(stepCount);
     for (const [start, end] of runs) cells.fill(CELL_INSIDE, start, end);
     for (const step of partialSteps) cells[step] = CELL_EDGE;
-    if (rowCount >= MIN_CELL_SEARCH_ROWS && stepCount < 0xffff) {
-      column.search ??= createCellSearch(rowCount, {
-        cellCount: stepCount,
-        readCells(start, count, out) {
-          for (let index = 0; index < count; index += 1) {
-            const step = column.rows[start + index]!;
-            out[index] = step < 0 ? stepCount : step;
-          }
-        },
-      });
-    }
-    const rows = column.search?.find({ cells, testRows: createRowsTest(matches) }) ?? markSteps(column.rows, cells, matches);
+    column.search ??= createCellSearch(rowCount, {
+      cellCount: stepCount,
+      readCells(start, count, out) {
+        for (let index = 0; index < count; index += 1) {
+          const step = column.rows[start + index]!;
+          out[index] = step < 0 ? stepCount : step;
+        }
+      },
+    });
+    const rows = column.search.find({ cells, testRows: createRowsTest(matches) });
+    if (rows === null) return null;
     if (condition === undefined) return rows;
     if (required?.key !== condition.key) required = { key: condition.key, rows: condition.rows() };
     return combineRowMasks(rows, required.rows, 'intersect');
@@ -433,7 +434,8 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       if (target.shown === gesture || target.hidden) continue;
       const usesTile = target.id !== id && range !== undefined && target.adapter.tiles !== undefined &&
         (kind === 'append' || kind === 'replace');
-      const usesMask = target.id !== id && rowCount <= previewRowLimit;
+      const usesMask = target.id !== id && rowCount <= previewRowLimit &&
+        (rowCount <= ALWAYS_PREVIEW_ROWS || !frames.isTooSlow(target));
       // The frame before can come from another plot or show single rows.
       if (target.previewed && (usesTile || !usesMask)) {
         target.previewed = false;

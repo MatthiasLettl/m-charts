@@ -74,8 +74,24 @@ const lasso = (shift = 0) => ({
   }),
 });
 
+/** Moves something in every frame for a second. `followed` counts how often another view got new rows. */
+async function drag(move: (step: number) => void, follower: { on(event: 'change', listener: () => void): () => void }) {
+  let followed = 0;
+  const stop = follower.on('change', () => { followed += 1; });
+  const times: number[] = [];
+  for (let step = 0; step < 60; step += 1) {
+    await frame();
+    times.push(performance.now());
+    move(step);
+  }
+  stop();
+  const gaps = times.slice(1).map((time, index) => time - times[index]!).sort((left, right) => left - right);
+  return { followed, medianMs: round(gaps[gaps.length >> 1]!), slowestMs: round(gaps.at(-1)!) };
+}
+
 /** Every step of working with one chart, or with three linked ones. `axes` is a parallel plot with twelve axes. */
-export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: 'bubble' | 'heatmap' | 'points' = 'points', isShared = false) {
+export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: 'bubble' | 'heatmap' | 'points' = 'points', isShared = false,
+  linkOptions: Partial<Parameters<typeof createPlotLink>[0]> = {}) {
   const { x, y, z } = createOperationColumns(rowCount, isShared);
   const ids = createIds(rowCount);
   let picture = 0;
@@ -128,6 +144,8 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     plots.push(plot);
     return { plot, view };
   };
+
+  const drags: Record<string, Awaited<ReturnType<typeof drag>>> = {};
 
   try {
     if (chart === 'scatter') {
@@ -183,7 +201,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       let linked!: { histogram: Awaited<ReturnType<typeof createHistogram>>; parallel: Awaited<ReturnType<typeof createParallel>>; scatter: Awaited<ReturnType<typeof createScatter>> };
       await run('start', async () => { linked = { histogram: await createHistogram(), parallel: await createParallel(), scatter: await createScatter() }; });
       const { histogram, parallel, scatter } = linked;
-      const link = createPlotLink({ rowCount });
+      const link = createPlotLink({ rowCount, ...linkOptions });
       await run('connect', () => {
         link.connect('scatter', scatter.plot);
         link.connect('histogram', histogram.plot);
@@ -193,6 +211,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('brushFirst', () => parallel.plot.commands.previewBrushIntervals(interval(0.5)));
       await run('brushNext', () => parallel.plot.commands.previewBrushIntervals(interval(0.52)));
       await run('brushThird', () => parallel.plot.commands.previewBrushIntervals(interval(0.55)));
+      drags.brushDrag = await drag((step) => parallel.plot.commands.previewBrushIntervals(interval(0.55 + step * 0.002)), scatter.view);
       await run('brushCommit', () => parallel.plot.commands.commitBrushIntervals(interval(0.55)));
       await run('lasso', () => scatter.plot.commands.selectLassoAsync(lasso()));
       await run('bins', () => histogram.plot.commands.selectBins({ binIndices: [3, 4, 5, 6, 7, 8], subplotId: 'z' }));
@@ -203,5 +222,5 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     for (const plot of plots) { plot.dispose(); plot.hostElement?.remove(); }
     await frame();
   }
-  return results;
+  return { ...results, ...drags };
 }

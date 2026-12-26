@@ -1,3 +1,4 @@
+import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { rowMaskLength, type RowMask } from './rowMask.js';
 import { runInSlices } from './slices.js';
 
@@ -66,7 +67,15 @@ export interface CellSearch {
 }
 
 /** Below that a pass over all rows takes less than a millisecond. */
-export const MIN_CELL_SEARCH_ROWS = 1_000_000;
+const MIN_ROWS = 1_000_000;
+/** Above that the groups would need hundreds of megabytes, and seconds to build. */
+const MAX_ROWS = 10_000_000;
+
+/** Whether groups of rows find a shape faster than a pass over all rows does. All cores together are as fast without them. */
+export function needsCellSearch(rowCount: number, columns: readonly ArrayLike<unknown>[]): boolean {
+  return rowCount >= MIN_ROWS && rowCount <= MAX_ROWS && !hasThreads(columns);
+}
+
 /** Shorter than a frame, as the page follows a pointer meanwhile. */
 const SLICE_MS = 4;
 
