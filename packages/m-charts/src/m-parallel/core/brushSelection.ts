@@ -18,11 +18,10 @@ export class BrushSelection {
   private found: Uint32Array;
   private readonly marks: Uint8Array;
   private readonly matches: Uint8Array;
-  private nextRow = 0;
   private scratch: Float64Array | undefined;
   private spent = 0;
 
-  constructor(private readonly buffers: ParallelBuffers, intervals: ParallelBrushIntervals) {
+  constructor(private readonly buffers: ParallelBuffers, intervals: ParallelBrushIntervals, private nextRow = 0) {
     this.activeBrushes = normalizeParallelBrushIntervals(intervals, buffers.axisOrder);
     for (const brush of this.activeBrushes) {
       const last = this.axes.at(-1);

@@ -1,5 +1,5 @@
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
-import { GrowingColumn, PagedList, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
+import { GrowingColumn, PartList, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
 import { pumpStream } from '../../plot-engine/core/streamPump.js';
 import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
 import type { HistogramPlotInstance } from '../../m-histogram/engine/types.js';
@@ -361,13 +361,13 @@ type HistogramStreamValue = bigint | boolean | number | string | null | undefine
 class HistogramStreamStorage {
   count = 0;
   private readonly color?: GrowingColumn<HistogramColorArray>;
-  private readonly ids = new PagedList<string>();
+  private readonly ids = new PartList<string>();
   /** Everything that does not belong to single rows. */
   private readonly rest: Pick<HistogramColumns, 'colorFormat' | 'displayFields' | 'parameters'>;
-  private readonly recordIdentities?: PagedList<NonNullable<HistogramColumns['recordIdentityBySourceIndex']>[number]>;
+  private readonly recordIdentities?: PartList<NonNullable<HistogramColumns['recordIdentityBySourceIndex']>[number]>;
   private readonly sourceIndex?: GrowingColumn<Uint32Array>;
-  private readonly tables?: PagedList<string>;
-  private readonly values = new Map<string, GrowingColumn | PagedList<HistogramStreamValue>>();
+  private readonly tables?: PartList<string>;
+  private readonly values = new Map<string, GrowingColumn | PartList<HistogramStreamValue>>();
   private rowCapacity: number;
 
   constructor(first: HistogramColumns, { expectedCount, initialCapacity }: HistogramWebgpuStreamSource, count: number) {
@@ -376,12 +376,12 @@ class HistogramStreamStorage {
     const isExpected = expectedCount !== undefined && this.rowCapacity >= expectedCount;
     const create = <T extends NumberColumn>(like: T, width = 1) => new GrowingColumn(like, this.rowCapacity, { isExpected, width });
     for (const [key, values] of Object.entries(first.valuesByParameter)) {
-      this.values.set(key, ArrayBuffer.isView(values) ? create(values as NumberColumn) : new PagedList());
+      this.values.set(key, ArrayBuffer.isView(values) ? create(values as NumberColumn) : new PartList());
     }
     if (color !== undefined) this.color = create(color, color.length / count);
     if (sourceIndex !== undefined) this.sourceIndex = create(sourceIndex);
-    if (recordIdentityBySourceIndex !== undefined) this.recordIdentities = new PagedList();
-    if (tableBySourceIndex !== undefined) this.tables = new PagedList();
+    if (recordIdentityBySourceIndex !== undefined) this.recordIdentities = new PartList();
+    if (tableBySourceIndex !== undefined) this.tables = new PartList();
     this.rest = {
       ...(colorFormat !== undefined && { colorFormat }), ...(displayFields !== undefined && { displayFields }), ...(parameters !== undefined && { parameters }),
     };

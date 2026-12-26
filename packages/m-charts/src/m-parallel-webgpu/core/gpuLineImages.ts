@@ -30,7 +30,7 @@ const WORKGROUP_ROWS = 256;
 /** A stream can bring thousands of small pages, and each takes a place in the arena. */
 const PAGES_PER_PASS = 1024;
 
-/** Rows of one page to count, or changed rows of it in a list. */
+/** Rows of one page to count, or changed rows of it in a list. `start` is the first place in the page or in the list. */
 interface PageRows {
   count: number;
   page: ParallelGpuPage;
@@ -436,9 +436,10 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       if (this.countsGeneration !== pages.generation) this.gpuCounts.clear();
       this.countsGeneration = pages.generation;
       const earlier = this.gpuCounts.take(request);
-      if (earlier === null) {
+      if (earlier === null || 'from' in earlier) {
+        counts = earlier?.counts ?? null;
         source = this.rowMask(layer);
-        rowsLeft = pages.pages.map((page) => ({ count: page.count, page, start: page.start }));
+        rowsLeft = pageRows(pages.pages, earlier?.from ?? 0, buffers.recordCount);
         return;
       }
       counts = earlier.counts;
@@ -719,6 +720,17 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       entries: resources.map((resource, binding) => ({ binding, resource })), layout: pipeline.getBindGroupLayout(0),
     });
   }
+}
+
+/** The rows from `from` to `to`, page by page. A stream can have added more in the meantime. */
+function pageRows(pages: readonly ParallelGpuPage[], from: number, to: number): PageRows[] {
+  const rows: PageRows[] = [];
+  for (const page of pages) {
+    const start = Math.max(0, from - page.start);
+    const count = Math.min(page.count, to - page.start) - start;
+    if (count > 0) rows.push({ count, page, start });
+  }
+  return rows;
 }
 
 function targetBytes({ format, height, width }: GPUTexture): number {

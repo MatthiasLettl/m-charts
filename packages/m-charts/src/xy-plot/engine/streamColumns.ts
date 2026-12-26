@@ -1,4 +1,4 @@
-import { createReadonlyArrayView, GrowingColumn, PagedList } from '../../plot-engine/core/growingColumn.js';
+import { createReadonlyArrayView, GrowingColumn, PartList } from '../../plot-engine/core/growingColumn.js';
 import type { XyEncodedAxis } from '../core/encodedAxis.js';
 import type { XyColorArray, XyRecordIdentity, XyTypedNumericArray } from '../core/types.js';
 import type { XyStreamBatch, XyStreamChart, XyStreamColumns } from './streaming.js';
@@ -32,12 +32,12 @@ export class XyStreamStorage {
   private color?: GrowingColumn<XyColorArray>;
   private readonly columns: NumberColumns = new Map();
   private readonly hasPackedStyles: boolean;
-  private readonly ids?: PagedList<string>;
+  private readonly ids?: PartList<string>;
   private readonly options: XyStreamStorageOptions;
   /** Packed styles that the chart does not have yet, or null for one that needs columns instead. */
   private packedStyles?: GrowingColumn<Uint32Array> | null;
-  private readonly recordIdentities?: PagedList<XyRecordIdentity>;
-  private readonly tables?: PagedList<string>;
+  private readonly recordIdentities?: PartList<XyRecordIdentity>;
+  private readonly tables?: PartList<string>;
   private readonly x: GrowingColumn<XyTypedNumericArray>;
   private readonly y: NumberColumns = new Map();
 
@@ -50,9 +50,9 @@ export class XyStreamStorage {
     for (const [key, values] of getOptionalColumns(first)) this.columns.set(key, this.createColumn(values));
     if (first.color !== undefined) this.color = this.createColor(first.color);
     this.hasPackedStyles = packedStyles !== undefined;
-    if (options.idAt === undefined) this.ids = new PagedList();
-    if (first.recordIdentityBySourceIndex) this.recordIdentities = new PagedList();
-    if (first.tableBySourceIndex) this.tables = new PagedList();
+    if (options.idAt === undefined) this.ids = new PartList();
+    if (first.recordIdentityBySourceIndex) this.recordIdentities = new PartList();
+    if (first.tableBySourceIndex) this.tables = new PartList();
   }
 
   get capacity(): number {

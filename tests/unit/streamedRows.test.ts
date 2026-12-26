@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import type { HistogramColumns, HistogramPlotSpec } from '../../packages/m-charts/src/m-histogram/core/index.ts';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
 import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
-import { GrowingColumn, PagedList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
+import { ParallelStreamStorage } from '../../packages/m-charts/src/m-parallel-webgpu/adapters/streamStorage.ts';
+import type { ParallelWebgpuStreamBatch } from '../../packages/m-charts/src/m-parallel-webgpu/index.ts';
+import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/index.ts';
+import { KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
+import { CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
+import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
+import { GrowingColumn, PartList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
 
 let seed = 5;
 const random = () => {
@@ -31,7 +37,7 @@ for (const isExpected of [false, true]) {
   }
 }
 {
-  const list = new PagedList<string>();
+  const list = new PartList<string>();
   for (let part = 0; part < 5; part += 1) list.append(Array.from({ length: 30_000 }, (_, index) => `${part}:${index}`));
   const view = list.view();
   list.append(['late']);
@@ -39,6 +45,98 @@ for (const isExpected of [false, true]) {
   assert.equal(view[70_001], '2:10001');
   assert.equal(view[150_000], undefined);
   assert.deepEqual([...list.view(149_999)], ['4:29999', 'late']);
+}
+
+// Parallel columns that arrive in parts, also as compact views and with a type that does not hold later values.
+{
+  const compact = (values: readonly number[]) => ({
+    __parallelCompactGetValue: (row: number) => values[row]!, __parallelCompactNumericView: true, length: values.length,
+  }) as unknown as Float32Array;
+  const all: Record<string, number[]> = { bytes: [], compact: [], number: [] };
+  const colors: number[] = [];
+  const domain = { max: 1000, min: 0, span: 1000 };
+  let storage: ParallelStreamStorage | undefined;
+  let earlier: { buffers: ParallelBuffers; count: number } | undefined;
+  for (let part = 0; part < 40; part += 1) {
+    const count = 1 + Math.floor(random() * 3000);
+    const draw = () => Array.from({ length: count }, () => Math.floor(random() * 200));
+    const values = { bytes: draw().map((value) => part < 20 ? value : value + 0.5), compact: draw(), number: draw() };
+    const color = Uint8Array.from({ length: count * 4 }, () => random() * 256);
+    const start = all.number!.length;
+    const batch: ParallelWebgpuStreamBatch = { columns: {
+      axisOrder: ['bytes', 'compact', 'number'], color, colorFormat: 'rgba8', ids: Array.from({ length: count }, (_, row) => `r${start + row}`),
+      preselectedSourceIndices: Uint32Array.of(count - 1), tableBySourceIndex: new Array<string>(count).fill(`t${part}`),
+      ...(part % 2 === 0 && { recordIdentityBySourceIndex: Array.from({ length: count }, (_, row) => ({ id: `i${start + row}`, sourceIndex: row, table: 'x' })) }),
+      valuesByAxis: {
+        bytes: part < 20 ? Uint8Array.from(values.bytes) : Float32Array.from(values.bytes), compact: compact(values.compact), number: Float32Array.from(values.number),
+      },
+    } };
+    for (const [axis, items] of Object.entries(values)) all[axis]!.push(...items);
+    colors.push(...color);
+    if (storage === undefined) storage = new ParallelStreamStorage(batch, { batches: (async function* () {})(), domainsByAxis: { bytes: domain, compact: domain, number: domain } });
+    else assert.equal(storage.append(batch), count);
+    const buffers = storage.getBuffers();
+    const total = buffers.recordCount;
+    assert.equal(total, start + count);
+    for (const [axis, items] of Object.entries(all)) assert.deepEqual(Array.from(buffers.rawValuesByAxis[axis]!), items);
+    assert.deepEqual([...buffers.styleBuffers!.color as Uint8Array], colors);
+    assert.equal(buffers.ids.length, total);
+    assert.equal(buffers.ids[total - 1], `r${total - 1}`);
+    assert.equal(buffers.preselectedSourceIndices.at(-1), total - 1);
+    assert.equal(buffers.preselectedCount, part + 1);
+    assert.deepEqual(buffers.recordIdentityBySourceIndex![total - 1], part % 2 === 0
+      ? { id: `i${total - 1}`, sourceIndex: total - 1, table: 'x' } : { id: `r${total - 1}`, sourceIndex: total - 1, table: `t${part}` });
+    if (earlier !== undefined) {
+      const { buffers: { ids, rawValuesByAxis: { compact, number } }, count } = earlier;
+      assert.deepEqual([ids.length, number!.length, compact!.length], [count, count, count], 'buffers before stay as they are');
+      assert.equal(compact![count], undefined);
+    }
+    earlier = { buffers, count: total };
+  }
+}
+
+// Lines that only count new rows are the same as lines that count all rows.
+{
+  const total = 900_000;
+  const column = () => Float32Array.from({ length: total }, () => random() < 0.01 ? Number.NaN : random() ** 2 * 100);
+  const color = new Uint8Array(total * 4).map((_, index) => index % 28 === 3 ? 0 : random() * 256);
+  const values = { a: column(), b: column() };
+  const show = (count: number, styled: boolean) => createParallelWebgpuBuffers({
+    axisOrder: ['a', 'b'], ...(styled && { color: color.subarray(0, count * 4), colorFormat: 'rgba8' as const }),
+    ids: { length: count } as unknown as string[], valuesByAxis: { a: values.a.subarray(0, count), b: values.b.subarray(0, count) },
+  });
+  const selected = Uint32Array.from({ length: total / 2 }, (_, index) => index * 2);
+  const [a, b] = [createRowGrid(90), createRowGrid(61)].map((grid) => createRowSteps({ max: 80, min: 10 }, grid));
+  for (const styled of [false, true]) {
+    const kept = new KeptLineCounts<Int32Array>();
+    const take = kept.take.bind(kept);
+    let followed = 0;
+    kept.take = (request) => {
+      const earlier = take(request);
+      if (earlier !== null) followed += 1;
+      return earlier;
+    };
+    const series = [{}, {}];
+    let version = 0;
+    for (let count = 240_000; count < total; count += 1 + Math.floor(random() * 90_000)) {
+      const buffers = show(count, styled);
+      // The two layers of a chart, and other steps after a zoom.
+      for (const layer of [0, 1]) {
+        const rows = layer === 0 ? undefined : selected.subarray(0, count >>> 1);
+        const request: LineCountRequest = {
+          a: a!, axisA: 'a', axisB: 'b', b: count > 600_000 ? a! : b!, motion: false,
+          layer: { buffers, count: rows?.length ?? count, ...(rows && { rows }), styled: styled && layer === 0, version: version++ },
+        };
+        const counter = new CpuLineCount({ ...request, layer: { ...request.layer, series: series[layer]! } }, undefined, kept);
+        while (!counter.run(0)) assert.ok(counter.started);
+        const expected = new CpuLineCount(request);
+        assert.ok(expected.run(Infinity));
+        assert.deepEqual(counter.table, expected.table, `${count} rows, layer ${layer}, with colors: ${styled}`);
+        assert.deepEqual(counter.heavy, expected.heavy);
+      }
+    }
+    assert.ok(followed > 10, `${followed} counts have followed the stream`);
+  }
 }
 
 // Bins that only count new rows are the same as bins that count all rows.

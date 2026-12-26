@@ -50,7 +50,7 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
   }
 
   private grow(length: number): void {
-    let capacity = this.values.length * 2;
+    let capacity = Math.max(1, this.values.length) * 2;
     while (capacity < length) capacity *= 2;
     if (this.longer?.length !== capacity) {
       this.longer = allocate(this.values, capacity);
@@ -69,29 +69,74 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
   }
 }
 
-const PAGE_ROWS = 1 << 16;
+/** Finds the part with a row, among parts that arrive one after the other and stay as they are. */
+export class Parts<P> {
+  length = 0;
+  private current = 0;
+  private readonly parts: P[] = [];
+  private readonly starts: number[] = [];
+
+  add(part: P, rows: number): void {
+    this.parts.push(part);
+    this.starts.push(this.length);
+    this.length += rows;
+  }
+
+  /** The last part has more rows now. */
+  extend(rows: number): void {
+    this.length += rows;
+  }
+
+  read<R>(row: number, readPart: (part: P, row: number) => R): R | undefined {
+    if (!(row >= 0 && row < this.length)) return undefined;
+    const { starts } = this;
+    let index = this.current;
+    if (row < starts[index]! || row >= (starts[index + 1] ?? this.length)) {
+      let high = starts.length - 1;
+      for (index = 0; index < high;) {
+        const middle = (index + high + 1) >>> 1;
+        if (row < starts[middle]!) high = middle - 1;
+        else index = middle;
+      }
+      this.current = index;
+    }
+    return readPart(this.parts[index]!, row - starts[index]!);
+  }
+}
+
+const MAX_JOINED_ITEMS = 1 << 16;
 
 /** Texts or objects that arrive in parts. In one array, all of them would have to move whenever it grows. */
-export class PagedList<T> {
-  length = 0;
-  private readonly pages: T[][] = [];
+export class PartList<T> {
+  private joined: T[] | null = null;
+  private readonly parts = new Parts<ArrayLike<T>>();
 
+  get length(): number {
+    return this.parts.length;
+  }
+
+  /** Copies arrays. A list that makes its items when somebody asks for them stays as it is. */
   append(items: ArrayLike<T>): void {
-    for (let index = 0; index < items.length; index += 1) {
-      if ((this.length + index) % PAGE_ROWS === 0) this.pages.push([]);
-      this.pages[this.pages.length - 1]!.push(items[index]!);
+    if (!Array.isArray(items)) {
+      this.parts.add(items, items.length);
+      this.joined = null;
+    } else if (this.joined !== null && this.joined.length + items.length <= MAX_JOINED_ITEMS) {
+      for (const item of items) this.joined.push(item as T);
+      this.parts.extend(items.length);
+    } else {
+      this.joined = items.slice();
+      this.parts.add(this.joined, items.length);
     }
-    this.length += items.length;
   }
 
   /** The items from `start` on, as an array that later ones do not change. */
   view(start = 0): readonly T[] {
-    return createReadonlyArrayView(this.length - start, (index) => this.get(start + index));
+    return createReadonlyArrayView(this.length - start, (index) => this.parts.read(start + index, readItem) as T | undefined);
   }
+}
 
-  private get(index: number): T | undefined {
-    return this.pages[Math.floor(index / PAGE_ROWS)]?.[index % PAGE_ROWS];
-  }
+function readItem<T>(items: ArrayLike<T>, index: number): T | undefined {
+  return items[index];
 }
 
 /** Looks like an array, and reads an item when somebody asks for it. */
