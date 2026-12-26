@@ -70,7 +70,8 @@ function createCsv(random: Random) {
     () => `${int(100)}.${int(1000)}e${int(20) - 10}`, () => `2024-${two(1 + int(12))}-${two(1 + int(31))}T${two(int(24))}:${two(int(60))}:${two(int(60))}.${int(1000)}Z`,
     () => `${1 + int(12)}/${1 + int(31)}/2024 ${int(24)}:${two(int(60))}`, () => `${1 + int(31)}.${1 + int(12)}.${1900 + int(200)}`, () => pick(names), () => '',
   ];
-  const columns = Array.from({ length: 1 + int(6) }, () => pick(makers));
+  const ambiguous = [() => `${1 + int(9)},${100 + int(900)}`, () => `${1 + int(12)}/${1 + int(12)}/2024`];
+  const columns = Array.from({ length: 1 + int(6) }, () => pick(chance(0.2) ? ambiguous : makers));
   const delimiter = pick([',', ';', '\t']);
   const lineEnd = pick(['\n', '\r\n']);
   const [missing, odd, quoted] = [pick([0, 0.1]), pick([0, 0.01]), pick([0, 1])];
