@@ -1,5 +1,5 @@
 import {
-  createRowPainter, type CellPaint, type KernelNumbers, type NumberKernel, type RowKernel, type RowPaint, type RowPainter, type RowPainting,
+  createRowPainter, type CellPaint, type KernelNumbers, type NumberKernel, type PaintSteps, type RowKernel, type RowPaint, type RowPainter, type RowPainting,
 } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelStyleBuffers } from './buffers.js';
 
@@ -83,7 +83,9 @@ export function createPalette(
 ): Uint32Array | null {
   if (column instanceof BigInt64Array) return null;
   const isWhole = !(column instanceof Float32Array || column instanceof Float64Array);
-  if (!(isWhole && step <= 1) && !painting.paints.every((paint) => paint.rows.op === 'all' &&
+  const { fade } = painting;
+  const paints = [...painting.paints, ...fade?.paints ?? [], ...fade?.known?.paints ?? []];
+  if (!(isWhole && step <= 1) && !paints.every((paint) => paint.rows.op === 'all' &&
     (paint.op === 'constant' || paint.op === 'ramp' && step <= Math.abs(paint.ramp.span) * RAMP_PART))) return null;
   const values = createColumn(column, 2 ** bits);
   for (let index = 0; index < values.length; index++) values[index] = isWhole ? Math.round(first + index * step) : first + index * step;
@@ -105,7 +107,7 @@ function paintAll(painting: RowPainting, rowCount: number): Uint32Array {
 
 /** The same painting for other rows. */
 function replaceColumns(
-  { base, paints, ...painting }: RowPainting, replace: (values: KernelColumn) => KernelColumn, replaceMask: (mask: Uint32Array) => Uint32Array,
+  { fade, ...painting }: RowPainting, replace: (values: KernelColumn) => KernelColumn, replaceMask: (mask: Uint32Array) => Uint32Array,
 ): RowPainting {
   const swap = <T extends KernelColumn>(values: T) => replace(values) as T;
   const swapRows = (kernel: RowKernel): RowKernel => {
@@ -141,7 +143,11 @@ function replaceColumns(
     const rows = swapRows(paint.rows);
     if (paint.op === 'constant') return { ...paint, rows };
     if (paint.op === 'cells') return { ...paint, cells: { ...paint.cells, values: swap(paint.cells.values) }, rows };
+    if (paint.op === 'formula') return { ...paint, number: swapNumber(paint.number), rows };
     return paint.op === 'codes' ? { ...paint, rows, values: swap(paint.values) } : { ...paint, rows, values: swap(paint.values) };
   };
-  return { ...painting, base: typeof base === 'number' ? base : swap(base), paints: paints.map(swapPaint) };
+  const swapSteps = <T extends PaintSteps>(steps: T): T => ({
+    ...steps, base: typeof steps.base === 'number' ? steps.base : swap(steps.base), paints: steps.paints.map(swapPaint),
+  });
+  return { ...swapSteps(painting), ...(fade && { fade: { ...swapSteps(fade), ...(fade.known && { known: swapSteps(fade.known) }) } }) };
 }

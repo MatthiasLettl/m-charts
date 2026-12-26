@@ -1,15 +1,15 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
-  checkZones, compile, KERNEL_ROWS, LINE_TABLE_AT, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
-  type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting, type PlaceCounting, type RowCounting, type RowKernel,
-  type RowPacking, type RowPainting, type RowWriting,
+  checkZones, compile, getOutputLength, KERNEL_ROWS, LINE_TABLE_AT, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
+  type BlockKernel, type BlockOutput, type FormPainting, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting, type PlaceCounting, type RowCounting, type RowKernel,
+  type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
 import { prepareThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
-  BINARY_STEPS, KERNEL_ROWS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type KernelCells, type KernelEntries, type KernelNumbers, type KernelRamp,
-  type KernelZones, type LineCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowPaint, type RowPainting, type RowWriting,
+  BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelRamp,
+  type KernelZones, type LineCounting, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting, type RowKernel, type RowPaint, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
 /**
@@ -143,6 +143,36 @@ export function createRowRunner(kernel: RowKernel): RowRunner | null {
   };
 }
 
+export interface PeakFinder {
+  /** Searches the blocks from the row `from`, a multiple of `KERNEL_ROWS`, to the row `to`. Each of them has `PEAK_WORDS` numbers in `out`. */
+  find(from: number, to: number, out: Uint16Array): void;
+}
+
+/** Null when this browser needs the slower way. */
+export function createPeakFinder(values: KernelNumbers, rows: RowKernel): PeakFinder | null {
+  const run = prepare({ peaks: values, rows });
+  return run && {
+    find: (from, to, out) => { run(from, to, { output: { at: from / KERNEL_ROWS * PEAK_WORDS, blockLength: PEAK_WORDS, out, place: 'painted' } }); },
+  };
+}
+
+/** Whether no value is smaller than the one before, and none of them is missing. Null when this browser needs the slower way. */
+export function isAscending(values: KernelNumbers): boolean | null {
+  const run = prepare({ ascending: values });
+  if (run === null) return null;
+  // Most columns that do not ascend show it early.
+  for (let from = 0, to = KERNEL_ROWS; from < values.length; from = to, to = values.length) {
+    to = Math.min(to, values.length);
+    if (from > 0 && !(values[from]! >= values[from - 1]!)) return false;
+    const { results, stride } = run(from, to);
+    for (let block = 0; block * stride < results.length; block += 1) {
+      const row = from + block * KERNEL_ROWS;
+      if (results[block * stride + 1] !== 1 || block > 0 && !(values[row]! >= values[row - 1]!)) return false;
+    }
+  }
+  return true;
+}
+
 /** How many rows of each block a mask marks. */
 export function countMaskBlocks(mask: Uint32Array): Uint32Array | null {
   const run = prepare({ mask, op: 'mask' });
@@ -161,7 +191,7 @@ export interface RowPainter {
 const PAINTED_ROWS = KERNEL_ROWS * 128;
 
 /** Null when this browser or this painting needs the slower way. */
-export function createRowPainter(painting: RowPainting): RowPainter | null {
+export function createRowPainter(painting: FormPainting | RowPainting): RowPainter | null {
   const run = prepare(painting);
   return run && {
     paint(from, to, out, at = from) {
@@ -373,16 +403,6 @@ interface BlockResults {
   readonly tallies: Uint8Array[];
 }
 
-/** Where the results go. The first block starts at `at`. */
-export interface BlockOutput {
-  readonly at: number;
-  readonly out: Float64Array | Uint8Array | Uint16Array | Uint32Array;
-  /** What to copy. Marks have one word for 32 rows. */
-  readonly place: 'mask' | 'numbers' | 'painted';
-}
-
-export const getOutputShift = ({ place }: BlockOutput): number => place === 'mask' ? 5 : 0;
-
 /** A program with the rows it runs over. */
 export interface BlockJob extends BlockResults {
   readonly from: number;
@@ -396,7 +416,7 @@ export interface BlockJob extends BlockResults {
 }
 
 function prepare(
-  kernel: LineCounting | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowWriting, engine = getKernels(),
+  kernel: BlockKernel, engine = getKernels(),
 ): ((from: number, to: number, places?: Pick<BlockJob, 'output' | 'rows' | 'table'>) => BlockResults) | null {
   const program = engine && compile(kernel, engine.base);
   if (engine === null || program === null || !reserve(engine, engine.base + program.bytes.byteLength)) return null;
@@ -455,9 +475,7 @@ function createBlockLoop(
       results[block * stride] = engine.run(base, program.opCount, end - start);
       results.set(found, block * stride + 1);
       if (output === undefined) continue;
-      const { at, out } = output;
-      const shift = getOutputShift(output);
-      out.set(written!.subarray(0, Math.ceil((end - start) / 2 ** shift)), at + (block * KERNEL_ROWS >>> shift));
+      output.out.set(written!.subarray(0, getOutputLength(output, end - start)), output.at + getOutputLength(output, block * KERNEL_ROWS));
     }
   };
 }

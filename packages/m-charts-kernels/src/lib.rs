@@ -15,6 +15,7 @@ mod numbers;
 mod order;
 mod paint;
 mod path;
+mod peaks;
 mod polygon;
 mod scan;
 mod values;
@@ -42,6 +43,8 @@ struct NumberStack([numbers::Numbers; NUMBER_DEPTH]);
 
 static mut COLUMNS: Slots = Slots([[0; BLOCK * 8]; SLOTS]);
 static mut PAINTED: Paints = Paints([0; BLOCK]);
+/// Painted values that wait for the next ones.
+static mut HELD: [Paints; 2] = [const { Paints([0; BLOCK]) }; 2];
 static mut NUMBERS: NumberStack = NumberStack([[0.0; BLOCK]; NUMBER_DEPTH]);
 static mut MASKS: Masks = Masks([[0; WORDS]; DEPTH]);
 /// Results next to the masks: a count, and then the smallest value, the largest value and the number of finite values of each measured column.
@@ -110,6 +113,12 @@ const TALLY: u32 = 28;
 const ADD_CELLS: u32 = 29;
 const COUNT_PLACES: u32 = 30;
 const KEEP_PLACES: u32 = 31;
+const FIND_PEAKS: u32 = 32;
+const CHECK_ORDER: u32 = 33;
+const HOLD: u32 = 34;
+const FADE: u32 = 35;
+const PACK_FORMS: u32 = 36;
+const PAINT_NUMBERS: u32 = 37;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
 
@@ -311,6 +320,26 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         *value = value.swap_bytes();
                     }
                 }
+                HOLD => {
+                    HELD[op.a as usize].0[..rows].copy_from_slice(&PAINTED.0[..rows]);
+                }
+                FADE => {
+                    let known = (op.a == 1).then_some(&HELD[1].0);
+                    paint::fade(&mut PAINTED.0, &HELD[0].0, known, rows);
+                }
+                PACK_FORMS => {
+                    paint::pack_forms(&mut PAINTED.0, &HELD[0].0, &HELD[1].0, rows);
+                }
+                // Takes the rows and a number from their stacks.
+                PAINT_NUMBERS => {
+                    depth -= 1;
+                    number_depth -= 1;
+                    let (values, mask) = (&numbers[number_depth], &mut masks[depth]);
+                    numbers::keep_finite(values, mask, rows);
+                    let ramp = &*(op.c as *const paint::Ramp);
+                    let values = values.as_ptr().cast();
+                    paint::ramp(values, values::F64, ramp, rows, mask, &mut PAINTED.0);
+                }
                 // These take the rows from the stack.
                 PAINT | PAINT_CODES | PAINT_RAMP | PAINT_CELLS | ADD_CELLS => {
                     depth -= 1;
@@ -360,6 +389,13 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 ),
                 KEEP_PLACES => {
                     count::keep_marked(op.c as _, rows, &mut masks[depth - 1], &PAINTED.0);
+                }
+                FIND_PEAKS => {
+                    let out = &mut *(&raw mut PAINTED.0).cast();
+                    peaks::find(column(op.a), op.b, rows, &mut masks[depth - 1], out);
+                }
+                CHECK_ORDER => {
+                    FOUND[0] = f64::from(u8::from(peaks::is_ascending(column(op.a), op.b, rows)));
                 }
                 PACK => {
                     let steps = &*(op.c as *const lines::Steps);

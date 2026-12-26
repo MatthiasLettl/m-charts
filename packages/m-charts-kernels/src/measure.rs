@@ -4,7 +4,7 @@ use crate::{Mask, spread4};
 use core::arch::wasm32::*;
 
 #[inline(always)]
-fn spread2(bits: u32) -> v128 {
+pub fn spread2(bits: u32) -> v128 {
     let lanes = u64x2(1, 2);
     i64x2_eq(v128_and(u64x2_splat(u64::from(bits)), lanes), lanes)
 }
@@ -97,7 +97,7 @@ define!(
 
 /// Turns 16 bits into 16 lanes.
 #[inline(always)]
-fn spread16(bits: u32) -> v128 {
+pub fn spread16(bits: u32) -> v128 {
     let lanes = u8x16(1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
     let bytes = u8x16_swizzle(
         u32x4_splat(bits),
@@ -108,7 +108,7 @@ fn spread16(bits: u32) -> v128 {
 
 /// Turns the lowest eight bits into eight lanes.
 #[inline(always)]
-fn spread8(bits: u32) -> v128 {
+pub fn spread8(bits: u32) -> v128 {
     let lanes = u16x8(1, 2, 4, 8, 16, 32, 64, 128);
     i16x8_eq(v128_and(u16x8_splat(bits as u16), lanes), lanes)
 }

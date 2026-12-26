@@ -1,5 +1,5 @@
 //! Calculations with whole columns as 64-bit floats. A value that is not finite is missing.
-use crate::paint::Painted;
+use crate::paint::{Painted, round};
 use crate::scan::write4;
 use crate::values::*;
 use crate::{BLOCK, Mask};
@@ -72,12 +72,7 @@ pub fn step(code: u32, numbers: &mut Numbers, other: &[f64], is_same: bool, rows
         CEIL => one!(f64x2_ceil),
         FLOOR => one!(f64x2_floor),
         NEGATE => one!(f64x2_neg),
-        // Halves go up, as in JavaScript.
-        ROUND => one!(|value| {
-            let up = f64x2_ceil(value);
-            let is_below = f64x2_gt(f64x2_sub(up, f64x2_splat(0.5)), value);
-            v128_bitselect(f64x2_sub(up, f64x2_splat(1.0)), up, is_below)
-        }),
+                ROUND => one!(round),
         SQRT => one!(f64x2_sqrt),
         ADD => two!(f64x2_add),
         SUBTRACT => two!(f64x2_sub),
@@ -99,6 +94,23 @@ pub fn pick(numbers: &mut Numbers, other: &Numbers, mask: &Mask, rows: usize) {
                 out.add(two),
                 v128_bitselect(other, value, is_marked(mask, two)),
             );
+        }
+    }
+}
+
+/// Leaves only the marks of rows with a finite number.
+pub fn keep_finite(numbers: &Numbers, mask: &mut Mask, rows: usize) {
+    let numbers = lanes(numbers);
+    for (at, word) in mask[..rows.div_ceil(32)].iter_mut().enumerate() {
+        if *word != 0 {
+            let two = |place: usize| unsafe {
+                is_finite(v128_load(numbers.add(at * 16 + place)))
+            };
+            let half = |place: usize| {
+                let four = |place: usize| join(two(place), two(place + 1));
+                pack(four(place), four(place + 2), four(place + 4), four(place + 6))
+            };
+            *word &= half(0) | half(8) << 16;
         }
     }
 }

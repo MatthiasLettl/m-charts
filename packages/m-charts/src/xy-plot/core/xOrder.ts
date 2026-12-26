@@ -1,3 +1,5 @@
+import { isNumberArray } from '../../client-data-view/core/columnScan.js';
+import { isAscending, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
@@ -67,8 +69,11 @@ export function* checkXOrder(values: XColumns['x']): RowWork<boolean> {
 
 /** The prefix before start has already been checked. Include the join. */
 export function isSortedXRange(values: XColumns['x'], start: number, end: number): boolean {
+  const first = Math.max(0, start - 1);
+  // Numbers can end with infinite ones, but not start with them.
+  if (end - first >= MIN_KERNEL_ROWS && isNumberArray(values) && Number.isFinite(values[first]) && isAscending(values.subarray(first, end))) return true;
   let previous = Number.NEGATIVE_INFINITY;
-  for (let index = Math.max(0, start - 1); index < end; index++) {
+  for (let index = first; index < end; index++) {
     // Invalid values sort into a trailing bucket. Any subsequent finite
     // value requires an index, even across a stream or worker boundary.
     const value = values[index]!;

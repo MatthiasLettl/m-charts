@@ -72,11 +72,22 @@ export interface LineRun {
 
 /** Resolves the color and width of a row. */
 export interface LineRowStyle {
+  /** Of every row, unless `readRows` tells others. */
   readonly color: number;
+  readonly hasRowColors?: boolean;
   readonly widthPx: number;
-  getColor?(row: number): number;
-  getWidthPx?(row: number): number;
+  /** Writes both for some rows, one after the other. */
+  readRows?(rows: Uint32Array, colors: Uint32Array, widths: Float32Array): void;
 }
+
+/** Points whose styles are read at once. */
+const PENDING_POINTS = 4096;
+const pendingPositions = new Uint32Array(PENDING_POINTS);
+const pendingRows = new Uint32Array(PENDING_POINTS);
+const pendingColors = new Uint32Array(PENDING_POINTS);
+const pendingWidths = new Float32Array(PENDING_POINTS);
+/** One for a point that belongs to the pixel column of the one before. */
+const pendingColumns = new Uint8Array(PENDING_POINTS);
 
 /** @internal RGBA bytes in the order of the GPU. */
 export function packLineColor([red, green, blue, alpha]: LineColor, opacity = 1): number {
@@ -135,6 +146,7 @@ export class LinePoints {
   private outY = 0;
   /** Start and end of each part of a line in a pixel column. */
   private readonly parts = new Uint32Array(2 * MAX_PARTS);
+  private pendingCount = 0;
   private period = 0;
   private position = 0;
   private run!: LineRun;
@@ -209,10 +221,10 @@ export class LinePoints {
       : start > seriesStart && levels.isActive(start - 1) ? start - 1 : NO_POSITION;
     this.position = before === NO_POSITION ? start : before;
     if (run.dash !== 'solid' && !run.dashAlongX) this.distance = this.getDistanceBefore(this.position);
-    if (before !== NO_POSITION) this.add(before, false);
+    if (before !== NO_POSITION) this.visit(before, false);
     if (columnStarts === null) {
       for (let position = start; position < end; position += 1) {
-        if (levels.isActive(position)) this.add(position, false);
+        if (levels.isActive(position)) this.visit(position, false);
       }
     } else {
       for (let column = 0; column < columnCount; column += 1) {
@@ -228,7 +240,8 @@ export class LinePoints {
       }
     }
     const after = connectGaps ? levels.first(end, seriesEnd) : end < seriesEnd && levels.isActive(end) ? end : NO_POSITION;
-    if (after !== NO_POSITION) this.add(after, false);
+    if (after !== NO_POSITION) this.visit(after, false);
+    this.addPending();
     this.close();
   }
 
@@ -265,16 +278,16 @@ export class LinePoints {
     const { levels } = this.run;
     const first = to - from === 1 ? (levels.isActive(from) ? from : NO_POSITION) : levels.first(from, to);
     if (first === NO_POSITION) return;
-    this.add(first, false);
+    this.visit(first, false);
     if (to - from === 1) return;
     const last = levels.last(from, to);
     if (last === first) return;
     levels.find(from, to);
     const low = Math.min(levels.min, levels.max);
     const high = Math.max(levels.min, levels.max);
-    if (low !== first && low !== last) this.add(low, true);
-    if (high !== low && high !== first && high !== last) this.add(high, true);
-    this.add(last, true);
+    if (low !== first && low !== last) this.visit(low, true);
+    if (high !== low && high !== first && high !== last) this.visit(high, true);
+    this.visit(last, true);
   }
 
   /** Splits a pixel column at its gaps, or keeps it in one part when it has too many. */
@@ -301,7 +314,31 @@ export class LinePoints {
     return to - from === 1 || (connectGaps && (breaks === undefined || breaks.first(from + 1, to) === NO_POSITION));
   }
 
-  private add(position: number, isSameColumn: boolean): void {
+  /** The next row. The ones with a style of their own wait for more of them. */
+  private visit(position: number, isSameColumn: boolean): void {
+    const { style } = this.run;
+    if (style.readRows === undefined) {
+      this.add(position, isSameColumn, style.color, style.widthPx);
+      return;
+    }
+    if (this.pendingCount === PENDING_POINTS) this.addPending();
+    pendingPositions[this.pendingCount] = position;
+    pendingColumns[this.pendingCount] = Number(isSameColumn);
+    this.pendingCount += 1;
+  }
+
+  private addPending(): void {
+    const { pendingCount: count, run: { order, style } } = this;
+    if (count === 0) return;
+    if (order !== null) for (let index = 0; index < count; index += 1) pendingRows[index] = order[pendingPositions[index]!]!;
+    style.readRows!((order === null ? pendingPositions : pendingRows).subarray(0, count), pendingColors, pendingWidths);
+    this.pendingCount = 0;
+    for (let index = 0; index < count; index += 1) {
+      this.add(pendingPositions[index]!, pendingColumns[index] === 1, pendingColors[index]!, pendingWidths[index]!);
+    }
+  }
+
+  private add(position: number, isSameColumn: boolean, color: number, width: number): void {
     const { area, run } = this;
     const x = area.left + (run.x[position]! - area.xMin) * area.xScale;
     const y = area.top + (area.yMax - run.y[position]!) * area.yScale;
@@ -316,11 +353,8 @@ export class LinePoints {
       this.outX = x;
       this.outY = y;
     }
-    const { style } = run;
-    const row = run.order === null ? position : run.order[position]!;
-    const width = style.getWidthPx?.(row) ?? style.widthPx;
     if (width > this.maxWidthPx) this.maxWidthPx = width;
-    this.color = style.getColor?.(row) ?? style.color;
+    this.color = color;
     this.period = run.dash === 'solid' ? 0 : getDashPeriodPx(run.dash, width);
     if (run.dash !== 'solid') {
       this.hasDashes = true;
