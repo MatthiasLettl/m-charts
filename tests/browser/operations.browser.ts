@@ -1,11 +1,13 @@
 import {
-  createHistogramClientDataView, createHistogramPlot, createParallelClientDataView, createParallelPlot, createParallelPlotBuffers,
-  createPlotLink, createScatterClientDataView, createScatterPlot, createSharedGpu, createTableClientDataView,
+  createHistogramClientDataView, createHistogramPlot, createLineClientDataView, createLinePlot, createMapClientDataView, createMapPlot,
+  createParallelClientDataView, createParallelPlot, createParallelPlotBuffers, createPlotLink, createScatterClientDataView, createScatterPlot, createSharedGpu, createTableClientDataView,
   createTablePlot, type ResolvedPlotRenderer,
 } from '@matthiaslettl/m-charts';
 import { createHost, createIds, frame } from './dataCore.browser';
 
-export type OperationsChart = 'histogram' | 'linked' | 'parallel' | 'scatter' | 'table';
+export type OperationsChart = 'histogram' | 'line' | 'linked' | 'map' | 'parallel' | 'scatter' | 'table';
+/** Looks of a scatter plot, points or a path of a map, or how the rows of a line are ordered. */
+export type OperationsMode = 'bubble' | 'heatmap' | 'path' | 'points' | 'series' | 'unsorted';
 
 const unit = { max: 1, min: 0 };
 const round = (value: number) => Math.round(value * 10) / 10;
@@ -26,6 +28,25 @@ export function createOperationColumns(rowCount: number, isShared = false) {
     z[row] = Math.min(1, Math.max(0, 0.6 * x[row]! + 0.4 * random()));
   }
   return { x, y, z };
+}
+
+/** Turns the columns into positions around Europe, in the same memory. */
+function toPositions({ x, y }: { x: Float32Array; y: Float32Array }): void {
+  for (let row = 0; row < x.length; row += 1) {
+    x[row] = -10 + 40 * x[row]!;
+    y[row] = 35 + 25 * y[row]!;
+  }
+}
+
+/** Times for a line: ascending, the same ones for each of 100 series, or in no order. */
+function createTimes(rowCount: number, mode: OperationsMode, isShared: boolean) {
+  const times = new Float64Array(isShared ? new SharedArrayBuffer(rowCount * 8) as unknown as ArrayBuffer : new ArrayBuffer(rowCount * 8));
+  const series = mode === 'series' ? new Uint8Array(rowCount) : undefined;
+  for (let row = 0; row < rowCount; row += 1) {
+    times[row] = (mode === 'series' ? Math.floor(row / 100) * 100 : mode === 'unsorted' ? (Math.imul(row, 0x9e37_79b1) >>> 0) / 2 ** 32 * rowCount : row) / rowCount;
+    if (series) series[row] = row % 100;
+  }
+  return { series, times };
 }
 
 /** Runs an operation and reports when its last picture was there, and how long the page did not answer. */
@@ -71,22 +92,22 @@ const lasso = (shift = 0) => ({
 });
 
 /** Moves something in every frame for a second. `followed` counts how often another view got new rows. */
-async function drag(move: (step: number) => void, follower: { on(event: 'change', listener: () => void): () => void }) {
+async function drag(move: (step: number) => void, follower?: { on(event: 'change', listener: () => void): () => void }) {
   let followed = 0;
-  const stop = follower.on('change', () => { followed += 1; });
+  const stop = follower?.on('change', () => { followed += 1; });
   const times: number[] = [];
   for (let step = 0; step < 60; step += 1) {
     await frame();
     times.push(performance.now());
     move(step);
   }
-  stop();
+  stop?.();
   const gaps = times.slice(1).map((time, index) => time - times[index]!).sort((left, right) => left - right);
-  return { followed, medianMs: round(gaps[gaps.length >> 1]!), slowestMs: round(gaps.at(-1)!) };
+  return { ...(follower && { followed }), medianMs: round(gaps[gaps.length >> 1]!), slowestMs: round(gaps.at(-1)!) };
 }
 
 /** Every step of working with one chart, or with three linked ones. */
-export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: 'bubble' | 'heatmap' | 'points' = 'points', isShared = false,
+export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: OperationsMode = 'points', isShared = false,
   linkOptions: Partial<Parameters<typeof createPlotLink>[0]> = {}) {
   const { x, y, z } = createOperationColumns(rowCount, isShared);
   const ids = createIds(rowCount);
@@ -106,7 +127,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     const columns = { ids, x, y: { y } };
     const view = createScatterClientDataView({ columns, fields: { z: { kind: 'numeric', values: z } } });
     const plot = await createScatterPlot(createHost(...size), {
-      axisMode: 'xy', clientView: { view }, columns, mode: 'select', onMetrics, renderer, sharedGpu, visualizationMode: mode,
+      axisMode: 'xy', clientView: { view }, columns, mode: 'select', onMetrics, renderer, sharedGpu, visualizationMode: mode as 'points',
       spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' }, viewport: { x: unit, yByPlot: { y: unit } },
     });
     plots.push(plot);
@@ -171,6 +192,60 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('brushFirst', () => plot.commands.previewBrushIntervals({ x: [{ max: 0.5, min: 0.2 }] }));
       await run('brushNext', () => plot.commands.previewBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] }));
       await run('brushCommit', () => plot.commands.commitBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] }));
+      await run('filter', () => view.addFilter(range));
+      await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
+      await run('unfilter', () => view.removeFilter('z'));
+      await run('color', () => view.addStyle(rule));
+    } else if (chart === 'map') {
+      toPositions({ x, y });
+      const columns = { ids, x, y: { y } };
+      const view = createMapClientDataView({ columns, fields: { z: { kind: 'numeric', values: z } } });
+      const whole = { center: { x: 10, y: 48.5 }, zoom: 3.6 };
+      let plot!: Awaited<ReturnType<typeof createMapPlot>>;
+      await run('start', async () => {
+        plot = await createMapPlot(createHost(...size), {
+          clientView: { view }, columns, onMetrics, renderer, spec: { layers: [{ type: mode === 'path' ? 'line' : 'point', yKey: 'y' }] }, viewport: whole,
+        });
+        plots.push(plot);
+      });
+      const { commands } = plot;
+      const outline = (shift = 0) => ({ points: lasso(shift).points.map((point) => ({ x: -10 + 40 * point.x, y: 35 + 25 * point.y })) });
+      await run('zoomIn', () => commands.setViewport({ center: { x: 10, y: 48.5 }, zoom: 8 }));
+      await run('zoomOut', () => commands.setViewport(whole));
+      drags.pan = await drag((step) => commands.setViewport({ ...whole, center: { x: 10 + step * 0.05, y: 48.5 } }, 'programmatic', 'preview'));
+      await run('panEnd', () => commands.setViewport(whole));
+      await run('hover', () => { commands.hoverAtPoint({ pointerCssX: 600, pointerCssY: 400, source: 'shift-hover' }); });
+      await run('selectBox', () => { commands.selectRectangle({ bounds: { x: { max: 14, min: 6 }, y: { max: 52, min: 43 } } }); });
+      await run('lassoAsync', () => commands.selectLassoAsync(outline()));
+      await run('lassoAgain', () => commands.selectLassoAsync(outline(1)));
+      await run('clear', () => { commands.clearSelection(); });
+      await run('filter', () => view.addFilter(range));
+      await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
+      await run('unfilter', () => view.removeFilter('z'));
+      await run('color', () => view.addStyle(rule));
+    } else if (chart === 'line') {
+      const { series, times } = createTimes(rowCount, mode, isShared);
+      const columns = { ids, series, x: times, y: { y } };
+      const view = createLineClientDataView({ columns, fields: { z: { kind: 'numeric', values: z } } });
+      let plot!: Awaited<ReturnType<typeof createLinePlot>>;
+      await run('start', async () => {
+        plot = await createLinePlot(createHost(...size), {
+          axisMode: 'xy', clientView: { view }, columns, mode: 'select', onMetrics, renderer,
+          spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' }, viewport: { x: unit, yByPlot: { y: unit } },
+        });
+        plots.push(plot);
+      });
+      const { commands } = plot;
+      const look = (min: number, max: number) => ({ x: { max, min }, yByPlot: { y: unit } });
+      await run('zoomIn', () => commands.setViewport(look(0.45, 0.55)));
+      await run('zoomDeep', () => commands.setViewport(look(0.5, 0.5 + 2000 / rowCount)));
+      await run('zoomOut', () => commands.setViewport(look(0, 1)));
+      drags.pan = await drag((step) => commands.setViewport(look(0.2 + step * 0.002, 0.6 + step * 0.002)));
+      await run('panEnd', () => commands.setViewport(look(0, 1)));
+      await run('hover', () => { commands.hoverAtPoint({ pointerCssX: 600, pointerCssY: 400, source: 'shift-hover' }); });
+      await run('selectBox', () => { commands.selectRectangle({ bounds: { x: { max: 0.6, min: 0.4 }, y: { max: 0.7, min: 0.3 }, yKey: 'y' }, plotId: 'y' }); });
+      await run('lassoAsync', () => commands.selectLassoAsync(lasso()));
+      await run('clear', () => { commands.clearSelection(); });
       await run('filter', () => view.addFilter(range));
       await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
       await run('unfilter', () => view.removeFilter('z'));
