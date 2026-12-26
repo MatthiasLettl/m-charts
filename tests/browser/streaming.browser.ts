@@ -26,7 +26,7 @@ export interface StreamRequest {
 
 interface Batch { count: number; start: number; x: Float32Array | Float64Array; y: Float32Array; z: Float32Array }
 
-const unit = { max: 1, min: 0 };
+const unit = { max: 1, min: 0, span: 1 };
 const range = (min: number, size: number) => ({ max: min + size, min });
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const round = (value: number) => Math.round(value * 10) / 10;
