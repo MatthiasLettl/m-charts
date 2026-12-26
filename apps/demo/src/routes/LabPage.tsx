@@ -1,4 +1,4 @@
-import { ChartSpline, Gauge, Globe, LayoutGrid, Orbit, Palette, Radio, Type, type LucideIcon } from 'lucide-react';
+import { ChartSpline, Gauge, Globe, LayoutGrid, Orbit, Palette, Radio, Sparkles, Type, type LucideIcon } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 
@@ -19,6 +19,7 @@ const define = (id: string, name: LabText, Icon: LucideIcon, load: Experiment['l
 
 const EXPERIMENTS: readonly Experiment[] = [
   define('galaxy', 'Galaxy', Orbit, async () => ({ default: (await import('./lab/GalaxyExperiment.tsx')).GalaxyExperiment })),
+  define('billion', 'One billion', Sparkles, async () => ({ default: (await import('./lab/BillionExperiment.tsx')).BillionExperiment })),
   define('test', 'Device test', Gauge, async () => ({ default: (await import('./lab/DeviceTestExperiment.tsx')).DeviceTestExperiment })),
   define('rules', 'Your rules', Palette, async () => ({ default: (await import('./lab/RulesExperiment.tsx')).RulesExperiment })),
   define('wall', 'Chart wall', LayoutGrid, async () => ({ default: (await import('./lab/WallExperiment.tsx')).WallExperiment })),

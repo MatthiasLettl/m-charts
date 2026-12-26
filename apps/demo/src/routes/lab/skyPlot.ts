@@ -57,6 +57,8 @@ export interface Sky {
   /** Like `show`, but never beyond the last stars. */
   readonly steer: (place: Place) => void;
   readonly stopFlight: () => void;
+  /** What the chart shows at a place. */
+  readonly toViewport: (place: Place) => ReturnType<typeof toViewport>;
 }
 
 /** A picture of stars that anyone can move through, with the same scale in both directions. */
@@ -135,5 +137,6 @@ export async function createSky(host: HTMLElement, { fail, meter, radius, start,
       move(stayInSky(next, home().span, size));
     },
     stopFlight,
+    toViewport: (next) => toViewport(next, size, ID),
   };
 }

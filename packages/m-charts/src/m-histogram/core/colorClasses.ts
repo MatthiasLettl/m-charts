@@ -1,3 +1,5 @@
+import { markAppended } from '../../plot-engine/core/appendedRows.js';
+import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
 import { findStart, roundUp } from '../../plot-engine/core/numberSteps.js';
 import type { CellPaint, KernelNumbers, RowPaint, RowPainting } from '../../plot-engine/core/rowKernels.js';
 import { createRowPainter } from '../../plot-engine/core/rowKernels.js';
@@ -24,11 +26,19 @@ export interface RowClasses {
 /** More classes than this do not fit into two bytes for each row. */
 const MAX_COLORS = 0x1_0000;
 
-/** Classes for a color of each row, or null for too many colors. */
+/** Classes that came from a color of each row. */
+export interface EncodedColors extends RowColors {
+  readonly codes: GrowingColumn<Uint8Array | Uint16Array>;
+}
+
+/** Classes for a color of each row, or null for too many colors. Only looks at the rows after those that are `known`. */
 export function encodeColors(
-  rowCount: number, readColors: (start: number, target: Uint32Array) => void,
-): RowColors | null {
-  const block = new Uint32Array(Math.min(rowCount, 4096));
+  rowCount: number, readColors: (start: number, target: Uint32Array) => void, known?: EncodedColors,
+): EncodedColors | null {
+  let codes = known?.codes ?? new GrowingColumn<Uint8Array | Uint16Array>(new Uint8Array(0), rowCount, { isExpected: true });
+  const firstRow = codes.view().length;
+  const block = new Uint32Array(Math.min(rowCount - firstRow, 4096));
+  const found = new Uint16Array(block.length);
   // Open addressing, as a `Map` would take several times as long.
   let slots = new Uint32Array(1024);
   let palette = new Uint32Array(slots.length / 2);
@@ -38,10 +48,21 @@ export function encodeColors(
     while (slots[slot] !== 0 && palette[slots[slot]! - 1] !== color) slot = (slot + 1) % slots.length;
     return slot;
   };
-  let codes: Uint8Array | Uint16Array = new Uint8Array(rowCount);
+  const addColor = (color: number) => {
+    palette[count] = color;
+    count += 1;
+    slots[findSlot(color)] = count;
+    if (count < palette.length) return;
+    const before = palette;
+    palette = new Uint32Array(count * 2);
+    palette.set(before);
+    slots = new Uint32Array(count * 4);
+    for (let code = 0; code < count; code += 1) slots[findSlot(before[code]!)] = code + 1;
+  };
+  known?.palette.forEach(addColor);
   let lastColor = -1;
   let lastCode = 0;
-  for (let start = 0; start < rowCount; start += block.length) {
+  for (let start = firstRow; start < rowCount; start += block.length) {
     const colors = block.subarray(0, Math.min(block.length, rowCount - start));
     readColors(start, colors);
     for (let index = 0; index < colors.length; index += 1) {
@@ -52,24 +73,22 @@ export function encodeColors(
         lastCode = slots[slot]! - 1;
         if (lastCode < 0) {
           if (count === MAX_COLORS) return null;
-          if (count === 256) codes = Uint16Array.from(codes);
-          palette[count] = color;
           lastCode = count;
-          count += 1;
-          slots[slot] = count;
-          if (count === palette.length) {
-            const known = palette;
-            palette = new Uint32Array(count * 2);
-            palette.set(known);
-            slots = new Uint32Array(count * 4);
-            for (let code = 0; code < count; code += 1) slots[findSlot(known[code]!)] = code + 1;
-          }
+          addColor(color);
         }
       }
-      codes[start + index] = lastCode;
+      found[index] = lastCode;
     }
+    const before = codes.view();
+    if (count > 256 && before instanceof Uint8Array) {
+      codes = new GrowingColumn<Uint8Array | Uint16Array>(new Uint16Array(0), codes.capacity, { isExpected: true });
+      codes.append(before);
+    }
+    codes.append(found.subarray(0, colors.length));
   }
-  return { classes: count > 1 ? classifyCodes(codes, count) : null, palette: palette.slice(0, count) };
+  const classes = count > 1 ? classifyCodes(codes.view(), count) : null;
+  if (classes !== null && known?.classes) markAppended(classes, known.classes);
+  return { classes, codes, palette: palette.slice(0, count) };
 }
 
 function classifyCodes(codes: Uint8Array | Uint16Array, count: number): RowClasses {

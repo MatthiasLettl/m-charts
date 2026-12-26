@@ -1,0 +1,346 @@
+//! Lines between two columns: their values in 16 bits for a graphics card, and how many there are in each cell of a table.
+use crate::values::*;
+use crate::{BLOCK, Mask};
+use core::arch::wasm32::*;
+
+/// Positions `(value - origin) * scale + offset` along a column.
+#[repr(C)]
+pub struct Steps {
+    origin: f64,
+    scale: f64,
+    offset: f64,
+    /// Positions between both ends are entries of the table. The others only tell the side.
+    low: f64,
+    high: f64,
+    above: u32,
+    kind: u32,
+}
+
+/// The same numbers in all lanes, so that they stay in registers.
+struct Places {
+    origin: v128,
+    scale: v128,
+    offset: v128,
+    low: v128,
+    high: v128,
+    above: v128,
+}
+
+impl Places {
+    fn new(steps: &Steps) -> Self {
+        Self {
+            origin: f64x2_splat(steps.origin),
+            scale: f64x2_splat(steps.scale),
+            offset: f64x2_splat(steps.offset),
+            low: f64x2_splat(steps.low),
+            high: f64x2_splat(steps.high),
+            above: f64x2_splat(f64::from(steps.above)),
+        }
+    }
+
+    /// Positions of two rows, NaN for values that are not finite.
+    #[inline(always)]
+    fn place(&self, value: v128) -> v128 {
+        let from_origin = f64x2_sub(value, self.origin);
+        let position = f64x2_add(f64x2_mul(from_origin, self.scale), self.offset);
+        f64x2_add(position, f64x2_mul(position, f64x2_splat(0.0)))
+    }
+
+    /// Entries of four rows: one for a missing value, two below, `above`, or a step in between.
+    #[inline(always)]
+    unsafe fn entries(&self, values: *const u8, kind: u32, four: usize) -> v128 {
+        let place = |two: usize| {
+            let position = self.place(unsafe { read2(values, kind, two) });
+            let is_below = f64x2_lt(position, self.low);
+            let is_above = f64x2_gt(position, self.high);
+            let position = v128_bitselect(f64x2_splat(2.0), position, is_below);
+            // NaN is not larger than one.
+            f64x2_pmax(
+                f64x2_splat(1.0),
+                v128_bitselect(self.above, position, is_above),
+            )
+        };
+        truncate(place(four * 2), place(four * 2 + 1))
+    }
+}
+
+#[repr(C)]
+pub struct Lines {
+    a: Steps,
+    b: Steps,
+    /// Entries of the first column, which is the length of a line of the table.
+    width: u32,
+    table: *mut u32,
+    /// Zero for tables with one count per cell. The others have four sums, of a column or with two of painted colors.
+    pub has_colors: u32,
+    /// The column with a color for each row.
+    pub colors: u32,
+    /// How many bits each part of a color loses beyond the 16 of its weight.
+    color_shift: u32,
+}
+
+/// The values of two rows as 64-bit floats.
+#[inline(always)]
+unsafe fn read2(values: *const u8, kind: u32, two: usize) -> v128 {
+    unsafe {
+        if kind == F64 {
+            v128_load(values.cast::<v128>().add(two))
+        } else {
+            f64x2_promote_low_f32x4(v128_load64_zero(values.cast::<u64>().add(two)))
+        }
+    }
+}
+
+/// Columns of other types become 64-bit floats first.
+fn as_floats(values: *const u8, kind: u32, rows: usize, room: usize) -> (*const u8, u32) {
+    if kind == F32 {
+        (values, F32)
+    } else {
+        (widen(values, kind, rows, room).cast(), F64)
+    }
+}
+
+/// Writes the positions as whole numbers up to 65534, two rows per word, and 65535 for values that are not finite.
+/// Returns whether a position had to move to an end.
+pub unsafe fn pack(values: *const u8, steps: &Steps, rows: usize, out: *mut u32) -> bool {
+    let (values, kind) = as_floats(values, steps.kind, rows, 0);
+    let places = Places::new(steps);
+    let last = f64x2_splat(65535f64.next_down());
+    let mut moved = f64x2_splat(0.0);
+    let mut four = |values: *const u8, kind: u32, four: usize| {
+        let mut place = |two: usize| {
+            let position = places.place(unsafe { read2(values, kind, two) });
+            let inside = f64x2_pmax(f64x2_splat(0.0), f64x2_pmin(last, position));
+            let is_missing = f64x2_ne(position, position);
+            moved = v128_or(moved, v128_xor(f64x2_ne(inside, position), is_missing));
+            (inside, is_missing)
+        };
+        let ((low, no_low), (high, no_high)) = (place(four * 2), place(four * 2 + 1));
+        let missing = v128_and(join(no_low, no_high), u32x4_splat(65535));
+        v128_or(truncate(low, high), missing)
+    };
+    let out = out.cast::<v128>();
+    for eight in 0..rows / 8 {
+        let value = u16x8_narrow_i32x4(
+            four(values, kind, eight * 2),
+            four(values, kind, eight * 2 + 1),
+        );
+        unsafe { v128_store(out.add(eight), value) };
+    }
+    if !rows.is_multiple_of(8) {
+        // What follows the last row is left from another block.
+        let first = rows / 8 * 8;
+        let rest: [f64; 8] = core::array::from_fn(|at| {
+            if first + at < rows {
+                unsafe { read(values, kind, first + at) }
+            } else {
+                f64::NAN
+            }
+        });
+        let rest = rest.as_ptr().cast();
+        let value = u16x8_narrow_i32x4(four(rest, F64, 0), four(rest, F64, 1));
+        unsafe { v128_store(out.add(rows / 8), value) };
+    }
+    v128_any_true(moved)
+}
+
+/// Entries that many rows of a block share. A processor that adds to the same cell again and again has to wait for itself,
+/// so the cells between two such entries get several counters, which rows take in turn.
+const SHARED: usize = 32;
+const TURNS: usize = 8;
+/// One row of this many is looked at to find them. An entry needs `SHARED_LOOKS` of these rows, and both columns together
+/// need as many rows with two of them.
+const LOOK_AT: usize = 32;
+const LOOKS: usize = BLOCK / LOOK_AT;
+const SHARED_LOOKS: u8 = (LOOKS / SHARED) as u8;
+/// Longer sides of a table have no shared entries.
+const SIDE: usize = 1 << 14;
+
+struct Shared {
+    /// For each entry of both columns its number, or zero.
+    numbers: [[u8; SIDE]; 2],
+    entries: [[u16; SHARED + 1]; 2],
+    /// Four sums per cell, or one.
+    counters: [u32; (SHARED + 1) * (SHARED + 1) * TURNS * 4],
+}
+
+static mut SHARED_ENTRIES: Shared = Shared {
+    numbers: [[0; SIDE]; 2],
+    entries: [[0; SHARED + 1]; 2],
+    counters: [0; (SHARED + 1) * (SHARED + 1) * TURNS * 4],
+};
+
+impl Shared {
+    /// Gives a number to each shared entry of a column. Returns one more than there are.
+    fn number(&mut self, column: usize, looks: &[u16]) -> usize {
+        let (numbers, entries) = (&mut self.numbers[column], &mut self.entries[column]);
+        let mut count = 1;
+        for &entry in looks {
+            // First the numbers count the rows.
+            let seen = &mut numbers[usize::from(entry)];
+            *seen = seen.saturating_add(1);
+            if *seen == SHARED_LOOKS && count <= SHARED {
+                entries[count] = entry;
+                count += 1;
+            }
+        }
+        looks
+            .iter()
+            .for_each(|&entry| numbers[usize::from(entry)] = 0);
+        for (number, &entry) in entries[..count].iter().enumerate().skip(1) {
+            numbers[usize::from(entry)] = number as u8;
+        }
+        count
+    }
+
+    fn forget(&mut self, counts: [usize; 2]) {
+        for (column, count) in counts.into_iter().enumerate() {
+            for &entry in &self.entries[column][1..count] {
+                self.numbers[column][usize::from(entry)] = 0;
+            }
+        }
+    }
+}
+
+/// Adds the marked rows to their cells. `first` is the number of the first row.
+pub unsafe fn count(
+    a: *const u8,
+    b: *const u8,
+    colors: *const u32,
+    lines: &Lines,
+    first: u32,
+    rows: usize,
+    mask: &Mask,
+) {
+    let (a, kind_a) = as_floats(a, lines.a.kind, rows, 0);
+    let (b, kind_b) = as_floats(b, lines.b.kind, rows, 1);
+    let (places_a, places_b) = (Places::new(&lines.a), Places::new(&lines.b));
+    let has_colors = lines.has_colors != 0;
+    let channels = if has_colors { 4 } else { 1 };
+    let width = u32x4_splat(lines.width);
+    let table = lines.table;
+
+    let shared = unsafe { &mut SHARED_ENTRIES };
+    let mut counts = [1; 2];
+    if (lines.a.above.max(lines.b.above) as usize) < SIDE {
+        let look_count = rows / LOOK_AT;
+        let look = |places: &Places, values, kind| {
+            core::array::from_fn::<u16, LOOKS, _>(|at| {
+                // At another place each time, as rows can repeat after a few.
+                let four = (at * LOOK_AT + (at * 13) % LOOK_AT) / 4;
+                if at < look_count {
+                    u32x4_extract_lane::<0>(unsafe { places.entries(values, kind, four) }) as u16
+                } else {
+                    0
+                }
+            })
+        };
+        let looks = [look(&places_a, a, kind_a), look(&places_b, b, kind_b)];
+        counts = [0, 1].map(|column| shared.number(column, &looks[column][..look_count]));
+        let has_two = |at: &usize| {
+            (0..2).all(|column| shared.numbers[column][usize::from(looks[column][*at])] != 0)
+        };
+        if (0..look_count).filter(has_two).count() < usize::from(SHARED_LOOKS) {
+            shared.forget(counts);
+            counts = [1; 2];
+        }
+    }
+    let [count_a, count_b] = counts;
+    let is_shared = count_a > 1;
+    let counters = shared.counters.as_mut_ptr();
+
+    let mut cells = [table; 32];
+    let mut entries = [[0u32; 32]; 2];
+    for (at, &bits) in mask[..rows.div_ceil(32)].iter().enumerate() {
+        if bits == 0 {
+            continue;
+        }
+        for four in 0..8 {
+            unsafe {
+                let column = places_a.entries(a, kind_a, at * 8 + four);
+                let line = places_b.entries(b, kind_b, at * 8 + four);
+                let cell = i32x4_add(i32x4_mul(line, width), column);
+                let bytes = u32x4_shl(cell, if has_colors { 4 } else { 2 });
+                let store = |out: *mut v128, value| v128_store(out.add(four), value);
+                store(
+                    cells.as_mut_ptr().cast(),
+                    i32x4_add(bytes, u32x4_splat(table as u32)),
+                );
+                if is_shared {
+                    store(entries[0].as_mut_ptr().cast(), column);
+                    store(entries[1].as_mut_ptr().cast(), line);
+                }
+            }
+        }
+        if is_shared {
+            for (row, cell) in cells.iter_mut().enumerate() {
+                let number = |column: usize| unsafe {
+                    let entry = entries[column][row] as usize;
+                    usize::from(*shared.numbers[column].get_unchecked(entry))
+                };
+                let (column, line) = (number(0), number(1));
+                let counter = (line * count_a + column) * TURNS + row % TURNS;
+                // No branch, as the processor could not tell its way in advance.
+                let own = counters.wrapping_add(counter * channels);
+                *cell = if (column != 0) & (line != 0) {
+                    own
+                } else {
+                    *cell
+                };
+            }
+        }
+        if !has_colors {
+            for_each(bits, |row| unsafe { *cells[row] += 1 });
+            continue;
+        }
+        let shift = 16 + lines.color_shift;
+        for_each(bits, |row| {
+            let color = unsafe { *colors.add(at * 32 + row) };
+            let alpha = color >> 24;
+            if alpha == 0 {
+                return;
+            }
+            // As in `countColoredLines`: every row rounds at another place.
+            let number = first.wrapping_add((at * 32 + row) as u32);
+            let place = number.wrapping_mul(0x9e37_79b1) >> (40 - shift) << 8;
+            let parts = u32x4(color & 255, color >> 8 & 255, color >> 16 & 255, 255);
+            let sum = u32x4_add(
+                u32x4_mul(parts, u32x4_splat(alpha * 257 + 1)),
+                u32x4_splat(place),
+            );
+            unsafe {
+                let cell = cells[row].cast::<v128>();
+                v128_store(cell, i32x4_add(v128_load(cell), u32x4_shr(sum, shift)));
+            }
+        });
+    }
+    if !is_shared {
+        return;
+    }
+    for line in 1..count_b {
+        for column in 1..count_a {
+            let cell = u32::from(shared.entries[1][line]) * lines.width
+                + u32::from(shared.entries[0][column]);
+            let own = (line * count_a + column) * TURNS;
+            for at in 0..TURNS * channels {
+                let counter = &mut shared.counters[own * channels + at];
+                unsafe { *table.add(cell as usize * channels + at % channels) += *counter };
+                *counter = 0;
+            }
+        }
+    }
+    shared.forget(counts);
+}
+
+/// Calls `run` for each of the marked rows of a word.
+#[inline(always)]
+fn for_each(mut bits: u32, mut run: impl FnMut(usize)) {
+    if bits == u32::MAX {
+        (0..32).for_each(run);
+        return;
+    }
+    while bits != 0 {
+        run(bits.trailing_zeros() as usize);
+        bits &= bits - 1;
+    }
+}

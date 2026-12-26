@@ -16,7 +16,7 @@ import {
 } from './linePoints.js';
 import {
   appendLineRows, appendLineValues, createActiveBits, createLineRows, createLineValues, createStreamedRows, findNearPosition, findPosition,
-  findRowPosition, type LineRowChanges, type LineRows, type LineValues,
+  findRowPosition, moveLineValues, type LineRowChanges, type LineRows, type LineValues,
 } from './lineRows.js';
 import { createLineEntries, DEFAULT_LINE_COLORS, getColumnTitle, type LineEntry, type ResolvedLinePlotSpec } from './spec.js';
 import type {
@@ -220,9 +220,11 @@ export class LineScene {
     }
     let changes = appendLineRows(this.rows, columns, previous.x.length);
     if (changes === null) {
-      changes = appendLineRows(createStreamedRows(this.rows), columns, previous.x.length)!;
-      this.columns.clear();
+      const rows = createStreamedRows(this.rows, columns.x.length);
+      for (const [yKey, column] of this.columns) this.columns.set(yKey, moveLineValues(column, this.rows, rows));
       this.levels.clear();
+      this.rows = rows;
+      changes = appendLineRows(rows, columns, previous.x.length)!;
     }
     const { rows } = changes;
     const hasSameLines = rows.starts.length === this.rows.starts.length &&

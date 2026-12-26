@@ -122,17 +122,12 @@ export function appendLineRows(rows: LineRows, { series, x }: LineColumns, from:
   if (order === null || own.limits === undefined) return null;
   let largest = own.starts.length - 1;
   const codes: number[] = [];
-  const added = new Map<number, number[]>();
+  const added = new Uint32Array(MAX_SERIES);
   for (let row = from; row < x.length; row += 1) {
     if (!Number.isFinite(x[row])) continue;
-    const code = series?.[row] ?? 0;
-    const list = added.get(code);
-    if (list !== undefined) list.push(row);
-    else {
-      added.set(code, [row]);
-      codes.push(code);
-      if (code > largest) largest = code;
-    }
+    const code = series === undefined ? 0 : series[row]!;
+    if (code > largest) largest = code;
+    if (added[code]!++ === 0) codes.push(code);
   }
   if (largest >= MAX_SERIES) throw new RangeError(`Series codes must be below ${MAX_SERIES}, found ${largest}.`);
   const seriesCount = largest + 1;
@@ -140,7 +135,7 @@ export function appendLineRows(rows: LineRows, { series, x }: LineColumns, from:
   let { size } = own;
   let movedSize = 0;
   for (const code of codes) {
-    const count = ends[code]! - starts[code]! + added.get(code)!.length;
+    const count = ends[code]! - starts[code]! + added[code]!;
     if (starts[code]! + count > limits[code]!) movedSize += addRoom(count, code);
   }
   // Too much of the memory would be unused places.
@@ -149,57 +144,82 @@ export function appendLineRows(rows: LineRows, { series, x }: LineColumns, from:
   const capacity = needsMore ? Math.max(size + movedSize, Math.floor(own.order.length * 1.25)) : own.order.length;
   const sortedRows = growArray(own.order, capacity);
   const sortedX = growArray(own.x, capacity);
+  /** Where the first new row of each series goes. */
+  const firsts = new Uint32Array(seriesCount);
+  const isMoved = new Uint8Array(seriesCount);
+  const last = new Float64Array(seriesCount);
+  for (const code of codes) {
+    const start = starts[code]!;
+    const count = ends[code]! - start;
+    if (ends[code]! + added[code]! > limits[code]!) {
+      sortedRows.copyWithin(size, start, start + count);
+      sortedX.copyWithin(size, start, start + count);
+      starts[code] = size;
+      size += addRoom(count + added[code]!, code);
+      limits[code] = size;
+      isMoved[code] = 1;
+    }
+    firsts[code] = ends[code] = starts[code]! + count;
+    last[code] = count === 0 ? -Infinity : sortedX[firsts[code]! - 1]!;
+  }
+  const isMixed = new Uint8Array(seriesCount);
+  for (let row = from; row < x.length; row += 1) {
+    const value = x[row]!;
+    if (!Number.isFinite(value)) continue;
+    const code = series === undefined ? 0 : series[row]!;
+    const at = ends[code]!++;
+    sortedRows[at] = row;
+    sortedX[at] = value;
+    if (value < last[code]!) isMixed[code] = 1;
+    last[code] = value;
+  }
   const ranges: number[] = [];
   const unchanged: number[] = [];
   for (const code of codes) {
-    const next = added.get(code)!;
     const start = starts[code]!;
-    const end = ends[code]!;
-    let first = start;
-    let isMoved = false;
-    if (end + next.length > limits[code]!) {
-      isMoved = true;
-      first = size;
-      size += addRoom(end - start + next.length, code);
-      sortedRows.copyWithin(first, start, end);
-      sortedX.copyWithin(first, start, end);
-      starts[code] = first;
-      limits[code] = size;
-    }
-    const changed = mergeRows(sortedRows, sortedX, first, first + end - start, next, x);
-    ends[code] = first + end - start + next.length;
-    ranges.push(isMoved ? first : changed, ends[code]!);
+    const changed = isMixed[code] === 1 ? mergeRows(sortedRows, sortedX, start, firsts[code]!, ends[code]!, x) : firsts[code]!;
+    ranges.push(isMoved[code] === 1 ? start : changed, ends[code]!);
     unchanged.push(changed);
   }
   return { ranges, rows: { ends, limits, order: sortedRows, size, starts, x: sortedX } as StreamedRows, series: codes, unchanged };
 }
 
-/** The same rows with room for more of them. */
-export function createStreamedRows({ ends, order, starts, x }: LineRows): LineRows {
-  const seriesCount = starts.length;
-  const nextStarts = new Uint32Array(seriesCount);
-  const nextEnds = new Uint32Array(seriesCount);
-  const limits = new Uint32Array(seriesCount);
-  let size = 0;
-  for (let code = 0; code < seriesCount; code += 1) {
-    const count = ends[code]! - starts[code]!;
-    nextStarts[code] = size;
-    nextEnds[code] = size + count;
-    size += addRoom(count, code);
-    limits[code] = size;
+/** The same rows with room for `count` of them and more. */
+export function createStreamedRows(rows: LineRows, count: number): LineRows {
+  const { ends, order, size, starts, x } = rows;
+  const growth = Math.max(1, count / Math.max(1, size));
+  const nextStarts = new Uint32Array(starts.length);
+  const nextEnds = new Uint32Array(starts.length);
+  const limits = new Uint32Array(starts.length);
+  let nextSize = 0;
+  for (let code = 0; code < starts.length; code += 1) {
+    const own = ends[code]! - starts[code]!;
+    nextStarts[code] = nextSize;
+    nextEnds[code] = nextSize + own;
+    nextSize += addRoom(Math.ceil(own * growth), code);
+    limits[code] = nextSize;
   }
-  const nextOrder = new Uint32Array(size);
-  const nextX = createLike(x, size);
-  for (let code = 0; code < seriesCount; code += 1) {
-    const start = starts[code]!;
-    const shift = nextStarts[code]! - start;
-    for (let position = start; position < ends[code]!; position += 1) {
-      nextOrder[position + shift] = order === null ? position : order[position]!;
-      nextX[position + shift] = x[position]!;
-    }
-  }
-  return { ends: nextEnds, limits, order: nextOrder, size, starts: nextStarts, x: nextX } as StreamedRows;
+  const next = { ends: nextEnds, limits, size: nextSize, starts: nextStarts };
+  return {
+    ...next, order: moveSeries(order ?? Uint32Array.from({ length: size }, (_, row) => row), rows, next), x: moveSeries(x, rows, next),
+  } as StreamedRows;
 }
+
+/** The values at the places of `createStreamedRows`. */
+export function moveLineValues(own: LineValues, from: LineRows, to: LineRows): LineValues {
+  return { ...own, values: moveSeries(own.values, from, to) };
+}
+
+function moveSeries(values: ArrayLike<number>, from: SeriesPlaces, to: SeriesPlaces): ArrayLike<number> {
+  const next = createLike(values, to.size);
+  for (let code = 0; code < from.starts.length; code += 1) {
+    const [start, end] = [from.starts[code]!, from.ends[code]!];
+    next.set(ArrayBuffer.isView(values) ? (values as NumberArray).subarray(start, end) : Array.prototype.slice.call(values, start, end), to.starts[code]);
+  }
+  return next;
+}
+
+type SeriesPlaces = Pick<LineRows, 'ends' | 'size' | 'starts'>;
 
 interface StreamedRows extends LineRows {
   /** End of the room of each series. */
@@ -214,21 +234,10 @@ const addRoom = (count: number, code: number) => count + Math.floor(count * (1 +
 /** The most that `addRoom` gives to all of them together. */
 const getLargestSize = (count: number, seriesCount: number) => count + (count >>> 2) + seriesCount * MIN_ROOM;
 
-/** Puts new rows behind the others, or between them. Returns the first position that changes. */
-function mergeRows(order: Uint32Array, sorted: NumberArray, start: number, end: number, rows: number[], x: ArrayLike<number>): number {
-  let previous = end > start ? sorted[end - 1]! : -Infinity;
-  let isSorted = true;
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index]!;
-    const value = x[row]!;
-    order[end + index] = row;
-    sorted[end + index] = value;
-    if (value < previous) isSorted = false;
-    previous = value;
-  }
-  if (isSorted) return end;
+/** Puts the rows from `end` to `last` between those before them. Returns the first position that changes. */
+function mergeRows(order: Uint32Array, sorted: NumberArray, start: number, end: number, last: number, x: ArrayLike<number>): number {
   // Rows with the same X keep their order.
-  rows.sort((left, right) => x[left]! - x[right]! || left - right);
+  const rows = order.slice(end, last).sort((left, right) => x[left]! - x[right]! || left - right);
   let target = end + rows.length - 1;
   let position = end - 1;
   for (let index = rows.length - 1; index >= 0; target -= 1) {

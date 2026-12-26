@@ -13,6 +13,10 @@ import type { MapColumns, MapLooks, MapMetricsEvent, MapPlotSpec } from './types
 const GESTURE_END_MS = 160;
 /** A steady stream still shows new rows this often. */
 const STREAM_PREVIEW_MS = 150;
+/** With so many new rows between two frames of a stream, an image of all of them would come too late. */
+const RUSH_ROWS = 262_144;
+/** Sorting rows waits so long after each part of its work while something else is more urgent. */
+const ORDER_PAUSE_MS = 16;
 /** Between the last frame and work for the next ones. */
 const IDLE_MS = 120;
 /** Between two parts of this work there is time for input and frames. */
@@ -59,7 +63,11 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   /** Whether the last frame moved an image. */
   private isMoved = false;
   private isOrdering = false;
+  /** Whether a stream adds rows faster than images can follow. */
+  private isRushing = false;
   private readonly moving = new MovingImages(this, () => this.prepareLater());
+  /** Rows of a stream since its last frame. */
+  private newRows = 0;
   private onMetrics: MapRendererOptions['onMetrics'];
   private onRender: MapRendererOptions['onRender'];
   private streamTimer: ReturnType<typeof setTimeout> | undefined;
@@ -157,16 +165,29 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     }
     this.moving.reset();
     this.scene.append(columns);
-    // Preparing a frame for every batch would slow down a fast stream.
-    this.streamTimer ??= setTimeout(() => {
-      this.streamTimer = undefined;
-      this.scheduleDraw();
-    }, STREAM_PREVIEW_MS);
+    this.newRows += columns.x.length - startPoint;
+    if (this.newRows >= RUSH_ROWS) this.isRushing = true;
+    this.previewStream();
   }
 
   /** @internal */
   finishDataAppend(): void {
+    clearTimeout(this.streamTimer);
+    this.streamTimer = undefined;
+    this.isRushing = false;
     this.scheduleDraw();
+  }
+
+  /** Preparing a frame for every batch would slow down a fast stream. */
+  private previewStream(): void {
+    this.streamTimer ??= setTimeout(() => {
+      this.streamTimer = undefined;
+      this.isRushing = this.newRows >= RUSH_ROWS;
+      this.newRows = 0;
+      // A stream that pauses gets its image without another batch.
+      if (this.isRushing) this.previewStream();
+      this.scheduleDraw();
+    }, STREAM_PREVIEW_MS);
   }
 
   /** Draws at once, and never only a sample of the points. */
@@ -229,14 +250,14 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     const sceneFrame = moved ?? this.scene.getFrame(isPreview);
     void this.prepareOrders();
     const prepareMs = performance.now() - startedAt;
-    const { frame, hasSamples } = moved === null && this.canDraw() ? this.images.apply(sceneFrame as SceneFrame, { isComplete, isPreview })
+    const { frame, hasSamples } = moved === null && this.canDraw() ? this.images.apply(sceneFrame as SceneFrame, { isComplete, isPreview: isPreview || (this.isRushing && !isComplete) })
       : { frame: sceneFrame, hasSamples: false };
     const metrics = this.drawFrame(frame);
     if (metrics === null) return;
     this.emitMetrics({
       ...metrics,
       detail: JSON.stringify({
-        coarse: hasSamples || this.isMoved || this.scene.isCoarse,
+        coarse: hasSamples || this.isMoved || this.isRushing || this.scene.isCoarse,
         drawnPoints: frame.parts.flatMap((part): readonly MapPart[] => part.kind === 'image' ? part.parts : [part])
           .reduce((sum, part) => sum + (part.kind === 'point' ? countRows(part.runs) : part.count), 0),
         prepareMs,
@@ -256,8 +277,12 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   private async prepareOrders(): Promise<void> {
     if (this.isOrdering || this.scene.areOrdersSettled()) return;
     this.isOrdering = true;
-    do await yieldToPage();
-    while (!this.isDisposed && !this.scene.prepareOrders(this.isGesture ? GESTURE_ORDER_MS : ORDER_MS));
+    let isUrgent: boolean;
+    do {
+      // Rows of a stream already show without their order.
+      isUrgent = !this.isRushing && !this.images.isWorking;
+      await (isUrgent ? yieldToPage() : new Promise((resolve) => { setTimeout(resolve, ORDER_PAUSE_MS); }));
+    } while (!this.isDisposed && !this.scene.prepareOrders(isUrgent && !this.isGesture ? ORDER_MS : GESTURE_ORDER_MS));
     if (!this.isDisposed) await this.uploadFrame(this.scene.getFrame(this.isGesture));
     this.isOrdering = false;
     this.scheduleDraw();

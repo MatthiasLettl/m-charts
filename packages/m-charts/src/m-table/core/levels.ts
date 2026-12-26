@@ -34,11 +34,27 @@ const createNumberLevel = (length: number, rows: number): NumberLevel => ({
   count: new Uint16Array(length), max: new Float64Array(length), mean: new Float64Array(length), min: new Float64Array(length), rows,
 });
 
-export function* createNumberLevels(order: TableRowOrder, read: (row: number) => number): RowWork<TableColumnLevels> {
+/** Levels of the first `count` positions, whose rows are still the same. */
+export interface KnownLevels {
+  readonly count: number;
+  readonly levels: TableColumnLevels | null;
+}
+
+/** The first coarse block that `known` does not have in full. */
+const getFirstBlock = (known: KnownLevels | undefined) => Math.floor((known?.levels == null ? 0 : known.count) / BLOCK_ROWS / COARSE_BLOCKS);
+
+export function* createNumberLevels(order: TableRowOrder, read: (row: number) => number, known?: KnownLevels): RowWork<TableColumnLevels> {
   const { count: rowCount } = order;
   const fine = createNumberLevel(Math.ceil(rowCount / BLOCK_ROWS), BLOCK_ROWS);
   const coarse = createNumberLevel(Math.ceil(fine.count.length / COARSE_BLOCKS), BLOCK_ROWS * COARSE_BLOCKS);
-  for (let target = 0; target < coarse.count.length; target += COARSE_BLOCKS_PER_STEP) {
+  const first = getFirstBlock(known);
+  if (first > 0) {
+    [fine, coarse].forEach((level, index) => {
+      const before = known!.levels!.levels[index] as NumberLevel;
+      for (const key of ['count', 'max', 'mean', 'min'] as const) level[key].set(before[key].subarray(0, first * (index === 0 ? COARSE_BLOCKS : 1)));
+    });
+  }
+  for (let target = first; target < coarse.count.length; target += COARSE_BLOCKS_PER_STEP) {
     const start = target * COARSE_BLOCKS * BLOCK_ROWS;
     const rows = order.read(start, Math.min(rowCount, start + ROWS_PER_STEP));
     for (let block = target; block < Math.min(coarse.count.length, target + COARSE_BLOCKS_PER_STEP); block += 1) {
@@ -86,12 +102,14 @@ function fillNumberBlocks(
 }
 
 /** `getCode` is below `MAX_CATEGORIES`, `MAX_CATEGORIES` for other values and -1 for missing ones. */
-export function* createCategoryLevels(order: TableRowOrder, getCode: (row: number) => number): RowWork<TableColumnLevels> {
+export function* createCategoryLevels(order: TableRowOrder, getCode: (row: number) => number, known?: KnownLevels): RowWork<TableColumnLevels> {
   const { count: rowCount } = order;
   const size = MAX_CATEGORIES + 1;
   const blockCount = Math.ceil(rowCount / BLOCK_ROWS);
   const fine = new Uint8Array(blockCount * size);
-  for (let start = 0; start < rowCount; start += ROWS_PER_STEP) {
+  const first = getFirstBlock(known);
+  if (first > 0) fine.set((known!.levels!.levels[0] as CategoryLevel).counts.subarray(0, first * COARSE_BLOCKS * size));
+  for (let start = first * COARSE_BLOCKS * BLOCK_ROWS; start < rowCount; start += ROWS_PER_STEP) {
     countCategories(fine, order.read(start, Math.min(rowCount, start + ROWS_PER_STEP)), getCode, start);
     yield;
   }

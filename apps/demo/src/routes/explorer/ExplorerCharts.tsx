@@ -56,12 +56,13 @@ function createQueue() {
 }
 
 /** All charts of one table. The link keeps their rows in step, the page decides which columns they show. */
-export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onReady, quickFilters, renderer, size, startMode, status, table }: {
+export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onModeChange, onReady, quickFilters, renderer, size, startMode, status, table }: {
   charts: ChartColumns;
   /** Messages above the charts. */
   notice: ReactNode;
   onChartsChange: (charts: ChartColumns) => void;
   onDrawn: (by: DrawnBy | null) => void;
+  onModeChange?: ((mode: XyMode) => void) | undefined;
   /** All charts show their rows, or could not start. */
   onReady?: (() => void) | undefined;
   quickFilters: readonly QuickFilter[];
@@ -282,6 +283,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onRead
                   mode={mode}
                   onChange={(next) => {
                     setMode(next);
+                    onModeChange?.(next);
                     if (next === 'map') onChartsChange({ ...charts, ...places });
                   }}
                 />

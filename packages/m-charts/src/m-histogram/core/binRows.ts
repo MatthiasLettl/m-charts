@@ -1,10 +1,11 @@
 import { getCombinedRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { getNext } from '../../plot-engine/core/numberSteps.js';
 import { createRowRunner, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import {
-  assignBins, countBins, followCounts, followMarks, hasRow, type BinCounts, type CountedRows, type NumberColumn, type RowPart,
+  addRows, assignBins, countBins, followCounts, followMarks, hasRow, type BinCounts, type CountedRows, type NumberColumn, type RowPart,
 } from './binCounts.js';
 import { classifyValue, createBinCells, type BinGrid } from './binGrid.js';
 import type { RowColors } from './colorClasses.js';
@@ -131,9 +132,19 @@ export class BinCounting {
   }
 }
 
+interface KnownCounts {
+  readonly counted: BinCounts;
+  /** Those of the request. */
+  readonly marks: BinRequest['marks'];
+  readonly rowCount: number;
+  readonly rows: CountedRows;
+}
+
 /** The rows in the bins of one subplot, whichever rows are hidden or marked. */
 export class BinRows {
-  private known: { readonly counted: BinCounts; readonly rows: CountedRows } | null = null;
+  /** The same bins with only the first rows, until these are counted. */
+  private earlier: BinRows | null = null;
+  private known: KnownCounts | null = null;
 
   /** A chart that shows the counts also needs what `measure` finds out. */
   constructor(
@@ -141,10 +152,20 @@ export class BinRows {
     private readonly measure: () => RowWork<unknown> = function* () {},
   ) {}
 
+  /** Goes on from the counts of the same bins with the first rows of the same column. */
+  extend(earlier: BinRows): void {
+    this.earlier = earlier;
+  }
+
+  /** Rows that a count has to look at. */
+  countOpenRows(request: BinRequest): number {
+    return this.values.length - (this.findEarlier(request)?.rowCount ?? 0);
+  }
+
   count(request: BinRequest): BinCounting {
     const counting = new BinCounting(this.findCounts(request), this.means, async () => {
       const { elsewhere } = this.means;
-      if (elsewhere === undefined || typeof request.colors === 'function') return null;
+      if (elsewhere === undefined || typeof request.colors === 'function' || this.countOpenRows(request) < MIN_ROWS_TO_WAIT) return null;
       const rows = (await runInSlices(this.prepare(request), () => true))!;
       const counted = await elsewhere.count(this.values, this.grid, rows);
       return counted && this.finish(request, rows, counted);
@@ -157,6 +178,17 @@ export class BinRows {
   private *prepare(request: BinRequest): RowWork<CountedRows> {
     yield* this.measure();
     return yield* findRows(request);
+  }
+
+  /** The first rows, if they are counted for the same request. */
+  private findEarlier({ colors, marks, mask }: BinRequest): KnownCounts | null {
+    let { earlier } = this;
+    // The rows of a stream can arrive faster than those before them are counted.
+    while (earlier !== null && earlier.known === null) earlier = earlier.earlier;
+    const known = earlier?.known;
+    const isSame = known && this.known === null && typeof colors !== 'function' && continues(mask, known.rows.mask) &&
+      continues(marks, known.marks) && continues(colors?.classes ?? null, known.rows.colors?.classes ?? null);
+    return isSame ? known : null;
   }
 
   private hasCounts({ colors, mask }: BinRequest): boolean {
@@ -179,6 +211,10 @@ export class BinRows {
       return this.finish(request, { ...rows, marks: null }, { ...counted, marked });
     }
     const rows = yield* this.prepare(request);
+    const earlier = this.findEarlier(request);
+    if (earlier !== null) {
+      return this.finish(request, rows, yield* addRows(values, grid, earlier.counted, earlier.rowCount, rows, usesKernels));
+    }
     const { known } = this;
     const isSame = this.hasCounts(request);
     const counted = known === null ? null : isSame ? known.counted : yield* followCounts(values, grid, known.counted, known.rows, rows);
@@ -192,7 +228,8 @@ export class BinRows {
   }
 
   private finish(request: BinRequest, rows: CountedRows, counted: BinCounts): CountedBins {
-    this.known = { counted, rows };
+    this.known = { counted, marks: request.marks, rowCount: this.values.length, rows };
+    this.earlier = null;
     return this.sumRows(request, rows, counted);
   }
 

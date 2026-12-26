@@ -1,5 +1,5 @@
 import {
-  createKernelZones, createRowRunner, type KernelZones, type NumberKernel, type RowKernel, type RowRunner,
+  createKernelZones, createRowRunner, MIN_KERNEL_ROWS, type KernelZones, type NumberKernel, type RowKernel, type RowRunner,
 } from '../../plot-engine/core/rowKernels.js';
 import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
 import { countBits } from './rowMask.js';
@@ -120,30 +120,6 @@ export function writeRange(
     out[word] = bits;
   }
   trimBlock(count, out, at);
-}
-
-/** Rows with a value inside at least one of the ranges, both ends included. */
-export function findRowsInRanges(
-  values: ArrayLike<ClientDataValue>, rowCount: number, ranges: readonly { readonly max: number; readonly min: number }[],
-): Uint32Array {
-  const rows = new Uint32Array(Math.ceil(rowCount / 32));
-  const runner = isNumberArray(values) && createRowRunner({ args: ranges.map(({ max, min }) => ({ max, min, op: 'range', values })), op: 'or' });
-  if (runner) {
-    runner.run(0, rowCount, rows);
-    return rows;
-  }
-  const block = new Float64Array(BLOCK_ROWS);
-  const words = new Uint32Array(BLOCK_WORDS);
-  const read = createBlockReader(values);
-  for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
-    const count = Math.min(BLOCK_ROWS, rowCount - start);
-    read(start, count, block);
-    for (const { max, min } of ranges) {
-      writeRange(block, count, min, max, words, 0);
-      for (let word = 0; word < Math.ceil(count / 32); word += 1) rows[(start >>> 5) + word]! |= words[word]!;
-    }
-  }
-  return rows;
 }
 
 /** Rows whose left value is less than the right one, or with `equal` not greater. */
@@ -294,11 +270,11 @@ const FACTORS = Float64Array.of(NaN, 1);
 export function measureColumn(
   length: number, read: BlockReader, mask?: Uint32Array, other?: BlockReader,
 ): { readonly max: number; readonly min: number } | undefined {
-  if (read.values !== undefined && (other === undefined || other.values !== undefined)) {
+  if (length >= MIN_KERNEL_ROWS && read.values !== undefined && (other === undefined || other.values !== undefined)) {
     const rows: RowKernel[] = mask === undefined ? [] : [{ mask, op: 'mask' }];
     if (other !== undefined) rows.push({ max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: other.values! });
     const range = createRowRunner({ arg: { args: rows, op: 'and' }, op: 'measure', values: read.values })?.run(0, length).ranges[0];
-    if (range !== undefined) return range.count > 0 ? { max: range.max, min: range.min } : undefined;
+    if (range !== undefined) return range.min <= range.max ? { max: range.max, min: range.min } : undefined;
   }
   const values = new Float64Array(BLOCK_ROWS);
   const others = new Float64Array(BLOCK_ROWS);
@@ -496,8 +472,8 @@ export function createRowwiseTest(matches: (row: number) => boolean): BlockTest 
 
 /** Runs a test over rows from `from` to `to`, which starts at a block. */
 export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array): void {
-  const runner: RowRunner | null | undefined = test.kernel && createRowRunner(test.kernel);
-  if (runner) runner.run(from, to, out);
+  const runner: RowRunner | null = test.kernel === undefined || to - from < MIN_KERNEL_ROWS ? null : createRowRunner(test.kernel);
+  if (runner !== null) runner.run(from, to, out);
   else runLoops(test, from, to, out);
 }
 

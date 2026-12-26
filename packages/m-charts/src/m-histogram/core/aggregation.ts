@@ -120,6 +120,7 @@ export interface CachedSubplot extends SubplotResult {
   /** The bars of the widest view so far, for estimates next to the last ones and for the way back. */
   overview: CachedSubplot | null;
   readonly plan: SubplotPlan;
+  readonly rows: HistogramRows;
 }
 
 /** Counts of an aggregation that are still missing. Its bars and metrics count when somebody reads them. */
@@ -156,7 +157,7 @@ export function withBuildMs(aggregation: HistogramAggregationSet, buildMs: numbe
   return copy;
 }
 
-/** @internal */
+/** @internal The cache can have counts of the same rows, or of the first ones of them. */
 export interface HistogramBuildContext {
   readonly binSizes: ReadonlyMap<string, number>;
   readonly cache: Map<HistogramSubplotId, CachedSubplot>;
@@ -223,9 +224,10 @@ export function buildHistogramBins(
     }
     const known = cache.get(subplot.id);
     const plan = !isCategoryParameter(parameter) ? planNumbers(parameter, subplot, request, context)
-      : known?.plan.parameter === parameter ? known.plan : planCategories(parameter, subplot, rows);
+      : known?.rows === rows && known.plan.parameter === parameter ? known.plan : planCategories(parameter, subplot, rows);
     const isAvailable = request.includeMembership !== false || (isCategoryParameter(parameter) && !context.isWasm);
-    const result = updateSubplot(known, plan, subplot, filter, isAvailable, request.canWait === true && context.isNewData !== true, counters);
+    const canWait = request.canWait === true && context.isNewData !== true;
+    const result = updateSubplot(known, plan, rows, subplot, filter, isAvailable, canWait, counters);
     cache.set(subplot.id, result);
     cached.push(result);
     // Different requests can clamp to the same grid. Reuse its bins while
@@ -277,6 +279,7 @@ function sumMetrics(parts: readonly HistogramAggregationBuildMetrics[]): Histogr
 function updateSubplot(
   known: CachedSubplot | undefined,
   plan: SubplotPlan,
+  rows: HistogramRows,
   subplot: HistogramSubplotSpec,
   filter: SubplotFilter,
   isAvailable: boolean,
@@ -284,7 +287,9 @@ function updateSubplot(
   counters: HistogramBuildCounters,
 ): CachedSubplot {
   // Gestures often return to the widest view, whose bars are still there.
-  const same = [known, known?.overview].find((other) => other?.plan.key === plan.key && other.plan.parameter === plan.parameter);
+  const alike = [known, known?.overview].find((other) => other?.plan.key === plan.key && other.plan.parameter === plan.parameter);
+  const same = alike?.rows === rows ? alike : undefined;
+  if (alike && !same) plan.bins.extend(alike.plan.bins);
   const isSameCount = same?.filter.mask === filter.mask && same.filter.colors === filter.colors && same.filter.marks === filter.marks;
   if (isSameCount && same.filter.sourceIndex === filter.sourceIndex && equalLists(same.filter.hovered, filter.hovered) &&
     (!isAvailable || same.subplot.sourceIndicesAvailable)) {
@@ -302,12 +307,12 @@ function updateSubplot(
   const overview = last?.overview && isWider(last.overview, last) ? last.overview : last;
   // Older bars are no longer needed.
   if (overview !== null) overview.overview = null;
-  if (!canWait || typeof filter.colors === 'function' || current.bins.values.length < MIN_ROWS_TO_WAIT) counting.read();
+  if (!canWait || typeof filter.colors === 'function' || current.bins.countOpenRows(filter) < MIN_ROWS_TO_WAIT) counting.read();
   const estimate = counting.isDone ? null : last?.plan.key === current.key ? last.subplot.bins
     : estimateSubplot(current, filter, [last, overview]);
   // A count that has not started yet has lost its turn.
   const before = counting.isDone || !isSameColumn ? null : known.counting.isStarted ? known : known.before;
-  const draft = { before, counting, estimate, filter, overview, plan: current };
+  const draft = { before, counting, estimate, filter, overview, plan: current, rows };
   return Object.assign(createSubplotResult(draft, subplot, isAvailable, isSameCount ? undefined : counters), draft);
 }
 

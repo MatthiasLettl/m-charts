@@ -10,7 +10,7 @@ const OVERLAY_ROWS = 4_096;
 
 interface HoverScratch {
   bindings: {
-    bindGroup: GPUBindGroup; overlayKeys?: GPUBuffer; pipeline: GPUComputePipeline;
+    bindGroup: GPUBindGroup; mask: GPUBuffer | null; overlayKeys?: GPUBuffer; pipeline: GPUComputePipeline;
     sourceBindGroup?: GPUBindGroup; values: GPUBuffer;
   }[];
   groups: GPUBuffer;
@@ -45,6 +45,7 @@ export class ParallelGpuInspection {
     this.hoverLayout = device.createBindGroupLayout({
       entries: [
         entry(0, 'read-only-storage'), entry(1, 'read-only-storage'), entry(2, 'uniform'), entry(3, 'storage'), entry(4, 'storage'),
+        entry(8, 'read-only-storage'),
       ],
       label: 'parallel hover bindings',
     });
@@ -54,9 +55,9 @@ export class ParallelGpuInspection {
     this.sourcePipeline = device.createComputePipeline({ compute: { entryPoint: 'findSource', module }, label: 'parallel hover source', layout });
   }
 
-  /** The nearest row and all rows within the radius of the query. */
+  /** The nearest row and all rows within the radius of the query. `mask` has a bit for each visible row, or is null if all are. */
   async find(
-    pages: readonly ParallelGpuPage[], recordCount: number, axisCount: number, query: ParallelInspectionQuery,
+    pages: readonly ParallelGpuPage[], mask: GPUBuffer | null, recordCount: number, axisCount: number, query: ParallelInspectionQuery,
     pairRange: { count: number; start: number }, canvas: { height: number; width: number },
   ): Promise<ParallelGpuHit | null> {
     if (pairRange.count === 0 || pages.length === 0) return null;
@@ -83,23 +84,24 @@ export class ParallelGpuInspection {
         floats.set([query.axisPosition, query.normalizedValue, query.plotWidthPx, query.plotHeightPx], 4);
         integers.set([pairRange.count, groupOffset, groupCount], 8);
         floats[11] = query.maxDistancePx * query.maxDistancePx;
-        integers[12] = prepared?.resolution ?? 0;
+        integers.set([prepared?.resolution ?? 0, page.rowStep, page.columnStep, mask === null ? 0 : 1], 12);
         groupOffset += Math.ceil(page.count / 256);
         const cached = bindings[index];
-        if (cached?.values === page.values && cached.pipeline === pipeline && cached.overlayKeys === overlayKeys) return;
+        if (cached?.values === page.values && cached.mask === mask && cached.pipeline === pipeline && cached.overlayKeys === overlayKeys) return;
         const entries: GPUBindGroupEntry[] = [
           { binding: 0, resource: { buffer: page.values } },
           { binding: 1, resource: { buffer: this.axes } },
           { binding: 2, resource: { buffer: uniforms, offset, size: HOVER_UNIFORM_BYTES } },
           { binding: 3, resource: { buffer: result } },
           { binding: 4, resource: { buffer: groups } },
+          { binding: 8, resource: { buffer: mask ?? this.axes } },
         ];
         bindings[index] = {
           bindGroup: device.createBindGroup({
             entries: [...entries, ...(prepared?.entries ?? [])],
             layout: overlay?.pickingPipeline.getBindGroupLayout(0) ?? this.hoverLayout,
           }),
-          overlayKeys, pipeline, values: page.values,
+          mask, overlayKeys, pipeline, values: page.values,
           ...(index === 0 ? { sourceBindGroup: device.createBindGroup({ entries, layout: this.hoverLayout }) } : {}),
         };
       });
@@ -140,7 +142,7 @@ export class ParallelGpuInspection {
 
   /** Draws rows that `find` has returned on another canvas. */
   drawGroup(
-    canvas: HTMLCanvasElement, pages: readonly ParallelGpuPage[], recordCount: number, axisCount: number,
+    canvas: HTMLCanvasElement, pages: readonly ParallelGpuPage[], mask: GPUBuffer | null, recordCount: number, axisCount: number,
     sourceIndices: Uint32Array, preparedVersion: number | undefined, color: readonly number[],
   ): void {
     this.overlay ??= new ParallelGpuHoverOverlay(this.device, this.format);
@@ -150,7 +152,7 @@ export class ParallelGpuInspection {
       const row = sourceIndices[index]!;
       membership[4 + (row >>> 5)]! |= 1 << (row & 31);
     }
-    this.overlay.draw(canvas, { axisBuffer: this.axes, axisCount, color, membership, pages });
+    this.overlay.draw(canvas, { axisBuffer: this.axes, axisCount, color, mask, membership, pages });
   }
 
   dispose(): void {

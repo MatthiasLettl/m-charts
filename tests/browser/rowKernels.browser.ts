@@ -1,5 +1,6 @@
 import {
-  createRowCounter, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type RowCounting, type RowKernel, type RowPaint, type RowWriting,
+  createLineCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting,
+  type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 /**
@@ -18,7 +19,9 @@ export async function compareThreads(rowCount: number, rounds = 5) {
       codes[row] = Math.imul(row, 0x27d4eb2f) >>> 27;
     }
     x[5] = NaN;
-    return { codes, x, y };
+    const colors = new Uint32Array(buffer(rowCount * 4));
+    for (let row = 0; row < rowCount; row += 1) colors[row] = Math.imul(row, 0x9e3779b1);
+    return { codes, colors, x, y };
   };
   const plain = create((bytes) => new ArrayBuffer(bytes));
   const shared = create((bytes) => new SharedArrayBuffer(bytes));
@@ -44,7 +47,7 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     }
     return Number(best.toFixed(2));
   };
-  const isSame = (left: Uint32Array, right: Uint32Array) => left.every((value, index) => value === right[index]);
+  const isSame = (left: Int32Array | Uint32Array, right: Int32Array | Uint32Array) => left.every((value, index) => value === right[index]);
 
   // The first job with shared columns starts the workers.
   createRowRunner(kernels.range!(shared))!.run(0, rowCount);
@@ -70,17 +73,42 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     oneThreadMs: time(() => onePainter.paint(0, rowCount, one)), threadsMs: time(() => allPainter.paint(0, rowCount, all)),
   };
   result.paint.isSame = isSame(one, all);
+  const [onePacker, allPacker] = [plain, shared].map(({ y }) => createRowPacker({ offset: 0.5, origin: 0, scale: 1e-3, values: y })!) as [RowPacker, RowPacker];
+  result.pack = {
+    isSame: onePacker.pack(0, rowCount, one) === allPacker.pack(0, rowCount, all) && isSame(one, all),
+    oneThreadMs: time(() => onePacker.pack(0, rowCount, one)), threadsMs: time(() => allPacker.pack(0, rowCount, all)),
+  };
+  const [oneCounter, allCounter] = [createLineCounter()!, createLineCounter()!];
+  const side = 700;
+  for (const name of ['lines', 'coloredLines', 'paintedLines'] as const) {
+    const lines = (columns: typeof plain): LineCounting => ({
+      a: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 4e-5, values: columns.x },
+      b: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 2e-5, values: columns.y },
+      ...(name === 'lines' ? {} : { colors: { shift: 0, values: name === 'coloredLines' ? columns.colors : { base: 1, paints: paints(columns) } } }), rows: { mask, op: 'mask' }, width: side,
+    });
+    const count = (counter: LineCounter, columns: typeof plain) => {
+      const table = counter.clear(side * side * (name === 'lines' ? 1 : 4))!;
+      const add = counter.prepare(lines(columns))!;
+      add(0, KERNEL_ROWS);
+      add(KERNEL_ROWS, rowCount);
+      return table;
+    };
+    result[name] = {
+      isSame: isSame(count(oneCounter, plain), count(allCounter, shared)),
+      oneThreadMs: time(() => count(oneCounter, plain)), threadsMs: time(() => count(allCounter, shared)),
+    };
+  }
 
   const count = ({ codes, x, y }: typeof plain): RowCounting => ({
     cells: { starts: Float64Array.from({ length: 65 }, (_, cell) => cell * 2 ** 18), values: x },
     classes: { base: 0, count: 256, paints: [{ op: 'codes', palette: Uint32Array.from({ length: 256 }, (_, code) => code), rows: { op: 'all' }, values: codes }] },
     marked: { max: 5e6, min: 0, op: 'range', values: y }, rows: { mask, op: 'mask' },
   });
-  const [oneCounter, allCounter] = [createRowCounter(count(plain))!, createRowCounter(count(shared))!];
-  const toText = ({ counts, firstRows, firstValues, marked }: ReturnType<typeof oneCounter.count>) => JSON.stringify([counts, firstRows, firstValues, marked]);
+  const [oneRowCounter, allRowCounter] = [createRowCounter(count(plain))!, createRowCounter(count(shared))!];
+  const toText = ({ counts, firstRows, firstValues, marked }: ReturnType<typeof oneRowCounter.count>) => JSON.stringify([counts, firstRows, firstValues, marked]);
   result.count = {
-    isSame: toText(oneCounter.count(0, rowCount)) === toText(allCounter.count(0, rowCount)),
-    oneThreadMs: time(() => oneCounter.count(0, rowCount)), threadsMs: time(() => allCounter.count(0, rowCount)),
+    isSame: toText(oneRowCounter.count(0, rowCount)) === toText(allRowCounter.count(0, rowCount)),
+    oneThreadMs: time(() => oneRowCounter.count(0, rowCount)), threadsMs: time(() => allRowCounter.count(0, rowCount)),
   };
 
   const calculate = ({ x, y }: typeof plain): RowWriting => ({

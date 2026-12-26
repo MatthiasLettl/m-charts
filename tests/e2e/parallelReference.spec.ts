@@ -61,6 +61,21 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(together).toBeCloseTo(apart, 3);
   });
 
+  for (const colorBy of ['axis', 'codes', 'column', 'some rows']) {
+    test(`${renderer} parallel plots show the colors and rows of a client view like those of the data: ${colorBy}`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareClientView(options),
+        { fixture, options: { colorBy, renderer } });
+      expect(errors).toEqual([]);
+      expect(result.painted).toBeGreaterThan(0.2);
+      expect(result.far).toBeLessThan(0.001);
+    });
+  }
+
   for (const [name, options] of Object.entries(cases)) {
     test(`${renderer} parallel plots match a reference that draws each line: ${name}`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);

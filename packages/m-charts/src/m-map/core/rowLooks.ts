@@ -28,6 +28,7 @@ export class RowLooks {
   readonly isUniform: boolean;
   /** Radius of the largest point or half the width of the widest stroke in CSS pixels. */
   readonly maxRadius: number;
+  private readonly largestSize: number;
   private readonly angles: ArrayLike<number> | undefined;
   private readonly colors: Uint32Array;
   private readonly dashes: Uint8Array;
@@ -50,6 +51,8 @@ export class RowLooks {
   constructor(
     readonly layer: ResolvedMapLayer, spec: ResolvedMapSpec, layerIndex: number, columns: MapColumns, seriesCount: number,
     palette: readonly MapColor[],
+    /** The looks of the rows before `start`, which stay as they are. */
+    previous: { readonly looks: RowLooks | undefined; readonly start: number } = { looks: undefined, start: 0 },
   ) {
     const looks = Array.from({ length: seriesCount }, (_, series) =>
       getLayerLook(spec, layerIndex, columns.series === undefined ? undefined : series, palette));
@@ -83,7 +86,8 @@ export class RowLooks {
       this.angles, this.channels, this.ownColors, this.rotation, this.rowOpacity, this.shapes, this.sizes,
     ].every((column) => column === undefined);
     if ([this.angles, this.rotation, this.shapes, this.sizes].every((column) => column === undefined)) this.pointStyle = this.getPointStyle(0);
-    const largest = this.sizes?.getLargestNumber() ?? 0;
+    const largest = Math.max(previous.looks?.largestSize ?? 0, this.sizes?.getLargestNumber(previous.start) ?? 0);
+    this.largestSize = largest;
     this.maxRadius = isPoint ? Math.max(this.size, largest) : Math.max(...this.widths, largest) / 2;
   }
 
