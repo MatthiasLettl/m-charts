@@ -77,6 +77,7 @@ interface SubplotPlan {
   /** Changes with the bins, but not with their rows. */
   readonly key: string;
   readonly parameter: HistogramParameterSpec;
+  readonly rows: HistogramRows;
   /** Whether `getPopulated` and `measure` know their results without a look at all rows. */
   readonly isMeasured: boolean;
   readonly resolution?: HistogramSubplotBins['continuousBinResolution'];
@@ -223,7 +224,7 @@ export function buildHistogramBins(
     }
     const known = cache.get(subplot.id);
     const plan = !isCategoryParameter(parameter) ? planNumbers(parameter, subplot, request, context)
-      : known?.plan.parameter === parameter ? known.plan : planCategories(parameter, subplot, rows);
+      : known?.plan.parameter === parameter && known.plan.rows === rows ? known.plan : planCategories(parameter, subplot, rows);
     const isAvailable = request.includeMembership !== false || (isCategoryParameter(parameter) && !context.isWasm);
     const result = updateSubplot(known, plan, subplot, filter, isAvailable, request.canWait === true && context.isNewData !== true, counters);
     cache.set(subplot.id, result);
@@ -284,7 +285,10 @@ function updateSubplot(
   counters: HistogramBuildCounters,
 ): CachedSubplot {
   // Gestures often return to the widest view, whose bars are still there.
-  const same = [known, known?.overview].find((other) => other?.plan.key === plan.key && other.plan.parameter === plan.parameter);
+  const similar = [known, known?.overview].find((other) => other?.plan.key === plan.key && other.plan.parameter === plan.parameter);
+  const same = similar?.plan.rows === plan.rows ? similar : undefined;
+  // The same bins with more rows.
+  if (similar && !same) plan.bins.extend(similar.plan.bins);
   const isSameCount = same?.filter.mask === filter.mask && same.filter.colors === filter.colors && same.filter.marks === filter.marks;
   if (isSameCount && same.filter.sourceIndex === filter.sourceIndex && equalLists(same.filter.hovered, filter.hovered) &&
     (!isAvailable || same.subplot.sourceIndicesAvailable)) {
@@ -302,7 +306,7 @@ function updateSubplot(
   const overview = last?.overview && isWider(last.overview, last) ? last.overview : last;
   // Older bars are no longer needed.
   if (overview !== null) overview.overview = null;
-  if (!canWait || typeof filter.colors === 'function' || current.bins.values.length < MIN_ROWS_TO_WAIT) counting.read();
+  if (!canWait || typeof filter.colors === 'function' || current.bins.countNewRows(filter) < MIN_ROWS_TO_WAIT) counting.read();
   const estimate = counting.isDone ? null : last?.plan.key === current.key ? last.subplot.bins
     : estimateSubplot(current, filter, [last, overview]);
   // A count that has not started yet has lost its turn.
@@ -454,6 +458,7 @@ function planNumbers(
     },
     parameter,
     resolution,
+    rows,
     visible: { max: grid.max, min: grid.min },
   };
 }
@@ -477,10 +482,11 @@ function planCategories(parameter: HistogramParameterSpec, subplot: HistogramSub
     key: 'categories',
     measure(_, totalCount, mask) {
       const rest = (mask === null ? column.length : countMaskedRows(mask, column.length)) - totalCount;
-      const missing = ArrayBuffer.isView(column) || rest === 0 ? 0 : bins.countValue(plan.categories.length + 1, mask);
+      const missing = ArrayBuffer.isView(column) || rest === 0 ? 0 : bins.countMissing(mask);
       return { invalid: rest - missing, missing, outside: 0, rest };
     },
     parameter,
+    rows,
   };
 }
 

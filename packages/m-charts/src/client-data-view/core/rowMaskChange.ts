@@ -1,16 +1,17 @@
-import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
-import { countBits, type RowMask } from './rowMask.js';
+import { createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { combineRowMasks, countRowMask, rowMaskToIndices, type RowMask } from './rowMask.js';
 
-/** Rows that only one of two masks shows, in ascending order. */
+/** Rows that only one of two masks shows. They are listed in ascending order when something reads them. */
 export interface RowMaskChange {
   readonly added: Uint32Array;
+  readonly count: number;
   readonly removed: Uint32Array;
 }
 
 /** With more changes than one row in eight, a new pass over all rows takes about as long. */
 const MAX_CHANGED_SHARE = 1 / 8;
-/** Words of a mask that one step compares. */
-const WORDS_PER_STEP = 1 << 18;
+/** Listing more rows would hold up the page for longer than a frame. */
+const MAX_CHANGED_ROWS = 2 ** 22;
 
 const changes = new WeakMap<RowMask, WeakMap<RowMask, RowMaskChange | null>>();
 
@@ -21,47 +22,38 @@ const changes = new WeakMap<RowMask, WeakMap<RowMask, RowMaskChange | null>>();
  * count is as fast.
  */
 export function getRowMaskChange(previous: RowMask, next: RowMask): RowMaskChange | null {
-  return runNow(findRowMaskChange(previous, next));
-}
-
-/** The same in steps. */
-export function* findRowMaskChange(previous: RowMask, next: RowMask): RowWork<RowMaskChange | null> {
   let known = changes.get(next);
   if (known === undefined) changes.set(next, known = new WeakMap());
   let change = known.get(previous);
-  if (change === undefined) known.set(previous, change = yield* findChange(previous, next));
+  if (change === undefined) known.set(previous, change = findChange(previous, next));
   return change;
 }
 
-function* findChange(previous: RowMask, next: RowMask): RowWork<RowMaskChange | null> {
+function findChange(previous: RowMask, next: RowMask): RowMaskChange | null {
   if (previous.length !== next.length) return null;
-  let addedCount = 0;
-  let removedCount = 0;
-  for (let index = 0; index < next.length; index += 1) {
-    const before = previous[index]!;
-    const changed = before ^ next[index]!;
-    removedCount += countBits(changed & before);
-    addedCount += countBits(changed & ~before);
-    if (index % WORDS_PER_STEP === WORDS_PER_STEP - 1) yield;
-  }
-  if (addedCount + removedCount > next.length * 32 * MAX_CHANGED_SHARE) return null;
-  // Both lists get every row, and one of them keeps it. A processor would guess wrong for half of the branches.
-  const added = new Uint32Array(addedCount + 1);
-  const removed = new Uint32Array(removedCount + 1);
-  addedCount = 0;
-  removedCount = 0;
-  for (let index = 0; index < next.length; index += 1) {
-    const before = previous[index]!;
-    const last = index * 32 + 31;
-    for (let bits = before ^ next[index]!; bits !== 0; bits &= bits - 1) {
-      const zeros = Math.clz32(bits & -bits);
-      const wasActive = (before >>> (31 - zeros)) & 1;
-      added[addedCount] = last - zeros;
-      removed[removedCount] = last - zeros;
-      addedCount += 1 - wasActive;
-      removedCount += wasActive;
-    }
-    if (index % WORDS_PER_STEP === WORDS_PER_STEP - 1) yield;
-  }
-  return { added: added.subarray(0, addedCount), removed: removed.subarray(0, removedCount) };
+  const [added, removed] = [createDifference(next, previous), createDifference(previous, next)];
+  const count = added.count() + removed.count();
+  if (count > Math.min(MAX_CHANGED_ROWS, next.length * 32 * MAX_CHANGED_SHARE)) return null;
+  const lists: { added?: Uint32Array; removed?: Uint32Array } = {};
+  return {
+    count,
+    get added() { return lists.added ??= rowMaskToIndices(added.mask()); },
+    get removed() { return lists.removed ??= rowMaskToIndices(removed.mask()); },
+  };
+}
+
+/** The rows of `mask` that `other` does not have. */
+function createDifference(mask: RowMask, other: RowMask) {
+  const rowCount = mask.length * 32;
+  const runner = rowCount < MIN_KERNEL_ROWS ? null
+    : createRowRunner({ args: [{ mask, op: 'mask' }, { arg: { mask: other, op: 'mask' }, op: 'not' }], op: 'and' });
+  return {
+    count: () => runner?.run(0, rowCount).markedCount ?? countRowMask(combineRowMasks(mask, other, 'subtract')),
+    mask() {
+      if (runner === null) return combineRowMasks(mask, other, 'subtract');
+      const rows = new Uint32Array(mask.length);
+      runner.run(0, rowCount, rows);
+      return rows;
+    },
+  };
 }

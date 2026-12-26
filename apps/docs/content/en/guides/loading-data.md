@@ -52,8 +52,9 @@ stands in the array. Replace them in the query as well, for example with
 
 Use a parser that you like, in a [web worker](#large-files) for large files. Then fill the
 arrays as above. The [explorer of the demo](https://m-charts.matthiaslettl.com/explorer)
-opens CSV and Parquet files, and
-its source shows how to
+opens CSV and Parquet files, also from your server with `/explorer?file=https://…` if the server
+[allows other websites](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS). Its first
+rows appear while the rest is on its way. The source shows how to
 [detect dates, categories and decimal commas](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/readings.ts)
 and how to
 [read a large file in several workers](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/loadTable.ts).

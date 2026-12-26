@@ -159,6 +159,26 @@ const start = () => {
   images.dispose();
 }
 
+// An image stays when its rows are only sorted again, and goes as soon as there are other ones.
+{
+  const scene = new MapScene({ columns: slice(400_000), spec: resolveMapSpec({ layers: [{ id: 'all', type: 'point', yKey: 'lat' }] }) }, { viewport: { center: { x: 0, y: 0 }, zoom: 3 } });
+  scene.resize(800, 600, 1);
+  scene.finishOrders();
+  scene.append(slice(total));
+  const { backend, images } = start();
+  const apply = (isComplete: boolean) => images.apply(scene.getFrame(false), { isComplete, isPreview: false });
+  apply(true);
+  const { order } = scene.getLayers()[0]!;
+  const { version } = order;
+  scene.finishOrders();
+  assert.ok(order.version > version);
+  const { frame, hasSamples } = apply(false);
+  assert.deepEqual([hasSamples, frame.parts.length, backend.images.length, backend.images[0]!.isDisposed], [false, 1, 1, false]);
+  scene.append(slice(total + 1));
+  assert.ok(apply(false).hasSamples && backend.images[0]!.isDisposed);
+  images.dispose();
+}
+
 // Lines stay between the points of the layers around them, and a hovered row or a selection keeps the image of the layers.
 {
   const layer = { type: 'point', yKey: 'lat' } as const;

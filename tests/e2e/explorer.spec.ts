@@ -1,3 +1,6 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
 import { expect, test, type Page } from '@playwright/test';
 
 import { answerMapTiles } from './basemapTiles.ts';
@@ -593,6 +596,67 @@ test('a dropped Parquet file opens, and other files explain the problem', async 
   await expect(page.getByTestId('explorer-file')).toContainText('dropped.csv');
   await expect(page.getByTestId('linked-count')).toHaveText('400 of 400 rows');
   await ready(page);
+});
+
+test('a file on a server shows its first rows while the rest is on its way', async ({ page }) => {
+  // The end of the file waits for the test.
+  let sendRest = () => undefined as void;
+  const half = Array.from({ length: 200_000 }, (_, row) => `${row},${row % 97},${['a', 'b'][row % 2]}\n`).join('');
+  const server = createServer(({ url }, response) => {
+    const headers = { 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin' };
+    if (url === '/private.csv') response.writeHead(200).end('a,b\n1,2\n');
+    else if (url !== '/my%20rides.csv') response.writeHead(404, headers).end();
+    else {
+      response.writeHead(200, { ...headers, 'content-length': 13 + 2 * half.length });
+      response.write(`id,tip,place\n${half}`);
+      sendRest = () => void response.end(half);
+    }
+  });
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await open(page);
+    const enter = async (address: string) => {
+      await page.getByRole('button', { name: 'Open from a server' }).click();
+      await page.getByLabel('Address of a CSV or Parquet file').fill(address);
+      await page.getByRole('button', { exact: true, name: 'Open' }).click();
+    };
+    await enter(`http://${host}/missing.csv`);
+    await expect(page.getByRole('alert')).toContainText('There is no file at this address.');
+    await enter(`http://${host}/private.csv`);
+    await expect(page.getByRole('alert')).toContainText('does not let other websites read its files');
+    await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 simulated rides');
+
+    await enter(`http://${host}/my%20rides.csv`);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    const notes = page.getByTestId('explorer-file').first();
+    await expect(notes).toContainText(`my rides.csv from ${host}. Shows the first`);
+    // Most of the first half, in one layer.
+    await expect(page.getByTestId('linked-count')).toHaveText([/^1\d\d,\d{3} of /u], { timeout: 25_000 });
+    await ready(page);
+    await expect(page.getByRole('status')).toContainText('Reading my rides.csv…');
+    // They are charts like all others, and keep how somebody set them.
+    await page.getByLabel('Distribution 1').selectOption({ label: 'tip' });
+    await page.getByRole('radio', { exact: true, name: 'Heat map' }).check({ force: true });
+    const place = (await panel(page, 'Distributions').boundingBox())!;
+    sendRest();
+    await expect(page.getByTestId('linked-count')).toHaveText(['400,000 of 400,000 rows'], { timeout: 25_000 });
+    await ready(page);
+    await expect(notes).toHaveText(`my rides.csv from ${host}.`);
+    await expect(page.getByLabel('Distribution 1')).toHaveValue('c1');
+    await expect(page.getByRole('radio', { exact: true, name: 'Heat map' })).toBeChecked();
+    expect(await panel(page, 'Distributions').boundingBox()).toEqual(place);
+
+    // The address of the page names the file. Another one closes it.
+    await expect(page).toHaveURL(/file=http/u);
+    await page.goBack();
+    await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 simulated rides');
+    await expect(page.getByTestId('explorer-file')).toHaveCount(0);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });
 
 test.describe('on a phone', () => {

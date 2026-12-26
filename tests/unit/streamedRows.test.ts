@@ -1,0 +1,246 @@
+import assert from 'node:assert/strict';
+
+import type { HistogramColumns, HistogramPlotSpec } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
+import { BinRows } from '../../packages/m-charts/src/m-histogram/core/binRows.ts';
+import { createColorEncoder } from '../../packages/m-charts/src/m-histogram/core/colorClasses.ts';
+import { continues, markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
+import { ParallelStreamStorage } from '../../packages/m-charts/src/m-parallel-webgpu/adapters/streamStorage.ts';
+import type { ParallelWebgpuStreamBatch } from '../../packages/m-charts/src/m-parallel-webgpu/index.ts';
+import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/index.ts';
+import { KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
+import { CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
+import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
+import { GrowingColumn, PartList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
+
+let seed = 5;
+const random = () => {
+  seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
+  return (seed >>> 0) / 2 ** 32;
+};
+
+// A column that grows has the same numbers as one array with all parts, whatever the parts are.
+for (const isExpected of [false, true]) {
+  for (const width of [1, 4]) {
+    const column = new GrowingColumn(new Uint16Array(0), 10, { isExpected, width });
+    const all: number[] = [];
+    let longest = 0;
+    for (let round = 0; round < 300; round += 1) {
+      const part = Uint16Array.from({ length: Math.floor(random() * 40) * width * (round === 200 ? 100 : 1) }, () => random() * 65_536);
+      const before = column.view();
+      column.append(part);
+      all.push(...part);
+      assert.deepEqual([...before], all.slice(0, before.length), 'parts before stay as they are');
+      longest = Math.max(longest, part.length);
+    }
+    assert.deepEqual([...column.view()], all);
+    assert.deepEqual([...column.view(100)], all.slice(100 * width));
+    assert.ok(column.capacity * width >= all.length && column.capacity * width < Math.max(all.length, longest) * 2 + 10 * width);
+  }
+}
+{
+  const list = new PartList<string>();
+  for (let part = 0; part < 5; part += 1) list.append(Array.from({ length: 30_000 }, (_, index) => `${part}:${index}`));
+  const view = list.view();
+  list.append(['late']);
+  assert.equal(view.length, 150_000);
+  assert.equal(view[70_001], '2:10001');
+  assert.equal(view[150_000], undefined);
+  assert.deepEqual([...list.view(149_999)], ['4:29999', 'late']);
+}
+
+// Whatever follows in one line only has more rows. A second successor starts a line of its own.
+{
+  const [first, second, third, other] = [{}, {}, {}, {}];
+  markAppended(second!, first!);
+  markAppended(third!, second!);
+  assert.deepEqual([continues(third!, first!), continues(first!, third!), continues(first!, first!), continues(null, first!), continues(null, null)],
+    [true, false, true, false, true]);
+  markAppended(other!, second!);
+  assert.deepEqual([continues(other!, second!), continues(third!, other!), continues(other!, third!), continues(third!, first!)], [true, false, false, true]);
+}
+
+// Parallel columns that arrive in parts, also as compact views and with a type that does not hold later values.
+{
+  const compact = (values: readonly number[]) => ({
+    __parallelCompactGetValue: (row: number) => values[row]!, __parallelCompactNumericView: true, length: values.length,
+  }) as unknown as Float32Array;
+  const all: Record<string, number[]> = { bytes: [], compact: [], number: [] };
+  const colors: number[] = [];
+  const domain = { max: 1000, min: 0, span: 1000 };
+  let storage: ParallelStreamStorage | undefined;
+  let earlier: { buffers: ParallelBuffers; count: number } | undefined;
+  for (let part = 0; part < 40; part += 1) {
+    const count = 1 + Math.floor(random() * 3000);
+    const draw = () => Array.from({ length: count }, () => Math.floor(random() * 200));
+    const values = { bytes: draw().map((value) => part < 20 ? value : value + 0.5), compact: draw(), number: draw() };
+    const color = Uint8Array.from({ length: count * 4 }, () => random() * 256);
+    const start = all.number!.length;
+    const batch: ParallelWebgpuStreamBatch = { columns: {
+      axisOrder: ['bytes', 'compact', 'number'], color, colorFormat: 'rgba8', ids: Array.from({ length: count }, (_, row) => `r${start + row}`),
+      preselectedSourceIndices: Uint32Array.of(count - 1), tableBySourceIndex: new Array<string>(count).fill(`t${part}`),
+      ...(part % 2 === 0 && { recordIdentityBySourceIndex: Array.from({ length: count }, (_, row) => ({ id: `i${start + row}`, sourceIndex: row, table: 'x' })) }),
+      valuesByAxis: {
+        bytes: part < 20 ? Uint8Array.from(values.bytes) : Float32Array.from(values.bytes), compact: compact(values.compact), number: Float32Array.from(values.number),
+      },
+    } };
+    for (const [axis, items] of Object.entries(values)) all[axis]!.push(...items);
+    colors.push(...color);
+    if (storage === undefined) storage = new ParallelStreamStorage(batch, { batches: (async function* () {})(), domainsByAxis: { bytes: domain, compact: domain, number: domain } });
+    else assert.equal(storage.append(batch), count);
+    const buffers = storage.getBuffers();
+    const total = buffers.recordCount;
+    assert.equal(total, start + count);
+    for (const [axis, items] of Object.entries(all)) assert.deepEqual(Array.from(buffers.rawValuesByAxis[axis]!), items);
+    assert.deepEqual([...buffers.styleBuffers!.color as Uint8Array], colors);
+    assert.equal(buffers.ids.length, total);
+    assert.equal(buffers.ids[total - 1], `r${total - 1}`);
+    assert.equal(buffers.preselectedSourceIndices.at(-1), total - 1);
+    assert.equal(buffers.preselectedCount, part + 1);
+    assert.deepEqual(buffers.recordIdentityBySourceIndex![total - 1], part % 2 === 0
+      ? { id: `i${total - 1}`, sourceIndex: total - 1, table: 'x' } : { id: `r${total - 1}`, sourceIndex: total - 1, table: `t${part}` });
+    if (earlier !== undefined) {
+      const { buffers: { ids, rawValuesByAxis: { compact, number } }, count } = earlier;
+      assert.deepEqual([ids.length, number!.length, compact!.length], [count, count, count], 'buffers before stay as they are');
+      assert.equal(compact![count], undefined);
+    }
+    earlier = { buffers, count: total };
+  }
+}
+
+// Lines that only count new rows are the same as lines that count all rows.
+{
+  const total = 900_000;
+  const column = () => Float32Array.from({ length: total }, () => random() < 0.01 ? Number.NaN : random() ** 2 * 100);
+  const color = new Uint8Array(total * 4).map((_, index) => index % 28 === 3 ? 0 : random() * 256);
+  const values = { a: column(), b: column() };
+  const show = (count: number, styled: boolean) => createParallelWebgpuBuffers({
+    axisOrder: ['a', 'b'], ...(styled && { color: color.subarray(0, count * 4), colorFormat: 'rgba8' as const }),
+    ids: { length: count } as unknown as string[], valuesByAxis: { a: values.a.subarray(0, count), b: values.b.subarray(0, count) },
+  });
+  const selected = new Uint32Array(Math.ceil(total / 32)).fill(0x5555_5555);
+  const [a, b] = [createRowGrid(90), createRowGrid(61)].map((grid) => createRowSteps({ max: 80, min: 10 }, grid));
+  for (const styled of [false, true]) {
+    const kept = new KeptLineCounts<Int32Array>(() => Infinity);
+    const take = kept.take.bind(kept);
+    let followed = 0;
+    kept.take = (request) => {
+      const earlier = take(request);
+      if (earlier !== null) followed += 1;
+      return earlier;
+    };
+    const series = [{}, {}];
+    let version = 0;
+    for (let count = 240_000; count < total; count += 1 + Math.floor(random() * 90_000)) {
+      const buffers = show(count, styled);
+      // The two layers of a chart, and other steps after a zoom.
+      for (const layer of [0, 1]) {
+        const marked = layer === 0 ? undefined : selected.slice(0, Math.ceil(count / 32));
+        const request: LineCountRequest = {
+          a: a!, axisA: 'a', axisB: 'b', b: count > 600_000 ? a! : b!, motion: false,
+          layer: { buffers: { ...buffers, activeMask: marked }, count: marked ? Math.ceil(count / 2) : count, layer, styled: styled && layer === 0, version: version++ },
+        };
+        const counter = new CpuLineCount({ ...request, layer: { ...request.layer, series: series[layer]! } }, undefined, kept);
+        while (!counter.run(0)) assert.ok(counter.started);
+        const expected = new CpuLineCount(request);
+        assert.ok(expected.run(Infinity));
+        assert.deepEqual(counter.table, expected.table, `${count} rows, layer ${layer}, with colors: ${styled}`);
+        assert.deepEqual(counter.heavy, expected.heavy);
+      }
+    }
+    assert.ok(followed > 10, `${followed} counts have followed the stream`);
+  }
+}
+
+// Bins that only count new rows are the same as bins that count all rows.
+const spec: HistogramPlotSpec = {
+  mode: 'histogram',
+  parameters: [
+    { key: 'free', kind: 'numeric', label: 'Free' },
+    { domain: { max: 0.8, min: 0 }, key: 'fixed', kind: 'numeric', label: 'Fixed' },
+    { domain: { max: 3, min: 0 }, key: 'mixed', kind: 'numeric', label: 'Mixed' },
+    { categories: [{ encoded: 0, label: 'A', value: 'a' }, { encoded: 1, label: 'B', value: 'b' }], key: 'text', kind: 'categorical', label: 'Text' },
+    { categories: [{ encoded: 0, label: 'A', value: 0 }, { encoded: 1, label: 'B', value: 1 }], domain: { max: 1, min: 0 }, key: 'code', kind: 'categorical', label: 'Code' },
+  ],
+  subplots: ['free', 'fixed', 'mixed', 'text', 'code'].map((key) => ({ id: key, label: key, parameterKey: key })),
+} as HistogramPlotSpec;
+const wasmSpec = { ...spec, parameters: [spec.parameters[1]!, spec.parameters[4]!], subplots: [spec.subplots[1]!, spec.subplots[4]!] };
+
+const total = 40_000;
+const colorCounts = [0, 1, 3, 300];
+for (const colorCount of colorCounts) {
+  const source = {
+    code: Uint8Array.from({ length: total }, () => random() * 3),
+    fixed: Float32Array.from({ length: total }, () => (random() < 0.01 ? NaN : random() * 1.1 - 0.1)),
+    free: Float64Array.from({ length: total }, (_, row) => (random() < 0.01 ? Infinity : random() * (row < 20_000 ? 5 : 9))),
+    mixed: Array.from({ length: total }, () => (random() < 0.1 ? null : random() < 0.1 ? 'x' : random() < 0.1 ? 2n : random() * 3)),
+    text: Array.from({ length: total }, () => ['a', 'b', 'c', null, undefined][Math.floor(random() * 5)]),
+  };
+  // Later rows have colors that earlier ones do not have.
+  const color = Uint32Array.from({ length: total }, (_, row) => 0xff + (Math.floor(random() * Math.min(colorCount, 1 + row / 4000)) << 8));
+  const ids = new Array<string>(total).fill('');
+  const show = (count: number): HistogramColumns => ({
+    ...(colorCount > 0 && { color: color.subarray(0, count), colorFormat: 'rgba32' as const }),
+    ids: ids.slice(0, count),
+    valuesByParameter: Object.fromEntries(Object.entries(source).map(([key, values]) =>
+      [key, ArrayBuffer.isView(values) ? values.subarray(0, count) : values.slice(0, count)])),
+  });
+  for (const [backend, plotSpec] of [['typescript', spec], ['auto', wasmSpec]] as const) {
+    const selections = [undefined, Uint32Array.from({ length: 900 }, () => random() * total)];
+    const streamed = new AutoHistogramAggregationProvider(backend);
+    let columns: HistogramColumns | undefined;
+    let count = 0;
+    let selectedSourceIndices: Uint32Array | undefined;
+    for (let step = 0; count < total; step += 1) {
+      count = Math.min(total, count + 1 + Math.floor(random() * 6000));
+      const next = show(count);
+      if (columns !== undefined) markAppended(next, columns);
+      columns = next;
+      if (step % 4 === 0) selectedSourceIndices = selections[step / 4 % 2];
+      const request = {
+        hoverSourceIndex: 77, includeMembership: false, plotSpec, selectedSourceIndices,
+        // Another view needs new bins.
+        ...(step % 5 === 4 && { viewport: { subplotById: { fixed: { x: { max: 0.6, min: 0.2 }, y: { max: 1, min: 0 } } } } }),
+      };
+      const found = streamed.build(columns, { ...request, preparedState: streamed.prepare(columns, plotSpec) });
+      const { metrics, subplots } = new AutoHistogramAggregationProvider(backend).build(show(count), request);
+      const label = `${backend}, ${colorCount} colors, ${count} rows`;
+      assert.deepEqual(found.subplots.map(({ bins, domain }) => ({ bins, domain })), subplots.map(({ bins, domain }) => ({ bins, domain })), label);
+      assert.deepEqual({ ...found.metrics, aggregateBuildMs: 0 }, { ...metrics, aggregateBuildMs: 0 }, label);
+    }
+    assert.equal(streamed.getDiagnostics().backend, backend === 'typescript' ? 'typescript' : 'rust-wasm');
+    streamed.dispose();
+  }
+}
+
+// Counts go on from the last ones whatever changes in between, also when those are still missing.
+for (const usesKernels of [false, true]) {
+  const count = 300_000;
+  const values = Float32Array.from({ length: count }, (_, row) => (random() < 0.01 ? NaN : random() < 0.01 ? 0.5 : random() * (row < 200_000 ? 1 : 1.5)));
+  const colors = Uint32Array.from({ length: count }, (_, row) => random() * Math.min(300, 1 + row / 500));
+  const encode = createColorEncoder();
+  const allMarks = Uint32Array.from({ length: Math.ceil(count / 32) }, () => random() * 2 ** 32);
+  const grid = { binCount: 12, firstBin: 1, last: 1.3, max: 1.25, min: 0.15, origin: 0, size: 0.1 };
+  let bins = new BinRows(values.subarray(0, 0), grid, { usesKernels });
+  let marks: Uint32Array | undefined;
+  let followed = 0;
+  for (let length = 0, step = 0; length < count; step += 1) {
+    length = Math.min(count, length + Math.floor(random() * 9000));
+    const longer = new BinRows(values.subarray(0, length), grid, { usesKernels });
+    longer.extend(bins);
+    bins = longer;
+    const encoded = encode(length, (start, target) => target.set(colors.subarray(start, start + target.length)))!;
+    const next = allMarks.slice(0, Math.ceil(length / 32));
+    if (marks !== undefined) markAppended(next, marks);
+    marks = next;
+    if (step % 5 === 2) continue;
+    const request = { colors: step % 40 < 30 ? encoded : null, marks: step % 20 < 12 ? marks : null, mask: null };
+    if (bins.countNewRows(request) < length) followed += 1;
+    const expected = new BinRows(values.slice(0, length), grid, { usesKernels: false }).count(request).read();
+    const { counts, dropped, marked, stacks } = bins.count(request).read();
+    assert.deepEqual({ counts, dropped, marked, stacks }, expected, `${length} rows, step ${step}`);
+  }
+  assert.ok(followed > 25, `${followed} counts have followed the stream`);
+}
+
+console.log('Streamed row tests passed');

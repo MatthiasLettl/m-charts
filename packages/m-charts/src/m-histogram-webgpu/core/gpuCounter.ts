@@ -17,6 +17,8 @@ const MAX_PART_BYTES = 1 << 27;
 const MAX_BUFFER_BYTES = 1 << 28;
 /** Rows that go to the graphics card in one step, about a millisecond of work. */
 const ROWS_PER_UPLOAD = 1 << 20;
+/** A stream replaces its columns again and again. Only those that stay for so long go to the graphics card. */
+const REST_MS = 250;
 /** The memory of a workgroup has room for so many counts. */
 const LOCAL_SIZES = [1024, 4096];
 /** With more counts than this, reading them takes longer than counting here. */
@@ -41,8 +43,8 @@ interface GpuClasses {
  */
 export class GpuCounter implements CountElsewhere {
   private classes: GpuClasses | null = null;
-  /** Without parts while a column is on its way. */
-  private readonly columns = new Map<NumberColumn, readonly GpuPart[] | null>();
+  /** Null while a column is on its way, and undefined before that. */
+  private readonly columns = new Map<NumberColumn, readonly GpuPart[] | null | undefined>();
   private isDisposed = false;
   private readonly masks: { buffer: GPUBuffer; rows: RowMask }[] = [];
   private readonly pipelines = new Map<string, Promise<GPUComputePipeline>>();
@@ -51,15 +53,18 @@ export class GpuCounter implements CountElsewhere {
 
   prepare(columns: readonly NumberColumn[]): void {
     if (this.isDisposed) return;
+    let isReplaced = false;
     for (const [values, parts] of this.columns) {
       if (columns.includes(values)) continue;
       this.columns.delete(values);
       release(parts);
+      isReplaced = true;
     }
     for (const values of columns) {
       if (values.length < MIN_ROWS_TO_WAIT || this.columns.has(values)) continue;
-      this.columns.set(values, null);
-      void this.upload(values);
+      this.columns.set(values, undefined);
+      if (isReplaced) setTimeout(() => { void this.upload(values); }, REST_MS);
+      else void this.upload(values);
     }
   }
 
@@ -164,6 +169,8 @@ export class GpuCounter implements CountElsewhere {
   }
 
   private async upload(values: NumberColumn): Promise<void> {
+    if (!this.columns.has(values) || this.columns.get(values) !== undefined) return;
+    this.columns.set(values, null);
     const parts: GpuPart[] = [];
     try {
       const rowsPerPart = this.getRowsPerPart(values);
@@ -258,7 +265,7 @@ export class GpuCounter implements CountElsewhere {
   }
 }
 
-function release(parts: readonly GpuPart[] | null): void {
+function release(parts: readonly GpuPart[] | null | undefined): void {
   for (const part of parts ?? []) part.release();
 }
 

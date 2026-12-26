@@ -7,7 +7,7 @@ import {
 import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH } from '../../packages/m-charts/src/client-data-view/core/polygonGrid.ts';
 import { countRowMask, createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import {
-  createKernelZones, createRowCounter, createRowPainter, createRowRunner, hasRowKernels, KERNEL_ROWS, type KernelNumbers, type RowKernel,
+  createKernelZones, createRowCounter, createRowPacker, createRowPainter, createRowRunner, hasRowKernels, KERNEL_ROWS, type KernelNumbers, type RowKernel,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 let seed = 11;
@@ -49,11 +49,19 @@ for (const Type of types) {
       assert.deepEqual(run({ ...range, zones: createKernelZones(values)! }, count).rows, expected);
       const measured = run({ arg: range, op: 'measure', values }, count).ranges[0]!;
       const inside = Array.from(values).filter((value) => value >= min && value <= max);
-      // A sum with zero has no negative zero, which is the same number.
+      // Zeros may come with either sign.
       assert.equal(measured.min + 0, inside.reduce((low, value) => Math.min(low, value), Infinity) + 0);
       assert.equal(measured.max + 0, inside.reduce((high, value) => Math.max(high, value), -Infinity) + 0);
-      assert.equal(measured.count, inside.length);
+      assert.equal(measured.finiteCount, inside.length);
     }
+    const steps = { offset: pick([0.5, 100, -3]), origin: pick([0, 1e9, -0.25]), scale: pick([1, 0, 1e-3, 3e4]), values };
+    const position = (row: number) => (values[row]! - steps.origin) * steps.scale + steps.offset;
+    const packed = new Uint32Array(Math.ceil(count / 2));
+    const isMoved = createRowPacker(steps)!.pack(0, count, packed);
+    const all = Array.from({ length: count }, (_, row) => position(row));
+    assert.deepEqual([...new Uint16Array(packed.buffer, 0, count)],
+      all.map((at) => !isFinite(at) ? 65_535 : at < 0 ? 0 : at < 65_535 ? Math.trunc(at) : 65_534), `${Type.name} packed`);
+    assert.equal(isMoved, all.some((at) => isFinite(at) && !(at >= 0 && at < 65_535)));
     const members = Uint32Array.from({ length: 9 }, () => random() * 2 ** 32);
     assert.deepEqual(run({ members, op: 'members', values }, count).rows, mark(count, (row) => {
       const value = values[row]!;
@@ -125,6 +133,13 @@ for (const Type of types) {
       assert.deepEqual(out, painted, name);
     }
   }
+}
+// Colors of the last work do not count for the rows after the last one.
+{
+  createRowPainter({ base: 0xffff_fff0, paints: [] })!.paint(0, KERNEL_ROWS, new Uint32Array(KERNEL_ROWS));
+  const paints = [{ op: 'codes', palette: Uint32Array.of(0, 1), rows: { op: 'all' }, values: Uint8Array.of(0, 1, 1) }] as const;
+  const cells = { starts: Float64Array.of(0, 1, 2), values: Float32Array.of(0.5, 0.25, 1) };
+  assert.deepEqual(createRowCounter({ cells, classes: { base: 0, count: 2, paints }, rows: { op: 'all' } })!.count(0, 3).counts, Uint32Array.of(0, 0, 1, 1, 0, 1));
 }
 // Far too many starts next to each other need the slower way.
 assert.equal(createRowCounter({

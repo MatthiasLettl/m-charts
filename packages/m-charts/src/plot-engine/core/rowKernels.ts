@@ -1,14 +1,14 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
-  checkZones, compile, KERNEL_ROWS, planTally, TALLY_TABLES, TYPES, typeOf, type KernelNumbers, type KernelProgram, type KernelZones,
-  type RowCounting, type RowKernel, type RowPainting, type RowWriting,
+  checkZones, compile, KERNEL_ROWS, LINE_TABLE_AT, planTally, TALLY_TABLES, TYPES, typeOf, type CellPainting, type KernelNumbers, type KernelProgram,
+  type KernelSteps, type KernelZones, type LineCounting, type RowCounting, type RowKernel, type RowPacking, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
 import { runOnThreads } from './rowKernelThreads.js';
 
 export {
-  BINARY_STEPS, KERNEL_ROWS, UNARY_STEPS, type CellPaint, type KernelCells, type KernelNumbers, type KernelZones, type NumberKernel, type RowCounting,
-  type RowKernel, type RowPaint, type RowPainting, type RowWriting,
+  BINARY_STEPS, KERNEL_ROWS, UNARY_STEPS, type CellPaint, type CellPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelZones, type LineCounting,
+  type NumberKernel, type RowCounting, type RowKernel, type RowPaint, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
 /**
@@ -17,12 +17,16 @@ export {
  */
 
 const SLOT_BYTES = KERNEL_ROWS * 8;
+/** A loop is done with fewer rows before WebAssembly has started. */
+export const MIN_KERNEL_ROWS = 2 ** 12;
 
 export interface KernelModule {
   readonly module: WebAssembly.Module;
   /** Where programs start in the memory of every instance. */
   readonly base: number;
   readonly columns: number;
+  /** Where the number of the first row of a block goes. */
+  readonly first: number;
   readonly found: number;
   readonly mask: number;
   readonly numbers: number;
@@ -43,20 +47,23 @@ let kernels: Kernels | null | undefined;
 function getKernels(): Kernels | null {
   if (kernels !== undefined) return kernels;
   try {
-    const module = new WebAssembly.Module(decodeBase64(ROW_KERNELS_WASM_BASE64));
-    const instance = new WebAssembly.Instance(module, { host: { load: (slot: number) => { engine.load(slot); } } });
-    const { columns, found, mask, memory, numbers, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
-      Record<'columns' | 'found' | 'mask' | 'numbers' | 'painted' | 'program', () => number>;
-    const engine: Kernels = {
-      base: Math.ceil(program() / 16) * 16, columns: columns(), found: found(), load: () => {}, mask: mask(), memory, module,
-      numbers: numbers(), painted: painted(), run,
-    };
-    kernels = engine;
+    kernels = createKernels(new WebAssembly.Module(decodeBase64(ROW_KERNELS_WASM_BASE64)));
   } catch {
     // An old browser, or a page whose rules do not allow WebAssembly.
     kernels = null;
   }
   return kernels;
+}
+
+function createKernels(module: WebAssembly.Module): Kernels {
+  const instance = new WebAssembly.Instance(module, { host: { load: (slot: number) => { engine.load(slot); } } });
+  const { columns, first, found, mask, memory, numbers, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
+    Record<'columns' | 'first' | 'found' | 'mask' | 'numbers' | 'painted' | 'program', () => number>;
+  const engine: Kernels = {
+    base: Math.ceil(program() / 16) * 16, columns: columns(), first: first(), found: found(), load: () => {}, mask: mask(), memory, module,
+    numbers: numbers(), painted: painted(), run,
+  };
+  return engine;
 }
 
 /** Whether this browser can run kernels at all. */
@@ -68,8 +75,8 @@ export interface KernelResult {
   /** Rows of `count`. */
   readonly count: number;
   readonly markedCount: number;
-  /** For each `measure`, from the first to the last, with the number of finite values. Without one, `min` is larger than `max`. */
-  readonly ranges: readonly { readonly count: number; readonly max: number; readonly min: number }[];
+  /** For each `measure`, from the first to the last. Without a finite value, `min` is larger than `max`. */
+  readonly ranges: readonly { readonly finiteCount: number; readonly max: number; readonly min: number }[];
 }
 
 /** Runs a kernel over parts of the rows. */
@@ -89,14 +96,14 @@ export function createRowRunner(kernel: RowKernel): RowRunner | null {
       const { results, stride } = run(from, to, out && { at: from >>> 5, out, place: 'mask' });
       let count = 0;
       let markedCount = 0;
-      const ranges = Array.from({ length: (stride - 2) / 3 }, () => ({ count: 0, max: -Infinity, min: Infinity }));
+      const ranges = Array.from({ length: (stride - 2) / 3 }, () => ({ finiteCount: 0, max: -Infinity, min: Infinity }));
       for (let at = 0; at < results.length; at += stride) {
         markedCount += results[at]!;
         count += results[at + 1]!;
         ranges.forEach((range, index) => {
           range.min = Math.min(range.min, results[at + 2 + index * 3]!);
           range.max = Math.max(range.max, results[at + 3 + index * 3]!);
-          range.count += results[at + 4 + index * 3]!;
+          range.finiteCount += results[at + 4 + index * 3]!;
         });
       }
       return { count, markedCount, ranges };
@@ -120,7 +127,7 @@ export interface RowPainter {
 const PAINTED_ROWS = KERNEL_ROWS * 128;
 
 /** Null when this browser or this painting needs the slower way. */
-export function createRowPainter(painting: RowPainting): RowPainter | null {
+export function createRowPainter(painting: CellPainting): RowPainter | null {
   const run = prepare(painting);
   return run && {
     paint(from, to, out, at = from) {
@@ -129,6 +136,53 @@ export function createRowPainter(painting: RowPainting): RowPainter | null {
         const end = Math.min(to, start + PAINTED_ROWS);
         run(start, end, { at: at + start - from, out, place: 'painted' });
       }
+    },
+  };
+}
+
+export interface RowPacker {
+  /**
+   * Writes the rows from `from`, a multiple of 32, to `to` into `out`, two rows per word and the first one at its start.
+   * Returns whether a position had to move to an end.
+   */
+  pack(from: number, to: number, out: Uint32Array): boolean;
+}
+
+/** Null when this browser needs the slower way. */
+export function createRowPacker(steps: KernelSteps): RowPacker | null {
+  const run = prepare({ steps });
+  return run && {
+    pack(from, to, out) {
+      const { results, stride } = run(from, to, { at: 0, out: new Uint16Array(out.buffer, out.byteOffset, out.length * 2), place: 'painted' });
+      return results.some((moved, at) => at % stride === 1 && moved > 0);
+    },
+  };
+}
+
+/** Counts lines in the memory of its own module, so that a table stays there from step to step. */
+export interface LineCounter {
+  /** A table without lines. The one before is gone. */
+  clear(length: number): Int32Array;
+  /** Adds the rows from `from`, a multiple of 32, to `to`. Null for colors with too many rules. */
+  prepare(lines: LineCounting): ((from: number, to: number) => void) | null;
+}
+
+/** Null when this browser needs the slower way. */
+export function createLineCounter(): LineCounter | null {
+  const module = getKernels()?.module;
+  if (module === undefined) return null;
+  const engine = createKernels(module);
+  const at = engine.base + LINE_TABLE_AT;
+  let table = new Int32Array(0);
+  return {
+    clear(length) {
+      reserve(engine, at + length * 4);
+      table = new Int32Array(engine.memory.buffer, at, length);
+      return table.fill(0);
+    },
+    prepare(lines) {
+      const run = prepare(lines, engine);
+      return run && ((from, to) => { run(from, to, undefined, table); });
     },
   };
 }
@@ -243,19 +297,20 @@ export interface BlockJob extends BlockResults {
   readonly from: number;
   readonly output?: BlockOutput;
   readonly program: KernelProgram;
+  /** Where a program counts lines. */
+  readonly table?: Int32Array;
   readonly to: number;
 }
 
 function prepare(
-  kernel: RowCounting | RowKernel | RowPainting | RowWriting,
-): ((from: number, to: number, output?: BlockOutput) => BlockResults) | null {
-  const engine = getKernels();
+  kernel: CellPainting | LineCounting | RowCounting | RowKernel | RowPacking | RowWriting, engine = getKernels(),
+): ((from: number, to: number, output?: BlockOutput, table?: Int32Array) => BlockResults) | null {
   const program = engine && compile(kernel, engine.base);
-  if (engine === null || program === null || !reserve(engine, program)) return null;
+  if (engine === null || program === null || !reserve(engine, engine.base + program.bytes.byteLength)) return null;
   const stride = 1 + program.foundCount;
-  return (from, to, output) => {
+  return (from, to, output, table) => {
     const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
-    const job: BlockJob = { from, output, program, results: new Float64Array(blockCount * stride), stride, tallies: [], to };
+    const job: BlockJob = { from, output, program, results: new Float64Array(blockCount * stride), stride, table, tallies: [], to };
     if (runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) === null) createBlockLoop(engine, job)(0, blockCount);
     const { tally } = program;
     if (tally !== undefined) job.tallies.push(new Uint8Array(engine.memory.buffer, engine.base + tally.start, tally.end - tally.start));
@@ -263,8 +318,8 @@ function prepare(
   };
 }
 
-function reserve({ base, memory }: Kernels, { bytes }: KernelProgram): boolean {
-  const missing = base + bytes.byteLength - memory.buffer.byteLength;
+function reserve({ memory }: Kernels, end: number): boolean {
+  const missing = end - memory.buffer.byteLength;
   if (missing <= 0) return true;
   try {
     memory.grow(Math.ceil(missing / 0x1_0000));
@@ -284,10 +339,10 @@ function createBlockLoop(
   if (engine.program !== program || program.tally !== undefined) bytes.set(program.bytes, base);
   engine.program = program;
   const found = new Float64Array(buffer, engine.found, program.foundCount);
+  const first = new Uint32Array(buffer, engine.first, 1);
   const written = output && new TYPES[typeOf(output.out)]!(buffer, engine[output.place], KERNEL_ROWS) as Uint32Array;
   const slots = program.columns.map(({ values }, slot) =>
     new TYPES[typeOf(values)]!(buffer, engine.columns + slot * SLOT_BYTES, KERNEL_ROWS) as Float64Array);
-  const view = new DataView(buffer);
   let start = from;
   let end = from;
   engine.load = (slot) => {
@@ -299,7 +354,7 @@ function createBlockLoop(
       start = from + block * KERNEL_ROWS;
       end = Math.min(to, start + KERNEL_ROWS);
       for (const { at, step } of program.zoned) bytes[at] = checkZones(step, start, end);
-      if (program.tally !== undefined) view.setUint32(base + program.tally.rowAt, start, true);
+      first[0] = start;
       found.fill(0);
       results[block * stride] = engine.run(base, program.opCount, end - start);
       results.set(found, block * stride + 1);

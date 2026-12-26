@@ -11,6 +11,7 @@ import { createRangeMask, createRides, findRow, RIDE_DOMAINS } from '../../apps/
 import { applyRule, RULE_COLORS } from '../../apps/demo/src/data/lab/rules.ts';
 import { createSensors, SENSOR_KEYS, SENSOR_RANGE } from '../../apps/demo/src/data/lab/sensors.ts';
 import { createSwarm } from '../../apps/demo/src/data/lab/swarm.ts';
+import { placeBox } from '../../apps/demo/src/routes/lab/billion/starPicture.ts';
 
 const isSorted = (values: ArrayLike<number>) => Array.from(values).every((value, row, all) => row === 0 || all[row - 1]! <= value);
 const range = (values: ArrayLike<number>) => Array.from(values).reduce<[number, number]>(([low, high], value) => [Math.min(low, value), Math.max(high, value)], [Infinity, -Infinity]);
@@ -20,6 +21,27 @@ const values = Float32Array.of(3, -1, 0, -7.5, 3, 1e9, -1e-9);
 const order = sortRows(values);
 assert.deepEqual([...new Set(order)].length, values.length);
 assert.ok(isSorted(Array.from(order, (row) => values[row]!)));
+
+// Whether a lasso has all, some or no stars of a box, compared with points in a fine grid.
+{
+  const random = createRandom(4);
+  const star = Array.from({ length: 24 }, (_, index) => ({ x: Math.cos(index / 24 * 2 * Math.PI) * (1 + 0.5 * random()), y: Math.sin(index / 24 * 2 * Math.PI) * (0.6 + 0.8 * random()) }));
+  const isInside = (x: number, y: number) => star.reduce((inside, next, index) => {
+    const last = star.at(index - 1)!;
+    return (next.y > y) !== (last.y > y) && x < (last.x - next.x) * (y - next.y) / (last.y - next.y) + next.x ? !inside : inside;
+  }, false);
+  const seen = new Set<string>();
+  for (let round = 0; round < 3000; round += 1) {
+    const [left, bottom, size] = [random() * 4 - 2, random() * 4 - 2, random() ** 3 * 2];
+    const place = placeBox(star, left, bottom, left + size, bottom + size);
+    seen.add(place);
+    if (place === 'edge') continue;
+    for (let point = 0; point < 25; point += 1) {
+      assert.equal(isInside(left + (point % 5) / 4 * size, bottom + Math.floor(point / 5) / 4 * size), place === 'inside');
+    }
+  }
+  assert.equal(seen.size, 3);
+}
 
 // The galaxy comes out the same every time, sorted for the chart, with the logo hidden in it.
 const stars = createStars(60_000);

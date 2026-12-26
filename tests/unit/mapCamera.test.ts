@@ -7,8 +7,10 @@ import {
 import { findMeasuredCopy, getMeasuredPath } from '../../packages/m-charts/src/m-map/core/measuredPath.ts';
 import { createMapMeasurement } from '../../packages/m-charts/src/m-map/engine/createMapEngine.ts';
 import {
-  calculateMapDomain, fitMapBounds, getVisibleMapBounds, interpolateMapViewport, moveMapViewport, zoomMapToRectangle,
+  calculateMapDomain, extendMapDomain, fitMapBounds, getVisibleMapBounds, interpolateMapViewport, moveMapViewport, zoomMapToRectangle,
 } from '../../packages/m-charts/src/m-map/core/viewport.ts';
+import type { MapBounds, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
+import type { MapBounds, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 
 const near = (actual: number, expected: number, tolerance: number, message?: string) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `${message ?? 'value'}: ${actual} is not close to ${expected}`);
@@ -175,6 +177,23 @@ for (const width of [0, 0.01, 3]) for (const projection of ['mercator', 'globe']
   }
   // The same positions without the marks of the strokes count for points.
   assert.equal(calculateMapDomain(data, { layers: [{ type: 'point', yKey: 'lat' }] })!.y.max, 80);
+}
+
+// Rows that arrive one after the other end up in the same area.
+{
+  let state = 3;
+  const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+  const spec: MapPlotSpec = { layers: [{ type: 'point', yKey: 'lat' }, { type: 'point', xKey: 'to', yKey: 'lat' }] };
+  const count = 3_000;
+  const pick = (from: number, size: number, isLost: (row: number) => boolean) =>
+    Float64Array.from({ length: count }, (_, row) => (isLost(row) ? [Number.NaN, Infinity, 95][row % 3]! : from + random() * size * (0.2 + row / count)));
+  const [lat, to, x] = [pick(40, 9, (row) => row % 50 === 7), pick(-3, 20, (row) => row % 80 === 11), pick(2, 9, (row) => row % 90 === 13 && row % 3 !== 2)];
+  let area: MapBounds | null = null;
+  for (let from = 0, size = 1; from < count; from += size, size = 1 + Math.floor(random() * 90)) {
+    const cut = (values: Float64Array, start: number) => values.subarray(start, from + size);
+    area = extendMapDomain(area, { ids: [], x: cut(x, from), y: { lat: cut(lat, from), to: cut(to, from) } }, spec);
+    assert.deepEqual(area, calculateMapDomain({ ids: [], x: cut(x, 0), y: { lat: cut(lat, 0), to: cut(to, 0) } }, spec));
+  }
 }
 
 // A globe keeps places near the poles apart, and a flat map ends before them.

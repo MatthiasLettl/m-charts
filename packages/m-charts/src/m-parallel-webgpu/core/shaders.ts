@@ -29,15 +29,14 @@ struct AxisConfig {
   _padding: u32,
 }
 
-/** A page ends with one bit per visible row. */
 fn isActiveRow(row: u32) -> bool {
-  let offset = max(1u, (uniforms.pageRecordCount * uniforms.axisCount + 3u) / 4u) * 2u;
-  return (values[offset + (row >> 5u)] & (1u << (row & 31u))) != 0u;
+  let source = uniforms.pageStart + row;
+  return uniforms.masked == 0u || (activeRows[source >> 5u] & (1u << (source & 31u))) != 0u;
 }
 
 /** Share of the domain, or -1 for a missing value. */
 fn readValue(localIndex: u32, axisIndex: u32) -> f32 {
-  let linearIndex = localIndex * uniforms.axisCount + axes[axisIndex].column;
+  let linearIndex = localIndex * uniforms.rowStep + axes[axisIndex].column * uniforms.columnStep;
   let quantized = (values[linearIndex >> 1u] >> ((linearIndex & 1u) * 16u)) & 65535u;
   return select(f32(quantized) / 65534.0, -1.0, quantized == 65535u);
 }
@@ -56,6 +55,10 @@ struct HoverUniform {
   groupCount: u32,
   maxDistanceSquared: f32,
   overlayResolution: u32,
+  rowStep: u32,
+  columnStep: u32,
+  /** Whether \`activeRows\` tells which rows are visible. */
+  masked: u32,
 }
 
 struct HoverResult {
@@ -71,6 +74,7 @@ struct HoverResult {
 @group(0) @binding(2) var<uniform> uniforms: HoverUniform;
 @group(0) @binding(3) var<storage, read_write> result: HoverResult;
 @group(0) @binding(4) var<storage, read_write> groupResults: array<vec4<u32>>;
+@group(0) @binding(8) var<storage, read> activeRows: array<u32>;
 
 var<workgroup> nearestRecords: array<vec2<u32>, 256>;
 var<workgroup> matchCounts: array<u32, 256>;

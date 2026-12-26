@@ -1,81 +1,111 @@
+import { createAllTest, createAnyTest, createBlockReader, createRangeTest, createRowReader, runBlocks, type BlockTest } from '../../client-data-view/core/columnScan.js';
+import { createRowMask, getRowMaskIndices, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import {
   normalizeParallelBrushIntervals,
   type ParallelActiveBrushInterval,
   type ParallelBrushIntervals,
   type ParallelBrushSelectionResult,
   type ParallelBuffers,
+  type ParallelCompactNumericView,
+  type ParallelRawValuesByAxis,
 } from './buffers.js';
-import { readLineValues } from './lineTables.js';
+import { boundParallelBuffers } from './keptLineCounts.js';
+import { intersectRows, MarkedRows } from './markedRows.js';
 
-/** Rows checked at once, so that their marks stay in the fastest cache. */
-const BLOCK = 16_384;
+/** Rows checked between two looks at the clock, about a millisecond for each brush. */
+const STEP_ROWS = 2 ** 22;
 
-/** Finds the rows inside of all brushes, axis by axis, in slices that keep the page responsive. */
+interface BrushRows {
+  key: string;
+  mask: RowMask;
+}
+
+/** Rows inside the latest brushes, also hidden ones, as long as the values cannot change. Another filter then costs no pass over the columns. */
+const brushRows = new WeakMap<ParallelRawValuesByAxis, BrushRows>();
+const results = new WeakMap<ParallelBuffers, { key: string; result: ParallelBrushSelectionResult }>();
+const markedRows = new WeakMap<ParallelBrushSelectionResult, MarkedRows>();
+
+/** The rows of a selection, which other renderers than the built-in ones only list. */
+export function getMarkedRows(result: ParallelBrushSelectionResult): MarkedRows {
+  let marked = markedRows.get(result);
+  if (marked === undefined) markedRows.set(result, marked = MarkedRows.list(result.sourceIndices));
+  return marked;
+}
+
+function createBrushTest({ rawValuesByAxis }: ParallelBuffers, brushes: readonly ParallelActiveBrushInterval[]): BlockTest {
+  return createAllTest([...new Set(brushes.map(({ parameter }) => parameter))].map((axis) => {
+    const values = rawValuesByAxis[axis] ?? [];
+    const readRow = (values as ParallelCompactNumericView).__parallelCompactGetValue;
+    const read = readRow ? createRowReader(readRow) : createBlockReader(values);
+    return createAnyTest(brushes.filter(({ parameter }) => parameter === axis).map(({ max, min }) => createRangeTest(read, min, max)));
+  }));
+}
+
+/** Finds the rows inside of the brushes on every brushed axis, in steps that keep the page responsive. */
 export class BrushSelection {
   private readonly activeBrushes: ParallelActiveBrushInterval[];
-  private readonly axes: { brushes: ParallelActiveBrushInterval[]; name: string }[] = [];
-  private count = 0;
-  private found: Uint32Array;
-  private readonly marks: Uint8Array;
-  private readonly matches: Uint8Array;
-  private nextRow = 0;
-  private scratch: Float64Array | undefined;
+  private readonly key: string;
+  private readonly mask: RowMask;
+  private nextRow: number;
   private spent = 0;
+  private readonly test: BlockTest | null;
 
-  constructor(private readonly buffers: ParallelBuffers, intervals: ParallelBrushIntervals) {
+  /** With `earlier` rows, a stream has only added rows since. */
+  constructor(private readonly buffers: ParallelBuffers, intervals: ParallelBrushIntervals, earlier?: { rowCount: number; rows: MarkedRows }) {
     this.activeBrushes = normalizeParallelBrushIntervals(intervals, buffers.axisOrder);
-    for (const brush of this.activeBrushes) {
-      const last = this.axes.at(-1);
-      if (last?.name === brush.parameter) last.brushes.push(brush);
-      else this.axes.push({ brushes: [brush], name: brush.parameter });
-    }
-    const block = Math.min(BLOCK, buffers.recordCount);
-    this.marks = new Uint8Array(block);
-    this.matches = new Uint8Array(block);
-    this.found = new Uint32Array(block);
+    this.key = JSON.stringify(this.activeBrushes);
+    const known = boundParallelBuffers.has(buffers) ? brushRows.get(buffers.rawValuesByAxis) : undefined;
+    const isKnown = known?.key === this.key;
+    this.mask = isKnown ? known.mask : new Uint32Array(rowMaskLength(buffers.recordCount));
+    this.test = isKnown ? null : createBrushTest(buffers, this.activeBrushes);
+    this.nextRow = earlier === undefined ? 0 : Math.floor(earlier.rowCount / 32) * 32;
+    if (earlier !== undefined) this.mask.set(earlier.rows.mask ?? createRowMask(earlier.rows.rows, buffers.recordCount));
   }
 
-  /** Works until `deadline`, at least one block. Returns whether all rows are checked. */
+  /** Works until `deadline`, at least one step. Returns whether all rows are checked. */
   run(deadline: number): boolean {
-    const { buffers, marks } = this;
-    const { activeMask, recordCount } = buffers;
+    const { buffers: { recordCount }, test } = this;
     const started = performance.now();
     let now = started;
-    while (this.nextRow < recordCount) {
+    while (test !== null && this.nextRow < recordCount) {
       const from = this.nextRow;
-      const count = Math.min(BLOCK, recordCount - from);
-      marks.fill(1);
-      for (const { brushes, name } of this.axes) {
-        const { shift, values } = readLineValues(buffers.rawValuesByAxis[name], from, from + count, () => (this.scratch ??= new Float64Array(BLOCK)));
-        this.matches.fill(0);
-        for (const { max, min } of brushes) markInside(values, from - shift, count, min, max, this.matches);
-        for (let row = 0; row < count; row++) marks[row]! &= this.matches[row]!;
-      }
-      if (activeMask !== undefined) keepActive(activeMask, from, count, marks);
-      if (this.found.length < this.count + count) {
-        const larger = new Uint32Array(Math.min(recordCount, Math.max(this.count + count, this.found.length * 2)));
-        larger.set(this.found);
-        this.found = larger;
-      }
-      this.count = listMarked(marks, from, count, this.found, this.count);
-      this.nextRow += count;
+      this.nextRow = Math.min(recordCount, from + STEP_ROWS);
+      runBlocks(test, from, this.nextRow, this.mask);
       now = performance.now();
       if (now >= deadline) break;
     }
     this.spent += now - started;
-    return this.nextRow >= recordCount;
+    return test === null || this.nextRow >= recordCount;
+  }
+
+  /** Rows inside of the brushes, also hidden ones. */
+  get rows(): RowMask {
+    const { buffers, key, mask } = this;
+    if (boundParallelBuffers.has(buffers)) brushRows.set(buffers.rawValuesByAxis, { key, mask });
+    return mask;
   }
 
   get result(): ParallelBrushSelectionResult {
-    return {
-      activeBrushes: this.activeBrushes,
-      selectedCount: this.count,
-      sourceIndexCreationMs: this.spent,
-      sourceIndices: this.found.slice(0, this.count),
+    const { activeBrushes, buffers, key } = this;
+    const { activeMask, recordCount } = buffers;
+    const known = results.get(buffers);
+    if (known?.key === key) return known.result;
+    const started = performance.now();
+    const { count, mask } = intersectRows(this.rows, activeMask, recordCount);
+    const marked = new MarkedRows(count, () => getRowMaskIndices(mask), mask, activeMask);
+    const result: ParallelBrushSelectionResult = {
+      activeBrushes,
+      selectedCount: count,
+      sourceIndexCreationMs: this.spent + performance.now() - started,
+      get sourceIndices() { return marked.rows; },
     };
+    markedRows.set(result, marked);
+    if (boundParallelBuffers.has(buffers)) results.set(buffers, { key, result });
+    return result;
   }
 }
 
+/** Lists the rows once something reads `sourceIndices`. */
 export function selectParallelRecordIdsByBrushes(
   buffers: ParallelBuffers,
   brushIntervals: ParallelBrushIntervals,
@@ -83,25 +113,4 @@ export function selectParallelRecordIdsByBrushes(
   const selection = new BrushSelection(buffers, brushIntervals);
   selection.run(Infinity);
   return selection.result;
-}
-
-/** Missing and infinite values fail both comparisons, because brushes are finite. A processor would guess wrong for many branches. */
-function markInside(values: ArrayLike<number>, from: number, count: number, min: number, max: number, matches: Uint8Array): void {
-  for (let row = 0; row < count; row++) {
-    const value = values[from + row]!;
-    matches[row]! |= Number(value >= min) & Number(value <= max);
-  }
-}
-
-function keepActive(mask: Uint32Array, from: number, count: number, marks: Uint8Array): void {
-  for (let row = 0; row < count; row++) marks[row]! &= mask[(from + row) >>> 5]! >>> (from + row);
-}
-
-function listMarked(marks: Uint8Array, from: number, count: number, found: Uint32Array, at: number): number {
-  for (let row = 0; row < count; row++) {
-    // Every row is written, but only marked ones move on to the next place.
-    found[at] = from + row;
-    at += marks[row]!;
-  }
-  return at;
 }

@@ -8,6 +8,7 @@ import {
   type ParallelBuffers,
   type ParallelCompactNumericView,
 } from './buffers.js';
+import { getPaintedRows } from './paintedStyles.js';
 
 /**
  * Counts of the lines between two neighboring axes, like the pairwise 2D
@@ -209,12 +210,19 @@ export function readLineValues(
   return { shift: from, values: result };
 }
 
-/** Packed colors, lowest byte red. Row `r` is at index `r - shift`. */
+/** Packed colors, lowest byte red. Row `r` is at index `r - shift`. `scratch` needs room for 32 rows more. */
 export function readLineColors(
   buffers: ParallelBuffers, from: number, to: number, scratch: () => Uint32Array,
 ): { colors: Uint32Array; shift: number } | null {
-  const color = buffers.styleBuffers?.color;
-  if (color === undefined) return null;
+  const { styleBuffers } = buffers;
+  if (styleBuffers === undefined) return null;
+  const painted = getPaintedRows(styleBuffers);
+  if (painted !== undefined) {
+    const [colors, shift] = [scratch(), from & ~31];
+    painted.painter.paint(shift, to, colors, 0);
+    return { colors, shift };
+  }
+  const { color } = styleBuffers;
   if (ArrayBuffer.isView(color) && LITTLE_ENDIAN && color.byteOffset % 4 === 0) {
     return { colors: new Uint32Array(color.buffer, color.byteOffset, Math.min(buffers.recordCount, color.byteLength >>> 2)), shift: 0 };
   }
@@ -272,7 +280,8 @@ export function countLines(input: LineCountInput, from: number, to: number, rows
   else countAllLines(input, from, to);
 }
 
-function createLookup({ count, high, low, offset: start, origin, scale }: AxisSteps) {
+/** How a value becomes the entry of a table: `(value - origin) * scale + offset`, if that is between `low` and `high`. */
+export function createLookup({ count, high, low, offset: start, origin, scale }: AxisSteps) {
   // Values have to lose their origin first: a time in microseconds has no digits left for the pixels.
   const offset = start + FIRST_STEP;
   return {

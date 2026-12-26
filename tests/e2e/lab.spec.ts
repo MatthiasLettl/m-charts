@@ -90,6 +90,62 @@ for (const renderer of RENDERERS) {
   }
 }
 
+test('the billion counts every star once, in the picture and in a lasso', async ({ page }) => {
+  test.skip(!HAS_GPU, 'Needs WebGPU.');
+  const problems = watch(page);
+  await open(page, 'experiment=billion&points=100000000');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Every star counts');
+  await ready(page);
+  await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(() => countColors(page), { timeout: 20_000 }).toBeGreaterThan(1000);
+  await page.getByTestId('lab-hud').click();
+  await expect(page.getByTestId('lab-diagnosis')).toContainText(/\d+,\d+,\d+ stars in \d+ ms/u);
+  await page.getByTestId('lab-hud').click();
+  await page.getByTestId('lab-tool').getByText('Lasso').click();
+  await page.mouse.move(540, 300);
+  await page.mouse.down();
+  for (const [x, y] of [[640, 260], [760, 300], [780, 420], [640, 480], [520, 420]] as const) await page.mouse.move(x, y, { steps: 6 });
+  // The number is there before the shape is complete.
+  const selected = page.getByTestId('lab-selected');
+  await expect(selected).toContainText(/\d+,\d+ stars selected/u);
+  await page.mouse.up();
+  await expect(page.getByTestId('lab-outline')).toBeVisible();
+  const outline = page.getByTestId('lab-outline').locator('path');
+  const before = await outline.getAttribute('d');
+  const text = (await selected.textContent())!.split(' ')[0]!;
+  await page.mouse.wheel(0, -300);
+  await expect.poll(() => outline.getAttribute('d')).not.toBe(before);
+  await expect(selected).toContainText(text);
+  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(page.getByTestId('lab-outline')).toHaveCount(0);
+
+  // Shapes that share an edge have every star between them, and only once.
+  const counts = await page.evaluate(async () => {
+    const path = '/src/routes/lab/billion/starPicture.ts';
+    const { createStarPicture } = await import(/* @vite-ignore */ path) as typeof import('../../apps/demo/src/routes/lab/billion/starPicture.ts');
+    const device = await (await navigator.gpu.requestAdapter())!.requestDevice();
+    const ignore = () => {};
+    const stars = await createStarPicture(document.createElement('canvas'), device, 2_345_678, { isLight: false, onCounted: ignore, onFrame: ignore, onProgress: ignore, signal: new AbortController().signal });
+    const edge = Array.from({ length: 60 }, (_, index) => ({ x: Math.sin(index * 1.7) * 0.4, y: index / 5 - 6 }));
+    const [left, right] = [-6, 6].map((x) => [{ x, y: -6 }, ...edge, { x, y: 5.8 }]);
+    const found = [];
+    for (const corners of [left!, right!]) found.push((await stars.select(corners)).stars);
+    stars.dispose();
+    return found;
+  });
+  expect(Math.min(...counts)).toBeGreaterThan(500_000);
+  expect(counts[0]! + counts[1]!).toBe(2_345_678);
+  expect(problems).toEqual([]);
+});
+
+test('the billion says that it needs WebGPU', async ({ page }) => {
+  await page.addInitScript(() => { Object.defineProperty(Navigator.prototype, 'gpu', { get: () => ({ requestAdapter: () => Promise.resolve(null) }) }); });
+  await open(page, 'experiment=billion');
+  await expect(page.getByTestId('lab-unsupported')).toContainText('needs WebGPU');
+  await page.getByTestId('lab-unsupported').getByRole('link', { name: 'Galaxy' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Fly into a galaxy');
+});
+
 test('changing the experiment ends the last one completely', async ({ page }) => {
   await page.addInitScript(() => {
     const counts = { workers: 0 };

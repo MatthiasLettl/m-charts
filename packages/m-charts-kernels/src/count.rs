@@ -41,8 +41,6 @@ pub struct Tally {
     first_values: *mut f64,
     first_rows: *mut u32,
     marked: *mut u32,
-    /// The row that the block starts with.
-    row: u32,
 }
 
 /// Four values.
@@ -261,7 +259,7 @@ pub unsafe fn tally(
     values: *const u8,
     kind: u32,
     tally: &Tally,
-    rows: usize,
+    (first_row, rows): (u32, usize),
     mask: &Mask,
     marked: Option<&Mask>,
     classes: &Painted,
@@ -311,6 +309,8 @@ pub unsafe fn tally(
             for (four, place) in places.iter_mut().enumerate() {
                 let cell = v128_load(found.as_ptr().cast::<v128>().add(four));
                 let class = v128_load(classes[start..].as_ptr().cast::<v128>().add(four));
+                // Nothing paints the rows after the last one.
+                let class = v128_and(class, spread4(bits >> (four * 4)));
                 *place = i32x4_add(i32x4_mul(cell, u32x4_splat(tally.classes)), class);
             }
             for lane in 0..32 {
@@ -325,7 +325,7 @@ pub unsafe fn tally(
                 // Colors stack in the order of their first value.
                 if value < *tally.first_values.add(place) {
                     *tally.first_values.add(place) = value;
-                    *tally.first_rows.add(place) = tally.row + row as u32;
+                    *tally.first_rows.add(place) = first_row + row as u32;
                 }
             }
         }

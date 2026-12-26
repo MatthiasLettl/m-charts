@@ -16,6 +16,7 @@ import { prepareHistogramRows } from '../core/aggregationPlanner.js';
 import { histogramColorKey, HistogramRows, histogramIndexKey, registerHistogramRows } from '../core/histogramRows.js';
 import type { HistogramAggregationProvider } from './types.js';
 import type { AggregationBackend, ResolvedAggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { hasRowKernels } from '../../plot-engine/core/rowKernels.js';
 
 export interface HistogramAggregationDiagnostics {
@@ -83,7 +84,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     const result = buildHistogramBins(columns, request, {
       binSizes: createBinSizeLookup(request.binSizes, this.binSizeScope === 'parameter'),
       cache: this.cache,
-      isNewData: this.lastRows !== null && this.lastRows !== rows,
+      isNewData: this.lastRows !== null && !continues(rows, this.lastRows),
       isWasm: this.requestedBackend !== 'typescript',
       preparedState: state,
       rows,
@@ -127,10 +128,12 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   ): Preparation {
     const startedAt = performance.now();
     const isSameData = known !== null && histogramIndexKey(known.columns) === histogramIndexKey(columns);
-    const rows = isSameData ? known.rows : new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.means);
+    const isLonger = !isSameData && known !== null && continues(columns, known.columns);
+    const rows = isSameData ? known.rows : isLonger ? known.rows.extend(columns, known.columns)
+      : new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.means);
     const schema = JSON.stringify(parameters);
     if (!isSameData) {
-      this.cache.clear();
+      if (!isLonger) this.cache.clear();
       registerHistogramRows(columns, rows);
     }
     const added = [

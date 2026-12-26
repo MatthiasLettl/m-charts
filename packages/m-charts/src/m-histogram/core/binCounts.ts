@@ -1,5 +1,6 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import { findRowMaskChange, type RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
+import { getRowMaskChange, type RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { createRowCounter, createRowPainter, createRowRunner, type KernelNumbers, type KernelResult, type RowCounts, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { classifyValue, createBinCells, OUTSIDE, type BinCells, type BinGrid } from './binGrid.js';
@@ -51,7 +52,7 @@ export function* measureNumbers(values: NumberColumn, min: number, max: number, 
     const isInside = !(all.min < min || all.max > max);
     const inside = isInside ? all : (yield* measureRows(values, { max, min, op: 'range', values }))!;
     return {
-      invalidCount: values.length - all.count, max: inside.max, min: inside.min, outsideCount: all.count - inside.count,
+      invalidCount: values.length - all.finiteCount, max: inside.max, min: inside.min, outsideCount: all.finiteCount - inside.finiteCount,
     };
   }
   let [invalidCount, high, low, outsideCount] = [0, -Infinity, Infinity, 0];
@@ -70,10 +71,10 @@ export function* measureNumbers(values: NumberColumn, min: number, max: number, 
 function* measureRows(values: NumberColumn, rows: RowKernel): RowWork<KernelResult['ranges'][number] | null> {
   const runner = createRowRunner({ arg: rows, op: 'measure', values });
   if (runner === null) return null;
-  const result = { count: 0, max: -Infinity, min: Infinity };
+  const result = { finiteCount: 0, max: -Infinity, min: Infinity };
   for (const [first, end] of splitRows([[0, values.length]], ROWS_PER_COUNT)) {
-    const { count, max, min } = runner.run(first, end).ranges[0]!;
-    result.count += count;
+    const { finiteCount, max, min } = runner.run(first, end).ranges[0]!;
+    result.finiteCount += finiteCount;
     result.max = Math.max(result.max, max);
     result.min = Math.min(result.min, min);
     yield;
@@ -210,6 +211,48 @@ function* countInLoops(
   return result;
 }
 
+/** Counts of the rows up to `rowCount`. */
+export interface KnownCounts {
+  readonly counted: BinCounts;
+  readonly rowCount: number;
+  readonly rows: CountedRows;
+}
+
+/** Whether counts of earlier rows count for these, which only have more of them. */
+export function continuesCounts({ rows }: KnownCounts, { colors, mask }: Pick<CountedRows, 'colors' | 'mask'>): boolean {
+  // Without classes, nobody knows the first row of a color.
+  return continues(mask, rows.mask) && continues(colors, rows.colors) && (!colors?.classes || !!rows.colors?.classes);
+}
+
+/** Counts only the rows after the known ones, or returns null when those before have changed. Without marks if these do not continue. */
+export function* addRows(
+  values: NumberColumn, grid: BinGrid, known: KnownCounts, rows: CountedRows, usesKernels: boolean,
+): RowWork<BinCounts | null> {
+  if (!continuesCounts(known, rows)) return null;
+  const { colors, marks, mask } = rows;
+  const added: CountedRows = { colors, marks: known.rows.marks !== null && continues(marks, known.rows.marks) ? marks : null, mask };
+  const classCount = colors?.classes ? colors.palette.length : 0;
+  // Kernels start at a whole word of a mask.
+  const start = Math.min(values.length, Math.ceil(known.rowCount / 32) * 32);
+  const first = yield* countInLoops(values, grid, added, classCount, [[known.rowCount, start]]);
+  const rest = yield* countBins(values, grid, added, usesKernels, [[start, values.length]]);
+  const knownCount = known.rows.colors?.classes ? known.rows.colors.palette.length : 0;
+  return addToCounts(addToCounts(rest, first, classCount, classCount), known.counted, knownCount, classCount);
+}
+
+/** Later rows can have more classes. */
+function addToCounts(sums: BinCounts, part: BinCounts, partClassCount: number, classCount: number): BinCounts {
+  const [partSize, size] = [partClassCount || 1, classCount || 1];
+  part.counts.forEach((count, from) => {
+    if (count === 0) return;
+    const to = Math.floor(from / partSize) * size + from % partSize;
+    sums.counts[to]! += count;
+    if (classCount > 0) setFirst(sums, to, part.firstValues[from]!, part.firstRows[from]!);
+  });
+  sums.marked?.forEach((count, bin) => { sums.marked![bin] = count + part.marked![bin]!; });
+  return { ...sums, dropped: sums.dropped + part.dropped };
+}
+
 /**
  * The counts after a change of the visible rows, from the last ones. Null when
  * a new count is as fast, or when nobody knows the next row of a color without it.
@@ -219,7 +262,7 @@ export function* followCounts(
 ): RowWork<BinCounts | null> {
   // Finding the class of single rows takes more than a count of all of them.
   if (before.colors?.classes || colors?.classes || before.mask === null || mask === null) return null;
-  const change = yield* findRowMaskChange(before.mask, mask);
+  const change = getRowMaskChange(before.mask, mask);
   if (change === null) return null;
   const counts = known.counts.slice();
   return { ...known, counts, dropped: known.dropped + (yield* addChange(values, grid, counts, change)), marked: null };
@@ -229,7 +272,7 @@ export function* followCounts(
 export function* followMarks(
   values: NumberColumn, grid: BinGrid, known: Uint32Array, before: RowMask, marks: RowMask,
 ): RowWork<Uint32Array | null> {
-  const change = yield* findRowMaskChange(before, marks);
+  const change = getRowMaskChange(before, marks);
   if (change === null) return null;
   const counts = known.slice();
   yield* addChange(values, grid, counts, change);

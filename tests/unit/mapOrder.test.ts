@@ -202,6 +202,51 @@ for (const [name, [count, place]] of Object.entries(cases)) {
   assert.ok(runs.every((value, index) => index % 2 === 1 || value === sizes.slice(index / 2 + 1).reduce((sum, size) => sum + size, 0)));
 }
 
+// Rows that arrive faster than they are sorted. Previews show a sample of them, and every row stays in its place until the next order.
+{
+  const total = 2_000_000;
+  const x = Float64Array.from({ length: total }, (_, row) => (row % 1_009 === 0 ? Number.NaN : row / total * 300 - 150));
+  const y = Float64Array.from({ length: total }, () => random() * 100 - 50);
+  const slice = (end: number) => ({ x: x.subarray(0, end), y: y.subarray(0, end) });
+  const order = new PointOrder(null, slice(200_000));
+  order.finish();
+  const mask = new Uint32Array(Math.ceil(total / 32)).map((_, word) => (word % 40 === 0 ? 0xff : 0));
+  let steps = 0;
+  for (const end of [200_100, 500_000, 500_300, 500_600, 1_100_000, 1_170_000, 1_800_000, total]) {
+    order.append(slice(end), undefined);
+    const positions = encodePositions(slice(end).x, slice(end).y);
+    const expected = Array.from({ length: end }, (_, row) => row).filter((row) => isValid(positions, row));
+    // Some of them come while an order is under way.
+    for (let step = 0; step < 25 && !order.advance(); step += 1) steps += 1;
+    const check = (label: string) => {
+      same(order.order.slice(0, order.length).sort(), expected, `rows of ${end} ${label}`);
+      same(order.getBlocks(), createBlocks(positions, order.order, order.length), `blocks of ${end} ${label}`);
+      for (const budget of [150_000, Infinity]) {
+        const { runs: [runs], weight } = order.getDrawn([null], 0, 0, budget);
+        const drawn = new Set<number>();
+        for (let index = 0; index < runs!.length; index += 2) for (let at = 0; at < runs![index + 1]!; at += 1) drawn.add(order.order[runs![index]! + at]!);
+        const slots = new Uint32Array(10);
+        for (const row of drawn) slots[Math.floor(row / end * 10)]! += 1;
+        assert.equal(weight, 2 ** Math.max(0, Math.ceil(Math.log2(order.length / budget))));
+        // New rows from everywhere in the table, and not many more than the budget.
+        assert.ok(drawn.size <= Math.max(budget * 1.5, 150_000) && slots.every((size) => size > drawn.size / 40), `${end} ${label} ${budget}: ${slots}`);
+        if (budget === Infinity) assert.equal(drawn.size, order.length);
+      }
+      if (end < 300_000) return;
+      const { rows, runs: [few] } = order.getDrawn([null], 0, 0, Infinity, { mask });
+      assert.equal(few!.reduce((sum, value, index) => sum + (index & 1) * value, 0), expected.filter((row) => (mask[row >>> 5]! >>> (row & 31) & 1) === 1).length);
+      const { runs: [fewer], weight } = order.getDrawn([null], 0, 0, rows.length / 4, { mask });
+      assert.ok(weight > 1 && fewer!.at(-1) === few!.at(-1), 'new rows of a small selection all show');
+    };
+    check('before');
+    if (end === 1_170_000) {
+      order.finish();
+      check('after');
+    }
+  }
+  assert.ok(steps > 50);
+}
+
 // More rows than one frame can draw: a sample in front, and the other rows behind it.
 {
   const total = 700_000;

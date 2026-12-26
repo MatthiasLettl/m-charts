@@ -5,7 +5,7 @@ import type { LineCountRequest, LineRows } from '../../packages/m-charts/src/m-p
 import { LINE_PAUSE_MS, ParallelLineField, type LineBackend, type LineTable } from '../../packages/m-charts/src/m-parallel/core/lineField.ts';
 import { LineFieldLoop } from '../../packages/m-charts/src/m-parallel/core/lineFieldLoop.ts';
 
-interface Table extends LineTable { id: number; motion: boolean; pair: string }
+interface Table extends LineTable { id: number; kind: string; motion: boolean; pair: string }
 interface Image { source: string }
 
 const { now } = performance;
@@ -15,7 +15,7 @@ performance.now = () => time;
 const axisOrder = ['a', 'b', 'c', 'd'];
 const buffers = {
   axisCount: 4, axisOrder, domainsByAxis: Object.fromEntries(axisOrder.map((axis) => [axis, { max: 100, min: 0, span: 100 }])),
-  recordCount: 1_000_000,
+  recordCount: 100_000_000,
 } as unknown as ParallelBuffers;
 const rows = (version: number, count = 1_000_000): LineRows => ({ buffers, count, styled: false, version });
 
@@ -24,11 +24,17 @@ function createField() {
   const live = new Set<Table>();
   let id = 0;
   let duration = 1;
+  let countMs = 4;
+  let continues = false;
   const backend: LineBackend<Table, Image> = {
     maxSteps: () => 8_192,
     isBehind: () => false,
-    count({ a, axisA, axisB, b, layer, motion }: LineCountRequest) {
-      let left = duration;
+    countMs: () => countMs,
+    continues: () => continues,
+    count({ a, axisA, axisB, b, layer, motion, share }: LineCountRequest) {
+      const kind = share !== undefined ? 'draft' : motion ? 'motion' : 'exact';
+      if (share !== undefined) assert.ok(share > 0 && share <= 1 / 4);
+      let left = share === undefined ? duration : 1;
       let started = false;
       return {
         get started() { return started; },
@@ -39,8 +45,8 @@ function createField() {
           time += spent;
           left -= spent;
           if (left > 0) return null;
-          log.push(`${motion ? 'motion' : 'exact'} ${axisA}${axisB}${layer.version > 1 ? ` v${layer.version}` : ''}`);
-          const table = { a, b, id: id++, motion, pair: axisA + axisB, version: layer.version };
+          log.push(`${kind} ${axisA}${axisB}${layer.version > 1 ? ` v${layer.version}` : ''}`);
+          const table = { a, b, id: id++, kind, motion, pair: axisA + axisB, version: layer.version };
           live.add(table);
           return table;
         },
@@ -50,7 +56,7 @@ function createField() {
       log.push(`${fine ? '' : 'quick '}lines ${axisA}${axisB}`);
       return { source: `lines ${axisA}${axisB}` };
     },
-    drawTable: (_image, table) => ({ source: `${table.motion ? 'motion' : 'exact'} ${table.pair} v${table.version}` }),
+    drawTable: (_image, table) => ({ source: `${table.kind} ${table.pair} v${table.version}` }),
     releaseImage() {},
     releaseTable: (table) => { assert.ok(live.delete(table), 'a table is released once'); },
     releaseWorkspace: () => { log.push('rest'); },
@@ -63,7 +69,10 @@ function createField() {
     const { pictures, ...state } = field.update();
     return { ...state, sources: pictures.map(({ images }) => images[0]?.source ?? null) };
   };
-  return { field, live, setDuration: (next: number) => { duration = next; }, sources, take };
+  return {
+    field, live, sources, take, setDuration: (next: number) => { duration = next; },
+    setSpeed: (next: { continues?: boolean; countMs: number }) => { countMs = next.countMs; continues = next.continues ?? false; },
+  };
 }
 
 // All pairs are counted once, and only pairs next to a zoomed axis again.
@@ -186,6 +195,50 @@ function createField() {
   field.work(Infinity);
   assert.deepEqual(take(), ['exact ab v3', 'exact bc v3', 'exact cd v3']);
   assert.equal(sources().exact, true);
+}
+
+// When counting takes long, a sample of the rows gives all pairs their first picture, until each has its exact one.
+{
+  const { field, live, setDuration, setSpeed, sources, take } = createField();
+  setSpeed({ countMs: 100 });
+  setDuration(100);
+  field.setLayer(0, rows(1));
+  field.work(time + 12);
+  assert.deepEqual(take(), ['draft ab', 'draft bc', 'draft cd']);
+  assert.deepEqual(sources(), { changed: true, complete: true, exact: false, sources: ['draft ab v1', 'draft bc v1', 'draft cd v1'] });
+  assert.equal(field.countedPairs, 0);
+  field.work(time + 100);
+  assert.deepEqual(take(), ['exact ab']);
+  assert.deepEqual(sources().sources, ['exact ab v1', 'draft bc v1', 'draft cd v1']);
+  field.work(Infinity);
+  assert.equal(sources().exact, true);
+  assert.deepEqual([...live].map(({ kind }) => kind), ['exact', 'exact', 'exact'], 'the samples are gone');
+  take();
+  // Another part of an axis has all rows already, only less sharp.
+  field.setAxes(buffers, { a: { max: 50, min: 0 } });
+  field.work(time + 8);
+  assert.deepEqual([take(), sources().sources[0]], [[], 'exact ab v1']);
+  // New rows need samples again, for the new range.
+  field.setLayer(0, rows(2));
+  field.work(time + 8);
+  assert.deepEqual(take(), ['cancel ab', 'draft ab v2', 'draft bc v2', 'draft cd v2']);
+  assert.equal(sources().sources[0], 'draft ab v2');
+  field.setAxes(buffers, { a: { max: 60, min: 0 } });
+  field.work(time + 8);
+  assert.deepEqual(take().filter((entry) => entry.startsWith('draft')), ['draft ab v2'], 'a sample of a smaller range does not fit');
+  field.setAxes(buffers, { a: { max: 40, min: 10 } });
+  field.work(time + 8);
+  assert.deepEqual(take().filter((entry) => entry.startsWith('draft')), []);
+  field.work(Infinity);
+  assert.equal(sources().exact, true);
+  // A few changed rows are counted at once.
+  take();
+  setSpeed({ continues: true, countMs: 100 });
+  field.setLayer(0, rows(3));
+  field.work(Infinity);
+  assert.deepEqual(take(), ['exact ab v3', 'exact bc v3', 'exact cd v3']);
+  field.dispose();
+  assert.equal(live.size, 0);
 }
 
 // Pairs that stay neighbors keep their counts when the axes change places.
