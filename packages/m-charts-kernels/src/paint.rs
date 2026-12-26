@@ -106,16 +106,14 @@ pub unsafe fn ramp(
     };
     let byte = |position: v128, part: usize| {
         let rounded = f64x2_add(mix(position, part), f64x2_splat(0.5));
-        // The conversion stops at zero.
-        u32x4_trunc_sat_f64x2_zero(f64x2_pmin(f64x2_splat(255.0), rounded))
+        f64x2_floor(f64x2_pmax(zero, f64x2_pmin(f64x2_splat(255.0), rounded)))
     };
     let color = |position: v128| {
-        let high = v128_or(
-            u32x4_shl(byte(position, 0), 24),
-            u32x4_shl(byte(position, 1), 16),
-        );
-        let low = v128_or(u32x4_shl(byte(position, 2), 8), byte(position, 3));
-        v128_or(high, low)
+        let add = |sum: v128, part: usize| {
+            f64x2_add(f64x2_mul(sum, f64x2_splat(256.0)), byte(position, part))
+        };
+        let value = whole(add(add(add(byte(position, 0), 1), 2), 3));
+        i32x4_shuffle::<0, 2, 0, 2>(value, value)
     };
     let mut paint = |result: &dyn Fn(v128) -> v128| {
         for_marked(rows, mask, |row, bits| unsafe {

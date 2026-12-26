@@ -1,4 +1,6 @@
-import { createRowPainter, createRowRunner, KERNEL_ROWS, type RowKernel, type RowPaint } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+import {
+  createLineCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, type LineCounter, type LineCounting, type RowKernel, type RowPacker, type RowPaint,
+} from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 /**
  * Runs kernels over the same rows in shared and in ordinary memory. Only the
@@ -16,7 +18,9 @@ export async function compareThreads(rowCount: number, rounds = 5) {
       codes[row] = Math.imul(row, 0x27d4eb2f) >>> 27;
     }
     x[5] = NaN;
-    return { codes, x, y };
+    const colors = new Uint32Array(buffer(rowCount * 4));
+    for (let row = 0; row < rowCount; row += 1) colors[row] = Math.imul(row, 0x9e3779b1);
+    return { codes, colors, x, y };
   };
   const plain = create((bytes) => new ArrayBuffer(bytes));
   const shared = create((bytes) => new SharedArrayBuffer(bytes));
@@ -42,7 +46,7 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     }
     return Number(best.toFixed(2));
   };
-  const isSame = (left: Uint32Array, right: Uint32Array) => left.every((value, index) => value === right[index]);
+  const isSame = (left: Int32Array | Uint32Array, right: Int32Array | Uint32Array) => left.every((value, index) => value === right[index]);
 
   // The first job with shared columns starts the workers.
   createRowRunner(kernels.range!(shared))!.run(0, rowCount);
@@ -68,5 +72,29 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     oneThreadMs: time(() => onePainter.paint(0, rowCount, one)), threadsMs: time(() => allPainter.paint(0, rowCount, all)),
   };
   result.paint.isSame = isSame(one, all);
+  const [onePacker, allPacker] = [plain, shared].map(({ y }) => createRowPacker({ offset: 0.5, origin: 0, scale: 1e-3, values: y })!) as [RowPacker, RowPacker];
+  result.pack = {
+    isSame: onePacker.pack(0, rowCount, one) === allPacker.pack(0, rowCount, all) && isSame(one, all),
+    oneThreadMs: time(() => onePacker.pack(0, rowCount, one)), threadsMs: time(() => allPacker.pack(0, rowCount, all)),
+  };
+  const [oneCounter, allCounter] = [createLineCounter()!, createLineCounter()!];
+  const side = 700;
+  for (const name of ['lines', 'coloredLines'] as const) {
+    const lines = ({ colors, x, y }: typeof plain): LineCounting => ({
+      a: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 4e-5, values: x },
+      b: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 2e-5, values: y },
+      ...(name === 'lines' ? {} : { colors: { shift: 0, values: colors } }), rows: { mask, op: 'mask' }, width: side,
+    });
+    const count = (counter: LineCounter, columns: typeof plain) => {
+      const table = counter.clear(side * side * (name === 'lines' ? 1 : 4))!;
+      counter.count(lines(columns), 0, KERNEL_ROWS);
+      counter.count(lines(columns), KERNEL_ROWS, rowCount);
+      return table;
+    };
+    result[name] = {
+      isSame: isSame(count(oneCounter, plain), count(allCounter, shared)),
+      oneThreadMs: time(() => count(oneCounter, plain)), threadsMs: time(() => count(allCounter, shared)),
+    };
+  }
   return result;
 }

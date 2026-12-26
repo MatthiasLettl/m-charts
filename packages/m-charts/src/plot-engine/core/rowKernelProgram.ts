@@ -87,6 +87,37 @@ export interface RowPainting {
   readonly paints: readonly RowPaint[];
 }
 
+/** Positions along a column: `(value - origin) * scale + offset`. */
+export interface KernelSteps {
+  readonly offset: number;
+  readonly origin: number;
+  readonly scale: number;
+  readonly values: KernelNumbers;
+}
+
+/** The whole part of each position in 16 bits, from 0 to 65534, and 65535 for values that are not finite. */
+export interface RowPacking {
+  readonly steps: KernelSteps;
+}
+
+/** The entry of a line of a table is the whole part of a position from `low` to `high`, otherwise two below, `above`, or one for no value. */
+export interface KernelEntries extends KernelSteps {
+  readonly above: number;
+  readonly high: number;
+  readonly low: number;
+}
+
+/** Counts rows by their entries from two columns, see `countLines` in `lineTables.ts`. */
+export interface LineCounting {
+  readonly a: KernelEntries;
+  readonly b: KernelEntries;
+  /** Adds the parts of a color instead of one. Each part loses `shift` bits beyond the 16 of its weight. */
+  readonly colors?: { readonly shift: number; readonly values: Uint32Array };
+  readonly rows: RowKernel;
+  /** Length of one line of the table. */
+  readonly width: number;
+}
+
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
 const MAX_DEPTH = 16;
@@ -111,6 +142,11 @@ const PAINT = 15;
 const PAINT_CODES = 16;
 const PAINT_RAMP = 17;
 const SWAP_PAINT = 18;
+const PACK = 40;
+const COUNT_LINES = 41;
+/** Where a table of lines is, counted from the start of its program. */
+export const LINE_TABLE_AT = 4096;
+const STEPS_BYTES = 48;
 export const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array] as const;
 const POLYGON_BYTES = 88;
 
@@ -152,7 +188,7 @@ export const typeOf = (values: KernelColumn): number =>
 const toBytes = (values: ArrayBufferView): Uint8Array => new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
 
 /** Null for more columns or levels than a program can have. */
-export function compile(kernel: RowKernel | RowPainting, base: number): KernelProgram | null {
+export function compile(kernel: LineCounting | RowKernel | RowPacking | RowPainting, base: number): KernelProgram | null {
   const columns: ProgramColumn[] = [];
   let measureCount = 0;
   let depth = 0;
@@ -219,11 +255,26 @@ export function compile(kernel: RowKernel | RowPainting, base: number): KernelPr
     return [...rows, node.op === 'codes'
       ? { ...values, code: PAINT_CODES, table: toBytes(node.palette) } : { ...values, code: PAINT_RAMP, table: createRampTable(node.ramp) }];
   };
-  const steps = 'op' in kernel ? write(kernel) : [
-    typeof kernel.base === 'number' ? { a: kernel.base, code: FILL_PAINT } : { a: slot(kernel.base), code: COPY_PAINT },
-    ...kernel.paints.flatMap(paint),
-    ...(kernel.isRedFirst ? [{ code: SWAP_PAINT }] : []),
+  const paintAll = ({ base: first, isRedFirst, paints }: RowPainting): Step[] => [
+    typeof first === 'number' ? { a: first, code: FILL_PAINT } : { a: slot(first), code: COPY_PAINT },
+    ...paints.flatMap(paint),
+    ...(isRedFirst ? [{ code: SWAP_PAINT }] : []),
   ];
+  const countLines = ({ a, b, colors, rows, width }: LineCounting): Step[] => {
+    const table = new Uint8Array(STEPS_BYTES * 2 + 24);
+    writeSteps(table, 0, a);
+    writeSteps(table, STEPS_BYTES, b);
+    new Uint32Array(table.buffer, STEPS_BYTES * 2).set([
+      width, base + LINE_TABLE_AT, colors === undefined ? 0 : 1, colors === undefined ? 0 : slot(colors.values), colors?.shift ?? 0,
+    ]);
+    return [...write(rows), { a: slot(a.values), b: slot(b.values), code: COUNT_LINES, table }];
+  };
+  const pack = ({ steps }: RowPacking): Step[] => {
+    const table = new Uint8Array(STEPS_BYTES);
+    writeSteps(table, 0, { ...steps, above: 0, high: 0, low: 0 });
+    return [{ a: slot(steps.values), code: PACK, table }];
+  };
+  const steps = 'op' in kernel ? write(kernel) : 'paints' in kernel ? paintAll(kernel) : 'steps' in kernel ? pack(kernel) : countLines(kernel);
   if (columns.length > SLOT_COUNT || deepest > MAX_DEPTH || measureCount > MAX_MEASURED) return null;
 
   // Tables follow the steps, each at a multiple of 16 bytes.
@@ -280,6 +331,11 @@ function createCodeTable(values: Uint8Array | Uint16Array, marks: Uint8Array): U
   const table = new Uint32Array(0x1_0000 / 32);
   marks.forEach((mark, code) => { table[code >>> 5]! |= mark << (code & 31); });
   return toBytes(table);
+}
+
+function writeSteps(table: Uint8Array, at: number, { above, high, low, offset, origin, scale, values }: KernelEntries): void {
+  new Float64Array(table.buffer, at, 5).set([origin, scale, offset, low, high]);
+  new Uint32Array(table.buffer, at + 40, 2).set([above, typeOf(values)]);
 }
 
 function createRampTable({ isClamped, span, start, to }: KernelRamp): Uint8Array {

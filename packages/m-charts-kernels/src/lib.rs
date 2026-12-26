@@ -8,6 +8,7 @@
 #![no_std]
 #![allow(static_mut_refs)]
 
+mod lines;
 mod measure;
 mod paint;
 mod polygon;
@@ -38,6 +39,8 @@ static mut MASKS: Masks = Masks([[0; WORDS]; DEPTH]);
 /// Results next to the masks: a count, and then the smallest value, the largest value and the number of finite values of each measured column.
 static mut FOUND: [f64; RESULTS] = [0.0; RESULTS];
 static mut LOADED: u32 = 0;
+/// The number of the first row of the current block.
+static mut FIRST_ROW: u32 = 0;
 
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
@@ -86,6 +89,8 @@ const PAINT: u32 = 15;
 const PAINT_CODES: u32 = 16;
 const PAINT_RAMP: u32 = 17;
 const SWAP_PAINT: u32 = 18;
+const PACK: u32 = 40;
+const COUNT_LINES: u32 = 41;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -105,6 +110,11 @@ pub extern "C" fn mask() -> *const u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn painted() -> *const u32 {
     &raw const PAINTED as _
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn first() -> *mut u32 {
+    &raw mut FIRST_ROW
 }
 
 #[unsafe(no_mangle)]
@@ -286,6 +296,25 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                                 &mut PAINTED.0,
                             );
                         }
+                    }
+                }
+                PACK => {
+                    let steps = &*(op.c as *const lines::Steps);
+                    let out = (&raw mut PAINTED.0).cast();
+                    FOUND[0] = f64::from(u8::from(lines::pack(column(op.a), steps, rows, out)));
+                }
+                COUNT_LINES => {
+                    depth -= 1;
+                    if !is_empty(&masks[depth], rows) {
+                        let lines = &*(op.c as *const lines::Lines);
+                        let (a, b) = (column(op.a), column(op.b));
+                        let colors = if lines.has_colors == 0 {
+                            a
+                        } else {
+                            column(lines.colors)
+                        };
+                        let mask = &masks[depth];
+                        lines::count(a, b, colors.cast(), lines, FIRST_ROW, rows, mask);
                     }
                 }
                 _ => unreachable(),

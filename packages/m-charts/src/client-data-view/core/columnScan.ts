@@ -275,7 +275,7 @@ export function measureColumn(
     const rows: RowKernel[] = mask === undefined ? [] : [{ mask, op: 'mask' }];
     if (other !== undefined) rows.push({ max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: other.values! });
     const range = createRowRunner({ arg: { args: rows, op: 'and' }, op: 'measure', values: read.values })?.run(0, length).ranges[0];
-    if (range !== undefined) return range.min <= range.max ? range : undefined;
+    if (range !== undefined) return range.min <= range.max ? { max: range.max, min: range.min } : undefined;
   }
   const values = new Float64Array(BLOCK_ROWS);
   const others = new Float64Array(BLOCK_ROWS);
