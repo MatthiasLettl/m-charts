@@ -1,8 +1,9 @@
 import { getRowStyle, type RowStyle } from '../../client-data-view/core/rowStyles.js';
 import {
-  createRowPainter, MIN_KERNEL_ROWS, type FormPainting, type KernelRamp, type PaintSteps, type RowPainter, type RowPainting,
+  createRowPainter, MIN_KERNEL_ROWS, type FormPainting, type KernelRamp, type PaintSteps, type RowPainting,
 } from '../../plot-engine/core/rowKernels.js';
 import { getStyleColumnKey, getStylePainting, type XyStyleColumn } from '../../xy-plot/core/styleColumns.js';
+import { writeInBlocks, type WriteRows } from './rampValues.js';
 import type { FastScatterPointColumns } from './types.js';
 
 export type StyleColumns = Pick<
@@ -206,29 +207,23 @@ export function hasPainting(columns: StyleColumns, keys: readonly XyStyleColumn[
 export const COLOR_COLUMNS = ['color', 'opacity'] as const;
 export const FORM_COLUMNS = ['rotation', 'rotationRadians', 'shape', 'size'] as const;
 
-type Pack = (words: Uint32Array, start: number, count: number) => void;
-
 /** Fills words with a kernel, or with `pack` where there is none. Few rows of plain columns do not need one. */
-function createPainted(isComputed: boolean, getPainting: () => FormPainting | RowPainting | null, pack: Pack): Pack {
-  let painter: RowPainter | null | undefined;
+function createPainted(rowCount: number, isComputed: boolean, getPainting: () => FormPainting | RowPainting | null, pack: WriteRows): WriteRows {
+  let paint: WriteRows | undefined;
   return (words, start, count) => {
     if (!isComputed && count < MIN_KERNEL_ROWS) return pack(words, start, count);
-    if (painter === undefined) {
+    if (paint === undefined) {
       const painting = getPainting();
-      painter = painting && createRowPainter(painting);
+      const painter = painting && createRowPainter(painting);
+      paint = painter === null ? pack : writeInBlocks(rowCount, (block, from, rows) => { painter.paint(from, from + rows, block, 0); });
     }
-    if (painter === null) return pack(words, start, count);
-    const skipped = start % 32;
-    if (skipped === 0) return painter.paint(start, start + count, words, 0);
-    const block = new Uint32Array(skipped + count);
-    painter.paint(start - skipped, start + count, block, 0);
-    words.set(block.subarray(skipped));
+    paint(words, start, count);
   };
 }
 
 /** Fills words with the forms of rows from `start` on. Returns the largest size. */
 export function createFormPacker(columns: RowColumns): (words: Uint32Array, start: number, count: number) => number {
-  const pack = createPainted(hasPainting(columns, FORM_COLUMNS), () => getFormPainting(columns), (words, start, count) => {
+  const pack = createPainted(columns.x.length, hasPainting(columns, FORM_COLUMNS), () => getFormPainting(columns), (words, start, count) => {
     const { shape, size } = columns;
     const rotation = columns.rotation ?? columns.rotationRadians;
     for (let index = 0; index < count; index += 1) {
@@ -305,7 +300,7 @@ function checkColorFormat({ color, colorFormat }: StyleColumns): void {
 export function createColorPacker(columns: RowColumns): (words: Uint32Array, start: number, count: number) => void {
   const isComputed = hasPainting(columns, COLOR_COLUMNS);
   if (!isComputed) checkColorFormat(columns);
-  return createPainted(isComputed, () => getColorPainting(columns), (words, start, count) => {
+  return createPainted(columns.x.length, isComputed, () => getColorPainting(columns), (words, start, count) => {
     const { color, opacity } = columns;
     const bytes = new Uint8Array(words.buffer, words.byteOffset, count * 4);
     if (color === undefined) bytes.fill(255);

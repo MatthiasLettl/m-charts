@@ -7,7 +7,7 @@ import {
   getFormStyle, getLargestSize, hasColumn, hasOwnForms, hasPainting, isPackedColor, isSameColor, ROTATION_STEPS,
 } from '../pointStyles.js';
 import { describeColumn, findPaintColumn, getValueBytes, MAX_KEPT_BYTES, type ColumnLayer, type PaintColumn } from '../paintJob.js';
-import { RampValues } from '../rampValues.js';
+import { RampValues, writeInBlocks } from '../rampValues.js';
 import { findLargestSize, planColors, planForms, type StylePlan } from '../stylePlan.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../nearOrigin.js';
 import { scatterColumnOrigin } from '../transforms.js';
@@ -664,8 +664,8 @@ export class ScatterWebglPoints {
         gl.bindBuffer(gl.COPY_READ_BUFFER, null);
         return true;
       }
-      next.bytes += yield* this.writeChunks(rows.buffer, new Float32Array(Math.min(CHUNK_ROWS, count)), 0, count,
-        (target, row, length) => numbers.write(target, row, length));
+      next.bytes += yield* this.writeChunks(rows.buffer, new Uint32Array(Math.min(CHUNK_ROWS, count)), 0, count,
+        writeInBlocks(count, (words, row, length) => { numbers.write(words, row, length); }));
       return true;
     }
     const { palette, values } = style;

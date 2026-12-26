@@ -7,7 +7,7 @@ import {
 import {
   copyBytes, describeColumn, findPaintColumn, MAX_KEPT_BYTES, type ColumnLayer, type PaintColumn,
 } from '../../m-scatter/core/paintJob.js';
-import { RampValues } from '../../m-scatter/core/rampValues.js';
+import { RampValues, writeInBlocks } from '../../m-scatter/core/rampValues.js';
 import { findLargestSize, planColors, planForms, type StylePlan } from '../../m-scatter/core/stylePlan.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
 import { runInSlices } from '../../plot-engine/core/rowWork.js';
@@ -233,9 +233,7 @@ export class ScatterPointStyles {
     if (style.op === 'ramp') {
       const column = this.floats?.get(style.values);
       if (column === undefined) {
-        return this.createWords(name, count, (words, start, rows) => {
-          numbers!.write(new Float32Array(words.buffer, words.byteOffset, rows), start, rows);
-        });
+        return this.createWords(name, count, writeInBlocks(count, (words, start, rows) => { numbers!.write(words, start, rows); }));
       }
       const buffer = this.createBuffer(name);
       const encoder = this.device.createCommandEncoder({ label: 'm-scatter-webgpu/copy-column' });

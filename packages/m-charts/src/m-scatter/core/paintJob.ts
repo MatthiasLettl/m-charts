@@ -1,5 +1,5 @@
 import type { KernelNumbers, KernelRamp, NumberKernel } from '../../plot-engine/core/rowKernels.js';
-import { RampValues } from './rampValues.js';
+import { RampValues, writeInBlocks } from './rampValues.js';
 import type { StyleLayer, StylePlan } from './stylePlan.js';
 
 /** A shader of WebGPU can read eight buffers on every device. The others are the results, the palettes and the rows of rules. */
@@ -77,10 +77,11 @@ export function describeColumn(layer: ColumnLayer, rowCount: number) {
   const perWord = 4 / getValueBytes({ numbers, values });
   return {
     numbers, values, wordCount: Math.ceil(rowCount / perWord),
-    write: (words: Uint32Array, start: number, count: number): void => {
-      if (numbers !== undefined) numbers.write(new Float32Array(words.buffer, words.byteOffset, count), start, count);
-      else copyBytes(raw.subarray(start * perWord, Math.min(rowCount, (start + count) * perWord)), words);
-    },
+    write: numbers === undefined
+      ? (words: Uint32Array, start: number, count: number): void => {
+        copyBytes(raw.subarray(start * perWord, Math.min(rowCount, (start + count) * perWord)), words);
+      }
+      : writeInBlocks(rowCount, (words, start, count) => { numbers.write(words, start, count); }),
   };
 }
 
