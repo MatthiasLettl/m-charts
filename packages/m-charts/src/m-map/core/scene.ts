@@ -1,4 +1,5 @@
-import { createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { getRowsCount, RowList, type Rows } from '../../client-data-view/core/rowList.js';
+import { combineRowMasks, createRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { boundColumns } from '../../xy-plot/core/columnCache.js';
 import { findRow } from '../../xy-plot/core/sourceSelection.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
@@ -124,7 +125,7 @@ export interface MapFrame {
 export interface MapSceneOptions extends MapLooks {
   readonly columns: MapColumns;
   readonly hoverSourceIndex?: number | null;
-  readonly selectedSourceIndices?: Uint32Array;
+  readonly selectedRows?: Rows;
   readonly spec: ResolvedMapSpec;
 }
 
@@ -251,7 +252,7 @@ export class MapScene {
     } else if (next.spec !== previous.spec || next.theme?.layerColors !== previous.theme?.layerColors) {
       this.resetLayers();
     }
-    if (next.selectedSourceIndices !== previous.selectedSourceIndices) {
+    if (next.selectedRows !== previous.selectedRows) {
       this.selection = null;
       this.selectedMask = null;
     }
@@ -1068,22 +1069,28 @@ export class MapScene {
   /** @internal One bit per selected row that is visible. */
   getSelectedMask(): RowMask {
     if (this.selectedMask !== null) return this.selectedMask;
-    const { columns: { activeMask, sourceIndex: ids }, selectedSourceIndices = [] } = this.options;
+    const { columns: { activeMask, sourceIndex: ids }, selectedRows = [] } = this.options;
     const { rowCount } = this;
-    const mask = createRowMask([], rowCount);
-    for (let index = 0; index < selectedSourceIndices.length; index += 1) {
-      const row = ids === undefined ? selectedSourceIndices[index]! : this.findRow(selectedSourceIndices[index]!);
-      if (row >= 0 && row < rowCount) mask[row >>> 5]! |= 1 << (row & 31);
+    let mask: RowMask;
+    if (selectedRows instanceof RowList && ids === undefined && selectedRows.rowCount <= rowCount) {
+      ({ mask } = selectedRows);
+      // A stream added rows meanwhile.
+      if (mask.length < rowMaskLength(rowCount)) (mask = createRowMask([], rowCount)).set(selectedRows.mask);
+    } else {
+      mask = createRowMask([], rowCount);
+      for (const id of selectedRows instanceof RowList ? selectedRows.read() : selectedRows) {
+        const row = ids === undefined ? id : this.findRow(id);
+        if (row >= 0 && row < rowCount) mask[row >>> 5]! |= 1 << (row & 31);
+      }
     }
-    if (activeMask !== undefined) for (let word = 0; word < mask.length; word += 1) mask[word]! &= activeMask[word]!;
-    return this.selectedMask = mask;
+    return this.selectedMask = activeMask === undefined ? mask : combineRowMasks(mask, activeMask, 'intersect');
   }
 
   private getSelectionParts(isPreview: boolean): readonly MapPart[] {
-    const { selectedSourceIndices: { length } = [] } = this.options;
-    if (length === 0) return [];
+    const count = getRowsCount(this.options.selectedRows);
+    if (count === 0) return [];
     const parts = this.addCopies(this.getSelection(isPreview).parts);
-    if (length <= MAX_HIGHLIGHTS) return parts;
+    if (count <= MAX_HIGHLIGHTS) return parts;
     const mask = this.getSelectedMask();
     return this.getLayers().flatMap((state) => {
       if (state.layer.type !== 'point' || !state.order.isReady) return parts.filter(({ layerId }) => layerId === state.layer.id);
@@ -1094,10 +1101,8 @@ export class MapScene {
 
   private getSelection(isPreview: boolean): Highlight {
     const { camera } = this;
-    const { selectedSourceIndices } = this.options;
-    if (selectedSourceIndices === undefined) return { parts: [], window: null };
     const last = this.selection;
-    const isLarge = selectedSourceIndices.length > MAX_HIGHLIGHTS;
+    const isLarge = getRowsCount(this.options.selectedRows) > MAX_HIGHLIGHTS;
     const scaleKey = this.getScaleKey(isLarge);
     const details = isLarge ? this.getLayers().map(({ image }) => image?.detail ?? null) : [];
     if (last !== null && details.every((detail, index) => detail === (this.selectionDetails[index] ?? null)) && this.selectionScale === scaleKey &&

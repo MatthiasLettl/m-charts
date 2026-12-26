@@ -173,7 +173,7 @@ const start = () => {
   scene.update({ hoverSourceIndex: 5 });
   assert.ok(kinds(apply()).startsWith('image stroke image point point'));
   assert.equal(backend.images.length, 2);
-  scene.update({ hoverSourceIndex: null, selectedSourceIndices: Uint32Array.from({ length: total / 2 }, (_, index) => index * 2) });
+  scene.update({ hoverSourceIndex: null, selectedRows: Uint32Array.from({ length: total / 2 }, (_, index) => index * 2) });
   const selected = apply();
   assert.equal(kinds(selected), 'image stroke image image stroke stroke image');
   assert.deepEqual(readImage(selected[3]).map(({ halo, layerId }) => `${layerId} ${halo}`).filter((name, index, all) => name !== all[index - 1]), ['b false', 'b true', 'a false', 'a true']);

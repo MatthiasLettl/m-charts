@@ -1,3 +1,4 @@
+import type { Rows } from '../../client-data-view/core/rowList.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import type { XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
 import { visitParts } from './buffers.js';
@@ -30,7 +31,7 @@ export interface MapRendererOptions extends MapLooks {
   readonly onMetrics?: (metrics: MapMetricsEvent) => void;
   /** After every frame. */
   readonly onRender?: () => void;
-  readonly selectedSourceIndices?: Uint32Array;
+  readonly selectedRows?: Rows;
   readonly spec: MapPlotSpec;
 }
 
