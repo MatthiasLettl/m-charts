@@ -119,6 +119,9 @@ const HOLD: u32 = 34;
 const FADE: u32 = 35;
 const PACK_FORMS: u32 = 36;
 const PAINT_NUMBERS: u32 = 37;
+const BITS_OF: u32 = 42;
+const TO_EPOCHS: u32 = 43;
+const ELAPSE: u32 = 44;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
 
@@ -419,6 +422,21 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 NUMBERS_OF => {
                     values::copy(column(op.a), op.b, &mut numbers[number_depth][..rows]);
                     number_depth += 1;
+                }
+                BITS_OF => {
+                    let bits = core::slice::from_raw_parts(column(op.a).cast(), rows);
+                    numbers[number_depth][..rows].copy_from_slice(bits);
+                    number_depth += 1;
+                }
+                TO_EPOCHS => {
+                    let origin = op.min.to_bits() as i64;
+                    numbers::to_epochs(&mut numbers[number_depth - 1], origin, rows);
+                }
+                ELAPSE => {
+                    number_depth -= 1;
+                    let (first, rest) = numbers.split_at_mut(number_depth);
+                    let (is_whole, shift) = ([op.a == 1, op.b == 1], op.min.to_bits() as i64);
+                    numbers::elapse(&mut first[number_depth - 1], &rest[0], is_whole, shift, rows);
                 }
                 NUMBER => {
                     numbers[number_depth][..rows].fill(op.min);

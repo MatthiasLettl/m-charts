@@ -6,8 +6,8 @@ export interface DecodedNumbers {
   /** Never goes down with a larger number, or with `isFalling` never up. */
   convert(value: number): number;
   readonly isFalling: boolean;
-  /** Reads the converted numbers, when a kernel can do it. */
-  readonly result?: BlockReader;
+  /** Reads the converted numbers. */
+  readonly result: BlockReader;
 }
 
 /** How the values of a field follow from the numbers that a chart draws. */

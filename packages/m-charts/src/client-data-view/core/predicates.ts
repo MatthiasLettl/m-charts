@@ -8,7 +8,7 @@ import {
   type ColumnCache, type RangeColumn,
 } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, getFieldLength } from './fieldDecoding.js';
-import { compileNumberBlocks, markMissing, type NumberBlockContext } from './numberBlocks.js';
+import { compileNumberBlocks, getElapsed, markMissing, type NumberBlockContext } from './numberBlocks.js';
 import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH, resolvePolygonGridSize } from './polygonGrid.js';
 import { createSourceSelection } from './sourceSelection.js';
 import type { ClientDataField, ClientDataPredicate, ClientDataValue } from './types.js';
@@ -268,11 +268,24 @@ function createCodeTest(
   }, { marks, op: 'codes', values: codes });
 }
 
+const MIRRORED = { eq: 'eq', gt: 'lt', gte: 'lte', lt: 'gt', lte: 'gte', ne: 'ne' } as const;
+
 function compileComparison(
   { comparison, left, right }: Extract<ClientDataPredicate, { readonly op: 'compare' }>, context: NumberBlockContext,
 ): BlockTest | null {
   if (left.op === 'field' && right.op === 'literal' && right.value !== null) {
     return context.compileBlocks({ field: left.field, op: comparison, value: right.value });
+  }
+  if (left.op === 'literal' && right.op === 'field' && left.value !== null) {
+    return context.compileBlocks({ field: right.field, op: MIRRORED[comparison], value: left.value });
+  }
+  // Two times compare like the time between them and zero.
+  const elapsed = getElapsed(right, left, context.fields);
+  if (elapsed !== undefined) {
+    const predicate: ClientDataPredicate = { comparison, left, op: 'compare', right };
+    const zero = { op: 'number', value: 0 } as const;
+    return withKernel(createRowwiseTest(context.compileRows(predicate, context.fields)), comparison === 'gt' || comparison === 'gte'
+      ? { numbers: [zero, elapsed], op: MIRRORED[comparison] as 'lt' | 'lte' } : { numbers: [elapsed, zero], op: comparison });
   }
   const compile = (expression: typeof left) => compileNumberBlocks(expression, context);
   // The check of the definition made sure that both sides have the same kind.

@@ -10,7 +10,8 @@ pub const U32: u32 = 4;
 pub const I32: u32 = 5;
 pub const F32: u32 = 6;
 pub const F64: u32 = 7;
-// Everything else has 64-bit integers, which only `scan::range` can test.
+/// Only `scan::range` and `copy` can read them.
+pub const I64: u32 = 8;
 
 /// Room for two columns as 64-bit floats.
 #[repr(align(16))]
@@ -74,6 +75,12 @@ pub fn copy(values: *const u8, kind: u32, out: &mut [f64]) {
         U32 => fill!(u32),
         I32 => fill!(i32),
         F32 => fill!(f32),
+        I64 => {
+            let values = unsafe { core::slice::from_raw_parts(values.cast::<i64>(), out.len()) };
+            for (out, value) in out.iter_mut().zip(values) {
+                *out = *value as f64;
+            }
+        }
         _ => fill!(f64),
     }
 }

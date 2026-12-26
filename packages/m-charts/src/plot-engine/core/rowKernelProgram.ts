@@ -68,14 +68,21 @@ export type RowKernel =
 
 /** Calculates a 64-bit float for each row. Numbers that are not finite stand for a missing value. */
 export type NumberKernel =
-  | { readonly op: 'column'; readonly values: KernelNumbers }
+  | { readonly op: 'column'; readonly values: BigInt64Array | KernelNumbers }
   | { readonly op: 'number'; readonly value: number }
   /** A missing value stays missing. */
   | { readonly op: typeof UNARY_STEPS[number]; readonly number: NumberKernel }
   /** Missing unless both values are there. Only `coalesce` takes the second one for a missing first one. */
   | { readonly op: typeof BINARY_STEPS[number]; readonly numbers: readonly [NumberKernel, NumberKernel] }
+  /** Nanoseconds since 1970, from a whole number of them since `origin`. */
+  | { readonly op: 'epoch'; readonly number: NumberKernel; readonly origin: bigint }
+  /** Nanoseconds from the first to the second time. */
+  | { readonly op: 'elapsed'; readonly times: readonly [KernelTimes, KernelTimes] }
   /** `number` in the rows, and `otherwise` in all others. */
   | { readonly op: 'pick'; readonly number: NumberKernel; readonly otherwise: NumberKernel; readonly rows: RowKernel };
+
+/** Exact times: nanoseconds since 1970, or whole numbers of them since `origin`. */
+export type KernelTimes = { readonly epochs: BigInt64Array } | { readonly number: NumberKernel; readonly origin: bigint };
 
 /** Writes a number for each row. */
 export interface RowWriting {
@@ -269,8 +276,8 @@ const ADD_CELLS = 29;
 const COUNT_PLACES = 30;
 const KEEP_PLACES = 31;
 /** In the order of `numbers.rs`. */
-export const UNARY_STEPS = ['abs', 'ceil', 'floor', 'negate', 'round', 'sqrt'] as const;
-export const BINARY_STEPS = ['add', 'subtract', 'multiply', 'divide', 'max', 'min', 'coalesce'] as const;
+export const UNARY_STEPS = ['abs', 'ceil', 'floor', 'negate', 'round', 'sqrt', 'log', 'log10', 'exp'] as const;
+export const BINARY_STEPS = ['add', 'subtract', 'multiply', 'divide', 'max', 'min', 'power', 'modulo', 'coalesce'] as const;
 /** One for less, two for equal, four for greater. */
 const COMPARISONS = { eq: 2, lt: 1, lte: 3, ne: 5 } as const;
 const FIND_PEAKS = 32;
@@ -279,6 +286,9 @@ const HOLD = 34;
 const FADE = 35;
 const PACK_FORMS = 36;
 const PAINT_NUMBERS = 37;
+const BITS_OF = 42;
+const TO_EPOCHS = 43;
+const ELAPSE = 44;
 const PACK = 40;
 const COUNT_LINES = 41;
 /** Where a table of lines is, counted from the start of its program. */
@@ -373,6 +383,19 @@ export function compile(
       depth -= 1;
       numberDepth -= 1;
       return steps;
+    }
+    if (node.op === 'epoch') return [...calculate(node.number), { code: TO_EPOCHS, min: node.origin }];
+    if (node.op === 'elapsed') {
+      const isWhole = node.times.map((time) => 'epochs' in time);
+      const [from, to] = node.times.map((time) => 'epochs' in time ? 0n : time.origin) as [bigint, bigint];
+      const steps = [node.times[1], node.times[0]].flatMap((time) => {
+        if ('number' in time) return calculate(time.number);
+        numberDepth += 1;
+        deepestNumber = Math.max(deepestNumber, numberDepth);
+        return [{ a: slot(time.epochs), code: BITS_OF }];
+      });
+      numberDepth -= 1;
+      return [...steps, { a: Number(isWhole[1]), b: Number(isWhole[0]), code: ELAPSE, min: to - from }];
     }
     if (isIn(UNARY_STEPS, node.op)) {
       return [...calculate((node as { readonly number: NumberKernel }).number), { a: UNARY_STEPS.indexOf(node.op), code: STEP }];
@@ -550,6 +573,7 @@ export function compile(
     view.setUint32(at + 4, a, true);
     view.setUint32(at + 8, b, true);
     view.setUint32(at + 12, table === undefined ? c : base + tables[index]!, true);
+    isPossible &&= typeof min !== 'bigint' || BigInt.asIntN(64, min) === min;
     if (typeof min === 'bigint') view.setBigInt64(at + 16, min, true);
     else view.setFloat64(at + 16, min, true);
     if (typeof max === 'bigint') view.setBigInt64(at + 24, max, true);
@@ -561,6 +585,7 @@ export function compile(
     }
     if (zones !== undefined) zoned.push({ at: base + at + 12, step: { max: max as number, min: min as number, zones } });
   });
+  if (!isPossible) return null;
   const tallyAt = tables.at(-1)!;
   return {
     bytes, columns, foundCount: 1 + measureCount * 3, opCount: steps.length,

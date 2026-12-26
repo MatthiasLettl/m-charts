@@ -1,11 +1,11 @@
 import {
-  createBlockReader, createColumnZones, createRowReader, fillBlock, hasDifferentBlocks, isNumberArray, withKernel, type BlockReader, type BlockTest,
+  createBlockReader, createColumnZones, createRowReader, fillBlock, hasDifferentBlocks, isNumberArray, withKernel, withNumber, type BlockReader, type BlockTest,
   type ColumnZones, type NumberArray,
 } from './columnScan.js';
 import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
-import { createRowRunner, writeRows } from '../../plot-engine/core/rowKernels.js';
+import { createRowRunner, writeRows, type KernelTimes } from '../../plot-engine/core/rowKernels.js';
 import { datetimeBigInt } from './expressions.js';
-import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, type DecodedNumbers } from './fieldDecoding.js';
+import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
 import { getFieldIdentity, getFormula } from './formulaColumn.js';
 import type { ClientDataField, ClientDataValue } from './types.js';
 
@@ -32,15 +32,24 @@ export function createColumnCache(): ColumnCache {
 export function createNumberReader(field: ClientDataField): BlockReader {
   const decoding = getFieldDecoding(field);
   if (decoding === undefined) return createBlockReader(field.values);
-  if (field.kind === 'numeric' && decoding.numbers !== null) return createDecodedReader(decoding.numbers);
-  return createRowReader(createFieldReader(field));
+  if (field.kind === 'numeric' && decoding.numbers !== null) return decoding.numbers.result;
+  const number = getKernelTimes(field);
+  const isExact = decoding.numbers !== null && decoding.origin !== undefined && BigInt(Number(decoding.origin)) === decoding.origin;
+  const readTimes = isExact ? decoding.numbers!.result : undefined;
+  const origin = Number(decoding.origin);
+  return withNumber(readTimes === undefined ? createRowReader(createFieldReader(field)) : (start, count, out) => {
+    readTimes(start, count, out);
+    for (let index = 0; index < count; index += 1) out[index]! += origin;
+  }, number && 'number' in number ? { ...number, op: 'epoch' } : undefined);
 }
 
-function createDecodedReader({ convert, read, result }: DecodedNumbers): BlockReader {
-  return result ?? ((start, count, out) => {
-    read(start, count, out);
-    for (let index = 0; index < count; index += 1) out[index] = convert(out[index]!);
-  });
+/** The exact times of a field for a kernel, or undefined when it has none or needs a loop. */
+export function getKernelTimes(field: ClientDataField): KernelTimes | undefined {
+  if (field.kind !== 'datetime-ns') return undefined;
+  const decoding = getFieldDecoding(field);
+  if (decoding === undefined) return field.values instanceof BigInt64Array ? { epochs: field.values } : undefined;
+  const number = decoding.numbers?.result?.number;
+  return number && decoding.origin !== undefined ? { number, origin: decoding.origin } : undefined;
 }
 
 /** Numbers that a range of a field can be looked up in. */
@@ -207,7 +216,7 @@ export function getTimeNumbers(field: ClientDataField): TimeNumbers | null {
   const decoding = getFieldDecoding(field);
   if (decoding !== undefined) {
     return decoding.numbers === null || decoding.origin === undefined
-      ? null : { origin: decoding.origin, read: createDecodedReader(decoding.numbers) };
+      ? null : { origin: decoding.origin, read: decoding.numbers.result };
   }
   const { values } = field;
   if (!isNumberArray(values)) return null;
