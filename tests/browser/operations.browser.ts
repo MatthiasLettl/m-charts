@@ -4,7 +4,7 @@ import {
 } from '@matthiaslettl/m-charts';
 import { createHost, createIds, frame } from './dataCore.browser';
 
-export type OperationsChart = 'histogram' | 'linked' | 'parallel' | 'scatter';
+export type OperationsChart = 'axes' | 'histogram' | 'linked' | 'parallel' | 'scatter';
 
 const unit = { max: 1, min: 0 };
 const round = (value: number) => Math.round(value * 10) / 10;
@@ -69,7 +69,7 @@ const lasso = (shift = 0) => ({
   }),
 });
 
-/** Every step of working with one chart, or with three linked ones. */
+/** Every step of working with one chart, or with three linked ones. `axes` is a parallel plot with twelve axes. */
 export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: 'bubble' | 'heatmap' | 'points' = 'points', isShared = false) {
   const { x, y, z } = createOperationColumns(rowCount, isShared);
   const ids = createIds(rowCount);
@@ -106,8 +106,10 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     plots.push(plot);
     return { plot, view };
   };
-  const createParallel = async () => {
-    const buffers = createParallelPlotBuffers({ axisOrder: ['x', 'y', 'z'], ids, valuesByAxis: { x, y, z } });
+  const createParallel = async (axisCount = 3) => {
+    const axisOrder = ['x', 'y', 'z', ...Array.from({ length: axisCount - 3 }, (_, axis) => `axis ${axis}`)];
+    const valuesByAxis = Object.fromEntries(axisOrder.map((axis, index) => [axis, index < 3 ? [x, y, z][index]! : [x, y, z][index % 3]!.slice().reverse()]));
+    const buffers = createParallelPlotBuffers({ axisOrder, ids, valuesByAxis });
     const view = createParallelClientDataView({ buffers });
     const plot = await createParallelPlot(createHost(...size), { buffers, clientView: { view }, onMetrics, renderer, sharedGpu });
     plots.push(plot);
@@ -143,19 +145,27 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('filterAgain', () => view.updateFilter('x', { ...between, predicate: { ...between.predicate, max: 0.71 } }));
       await run('unfilter', () => view.removeFilter('x'));
       await run('color', () => view.addStyle({ ...rule, channels: { color: { ...rule.channels.color, field: 'x' } } }));
-    } else if (chart === 'parallel') {
+    } else if (chart === 'parallel' || chart === 'axes') {
       let parallel!: Awaited<ReturnType<typeof createParallel>>;
-      await run('start', async () => { parallel = await createParallel(); });
+      await run('start', async () => { parallel = await createParallel(chart === 'axes' ? 12 : 3); });
       const { plot, view } = parallel;
+      /** The plot looks for the rows of its brush again. */
+      const select = (work: () => void) => new Promise<void>((resolve) => {
+        const stop = plot.on('selectionchange', () => { stop(); resolve(); });
+        work();
+      });
       await run('zoomAxis', () => plot.commands.setAxisViewports({ y: { max: 0.6, min: 0.4 } }));
       await run('zoomAgain', () => plot.commands.setAxisViewports({ y: { max: 0.61, min: 0.4 } }));
       await run('brushFirst', () => plot.commands.previewBrushIntervals({ x: [{ max: 0.5, min: 0.2 }] }));
       await run('brushNext', () => plot.commands.previewBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] }));
-      await run('brushCommit', () => plot.commands.commitBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] }));
-      await run('filter', () => view.addFilter(range));
-      await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
-      await run('unfilter', () => view.removeFilter('z'));
-      await run('color', () => view.addStyle(rule));
+      await run('brushCommit', () => select(() => plot.commands.commitBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] })));
+      await run('brushMove', () => select(() => plot.commands.commitBrushIntervals({ x: [{ max: 0.53, min: 0.2 }] })));
+      await run('filter', () => select(() => view.addFilter(range)));
+      await run('filterAgain', () => select(() => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } })));
+      await run('unfilter', () => select(() => view.removeFilter('z')));
+      await run('color', () => select(() => view.addStyle(rule)));
+      await run('colorAgain', () => select(() => view.updateStyle('color', { ...rule, channels: { color: { ...rule.channels.color, range: ['#0f766e', '#e11d48'] } } })));
+      await run('brushClear', () => select(() => plot.commands.clearBrushes()));
     } else {
       let linked!: { histogram: Awaited<ReturnType<typeof createHistogram>>; parallel: Awaited<ReturnType<typeof createParallel>>; scatter: Awaited<ReturnType<typeof createScatter>> };
       await run('start', async () => { linked = { histogram: await createHistogram(), parallel: await createParallel(), scatter: await createScatter() }; });
