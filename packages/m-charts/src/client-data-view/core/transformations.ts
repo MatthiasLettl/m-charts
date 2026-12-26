@@ -1,5 +1,7 @@
+import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
+import { writeRows, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
-import { BLOCK_ROWS, isBlockEmpty, isNumberArray, type BlockReader } from './columnScan.js';
+import { BLOCK_ROWS, isBlockEmpty, isNumberArray, withNumber, type BlockReader } from './columnScan.js';
 import { compileDataExpression, datetimeBigInt } from './expressions.js';
 import { createNumberReader, getColumnCodes, getTimeNumbers, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
@@ -41,14 +43,17 @@ export function evaluateTransformation(transformation: ClientDataTransformation,
   if (transformation.op === 'difference') return calculateDifferences(transformation, input, context);
   const { factor, offset } = transformation;
   const read = input.kind === 'numeric' ? createNumberReader(input) : createEpochReader(input);
-  return calculateNumbers((start, count, out) => {
+  return calculateNumbers(withNumber((start, count, out) => {
     read(start, count, out);
     for (let index = 0; index < count; index += 1) out[index] = out[index]! * factor + offset;
-  }, activeMask, rowCount);
+  }, read.number && {
+    numbers: [{ numbers: [read.number, { op: 'number', value: factor }], op: 'multiply' }, { op: 'number', value: offset }], op: 'add',
+  }), activeMask, rowCount);
 }
 
 function calculateNumbers(read: BlockReader, activeMask: RowMask, rowCount: number): ClientDataField {
-  const values = new Float64Array(rowCount);
+  const values = createArrayLike(Float64Array, rowCount, read.number && findColumn(read.number));
+  if (read.number && writeRows({ number: read.number, rows: { mask: activeMask, op: 'mask' } }, rowCount, values)) return { kind: 'numeric', values };
   const block = new Float64Array(BLOCK_ROWS);
   for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
     const count = Math.min(BLOCK_ROWS, rowCount - start);
@@ -64,6 +69,14 @@ function calculateNumbers(read: BlockReader, activeMask: RowMask, rowCount: numb
     }
   }
   return { kind: 'numeric', values };
+}
+
+/** One of the columns that a calculation reads. */
+function findColumn(number: NumberKernel): ArrayLike<number> | undefined {
+  if (number.op === 'column') return number.values;
+  if (number.op === 'number') return undefined;
+  const parts = 'numbers' in number ? number.numbers : number.op === 'pick' ? [number.number, number.otherwise] : [number.number];
+  return parts.map(findColumn).find((column) => column !== undefined);
 }
 
 const HIGH = 2 ** 32;

@@ -46,6 +46,8 @@ const numbers = (channel: 'opacity' | 'rotation' | 'size'): readonly ClientStyle
   { channels: { [channel]: { clamp: false, domain: [0, 10], field: 'wide', op: 'continuous', range: [-0.3, 1.7] } }, id: 'ramp' },
   { channels: { [channel]: { op: 'constant', value: 0.35 } }, id: 'constant', when: { field: 'bytes', op: 'eq', value: 5 } },
   { channels: { [channel]: { field: 'group', op: 'categorical', values: { a: 0.1, b: 3 } } }, id: 'groups', when: { field: 'bytes', op: 'gt', value: 6 } },
+  { channels: { [channel]: { field: 'wide', op: 'field' } }, id: 'column', when: { field: 'bytes', op: 'eq', value: 2 } },
+  { channels: { [channel]: { field: 'narrow', op: 'field' } }, id: 'narrow', when: { field: 'bytes', op: 'eq', value: 3 } },
 ];
 
 // Painted rows have the same style as the arrays of the channel, bit by bit, for each rule and for all of them.

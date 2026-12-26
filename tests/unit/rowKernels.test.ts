@@ -4,7 +4,7 @@ import {
   createAllTest, createAnyTest, createBlockReader, createColumnZones, createNotTest, createRangeTest, createShapeSearch,
   measureColumn, runBlocks, type BlockTest,
 } from '../../packages/m-charts/src/client-data-view/core/columnScan.ts';
-import { createOutlineTest, createPolygonGrid, createPolygonOutline } from '../../packages/m-charts/src/client-data-view/core/polygonGrid.ts';
+import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH } from '../../packages/m-charts/src/client-data-view/core/polygonGrid.ts';
 import { countRowMask, createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import {
   createKernelZones, createRowCounter, createRowPainter, createRowRunner, hasRowKernels, KERNEL_ROWS, type KernelNumbers, type RowKernel,
@@ -180,7 +180,11 @@ assert.equal(createRowCounter({
 
 // Shapes match the exact test for each row, also next to the outline and far away from zero.
 for (const Type of [Float32Array, Float64Array, Int16Array]) {
-  for (const { offset, size } of [{ offset: 0, size: 1 }, { offset: 1e5, size: 10 }, { offset: -4e6, size: 3 }]) {
+  // The first ones fit into 32-bit floats with room to spare, just so, and not at all.
+  for (const { gridSize, offset, size } of [
+    { gridSize: 64, offset: 0, size: 1 }, { gridSize: 512, offset: 0, size: 1 }, { gridSize: 512, offset: 1000, size: 1 },
+    { gridSize: 64, offset: 1e5, size: 10 }, { gridSize: 256, offset: 1e5, size: 10 }, { gridSize: 64, offset: -4e6, size: 3 },
+  ]) {
     const scale = Type === Int16Array ? 9000 : size;
     const start = Type === Int16Array ? 0 : offset;
     const count = KERNEL_ROWS + 999;
@@ -198,7 +202,7 @@ for (const Type of [Float32Array, Float64Array, Int16Array]) {
       return { max: Math.max(...all), min: Math.min(...all) };
     };
     for (const startsAtLast of [true, false]) {
-      const grid = createPolygonGrid(points, 64);
+      const grid = createPolygonGrid(points, gridSize, undefined, NARROW_REACH);
       const outline = createPolygonOutline(points, startsAtLast);
       assert.ok(grid && outline);
       const isInside = createOutlineTest(outline);
