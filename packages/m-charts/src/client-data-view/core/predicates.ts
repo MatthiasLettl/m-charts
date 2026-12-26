@@ -1,5 +1,5 @@
 import {
-  BLOCK_ROWS, createAllTest, createAnyTest, createRangeTest, createRowwiseTest, createShapeTest, invertBlock, writeCodes,
+  BLOCK_ROWS, createAllTest, createAnyTest, createNotTest, createRangeTest, createRowwiseTest, createShapeTest, withKernel, writeCodes,
   writeLess, writeMembers, type BlockReader, type BlockTest,
 } from './columnScan.js';
 import { compileDataExpression, datetimeBigInt, finiteNumeric, validFieldValue } from './expressions.js';
@@ -9,7 +9,7 @@ import {
 } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, getFieldLength } from './fieldDecoding.js';
 import { compileNumberBlocks, markMissing, type NumberBlockContext } from './numberBlocks.js';
-import { createOutlineTest, createPolygonGrid, resolvePolygonGridSize } from './polygonGrid.js';
+import { createOutlineTest, createPolygonGrid, createPolygonOutline, resolvePolygonGridSize } from './polygonGrid.js';
 import { createSourceSelection } from './sourceSelection.js';
 import type { ClientDataField, ClientDataPredicate, ClientDataValue } from './types.js';
 
@@ -131,13 +131,6 @@ function compileFieldTest(predicate: ValuePredicate, field: ClientDataField, cac
   return createCodeTest(field, compileValueTest(predicate, field), cache);
 }
 
-function createNotTest(test: BlockTest): BlockTest {
-  return (start, count, out, at) => {
-    test(start, count, out, at);
-    invertBlock(count, out, at);
-  };
-}
-
 const MAX = Number.MAX_VALUE;
 /** More single values than this are looked up instead of compared one after the other. */
 const MAX_COMPARED_VALUES = 4;
@@ -204,10 +197,10 @@ function createMemberTest(
   const members = new Uint32Array((highest >>> 5) + 1);
   for (const value of values) members[value >>> 5]! |= 1 << (value & 31);
   const block = new Float64Array(BLOCK_ROWS);
-  return (start, count, out, at) => {
+  return withKernel((start, count, out, at) => {
     read(start, count, block);
     writeMembers(block, count, members, out, at);
-  };
+  }, read.values && { members, op: 'members', values: read.values });
 }
 
 function compileTimeTest(predicate: ValuePredicate, field: ClientDataField, cache: ColumnCache): BlockTest | null {
@@ -269,10 +262,10 @@ function createCodeTest(
   const { codes, values } = columnCodes;
   const marks = Uint8Array.from(values, (value) => Number(matches(value)));
   const block = new Uint16Array(BLOCK_ROWS);
-  return (start, count, out, at) => {
+  return withKernel((start, count, out, at) => {
     block.set(codes.subarray(start, start + count));
     writeCodes(block, count, marks, out, at);
-  };
+  }, { marks, op: 'codes', values: codes });
 }
 
 function compileComparison(
@@ -313,6 +306,7 @@ function compilePolygon(
   const x = requireField(fields, xField);
   const y = requireField(fields, yField);
   const grid = createPolygonGrid(points, resolvePolygonGridSize(getFieldLength(x)));
+  const outline = grid && createPolygonOutline(points, false);
   const column = (field: ClientDataField, min: number, size: number) => {
     const read = createNumberReader(field);
     // The zones of a decoded field are about the numbers behind it.
@@ -323,8 +317,8 @@ function compilePolygon(
   return createShapeTest(
     column(x, grid?.minX ?? 0, (grid?.size ?? 0) * (grid?.cellWidth ?? 0)),
     column(y, grid?.minY ?? 0, (grid?.size ?? 0) * (grid?.cellHeight ?? 0)),
-    { grid, isInside: (grid && createOutlineTest(points, false)) ?? ((xValue, yValue) => pointInPolygon(xValue, yValue, points)) },
-  ).test;
+    { grid, isInside: outline ? createOutlineTest(outline) : (xValue, yValue) => pointInPolygon(xValue, yValue, points), outline },
+  );
 }
 
 function pointInPolygon(

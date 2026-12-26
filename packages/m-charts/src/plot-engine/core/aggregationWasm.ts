@@ -15,7 +15,8 @@ export function getAggregationWasm() {
   return compiled;
 }
 
-function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
+/** @internal */
+export function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
   if (typeof globalThis.atob === 'function') {
     const decoded = globalThis.atob(value);
     const bytes = new Uint8Array(new ArrayBuffer(decoded.length));

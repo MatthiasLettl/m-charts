@@ -1,5 +1,6 @@
 import {
-  createBlockReader, createColumnZones, createRowReader, fillBlock, isNumberArray, type BlockReader, type BlockTest, type ColumnZones,
+  createBlockReader, createColumnZones, createRowReader, fillBlock, isNumberArray, withKernel, type BlockReader, type BlockTest,
+  type ColumnZones,
 } from './columnScan.js';
 import { datetimeBigInt } from './expressions.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, type DecodedNumbers } from './fieldDecoding.js';
@@ -164,7 +165,6 @@ function createColumnCodes(
   return { codes, values: [...known.keys()] };
 }
 
-/** Other numbers are no times. */
 /** What a value counts as a time and as none. */
 const TIME_FACTORS = Float64Array.of(NaN, 1);
 
@@ -235,13 +235,16 @@ export function createEpochRangeTest(
   const lowest = !isFieldDecoded(field) && epochs === field.values ? NO_EPOCH : NO_EPOCH + 1n;
   const low64 = min === null || min < lowest ? lowest : min;
   const high64 = max === null || max > MAX_EPOCH ? MAX_EPOCH : max;
-  if (low64 > high64) return (_, count, out, at) => fillBlock(count, out, at, false);
+  if (low64 > high64) return withKernel((_, count, out, at) => fillBlock(count, out, at, false), { op: 'none' });
   const words = new Int32Array(epochs.buffer, epochs.byteOffset, epochs.length * 2);
   const bounds: EpochBounds = {
     maxHigh: Number(high64 >> 32n), maxLow: Number(high64 & 0xffff_ffffn),
     minHigh: Number(low64 >> 32n), minLow: Number(low64 & 0xffff_ffffn),
   };
-  return (start, count, out, at) => writeEpochRange(words, start * 2, count, bounds, out, at);
+  return withKernel(
+    (start, count, out, at) => writeEpochRange(words, start * 2, count, bounds, out, at),
+    { max: high64, min: low64, op: 'epochs', values: epochs },
+  );
 }
 
 interface EpochBounds {

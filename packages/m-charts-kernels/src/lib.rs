@@ -1,0 +1,249 @@
+//! Tests over whole columns, a block of rows at a time.
+//!
+//! The host writes a short program and calls `run` for every block. A program
+//! works on a stack of masks with one bit for each row, as in vectorized
+//! database engines (Boncz et al., "MonetDB/X100: Hyper-Pipelining Query
+//! Execution", CIDR 2005, https://ir.cwi.nl/pub/16497). It asks the host for a
+//! column only when it needs it, so a block without a match costs nearly nothing.
+#![no_std]
+#![allow(static_mut_refs)]
+
+mod measure;
+mod polygon;
+mod scan;
+mod values;
+
+use core::arch::wasm32::*;
+
+/// Rows in the largest block.
+const BLOCK: usize = 32768;
+const WORDS: usize = BLOCK / 32;
+const SLOTS: usize = 16;
+const DEPTH: usize = 16;
+const RESULTS: usize = 64;
+
+pub type Mask = [u32; WORDS];
+
+#[repr(C, align(16))]
+struct Slots([[u8; BLOCK * 8]; SLOTS]);
+#[repr(C, align(16))]
+struct Masks([Mask; DEPTH]);
+
+static mut COLUMNS: Slots = Slots([[0; BLOCK * 8]; SLOTS]);
+static mut MASKS: Masks = Masks([[0; WORDS]; DEPTH]);
+/// Results next to the masks: a count, and then the smallest value, the largest value and the number of finite values of each measured column.
+static mut FOUND: [f64; RESULTS] = [0.0; RESULTS];
+static mut LOADED: u32 = 0;
+
+#[link(wasm_import_module = "host")]
+unsafe extern "C" {
+    /// Copies the values of the current block into a slot.
+    fn load(slot: u32);
+}
+
+unsafe extern "C" {
+    /// The linker places it after all memory that this module uses itself.
+    static __heap_base: u8;
+}
+
+/// Where the host can write programs.
+#[unsafe(no_mangle)]
+pub extern "C" fn program() -> *const u8 {
+    &raw const __heap_base
+}
+
+/// One step of a program.
+#[repr(C)]
+pub struct Op {
+    code: u32,
+    a: u32,
+    b: u32,
+    c: u32,
+    min: f64,
+    max: f64,
+}
+
+const FILL: u32 = 0;
+const RANGE: u32 = 1;
+const CODES: u32 = 2;
+const MEMBERS: u32 = 3;
+const POLYGON: u32 = 4;
+const AND: u32 = 5;
+const OR: u32 = 6;
+const NOT: u32 = 7;
+const SKIP_NONE: u32 = 8;
+const SKIP_ALL: u32 = 9;
+const COUNT: u32 = 10;
+const MASK: u32 = 11;
+const MEASURE: u32 = 12;
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    unreachable()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn columns() -> *const u8 {
+    &raw const COLUMNS as _
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mask() -> *const u32 {
+    &raw const MASKS as _
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn found() -> *const f64 {
+    &raw const FOUND as _
+}
+
+fn column(slot: u32) -> *const u8 {
+    unsafe {
+        if LOADED & 1 << slot == 0 {
+            LOADED |= 1 << slot;
+            load(slot);
+        }
+        (&raw const COLUMNS.0[slot as usize]).cast()
+    }
+}
+
+/// Clears the bits past the last row.
+fn trim(mask: &mut Mask, rows: usize) {
+    if !rows.is_multiple_of(32) {
+        mask[rows / 32] &= u32::MAX >> (32 - rows % 32);
+    }
+}
+
+fn count(mask: &Mask, rows: usize) -> u32 {
+    mask[..rows.div_ceil(32)]
+        .iter()
+        .map(|word| word.count_ones())
+        .sum()
+}
+
+fn is_empty(mask: &Mask, rows: usize) -> bool {
+    let words = mask.as_ptr().cast::<v128>();
+    (0..rows.div_ceil(128)).all(|at| unsafe { !v128_any_true(v128_load(words.add(at))) })
+}
+
+fn combine(left: &mut Mask, right: &Mask, rows: usize, op: impl Fn(u32, u32) -> u32) {
+    for (word, other) in left.iter_mut().zip(right).take(rows.div_ceil(32)) {
+        *word = op(*word, *other);
+    }
+}
+
+/// Runs a program over the rows of one block. Returns how many rows the last mask marks.
+///
+/// # Safety
+/// `ops` has to point to `op_count` steps that keep to the slots and the depth of this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u32 {
+    unsafe {
+        LOADED = 0;
+        let ops = core::slice::from_raw_parts(ops, op_count);
+        let masks = &mut MASKS.0;
+        // The number of masks on the stack. The first one is the result.
+        let mut depth = 0;
+        let mut at = 0;
+        while at < op_count {
+            let op = &ops[at];
+            at += 1;
+            match op.code {
+                FILL => {
+                    masks[depth].fill(if op.a == 0 { 0 } else { u32::MAX });
+                    trim(&mut masks[depth], rows);
+                    depth += 1;
+                }
+                RANGE => {
+                    if op.c == 1 {
+                        scan::range(column(op.a), op.b, op.min, op.max, rows, &mut masks[depth]);
+                    } else {
+                        masks[depth].fill(if op.c == 0 { 0 } else { u32::MAX });
+                    }
+                    trim(&mut masks[depth], rows);
+                    depth += 1;
+                }
+                CODES => {
+                    scan::codes(
+                        column(op.a),
+                        op.b,
+                        op.c as *const u8,
+                        rows,
+                        &mut masks[depth],
+                    );
+                    trim(&mut masks[depth], rows);
+                    depth += 1;
+                }
+                MEMBERS => {
+                    scan::members(
+                        column(op.a),
+                        op.b,
+                        op.c as *const u32,
+                        op.max,
+                        rows,
+                        &mut masks[depth],
+                    );
+                    trim(&mut masks[depth], rows);
+                    depth += 1;
+                }
+                MASK => {
+                    let words = column(op.a).cast::<u32>();
+                    masks[depth][..rows.div_ceil(32)]
+                        .copy_from_slice(core::slice::from_raw_parts(words, rows.div_ceil(32)));
+                    trim(&mut masks[depth], rows);
+                    depth += 1;
+                }
+                POLYGON => {
+                    if !is_empty(&masks[depth - 1], rows) {
+                        polygon::keep(
+                            column(op.a),
+                            column(op.b),
+                            &*(op.c as *const polygon::Polygon),
+                            rows,
+                            &mut masks[depth - 1],
+                        );
+                    }
+                }
+                AND | OR => {
+                    depth -= 1;
+                    let (left, right) = masks.split_at_mut(depth);
+                    if op.code == AND {
+                        combine(&mut left[depth - 1], &right[0], rows, |a, b| a & b);
+                    } else {
+                        combine(&mut left[depth - 1], &right[0], rows, |a, b| a | b);
+                    }
+                }
+                NOT => {
+                    for word in masks[depth - 1][..rows.div_ceil(32)].iter_mut() {
+                        *word = !*word;
+                    }
+                    trim(&mut masks[depth - 1], rows);
+                }
+                SKIP_NONE => {
+                    if is_empty(&masks[depth - 1], rows) {
+                        at += op.a as usize;
+                    }
+                }
+                SKIP_ALL => {
+                    if count(&masks[depth - 1], rows) as usize == rows {
+                        at += op.a as usize;
+                    }
+                }
+                COUNT => FOUND[0] = count(&masks[depth - 1], rows) as f64,
+                MEASURE => {
+                    let (min, max, finite) = if is_empty(&masks[depth - 1], rows) {
+                        (f64::INFINITY, f64::NEG_INFINITY, 0)
+                    } else {
+                        measure::measure(column(op.a), op.b, rows, &masks[depth - 1])
+                    };
+                    let first = op.c as usize;
+                    FOUND[first] = min;
+                    FOUND[first + 1] = max;
+                    FOUND[first + 2] = f64::from(finite);
+                }
+                _ => unreachable(),
+            }
+        }
+        count(&masks[0], rows)
+    }
+}

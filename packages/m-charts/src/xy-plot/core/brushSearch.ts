@@ -3,7 +3,7 @@ import {
 } from '../../client-data-view/core/cellSearch.js';
 import { BLOCK_ROWS, createBlockReader } from '../../client-data-view/core/columnScan.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import { createOutlineTest, createPolygonGrid, type PolygonGrid } from '../../client-data-view/core/polygonGrid.js';
+import { createOutlineTest, createPolygonGrid, createPolygonOutline, type PolygonGrid } from '../../client-data-view/core/polygonGrid.js';
 import { createRowSearch, isPointInPolygon, type SelectionColumns, type RowShape } from './selection.js';
 import type { XyColumns, XyRange } from './types.js';
 
@@ -98,7 +98,8 @@ function classifyShape(
   if (points !== undefined) {
     const grid = classifyOutline(points, xCells, yCells);
     if (grid === null) return null;
-    const isInside = createOutlineTest(points, true) ?? ((xValue, yValue) => isPointInPolygon({ x: xValue, y: yValue }, points));
+    const outline = createPolygonOutline(points, true);
+    const isInside = outline ? createOutlineTest(outline) : (xValue: number, yValue: number) => isPointInPolygon({ x: xValue, y: yValue }, points);
     return {
       cells: grid.cells,
       changes: lastPoints && classifyOutline(getChangedOutline(lastPoints, points), xCells, yCells)?.cells,

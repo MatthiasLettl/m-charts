@@ -1,4 +1,7 @@
-import { POLYGON_CELL_INSIDE, type PolygonGrid } from './polygonGrid.js';
+import {
+  createKernelZones, createRowRunner, type KernelZones, type RowKernel, type RowRunner,
+} from '../../plot-engine/core/rowKernels.js';
+import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
 import { countBits } from './rowMask.js';
 import type { ClientDataValue } from './types.js';
 
@@ -6,15 +9,24 @@ import type { ClientDataValue } from './types.js';
  * Tests over whole columns, one block of rows at a time. Every step is a short
  * loop over numbers that stay in the first cache level, as in vectorized
  * database engines (Boncz et al., "MonetDB/X100: Hyper-Pipelining Query Execution",
- * CIDR 2005, https://ir.cwi.nl/pub/16497).
+ * CIDR 2005, https://ir.cwi.nl/pub/16497). Where a test has a kernel, it runs in
+ * WebAssembly instead. Browsers without it, and rare tests, take the loops here.
  */
 export const BLOCK_ROWS = 2048;
 export const BLOCK_WORDS = BLOCK_ROWS / 32;
 
 /** Writes one bit for each of `count` rows from `start` on. Bits past `count` are zero. */
-export type BlockTest = (start: number, count: number, out: Uint32Array, at: number) => void;
+export interface BlockTest {
+  (start: number, count: number, out: Uint32Array, at: number): void;
+  /** Marks the same rows. */
+  readonly kernel?: RowKernel;
+}
 /** Copies `count` values from row `start` on. Rows without a finite number are NaN or infinite. */
-export type BlockReader = (start: number, count: number, out: Float64Array) => void;
+export interface BlockReader {
+  (start: number, count: number, out: Float64Array): void;
+  /** The array with exactly these values. */
+  readonly values?: NumberArray;
+}
 
 export type NumberArray =
   | Float32Array | Float64Array | Int8Array | Int16Array | Int32Array
@@ -27,9 +39,19 @@ export function isNumberArray(values: unknown): values is NumberArray {
 
 /** Reads any column. The copy gives every loop the same kind of array, whatever the column has. */
 export function createBlockReader(values: ArrayLike<ClientDataValue>): BlockReader {
-  return isNumberArray(values)
-    ? (start, count, out) => { out.set(values.subarray(start, start + count)); }
-    : createRowReader((row) => values[row]);
+  if (!isNumberArray(values)) return createRowReader((row) => values[row]);
+  const read: BlockReader = (start, count, out) => { out.set(values.subarray(start, start + count)); };
+  return Object.assign(read, { values });
+}
+
+export function withKernel(test: BlockTest, kernel: RowKernel | undefined): BlockTest {
+  return kernel === undefined ? test : Object.assign(test, { kernel });
+}
+
+/** The kernels of several tests, or undefined when one of them has none. */
+export function getKernels(tests: readonly BlockTest[]): readonly RowKernel[] | undefined {
+  const kernels = tests.map(({ kernel }) => kernel);
+  return kernels.includes(undefined) ? undefined : kernels as readonly RowKernel[];
 }
 
 export function createRowReader(read: (row: number) => ClientDataValue): BlockReader {
@@ -51,7 +73,7 @@ export function fillBlock(count: number, out: Uint32Array, at: number, active: b
   if (active) trimBlock(count, out, at);
 }
 
-export function invertBlock(count: number, out: Uint32Array, at: number): void {
+function invertBlock(count: number, out: Uint32Array, at: number): void {
   for (let word = at, end = at + Math.ceil(count / 32); word < end; word += 1) out[word] = ~out[word]!;
   trimBlock(count, out, at);
 }
@@ -245,16 +267,13 @@ function testRows(
  * accept whole blocks with them, above all in columns with some order, such as
  * times (Moerkotte, Small Materialized Aggregates, VLDB 1998).
  */
-export interface ColumnZones {
-  readonly max: Float64Array;
-  readonly min: Float64Array;
-  /** One for every block in which all values are finite. */
-  readonly whole: Uint8Array;
-}
+export type ColumnZones = KernelZones;
 
 export function createColumnZones(length: number, read: BlockReader): ColumnZones {
+  const known = read.values && createKernelZones(read.values);
+  if (known) return known;
   const blockCount = Math.ceil(length / BLOCK_ROWS);
-  const zones = { max: new Float64Array(blockCount), min: new Float64Array(blockCount), whole: new Uint8Array(blockCount) };
+  const zones = { max: new Float64Array(blockCount), min: new Float64Array(blockCount), rows: BLOCK_ROWS, whole: new Uint8Array(blockCount) };
   const block = new Float64Array(BLOCK_ROWS);
   const found = new Float64Array(2);
   for (let index = 0; index < blockCount; index += 1) {
@@ -291,6 +310,12 @@ const FACTORS = Float64Array.of(NaN, 1);
 export function measureColumn(
   length: number, read: BlockReader, mask?: Uint32Array, other?: BlockReader,
 ): { readonly max: number; readonly min: number } | undefined {
+  if (read.values !== undefined && (other === undefined || other.values !== undefined)) {
+    const rows: RowKernel[] = mask === undefined ? [] : [{ mask, op: 'mask' }];
+    if (other !== undefined) rows.push({ max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: other.values! });
+    const range = createRowRunner({ arg: { args: rows, op: 'and' }, op: 'measure', values: read.values })?.run(0, length).ranges[0];
+    if (range !== undefined) return range.min <= range.max ? range : undefined;
+  }
   const values = new Float64Array(BLOCK_ROWS);
   const others = new Float64Array(BLOCK_ROWS);
   const found = new Float64Array(2);
@@ -324,12 +349,16 @@ export function createRangeTest(
 ): BlockTest {
   const values = new Float64Array(BLOCK_ROWS);
   const range = { max, min, zones };
-  return (start, count, out, at) => {
+  return withKernel((start, count, out, at) => {
     const inside = compareZone(range, start);
     if (inside !== ZONE_SOME) return fillBlock(count, out, at, inside === ZONE_ALL);
     read(start, count, values);
     writeRange(values, count, min, max, out, at);
-  };
+  }, createRangeKernel(read, range));
+}
+
+function createRangeKernel(read: BlockReader, { max, min, zones }: Omit<ShapeColumn, 'read'>): RowKernel | undefined {
+  return read.values && { max, min, op: 'range', values: read.values, zones };
 }
 
 export interface ShapeColumn {
@@ -340,47 +369,83 @@ export interface ShapeColumn {
 }
 
 /** Counts the rows inside the X range, whether they are inside the shape or not. */
-export interface ShapeTest {
+export interface ShapeSearch {
   candidateCount: number;
-  readonly test: BlockTest;
+  /** Marks rows from `from`, which starts at a block, to `to`. */
+  run(from: number, to: number, out: Uint32Array): void;
+}
+
+export interface ShapePolygon {
+  readonly grid: PolygonGrid | null;
+  /** The sides that `isInside` looks at, or null when it looks at all of them. */
+  readonly outline: PolygonOutline | null;
+  /** The exact test for a row inside the rectangle. */
+  isInside(x: number, y: number): boolean;
 }
 
 /** Rows inside a rectangle, or inside a polygon that lies in it. */
-export function createShapeTest(x: ShapeColumn, y: ShapeColumn, polygon?: {
-  readonly grid: PolygonGrid | null;
-  /** Rows inside the X range can still be outside the Y range. */
-  isInside(x: number, y: number): boolean;
-}): ShapeTest {
+export function createShapeSearch(x: ShapeColumn, y: ShapeColumn, polygon?: ShapePolygon): ShapeSearch {
+  const kernel = createShapeKernel(x, y, polygon);
+  const runner = kernel && createRowRunner(kernel);
+  if (runner) {
+    const search: ShapeSearch = {
+      candidateCount: 0,
+      run(from, to, out) { search.candidateCount += runner.run(from, to, out).count; },
+    };
+    return search;
+  }
+  const search: ShapeSearch = {
+    candidateCount: 0,
+    run(from, to, out) { runLoops(test, from, to, out); },
+  };
+  const test = createShapeLoop(x, y, polygon, (count) => { search.candidateCount += count; });
+  return search;
+}
+
+export function createShapeTest(x: ShapeColumn, y: ShapeColumn, polygon?: ShapePolygon): BlockTest {
+  return withKernel(createShapeLoop(x, y, polygon), createShapeKernel(x, y, polygon));
+}
+
+function createShapeKernel(x: ShapeColumn, y: ShapeColumn, polygon: ShapePolygon | undefined): RowKernel | undefined {
+  const inX = createRangeKernel(x.read, x);
+  const inY = createRangeKernel(y.read, y);
+  if (inX === undefined || inY === undefined) return undefined;
+  const arg: RowKernel = { args: [{ arg: inX, op: 'count' }, inY], op: 'and' };
+  if (polygon === undefined) return arg;
+  const { grid, outline } = polygon;
+  return grid && outline
+    ? { arg, op: 'polygon', polygon: { ...grid, outline }, x: x.read.values!, y: y.read.values! } : undefined;
+}
+
+function createShapeLoop(
+  x: ShapeColumn, y: ShapeColumn, polygon?: ShapePolygon, onCandidates?: (count: number) => void,
+): BlockTest {
   const xValues = new Float64Array(BLOCK_ROWS);
   const yValues = new Float64Array(BLOCK_ROWS);
   const words = new Uint32Array(BLOCK_WORDS);
-  const shape: ShapeTest = {
-    candidateCount: 0,
-    test(start, count, out, at) {
-      const inX = compareZone(x, start);
-      if (inX === ZONE_SOME) {
-        x.read(start, count, xValues);
-        writeRange(xValues, count, x.min, x.max, out, at);
-      } else fillBlock(count, out, at, inX === ZONE_ALL);
-      const found = countBlock(count, out, at);
-      shape.candidateCount += found;
-      if (found === 0) return;
-      const inY = compareZone(y, start);
-      if (inY === ZONE_NONE) return fillBlock(count, out, at, false);
-      if (polygon === undefined && inY === ZONE_ALL) return;
-      y.read(start, count, yValues);
-      if (polygon === undefined) {
-        writeRange(yValues, count, y.min, y.max, words, 0);
-        return intersectBlock(count, out, at, words);
-      }
-      if (inX === ZONE_ALL) x.read(start, count, xValues);
-      if (polygon.grid !== null) return writePolygon(xValues, yValues, count, polygon.grid, polygon.isInside, out, at);
-      for (let word = 0; word < Math.ceil(count / 32); word += 1) {
-        out[at + word] = testRows(xValues, yValues, word * 32, out[at + word]!, polygon.isInside);
-      }
-    },
+  return (start, count, out, at) => {
+    const inX = compareZone(x, start);
+    if (inX === ZONE_SOME) {
+      x.read(start, count, xValues);
+      writeRange(xValues, count, x.min, x.max, out, at);
+    } else fillBlock(count, out, at, inX === ZONE_ALL);
+    onCandidates?.(countBlock(count, out, at));
+    if (isBlockEmpty(count, out, at)) return;
+    const inY = compareZone(y, start);
+    if (inY === ZONE_NONE) return fillBlock(count, out, at, false);
+    if (polygon === undefined && inY === ZONE_ALL) return;
+    y.read(start, count, yValues);
+    if (polygon === undefined || inY === ZONE_SOME) {
+      writeRange(yValues, count, y.min, y.max, words, 0);
+      intersectBlock(count, out, at, words);
+      if (polygon === undefined) return;
+    }
+    if (inX === ZONE_ALL) x.read(start, count, xValues);
+    if (polygon.grid !== null) return writePolygon(xValues, yValues, count, polygon.grid, polygon.isInside, out, at);
+    for (let word = 0; word < Math.ceil(count / 32); word += 1) {
+      out[at + word] = testRows(xValues, yValues, word * 32, out[at + word]!, polygon.isInside);
+    }
   };
-  return shape;
 }
 
 const ZONE_NONE = 0;
@@ -390,7 +455,7 @@ const ZONE_ALL = 2;
 /** How many rows of a block the zones place inside a range. */
 function compareZone({ max, min, zones }: Omit<ShapeColumn, 'read'>, start: number): number {
   if (zones === undefined) return ZONE_SOME;
-  const block = start / BLOCK_ROWS;
+  const block = Math.floor(start / zones.rows);
   const low = zones.min[block]!;
   const high = zones.max[block]!;
   return high < min || low > max ? ZONE_NONE : low >= min && high <= max && zones.whole[block] === 1 ? ZONE_ALL : ZONE_SOME;
@@ -400,7 +465,8 @@ function compareZone({ max, min, zones }: Omit<ShapeColumn, 'read'>, start: numb
 export function createAllTest(tests: readonly BlockTest[]): BlockTest {
   if (tests.length === 1) return tests[0]!;
   const words = new Uint32Array(BLOCK_WORDS);
-  return (start, count, out, at) => {
+  const args = getKernels(tests);
+  return withKernel((start, count, out, at) => {
     if (tests.length === 0) fillBlock(count, out, at, true);
     for (let index = 0; index < tests.length; index += 1) {
       if (index === 0) tests[index]!(start, count, out, at);
@@ -410,19 +476,27 @@ export function createAllTest(tests: readonly BlockTest[]): BlockTest {
         intersectBlock(count, out, at, words);
       }
     }
-  };
+  }, args && { args, op: 'and' });
 }
 
 export function createAnyTest(tests: readonly BlockTest[]): BlockTest {
   if (tests.length === 1) return tests[0]!;
   const words = new Uint32Array(BLOCK_WORDS);
-  return (start, count, out, at) => {
+  const args = getKernels(tests);
+  return withKernel((start, count, out, at) => {
     fillBlock(count, out, at, false);
     for (const test of tests) {
       test(start, count, words, 0);
       for (let word = 0; word < Math.ceil(count / 32); word += 1) out[at + word]! |= words[word]!;
     }
-  };
+  }, args && { args, op: 'or' });
+}
+
+export function createNotTest(test: BlockTest): BlockTest {
+  return withKernel((start, count, out, at) => {
+    test(start, count, out, at);
+    invertBlock(count, out, at);
+  }, test.kernel && { arg: test.kernel, op: 'not' });
 }
 
 /** For tests that only exist row by row. */
@@ -438,5 +512,11 @@ export function createRowwiseTest(matches: (row: number) => boolean): BlockTest 
 
 /** Runs a test over rows from `from` to `to`, which starts at a block. */
 export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array): void {
+  const runner: RowRunner | null | undefined = test.kernel && createRowRunner(test.kernel);
+  if (runner) runner.run(from, to, out);
+  else runLoops(test, from, to, out);
+}
+
+function runLoops(test: BlockTest, from: number, to: number, out: Uint32Array): void {
   for (let start = from; start < to; start += BLOCK_ROWS) test(start, Math.min(BLOCK_ROWS, to - start), out, start >>> 5);
 }

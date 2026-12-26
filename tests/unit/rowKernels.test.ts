@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+
+import {
+  createAllTest, createAnyTest, createBlockReader, createColumnZones, createNotTest, createRangeTest, createShapeSearch,
+  measureColumn, runBlocks, type BlockTest,
+} from '../../packages/m-charts/src/client-data-view/core/columnScan.ts';
+import { createOutlineTest, createPolygonGrid, createPolygonOutline } from '../../packages/m-charts/src/client-data-view/core/polygonGrid.ts';
+import { countRowMask, createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import {
+  createKernelZones, createRowRunner, hasRowKernels, KERNEL_ROWS, type KernelNumbers, type RowKernel,
+} from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+
+let seed = 11;
+const random = () => {
+  seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
+  return (seed >>> 0) / 2 ** 32;
+};
+const pick = <T>(values: readonly T[]): T => values[Math.floor(random() * values.length)]!;
+
+assert.ok(hasRowKernels(), 'Node has WebAssembly with SIMD');
+
+// The kernels mark the same rows as a plain loop, for every type and for rows that end anywhere in a block.
+const special = [NaN, Infinity, -Infinity, 0, -0, 1, -1, 0.1, 1e-40, 3e38, 1e300, 127, 128, 255, 256, 65535, -32768, 2 ** 31, 2 ** 32 - 1];
+const types = [
+  Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array,
+];
+const mark = (count: number, matches: (row: number) => boolean) => {
+  const rows = new Uint32Array(Math.ceil(count / 32));
+  for (let row = 0; row < count; row += 1) if (matches(row)) rows[row >>> 5]! |= 1 << (row & 31);
+  return rows;
+};
+const run = (kernel: RowKernel, count: number) => {
+  const rows = new Uint32Array(Math.ceil(count / 32));
+  const result = createRowRunner(kernel)!.run(0, count, rows);
+  assert.equal(result.markedCount, countRowMask(rows));
+  return { ...result, rows };
+};
+const isFinite = (value: number) => value - value === 0;
+
+for (const Type of types) {
+  for (const count of [1, 31, 33, 4097, KERNEL_ROWS, KERNEL_ROWS * 2 + 77]) {
+    const values: KernelNumbers = Type.from({ length: count }, () => random() < 0.1 ? pick(special) : (random() - 0.4) * pick([3, 300, 70_000]));
+    for (let round = 0; round < 6; round += 1) {
+      const bounds = [pick([random() * 200 - 100, pick([...special.filter(isFinite), -Number.MAX_VALUE])]), pick([random() * 200, Number.MAX_VALUE, -0.5, 255.5])];
+      const [min, max] = [Math.min(...bounds), Math.max(...bounds)] as [number, number];
+      const range: RowKernel = { max, min, op: 'range', values };
+      const expected = mark(count, (row) => values[row]! >= min && values[row]! <= max);
+      assert.deepEqual(run(range, count).rows, expected, `${Type.name} ${count}: ${min} to ${max}`);
+      assert.deepEqual(run({ ...range, zones: createKernelZones(values)! }, count).rows, expected);
+      const measured = run({ arg: range, op: 'measure', values }, count).ranges[0]!;
+      const inside = Array.from(values).filter((value) => value >= min && value <= max);
+      assert.equal(measured.min, inside.reduce((low, value) => Math.min(low, value), Infinity));
+      assert.equal(measured.max, inside.reduce((high, value) => Math.max(high, value), -Infinity));
+    }
+    const members = Uint32Array.from({ length: 9 }, () => random() * 2 ** 32);
+    assert.deepEqual(run({ members, op: 'members', values }, count).rows, mark(count, (row) => {
+      const value = values[row]!;
+      return Number.isInteger(value) && value >= 0 && value < 288 && (members[value >>> 5]! >>> (value & 31) & 1) === 1;
+    }), `${Type.name} members`);
+  }
+}
+
+// Codes, 64-bit times, masks and every combination of them.
+{
+  const count = KERNEL_ROWS * 3 + 1234;
+  const bytes = Uint8Array.from({ length: count }, () => random() * 256);
+  const shorts = Uint16Array.from({ length: count }, () => random() * 65_536);
+  const epochs = BigInt64Array.from({ length: count }, () => BigInt(Math.floor((random() - 0.5) * 2 ** 52)) * 1000n);
+  const mask = createRowMask(Array.from({ length: count }, (_, row) => row).filter(() => random() < 0.3), count);
+  const byteMarks = Uint8Array.from({ length: 256 }, () => random() * 2);
+  const shortMarks = Uint8Array.from({ length: 60_000 }, () => random() * 2);
+  const [min, max] = [-(2n ** 60n), 2n ** 58n + 1n];
+  const leaves: readonly (readonly [RowKernel, (row: number) => boolean])[] = [
+    [{ marks: byteMarks, op: 'codes', values: bytes }, (row) => byteMarks[bytes[row]!] === 1],
+    [{ marks: shortMarks, op: 'codes', values: shorts }, (row) => shortMarks[shorts[row]!] === 1],
+    [{ max, min, op: 'epochs', values: epochs }, (row) => epochs[row]! >= min && epochs[row]! <= max],
+    [{ mask, op: 'mask' }, (row) => (mask[row >>> 5]! >>> (row & 31) & 1) === 1],
+    [{ op: 'all' }, () => true],
+    [{ op: 'none' }, () => false],
+    [{ max: 90, min: 20, op: 'range', values: bytes }, (row) => bytes[row]! >= 20 && bytes[row]! <= 90],
+  ];
+  const create = (depth: number): readonly [RowKernel, (row: number) => boolean] => {
+    if (depth === 0 || random() < 0.2) return pick(leaves);
+    if (random() < 0.25) {
+      const [arg, matches] = create(depth - 1);
+      return [{ arg, op: 'not' }, (row) => !matches(row)];
+    }
+    const op = pick(['and', 'or'] as const);
+    const args = Array.from({ length: Math.floor(random() * 4) }, () => create(depth - 1));
+    const tests = args.map(([, matches]) => matches);
+    return [{ args: args.map(([kernel]) => kernel), op }, (row) => op === 'and'
+      ? tests.every((matches) => matches(row)) : tests.some((matches) => matches(row))];
+  };
+  for (const [kernel, matches] of leaves) assert.deepEqual(run(kernel, count).rows, mark(count, matches), kernel.op);
+  for (let round = 0; round < 60; round += 1) {
+    const [kernel, matches] = create(3);
+    assert.deepEqual(run(kernel, count).rows, mark(count, matches), JSON.stringify(kernel, (key, value: unknown) => ArrayBuffer.isView(value) ? key : typeof value === 'bigint' ? String(value) : value));
+  }
+  // Two runs from one runner, the second one after another program has used the same memory.
+  const runner = createRowRunner(leaves[0]![0])!;
+  const rows = new Uint32Array(Math.ceil(count / 32));
+  runner.run(0, KERNEL_ROWS + 2048, rows);
+  run(leaves[1]![0], count);
+  runner.run(KERNEL_ROWS + 2048, count, rows);
+  assert.deepEqual(rows, mark(count, leaves[0]![1]));
+  assert.equal(createRowRunner({ args: Array.from({ length: 17 }, () => ({ max: 1, min: 0, op: 'range', values: new Uint8Array(9) })), op: 'and' }), null);
+}
+
+// Shapes match the exact test for each row, also next to the outline and far away from zero.
+for (const Type of [Float32Array, Float64Array, Int16Array]) {
+  for (const { offset, size } of [{ offset: 0, size: 1 }, { offset: 1e5, size: 10 }, { offset: -4e6, size: 3 }]) {
+    const scale = Type === Int16Array ? 9000 : size;
+    const start = Type === Int16Array ? 0 : offset;
+    const count = KERNEL_ROWS + 999;
+    const points = Array.from({ length: 40 }, (_, index) => {
+      const angle = index / 40 * Math.PI * 2;
+      const radius = 0.2 + 0.25 * random();
+      return { x: start + scale * (0.5 + radius * Math.cos(angle)), y: scale * (0.5 + radius * Math.sin(angle)) };
+    });
+    const place = (from: number, coordinate: 'x' | 'y') => Type.from({ length: count }, (_, row) =>
+      row < 400 ? points[row % 40]![coordinate] : random() < 0.01 ? NaN : from + scale * (random() * 1.2 - 0.1));
+    const x = place(start, 'x');
+    const y = place(0, 'y');
+    const bounds = (coordinate: 'x' | 'y') => {
+      const all = points.map((point) => point[coordinate]);
+      return { max: Math.max(...all), min: Math.min(...all) };
+    };
+    for (const startsAtLast of [true, false]) {
+      const grid = createPolygonGrid(points, 64);
+      const outline = createPolygonOutline(points, startsAtLast);
+      assert.ok(grid && outline);
+      const isInside = createOutlineTest(outline);
+      const [inX, inY] = [bounds('x'), bounds('y')];
+      const hasX = (row: number) => x[row]! >= inX.min && x[row]! <= inX.max;
+      const search = createShapeSearch(
+        { ...inX, read: createBlockReader(x) }, { ...inY, read: createBlockReader(y) }, { grid, isInside, outline },
+      );
+      const rows = new Uint32Array(Math.ceil(count / 32));
+      search.run(0, count, rows);
+      assert.deepEqual(rows, mark(count, (row) => hasX(row) && y[row]! >= inY.min && y[row]! <= inY.max && isInside(x[row]!, y[row]!)));
+      assert.equal(search.candidateCount, countRowMask(mark(count, hasX)));
+    }
+  }
+}
+
+// Tests with a kernel and the loops behind them agree, with and without zones.
+{
+  const count = 70_001;
+  const values = Float32Array.from({ length: count }, (_, row) => row % 1000 === 7 ? NaN : row / 9 + random());
+  const read = createBlockReader(values);
+  const loop = (test: BlockTest): BlockTest => (start, size, out, at) => test(start, size, out, at);
+  const zones = createColumnZones(count, read);
+  const loopZones = createColumnZones(count, (start, size, out) => read(start, size, out));
+  assert.equal(zones.rows, KERNEL_ROWS);
+  assert.equal(loopZones.rows, 2048);
+  for (const known of [undefined, zones, loopZones]) {
+    const test = createAllTest([
+      createAnyTest([createRangeTest(read, 100, 300, known), createRangeTest(read, 5000, 1e9, known)]),
+      createNotTest(createRangeTest(read, 200, 210, known)),
+    ]);
+    const [fast, slow] = [new Uint32Array(Math.ceil(count / 32)), new Uint32Array(Math.ceil(count / 32))];
+    runBlocks(test, 0, count, fast);
+    runBlocks(loop(test), 0, count, slow);
+    assert.ok(test.kernel);
+    assert.deepEqual(fast, slow);
+    const other = createBlockReader(Float64Array.from({ length: count }, (_, row) => row % 3 === 0 ? NaN : row));
+    assert.deepEqual(measureColumn(count, read, fast, other), measureColumn(count, (start, size, out) => read(start, size, out), fast, other));
+  }
+}
+
+console.log('Row kernel tests passed');

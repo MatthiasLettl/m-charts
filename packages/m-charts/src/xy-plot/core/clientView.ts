@@ -76,6 +76,9 @@ export function createXyClientDataSet(
   };
 }
 
+/** More rows than this are not sorted by X. */
+const MAX_SORTED_ROWS = 100_000;
+
 interface XyViewCache {
   source: XyColumns;
   fields: ClientDataViewEvaluation['fields'];
@@ -132,9 +135,11 @@ export function evaluateXyClientView(
     }
     const x = project(sourceColumns.xKey ?? 'x', xField, sourceColumns.x);
     coordinates = Object.assign({ ...sourceColumns, x, y }, { axisByColumn });
-    // Always establish sorted display order, including an unchanged unsorted
+    // Few rows get a sorted display order, also for an unchanged unsorted
     // source. Source indices/IDs and source buffers keep their original order.
-    if (isXOrdered) coordinates = withProjectedXOrder(coordinates);
+    // With many rows, one pass over all of them and the grid of a hover are
+    // far quicker than sorting them first.
+    coordinates = isXOrdered && x.length <= MAX_SORTED_ROWS ? withProjectedXOrder(coordinates) : { ...coordinates, xOrder: undefined };
   }
   const sourceStyleMode = binding.view.getState().sourceStyleMode ?? 'preserve';
   const fallbackColor = ((defaultPointColor[0] << 24) | (defaultPointColor[1] << 16) |

@@ -1,8 +1,9 @@
-import { BLOCK_ROWS, createBlockReader, createRangeTest, createShapeTest, runBlocks } from '../../client-data-view/core/columnScan.js';
+import { BLOCK_ROWS, createBlockReader, createRangeTest, createShapeSearch, runBlocks } from '../../client-data-view/core/columnScan.js';
 import { combineRowMasks, countRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { resolveRowId } from './sourceSelection.js';
 import {
-  classifyPolygonCell, createOutlineTest, createPolygonGrid, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE, resolvePolygonGridSize, type PolygonGrid,
+  classifyPolygonCell, createOutlineTest, createPolygonGrid, createPolygonOutline, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE,
+  resolvePolygonGridSize, type PolygonGrid, type PolygonOutline,
 } from './polygonGrid.js';
 import { getKnownXOrder, getXScanRange } from './xOrder.js';
 import type { XyColumns } from './types.js';
@@ -117,6 +118,7 @@ export function selectXySourceIndicesInPolygon(
 
 interface PolygonTest {
   readonly grid: PolygonGrid | null;
+  readonly outline: PolygonOutline | null;
   /** The exact test, without the grid. */
   isInside(x: number, y: number): boolean;
 }
@@ -124,7 +126,8 @@ interface PolygonTest {
 function createPolygonTest(points: readonly XySelectionPoint[], rowCount: number): PolygonTest {
   // Building the grid only pays off for more rows than a small plot has.
   const grid = rowCount < 4096 ? null : createPolygonGrid(points, resolvePolygonGridSize(rowCount));
-  return { grid, isInside: (grid && createOutlineTest(points, true)) ?? ((x, y) => isPointInPolygon({ x, y }, points)) };
+  const outline = grid && createPolygonOutline(points, true);
+  return { grid, isInside: outline ? createOutlineTest(outline) : (x, y) => isPointInPolygon({ x, y }, points), outline };
 }
 
 export interface RowShape {
@@ -229,22 +232,16 @@ export function createRowSearch(
       start: startIndex,
     };
   }
-  const yRange = limitRange(shape.y);
-  const polygon = shape.points === undefined ? undefined : createPolygonTest(shape.points, x.length);
-  const search = createShapeTest(
+  const search = createShapeSearch(
     { ...limitRange(shape.x), read: createBlockReader(x) },
-    { ...yRange, read: createBlockReader(y) },
-    polygon && {
-      grid: polygon.grid,
-      // The exact test accepts points right next to the outline.
-      isInside: (xValue, yValue) => yValue >= yRange.min && yValue <= yRange.max && polygon.isInside(xValue, yValue),
-    },
+    { ...limitRange(shape.y), read: createBlockReader(y) },
+    shape.points && createPolygonTest(shape.points, x.length),
   );
   return {
     end: order === undefined ? endIndex : x.length,
     getCandidateCount: () => search.candidateCount,
     rows,
-    run: (from, to) => runBlocks(search.test, from, to, rows),
+    run: (from, to) => search.run(from, to, rows),
     start: order === undefined ? Math.floor(startIndex / BLOCK_ROWS) * BLOCK_ROWS : 0,
   };
 }

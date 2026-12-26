@@ -4,9 +4,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
+/** `--shard=2/4` runs the second of four parts, so that several processes can share the work. */
+const [part = 1, partCount = 1] = process.argv.find((arg) => arg.startsWith('--shard='))?.slice(8).split('/').map(Number) ?? [];
 const testFiles = (await readdir(testDir))
   .filter((file) => file.endsWith('.test.ts'))
-  .sort();
+  .sort()
+  .filter((_, index) => index % partCount === part - 1);
 
 for (const testFile of testFiles) {
   const path = join(testDir, testFile);
@@ -16,6 +19,8 @@ for (const testFile of testFiles) {
     execFileSync(process.execPath, ['--import', 'tsx', path], { stdio: 'inherit' });
   } else {
     await import(pathToFileURL(path).href);
+    // Some tests leave a page behind that has only what they need.
+    Reflect.deleteProperty(globalThis, 'window');
   }
 }
 
