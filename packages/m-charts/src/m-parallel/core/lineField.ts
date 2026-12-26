@@ -233,7 +233,7 @@ export class ParallelLineField<T extends LineTable, I> {
       for (let index = 0; index < LINE_LAYERS; index++) {
         const layer = this.layers[index];
         if (!layer) continue;
-        const key = slotKey(index, a.name, b.name);
+        const key = this.slotKey(index, pair);
         used.add(key);
         const slot = this.slot(key);
         if (!this.isSettled(slot, layer, pair)) {
@@ -301,6 +301,16 @@ export class ParallelLineField<T extends LineTable, I> {
   dispose(): void {
     this.cancelTask();
     for (const [key, slot] of this.slots) this.releaseSlot(key, slot);
+  }
+
+  /** An order can have the same two axes next to each other more than once. */
+  private slotKey(layer: number, pair: number): string {
+    const [a, b] = [this.axes[pair]!.name, this.axes[pair + 1]!.name];
+    let earlier = 0;
+    for (let index = 0; index < pair; index++) {
+      if (this.axes[index]!.name === a && this.axes[index + 1]!.name === b) earlier++;
+    }
+    return `${layer}\n${a}\n${b}\n${earlier}`;
   }
 
   private slot(key: string): Slot<T, I> {
@@ -384,7 +394,7 @@ export class ParallelLineField<T extends LineTable, I> {
       for (const pair of pairs) {
         const a = this.axes[pair]!;
         const b = this.axes[pair + 1]!;
-        const slot = this.slot(slotKey(index, a.name, b.name));
+        const slot = this.slot(this.slotKey(index, pair));
         const needed = this.neededSteps(slot, layer, pair);
         if (needed === null) continue;
         return {
@@ -433,10 +443,6 @@ export class ParallelLineField<T extends LineTable, I> {
 
 function tableBytes({ a, b }: LineTable, { styled }: LineRows): number {
   return lineTableSize(a) * lineTableSize(b) * (styled ? 16 : 4);
-}
-
-function slotKey(layer: number, a: string, b: string): string {
-  return `${layer}\n${a}\n${b}`;
 }
 
 function sameRange(left: LineRange, right: LineRange): boolean {

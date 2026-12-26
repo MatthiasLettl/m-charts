@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { BrushSelection, selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/brushSelection.ts';
 import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import { readColumnRange } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
-import { CpuLineCount, countActiveRows, gatherLines, normalizeLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
+import { CpuLineCount, countActiveRows, gatherLines, normalizeLineRows, sampleLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import {
   countLines, createMotionSteps, createRowGrid, createRowPlacer, createRowSteps, lineColorShift, lineDisplayValue, lineTableSize, LINE_HEAVY_CELLS, resolveLineRange, stepsCover, stepsMatch,
   writeEntryRows, writeRowEdges,
@@ -240,6 +240,28 @@ for (const grid of [createRowGrid(100), createRowGrid(100, 1, 20)]) {
 
 // Lists lose hidden, unknown and repeated rows; masks count their set bits.
 assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Uint32Array.of(9, 3, 3, count, 4))], [3, 4, 9]);
+// A sample has as many visible rows as asked for, also of rows that come in turn.
+{
+  const all = Uint32Array.from({ length: count }, (_, row) => row);
+  const everySecond = new Uint32Array(Math.ceil(count / 32)).fill(0xaaaa_aaaa);
+  const layer = (mask?: Uint32Array, rows?: Uint32Array): LineRows => ({
+    buffers: { ...buffers, activeMask: mask }, count: rows?.length ?? countActiveRows(mask, count), rows, styled: false, version: 1,
+  });
+  for (const [rows, allowed] of [
+    [layer(), all], [layer(activeMask), all.filter(visible)], [layer(everySecond), all.filter((row) => row % 2 === 1)],
+    [layer(undefined, all.filter((row) => row % 3 === 0)), all.filter((row) => row % 3 === 0)],
+  ] as const) {
+    const sample = sampleLineRows(rows, 5_000);
+    const known = new Set(allowed);
+    assert.equal(sample.count, 5_000);
+    assert.equal(sample.rows!.length, 5_000);
+    assert.ok(sample.rows!.every((row, index) => known.has(row) && (index === 0 || row > sample.rows![index - 1]!)));
+    const half = sample.rows!.filter((row) => row < count / 2).length;
+    assert.ok(Math.abs(half - 2_500) < 60, `${half} rows of the first half`);
+  }
+  const odd = sampleLineRows(layer(), 5_000).rows!.filter((row) => row % 2 === 1).length;
+  assert.ok(Math.abs(odd - 2_500) < 250, `${odd} odd rows`);
+}
 {
   const rows = Uint32Array.from({ length: 200 }, (_, index) => index);
   assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask }, rows)], [...rows].filter(visible));

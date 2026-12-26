@@ -20,7 +20,7 @@ import {
   type ParallelRenderMode,
   type ParallelResolvedRenderMode,
 } from './density.js';
-import { countActiveRows, gatherLines, normalizeLineRows, type LineRows } from './lineCounting.js';
+import { countActiveRows, gatherLines, normalizeLineRows, sampleLineRows, type LineRows } from './lineCounting.js';
 import { createLineComposite, type LineComposite } from './lineDrawing.js';
 import { ParallelLineField } from './lineField.js';
 import { LineFieldLoop } from './lineFieldLoop.js';
@@ -326,7 +326,7 @@ export class ParallelWebgl2SegmentRenderer {
     this.field?.setLayer(layer, this.rows[layer]!);
   }
 
-  /** Blends lines straight into the canvas. Above the limit for direct lines, evenly spaced rows stand for all. */
+  /** Blends lines straight into the canvas. Above the limit for direct lines, a sample of the rows stands for all. */
   private drawFallback(width: number, height: number): number {
     const { gl, images } = this;
     const look = this.look();
@@ -342,7 +342,7 @@ export class ParallelWebgl2SegmentRenderer {
       if (layer === null || layer.count === 0) return;
       const limit = Math.max(this.representativeLimit, resolveParallelDirectRecordCount(
         this.buffers.recordCount, this.buffers.axisCount, this.directSegmentLimit));
-      const sample = layer.count <= limit ? layer : sampleRows(layer, limit);
+      const sample = layer.count <= limit ? layer : sampleLineRows(layer, limit);
       const color = look.colors[index]!;
       for (const { a, area, b } of field.pairs()) {
         gl.viewport(area.left, 0, area.right - area.left, height);
@@ -357,17 +357,6 @@ export class ParallelWebgl2SegmentRenderer {
     gl.disable(gl.BLEND);
     return draws;
   }
-}
-
-/** Evenly spaced rows of a layer. */
-function sampleRows(layer: LineRows, limit: number): LineRows {
-  const total = layer.rows?.length ?? layer.buffers.recordCount;
-  const rows = new Uint32Array(limit);
-  for (let index = 0; index < limit; index++) {
-    const position = Math.floor((index + 0.5) / limit * total);
-    rows[index] = layer.rows?.[position] ?? position;
-  }
-  return { ...layer, count: limit, rows: normalizeLineRows(layer.buffers, rows) };
 }
 
 /** Rows per axis whose prebuilt segment starts there, or undefined if every row has all of them. */

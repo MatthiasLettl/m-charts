@@ -76,6 +76,7 @@ from 8 to 55. All numbers are in the
 - Rows selected in a heatmap are listed in the order of the data, not cell by cell.
 - `aggregationBackend` has no effect in scatter plots anymore, since counting without WebAssembly is as
   fast. Histograms use it as before.
+- `THIRD_PARTY_NOTICES.md` also names where the colors of the heatmap palettes come from, and their licenses.
 
 ### Fixed
 
@@ -100,7 +101,10 @@ from 8 to 55. All numbers are in the
 - Scatter plots with WebGL2 ignored `rotationRadians`. Only `rotation` turned their marks. On both renderers,
   the labels of pinned points did not follow it either.
 - After a scatter plot with WebGL2 had changed from a heatmap to points, a rectangle or lasso still selected
-  whole cells of the heatmap.
+  whole cells of the heatmap. `commands.getAggregation()` and `getRenderSnapshot().aggregation` still
+  returned its counts. They are `null` now until something of the current mode is counted.
+- With WebGPU, rows that your app selected in parallel coordinates right after a brush could be replaced by
+  those of the brush.
 - With WebGL2, a brush without any rows did not dim the density of parallel coordinates until the next change.
 - Scatter streams that paused while the GPU was busy did not show their last rows until the next change.
 - Streams of parallel coordinates drew all values of an axis as 0 when its batches came as

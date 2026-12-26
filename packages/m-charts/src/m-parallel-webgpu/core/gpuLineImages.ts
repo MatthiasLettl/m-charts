@@ -73,6 +73,8 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   private readonly pipelines: GpuLinePipelines;
   private rowsPerMs = 1_000_000;
   private spare: GPUBuffer | null = null;
+  /** Arguments of a draw call with one strip per heavy cell. */
+  private readonly stripArguments: GPUBuffer;
   private readonly targets = new Map<string, GPUTexture>();
   private disposed = false;
   /** The pages that the kept counts come from. */
@@ -87,6 +89,9 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       label: 'parallel line arguments', size: ARENA_BYTES,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM,
     });
+    this.stripArguments = this.createBuffer(16, GPUBufferUsage.COPY_DST | GPUBufferUsage.INDIRECT, 'parallel line strips', true);
+    new Uint32Array(this.stripArguments.getMappedRange()).set([4]);
+    this.stripArguments.unmap();
     this.empty = device.createTexture({ format: 'r16float', size: [1, 1], usage: GPUTextureUsage.TEXTURE_BINDING });
   }
 
@@ -140,10 +145,13 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     result.scale = 1;
     const { colors, count, positions } = gatherLines(layer, axisA, axisB, rangeA, rangeB, view.grid);
     const target = this.lineTarget(result, layer.styled);
+    // Fewer lines leave most pixels to one of them.
+    const shares = target !== result.texture && count > result.height ? this.shareTarget(result) : null;
+    this.reserve(256);
     const pass = this.beginPass(target, true, result);
-    if (count > 0) {
+    const vertices = count === 0 ? null : this.createBuffer(count * 16, GPUBufferUsage.VERTEX, 'parallel lines', true);
+    if (vertices !== null) {
       const pipeline = this.pipelines.render('lines', result.channels, target.format);
-      const vertices = this.createBuffer(count * 16, GPUBufferUsage.VERTEX, 'parallel lines', true);
       new Float32Array(vertices.getMappedRange(0, count * 8)).set(positions.subarray(0, count * 2));
       const packed = new Uint32Array(vertices.getMappedRange(count * 8, count * 8));
       if (colors === null) packed.fill(0xffff_ffff);
@@ -156,7 +164,15 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       this.discard(() => vertices.destroy());
     }
     pass.end();
-    this.finish(target, result);
+    if (shares !== null && vertices !== null) {
+      const uniforms = { buffer: this.arena, offset: this.push(new Float32Array([1, result.height, 0, result.width])), size: 16 };
+      this.drawShares(shares, 'shares', true, result, [uniforms], (strips) => {
+        strips.setVertexBuffer(0, vertices, 0, count * 8);
+        strips.setVertexBuffer(1, vertices, count * 8, count * 8);
+        strips.draw(4, count);
+      });
+    }
+    this.finish(target, result, shares);
     return result;
   }
 
@@ -176,24 +192,43 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     const rows = new Uint32Array(entries + lineTableSize(table.b));
     writeEntryRows(edges, size, rows);
     writeEntryRows(edges.subarray(size + 1), size, rows, entries);
-    this.reserve(10 * 256 + edges.byteLength + rows.byteLength);
+    this.reserve(12 * 256 + edges.byteLength + rows.byteLength);
     const target = this.lineTarget(result, view.fine && channels === 4);
-    if (table.light) this.drawLightLines(target, result, table, edges, view, { fine, samples, scale, slope, width });
+    const shares = target !== result.texture && channels === 4 ? this.shareTarget(result) : null;
+    if (table.light) this.drawLightLines(shares === null ? [target] : [target, shares], result, table, edges, view, { fine, samples, scale, slope, width });
 
     const uniforms = new ArrayBuffer(16);
-    new Float32Array(uniforms).set([scale, size]);
+    new Float32Array(uniforms).set([scale, size, 0, result.width]);
     new Uint32Array(uniforms)[2] = entries;
     const pipeline = this.pipelines.render('heavyLines', channels, target.format);
     const pass = this.beginPass(target, !table.light, result);
     pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.bind(pipeline, [
+    const resources = [
       { buffer: this.arena, offset: this.push(new Uint8Array(uniforms)), size: 16 }, { buffer: table.heavy },
       { buffer: this.arena, offset: this.push(rows), size: rows.byteLength },
-    ]));
+    ];
+    pass.setBindGroup(0, this.bind(pipeline, resources));
     pass.drawIndirect(table.heavy, 0);
     pass.end();
-    this.finish(target, result);
+    if (shares !== null) {
+      this.commands().copyBufferToBuffer(table.heavy, 4, this.stripArguments, 4, 4);
+      this.drawShares(shares, 'heavyShares', !table.light, result, resources, (strips) => strips.drawIndirect(this.stripArguments, 0));
+    }
+    this.finish(target, result, shares);
     return result;
+  }
+
+  /** Adds the shares of lines to a picture, one strip per line. */
+  private drawShares(
+    target: GPUTexture, name: 'heavyShares' | 'shares', clear: boolean, image: GpuLineImage, resources: GPUBindingResource[],
+    draw: (pass: GPURenderPassEncoder) => void,
+  ): void {
+    const pipeline = this.pipelines.render(name, 4, target.format);
+    const pass = this.beginPass(target, clear, image);
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.bind(pipeline, resources));
+    draw(pass);
+    pass.end();
   }
 
   /** Where the lines of a picture add up. In 16 bits each line is rounded, which shifts the mean of many colors. */
@@ -202,18 +237,24 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       ? this.target('lines', channels === 4 ? 'rgba32float' : 'r32float', width, height) : texture;
   }
 
-  private finish(target: GPUTexture, { channels, texture }: GpuLineImage): void {
+  /** Where the shares of colored lines add up, which tell their mean colors. */
+  private shareTarget({ height, width }: GpuLineImage): GPUTexture {
+    return this.target('shares', 'rgba32float', width, height);
+  }
+
+  private finish(target: GPUTexture, { channels, texture }: GpuLineImage, shares: GPUTexture | null = null): void {
     if (target === texture) return;
-    const pipeline = this.pipelines.render('copy', channels, texture.format);
+    const pipeline = this.pipelines.render(shares === null ? 'copy' : 'means', channels, texture.format);
     const pass = this.beginPass(texture, true);
     pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.bind(pipeline, [target.createView()]));
+    pass.setBindGroup(0, this.bind(pipeline, shares === null ? [target.createView()] : [target.createView(), shares.createView()]));
     pass.draw(3);
     pass.end();
   }
 
+  /** Draws the table into the picture that counts its lines, and into the one of their shares if there is one. */
   private drawLightLines(
-    picture: GPUTexture, { height, width: columns }: GpuLineImage, table: GpuLineTable, edges: Uint32Array, { grid }: LineView,
+    pictures: readonly GPUTexture[], { height, width: columns }: GpuLineImage, table: GpuLineTable, edges: Uint32Array, { grid }: LineView,
     { fine, samples, scale, slope, width }: { fine: number; samples: number; scale: number; slope: number; width: number },
   ): void {
     const { channels } = table;
@@ -255,7 +296,10 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       new Float32Array(uniforms).set([width], 4);
       draw(first, ...firstSize, 'first', uniforms, [cells.createView()]);
       draw(second, ...secondSize, 'second', uniforms, [first.createView()]);
-      draw(picture, columns, height, 'picture', uniforms, [second.createView()], [from, to]);
+      pictures.forEach((picture, shares) => {
+        new Uint32Array(uniforms)[5] = shares;
+        draw(picture, columns, height, 'picture', uniforms, [second.createView()], [from, to]);
+      });
     }
   }
 
@@ -328,6 +372,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     this.disposed = true;
     for (const { buffer } of this.masks) buffer.destroy();
     this.arena.destroy();
+    this.stripArguments.destroy();
     this.empty.destroy();
   }
 
@@ -562,7 +607,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
 
   /** Arguments of a draw call for lines, followed by the cells. */
   private createHeavyCells(words: number, lines = 0, cells: readonly number[] = []): GPUBuffer {
-    const buffer = this.createBuffer((4 + words) * 4, GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE, 'parallel heavy cells', true);
+    const buffer = this.createBuffer((4 + words) * 4, GPUBufferUsage.COPY_SRC | GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE, 'parallel heavy cells', true);
     const data = new Uint32Array(buffer.getMappedRange());
     data.set([2, lines]);
     data.set(cells, 4);

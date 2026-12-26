@@ -16,6 +16,18 @@ const cases = {
 };
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
+  // Few rows are drawn one by one, others from their counts.
+  for (const rows of [20_000, 200_000]) {
+    test(`${renderer} parallel plots mix the colors of ${rows} crossing lines evenly`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareCrossingColors(options),
+        { fixture, options: { renderer, rows } });
+      expect(result.mixed).toBeGreaterThan(0.05);
+      expect(result.far).toBeLessThan(0.05);
+    });
+  }
+
   for (const [name, options] of Object.entries(cases)) {
     test(`${renderer} parallel plots match a reference that draws each line: ${name}`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);

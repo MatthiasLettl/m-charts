@@ -64,7 +64,8 @@ export async function compareWithReference({ axes = 3, brush, faint, hides = fal
         const at = Number.isNaN(value) ? 0.04 : value < min ? 0.06 : value > max ? 0.99 : 0.08 + (value - min) / (max - min) * 0.88;
         return Math.floor(at * height + edge) + 0.5;
       };
-      const layers = [new Float32Array(width * height * 4), new Float32Array(width * height * 4)];
+      const layers = [new Float32Array(width * height), new Float32Array(width * height)];
+      const shares = new Float32Array(width * height * 4);
       const column = (axis: number) => Math.ceil(axis * width / (axes - 1) - 0.5);
       for (let row = 0; row < rows; row++) {
         const start = valuesByAxis.v0![row]!;
@@ -76,12 +77,23 @@ export async function compareWithReference({ axes = 3, brush, faint, hides = fal
           const left = column(pair);
           const spacing = column(pair + 1) - left;
           const add = (x: number, y: number) => {
-            const at = ((height - 1 - y) * width + x) * 4;
-            const base = layers[0]!;
-            for (let channel = 0; channel < 3; channel++) base[at + channel]! += alpha * (styled ? color[row * 4 + channel]! : LINE_COLOR[channel]!);
-            base[at + 3]! += alpha;
-            if (selected) layers[1]![at + 3]!++;
+            const at = (height - 1 - y) * width + x;
+            layers[0]![at]! += alpha;
+            if (selected) layers[1]![at]!++;
           };
+          // The color of a line goes to all pixels it touches, by the share that lies in each.
+          const steps = styled ? Math.ceil(Math.max(1, Math.abs(b - a) / spacing)) : 0;
+          for (let step = 0; step < spacing * steps; step++) {
+            const t = (step + 0.5) / (spacing * steps);
+            const size = Math.max(t, 1 - t);
+            const low = a + (b - a) * t - size / 2;
+            for (let y = Math.floor(low); y < low + size; y++) {
+              const at = ((height - 1 - y) * width + left + Math.floor(step / steps)) * 4;
+              const share = alpha * (Math.min(low + size, y + 1) - Math.max(low, y)) / size;
+              for (let channel = 0; channel < 3; channel++) shares[at + channel]! += share * color[row * 4 + channel]!;
+              shares[at + 3]! += share;
+            }
+          }
           // One pixel per column, or per row for steep lines, as GPUs draw them.
           if (Math.abs(b - a) <= spacing) {
             for (let x = left; x < left + spacing; x++) {
@@ -97,11 +109,11 @@ export async function compareWithReference({ axes = 3, brush, faint, hides = fal
       const picture = new Float32Array(width * height * 4);
       const cover = (lines: number, first: number, next: number) => 1 - (1 - first) ** Math.min(lines, 1) * (1 - next) ** Math.max(lines - 1, 0);
       for (let at = 0; at < picture.length; at += 4) {
-        const lines = layers[0]![at + 3]!;
-        const mean = [0, 1, 2].map((channel) => lines > 0 ? layers[0]![at + channel]! / lines : 0);
+        const lines = layers[0]![at / 4]!;
+        const mean = [0, 1, 2].map((channel) => !styled ? LINE_COLOR[channel]! : lines > 0 ? shares[at + channel]! / shares[at + 3]! : 0);
         const gray = mean[0]! * 0.2126 + mean[1]! * 0.7152 + mean[2]! * 0.0722;
         const over = cover(lines, FIRST_ALPHA, DENSITY_ALPHA) * (brush ? 0.62 : 1);
-        const selected = cover(layers[1]![at + 3]!, SELECTED_ALPHA, SELECTED_ALPHA);
+        const selected = cover(layers[1]![at / 4]!, SELECTED_ALPHA, SELECTED_ALPHA);
         for (let channel = 0; channel < 3; channel++) {
           const line = brush ? mean[channel]! + (gray - mean[channel]!) * 0.22 : mean[channel]!;
           const below = 255 + (line - 255) * over;
@@ -110,6 +122,54 @@ export async function compareWithReference({ axes = 3, brush, faint, hides = fal
       }
       return picture;
     }
+  } finally {
+    plot.dispose();
+  }
+}
+
+/**
+ * Two colored fans of lines cross. `far` is the share of pixels whose color
+ * is far from the mean of all rows at their exact places.
+ */
+export async function compareCrossingColors({ renderer, rows }: { renderer: 'webgl2' | 'webgpu'; rows: number }) {
+  let seed = 11;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const colors = [[230, 60, 20], [20, 140, 200]] as const;
+  const start = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : row % 2 === 0 ? 25 : 75);
+  const end = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : row % 2 === 0 ? 30 + random() * 70 : random() * 80);
+  const color = new Uint8Array(rows * 4);
+  for (let row = 0; row < rows; row++) color.set([...colors[row % 2]!, 255], row * 4);
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const plot = await createParallelPlot(host, {
+    buffers: createParallelPlotBuffers({
+      axisOrder: ['start', 'end'], color, colorFormat: 'rgba8', ids: { length: rows } as unknown as string[], valuesByAxis: { end, start },
+    }),
+    renderMode: 'density', renderer,
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const canvas = host.querySelector('canvas')!;
+    const { height, width } = canvas;
+    const copy = new OffscreenCanvas(width, height).getContext('2d')!;
+    plot.commands.render();
+    copy.drawImage(canvas, 0, 0);
+    const drawn = copy.getImageData(0, 0, width, height).data;
+    const counts = [new Float32Array(width * height), new Float32Array(width * height)];
+    for (let row = 0; row < rows; row++) {
+      const a = (0.08 + start[row]! * 0.0088) * height;
+      const step = (end[row]! - start[row]!) * 0.0088 * height / width;
+      for (let x = 0; x < width; x++) counts[row % 2]![(height - 1 - Math.floor(a + step * (x + 0.5))) * width + x]!++;
+    }
+    let far = 0;
+    let mixed = 0;
+    for (let at = 0; at < counts[0]!.length; at++) {
+      const [first, second] = [counts[0]![at]!, counts[1]![at]!];
+      if (Math.min(first, second) < 30) continue;
+      mixed++;
+      const mean = [0, 1, 2].map((channel) => (first * colors[0][channel]! + second * colors[1][channel]!) / (first + second));
+      if (mean.some((value, channel) => Math.abs(value - drawn[at * 4 + channel]!) > 14)) far++;
+    }
+    return { far: far / mixed, mixed: mixed / counts[0]!.length };
   } finally {
     plot.dispose();
   }

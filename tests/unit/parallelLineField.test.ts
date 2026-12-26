@@ -84,6 +84,22 @@ function createField() {
   assert.equal(sources().exact, true);
 }
 
+// The same two axes can be neighbors twice. Each time they have a picture of their own.
+{
+  const { field, live, sources, take } = createField();
+  field.setAxes({ ...buffers, axisOrder: ['a', 'b', 'a', 'b'] } as ParallelBuffers, {});
+  field.setLayer(0, rows(1));
+  field.work(Infinity);
+  sources();
+  field.work(Infinity);
+  assert.deepEqual(sources(), { changed: false, complete: true, exact: true, sources: ['exact ab v1', 'exact ba v1', 'exact ab v1'] });
+  take();
+  field.work(Infinity);
+  assert.deepEqual([take(), sources().changed], [[], false], 'nothing is left to do');
+  field.dispose();
+  assert.equal(live.size, 0);
+}
+
 // A drag counts both neighbors once, stays complete without new counts and gets exact after a pause.
 {
   const { field, live, sources, take } = createField();

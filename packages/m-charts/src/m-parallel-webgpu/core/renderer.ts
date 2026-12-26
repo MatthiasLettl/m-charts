@@ -266,6 +266,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
 
   updateSelectedSourceIndices(_buffers: ParallelBuffers, indices: Uint32Array): ParallelWebgl2SelectedUpdateMetrics {
     const startedAt = performance.now();
+    this.selection++;
     this.updateBrushState();
     this.setMarkedRows(2, indices);
     this.diagnostics = { ...this.diagnostics, selectedCount: indices.length };

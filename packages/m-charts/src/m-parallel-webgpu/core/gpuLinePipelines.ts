@@ -1,14 +1,14 @@
 import {
   LINE_CELLS_SHADER, LINE_COMPOSITE_SHADER, LINE_COPY_SHADER, LINE_COUNT_SHADER, LINE_DRAW_SHADER, LINE_FIRST_SUMS_SHADER, LINE_HEAVY_CELLS_SHADER,
-  LINE_HEAVY_LINES_SHADER, LINE_PICTURE_SHADER, LINE_SECOND_SUMS_SHADER, LINE_SUM_SHADER,
+  LINE_HEAVY_LINES_SHADER, LINE_HEAVY_SHARES_SHADER, LINE_MEANS_SHADER, LINE_PICTURE_SHADER, LINE_SECOND_SUMS_SHADER, LINE_SHARES_SHADER, LINE_SUM_SHADER,
 } from './lineShaders.js';
 
 type Channels = 1 | 4;
 
 interface RenderStep {
   code: string;
-  /** Lines that add up. */
-  lines?: boolean;
+  /** Lines, or strips with one instance per line, that add up. */
+  lines?: 'line-list' | 'triangle-strip';
   /** Stage that needs to know the number of channels. */
   stage?: 'fragment' | 'vertex';
   vertices?: readonly GPUVertexFormat[];
@@ -19,10 +19,13 @@ const RENDER_STEPS = {
   composite: { code: LINE_COMPOSITE_SHADER },
   copy: { code: LINE_COPY_SHADER },
   first: { code: LINE_FIRST_SUMS_SHADER },
-  heavyLines: { code: LINE_HEAVY_LINES_SHADER, lines: true, stage: 'vertex' },
-  lines: { code: LINE_DRAW_SHADER, lines: true, vertices: ['float32', 'unorm8x4'] },
+  heavyLines: { code: LINE_HEAVY_LINES_SHADER, lines: 'line-list', stage: 'vertex' },
+  heavyShares: { code: LINE_HEAVY_SHARES_SHADER, lines: 'triangle-strip' },
+  lines: { code: LINE_DRAW_SHADER, lines: 'line-list', vertices: ['float32', 'unorm8x4'] },
+  means: { code: LINE_MEANS_SHADER },
   picture: { code: LINE_PICTURE_SHADER },
   second: { code: LINE_SECOND_SUMS_SHADER },
+  shares: { code: LINE_SHARES_SHADER, lines: 'triangle-strip', vertices: ['float32x2', 'unorm8x4'] },
 } satisfies Record<string, RenderStep>;
 
 const COMPUTE_STEPS = {
@@ -68,7 +71,8 @@ export class GpuLinePipelines {
         ['cells', working], ['first', working], ['second', working], ['picture', stored], ['heavyLines', stored], ['lines', stored],
       ];
       if (channels === 4 && this.device.features.has('float32-blendable')) {
-        steps.push(['picture', 'rgba32float'], ['heavyLines', 'rgba32float'], ['lines', 'rgba32float'], ['copy', stored]);
+        for (const name of ['picture', 'heavyLines', 'heavyShares', 'lines', 'shares'] as const) steps.push([name, 'rgba32float']);
+        steps.push(['copy', stored], ['means', stored]);
       }
       for (const [name, format] of steps) {
         add(`${name} ${channels} ${format}`, () => this.device.createRenderPipelineAsync(this.renderDescriptor(name, channels, format)));
@@ -89,19 +93,23 @@ export class GpuLinePipelines {
   }
 
   private renderDescriptor(name: keyof typeof RENDER_STEPS, channels: Channels, format: GPUTextureFormat): GPURenderPipelineDescriptor {
-    const { code, lines = false, stage, vertices = [] }: RenderStep = RENDER_STEPS[name];
+    const { code, lines, stage, vertices = [] }: RenderStep = RENDER_STEPS[name];
     const label = `parallel line ${name}`;
     const module = this.device.createShaderModule({ code, label });
     const constants = (own: RenderStep['stage']): Record<string, number> => stage === own ? { CHANNELS: channels } : {};
     const add: GPUBlendComponent = { dstFactor: 'one', operation: 'add', srcFactor: 'one' };
     return {
       fragment: {
-        constants: constants('fragment'), entryPoint: 'fragmentMain', module, targets: [{ format, ...(lines ? { blend: { alpha: add, color: add } } : {}) }],
+        constants: constants('fragment'), entryPoint: 'fragmentMain', module, targets: [{ format, ...(lines !== undefined ? { blend: { alpha: add, color: add } } : {}) }],
       },
       label, layout: 'auto',
-      primitive: { topology: lines ? 'line-list' : 'triangle-list' },
+      primitive: { topology: lines ?? 'triangle-list' },
       vertex: {
-        buffers: vertices.map((vertex, shaderLocation) => ({ arrayStride: 4, attributes: [{ format: vertex, offset: 0, shaderLocation }] })),
+        // Both ends of a line follow each other, and strips read them at once.
+        buffers: vertices.map((vertex, shaderLocation): GPUVertexBufferLayout => ({
+          arrayStride: lines === 'triangle-strip' ? 8 : 4, attributes: [{ format: vertex, offset: 0, shaderLocation }],
+          stepMode: lines === 'triangle-strip' ? 'instance' : 'vertex',
+        })),
         constants: constants('vertex'), entryPoint: 'vertexMain', module,
       },
     };

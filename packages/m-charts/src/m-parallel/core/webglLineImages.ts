@@ -126,12 +126,14 @@ uniform int u_fine;
 uniform bool u_swap;
 uniform int u_samples;
 uniform float u_width;
+uniform bool u_shares;
 const int L = ${LINE_BLOCK_2};
 void main() {
   ivec2 pixel = ivec2(gl_FragCoord.xy);
   int blocks = (u_size + L - 1) / L;
   int height = (u_size + L) * u_fine;
   float fine = float(u_fine);
+  float reach = u_shares ? fine * 0.5 : 0.0;
   vec4 sum = vec4(0.0);
   for (int i = 0; i < u_samples; i++) {
     float t = min(1.0, (float(pixel.x) + (float(i) + 0.5) / float(u_samples)) / u_width);
@@ -141,9 +143,14 @@ void main() {
     float row = float(pixel.y);
     for (int block = 0; block < blocks; block++) {
       float low = (row - t * float(block * L + L / 2)) * stretch * fine;
-      int from = max(0, int(ceil(low - 0.5)) + (L / 2) * u_fine);
-      int to = min(height, int(ceil(low + stretch * fine - 0.5)) + (L / 2) * u_fine);
-      for (int cross = from; cross < to; cross++) sum += texelFetch(u_source, ivec2(block * (L + 1) + column, cross), 0);
+      float high = low + stretch * fine;
+      int from = max(0, int(ceil(low - reach - 0.5)) + (L / 2) * u_fine);
+      int to = min(height, int(ceil(high + reach - 0.5)) + (L / 2) * u_fine);
+      for (int cross = from; cross < to; cross++) {
+        float middle = float(cross - (L / 2) * u_fine) + 0.5;
+        float share = u_shares ? max(0.0, min(middle + reach, high) - max(middle - reach, low)) / fine : 1.0;
+        sum += texelFetch(u_source, ivec2(block * (L + 1) + column, cross), 0) * share;
+      }
     }
   }
   outColor = min(sum / float(u_samples), vec4(${LINE_COUNT_LIMIT.toFixed(1)}));
@@ -187,6 +194,54 @@ uniform bool u_premultiply;
 uniform float u_alpha;
 void main() {
   outColor = u_premultiply ? vec4(v_color.rgb * v_color.a, v_color.a) : vec4(v_color.rgb, v_color.a * u_alpha);
+}
+`;
+
+/** Shares of lines, each as a strip that reaches over all pixels it touches. */
+const SHARES_VERTEX = `#version 300 es
+layout(location = 0) in float a_left;
+layout(location = 1) in float a_right;
+layout(location = 2) in vec4 a_sum;
+uniform vec2 u_size;
+uniform float u_scale;
+uniform bool u_premultiply;
+flat out vec2 v_ends;
+flat out vec4 v_sum;
+void main() {
+  bool right = (gl_VertexID & 1) == 1;
+  v_ends = vec2(a_left, a_right) * u_size.y;
+  v_sum = (u_premultiply ? vec4(a_sum.rgb * a_sum.a, a_sum.a) : a_sum) * u_scale;
+  float reach = 1.0 + abs(v_ends.y - v_ends.x) * 0.5 / u_size.x;
+  float y = (right ? v_ends.y : v_ends.x) + (gl_VertexID < 2 ? -reach : reach);
+  gl_Position = vec4(right ? 1.0 : -1.0, y / u_size.y * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+const SHARES_FRAGMENT = `${HEADER}
+flat in vec2 v_ends;
+flat in vec4 v_sum;
+uniform vec2 u_size;
+void main() {
+  float steep = max(1.0, abs(v_ends.y - v_ends.x) / u_size.x);
+  int steps = int(ceil(steep));
+  float share = 0.0;
+  for (int i = 0; i < steps; i++) {
+    float t = (gl_FragCoord.x - 0.5 + (float(i) + 0.5) / float(steps)) / u_size.x;
+    float width = max(t, 1.0 - t);
+    float from = mix(v_ends.x, v_ends.y, t) - gl_FragCoord.y - width * 0.5;
+    share += max(0.0, min(from + width, 0.5) - max(from, -0.5)) / width;
+  }
+  outColor = v_sum * share * steep / float(steps);
+}
+`;
+
+const MEANS_FRAGMENT = `${HEADER}
+uniform sampler2D u_lines;
+uniform sampler2D u_shares;
+void main() {
+  outColor = texelFetch(u_lines, ivec2(gl_FragCoord.xy), 0);
+  vec4 shares = texelFetch(u_shares, ivec2(gl_FragCoord.xy), 0);
+  if (shares.a > 0.0) outColor.rgb = shares.rgb * (outColor.a / shares.a);
 }
 `;
 
@@ -252,6 +307,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   private readonly colorBuffer: WebGLBuffer;
   private readonly heavyVao: WebGLVertexArrayObject;
   private readonly heavyBuffer: WebGLBuffer;
+  private readonly shareVao: WebGLVertexArrayObject;
   private readonly targets = new Map<string, Target>();
   private edgeTexture: { texture: WebGLTexture; width: number } | null = null;
   private fences: WebGLSync[] = [];
@@ -283,6 +339,12 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     gl.bindBuffer(gl.ARRAY_BUFFER, this.heavyBuffer);
     gl.enableVertexAttribArray(0);
     gl.enableVertexAttribArray(1);
+    this.shareVao = required(gl.createVertexArray());
+    gl.bindVertexArray(this.shareVao);
+    for (const attribute of [0, 1, 2]) {
+      gl.enableVertexAttribArray(attribute);
+      gl.vertexAttribDivisor(attribute, 1);
+    }
     gl.bindVertexArray(null);
   }
 
@@ -386,8 +448,20 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     gl.blendFunc(gl.ONE, gl.ONE);
     const lines = gatherLines(layer, axisA, axisB, rangeA, rangeB, view.grid);
     this.drawLineBatch(lines, { alpha: 1, color: [1, 1, 1, 1], premultiply: true });
+    // Fewer lines leave most pixels to one of them.
+    const shares = target !== result.framebuffer && lines.count > result.height ? this.shareTarget(result) : null;
+    if (shares !== null) {
+      this.clear(shares, result);
+      this.drawShares(shares, result, lines.count, { premultiply: true, scale: 1 }, () => {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+        gl.vertexAttribPointer(0, 1, gl.FLOAT, false, 8, 0);
+        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 8, 4);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer);
+        gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 8, 0);
+      });
+    }
     gl.disable(gl.BLEND);
-    this.finish(target, result);
+    this.finish(target, result, shares);
     return result;
   }
 
@@ -431,11 +505,13 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     const unit = channels === 4 ? table.colorUnit : 1;
     const scale = lineSumScale(layer.count, size * slope) / unit;
     result.scale = 1 / (scale * unit);
-    const target = this.lineTarget(result, view.fine && channels === 4 && table.heavy.length > 0);
+    const target = this.lineTarget(result, view.fine && channels === 4);
+    const shares = target !== result.framebuffer ? this.shareTarget(result) : null;
     if (!table.light) {
       this.clear(target, result);
-      this.drawHeavyLines(target, table, edges, result.width, size, scale);
-      this.finish(target, result);
+      if (shares !== null) this.clear(shares, result);
+      this.drawHeavyLines(target, shares, table, edges, result, scale);
+      this.finish(target, result, shares);
       return result;
     }
     gl.disable(gl.BLEND);
@@ -482,20 +558,23 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
       gl.uniform1i(uniform('u_size'), size);
       gl.uniform1i(uniform('u_fine'), fine);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      uniform = pass(target, result.width, result.height, 'picture', PICTURE_FRAGMENT, second.texture);
-      gl.uniform1i(uniform('u_size'), size);
-      gl.uniform1i(uniform('u_fine'), fine);
-      gl.uniform1i(uniform('u_swap'), swap);
-      gl.uniform1i(uniform('u_samples'), samples);
-      gl.uniform1f(uniform('u_width'), width);
-      gl.enable(gl.SCISSOR_TEST);
-      gl.scissor(from, 0, to - from, result.height);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.disable(gl.SCISSOR_TEST);
+      for (const picture of shares === null ? [target] : [target, shares]) {
+        uniform = pass(picture, result.width, result.height, 'picture', PICTURE_FRAGMENT, second.texture);
+        gl.uniform1i(uniform('u_size'), size);
+        gl.uniform1i(uniform('u_fine'), fine);
+        gl.uniform1i(uniform('u_swap'), swap);
+        gl.uniform1i(uniform('u_samples'), samples);
+        gl.uniform1i(uniform('u_shares'), picture === target ? 0 : 1);
+        gl.uniform1f(uniform('u_width'), width);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(from, 0, to - from, result.height);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.disable(gl.SCISSOR_TEST);
+      }
     }
     gl.bindVertexArray(null);
-    this.drawHeavyLines(target, table, edges, result.width, size, scale);
-    this.finish(target, result);
+    this.drawHeavyLines(target, shares, table, edges, result, scale);
+    this.finish(target, result, shares);
     return result;
   }
 
@@ -504,9 +583,30 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     return precise && this.blends32 ? this.target('lines', channels, width, height, this.gl.RGBA32F).framebuffer : framebuffer;
   }
 
-  private finish(target: WebGLFramebuffer, { framebuffer, height, width }: WebglLineImage): void {
+  /** Where the shares of colored lines add up, which tell their mean colors. */
+  private shareTarget({ channels, height, width }: WebglLineImage): WebGLFramebuffer {
+    return this.target('shares', channels, width, height, this.gl.RGBA32F).framebuffer;
+  }
+
+  private finish(target: WebGLFramebuffer, { framebuffer, height, width }: WebglLineImage, shares: WebGLFramebuffer | null = null): void {
     if (target === framebuffer) return;
     const { gl } = this;
+    if (shares !== null) {
+      const { program, uniform } = this.use('means', FULLSCREEN_VERTEX, MEANS_FRAGMENT);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.viewport(0, 0, width, height);
+      gl.useProgram(program);
+      ['lines', 'shares'].forEach((name, unit) => {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, this.targets.get(name)!.texture);
+        gl.uniform1i(uniform(`u_${name}`), unit);
+      });
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindVertexArray(this.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindVertexArray(null);
+      return;
+    }
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, framebuffer);
     gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
@@ -521,9 +621,13 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   }
 
   /** Adds the heavy cells to a picture that was drawn or cleared before. */
-  private drawHeavyLines(target: WebGLFramebuffer, { a, b, channels, heavy }: WebglLineTable, edges: Uint32Array, columns: number, size: number, scale: number): void {
+  private drawHeavyLines(
+    target: WebGLFramebuffer, shares: WebGLFramebuffer | null, { a, b, channels, heavy }: WebglLineTable, edges: Uint32Array,
+    image: WebglLineImage, scale: number,
+  ): void {
     if (heavy.length === 0) return;
     const { gl } = this;
+    const size = image.height;
     const width = lineTableSize(a);
     const rowsA = new Uint32Array(width);
     const rowsB = new Uint32Array(lineTableSize(b));
@@ -544,7 +648,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     const { program, uniform } = this.use('heavy', HEAVY_VERTEX, HEAVY_FRAGMENT);
     gl.useProgram(program);
     gl.bindFramebuffer(gl.FRAMEBUFFER, target);
-    gl.viewport(0, 0, columns, size);
+    gl.viewport(0, 0, image.width, size);
     gl.uniform1f(uniform('u_scale'), scale);
     gl.bindVertexArray(this.heavyVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.heavyBuffer);
@@ -554,7 +658,34 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
     gl.drawArrays(gl.LINES, 0, count * 2);
+    if (shares !== null) {
+      this.drawShares(shares, image, count, { premultiply: false, scale }, () => {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.heavyBuffer);
+        gl.vertexAttribPointer(0, 1, gl.FLOAT, false, stride * 8, 0);
+        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, stride * 8, stride * 4);
+        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride * 8, 4);
+      });
+    }
     gl.disable(gl.BLEND);
+    gl.bindVertexArray(null);
+  }
+
+  /** Adds the shares of lines whose ends and colors `bind` tells, one line per instance. */
+  private drawShares(
+    target: WebGLFramebuffer, { height, width }: WebglLineImage, count: number,
+    { premultiply, scale }: { premultiply: boolean; scale: number }, bind: () => void,
+  ): void {
+    const { gl } = this;
+    const { program, uniform } = this.use('shares', SHARES_VERTEX, SHARES_FRAGMENT);
+    gl.useProgram(program);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+    gl.viewport(0, 0, width, height);
+    gl.uniform2f(uniform('u_size'), width, height);
+    gl.uniform1f(uniform('u_scale'), scale);
+    gl.uniform1i(uniform('u_premultiply'), premultiply ? 1 : 0);
+    gl.bindVertexArray(this.shareVao);
+    bind();
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
     gl.bindVertexArray(null);
   }
 
@@ -614,6 +745,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     gl.deleteBuffer(this.colorBuffer);
     gl.deleteBuffer(this.heavyBuffer);
     gl.deleteVertexArray(this.heavyVao);
+    gl.deleteVertexArray(this.shareVao);
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.lineVao);
   }

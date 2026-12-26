@@ -180,7 +180,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 `;
 
 const SUM_UNIFORMS = /* wgsl */ `
-struct Uniforms { size: i32, fine: i32, swap: u32, samples: i32, width: f32 }
+struct Uniforms { size: i32, fine: i32, swap: u32, samples: i32, width: f32, shares: u32 }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var source: texture_2d<f32>;
 `;
@@ -237,6 +237,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
   let blocks = (uniforms.size + L - 1) / L;
   let height = (uniforms.size + L) * uniforms.fine;
   let fine = f32(uniforms.fine);
+  let reach = select(0.0, fine * 0.5, uniforms.shares != 0u);
   let row = f32(pixel.y);
   var sum = vec4<f32>(0.0);
   for (var i = 0; i < uniforms.samples; i++) {
@@ -246,10 +247,13 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
     let column = i32(min(1.0, t * stretch) * f32(L) + 0.5);
     for (var block = 0; block < blocks; block++) {
       let low = (row - t * f32(block * L + L / 2)) * stretch * fine;
-      let first = max(0, i32(ceil(low - 0.5)) + (L / 2) * uniforms.fine);
-      let end = min(height, i32(ceil(low + stretch * fine - 0.5)) + (L / 2) * uniforms.fine);
+      let high = low + stretch * fine;
+      let first = max(0, i32(ceil(low - reach - 0.5)) + (L / 2) * uniforms.fine);
+      let end = min(height, i32(ceil(high + reach - 0.5)) + (L / 2) * uniforms.fine);
       for (var cross = first; cross < end; cross++) {
-        sum += textureLoad(source, vec2<i32>(block * (L + 1) + column, cross), 0);
+        let middle = f32(cross - (L / 2) * uniforms.fine) + 0.5;
+        let part = max(0.0, min(middle + reach, high) - max(middle - reach, low)) / fine;
+        sum += textureLoad(source, vec2<i32>(block * (L + 1) + column, cross), 0) * select(1.0, part, uniforms.shares != 0u);
       }
     }
   }
@@ -281,6 +285,71 @@ fn vertexMain(@builtin(vertex_index) index: u32, @builtin(instance_index) line: 
 @fragment
 fn fragmentMain(input: Vertex) -> @location(0) vec4<f32> {
   return input.sum;
+}
+`;
+
+const SHARES = /* wgsl */ `
+struct Vertex {
+  @builtin(position) position: vec4<f32>,
+  @location(0) @interpolate(flat) ends: vec2<f32>,
+  @location(1) @interpolate(flat) sum: vec4<f32>,
+}
+/** A strip that reaches over all pixels the line touches, for \`ends\` in rows from the top. */
+fn strip(index: u32, ends: vec2<f32>, sum: vec4<f32>) -> Vertex {
+  let right = (index & 1u) == 1u;
+  let reach = 1.0 + abs(ends.y - ends.x) * 0.5 / uniforms.width;
+  let y = select(ends.x, ends.y, right) + select(reach, -reach, index < 2u);
+  return Vertex(vec4<f32>(select(-1.0, 1.0, right), 1.0 - 2.0 * y / uniforms.height, 0.0, 1.0), ends, sum * uniforms.scale);
+}
+@fragment
+fn fragmentMain(input: Vertex) -> @location(0) vec4<f32> {
+  let steep = max(1.0, abs(input.ends.y - input.ends.x) / uniforms.width);
+  let steps = i32(ceil(steep));
+  var share = 0.0;
+  for (var i = 0; i < steps; i++) {
+    let t = (input.position.x - 0.5 + (f32(i) + 0.5) / f32(steps)) / uniforms.width;
+    let width = max(t, 1.0 - t);
+    let start = mix(input.ends.x, input.ends.y, t) - input.position.y - width * 0.5;
+    share += max(0.0, min(start + width, 0.5) - max(start, -0.5)) / width;
+  }
+  return input.sum * share * steep / f32(steps);
+}
+`;
+
+/** Shares of the lines of each cell in the list. */
+export const LINE_HEAVY_SHARES_SHADER = /* wgsl */ `
+struct Uniforms { scale: f32, height: f32, entries: u32, width: f32 }
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var<storage, read> heavy: array<u32>;
+@group(0) @binding(2) var<storage, read> rows: array<u32>;
+@vertex
+fn vertexMain(@builtin(vertex_index) index: u32, @builtin(instance_index) line: u32) -> Vertex {
+  let at = 4u + line * 5u;
+  let cell = heavy[at];
+  let ends = vec2<f32>(vec2<u32>(rows[cell % uniforms.entries], rows[uniforms.entries + cell / uniforms.entries])) + 0.5;
+  return strip(index, ends, vec4<f32>(vec4<u32>(heavy[at + 1u], heavy[at + 2u], heavy[at + 3u], heavy[at + 4u])));
+}
+${SHARES}`;
+
+/** Shares of lines that are drawn one by one. */
+export const LINE_SHARES_SHADER = /* wgsl */ `
+struct Uniforms { scale: f32, height: f32, entries: u32, width: f32 }
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@vertex
+fn vertexMain(@builtin(vertex_index) index: u32, @location(0) ends: vec2<f32>, @location(1) color: vec4<f32>) -> Vertex {
+  return strip(index, ends * uniforms.height, vec4<f32>(color.rgb * color.a, color.a));
+}
+${SHARES}`;
+
+/** Takes the numbers of lines from one picture and their mean colors from the shares. */
+export const LINE_MEANS_SHADER = /* wgsl */ `${FULLSCREEN}
+@group(0) @binding(0) var lines: texture_2d<f32>;
+@group(0) @binding(1) var shares: texture_2d<f32>;
+@fragment
+fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+  let line = textureLoad(lines, vec2<i32>(position.xy), 0);
+  let share = textureLoad(shares, vec2<i32>(position.xy), 0);
+  return select(line, vec4<f32>(share.rgb * (line.a / share.a), line.a), share.a > 0.0);
 }
 `;
 

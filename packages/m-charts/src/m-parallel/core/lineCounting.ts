@@ -1,3 +1,4 @@
+import { mixBits } from '../../plot-engine/core/mixBits.js';
 import type { ParallelBuffers } from './buffers.js';
 import type { KeptLineCounts } from './keptLineCounts.js';
 import {
@@ -229,6 +230,35 @@ export function normalizeLineRows(buffers: ParallelBuffers, rows: Uint32Array): 
     for (; set !== 0; set &= set - 1) result[count++] = word * 32 + 31 - Math.clz32(set & -set);
   }
   return result.subarray(0, count);
+}
+
+/** At most `limit` visible rows of a layer, one from each of as many stretches of equal length. */
+export function sampleLineRows(layer: LineRows, limit: number): LineRows {
+  const { activeMask, recordCount } = layer.buffers;
+  const total = layer.rows?.length ?? countActiveRows(activeMask, recordCount);
+  const rows = new Uint32Array(Math.min(limit, total));
+  let position = -1;
+  let word = -1;
+  let bits = 0;
+  let before = 0;
+  let after = 0;
+  for (let index = 0; index < rows.length; index++) {
+    // At another place in every stretch, as the rows of a few devices can follow each other in turn.
+    position = Math.max(position + 1, Math.floor((index + mixBits(index) / 2 ** 32) / rows.length * total));
+    if (layer.rows !== undefined || activeMask === undefined) {
+      rows[index] = layer.rows?.[position] ?? position;
+      continue;
+    }
+    while (after <= position) {
+      before = after;
+      bits = activeMask[++word]! | 0;
+      after += countBits(bits);
+    }
+    let rest = bits;
+    for (let skip = position - before; skip > 0; skip--) rest &= rest - 1;
+    rows[index] = word * 32 + 31 - Math.clz32(rest & -rest);
+  }
+  return { ...layer, count: rows.length, rows };
 }
 
 /** Rows a mask of `recordCount` bits leaves visible. */

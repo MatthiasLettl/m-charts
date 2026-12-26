@@ -21,6 +21,11 @@ import {
  * The first half of the columns has slopes up to one along `b`, the second
  * half along `a`. Every cell adds to exactly one row per column, so no line
  * gets lost or counts twice.
+ *
+ * With colors, a second picture adds up the share of every line in each pixel
+ * that it touches. It tells the mean color, and the first one the number of
+ * lines. Where two sets of lines cross, the numbers round at different places,
+ * so their means would draw rings that are not in the data.
  */
 export const LINE_BLOCK_1 = 8;
 export const LINE_BLOCK_2 = 64;

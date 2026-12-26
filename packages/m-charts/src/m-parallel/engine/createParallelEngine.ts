@@ -150,6 +150,8 @@ export function createParallelEngine(
   let hasAppliedPreselectedVisual = false;
   let hasAppliedSelectedVisual = false;
   let selectionRequestSequence = 0;
+  /** The last request that a renderer has not answered yet. */
+  let openSelectionRequest: number | null = null;
   let axisViewports = cloneAxisViewports(optionsState.axisViewports);
   let axisViewportPreviewOrigin: ParallelAxisViewports | null = null;
   // The committed brushes while a gesture previews other ones.
@@ -411,9 +413,11 @@ export function createParallelEngine(
       selectionBrushIntervals,
     );
     if (selectionResult instanceof Promise) {
+      openSelectionRequest = requestSequence;
       void selectionResult.then(
         (result) => {
           if (disposed || requestSequence !== selectionRequestSequence) return;
+          openSelectionRequest = null;
           commitSelectionResult(
             result,
             selectionBrushIntervals,
@@ -424,6 +428,7 @@ export function createParallelEngine(
         },
         (error: unknown) => {
           if (disposed || requestSequence !== selectionRequestSequence) return;
+          openSelectionRequest = null;
           handleSetupError(error, 'Parallel selection failed.');
         },
       );
@@ -865,8 +870,18 @@ export function createParallelEngine(
     }
   }
 
+  /** Rows of an app replace those of a brush that a renderer is still looking for. */
+  function setSelectedRows(source: NonNullable<ParallelFastBrushCommandOptions['source']>, explicit = false): void {
+    const isSelecting = openSelectionRequest === selectionRequestSequence;
+    selectionRequestSequence += 1;
+    emitProgrammaticSelectionChange(optionsState.selectedSourceIndices, source, explicit);
+    if (isSelecting) applySelectedVisual();
+    else scheduleSelectedVisualUpdate();
+  }
+
   function applySelectedVisual(): void {
-    if (renderer === null) {
+    // The rows of a brush come with its picture.
+    if (renderer === null || openSelectionRequest === selectionRequestSequence) {
       return;
     }
     if (
@@ -1118,10 +1133,10 @@ export function createParallelEngine(
           if (disposed || renderer === null) return;
           try {
             createHoverRenderer();
+            scheduleRender();
           } catch (error) {
             handleSetupError(error, 'Unknown parallel-fast hover renderer setup error.');
           }
-          scheduleRender();
         },
       }),
     );
@@ -1317,8 +1332,7 @@ export function createParallelEngine(
       }
       cancelScheduledSelectedVisualUpdate();
       optionsState = { ...optionsState, selectedSourceIndices: sourceIndices };
-      emitProgrammaticSelectionChange(sourceIndices, options?.source ?? 'command', true);
-      scheduleSelectedVisualUpdate();
+      setSelectedRows(options?.source ?? 'command', true);
     },
     updateLineOpacityScale(lineOpacityScale) {
       if (disposed || renderer === null) {
@@ -1527,11 +1541,15 @@ export function createParallelEngine(
       }
       if (partialOptions.selectedSourceIndices !== undefined) {
         cancelScheduledSelectedVisualUpdate();
-        emitProgrammaticSelectionChange(
-          optionsState.selectedSourceIndices,
-          'command',
-        );
-        scheduleSelectedVisualUpdate();
+        if (partialOptions.brushIntervals === undefined) {
+          setSelectedRows('command');
+        } else {
+          emitProgrammaticSelectionChange(
+            optionsState.selectedSourceIndices,
+            'command',
+          );
+          scheduleSelectedVisualUpdate();
+        }
       }
     },
     use(binding: ParallelFastBinding): Disposable {

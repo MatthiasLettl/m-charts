@@ -739,6 +739,74 @@ const document = installDomGlobals();
   pendingPlot.dispose();
 }
 
+// A canvas for hovered lines that does not come back is an error, not a ready chart.
+{
+  let isBroken = false;
+  const plot = createParallelFastPlot(new FakeElement(document) as unknown as HTMLElement, {
+    buffers: createBuffers(),
+    hoverRendererFactory: () => {
+      if (isBroken) throw new Error('no context');
+      return new MockHoverRenderer();
+    },
+    rendererFactory: () => new MockRenderer(),
+  });
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 5));
+  const states: (string | undefined)[] = [];
+  plot.on('metrics', ({ rendererState }) => states.push(rendererState));
+  isBroken = true;
+  plot.commands.getHoverCanvas().dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+  plot.commands.getHoverCanvas().dispatchEvent(new Event('webglcontextrestored'));
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 5));
+  assert.equal(plot.commands.getRenderSnapshot().renderState, 'error');
+  assert.ok(!states.includes('ready'));
+  plot.dispose();
+}
+
+// Rows that an app selects replace those of a brush that a renderer is still looking for, in the state and in the picture.
+{
+  for (const select of ['command', 'option', 'both'] as const) {
+    const renderer = new class extends MockRenderer {
+      finish: (() => void) | null = null;
+      shown: number[] | null = null;
+      private selection = 0;
+
+      selectByBrushes(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals): Promise<ParallelBrushSelectionResult> {
+        const request = ++this.selection;
+        return new Promise((resolve) => {
+          this.finish = () => {
+            const result = selectParallelRecordIdsByBrushes(buffers, brushIntervals);
+            if (request === this.selection) this.shown = [...result.sourceIndices];
+            resolve(result);
+          };
+        });
+      }
+
+      override updateSelectedSourceIndices(buffers: ParallelBuffers, sourceIndices: Uint32Array) {
+        this.selection++;
+        this.shown = [...sourceIndices];
+        return super.updateSelectedSourceIndices(buffers, sourceIndices);
+      }
+    }();
+    const plot = createParallelEngine(new FakeElement(document) as unknown as HTMLElement, { buffers: createBuffers(), selectedVisualUpdateDelayMs: 0 }, {
+      hoverRendererFactory: () => new MockHoverRenderer(), rendererFactory: () => renderer,
+    });
+    const brushIntervals = { a: { max: 2.5, min: 1.5 } };
+    const selectedSourceIndices = Uint32Array.of(0, 2);
+    if (select === 'both') plot.update({ brushIntervals, selectedSourceIndices });
+    else {
+      plot.commands.commitBrushIntervals(brushIntervals);
+      if (select === 'command') plot.commands.setSelectedSourceIndices(selectedSourceIndices);
+      else plot.update({ selectedSourceIndices });
+    }
+    renderer.finish!();
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+    // The brush counts when both come at once, as with a renderer that selects right away.
+    const expected = select === 'both' ? [1] : [0, 2];
+    assert.deepEqual([renderer.shown, [...plot.commands.getStateSnapshot().selectedSourceIndices]], [expected, expected], select);
+    plot.dispose();
+  }
+}
+
 {
   const initialHost = new FakeElement(document);
   initialHost.setRect(320, 180);

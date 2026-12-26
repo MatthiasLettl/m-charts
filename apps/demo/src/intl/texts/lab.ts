@@ -21,7 +21,6 @@ export const getLabTexts = createTexts({
   'less than {$value}': 'weniger als {$value}',
   'Points processed': 'Verarbeitete Punkte',
   'Of these drawn': 'Davon gezeichnet',
-  'all': 'alle',
   'all, except hidden ones': 'alle, außer verdeckten',
   'One picture in 20 took longer than': 'Eins von 20 Bildern dauerte länger als',
   'JavaScript per picture': 'JavaScript pro Bild',
