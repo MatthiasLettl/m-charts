@@ -5,9 +5,10 @@ import {
   createClientDataView, type ClientDataField, type ClientDataSet,
   type ClientDataView, type ClientDataViewEvaluation, type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
-import { composeClientRowColors } from '../../client-data-view/core/chartProjection.js';
+import { composeClientRowColors, createClientRowPainting } from '../../client-data-view/core/chartProjection.js';
 import type { ParallelBuffers, ParallelRawValuesByAxis } from './buffers.js';
 import { boundParallelBuffers } from './keptLineCounts.js';
+import { createPaintedStyles } from './paintedStyles.js';
 
 export interface ParallelClientViewBinding {
   readonly view: ClientDataView;
@@ -96,8 +97,11 @@ export function evaluateParallelClientView(
     if (evaluation.styles.color === undefined && evaluation.styles.opacity === undefined) {
       styleBuffers = sourceStyleMode === 'preserve' ? source.styleBuffers : undefined;
     } else {
-      const color = composeClientRowColors(evaluation, sourceStyleMode === 'preserve', source.styleBuffers?.color, false, defaultColor, source.styleBuffers?.opacity);
-      styleBuffers = color === undefined ? undefined : { color, colorFormat: 'rgba8', opacity: new Float32Array(0), styledRecordCount: source.recordCount };
+      const colorArgs = [evaluation, sourceStyleMode === 'preserve', source.styleBuffers?.color, false, defaultColor, source.styleBuffers?.opacity] as const;
+      const painting = createClientRowPainting(...colorArgs, true);
+      styleBuffers = painting === null ? undefined : createPaintedStyles(painting, source.recordCount);
+      const color = styleBuffers === undefined ? composeClientRowColors(...colorArgs) : undefined;
+      if (color !== undefined) styleBuffers = { color, colorFormat: 'rgba8', opacity: new Float32Array(0), styledRecordCount: source.recordCount };
     }
   }
   const result = extendEvaluation(evaluation, { sourceStyleMode, buffers: { ...coordinates, activeMask: evaluation.activeMask, styleBuffers,

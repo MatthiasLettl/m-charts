@@ -10,7 +10,7 @@ import { chromium, firefox, webkit } from '@playwright/test';
  *   pnpm benchmark:operations --charts scatter --modes heatmap,bubble --rows 100000000
  *
  * `--shared` puts the columns into shared memory on a page that is isolated from other origins, so that all cores can test rows.
- * `doneMs` is the time until the last picture, `blockedMs` the longest time in which the page did not answer.
+ * `firstMs` is the time until the first picture, `doneMs` until the last one, `blockedMs` the longest time in which the page did not answer.
  */
 const list = (name: string, fallback: string) => {
   const index = process.argv.indexOf(`--${name}`);

@@ -25,24 +25,40 @@ struct Uniforms {
   countB: u32,
   columnA: u32,
   columnB: u32,
-  axisCount: u32,
+  /** Distance between the values of two rows. The columns are where their first rows are. */
+  rowStep: u32,
+  /** How many rows to go through, or words of the masks for changed rows. */
   rows: u32,
-  /** First row within the page, or place of the first one in the list of changed rows. */
+  /** The first one within the page, or the first word. */
   start: u32,
   masked: u32,
   colorShift: u32,
   /** Number of the first row of the page. */
   firstRow: u32,
+  /** Where the values are that the palette has colors for, as for the axes. Without a step, each row has a color itself. */
+  colorColumn: u32,
+  colorStep: u32,
+  /** All rows of the page. */
+  pageRows: u32,
 }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read> values: array<u32>;
 @group(0) @binding(2) var<storage, read> mask: array<u32>;
 @group(0) @binding(3) var<storage, read_write> table: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read> colors: array<u32>;
+@group(0) @binding(5) var<storage, read> palette: array<u32>;
+/** The rows that the table has already. */
+@group(0) @binding(6) var<storage, read> before: array<u32>;
 override CHANNELS: u32 = 1u;
 
+fn colorOf(row: u32) -> u32 {
+  if (uniforms.colorStep == 0u) { return colors[row]; }
+  let index = row * uniforms.colorStep + uniforms.colorColumn;
+  return palette[(colors[index >> 1u] >> ((index & 1u) * 16u)) & 65535u];
+}
+
 fn entry(row: u32, column: u32, axis: Axis, count: u32) -> u32 {
-  let index = row * uniforms.axisCount + column;
+  let index = row * uniforms.rowStep + column;
   let value = (values[index >> 1u] >> ((index & 1u) * 16u)) & 65535u;
   if (value == 65535u) { return 1u; }
   let position = f32(value) * axis.scale + axis.offset;
@@ -59,7 +75,7 @@ fn addLine(row: u32, step: u32) {
     atomicAdd(&table[cell], step);
     return;
   }
-  let color = colors[row];
+  let color = colorOf(row);
   let alpha = color >> 24u;
   if (alpha == 0u) { return; }
   let shift = 16u + uniforms.colorShift;
@@ -82,13 +98,19 @@ fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
   addLine(row, 1u);
 }
 
-/** Goes through rows of a page that a brush has changed. The highest bit marks rows to take away. */
+/** Goes through the rows that only one of two masks has. */
 @compute @workgroup_size(256)
 fn change(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
   let index = group.x * 256u + local;
   if (index >= uniforms.rows) { return; }
-  let row = mask[uniforms.start + index];
-  addLine(row & 0x7fffffffu, select(1u, 0xffffffffu, (row >> 31u) == 1u));
+  let word = uniforms.start + index;
+  let now = mask[word];
+  for (var changed = now ^ before[word]; changed != 0u; changed &= changed - 1u) {
+    let bit = firstTrailingBit(changed);
+    let row = word * 32u + bit - uniforms.firstRow;
+    // A page can start or end within a word.
+    if (row < uniforms.pageRows) { addLine(row, select(0xffffffffu, 1u, ((now >> bit) & 1u) == 1u)); }
+  }
 }
 `;
 

@@ -1,6 +1,6 @@
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
-import { BrushSelection } from '../../m-parallel/core/brushSelection.js';
+import { BrushSelection, getMarkedRows } from '../../m-parallel/core/brushSelection.js';
 import {
   normalizeParallelBrushIntervals,
   type ParallelAxisViewports,
@@ -26,10 +26,11 @@ import {
   resolveParallelRepresentativeRecordCount,
 } from '../../m-parallel/core/density.js';
 import { inspectParallelColumns, type ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
-import { countActiveRows, normalizeLineRows, type LineRows } from '../../m-parallel/core/lineCounting.js';
+import { countActiveRows, createMarkedLayer, type LineRows } from '../../m-parallel/core/lineCounting.js';
 import { createLineComposite } from '../../m-parallel/core/lineDrawing.js';
 import { ParallelLineField } from '../../m-parallel/core/lineField.js';
 import { LineFieldLoop } from '../../m-parallel/core/lineFieldLoop.js';
+import { hasSameRows, MarkedRows } from '../../m-parallel/core/markedRows.js';
 import type { ParallelFastRendererLike } from '../../m-parallel/engine/index.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
@@ -84,7 +85,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private gpu: Gpu | null = null;
   private readonly hits = new WeakMap<Uint32Array, { gpu: Gpu; preparedVersion?: number; version: number }>();
   private lineOpacityScale: number;
-  private requestedBuffers: ParallelBuffers | null = null;
+  private readonly marked: (MarkedRows | null)[] = [null, null, null];
+  private requested: { buffers: ParallelBuffers; selected?: MarkedRows } | null = null;
   private readonly rows: (LineRows | null)[] = [null, null, null];
   private rowsVersion = 0;
   private selection = 0;
@@ -193,20 +195,20 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
 
   getClientViewStatus() {
     return {
-      pending: this.requestedBuffers !== null, sourceBufferBuildCount: this.sourceBuilds, sourceUploadBytes: 0,
+      pending: this.requested !== null, sourceBufferBuildCount: this.sourceBuilds, sourceUploadBytes: 0,
       totalSourceUploadBytes: this.sourceUploadBytes, viewUploadBytes: this.clientViewUploadBytes,
     };
   }
 
   /** Shows other values, colors or visible rows of the same data. */
-  updateClientViewBuffers(buffers: ParallelBuffers): Promise<void> {
+  updateClientViewBuffers(buffers: ParallelBuffers, selected?: MarkedRows): Promise<void> {
     if (buffers.recordCount !== this.buffers.recordCount || buffers.axisOrder !== this.buffers.axisOrder) {
       return Promise.reject(new TypeError('Client views must retain the source row count and axes.'));
     }
-    this.requestedBuffers = buffers;
+    this.requested = { buffers, selected };
     this.clientUpdate ??= this.applyClientViews().finally(() => {
       this.clientUpdate = null;
-      this.requestedBuffers = null;
+      this.requested = null;
     });
     return this.clientUpdate;
   }
@@ -253,20 +255,25 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   updatePreselectedSourceIndices(_buffers: ParallelBuffers, indices: Uint32Array): void {
-    this.setMarkedRows(1, indices);
+    this.setMarkedRows(1, MarkedRows.list(indices));
   }
 
   updateSelectedSourceIndices(_buffers: ParallelBuffers, indices: Uint32Array): ParallelWebgl2SelectedUpdateMetrics {
+    return this.updateSelectedRows(MarkedRows.list(indices));
+  }
+
+  /** @internal The same for rows that nobody has to list. */
+  updateSelectedRows(marked: MarkedRows): ParallelWebgl2SelectedUpdateMetrics {
     const startedAt = performance.now();
     this.selection++;
     this.updateBrushState();
-    this.setMarkedRows(2, indices);
-    this.diagnostics = { ...this.diagnostics, selectedCount: indices.length };
+    this.setMarkedRows(2, marked);
+    this.diagnostics = { ...this.diagnostics, selectedCount: marked.count };
     const updateMs = performance.now() - startedAt;
-    const segments = indices.length * Math.max(0, this.buffers.axisCount - 1);
+    const segments = marked.count * Math.max(0, this.buffers.axisCount - 1);
     return {
       bufferCreationMs: 0, gpuUploadMs: 0, maskBuildMs: updateMs, maskGpuUploadMs: 0,
-      selectedLineAlpha: PARALLEL_DENSITY_SELECTED_ALPHA, selectedRecordCount: indices.length,
+      selectedLineAlpha: PARALLEL_DENSITY_SELECTED_ALPHA, selectedRecordCount: marked.count,
       selectedSegmentCount: segments, selectedVertexCount: segments * 2, updateMs,
     };
   }
@@ -306,7 +313,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       result = selection.result;
     }
     if (isLatest()) {
-      this.setMarkedRows(2, result.sourceIndices);
+      this.setMarkedRows(2, getMarkedRows(result));
       this.diagnostics = { ...this.diagnostics, selectedCount: result.selectedCount };
     }
     return result;
@@ -336,7 +343,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     const { gpu } = this;
     if (hit === undefined || gpu === null || hit.gpu !== gpu || hit.version !== this.version) return false;
     gpu.inspection.drawGroup(
-      canvas, gpu.pages.pages, this.buffers.recordCount, this.buffers.axisCount, sourceIndices, hit.preparedVersion, color);
+      canvas, gpu.pages.pages, gpu.images.rowMask(this.rows[0]!), this.buffers.recordCount, this.buffers.axisCount, sourceIndices, hit.preparedVersion, color);
     return true;
   }
 
@@ -425,8 +432,9 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private async applyClientViews(): Promise<void> {
     await this.interactive;
     // Only the latest view matters when they come faster than pictures.
-    while (!this.disposed && this.requestedBuffers !== null) {
-      const next = this.requestedBuffers;
+    while (!this.disposed && this.requested !== null) {
+      const { requested } = this;
+      const { buffers: next, selected } = requested;
       const { gpu } = this;
       const before = gpu?.pages.uploadBytes ?? 0;
       const { rawValuesByAxis } = this.buffers;
@@ -434,13 +442,14 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       this.buffers = next;
       if (rawValuesByAxis !== next.rawValuesByAxis) this.updateWasmSelection();
       gpu?.pages.update(next);
+      if (selected !== undefined) this.marked[2] = selected;
       this.updateRows();
       this.diagnostics = { ...this.diagnostics, styleMode: styleModeOf(next) };
       gpu?.loop.refresh();
       await gpu?.pages.loading;
       await this.settle();
       this.clientViewUploadBytes = (gpu?.pages.uploadBytes ?? 0) - before;
-      if (this.requestedBuffers === next) return;
+      if (this.requested === requested) return;
     }
   }
 
@@ -466,33 +475,27 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     this.setRows(0, {
       buffers, count: countActiveRows(buffers.activeMask, buffers.recordCount), styled: buffers.styleBuffers !== undefined, version: 0,
     });
-    for (const layer of [1, 2]) {
-      const rows = this.rows[layer]?.rows;
-      if (rows !== undefined) this.setRows(layer, this.markedRows(rows));
-    }
+    for (const layer of [1, 2]) if (this.marked[layer] !== null) this.markLayer(layer);
     this.gpu?.field.setAxes(buffers, this.viewports);
   }
 
-  private setMarkedRows(layer: number, indices: Uint32Array): void {
-    const { buffers } = this;
-    const previous = this.rows[layer];
-    if (previous?.rows !== undefined && indices !== previous.rows && continues(indices, previous.rows)) {
-      this.setRows(layer, { ...previous, buffers, count: indices.length, rows: indices, series: previous.series ?? {} });
-    } else {
-      const rows = this.markedRows(indices);
-      if (!sameRows(previous?.rows, rows?.rows)) this.setRows(layer, rows);
+  private setMarkedRows(layer: number, marked: MarkedRows): void {
+    const previous = this.marked[layer]!;
+    if (!hasSameRows(previous, marked)) {
+      this.marked[layer] = marked;
+      this.markLayer(layer, continues(marked, previous) ? this.rows[layer]?.series ?? {} : undefined);
     }
     this.gpu?.loop.refresh();
   }
 
-  private markedRows(indices: Uint32Array): LineRows | null {
-    const { buffers } = this;
-    const rows = normalizeLineRows(buffers, indices);
-    return rows.length === 0 ? null : { buffers, count: rows.length, rows, styled: false, version: 0 };
+  /** `series` is for rows that a stream adds to the ones before. */
+  private markLayer(layer: number, series?: object): void {
+    const rows = createMarkedLayer(this.buffers, this.marked[layer]!);
+    this.setRows(layer, rows && { ...rows, series, version: 0 });
   }
 
   private setRows(layer: number, rows: LineRows | null): void {
-    this.rows[layer] = rows === null ? null : { ...rows, version: ++this.rowsVersion };
+    this.rows[layer] = rows === null ? null : { ...rows, layer, version: ++this.rowsVersion };
     this.gpu?.field.setLayer(layer, this.rows[layer]!);
   }
 
@@ -524,7 +527,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     if (buffers.axisCount < 2 || query.plotWidthPx <= 0 || query.plotHeightPx <= 0) return null;
     const pairRange = resolveParallelWebgpuHoverPairRange(buffers.axisCount, query.axisPosition, query.maxDistancePx, query.plotWidthPx);
     this.writeAxes(gpu);
-    const hit = await gpu.inspection.find(gpu.pages.pages, buffers.recordCount, buffers.axisCount, query, pairRange, this.canvas);
+    const hit = await gpu.inspection.find(
+      gpu.pages.pages, gpu.images.rowMask(this.rows[0]!), buffers.recordCount, buffers.axisCount, query, pairRange, this.canvas);
     if (hit === null || this.version !== version) return null;
     const geometry = resolveParallelWebgpuInspectionGeometry(buffers, hit.sourceIndex, query, viewports, pairRange);
     if (geometry === null || geometry.distancePx > query.maxDistancePx) return null;
@@ -614,11 +618,4 @@ function styleModeOf({ styleBuffers }: ParallelBuffers): ParallelWebgpuDiagnosti
 
 function normalizeOpacityScale(value: number | undefined): number {
   return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : 1;
-}
-
-function sameRows(left: Uint32Array | undefined, right: Uint32Array | undefined): boolean {
-  if (left === right) return true;
-  if (left === undefined || right === undefined || left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return false;
-  return true;
 }
