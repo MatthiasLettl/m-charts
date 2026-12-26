@@ -1,6 +1,6 @@
 import { BLOCK_ROWS, createBlockReader, createRangeTest, createShapeSearch, runBlocks } from '../../client-data-view/core/columnScan.js';
 import { getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
-import { combineRowMasks, countRowMask, isKnownFullRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, isKnownFullRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { resolveRowId } from './sourceSelection.js';
@@ -95,8 +95,7 @@ export function estimateXySelectionCandidateCount(
 
   const { max, min } = limitRange(bounds.x);
   const rows = new Uint32Array(rowMaskLength(columns.x.length));
-  runBlocks(createRangeTest(createBlockReader(columns.x), min, max), 0, columns.x.length, rows);
-  return countRowMask(rows);
+  return runBlocks(createRangeTest(createBlockReader(columns.x), min, max), 0, columns.x.length, rows);
 }
 
 export function selectXySourceIndicesInPolygon(

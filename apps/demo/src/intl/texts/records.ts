@@ -47,6 +47,5 @@ export const recordsGerman = {
   'Selection cleared.': 'Auswahl aufgehoben.',
   'Unknown streaming error.': 'Unbekannter Fehler beim Streaming.',
   'Unknown plot startup error.': 'Unbekannter Fehler beim Start des Diagramms.',
-  'Unknown dataset generation error.': 'Unbekannter Fehler beim Erzeugen des Datensatzes.',
   'Loading renderer and plot data': 'Renderer und Daten werden geladen',
 } as const;

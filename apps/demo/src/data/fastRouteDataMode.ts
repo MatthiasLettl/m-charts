@@ -1,6 +1,5 @@
 export const FAST_ROUTE_TABLES_PARAM = 'tables';
 export const HISTOGRAM_BARS_DATASET_URL = '/data/histogram-bars-sample.json';
-export const MIXED_TABLE_FIXTURE_URL = '/data/mixed-table-fixture.json';
 
 export type FastRouteTableMode = 'single' | 'multi';
 

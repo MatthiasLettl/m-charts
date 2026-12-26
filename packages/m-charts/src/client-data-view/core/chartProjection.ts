@@ -23,7 +23,8 @@ export function composeClientRowColors(
     pixels.fill(swapBytes(uniform));
     return output;
   }
-  const painter = createClientRowPainter(evaluation, preserve, sourceColor, packed, fallback, sourceOpacity, true);
+  const painting = createClientRowPainting(evaluation, preserve, sourceColor, packed, fallback, sourceOpacity, true);
+  const painter = painting && createRowPainter(painting);
   if (painter !== null) {
     painter.paint(0, rowCount, pixels);
     return output;
@@ -61,17 +62,21 @@ export function createClientRowPainter(
   packed: boolean,
   fallback: readonly number[],
   sourceOpacity?: Float32Array,
-  /** Whether red comes first in memory, instead of 0xRRGGBBAA. */
-  isRedFirst = false,
 ): RowPainter | null {
   const painting = createClientRowPainting(evaluation, preserve, sourceColor, packed, fallback, sourceOpacity);
-  return painting && createRowPainter({ ...painting, isRedFirst });
+  return painting && createRowPainter(painting);
 }
 
-/** The steps of this painter. */
+/** Describes the same colors, for charts with kernels of their own. */
 export function createClientRowPainting(
-  evaluation: ClientDataViewEvaluation, preserve: boolean, sourceColor: ArrayLike<number> | undefined, packed: boolean,
-  fallback: readonly number[], sourceOpacity?: Float32Array,
+  evaluation: ClientDataViewEvaluation,
+  preserve: boolean,
+  sourceColor: ArrayLike<number> | undefined,
+  packed: boolean,
+  fallback: readonly number[],
+  sourceOpacity?: Float32Array,
+  /** Whether red comes first in memory, instead of 0xRRGGBBAA. */
+  isRedFirst = false,
 ): ClientRowPainting | null {
   const { color, opacity } = evaluation.styles;
   const source = preserve ? sourceColor : undefined;
@@ -81,7 +86,7 @@ export function createClientRowPainting(
   const paints = getStylePaints(color)?.map((paint) => opacity === undefined ? paint : fadePaint(paint, opacity.constant!));
   if (paints === undefined || paints.includes(null)) return null;
   const base = packColor(fallback, 0, fallback) >>> 0;
-  return { base: source ?? (opacity === undefined ? base : fadeColor(base, opacity.constant!)), paints: paints as readonly RowPaint[] };
+  return { base: source ?? (opacity === undefined ? base : fadeColor(base, opacity.constant!)), isRedFirst, paints: paints as readonly RowPaint[] };
 }
 
 export interface ClientRowPainting extends RowPainting {

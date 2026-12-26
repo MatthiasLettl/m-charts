@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { HistogramWebgpuAggregationProvider } from '../../packages/m-charts/src/m-histogram-webgpu/core/aggregation.ts';
 
+import { getPendingCounts, isEstimate } from '../../packages/m-charts/src/m-histogram/core/aggregation.ts';
 import { createHistogramPlot } from '../../packages/m-charts/src/m-histogram/engine/index.ts';
 import { createHistogramEngine } from '../../packages/m-charts/src/m-histogram/engine/createHistogramEngine.ts';
 import type {
@@ -1195,6 +1196,60 @@ for (const aggregationBackend of ['typescript', 'rust-wasm'] as const) {
     assert.equal(marked(), 0);
   }
   fitPlot.dispose();
+}
+
+// With millions of rows, a gesture draws an estimate at once and the counted bars soon after.
+{
+  const rowCount = (1 << 22) + 5;
+  const values = Float32Array.from({ length: rowCount }, (_, row) => (Math.imul(row, 0x9e3779b1) >>> 0) / 2 ** 32 * 10);
+  const drawn: MockRenderer[] = [];
+  const largeColumns = { ids: { length: rowCount } as unknown as HistogramColumns['ids'], valuesByParameter: { v: values } };
+  const largeSpec = { mode: 'histogram', parameters: [{ domain: { max: 10, min: 0 }, key: 'v', kind: 'numeric', label: 'V' }], subplots: [{ id: 'v', label: 'V', parameterKey: 'v' }] } as const;
+  const largePlot = createHistogramPlot(host as unknown as HTMLElement, {
+    columns: largeColumns, rendererFactory: (options) => { drawn.push(new MockRenderer(options)); return drawn.at(-1)!; }, spec: largeSpec,
+  });
+  const { commands } = largePlot;
+  const updates = () => drawn[0]!.updates.filter(({ aggregation }) => aggregation !== undefined);
+  const settle = async () => { while (getPendingCounts(commands.getStateSnapshot().aggregation) !== null) await new Promise((resolve) => setTimeout(resolve, 5)); };
+  const layoutReasons: string[] = [];
+  largePlot.on('layoutchange', ({ reason }) => layoutReasons.push(reason));
+  const { y } = commands.getStateSnapshot().viewport.subplotById.v!;
+  for (const x of [{ max: 6, min: 2 }, { max: 5, min: 3 }]) {
+    const count = updates().length;
+    commands.setViewport({ subplotById: { v: { x, y } } });
+    assert.equal(updates().length, count + 1);
+    assert.ok(isEstimate(updates().at(-1)!.aggregation!));
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(updates().length, count + 2);
+    const bins = updates().at(-1)!.aggregation!.subplots[0]!.bins;
+    assert.ok(!isEstimate(updates().at(-1)!.aggregation!));
+    const expected = buildHistogramAggregation(largeColumns, { plotSpec: largeSpec, viewport: { subplotById: { v: { x, y } } } }).subplots[0]!.bins;
+    assert.deepEqual(bins.map(({ totalCount }) => totalCount), expected.map(({ totalCount }) => totalCount));
+  }
+  // Selected bars are known at once, and their rows only when something reads them.
+  const selection = commands.selectBins({ binIndices: [1, 2], subplotId: 'v' })!;
+  const { bins } = updates().at(-1)!.aggregation!.subplots[0]!;
+  assert.deepEqual(bins.map(({ selectedCount }, bin) => selectedCount === (bin === 1 || bin === 2 ? bins[bin]!.totalCount : 0)), bins.map(() => true));
+  assert.equal(selection.selectedSourceCount, bins[1]!.totalCount + bins[2]!.totalCount);
+  assert.equal(selection.sourceIndices.length, selection.selectedSourceCount);
+  // Wider bars change the axis of counts, which is estimated as well. The axes follow twice.
+  layoutReasons.length = 0;
+  commands.setBinSizes({ binSizes: [{ binSize: 0.5, mode: 'continuous', parameterKey: 'v', subplotId: 'v' }] });
+  const estimated = updates().at(-1)!.viewport!.subplotById.v!.y.max;
+  assert.ok(isEstimate(updates().at(-1)!.aggregation!));
+  await settle();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const exact = updates().at(-1)!.viewport!.subplotById.v!.y.max;
+  assert.ok(Math.abs(estimated / exact - 1) < 0.05);
+  assert.equal(commands.getStateSnapshot().viewport.subplotById.v!.y.max, exact);
+  assert.deepEqual(new Set(layoutReasons), new Set(['binsizes']));
+  // A chart that is gone draws nothing more.
+  commands.setViewport({ subplotById: { v: { x: { max: 4, min: 3 }, y } } });
+  const count = updates().length;
+  largePlot.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(updates().length, count);
 }
 
 console.log('histogram-fast engine tests passed');

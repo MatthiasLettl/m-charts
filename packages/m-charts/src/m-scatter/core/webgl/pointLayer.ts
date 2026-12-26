@@ -384,18 +384,36 @@ export class ScatterWebglPoints {
 
   /** Adds the rows from `start` on. Returns the uploaded bytes. */
   append(columns: FastScatterPointColumns, start: number, capacity: number): number {
-    const isGrown = capacity > this.capacity;
-    this.capacity = Math.max(capacity, this.capacity);
-    // A larger buffer has to be filled again.
-    const from = isGrown ? 0 : start;
+    if (capacity > this.capacity) this.grow(start, capacity);
     const write = (column: Column, values: FastScatterPointColumns['x']) => {
       column.origin ??= scatterColumnOrigin(values.subarray(start));
       column.values = values;
-      return runNow(this.writeValues(column, values, from, values.length));
+      return runNow(this.writeValues(column, values, start, values.length));
     };
     let bytes = write(this.x, columns.x);
     for (const column of this.getPlotColumns()) bytes += write(column, columns.y[column.yKey]!);
-    return bytes + this.setStyles(columns, from);
+    return bytes + this.setStyles(columns, start);
+  }
+
+  /** Makes room for more rows. The first `count` ones move within the graphics memory. */
+  private grow(count: number, capacity: number): void {
+    const { gl } = this;
+    this.capacity = capacity;
+    const enlarge = (previous: WebGLBuffer): WebGLBuffer => {
+      const buffer = gl.createBuffer();
+      gl.bindBuffer(gl.COPY_READ_BUFFER, previous);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, capacity * 4, gl.DYNAMIC_DRAW);
+      gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.ARRAY_BUFFER, 0, 0, count * 4);
+      gl.deleteBuffer(previous);
+      return buffer;
+    };
+    for (const column of [this.x, ...this.getPlotColumns()]) column.buffer = enlarge(column.buffer);
+    for (const name of ['colors', 'forms'] as const) {
+      const rows = this[name];
+      if (rows?.buffer && rows.lookup === undefined) this[name] = { ...rows, buffer: enlarge(rows.buffer) };
+    }
+    gl.bindBuffer(gl.COPY_READ_BUFFER, null);
   }
 
   /** Columns whose values are too coarse for a view of `size` pixels, and the origins that they need. */

@@ -1,6 +1,6 @@
 import { COVERAGE_BLOCK_ROWS, getCoverageLevels } from '../../plot-engine/core/coverage.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
-import { visitParts, type MapRowValues } from './buffers.js';
+import { visitParts } from './buffers.js';
 import type { MapFrame, MapImage, MapPart, MapPointPart } from './scene.js';
 import { MAP_UNIFORM_BYTES, writeMapUniforms } from './uniforms.js';
 
@@ -42,12 +42,15 @@ export interface PointImageBackend {
   endImage(): MapImage;
   /** Frees what only drawing needs. */
   releaseImageWork(): void;
-  uploadRows(source: MapRowValues, part: number): void;
+  /** Everything of the rows in one part, see `PART_ROWS`. */
+  uploadRows(source: MapPointPart, part: number): void;
   /** Resolves when the GPU is done with everything so far. */
   waitForGpu(): Promise<unknown>;
 }
 
 interface Group {
+  /** Everything but the order of the rows, by part. */
+  readonly contents: readonly (readonly unknown[])[];
   readonly from: number;
   /** For each part, without its rows. */
   readonly keys: readonly (readonly number[])[];
@@ -85,6 +88,10 @@ export class PointImages {
 
   constructor(private readonly backend: PointImageBackend, private readonly onReady: () => void) {}
 
+  get isWorking(): boolean {
+    return this.work !== null;
+  }
+
   /** Replaces samples with images of all rows, as far as they are ready. `isComplete` draws the missing ones at once. */
   apply(frame: SceneFrame, { isComplete, isPreview }: { readonly isComplete: boolean; readonly isPreview: boolean }): {
     readonly frame: MapFrame; readonly hasSamples: boolean;
@@ -97,8 +104,10 @@ export class PointImages {
     for (const group of (isPreview ? [] : findGroups(frame)).reverse()) {
       const { from, to } = group;
       // A stream adds rows in front of the ones that an image has.
-      let image = this.images.find((known) => getNewRuns(known.group, group) !== null);
-      const newRuns = image === undefined ? [] : getNewRuns(image.group, group)!;
+      let image = this.images.find((known) => getNewRuns(known.group, group) !== null) ??
+        // The same rows in another order look the same.
+        this.images.find(({ group: { contents } }) => contents.length === group.contents.length && contents.every((values, index) => equalValues(values, group.contents[index]!)));
+      const newRuns = (image && getNewRuns(image.group, group)) ?? [];
       let newParts = group.parts.flatMap((part, index) => (newRuns[index]?.length ? [{ ...part, runs: newRuns[index] }] : []));
       // Rows of the parts before the last one would be in front of the wrong ones.
       const isExact = image !== undefined && newRuns.slice(0, -1).every(({ length }) => length === 0);
@@ -156,9 +165,7 @@ export class PointImages {
     for (const step of createSteps(parts, getFirstRows(frame, parts), () => this.stepRows)) {
       for (const { part, runs } of step.draws) {
         for (const index of listParts(runs)) {
-          for (const values of [part.positions, part.looks, part.altitudes]) {
-            if (values !== null && 'write' in values) backend.uploadRows(values, index);
-          }
+          backend.uploadRows(part, index);
           if (performance.now() < endsAt) continue;
           await yieldToPage();
           if (this.work !== work) return;
@@ -241,10 +248,15 @@ function findGroups(frame: SceneFrame): Group[] {
     if (start < 0) continue;
     while (own.at(-1)!.allRuns === null) own.pop();
     const complete = own.slice(start).map((part) => (part.allRuns === null ? part : { ...part, allRuns: null, runs: part.allRuns, weight: 1 }));
-    groups.push({ from: from + start, keys: complete.map((part) => getKey(frame, part)), parts: complete, to: from + own.length });
+    const keys = complete.map((part) => getKey(frame, part));
+    groups.push({
+      contents: complete.map((part, index) => [...keys[index]!.slice(0, UNIFORM_WORDS), ...part.contents]), from: from + start, keys, parts: complete, to: from + own.length,
+    });
   }
   return groups;
 }
+
+const UNIFORM_WORDS = MAP_UNIFORM_BYTES / 4;
 
 /** Changes with everything that changes the image, except for the rows. */
 function getKey(frame: MapFrame, part: MapPointPart): number[] {
@@ -256,7 +268,7 @@ function getKey(frame: MapFrame, part: MapPointPart): number[] {
   ];
 }
 
-const equalValues = (left: readonly number[], right: readonly number[]): boolean =>
+const equalValues = (left: readonly unknown[], right: readonly unknown[]): boolean =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
 /** For each part the rows in front of the ones of an earlier group. Null when anything else is different. */

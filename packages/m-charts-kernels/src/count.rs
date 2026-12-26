@@ -41,8 +41,6 @@ pub struct Tally {
     first_values: *mut f64,
     first_rows: *mut u32,
     marked: *mut u32,
-    /// The row that the block starts with.
-    row: u32,
 }
 
 /// Four values.
@@ -142,16 +140,14 @@ pub struct Places {
     counts: *mut u32,
     first_rows: *mut u32,
     last_rows: *mut u32,
-    /// The row that the block starts with.
-    row: u32,
 }
 
-pub unsafe fn places(places: &Places, rows: usize, mask: &Mask, painted: &Painted) {
+pub unsafe fn places(places: &Places, first_row: u32, rows: usize, mask: &Mask, painted: &Painted) {
     let mut add = |row: usize| unsafe {
         let place = painted[row] as usize;
         let count = *places.counts.add(place);
         *places.counts.add(place) = count + 1;
-        let row = places.row + row as u32;
+        let row = first_row + row as u32;
         if count < FIRST_ROWS {
             *places
                 .first_rows
@@ -314,6 +310,7 @@ pub unsafe fn tally(
     values: *const u8,
     kind: u32,
     tally: &Tally,
+    first_row: u32,
     rows: usize,
     mask: &Mask,
     marked: Option<&Mask>,
@@ -363,7 +360,11 @@ pub unsafe fn tally(
             let mut places = [u32x4_splat(0); 8];
             for (four, place) in places.iter_mut().enumerate() {
                 let cell = v128_load(found.as_ptr().cast::<v128>().add(four));
-                let class = v128_load(classes[start..].as_ptr().cast::<v128>().add(four));
+                // Rows after the last one still have the numbers of another painting.
+                let class = v128_and(
+                    v128_load(classes[start..].as_ptr().cast::<v128>().add(four)),
+                    spread4(bits >> (four * 4)),
+                );
                 *place = i32x4_add(i32x4_mul(cell, u32x4_splat(tally.classes)), class);
             }
             for lane in 0..32 {
@@ -378,7 +379,7 @@ pub unsafe fn tally(
                 // Colors stack in the order of their first value.
                 if value < *tally.first_values.add(place) {
                     *tally.first_values.add(place) = value;
-                    *tally.first_rows.add(place) = tally.row + row as u32;
+                    *tally.first_rows.add(place) = first_row + row as u32;
                 }
             }
         }

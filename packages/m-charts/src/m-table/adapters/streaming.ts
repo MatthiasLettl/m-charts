@@ -1,7 +1,9 @@
+import { GrowingColumn, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
+import { pumpStream } from '../../plot-engine/core/streamPump.js';
 import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
 import { createStreamingViewportController, type StreamingViewportController } from '../../plot-engine/core/streamingViewport.js';
 import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
-import { throwIfAborted, validateStreamCountHint, yieldToBrowser, type XyStreamProgress } from '../../xy-plot/engine/streaming.js';
+import { throwIfAborted, validateStreamCountHint, type XyStreamProgress } from '../../xy-plot/engine/streaming.js';
 import { getTableRowCount } from '../core/columns.js';
 import { equalTableViewports } from '../core/layout.js';
 import type { TableColumns, TableColumnValues, TablePlotSpec } from '../core/types.js';
@@ -92,7 +94,7 @@ export async function mountTableStream<T extends TablePlotInstance>(
   try {
     const first = await readBatch();
     if (first === null) throw new Error('A streamed table source ended before supplying a non-empty batch.');
-    storage = new TableStreamStorage(first, Math.max(getTableRowCount(first.columns), expectedCount ?? initialCapacity ?? 0));
+    storage = new TableStreamStorage(first, Math.max(getTableRowCount(first.columns), expectedCount ?? initialCapacity ?? 0), expectedCount !== undefined);
     storage.append(first);
     progress = getProgress();
     onStreamProgress?.(progress);
@@ -134,19 +136,25 @@ export async function mountTableStream<T extends TablePlotInstance>(
 
   const done = (async () => {
     try {
-      while (!abortController.signal.aborted) {
-        const batch = await readBatch();
-        if (batch === null) break;
-        storage.append(batch);
-        getTableInternals(plot).append(storage.getColumns());
-        if (isDisposed) break;
-        tracking.updateBounds(storage.rowCount);
-        progress = getProgress();
-        onStreamProgress?.(progress);
-        // Batches that are ready at once must not keep the page from painting.
-        await yieldToBrowser();
-      }
-      throwIfAborted(abortController.signal);
+      await pumpStream({
+        flush() {
+          if (isDisposed) return;
+          getTableInternals(plot).append(storage.getColumns());
+          if (!isDisposed) tracking.updateBounds(storage.rowCount);
+        },
+        iterator,
+        onStored() {
+          if (isDisposed) return;
+          progress = getProgress();
+          onStreamProgress?.(progress);
+        },
+        signal: abortController.signal,
+        store(batch) {
+          const count = getTableRowCount(batch.columns);
+          if (count > 0) storage.append(batch);
+          return count;
+        },
+      });
       progress = getProgress(true);
       onStreamProgress?.(progress);
     } finally {
@@ -191,27 +199,26 @@ export async function mountTableStream<T extends TablePlotInstance>(
   });
 }
 
-type StreamArray = Extract<TableColumnValues, ArrayBufferView>;
-type StreamValues = StreamArray | unknown[];
+type StreamValues = NumberColumn | unknown[];
 
-const isTyped = (values: unknown): values is StreamArray => ArrayBuffer.isView(values);
+const isTyped = (values: StreamValues): values is NumberColumn => ArrayBuffer.isView(values);
 
 /** Typed arrays with room for more rows. Other values are in arrays that grow by themselves. */
 class TableStreamStorage {
   capacity: number;
   rowCount = 0;
   private axisByColumn: TableColumns['axisByColumn'];
-  /** Values that every row has, by the name of the column and with the numbers per row. */
-  private readonly columns = new Map<string, { perRow: number; values: StreamValues }>();
+  /** Values that every row has, by the name of the column. */
+  private readonly columns = new Map<string, GrowingColumn | unknown[]>();
   /** Exact times by the name of the column, with empty texts for batches that only have encoded ones. */
   private readonly exactTimes = new Map<string, string[]>();
   private readonly colorFormat: TableColumns['colorFormat'];
 
-  constructor({ columns }: TableStreamBatch, capacity: number) {
+  constructor({ columns }: TableStreamBatch, capacity: number, isExpected: boolean) {
     this.capacity = capacity;
     this.colorFormat = columns.colorFormat;
     for (const [name, { perRow, values }] of listColumns(columns)) {
-      this.columns.set(name, { perRow, values: isTyped(values) ? allocate(values, capacity * perRow) : [] });
+      this.columns.set(name, isTyped(values) ? new GrowingColumn(values, capacity, { isExpected, width: perRow }) : []);
     }
   }
 
@@ -222,8 +229,7 @@ class TableStreamStorage {
     const batch = listColumns(columns);
     for (const name of new Set([...this.columns.keys(), ...batch.keys()])) {
       const [own, next] = [this.columns.get(name), batch.get(name)];
-      if (own === undefined || next === undefined || isTyped(own.values) !== isTyped(next.values) || own.perRow !== next.perRow ||
-        (isTyped(own.values) && own.values.constructor !== next.values.constructor)) {
+      if (next === undefined || !(own instanceof GrowingColumn ? own.accepts(next.values) && own.width === next.perRow : own && !isTyped(next.values))) {
         throw new Error(`Streamed table column "${name}" changed its storage between batches.`);
       }
       if (next.values.length !== count * next.perRow) {
@@ -237,17 +243,17 @@ class TableStreamStorage {
     for (const [key, axis] of Object.entries(columns.axisByColumn ?? {})) {
       // Its values belong to the rows of one batch.
       if (axis.kind === 'numeric' && axis.indexDisplay !== undefined) throw new Error(`Streamed table column "${key}" cannot use indexDisplay.`);
-      const values = this.columns.get(VALUE + key)?.values;
-      if (values === undefined || isSameEncoding(this.axisByColumn?.[key], axis)) continue;
+      const column = this.columns.get(VALUE + key);
+      if (column === undefined || isSameEncoding(this.axisByColumn?.[key], axis)) continue;
+      const values = column instanceof GrowingColumn ? column.view() : column;
       // The first time of a column can come late. Only numbers use an encoding.
       for (let row = 0; row < this.rowCount; row += 1) {
         if (typeof values[row] === 'number' && !Number.isNaN(values[row])) throw new Error(`Streamed table column "${key}" changed its encoding between batches.`);
       }
     }
-    this.reserve(this.rowCount + count);
-    for (const [name, { perRow, values }] of batch) {
-      const target = this.columns.get(name)!.values;
-      if (isTyped(target)) (target as Float64Array).set(values as Float64Array, this.rowCount * perRow);
+    for (const [name, { values }] of batch) {
+      const target = this.columns.get(name)!;
+      if (target instanceof GrowingColumn) target.append(values as NumberColumn);
       else for (let row = 0; row < count; row += 1) target.push(values[row]);
     }
     // A later batch can know more categories.
@@ -260,30 +266,20 @@ class TableStreamStorage {
       for (let row = 0; row < count; row += 1) times.push(axis.epochNsValues[row] ?? '');
     }
     this.rowCount += count;
+    while (this.capacity < this.rowCount) this.capacity *= 2;
   }
 
   getColumns(): TableColumns {
     const named: Record<string, unknown> = {};
     const values: Record<string, TableColumnValues> = {};
     for (const [name, column] of this.columns) {
-      const shown = isTyped(column.values) ? column.values.subarray(0, this.rowCount * column.perRow) : column.values;
+      const shown = column instanceof GrowingColumn ? column.view() : column;
       if (name.startsWith(VALUE)) values[name.slice(VALUE.length)] = shown as TableColumnValues;
       else named[name] = shown;
     }
     const axisByColumn = this.axisByColumn && Object.fromEntries(Object.entries(this.axisByColumn).map(([key, axis]) =>
       [key, axis.kind === 'datetime-ns' ? { ...axis, epochNsValues: this.exactTimes.get(key) ?? [] } : axis]));
     return { ...named, ...(axisByColumn && { axisByColumn }), colorFormat: this.colorFormat, rowCount: this.rowCount, values } as TableColumns;
-  }
-
-  private reserve(rowCount: number): void {
-    if (rowCount <= this.capacity) return;
-    while (this.capacity < rowCount) this.capacity *= 2;
-    for (const column of this.columns.values()) {
-      if (!isTyped(column.values)) continue;
-      const grown = allocate(column.values, this.capacity * column.perRow);
-      (grown as Float64Array).set(column.values as Float64Array);
-      column.values = grown;
-    }
   }
 }
 
@@ -316,5 +312,3 @@ function listColumns({ color, ids, opacity, recordIdentityBySourceIndex, values 
   add('recordIdentityBySourceIndex', recordIdentityBySourceIndex);
   return columns;
 }
-
-const allocate = (like: StreamArray, length: number): StreamArray => new (like.constructor as new (length: number) => StreamArray)(length);

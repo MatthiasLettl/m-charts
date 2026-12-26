@@ -9,42 +9,89 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32>
 }
 `;
 
+/** Brushes that a shader can look at, before and after a change together. */
+export const LINE_BRUSH_LIMIT = 32;
+
 /** Counts the rows of one page. The entries of a table are explained in `lineTables.ts`. */
 export const LINE_COUNT_SHADER = /* wgsl */ `
+const LINE_BRUSH_LIMIT = ${LINE_BRUSH_LIMIT};
+/** Where a page has the values of a column. */
+struct Column {
+  /** The bit where the first value starts, and the distance to the one of the next row. */
+  start: u32,
+  step: u32,
+  /** The bits of a value, and the value that stands for none. */
+  mask: u32,
+  missing: u32,
+}
 struct Axis {
-  /** Entry of a stored value: value * scale + offset. */
+  /** Entry of a stored value: (value - base) * scale + offset. */
   scale: f32,
   offset: f32,
   low: f32,
   high: f32,
+  column: Column,
 }
 struct Uniforms {
   a: Axis,
   b: Axis,
+  /** The values that the palette has colors for. Without a step, each row has a color itself. */
+  colors: Column,
   countA: u32,
   countB: u32,
-  columnA: u32,
-  columnB: u32,
-  axisCount: u32,
+  baseA: i32,
+  baseB: i32,
+  /** How many rows to go through, or words of 32 rows. */
   rows: u32,
+  /** The first one within the page, or the first word of the masks. */
   start: u32,
   masked: u32,
   colorShift: u32,
   /** Number of the first row of the page. */
   firstRow: u32,
+  /** All rows of the page that count. */
+  pageRows: u32,
+  /** Columns between the values of two rows, and rows between the ones of two columns. */
+  rowStep: u32,
+  columnStep: u32,
+}
+/** Brushes as ranges of stored values. The ones of an axis follow each other. */
+struct Brushes {
+  /** How many of them belong to the rows to count, and after them to the ones that the table has already. */
+  nowCount: u32,
+  beforeCount: u32,
+  /** Whether the table has rows already, and whether it has only those of a mask. */
+  hasBefore: u32,
+  beforeMasked: u32,
+  /** Bits of the columns before the axis and of its values, the first value with the last one above it, and whether another axis follows. */
+  ranges: array<vec4<u32>, LINE_BRUSH_LIMIT>,
 }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read> values: array<u32>;
 @group(0) @binding(2) var<storage, read> mask: array<u32>;
 @group(0) @binding(3) var<storage, read_write> table: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read> colors: array<u32>;
+@group(0) @binding(5) var<storage, read> palette: array<u32>;
+/** The rows that the table has already. */
+@group(0) @binding(6) var<storage, read> before: array<u32>;
+@group(0) @binding(7) var<uniform> brushes: Brushes;
 override CHANNELS: u32 = 1u;
 
-fn entry(row: u32, column: u32, axis: Axis, count: u32) -> u32 {
-  let index = row * uniforms.axisCount + column;
-  let value = (values[index >> 1u] >> ((index & 1u) * 16u)) & 65535u;
-  if (value == 65535u) { return 1u; }
-  let position = f32(value) * axis.scale + axis.offset;
+fn colorOf(row: u32) -> u32 {
+  if (uniforms.colors.step == 0u) { return colors[row]; }
+  let bit = uniforms.colors.start + row * uniforms.colors.step;
+  return palette[(colors[bit >> 5u] >> (bit & 31u)) & uniforms.colors.mask];
+}
+
+fn valueAt(row: u32, column: Column) -> u32 {
+  let bit = column.start + row * column.step;
+  return (values[bit >> 5u] >> (bit & 31u)) & column.mask;
+}
+
+fn entry(row: u32, axis: Axis, base: i32, count: u32) -> u32 {
+  let value = valueAt(row, axis.column);
+  if (value == axis.column.missing) { return 1u; }
+  let position = f32(i32(value) - base) * axis.scale + axis.offset;
   if (position < axis.low) { return 2u; }
   if (position > axis.high) { return count + 3u; }
   return clamp(u32(max(position, 0.0)), 3u, count + 2u);
@@ -52,13 +99,12 @@ fn entry(row: u32, column: u32, axis: Axis, count: u32) -> u32 {
 
 /** Adds a line with step 1, or takes it away with step -1. Counts wrap, so the sign does not matter. */
 fn addLine(row: u32, step: u32) {
-  let cell = entry(row, uniforms.columnB, uniforms.b, uniforms.countB) * (uniforms.countA + 4u) +
-    entry(row, uniforms.columnA, uniforms.a, uniforms.countA);
+  let cell = entry(row, uniforms.b, uniforms.baseB, uniforms.countB) * (uniforms.countA + 4u) + entry(row, uniforms.a, uniforms.baseA, uniforms.countA);
   if (CHANNELS == 1u) {
     atomicAdd(&table[cell], step);
     return;
   }
-  let color = colors[row];
+  let color = colorOf(row);
   let alpha = color >> 24u;
   if (alpha == 0u) { return; }
   let shift = 16u + uniforms.colorShift;
@@ -73,20 +119,70 @@ fn addLine(row: u32, step: u32) {
 
 @compute @workgroup_size(256)
 fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-  let row = group.x * 256u + local;
-  if (row >= uniforms.rows) { return; }
-  let source = uniforms.start + row;
+  let index = group.x * 256u + local;
+  if (index >= uniforms.rows) { return; }
+  let row = uniforms.start + index;
+  let source = uniforms.firstRow + row;
   if (uniforms.masked != 0u && (mask[source >> 5u] & (1u << (source & 31u))) == 0u) { return; }
   addLine(row, 1u);
 }
 
-/** Goes through rows of a page that a brush has changed. The highest bit marks rows to take away. */
-@compute @workgroup_size(256)
+/** A bit for each of 32 rows that is inside of one brush on every axis that has some. */
+fn insideBits(row: u32, first: u32, count: u32) -> u32 {
+  var inside = 0xffffffffu;
+  var own = 0u;
+  for (var at = first; at < first + count; at++) {
+    let range = brushes.ranges[at];
+    let bits = range.y & 255u;
+    let column = Column(range.x * uniforms.columnStep, bits * uniforms.rowStep, (1u << bits) - 1u, 0u);
+    let low = range.z & 65535u;
+    let high = range.z >> 16u;
+    for (var index = 0u; index < 32u; index++) {
+      let value = valueAt(row + index, column);
+      own |= select(0u, 1u, value >= low && value <= high) << index;
+    }
+    if (range.w == 0u) { continue; }
+    inside &= own;
+    own = 0u;
+    if (inside == 0u) { break; }
+  }
+  return inside;
+}
+
+/** A bit for each of 32 rows that the page has. It can start and end within a word of the masks. */
+fn pageBits(row: u32) -> u32 {
+  let first = max(0, -i32(row));
+  return insertBits(0u, 0xffffffffu, u32(first), u32(min(32, i32(uniforms.pageRows) - i32(row)) - first));
+}
+
+/** Adds the rows that the table does not have yet, and takes others away. */
+@compute @workgroup_size(128)
 fn change(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-  let index = group.x * 256u + local;
+  let index = group.x * 128u + local;
   if (index >= uniforms.rows) { return; }
-  let row = mask[uniforms.start + index];
-  addLine(row & 0x7fffffffu, select(1u, 0xffffffffu, (row >> 31u) == 1u));
+  let word = uniforms.start + index;
+  let row = word * 32u - uniforms.firstRow;
+  let page = pageBits(row);
+  let now = page & select(0xffffffffu, mask[word], uniforms.masked != 0u) & insideBits(row, 0u, brushes.nowCount);
+  var was = 0u;
+  if (brushes.hasBefore != 0u) {
+    was = page & select(0xffffffffu, before[word], brushes.beforeMasked != 0u) & insideBits(row, brushes.nowCount, brushes.beforeCount);
+  }
+  for (var changed = now ^ was; changed != 0u; changed &= changed - 1u) {
+    let bit = firstTrailingBit(changed);
+    addLine(row + bit, select(0xffffffffu, 1u, ((now >> bit) & 1u) == 1u));
+  }
+}
+
+/** Only counts the rows, spread over some sums, so that not every thread waits for the same one. */
+@compute @workgroup_size(128)
+fn rowsInside(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+  let index = group.x * 128u + local;
+  if (index >= uniforms.rows) { return; }
+  let word = uniforms.start + index;
+  let row = word * 32u - uniforms.firstRow;
+  let rows = pageBits(row) & select(0xffffffffu, mask[word], uniforms.masked != 0u) & insideBits(row, 0u, brushes.nowCount);
+  atomicAdd(&table[index & 255u], countOneBits(rows));
 }
 `;
 
@@ -126,28 +222,35 @@ fn columns(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 `;
 
-/** Counts the cells that have lines. */
+/** Counts the cells that have lines, and the lines. */
 export const LINE_FILLED_CELLS_SHADER = /* wgsl */ `
 struct Uniforms { width: u32, height: u32 }
+struct Filled { cells: atomic<u32>, lines: atomic<u32> }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read> table: array<u32>;
-@group(0) @binding(2) var<storage, read_write> filled: atomic<u32>;
+@group(0) @binding(2) var<storage, read_write> filled: Filled;
 override CHANNELS: u32 = 1u;
 
 @compute @workgroup_size(64)
 fn filledCells(@builtin(global_invocation_id) id: vec3<u32>) {
   if (id.x >= uniforms.height) { return; }
   var count = 0u;
+  var lines = 0u;
   for (var column = 0u; column < uniforms.width; column++) {
-    count += select(0u, 1u, table[(id.x * uniforms.width + column) * CHANNELS + CHANNELS - 1u] != 0u);
+    let own = table[(id.x * uniforms.width + column) * CHANNELS + CHANNELS - 1u];
+    count += select(0u, 1u, own != 0u);
+    lines += own;
   }
-  atomicAdd(&filled, count);
+  atomicAdd(&filled.cells, count);
+  atomicAdd(&filled.lines, lines);
 }
 `;
 
 /** Moves cells with a large share of the lines from the table to a list that is drawn as lines, or all cells if they fit. */
 export const LINE_HEAVY_CELLS_SHADER = /* wgsl */ `
+/** Without a threshold, it follows from the number of lines. */
 struct Uniforms { width: u32, height: u32, threshold: u32, limit: u32 }
+struct Filled { cells: u32, lines: u32 }
 struct Heavy {
   vertexCount: u32,
   lines: atomic<u32>,
@@ -158,7 +261,7 @@ struct Heavy {
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read_write> table: array<u32>;
 @group(0) @binding(2) var<storage, read_write> heavy: Heavy;
-@group(0) @binding(3) var<storage, read> filled: u32;
+@group(0) @binding(3) var<storage, read> filled: Filled;
 override CHANNELS: u32 = 1u;
 
 @compute @workgroup_size(256)
@@ -166,7 +269,8 @@ fn heavyCells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
   let column = group.x * 256u + local;
   if (column >= uniforms.width) { return; }
   let cell = group.y * uniforms.width + column;
-  if (table[cell * CHANNELS + CHANNELS - 1u] < select(uniforms.threshold, 1u, filled <= uniforms.limit)) { return; }
+  let threshold = select(uniforms.threshold, filled.lines / uniforms.limit + 1u, uniforms.threshold == 0u);
+  if (table[cell * CHANNELS + CHANNELS - 1u] < select(threshold, 1u, filled.cells <= uniforms.limit)) { return; }
   let at = atomicAdd(&heavy.lines, 1u) * (CHANNELS + 1u);
   heavy.cells[at] = cell;
   for (var channel = 0u; channel < CHANNELS; channel++) {

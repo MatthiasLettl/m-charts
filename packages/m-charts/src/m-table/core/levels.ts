@@ -1,4 +1,4 @@
-import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { countBits, type RowMask } from '../../client-data-view/core/rowMask.js';
 import type { TableColumnSource } from './columns.js';
 import { hasRow, type TableRowOrder } from './rows.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
@@ -34,19 +34,40 @@ const createNumberLevel = (length: number, rows: number): NumberLevel => ({
   count: new Uint16Array(length), max: new Float64Array(length), mean: new Float64Array(length), min: new Float64Array(length), rows,
 });
 
-export function* createNumberLevels({ count: rowCount, order }: TableRowOrder, read: (row: number) => number): RowWork<TableColumnLevels> {
+/** Levels of the first `count` positions, whose rows are still the same. */
+export interface KnownLevels {
+  readonly count: number;
+  readonly levels: TableColumnLevels | null;
+}
+
+/** The first coarse block that `known` does not have in full. */
+const getFirstBlock = (known: KnownLevels | undefined) => Math.floor((known?.levels == null ? 0 : known.count) / BLOCK_ROWS / COARSE_BLOCKS);
+
+export function* createNumberLevels(order: TableRowOrder, read: (row: number) => number, known?: KnownLevels): RowWork<TableColumnLevels> {
+  const { count: rowCount } = order;
   const fine = createNumberLevel(Math.ceil(rowCount / BLOCK_ROWS), BLOCK_ROWS);
   const coarse = createNumberLevel(Math.ceil(fine.count.length / COARSE_BLOCKS), BLOCK_ROWS * COARSE_BLOCKS);
-  for (let target = 0; target < coarse.count.length; target += 1) {
-    if (target % COARSE_BLOCKS_PER_STEP === 0) yield;
-    fillNumberBlocks(fine, coarse, target, rowCount, order, read);
+  const first = getFirstBlock(known);
+  if (first > 0) {
+    [fine, coarse].forEach((level, index) => {
+      const before = known!.levels!.levels[index] as NumberLevel;
+      for (const key of ['count', 'max', 'mean', 'min'] as const) level[key].set(before[key].subarray(0, first * (index === 0 ? COARSE_BLOCKS : 1)));
+    });
+  }
+  for (let target = first; target < coarse.count.length; target += COARSE_BLOCKS_PER_STEP) {
+    const start = target * COARSE_BLOCKS * BLOCK_ROWS;
+    const rows = order.read(start, Math.min(rowCount, start + ROWS_PER_STEP));
+    for (let block = target; block < Math.min(coarse.count.length, target + COARSE_BLOCKS_PER_STEP); block += 1) {
+      fillNumberBlocks(fine, coarse, block, rows, start, read);
+    }
+    yield;
   }
   return { kind: 'numbers', levels: [fine, coarse] };
 }
 
 // Browsers compile a loop much better outside of a generator.
 function fillNumberBlocks(
-  fine: NumberLevel, coarse: NumberLevel, target: number, rowCount: number, order: Uint32Array | null, read: (row: number) => number,
+  fine: NumberLevel, coarse: NumberLevel, target: number, rows: Uint32Array, start: number, read: (row: number) => number,
 ): void {
   let totalCount = 0;
   let totalMax = -Infinity;
@@ -57,8 +78,8 @@ function fillNumberBlocks(
     let max = -Infinity;
     let min = Infinity;
     let sum = 0;
-    for (let position = block * BLOCK_ROWS, end = Math.min(rowCount, position + BLOCK_ROWS); position < end; position += 1) {
-      const value = read(order === null ? position : order[position]!);
+    for (let index = block * BLOCK_ROWS - start, end = Math.min(rows.length, index + BLOCK_ROWS); index < end; index += 1) {
+      const value = read(rows[index]!);
       if (Number.isNaN(value)) continue;
       count += 1;
       sum += value;
@@ -81,12 +102,15 @@ function fillNumberBlocks(
 }
 
 /** `getCode` is below `MAX_CATEGORIES`, `MAX_CATEGORIES` for other values and -1 for missing ones. */
-export function* createCategoryLevels({ count: rowCount, order }: TableRowOrder, getCode: (row: number) => number): RowWork<TableColumnLevels> {
+export function* createCategoryLevels(order: TableRowOrder, getCode: (row: number) => number, known?: KnownLevels): RowWork<TableColumnLevels> {
+  const { count: rowCount } = order;
   const size = MAX_CATEGORIES + 1;
   const blockCount = Math.ceil(rowCount / BLOCK_ROWS);
   const fine = new Uint8Array(blockCount * size);
-  for (let start = 0; start < rowCount; start += ROWS_PER_STEP) {
-    countCategories(fine, order, getCode, start, Math.min(rowCount, start + ROWS_PER_STEP));
+  const first = getFirstBlock(known);
+  if (first > 0) fine.set((known!.levels!.levels[0] as CategoryLevel).counts.subarray(0, first * COARSE_BLOCKS * size));
+  for (let start = first * COARSE_BLOCKS * BLOCK_ROWS; start < rowCount; start += ROWS_PER_STEP) {
+    countCategories(fine, order.read(start, Math.min(rowCount, start + ROWS_PER_STEP)), getCode, start);
     yield;
   }
   const coarse = new Uint16Array(Math.ceil(blockCount / COARSE_BLOCKS) * size);
@@ -97,31 +121,46 @@ export function* createCategoryLevels({ count: rowCount, order }: TableRowOrder,
   return { kind: 'categories', levels: [{ counts: fine, rows: BLOCK_ROWS }, { counts: coarse, rows: BLOCK_ROWS * COARSE_BLOCKS }] };
 }
 
-function countCategories(counts: Uint8Array, order: Uint32Array | null, getCode: (row: number) => number, from: number, to: number): void {
-  for (let position = from; position < to; position += 1) {
-    const code = getCode(order === null ? position : order[position]!);
-    if (code >= 0) counts[Math.floor(position / BLOCK_ROWS) * (MAX_CATEGORIES + 1) + code]! += 1;
+function countCategories(counts: Uint8Array, rows: Uint32Array, getCode: (row: number) => number, start: number): void {
+  for (let index = 0; index < rows.length; index += 1) {
+    const code = getCode(rows[index]!);
+    if (code >= 0) counts[Math.floor((start + index) / BLOCK_ROWS) * (MAX_CATEGORIES + 1) + code]! += 1;
   }
 }
 
 /** Selected rows in every block of rows. */
-export function* countSelectedRows({ count: rowCount, order }: TableRowOrder, mask: RowMask): RowWork<Uint8Array> {
+export function* countSelectedRows(order: TableRowOrder, mask: RowMask): RowWork<Uint8Array> {
+  const { count: rowCount } = order;
   const counts = new Uint8Array(Math.ceil(rowCount / BLOCK_ROWS));
+  if (order.isPlain) {
+    countBlockBits(counts, mask);
+    return counts;
+  }
   for (let start = 0; start < rowCount; start += ROWS_PER_STEP) {
-    countMarked(counts, order, mask, start, Math.min(rowCount, start + ROWS_PER_STEP));
+    countMarked(counts, order.read(start, Math.min(rowCount, start + ROWS_PER_STEP)), mask, start);
     yield;
   }
   return counts;
 }
 
-function countMarked(counts: Uint8Array, order: Uint32Array | null, mask: RowMask, from: number, to: number): void {
-  for (let position = from; position < to; position += 1) {
-    if (hasRow(mask, order === null ? position : order[position]!)) counts[Math.floor(position / BLOCK_ROWS)]! += 1;
+function countBlockBits(counts: Uint8Array, mask: RowMask): void {
+  const wordCount = BLOCK_ROWS / 32;
+  for (let block = 0; block < counts.length; block += 1) {
+    let count = 0;
+    for (let word = block * wordCount, end = Math.min(mask.length, word + wordCount); word < end; word += 1) count += countBits(mask[word]!);
+    counts[block] = count;
+  }
+}
+
+function countMarked(counts: Uint8Array, rows: Uint32Array, mask: RowMask, start: number): void {
+  for (let index = 0; index < rows.length; index += 1) {
+    if (hasRow(mask, rows[index]!)) counts[Math.floor((start + index) / BLOCK_ROWS)]! += 1;
   }
 }
 
 /** How much of each pixel of a scrollbar is selected, from 0 to 1. */
-export function createSelectionMarks({ count: rowCount, order }: TableRowOrder, mask: RowMask, counts: Uint8Array, length: number): Float32Array {
+export function createSelectionMarks(order: TableRowOrder, mask: RowMask, counts: Uint8Array, length: number): Float32Array {
+  const { count: rowCount } = order;
   const shares = new Float32Array(length);
   const rowsPerMark = rowCount / length;
   // Blocks that span several pixels are too coarse, and few rows are quick to read.
@@ -129,7 +168,7 @@ export function createSelectionMarks({ count: rowCount, order }: TableRowOrder, 
   const [step, itemCount] = isFine ? [1, rowCount] : [BLOCK_ROWS, counts.length];
   const perMark = Math.max(step, rowsPerMark);
   for (let index = 0; index < itemCount; index += 1) {
-    const count = !isFine ? counts[index]! : hasRow(mask, order === null ? index : order[index]!) ? 1 : 0;
+    const count = !isFine ? counts[index]! : hasRow(mask, order.getRow(index)) ? 1 : 0;
     if (count === 0) continue;
     const from = Math.min(length - 1, Math.floor(index * step / rowsPerMark));
     const to = isFine ? Math.max(from + 1, Math.min(length, Math.round((index + 1) / rowsPerMark))) : from + 1;

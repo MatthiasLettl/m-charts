@@ -4,11 +4,11 @@ import { Link, useLocation } from 'react-router-dom';
 
 import { SegmentedControl, SegmentedControlItem } from '../../components/ui/segmented-control.tsx';
 import { cn, FOCUS_OUTLINE } from '../../lib/utils.ts';
+import { getDemoSizes } from '../../state/demoRows.ts';
 import {
   getOverviewRendererChoice, setOverviewRendererChoice, type OverviewRenderer,
 } from '../../state/overviewRendererChoice.ts';
 import { createThemeAwareTo } from '../../state/themeMode.ts';
-import { WEBGPU_AUTO_GENERATE_PARAM, WEBGPU_AUTO_GENERATE_VALUE } from '../../state/webgpuAutoGenerate.ts';
 import { useWebgpuSupport, type WebgpuSupport } from '../../state/webgpuSupport.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
@@ -20,7 +20,7 @@ const PICTURES = import.meta.glob<string>('../../assets/card-*.webp', { eager: t
 
 const RENDERER_LABEL: Readonly<Record<OverviewRenderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
 const WEBGPU_STATUS = {
-  available: 'up to 25M rows', checking: 'checking…', unavailable: 'not available',
+  available: 'up to {$count} rows', checking: 'checking…', unavailable: 'not available',
 } as const satisfies Record<WebgpuSupport, string>;
 
 type Params = Readonly<Record<string, string>>;
@@ -32,8 +32,6 @@ interface ChartFamily {
   /** Whether only the charts next to it use the renderer. */
   readonly hasRenderer?: false;
   readonly id: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table';
-  /** For the million rows that WebGPU starts with. */
-  readonly sample: Params;
   readonly title: string;
   /** Several tables or lines of the same size. */
   readonly many: Variant;
@@ -41,37 +39,35 @@ interface ChartFamily {
 }
 
 const MILLION = { points: '1000000' };
-// Prepares a missing dataset right away, so that every link lands on a chart.
-const PREPARED = { ...MILLION, [WEBGPU_AUTO_GENERATE_PARAM]: WEBGPU_AUTO_GENERATE_VALUE };
 const MULTIPLE_TABLES = ['Multiple tables', { tables: 'multi' }] as const;
 const FAMILIES = [
   {
     description: 'Zoom, pan, lasso, and measure in point, bubble, and heat map views.',
-    id: 'scatter', sample: PREPARED, title: 'Scatter', many: MULTIPLE_TABLES,
+    id: 'scatter', title: 'Scatter', many: MULTIPLE_TABLES,
   },
   {
     description: 'Follow values over time as lines or areas. Single peaks stay visible at every zoom.',
-    id: 'line', sample: MILLION, title: 'Lines',
+    id: 'line', title: 'Lines',
     many: ['50 turbines', { turbines: '50' }], other: ['Areas', { viz: 'area' }],
   },
   {
     description: 'Positions, paths, and directions on any map: flat, as a globe, or over mountains.',
-    hasServerStream: false, id: 'map', sample: MILLION, title: 'Map',
+    hasServerStream: false, id: 'map', title: 'Map',
     many: ['Globe', { projection: 'globe' }],
     other: ['Zurich in 3D', { basemap: 'satellite', heights: 'real', layers: 'paths,positions', map: '8.6,47.3,10,168,76', terrain: 'true' }],
   },
   {
     description: 'Stacked distributions with bin-size control, selection, and pre-aggregated input.',
-    id: 'histogram', sample: MILLION, title: 'Histogram',
+    id: 'histogram', title: 'Histogram',
     many: MULTIPLE_TABLES, other: ['Pre-aggregated bars', { histMode: 'bar' }],
   },
   {
     description: 'Compare records across many axes with brushing, axis zoom, and hover inspection.',
-    id: 'parallel', sample: PREPARED, title: 'Parallel coordinates', many: MULTIPLE_TABLES,
+    id: 'parallel', title: 'Parallel coordinates', many: MULTIPLE_TABLES,
   },
   {
     description: 'Scroll, sort, and select every row, or flatten the rows until all of them fit on the screen.',
-    hasRenderer: false, hasServerStream: false, id: 'table', sample: MILLION, title: 'Table',
+    hasRenderer: false, hasServerStream: false, id: 'table', title: 'Table',
     many: ['All rows at a glance', { sort: 'fare.desc', view: 'overview' }],
   },
 ] as const satisfies readonly ChartFamily[];
@@ -115,9 +111,9 @@ export function ChartGallery() {
       </div>
       <div className="grid gap-5 lg:grid-cols-3">
         {FAMILIES.map((family) => {
-          const { description, id, many, sample } = family;
+          const { description, id, many } = family;
           const title = t(family.title);
-          const rows = renderer === 'webgpu' || 'hasRenderer' in family ? sample : {};
+          const rows = renderer === 'webgpu' || 'hasRenderer' in family ? MILLION : {};
           const suffix = 'hasRenderer' in family ? null : RENDERER_LABEL[renderer];
           const variants: readonly Variant[] = [
             [t(many[0]), { ...rows, ...many[1] }],
@@ -213,7 +209,7 @@ function RendererChoice({ onChoose, renderer, support }: {
           value={value}
         >
           <span className="text-[0.8125rem] font-semibold">{RENDERER_LABEL[value]}</span>
-          <span id={`${id}-${value}`}>{value === 'webgpu' ? t(WEBGPU_STATUS[support]) : t('in every browser')}</span>
+          <span id={`${id}-${value}`}>{value === 'webgpu' ? t(WEBGPU_STATUS[support], { count: t.compact(getDemoSizes().at(-1)!) }) : t('in every browser')}</span>
         </SegmentedControlItem>
       ))}
     </SegmentedControl>

@@ -8,9 +8,11 @@ import { chromium, firefox, webkit } from '@playwright/test';
  *
  *   pnpm benchmark:operations --charts scatter,linked --renderers webgpu --rows 10000000
  *   pnpm benchmark:operations --charts scatter --modes heatmap,bubble --rows 100000000
+ *   pnpm benchmark:operations --charts map --modes points,path,tracks
+ *   pnpm benchmark:operations --charts line --modes points,series,unsorted
  *
  * `--shared` puts the columns into shared memory on a page that is isolated from other origins, so that all cores can test rows.
- * `doneMs` is the time until the last picture, `blockedMs` the longest time in which the page did not answer.
+ * `firstMs` is the time until the first picture, `doneMs` until the last one, `blockedMs` the longest time in which the page did not answer.
  */
 const list = (name: string, fallback: string) => {
   const index = process.argv.indexOf(`--${name}`);
@@ -57,7 +59,7 @@ const launch = {
 try {
   for (const name of list('browsers', 'chromium') as (keyof typeof launch)[]) {
     for (const chart of list('charts', 'scatter,histogram,parallel,linked')) {
-      for (const mode of chart === 'scatter' ? list('modes', 'points') : ['points']) {
+      for (const mode of ['line', 'map', 'scatter'].includes(chart) ? list('modes', 'points') : ['points']) {
         for (const renderer of list('renderers', 'webgpu,webgl2')) {
           for (const rows of list('rows', '10000000')) {
             // Every case gets a fresh browser, so that the memory of the last one is free again.

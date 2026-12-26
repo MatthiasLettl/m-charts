@@ -1,7 +1,9 @@
 import type { RowPainting } from '../../plot-engine/core/rowKernels.js';
 import type { XyColumns } from './types.js';
 
-export type XyStyleColumn = 'color' | 'opacity' | 'rotation' | 'rotationRadians' | 'shape' | 'size';
+export type XyStyleColumn = 'color' | 'opacity' | 'rotation' | 'rotationRadians' | 'shape' | 'size' | 'width';
+/** The columns of any chart with styles for its rows. */
+export type StyledColumns = { readonly [Key in XyStyleColumn]?: ArrayLike<number> };
 
 const paintings = new WeakMap<() => unknown, RowPainting>();
 
@@ -30,18 +32,24 @@ function isSameBase(left: RowPainting['base'], right: RowPainting['base']): bool
 }
 
 /** Stays the same as long as the values of a column do, without writing them. */
-export function getStyleColumnKey(columns: Partial<XyColumns>, key: XyStyleColumn): unknown {
+export function getStyleColumnKey(columns: StyledColumns, key: XyStyleColumn): unknown {
   const property = Object.getOwnPropertyDescriptor(columns, key);
   return property?.get ?? property?.value;
 }
 
 /** How to get the values of a column a block at a time, or undefined when only the column has them. */
-export function getStylePainting(columns: Partial<XyColumns>, key: XyStyleColumn): RowPainting | undefined {
+export function getStylePainting(columns: StyledColumns, key: XyStyleColumn): RowPainting | undefined {
   const get = Object.getOwnPropertyDescriptor(columns, key)?.get;
   return get && paintings.get(get);
 }
 
-export function hasSameStyles(left: Partial<XyColumns>, right: Partial<XyColumns>): boolean {
-  return (['color', 'opacity', 'rotation', 'shape', 'size'] as const)
+/** Lines call their size a width. */
+export function renameSizeToWidth(columns: XyColumns): XyColumns {
+  const { size, ...others } = Object.getOwnPropertyDescriptors(columns);
+  return Object.defineProperties({}, { ...others, ...(size && { width: size }) }) as XyColumns;
+}
+
+export function hasSameStyles(left: StyledColumns, right: StyledColumns): boolean {
+  return (['color', 'opacity', 'rotation', 'rotationRadians', 'shape', 'size', 'width'] as const)
     .every((key) => getStyleColumnKey(left, key) === getStyleColumnKey(right, key));
 }

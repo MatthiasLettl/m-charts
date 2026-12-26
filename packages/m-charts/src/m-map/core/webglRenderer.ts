@@ -3,10 +3,11 @@ import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.j
 import { WebglCoverage, type WebglCoverageImage } from '../../plot-engine/core/webglCoverage.js';
 import { createWebglProgram } from '../../plot-engine/core/webglProgram.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
-import { PART_ROWS, partWords, STROKE_WORDS, visitParts, type MapBuffer, type MapRowValues } from './buffers.js';
+import { PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, visitParts, type MapBuffer, type MapRowValues } from './buffers.js';
 import type { MovingImageStep } from './movingImages.js';
 import type { PointImageStep } from './pointImages.js';
 import { MapRenderer, MAX_PENDING_FRAMES, type MapDrawMetrics, type MapRendererOptions } from './renderer.js';
+import type { RowFlags } from './rowFlags.js';
 import type { MapFrame, MapImage, MapPart, MapPointPart, MapStrokePart } from './scene.js';
 import { createPointShaders, STROKE_FRAGMENT_SHADER, STROKE_VERTEX_SHADER } from './shaders.js';
 import { getStrokeEndSteps, MAP_UNIFORM_BYTES, writeMapUniforms } from './uniforms.js';
@@ -14,6 +15,8 @@ import { WebglMovingTarget } from './webglMovingTarget.js';
 
 const STROKE_BYTES = STROKE_WORDS * 4;
 const FLAG_WIDTH = 2048;
+/** Lines of the texture with the flags of one part. */
+const FLAG_LINES = PART_FLAG_WORDS / FLAG_WIDTH;
 const COVERAGE_UNIT = 1;
 /** Larger points need more room around the image than a viewport can have. */
 const MAX_POINT_PX = 1024;
@@ -43,6 +46,8 @@ interface GpuRows {
 }
 
 interface FlagTexture {
+  /** The ones that are uploaded. */
+  readonly parts: Set<number>;
   readonly texture: WebGLTexture;
   usedAt: number;
 }
@@ -71,7 +76,7 @@ interface WebglMovingImage extends MapImage {
 export class MapWebglRenderer extends MapRenderer {
   private readonly buffers = new Map<MapBuffer, GpuBuffer>();
   private coverage: WebglCoverage | null = null;
-  private readonly flags = new Map<MapBuffer, FlagTexture>();
+  private readonly flags = new Map<RowFlags, FlagTexture>();
   private frameNumber = 0;
   private readonly gl: WebGL2RenderingContext;
   private readonly gpuTimer: WebglGpuTimer;
@@ -175,8 +180,10 @@ export class MapWebglRenderer extends MapRenderer {
     return this.pendingFrames.length >= MAX_PENDING_FRAMES;
   }
 
-  uploadRows(source: MapRowValues, part: number): void {
-    if (!this.gl.isContextLost()) this.bindPart(source, part);
+  uploadRows({ altitudes, flags, looks, positions }: MapPointPart, part: number): void {
+    if (this.gl.isContextLost()) return;
+    for (const values of [positions, looks, altitudes]) if (values !== null && 'write' in values) this.bindPart(values, part);
+    if (flags !== null) this.uploadFlags(this.bindFlags(flags), flags, part);
   }
 
   beginImage({ heightPx, widthPx }: MapFrame, { levelCount, maxReachPx }: { readonly levelCount: number; readonly maxReachPx: number }): void {
@@ -334,7 +341,7 @@ export class MapWebglRenderer extends MapRenderer {
     const isUniform = 'data' in looks;
     gl.disable(gl.DEPTH_TEST);
     gl.useProgram(program);
-    if (flags !== null) this.bindFlags(flags);
+    const flagTexture = flags && this.bindFlags(flags);
     gl.bindVertexArray(isPoint ? this.markArray ??= createVertexArray(gl, 3, 0) : this.pointArray);
     if (isUniform) {
       gl.disableVertexAttribArray(1);
@@ -353,6 +360,7 @@ export class MapWebglRenderer extends MapRenderer {
       // WebGL2 has no first instance, so the attributes start there instead.
       const start = isPoint ? 0 : first;
       gl.uniform1ui(firstRow, part * PART_ROWS + start);
+      if (flagTexture !== null) this.uploadFlags(flagTexture, flags!, part);
       this.bindPart(positions, part);
       gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, 8, start * 8);
       if (!isUniform) {
@@ -458,28 +466,33 @@ export class MapWebglRenderer extends MapRenderer {
   }
 
   /** One bit per row. A new filter always brings a new buffer. */
-  private bindFlags(source: MapBuffer): void {
+  private bindFlags(source: RowFlags): FlagTexture {
     const { gl } = this;
     let target = this.flags.get(source);
     gl.activeTexture(gl.TEXTURE0);
     if (target === undefined) {
       const texture = gl.createTexture();
       if (texture === null) throw new Error('The map filter could not be allocated.');
-      target = { texture, usedAt: 0 };
+      target = { parts: new Set(), texture, usedAt: 0 };
       this.flags.set(source, target);
-      const height = Math.max(1, Math.ceil(source.length / FLAG_WIDTH));
-      const words = new Uint32Array(FLAG_WIDTH * height);
-      words.set(source.data.subarray(0, source.length));
       gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, FLAG_WIDTH, height);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, FLAG_WIDTH, Math.max(1, Math.ceil(source.length / PART_ROWS)) * FLAG_LINES);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, FLAG_WIDTH, height, gl.RED_INTEGER, gl.UNSIGNED_INT, words);
-      this.uploadBytes += words.byteLength;
     } else {
       gl.bindTexture(gl.TEXTURE_2D, target.texture);
     }
     target.usedAt = this.frameNumber;
+    return target;
+  }
+
+  /** The texture has to be bound. */
+  private uploadFlags({ parts }: FlagTexture, source: RowFlags, part: number): void {
+    if (parts.has(part)) return;
+    const { gl } = this;
+    parts.add(part);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, part * FLAG_LINES, FLAG_WIDTH, FLAG_LINES, gl.RED_INTEGER, gl.UNSIGNED_INT, source.readPart(part));
+    this.uploadBytes += PART_FLAG_WORDS * 4;
   }
 
   private deleteUnused(): void {

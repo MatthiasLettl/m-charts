@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 
 import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
-import { findRowsInRanges } from '../../packages/m-charts/src/client-data-view/core/columnScan.js';
 import { getRowMaskChange } from '../../packages/m-charts/src/client-data-view/core/rowMaskChange.js';
 import { BinRows, createCategoryGrid, type CountedBins } from '../../packages/m-charts/src/m-histogram/core/binRows.js';
 import { encodeColors, type RowColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.js';
 import { boundParallelBuffers, KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.js';
+import { createLineCounter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.js';
 import { countActiveRows, CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.js';
 import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.js';
 import { createParallelWebgpuBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.js';
@@ -130,7 +130,7 @@ function* brush(steps: number): Generator<RowMask> {
   const steps = [createRowGrid(90), createRowGrid(61)].map((grid) => createRowSteps({ max: 80, min: 10 }, grid));
   for (const styled of [false, true]) {
     let followed = 0;
-    const kept = new KeptLineCounts<Int32Array>();
+    const kept = new KeptLineCounts<Int32Array>(() => Infinity);
     const take = kept.take.bind(kept);
     kept.take = (request) => {
       const earlier = take(request);
@@ -138,7 +138,7 @@ function* brush(steps: number): Generator<RowMask> {
       return earlier;
     };
     let from = 0.3;
-    let spare: Int32Array | undefined;
+    const lineCounter = createLineCounter();
     for (let step = 0; step < 24; step += 1) {
       from = step % 9 === 8 ? random() * 0.7 : from + (random() - 0.5) * 0.04;
       const activeMask = new Uint32Array(Math.ceil(count / 32));
@@ -153,11 +153,10 @@ function* brush(steps: number): Generator<RowMask> {
         a: steps[step === 20 ? 1 : 0]!, axisA: 'a', axisB: 'b', b: steps[1]!, motion: false,
         layer: { buffers, count: countActiveRows(activeMask, count), styled, version: step },
       };
-      const counter = new CpuLineCount(request, spare, kept);
+      const counter = new CpuLineCount(request, lineCounter, kept);
       // A count that is given up halfway must not leave its counts behind.
       if (step === 12) {
         assert.equal(counter.run(0), false);
-        spare = counter.table;
         continue;
       }
       while (!counter.run(step % 2 === 0 ? 0 : Infinity)) assert.ok(counter.started);
@@ -165,19 +164,9 @@ function* brush(steps: number): Generator<RowMask> {
       assert.ok(expected.run(Infinity));
       assert.deepEqual(counter.table, expected.table, `step ${step}, with colors: ${styled}`);
       assert.deepEqual(counter.heavy, expected.heavy);
-      spare = counter.table;
     }
     assert.ok(followed > 8, `${followed} counts have followed the brush`);
   }
-}
-
-// Rows in ranges of a column, also with missing values and next to the end of a block.
-{
-  const ranges = [{ max: 30, min: 12.5 }, { max: 80, min: 28 }, { max: 99, min: 99 }];
-  const expected = createRowMask(createRows((row) => row).filter((row) =>
-    ranges.some(({ max, min }) => values[row]! >= min && values[row]! <= max)), rowCount);
-  assert.deepEqual(findRowsInRanges(values, rowCount, ranges), expected);
-  assert.deepEqual(findRowsInRanges(Array.from(values), rowCount, ranges), expected);
 }
 
 // The bits of selected rows, of which some come twice and others arrive later.

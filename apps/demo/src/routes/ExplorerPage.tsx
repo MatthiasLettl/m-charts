@@ -1,14 +1,17 @@
 import { FileUp, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 
 import { Button } from '../components/ui/button.tsx';
-import { findPlaces, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
-import { isSmallDevice, loadSampleTable, loadTableFile, TableReadError, type FileTable } from '../data/loadTable.ts';
+import { findPlaces, sampleRows, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
+import {
+  isSmallDevice, loadSampleTable, loadTableAddress, loadTableFile, nameAddress, parseAddress, TableReadError, type FileTable,
+} from '../data/loadTable.ts';
 import { createSampleTable, SAMPLE_CHARTS, type SampleId } from '../data/sampleTables.ts';
 import { useDemoRenderer } from '../state/demoRenderer.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
+import { AddressButton } from './explorer/AddressButton.tsx';
 import { ExplorerCharts, type DrawnBy, type QuickFilter } from './explorer/ExplorerCharts.tsx';
 import { ExplorerHeader } from './explorer/ExplorerHeader.tsx';
 import type { XyMode } from './explorer/looks.ts';
@@ -54,9 +57,25 @@ const EMPTY: Readonly<Record<SampleId, ExplorerTable>> = {
   flights: createSampleTable('flights', 0), rides: createSampleTable('rides', 0), wind: createSampleTable('wind', 0),
 };
 
-interface Opened { readonly charts: ChartColumns; readonly id: number; readonly mode: XyMode; readonly table: FileTable }
+/** Charts of many rows take a while. Until they are ready, charts of fewer rows cover them. */
+interface Layer {
+  readonly id: number;
+  /** Whether nobody needs to use the charts, as all rows follow in a moment. */
+  readonly isSample: boolean;
+  readonly table: FileTable;
+}
+interface Opened {
+  /** Null for a file of the visitor. */
+  readonly address: string | null;
+  readonly charts: ChartColumns;
+  /** The one on top, and the next one, which takes its place when its charts are ready. */
+  readonly layers: readonly [Layer] | readonly [Layer, Layer];
+  readonly mode: XyMode;
+  /** All rows so far. */
+  readonly table: FileTable;
+}
 interface Sample { readonly id: SampleId; readonly table: ExplorerTable }
-interface Reading { readonly name: string; readonly share: number }
+interface Reading { readonly name: string; readonly share: number | null }
 
 export function ExplorerPage() {
   const t = useTexts(getExplorerTexts);
@@ -76,13 +95,18 @@ export function ExplorerPage() {
   const [reading, setReading] = useState<Reading | null>(null);
   const [problem, setProblem] = useState<ExplorerText | null>(null);
   const [drawn, setDrawn] = useState<DrawnBy | null>(null);
+  /** The address of a file on a server. */
+  const address = searchParams.get('file');
+  /** Reads the same address again. */
+  const [attempt, setAttempt] = useState(0);
   const readerRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // The charts of another sample would not find their columns.
   const sample = loaded.id === sampleId ? loaded.table : EMPTY[sampleId];
-  const showsSample = opened === null;
-  const waits = showsSample && sample.rowCount !== rowCount;
+  const lacksSample = opened === null && sample.rowCount !== rowCount;
+  const isOpening = reading !== null || (opened === null && problem === null && parseAddress(address) !== null);
+  const waits = lacksSample && !isOpening;
   useEffect(() => {
     if (!waits) return;
     const loading = new AbortController();
@@ -99,92 +123,161 @@ export function ExplorerPage() {
   }, [rowCount, sampleId, waits]);
   useEffect(() => () => readerRef.current?.abort(), []);
 
-  const openFile = (file: File) => {
-    readerRef.current?.abort();
-    const reader = new AbortController();
-    readerRef.current = reader;
-    setProblem(null);
-    setReading({ name: file.name, share: 0 });
-    loadTableFile(file, reader.signal, (share) => {
-      if (!reader.signal.aborted) setReading({ name: file.name, share });
-    }).then((table) => {
-      setDrawn(null);
+  /** Shows the rows of a file, or more of them. */
+  const show = useCallback((table: FileTable, address: string | null, isFirst: boolean) => {
+    setOpened((before) => {
+      const layer: Layer = { id: (before?.layers.at(-1)!.id ?? 0) + 1, isSample: false, table };
+      if (!isFirst && before !== null) {
+        const keys = new Set(table.columns.map(({ key }) => key));
+        const { axes, color, histograms, x, y } = before.charts;
+        // Later rows can turn a column into one that no chart can show.
+        const charts = [...axes, ...histograms, x, y, ...(color === null ? [] : [color])].every((key) => keys.has(key)) ? before.charts : suggestCharts(table);
+        return { ...before, charts, layers: [before.layers[0], layer], table };
+      }
       const charts = suggestCharts(table);
       const [x, y, color] = [charts.x, charts.y, charts.color].map((key) => table.columns.find((column) => column.key === key));
-      const mode = suitsLines(x!, y!, color ?? null) ? 'line' : 'points';
-      setOpened((before) => ({ charts, id: (before?.id ?? 0) + 1, mode, table }));
+      const sample = sampleRows(table);
+      return {
+        address, charts, layers: [sample === null ? layer : { ...layer, isSample: true, table: sample }], mode: suitsLines(x!, y!, color ?? null) ? 'line' : 'points', table,
+      };
+    });
+    if (!isFirst) return;
+    setDrawn(null);
+    // The page keeps one table in memory.
+    setLoaded(({ id }) => ({ id, table: EMPTY[id] }));
+  }, []);
+
+  /** Reads a file in place of the one before. */
+  const read = useCallback((name: string, load: (signal: AbortSignal, onProgress: (share: number) => void) => Promise<void>) => {
+    readerRef.current?.abort();
+    const reader = new AbortController();
+    const { signal } = reader;
+    readerRef.current = reader;
+    const run = async () => {
+      // React starts effects twice in development. Only the second one gets here.
+      await Promise.resolve();
+      if (signal.aborted) return;
+      setProblem(null);
+      setReading({ name, share: null });
+      await load(signal, (share) => { if (!signal.aborted) setReading({ name, share }); });
       setReading(null);
-      // The page keeps one table in memory.
-      setLoaded({ id: sampleId, table: EMPTY[sampleId] });
-    }, (error: unknown) => {
-      if (reader.signal.aborted) return;
+    };
+    run().catch((error: unknown) => {
+      if (signal.aborted) return;
       if (!(error instanceof TableReadError)) console.error(error);
       setReading(null);
       setProblem(error instanceof TableReadError ? error.problem : 'This file could not be read.');
     });
+    return reader;
+  }, []);
+
+  const setAddress = (next: string | null) => setSearchParams((params) => {
+    if (next === null) params.delete('file');
+    else params.set('file', next);
+    return params;
+  });
+  const openFile = (file: File) => {
+    read(file.name, async (signal, onProgress) => {
+      const table = await loadTableFile(file, signal, onProgress);
+      show(table, null, true);
+      if (address !== null) setAddress(null);
+    });
   };
+  const openAddress = (next: URL) => {
+    setProblem(null);
+    if (next.href === address) setAttempt((count) => count + 1);
+    else setAddress(next.href);
+  };
+  useEffect(() => {
+    const url = parseAddress(address);
+    if (url === null) return;
+    const reader = read(nameAddress(url), async (signal, onProgress) => {
+      let isFirst = true;
+      const add = (table: FileTable) => {
+        show(table, address, isFirst);
+        isFirst = false;
+      };
+      add(await loadTableAddress(url, signal, onProgress, add));
+    });
+    return () => {
+      reader.abort();
+      setOpened((before) => (before?.address === address ? null : before));
+    };
+  }, [address, attempt, read, show]);
   const cancelReading = () => {
     readerRef.current?.abort();
     setReading(null);
+    if (opened === null && address !== null) setAddress(null);
+  };
+  const closeFile = () => {
+    setDrawn(null);
+    setOpened(null);
+    if (address !== null) setAddress(null);
   };
   const isDragging = useFileDrop(openFile);
+  const finishLayer = useCallback((done: Layer) => setOpened((before) => {
+    if (before === null) return before;
+    const [top, next] = before.layers;
+    if (next === done) return { ...before, layers: [next] };
+    return top === done && top.isSample && next === undefined ? { ...before, layers: [top, { id: top.id + 1, isSample: false, table: before.table }] } : before;
+  }), []);
 
-  const table = useMemo(() => (opened === null ? translateSample(sample, t) : translateFile(opened.table, t)), [opened, sample, t]);
+  const table = useMemo(() => translateSample(sample, t), [sample, t]);
   const { mode } = SAMPLES[sampleId];
   const filters = useMemo(() => SAMPLES[sampleId].filters.map((filter) => ({ ...filter, label: t(filter.label) })), [sampleId, t]);
   const openButton = (
-    <Button onClick={() => inputRef.current?.click()} size="sm" title={t('CSV or Parquet. The file stays in this browser.')}>
-      <FileUp aria-hidden="true" />
-      {opened === null ? t('Open your file') : t('Open another file')}
-    </Button>
+    <div className="flex">
+      <Button className="rounded-r-none" onClick={() => inputRef.current?.click()} size="sm" title={t('CSV or Parquet. The file stays in this browser.')}>
+        <FileUp aria-hidden="true" />
+        {opened === null ? t('Open your file') : t('Open another file')}
+      </Button>
+      <AddressButton onOpen={openAddress} />
+    </div>
+  );
+  const progress = reading === null ? null : (
+    <>
+      {/* The rows so far already say the name. */}
+      <span className={opened?.table.name === reading.name ? 'sr-only' : 'truncate'}>{t('Reading {$name}…', { name: reading.name })}</span>
+      <progress
+        aria-label={t('Reading {$name}…', { name: reading.name })}
+        className="h-1.5 w-32 shrink-0 appearance-none overflow-hidden rounded-full bg-border indeterminate:animate-pulse [&::-moz-progress-bar]:bg-brand [&::-webkit-progress-bar]:bg-border [&::-webkit-progress-value]:bg-brand"
+        max={1}
+        value={reading.share ?? undefined}
+      />
+      {reading.share === null ? null : <span className="tabular-nums">{t.number(Math.round(reading.share * 100) / 100, { style: 'percent' })}</span>}
+    </>
   );
   const notice = (
     <>
-      {reading === null ? null : (
-        <Notice onClose={cancelReading} closeLabel={t('Cancel')} role="status">
-          <span className="truncate">{t('Reading {$name}…', { name: reading.name })}</span>
-          <progress aria-label={t('Reading {$name}…', { name: reading.name })} className="h-2 w-32 shrink-0" max={1} value={reading.share} />
-          <span className="tabular-nums">{t.number(Math.round(reading.share * 100) / 100, { style: 'percent' })}</span>
-        </Notice>
-      )}
       {problem === null ? null : (
         <Notice closeLabel={t('Close')} onClose={() => setProblem(null)} role="alert">{t(problem)}</Notice>
       )}
-      {opened === null ? null : (
+      {opened === null ? progress === null ? null : <Notice closeLabel={t('Cancel')} onClose={cancelReading} role="status">{progress}</Notice> : (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <FileNotes columns={table.columns} table={opened.table} />
-          <Button onClick={() => { setDrawn(null); setOpened(null); }} size="sm" variant="outline">{t('Back to the sample')}</Button>
+          <FileNotes table={opened.table} />
+          {/* In the same row, so that the charts stay where they are at the end. */}
+          {progress === null ? null : (
+            <div className="flex min-w-0 items-center gap-3 text-sm" role="status">
+              {progress}
+              <Button onClick={cancelReading} size="sm" variant="ghost"><X aria-hidden="true" />{t('Cancel')}</Button>
+            </div>
+          )}
+          <Button onClick={closeFile} size="sm" variant="outline">{t('Back to the sample')}</Button>
         </div>
       )}
     </>
   );
 
-  return (
-    <div className="flex min-h-dvh flex-col bg-background text-foreground lg:h-dvh lg:min-h-[60rem] xl:min-h-[48rem]">
-      <ExplorerHeader
-        gpu={drawn?.gpu ?? null}
-        links={<Button asChild size="sm" variant="ghost"><Link to={createThemeAwareTo('/lab', search, themePreference, { preserveKeys: ['renderer'] })}>{t('Lab')}</Link></Button>}
-        openButton={openButton}
-        overviewTo={createThemeAwareTo('/', search, themePreference)}
-        renderer={drawn?.renderer ?? null}
-        sentence={opened !== null ? null : (
-          <>
-            <span className="xl:hidden">{t('Charts for millions of points')}</span>
-            <span className="hidden xl:inline">
-              {t('Charts for millions of points in the browser. m-charts draws and selects. Your app decides the rest.')}
-            </span>
-          </>
-        )}
-      />
+  const shared = { notice, onDrawn: setDrawn, renderer };
+  const charts = opened === null ? (
+    <div key="sample">
       <ExplorerCharts
-        charts={opened?.charts ?? sampleCharts[sampleId]}
-        key={`${opened === null ? `${sampleId}-${sample.rowCount}` : `file-${opened.id}`} ${renderer}`}
-        notice={notice}
-        onChartsChange={(charts) => (opened === null ? setSampleCharts((all) => ({ ...all, [sampleId]: charts })) : setOpened({ ...opened, charts }))}
-        onDrawn={setDrawn}
-        quickFilters={opened === null ? filters : NO_FILTERS}
-        renderer={renderer}
-        size={opened !== null || sample.rowCount === 0 ? null : (
+        {...shared}
+        charts={sampleCharts[sampleId]}
+        key={`${sampleId}-${sample.rowCount} ${renderer}`}
+        onChartsChange={(next) => setSampleCharts((all) => ({ ...all, [sampleId]: next }))}
+        quickFilters={filters}
+        size={sample.rowCount === 0 ? null : (
           <select
             aria-label={t('Sample')}
             className="-ml-1 min-h-0 min-w-0 shrink text-ellipsis border-transparent bg-transparent py-0.5 pr-7 pl-1 text-lg text-muted-foreground shadow-none hover:border-transparent hover:bg-muted max-md:text-base"
@@ -207,10 +300,49 @@ export function ExplorerPage() {
             ))}
           </select>
         )}
-        startMode={opened?.mode ?? mode}
-        status={!waits ? null : sampleFailed ? t('The sample could not be prepared in this browser.') : t('Preparing {$count :number} {$rows}…', { count: rowCount, rows: table.rowsLabel })}
+        startMode={mode}
+        status={!lacksSample ? null : isOpening ? t('Starting…') : sampleFailed ? t('The sample could not be prepared in this browser.')
+          : t('Preparing {$count :number} {$rows}…', { count: rowCount, rows: table.rowsLabel })}
         table={table}
       />
+    </div>
+  ) : opened.layers.map((layer, index) => (
+    <div className={index === 0 && opened.layers.length > 1 ? 'z-10 bg-background' : undefined} inert={index > 0 || layer.isSample} key={layer.id}>
+      <FileCharts
+        {...shared}
+        charts={opened.charts}
+        key={renderer}
+        layer={layer}
+        onChartsChange={(next) => setOpened({ ...opened, charts: next })}
+        onModeChange={(next) => setOpened((before) => before && { ...before, mode: next })}
+        onReady={finishLayer}
+        startMode={opened.mode}
+        status={layer.isSample ? t('Drawing all {$count :number} {$rows}…', { count: opened.table.rowCount, rows: t.known(opened.table.rowsLabel) }) : null}
+      />
+    </div>
+  ));
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-background text-foreground lg:h-dvh lg:min-h-[60rem] xl:min-h-[48rem]">
+      <ExplorerHeader
+        gpu={drawn?.gpu ?? null}
+        links={<Button asChild size="sm" variant="ghost"><Link to={createThemeAwareTo('/lab', search, themePreference, { preserveKeys: ['renderer'] })}>{t('Lab')}</Link></Button>}
+        openButton={openButton}
+        overviewTo={createThemeAwareTo('/', search, themePreference)}
+        renderer={drawn?.renderer ?? null}
+        sentence={opened !== null ? null : (
+          <>
+            <span className="xl:hidden">{t('Charts for millions of points')}</span>
+            <span className="hidden xl:inline">
+              {t('Charts for millions of points in the browser. m-charts draws and selects. Your app decides the rest.')}
+            </span>
+          </>
+        )}
+      />
+      {/* Layers lie on top of each other, so that nothing flickers when more rows take the place of the first ones. */}
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] *:col-start-1 *:row-start-1 *:flex *:min-h-0 *:flex-col">
+        {charts}
+      </div>
       <input
         accept={FILE_TYPES}
         aria-label={t('CSV or Parquet file')}
@@ -234,6 +366,17 @@ export function ExplorerPage() {
       ) : null}
     </div>
   );
+}
+
+/** The charts of one layer. They keep running when it gets to the top. */
+function FileCharts({ layer, onReady, ...props }: Omit<ComponentProps<typeof ExplorerCharts>, 'onReady' | 'quickFilters' | 'size' | 'table'> & {
+  layer: Layer;
+  onReady: (layer: Layer) => void;
+}) {
+  const t = useTexts(getExplorerTexts);
+  const table = useMemo(() => translateFile(layer.table, t), [layer, t]);
+  const finish = useCallback(() => onReady(layer), [layer, onReady]);
+  return <ExplorerCharts {...props} onReady={finish} quickFilters={NO_FILTERS} size={null} table={table} />;
 }
 
 /** Files can be dropped anywhere on the page. */
@@ -285,10 +428,10 @@ function Notice({ children, closeLabel, onClose, role }: {
 }
 
 /** Says which file is open and what of it is missing in the charts. */
-function FileNotes({ columns, table }: { columns: ExplorerTable['columns']; table: FileTable }) {
+function FileNotes({ table }: { table: FileTable }) {
   const t = useTexts(getExplorerTexts);
   const {
-    ambiguousDates, ambiguousNumbers, fileSize, leftOut, longRows, name, rowCount, shortRows, skippedLines, totalRows, unnamedFirst, unreadable,
+    ambiguousDates, ambiguousNumbers, columns, leftOut, longRows, name, origin, rowCount, shortRows, skippedLines, totalRows, unnamedFirst, unreadable,
   } = table;
   const number = ambiguousNumbers[0];
   const list = (names: readonly string[]) => listNames(names, t);
@@ -320,7 +463,7 @@ function FileNotes({ columns, table }: { columns: ExplorerTable['columns']; tabl
   return (
     <p className="m-0 text-sm text-muted-foreground" data-testid="explorer-file">
       <strong className="font-semibold break-all text-foreground">{name}</strong>
-      {' '}{t('({$size}) stays in this browser.', { size: formatBytes(fileSize, t) })} {notes.join(' ')}
+      {' '}{'host' in origin ? t('from {$host}.', { host: origin.host }) : t('({$size}) stays in this browser.', { size: formatBytes(origin.size, t) })} {notes.join(' ')}
     </p>
   );
 }
@@ -331,5 +474,5 @@ function listNames(names: readonly string[], t: ExplorerTexts): string {
 
 function formatBytes(bytes: number, t: ExplorerTexts): string {
   if (bytes < 1000) return t('{$count :number} bytes', { count: bytes });
-  return bytes < 1e6 ? `${t.fixed(bytes / 1000, 0)} KB` : `${t.fixed(bytes / 1e6, 1)} MB`;
+  return bytes < 1e6 ? `${t.fixed(bytes / 1000, 0)} KB` : bytes < 1e9 ? `${t.fixed(bytes / 1e6, 1)} MB` : `${t.fixed(bytes / 1e9, 2)} GB`;
 }

@@ -56,19 +56,22 @@ function createQueue() {
 }
 
 /** All charts of one table. The link keeps their rows in step, the page decides which columns they show. */
-export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickFilters, renderer, size, startMode, status, table }: {
+export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onModeChange, onReady, quickFilters, renderer, size, startMode, status, table }: {
   charts: ChartColumns;
   /** Messages above the charts. */
   notice: ReactNode;
   onChartsChange: (charts: ChartColumns) => void;
   onDrawn: (by: DrawnBy | null) => void;
+  onModeChange?: ((mode: XyMode) => void) | undefined;
+  /** All charts show their rows, or could not start. */
+  onReady?: (() => void) | undefined;
   quickFilters: readonly QuickFilter[];
   renderer: DemoRenderer;
   /** Picks the number of rows, in place of the text that names it. */
   size: ReactNode;
   /** How the first chart draws at first. */
   startMode: XyMode;
-  /** Replaces the count while the table has no rows yet. */
+  /** Replaces the count while the table does not have all rows yet. */
   status: string | null;
   table: ExplorerTable;
 }) {
@@ -197,6 +200,8 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
 
   const isEmpty = rowCount === 0;
   const ready = !isEmpty && plotIds.every((id) => states[id] === 'ready');
+  const settled = !isEmpty && plotIds.every((id) => states[id] != null);
+  useEffect(() => { if (settled) onReady?.(); }, [onReady, settled]);
   // Bubbles and the heat map show counts instead of the color column, so only the last chart has a legend then.
   const showsColor = mode === 'points' || isLine || isMap;
   const colorChoice = (
@@ -278,6 +283,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
                   mode={mode}
                   onChange={(next) => {
                     setMode(next);
+                    onModeChange?.(next);
                     if (next === 'map') onChartsChange({ ...charts, ...places });
                   }}
                 />
