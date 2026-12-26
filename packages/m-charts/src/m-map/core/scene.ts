@@ -1,7 +1,7 @@
 import { createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { boundColumns } from '../../xy-plot/core/columnCache.js';
-import { getRowColors } from '../../xy-plot/core/rowColors.js';
 import { findRow } from '../../xy-plot/core/sourceSelection.js';
+import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import {
   copyRowValues, createMapBuffer, createRowValues, STROKE_WORDS, StrokePoints, touchMapBuffer, type MapBuffer, type MapRowValues,
@@ -423,8 +423,8 @@ export class MapScene {
     for (const { order } of this.orders.values()) order.setMask(columns.activeMask, !isBound);
     if (!isBound || old === null) return;
     // A filter keeps the looks of the rows.
-    const isSameLook = spec === this.options.spec && theme?.layerColors === this.options.theme?.layerColors && (['color', 'opacity', 'rotation', 'rotationDegrees', 'rotationRadians', 'series', 'shape', 'size', 'width'] as const)
-      .every((name) => columns[name] === previous[name]) && getRowColors(columns) === getRowColors(previous);
+    const isSameLook = spec === this.options.spec && theme?.layerColors === this.options.theme?.layerColors && hasSameStyles(columns, previous) &&
+      columns.rotationDegrees === previous.rotationDegrees && columns.series === previous.series;
     if (!isSameLook) return;
     this.getLayers().forEach((state, index) => {
       const last = old[index]!;

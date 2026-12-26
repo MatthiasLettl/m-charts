@@ -1095,4 +1095,66 @@ const closeLast = mountShared();
 assert.equal(order(), undefined);
 closeLast();
 
+// A selection stays a mask of rows, and lists them only for those who read the list.
+{
+  const count = 5000;
+  const at = (row: number, step: number) => (row * step % 1009) / 1009;
+  const x = Float32Array.from({ length: count }, (_, row) => row % 97 === 0 ? Number.NaN : at(row, 389));
+  const y = Float32Array.from({ length: count }, (_, row) => at(row, 631));
+  const activeMask = Uint32Array.from({ length: Math.ceil(count / 32) }, (_, word) => word === count >> 5 ? 0xff : 0xffff_0f0f);
+  const isActive = (row: number) => (activeMask[row >>> 5]! >>> (row & 31) & 1) === 1;
+  const inside = (bounds: { x: { max: number; min: number }; y: { max: number; min: number } }) =>
+    Uint32Array.from({ length: count }, (_, row) => row).filter((row) => isActive(row) &&
+      x[row]! >= bounds.x.min && x[row]! <= bounds.x.max && y[row]! >= bounds.y.min && y[row]! <= bounds.y.max);
+  const isLazy = (source: object | undefined, key: string) => Object.getOwnPropertyDescriptor(source ?? {}, key)?.get !== undefined;
+  const maskHost = new FakeElement(document);
+  maskHost.setRect(320, 180);
+  const base = createOptions(rendererFactory);
+  const masked = createFastScatterPlot(maskHost as unknown as HTMLElement, {
+    ...base, columns: { activeMask, ids: Array.from({ length: count }, (_, row) => `row ${row}`), x, y: { y } },
+  });
+  const drawn = renderers.at(-1)!;
+  const [first, second] = [
+    { x: { max: 0.6, min: 0.2 }, y: { max: 0.9, min: 0.1 } }, { x: { max: 0.9, min: 0.5 }, y: { max: 0.4, min: 0 } },
+  ];
+  const plotId = base.spec.plots[0]!.id;
+  const event = masked.commands.selectRectangle({ bounds: { ...first, yKey: 'y' }, plotId })!;
+  const update = drawn.updates.at(-1)!;
+  assert.ok(isLazy(event, 'sourceIndices') && isLazy(update, 'selectedSourceIndices'));
+  assert.ok(isLazy(masked.commands.getStateSnapshot(), 'selectedSourceIndices'));
+  const expected = inside(first);
+  assert.equal(event.selectedCount, expected.length);
+  assert.deepEqual(event.sampleIds, [...expected.subarray(0, 5)].map((row) => `row ${row}`));
+  // Changes of anything else leave the selection as it is.
+  masked.commands.setViewport(createViewport(0, 0.5));
+  masked.update({ mode: 'pan' });
+  assert.ok(isLazy(masked.commands.getStateSnapshot(), 'selectedSourceIndices'));
+  assert.deepEqual(event.sourceIndices, expected);
+  assert.equal(event.sourceIndices, event.sourceIndices);
+  assert.equal(masked.commands.getStateSnapshot().selectedSourceIndices, event.sourceIndices);
+  assert.equal(update.selectedSourceIndices, event.sourceIndices);
+  // An app that keeps the selection itself gives the same list back.
+  masked.update({ selectedSourceIndices: event.sourceIndices });
+  assert.equal(masked.commands.getStateSnapshot().selectionFilters.length, 1);
+  assert.ok(isLazy(drawn.updates.at(-1), 'selectedSourceIndices'));
+
+  const union = Uint32Array.from(new Set([...expected, ...inside(second)])).sort();
+  const more = masked.commands.selectRectangle({ bounds: { ...second, yKey: 'y' }, kind: 'append', plotId })!;
+  assert.equal(more.selectedCount, union.length);
+  assert.deepEqual(more.sourceIndices, union);
+  // Rows from the app, some of which are not there yet.
+  masked.update({ selectedSourceIndices: Uint32Array.of(3, 1, count + 7) });
+  assert.equal(masked.commands.getStateSnapshot().selectionFilters.length, 0);
+  const mixed = masked.commands.selectRectangle({ bounds: { ...first, yKey: 'y' }, kind: 'append', plotId })!;
+  assert.deepEqual(mixed.sourceIndices, Uint32Array.from(new Set([1, 3, count + 7, ...expected])).sort());
+  const corners = [[0.1, 0.1], [0.8, 0.2], [0.4, 0.9]].map(([left, top]) => ({ x: left!, y: top! }));
+  const lasso = masked.commands.selectLasso({ plotId, points: corners })!;
+  const sameLasso = (await masked.commands.selectLassoAsync({ plotId, points: corners }))!;
+  assert.ok(lasso.selectedCount > 0);
+  assert.deepEqual(sameLasso.sourceIndices, lasso.sourceIndices);
+  assert.equal(masked.commands.clearSelection()?.selectedCount, 0);
+  assert.equal(masked.commands.getStateSnapshot().selectedSourceIndices.length, 0);
+  masked.dispose();
+}
+
 console.log('scatter-fast engine lifecycle tests passed');

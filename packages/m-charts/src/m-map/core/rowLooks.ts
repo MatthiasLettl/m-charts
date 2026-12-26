@@ -1,4 +1,5 @@
-import { getRowColors, RowColors } from '../../xy-plot/core/rowColors.js';
+import { createRowStyles, type RowStyles } from '../../xy-plot/core/rowStyles.js';
+import { getStylePainting } from '../../xy-plot/core/styleColumns.js';
 import { packPointStyle, packStrokeStyle, PART_ROWS } from './buffers.js';
 import {
   DEFAULT_MAP_POINT_SIZE_CSS_PX, getLayerLook, MAP_SHAPES, type ResolvedMapLayer, type ResolvedMapSpec,
@@ -6,8 +7,9 @@ import {
 import type { MapColor, MapColumns } from './types.js';
 
 const DEGREES = Math.PI / 180;
-/** Colors of one part. */
-const painted = new Uint32Array(PART_ROWS);
+/** Colors, or opacities and sizes, of the rows of one part. */
+const partColors = new Uint32Array(PART_ROWS);
+const partNumbers = new Float32Array(PART_ROWS);
 
 /** RGBA bytes in the order of the GPU. */
 export function packMapColor([red, green, blue, alpha]: MapColor, opacity = 1): number {
@@ -29,18 +31,20 @@ export class RowLooks {
   private readonly angles: ArrayLike<number> | undefined;
   private readonly colors: Uint32Array;
   private readonly dashes: Uint8Array;
-  private readonly ownColors: ArrayLike<number> | RowColors | undefined;
+  /** Four bytes for each row. */
+  private readonly channels: Uint8Array | undefined;
+  private readonly ownColors: RowStyles | undefined;
   private readonly opacities: Float32Array;
   /** The same for all points, unless rows have a style of their own. */
   private readonly pointStyle: number | undefined;
-  private readonly rowOpacity: ArrayLike<number> | undefined;
+  private readonly rowOpacity: RowStyles | undefined;
   private readonly rotation: ArrayLike<number> | undefined;
   private readonly rotationScale: number;
   private readonly series: ArrayLike<number> | undefined;
   private readonly shape: number;
   private readonly shapes: ArrayLike<number> | undefined;
   private readonly size: number;
-  private readonly sizes: ArrayLike<number> | undefined;
+  private readonly sizes: RowStyles | undefined;
   private readonly widths: Float32Array;
 
   constructor(
@@ -61,30 +65,26 @@ export class RowLooks {
     this.angles = isPoint && layer.angleKey !== undefined ? columns.y[layer.angleKey] : undefined;
     this.rotationScale = 1;
     if (layer.rowStyles !== false) {
-      const { color, colorFormat, opacity, rotation, rotationDegrees, rotationRadians, shape, size, width } = columns;
-      if (color instanceof Uint32Array && colorFormat === 'rgba8') {
-        throw new TypeError('Uint32 color columns must use the rgba32 format.');
+      if (getStylePainting(columns, 'color') === undefined && columns.color instanceof Uint8Array) this.channels = columns.color;
+      else {
+        this.ownColors = createRowStyles(columns, 'color');
+        if (this.ownColors !== undefined && columns.colorFormat === 'rgba8') throw new TypeError('Uint32 color columns must use the rgba32 format.');
       }
-      this.ownColors = getRowColors(columns) ?? color;
-      this.rowOpacity = opacity;
-      this.sizes = isPoint ? size : width;
+      this.rowOpacity = createRowStyles(columns, 'opacity');
+      this.sizes = createRowStyles(columns, isPoint ? 'size' : 'width');
       if (isPoint) {
+        const { rotation, rotationDegrees, rotationRadians, shape } = columns;
         this.shapes = shape;
         this.rotation = rotationRadians ?? rotationDegrees ?? rotation;
         if (rotationRadians === undefined && rotationDegrees !== undefined) this.rotationScale = DEGREES;
       }
     }
     this.isUniform = this.series === undefined && [
-      this.angles, this.ownColors, this.rotation, this.rowOpacity, this.shapes, this.sizes,
+      this.angles, this.channels, this.ownColors, this.rotation, this.rowOpacity, this.shapes, this.sizes,
     ].every((column) => column === undefined);
     if ([this.angles, this.rotation, this.shapes, this.sizes].every((column) => column === undefined)) this.pointStyle = this.getPointStyle(0);
-    let max = isPoint ? this.size : Math.max(...this.widths) / 2;
-    const sizes = this.sizes ?? [];
-    for (let row = 0; row < sizes.length; row += 1) {
-      const radius = isPoint ? sizes[row]! : sizes[row]! / 2;
-      if (radius > max) max = radius;
-    }
-    this.maxRadius = max;
+    const largest = this.sizes?.getLargestNumber() ?? 0;
+    this.maxRadius = isPoint ? Math.max(this.size, largest) : Math.max(...this.widths, largest) / 2;
   }
 
   getSeries(row: number): number {
@@ -92,74 +92,66 @@ export class RowLooks {
   }
 
   getColor(row: number): number {
+    return this.mixColor(row, this.ownColors?.getColor(row) ?? 0, this.rowOpacity?.getNumber(row));
+  }
+
+  private mixColor(row: number, own: number, opacity: number | undefined): number {
+    const { channels } = this;
     const series = this.getSeries(row);
-    const { ownColors, rowOpacity } = this;
+    // A row without a color of its own has the color of its layer.
     let color = this.colors[series]!;
-    if (ownColors !== undefined) {
-      if (ownColors instanceof Uint32Array || ownColors instanceof RowColors) {
-        const own = ownColors instanceof RowColors ? ownColors.read(row) : ownColors[row]!;
-        // A row without a color of its own has the color of its layer.
-        if ((own & 255) !== 0) {
-          const alpha = Math.round((own & 255) * this.opacities[series]!);
-          color = (own >>> 24 | own >>> 8 & 0xff00 | (own & 0xff00) << 8 | alpha << 24) >>> 0;
-        }
-      } else if (ownColors[row * 4 + 3]! !== 0) {
-        const alpha = Math.round(ownColors[row * 4 + 3]! * this.opacities[series]!);
-        color = (ownColors[row * 4]! | ownColors[row * 4 + 1]! << 8 | ownColors[row * 4 + 2]! << 16 | alpha << 24) >>> 0;
-      }
+    if ((own & 255) !== 0) {
+      const alpha = Math.round((own & 255) * this.opacities[series]!);
+      color = (own >>> 24 | own >>> 8 & 0xff00 | (own & 0xff00) << 8 | alpha << 24) >>> 0;
+    } else if (channels !== undefined && channels[row * 4 + 3]! !== 0) {
+      const alpha = Math.round(channels[row * 4 + 3]! * this.opacities[series]!);
+      color = (channels[row * 4]! | channels[row * 4 + 1]! << 8 | channels[row * 4 + 2]! << 16 | alpha << 24) >>> 0;
     }
-    if (rowOpacity !== undefined) {
-      const alpha = Math.round((color >>> 24) * Math.min(1, Math.max(0, rowOpacity[row]!)));
-      color = (color & 0xff_ffff | alpha << 24) >>> 0;
-    }
-    return color;
+    if (opacity === undefined) return color;
+    const alpha = Math.round((color >>> 24) * Math.min(1, Math.max(0, opacity)));
+    return (color & 0xff_ffff | alpha << 24) >>> 0;
   }
 
   /** Color and style of points for the GPU, one after the other. */
-  writePoints(rows: Uint32Array, start: number, count: number, out: Uint32Array): void {
-    this.writeColors(rows, start, count, out);
-    this.writePointStyles(rows, start, count, out);
+  writePoints(allRows: Uint32Array, start: number, count: number, out: Uint32Array): void {
+    const rows = allRows.subarray(start, start + count);
+    this.writeColors(rows, out);
+    this.writePointStyles(rows, out);
   }
 
-  /** Large tables mostly have one source of colors, which needs no look at the other ones for every row. */
-  private writeColors(rows: Uint32Array, start: number, count: number, out: Uint32Array): void {
-    const { colors, opacities, ownColors, rowOpacity, series } = this;
-    if (rowOpacity === undefined && ownColors === undefined) {
-      if (series === undefined) for (let index = 0; index < count; index += 1) out[index * 2] = colors[0]!;
-      else for (let index = 0; index < count; index += 1) out[index * 2] = colors[series[rows[start + index]!]!]!;
+  private writeColors(rows: Uint32Array, out: Uint32Array): void {
+    const { channels, colors, ownColors, rowOpacity, series } = this;
+    if (channels === undefined && ownColors === undefined && rowOpacity === undefined) {
+      for (let index = 0; index < rows.length; index += 1) out[index * 2] = colors[series === undefined ? 0 : series[rows[index]!]!]!;
       return;
     }
-    if (rowOpacity === undefined && series === undefined && (ownColors instanceof Uint32Array || ownColors instanceof RowColors)) {
-      const alphas = Uint32Array.from({ length: 256 }, (_, alpha) => Math.round(alpha * opacities[0]!) << 24);
-      const isPainted = ownColors instanceof RowColors;
-      if (isPainted) ownColors.readRows(rows.subarray(start, start + count), painted);
-      const from: Uint32Array = isPainted ? painted : ownColors;
-      for (let index = 0; index < count; index += 1) {
-        const own = from[isPainted ? index : rows[start + index]!]!;
-        out[index * 2] = (own & 255) === 0 ? colors[0]! : own >>> 24 | own >>> 8 & 0xff00 | (own & 0xff00) << 8 | alphas[own & 255]!;
-      }
-      return;
+    ownColors?.readColors(rows, partColors);
+    rowOpacity?.readNumbers(rows, partNumbers.subarray(0, rows.length));
+    for (let index = 0; index < rows.length; index += 1) {
+      out[index * 2] = this.mixColor(
+        rows[index]!, ownColors === undefined ? 0 : partColors[index]!, rowOpacity === undefined ? undefined : partNumbers[index]!,
+      );
     }
-    for (let index = 0; index < count; index += 1) out[index * 2] = this.getColor(rows[start + index]!);
   }
 
-  private writePointStyles(rows: Uint32Array, start: number, count: number, out: Uint32Array): void {
+  private writePointStyles(rows: Uint32Array, out: Uint32Array): void {
     const { angles, pointStyle, rotation, shape, shapes, size, sizes } = this;
     if (pointStyle !== undefined) {
-      for (let index = 0; index < count; index += 1) out[index * 2 + 1] = pointStyle;
-    } else if (sizes instanceof Float32Array && angles === undefined && rotation === undefined && shapes === undefined) {
-      for (let index = 0; index < count; index += 1) {
-        const own = sizes[rows[start + index]!]!;
+      for (let index = 0; index < rows.length; index += 1) out[index * 2 + 1] = pointStyle;
+    } else if (sizes !== undefined && angles === undefined && rotation === undefined && shapes === undefined) {
+      sizes.readNumbers(rows, partNumbers.subarray(0, rows.length));
+      for (let index = 0; index < rows.length; index += 1) {
+        const own = partNumbers[index]!;
         out[index * 2 + 1] = packPointStyle(own > 0 ? own : size, shape, 0, false);
       }
     } else {
-      for (let index = 0; index < count; index += 1) out[index * 2 + 1] = this.getPointStyle(rows[start + index]!);
+      for (let index = 0; index < rows.length; index += 1) out[index * 2 + 1] = this.getPointStyle(rows[index]!);
     }
   }
 
   /** Radius of a point in CSS pixels. */
   getRadius(row: number): number {
-    const own = this.sizes?.[row] ?? 0;
+    const own = this.sizes?.getNumber(row) ?? 0;
     return own > 0 ? own : this.size;
   }
 
@@ -180,7 +172,7 @@ export class RowLooks {
 
   /** Width of a stroke in CSS pixels. */
   getWidth(row: number): number {
-    const own = this.sizes?.[row] ?? 0;
+    const own = this.sizes?.getNumber(row) ?? 0;
     return own > 0 ? own : this.widths[this.getSeries(row)]!;
   }
 

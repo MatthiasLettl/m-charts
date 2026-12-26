@@ -1,3 +1,5 @@
+import type { Rows } from '../../client-data-view/core/rowList.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import type { Disposable, Unsubscribe } from '../../plot-engine/core/index.js';
 import type {
   XyAxisMode, XyColumns, XyDataDomain, XyHoverEvent, XyInteractionMode, XyMeasurementEvent, XyMetricsEvent, XyPlotRect,
@@ -153,7 +155,9 @@ export type XyChartShape =
 export interface XyChartSelection {
   readonly candidateCount: number;
   readonly mode: string;
-  readonly sourceIndices: Uint32Array;
+  readonly rows: Rows;
+  /** Also the rows that a client view hides. */
+  readonly shapeRows?: RowMask;
 }
 
 /** What one chart type adds to the shared engine. */

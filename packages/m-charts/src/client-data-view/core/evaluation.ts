@@ -15,7 +15,9 @@ export function createEvaluation<T extends Rows>(evaluation: T): T & { readonly 
   }) as T & { readonly activeSourceIndices: Uint32Array };
 }
 
-/** A copy with other or more properties, which still lists the rows only on request. */
-export function extendEvaluation<T extends Rows, U extends object>(evaluation: T, properties: U): Omit<T, keyof U> & U {
-  return Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(evaluation)) as T, properties);
+/** A copy with other or more properties. What is only worked out on request stays that way. */
+export function extendEvaluation<T extends object, U extends object>(evaluation: T, properties: U): Omit<T, keyof U> & U {
+  return Object.defineProperties({}, {
+    ...Object.getOwnPropertyDescriptors(evaluation), ...Object.getOwnPropertyDescriptors(properties),
+  }) as Omit<T, keyof U> & U;
 }

@@ -1,4 +1,5 @@
-import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, type HeatmapColumns } from './heatmap.js';
+import { getRows } from '../../client-data-view/core/rowList.js';
+import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, type CountedHeatmapRows, type HeatmapColumns } from './heatmap.js';
 import { BubbleCache } from './bubbleCache.js';
 import { setAllBubbles } from './bubbleLayer.js';
 import { BubbleRows, type BubbleColumns } from './bubbles.js';
@@ -93,7 +94,7 @@ export function* countBubbleAggregation(
       continue;
     }
     const { all, bubbles: { keys, ...bubbles }, places } = yield* clock.measure(cache.collect(
-      columns, yValues, request.selectedSourceIndices,
+      columns, yValues, getRows(request, 'selectedSourceIndices'),
       { hoverRows, limit: Math.max(1, Math.floor(limit)), plotHeightPx, plotId, plotWidthPx, xRange, yKey, yRange },
     ));
     const rows = new BubbleRows(columns, yValues, places, keys, bubbles.counts);
@@ -128,9 +129,13 @@ export function buildFastScatterHeatmapAggregation(
   return snapshotAggregation(runNow(countHeatmapAggregation(columns, request)));
 }
 
-/** @internal Like {@link buildFastScatterHeatmapAggregation}, with a chance to pause every few thousand rows. */
+/**
+ * @internal Like {@link buildFastScatterHeatmapAggregation}, with a chance to pause every few thousand rows.
+ * `countedByPlot` keeps the last heat map of each plot, whose rows stay as they are.
+ */
 export function* countHeatmapAggregation(
   columns: HeatmapColumns, request: FastScatterHeatmapAggregationRequest, selectedRows = new SelectedRows(),
+  countedByPlot = new Map<string, CountedHeatmapRows>(),
 ): Generator<void, FastScatterHeatmapAggregationSet> {
   const clock = new WorkClock();
   const hoverRows = findSourceRows(columns, normalizeOptionalSourceIndex(request.hoverSourceIndex));
@@ -147,9 +152,11 @@ export function* countHeatmapAggregation(
       yBinCount: Math.max(1, Math.ceil(plotHeightPx / heatBinPx)),
       yRange,
     };
-    const { attach, ...counts } = yield* clock.measure(countHeatmapRows(
-      columns, columns.y[subplot.yKey], grid, request.selectedSourceIndices, selectedRows, hoverRows,
+    const plotKey = JSON.stringify([subplot.plotId, subplot.yKey]);
+    const { attach, counted, ...counts } = yield* clock.measure(countHeatmapRows(
+      columns, columns.y[subplot.yKey], grid, getRows(request, 'selectedSourceIndices'), selectedRows, hoverRows, countedByPlot.get(plotKey),
     ));
+    if (counted !== undefined) countedByPlot.set(plotKey, counted);
     const aggregation: FastScatterHeatmapSubplotAggregation = withLazyColumns<FastScatterHeatmapSubplotAggregation>({
       ...counts,
       ...grid,

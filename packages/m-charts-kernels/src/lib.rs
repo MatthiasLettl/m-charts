@@ -8,6 +8,7 @@
 #![no_std]
 #![allow(static_mut_refs)]
 
+mod count;
 mod measure;
 mod numbers;
 mod order;
@@ -100,6 +101,11 @@ const COMPARE: u32 = 23;
 const BETWEEN: u32 = 24;
 const KEEP: u32 = 25;
 const TO_CODES: u32 = 26;
+const PAINT_CELLS: u32 = 27;
+const TALLY: u32 = 28;
+const ADD_CELLS: u32 = 29;
+const COUNT_PLACES: u32 = 30;
+const KEEP_PLACES: u32 = 31;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -148,11 +154,18 @@ fn trim(mask: &mut Mask, rows: usize) {
     }
 }
 
-fn count(mask: &Mask, rows: usize) -> u32 {
+fn count_rows(mask: &Mask, rows: usize) -> u32 {
     mask[..rows.div_ceil(32)]
         .iter()
         .map(|word| word.count_ones())
         .sum()
+}
+
+/// Turns four bits into four lanes.
+#[inline(always)]
+fn spread4(bits: u32) -> v128 {
+    let lanes = u32x4(1, 2, 4, 8);
+    i32x4_eq(v128_and(u32x4_splat(bits), lanes), lanes)
 }
 
 fn is_empty(mask: &Mask, rows: usize) -> bool {
@@ -261,11 +274,11 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     }
                 }
                 SKIP_ALL => {
-                    if count(&masks[depth - 1], rows) as usize == rows {
+                    if count_rows(&masks[depth - 1], rows) as usize == rows {
                         at += op.a as usize;
                     }
                 }
-                COUNT => FOUND[0] = count(&masks[depth - 1], rows) as f64,
+                COUNT => FOUND[0] = count_rows(&masks[depth - 1], rows) as f64,
                 MEASURE => {
                     let (min, max, finite) = if is_empty(&masks[depth - 1], rows) {
                         (f64::INFINITY, f64::NEG_INFINITY, 0)
@@ -288,7 +301,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     }
                 }
                 // These take the rows from the stack.
-                PAINT | PAINT_CODES | PAINT_RAMP => {
+                PAINT | PAINT_CODES | PAINT_RAMP | PAINT_CELLS | ADD_CELLS => {
                     depth -= 1;
                     let mask = &masks[depth];
                     if op.code == PAINT {
@@ -297,7 +310,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         let values = column(op.a);
                         if op.code == PAINT_CODES {
                             paint::codes(values, op.b, op.c as _, rows, mask, &mut PAINTED.0);
-                        } else {
+                        } else if op.code == PAINT_RAMP {
                             paint::ramp(
                                 values,
                                 op.b,
@@ -306,8 +319,34 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                                 mask,
                                 &mut PAINTED.0,
                             );
+                        } else {
+                            let cells = &*(op.c as *const count::Cells);
+                            let is_added = op.code == ADD_CELLS;
+                            let change = (op.max as u32, op.min as u32, is_added);
+                            count::paint(values, op.b, cells, change, rows, mask, &mut PAINTED.0);
                         }
                     }
+                }
+                TALLY => {
+                    let marked = (op.max == 1.0).then(|| &masks[depth - 2]);
+                    count::tally(
+                        column(op.a),
+                        op.b,
+                        &*(op.c as *const count::Tally),
+                        rows,
+                        &masks[depth - 1],
+                        marked,
+                        &PAINTED.0,
+                    );
+                }
+                COUNT_PLACES => count::places(
+                    &*(op.c as *const count::Places),
+                    rows,
+                    &masks[depth - 1],
+                    &PAINTED.0,
+                ),
+                KEEP_PLACES => {
+                    count::keep_marked(op.c as _, rows, &mut masks[depth - 1], &PAINTED.0);
                 }
                 NUMBERS_OF => {
                     values::copy(column(op.a), op.b, &mut numbers[number_depth][..rows]);
@@ -354,7 +393,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 _ => unreachable(),
             }
         }
-        count(&masks[0], rows)
+        count_rows(&masks[0], rows)
     }
 }
 

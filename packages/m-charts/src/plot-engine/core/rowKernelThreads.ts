@@ -36,7 +36,7 @@ onmessage = ({ data }) => {
     postMessage(0);
     return;
   }
-  const { bytes, columns, control, foundCount, from, groupCount, opCount, output, results, stride, to, zoned } = data;
+  const { bytes, columns, control, foundCount, from, groupCount, opCount, output, results, stride, tally, to, zoned } = data;
   const { base, exports: { memory, run } } = kernels;
   const missing = base + bytes.byteLength - memory.buffer.byteLength;
   if (missing > 0) memory.grow(Math.ceil(missing / 65536));
@@ -46,7 +46,7 @@ onmessage = ({ data }) => {
   const found = new Float64Array(buffer, kernels.found, foundCount);
   const written = output && new TYPES[output.type](buffer, kernels[output.place], ${KERNEL_ROWS});
   const slots = columns.map(({ type }, slot) => new TYPES[type](buffer, kernels.columns + slot * ${KERNEL_ROWS * 8}, ${KERNEL_ROWS}));
-  let start, end;
+  let start, end, doneCount = 0;
   load = (slot) => {
     const { shift, values } = columns[slot];
     slots[slot].set(values.subarray(start >>> shift, Math.ceil(end / 2 ** shift)));
@@ -57,12 +57,18 @@ onmessage = ({ data }) => {
       start = from + block * ${KERNEL_ROWS};
       end = Math.min(to, start + ${KERNEL_ROWS});
       for (const { at, verdicts } of zoned) own[at] = verdicts[block];
+      if (tally) new DataView(buffer).setUint32(base + tally.rowAt, start, true);
       found.fill(0);
       results[block * stride] = run(base, opCount, end - start);
       results.set(found, block * stride + 1);
       if (output) output.out.set(written.subarray(0, Math.ceil((end - start) / 2 ** output.shift)), output.at + (block * ${KERNEL_ROWS} >>> output.shift));
     }
-    Atomics.add(control, ${DONE_GROUPS}, 1);
+    doneCount += 1;
+    if (!tally) Atomics.add(control, ${DONE_GROUPS}, 1);
+  }
+  if (tally && doneCount) {
+    tally.out.set(own.subarray(base + tally.start, base + tally.end));
+    Atomics.add(control, ${DONE_GROUPS}, doneCount);
   }
 };`;
 
@@ -126,7 +132,7 @@ function startThreads({ base, columns, found, mask, module, numbers, painted }: 
 export function runOnThreads(
   kernels: KernelModule, job: BlockJob, createLoop: (job: BlockJob) => (firstBlock: number, endBlock: number) => void,
 ): BlockJob | null {
-  const { from, output, program: { bytes, columns, foundCount, opCount, zoned }, results, stride, to } = job;
+  const { from, output, program: { bytes, columns, foundCount, opCount, tally, zoned }, results, stride, tallies, to } = job;
   if (to - from < MIN_ROWS || !columns.every(({ shift, values }) => shift === 5 || isShared(values)) ||
     !columns.some(({ values }) => isShared(values))) return null;
   if (threads === undefined) threads = startThreads(kernels);
@@ -160,7 +166,8 @@ export function runOnThreads(
     })),
   };
   const helpers = threads.ready.slice(0, groupCount - 1);
-  for (const worker of helpers) worker.postMessage(message);
+  const counted = tally ? helpers.map(() => new Uint8Array(new SharedArrayBuffer(tally.end - tally.start))) : [];
+  helpers.forEach((worker, index) => { worker.postMessage({ ...message, tally: tally && { ...tally, out: counted[index] } }); });
 
   const run = createLoop({ ...job, output: sharedOutput, results: sharedResults });
   for (let group = Atomics.add(control, NEXT_GROUP, 1); group < groupCount; group = Atomics.add(control, NEXT_GROUP, 1)) {
@@ -175,6 +182,7 @@ export function runOnThreads(
     return null;
   }
   results.set(sharedResults);
+  tallies.push(...counted);
   if (output !== undefined && sharedOutput !== output) {
     output.out.set(sharedOutput!.out, output.at);
   }

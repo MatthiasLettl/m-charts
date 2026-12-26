@@ -1,14 +1,7 @@
 //! The smallest and largest value of the marked rows.
-use crate::Mask;
 use crate::values::*;
+use crate::{Mask, spread4};
 use core::arch::wasm32::*;
-
-/// Turns four bits into four lanes.
-#[inline(always)]
-fn spread4(bits: u32) -> v128 {
-    let lanes = u32x4(1, 2, 4, 8);
-    i32x4_eq(v128_and(u32x4_splat(bits), lanes), lanes)
-}
 
 #[inline(always)]
 fn spread2(bits: u32) -> v128 {

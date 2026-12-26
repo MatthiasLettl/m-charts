@@ -9,6 +9,8 @@ export type OperationsChart = 'histogram' | 'line' | 'linked' | 'map' | 'paralle
 /** Looks of a scatter plot, points or paths of a map, or how the rows of a line are ordered. */
 export type OperationsMode = 'bubble' | 'heatmap' | 'path' | 'points' | 'series' | 'tracks' | 'unsorted';
 
+/** Without a new picture for so long, the last one was final. */
+const QUIET_MS = 700;
 const unit = { max: 1, min: 0 };
 const round = (value: number) => Math.round(value * 10) / 10;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -74,15 +76,10 @@ function createTimes(rowCount: number, mode: OperationsMode, isShared: boolean) 
 /** The last frame of a map can still show a sample after this time. */
 const MAX_WAIT_MS = 30_000;
 
-/**
- * Runs an operation and reports when its last picture was there, and how long the page did not answer.
- * With `firstPicture` also when the first one was there, and `isCoarse` tells that a better one will follow.
- */
-function createMeter(
-  lastPicture: () => number, finishGpu: () => Promise<unknown> | void,
-  { firstPicture, isCoarse = () => false }: { firstPicture?: (since: number) => number; isCoarse?: () => boolean } = {},
-) {
-  const results: Record<string, { blockedMs: number; doneMs: number; error?: string; firstMs?: number }> = {};
+/** Runs an operation and reports when its first and its last picture were there, and how long the page did not answer. */
+function createMeter(pictures: { first: number; isCoarse: boolean; last: number }, finishGpu: () => Promise<unknown> | void) {
+  const lastPicture = () => pictures.last;
+  const results: Record<string, { blockedMs: number; doneMs: number; error?: string; firstMs: number }> = {};
   return {
     results,
     async run(name: string, work: () => unknown) {
@@ -100,15 +97,17 @@ function createMeter(
       await sleep(30);
       blocked = 0;
       const start = last = performance.now();
+      pictures.first = 0;
       let error: string | undefined;
       try { await work(); } catch (reason) { error = String(reason).slice(0, 120); }
       await finishGpu();
       const returned = performance.now();
-      // Charts draw in several steps. The last one counts.
-      while (performance.now() - Math.max(lastPicture(), last - 20, start) < 0 || performance.now() - Math.max(lastPicture(), returned) < 250 || (isCoarse() && performance.now() - returned < MAX_WAIT_MS)) await sleep(20);
+      // Charts draw in several steps, and can count millions of rows in between. The last one counts.
+      while (performance.now() - Math.max(lastPicture(), last - 20, start) < 0 || performance.now() - Math.max(lastPicture(), returned) < QUIET_MS ||
+        (pictures.isCoarse && performance.now() - returned < MAX_WAIT_MS)) await sleep(20);
       running = false;
       port1.close();
-      results[name] = { ...(firstPicture && { firstMs: round(firstPicture(start) - start) }), blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), ...(error && { error }) };
+      results[name] = { blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), firstMs: round(Math.max(0, pictures.first - start)), ...(error && { error }) };
     },
   };
 }
@@ -142,21 +141,22 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
   linkOptions: Partial<Parameters<typeof createPlotLink>[0]> = {}) {
   const { x, y, z } = createOperationColumns(rowCount, isShared);
   const ids = createIds(rowCount);
-  let picture = 0;
-  const frames: number[] = [];
-  let isCoarse = false;
-  const onMetrics = () => { picture = performance.now(); };
+  const pictures = { first: 0, isCoarse: false, last: 0 };
+  const onMetrics = (event: object) => {
+    pictures.last = performance.now();
+    if ('phase' in event && event.phase === 'render') pictures.first ||= pictures.last;
+  };
   const onMapMetrics = ({ detail, phase }: { detail?: string; phase: string }) => {
     if (phase !== 'render') return;
-    frames.push(picture = performance.now());
-    isCoarse = (JSON.parse(detail!) as { coarse: boolean }).coarse;
+    pictures.last = performance.now();
+    pictures.first ||= pictures.last;
+    pictures.isCoarse = (JSON.parse(detail!) as { coarse: boolean }).coarse;
   };
   const plots: { dispose(): void; hostElement: HTMLElement }[] = [];
   const finishGpu = async () => {
     for (const plot of plots) if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
   };
-  const { results, run } = createMeter(() => picture, finishGpu, chart === 'map'
-    ? { firstPicture: (since) => frames.find((time) => time >= since) ?? since, isCoarse: () => isCoarse } : {});
+  const { results, run } = createMeter(pictures, finishGpu);
   const size = chart === 'linked' ? [600, 400] as const : [1200, 800] as const;
   const sharedGpu = renderer === 'webgpu' && chart === 'linked' ? createSharedGpu() : undefined;
   const range = { id: 'z', predicate: { field: 'z', max: 0.7, min: 0.3, op: 'between' as const } };
@@ -208,6 +208,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
       await run('unfilter', () => view.removeFilter('z'));
       await run('color', () => view.addStyle(rule));
+      await run('colorAgain', () => view.updateStyle('color', { ...rule, channels: { color: { ...rule.channels.color, domain: [0.2, 0.8] } } }));
     } else if (chart === 'histogram') {
       let histogram!: Awaited<ReturnType<typeof createHistogram>>;
       await run('start', async () => { histogram = await createHistogram(); });

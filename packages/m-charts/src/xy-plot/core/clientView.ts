@@ -1,11 +1,10 @@
 import { withProjectedXOrder } from './xOrder.js';
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
-import { createRowPainter } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
 import { getStylePaints } from '../../client-data-view/core/styles.js';
 import { decodeClientField, isClientSource, projectClientField } from '../../client-data-view/core/encoding.js';
-import { createEvaluation } from '../../client-data-view/core/evaluation.js';
+import { createEvaluation, extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import type { XyEncodedAxis } from './encodedAxis.js';
-import { RowColors, setRowColors } from './rowColors.js';
 import {
   createClientDataView,
   type ClientComputedStyleChannel,
@@ -16,6 +15,7 @@ import {
   type ClientDataViewState,
   type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
+import { defineStyleColumn } from './styleColumns.js';
 import type { XyColumns } from './types.js';
 
 export interface XyClientViewBinding {
@@ -81,8 +81,6 @@ export function createXyClientDataSet(
 
 /** More rows than this are not sorted by X. */
 const MAX_SORTED_ROWS = 100_000;
-/** Up to this size an array of all colors is quicker than a look at single rows. */
-const MAX_COLORED_ROWS = 100_000;
 
 interface XyViewCache {
   source: XyColumns;
@@ -102,8 +100,6 @@ export function evaluateXyClientView(
   defaultSize = 4,
   /** False for charts that never look rows up by their X value. */
   isXOrdered = true,
-  /** Whether the chart reads the `RowColors` of many rows. */
-  readsRowColors = false,
 ): XyClientViewEvaluation {
   const evaluation = binding.view.evaluate();
   if (evaluation.metrics.rowCount !== sourceColumns.x.length) {
@@ -154,10 +150,13 @@ export function evaluateXyClientView(
   const reuseStyles = previous?.source === sourceColumns &&
     previous.result.styles === evaluation.styles &&
     previous.result.sourceStyleMode === sourceStyleMode && previous.fallbackColor === fallbackColor;
-  const renderColumns = reuseStyles
-    ? Object.assign({ ...previous.result.renderColumns, x: coordinates.x, xOrder: coordinates.xOrder, y: coordinates.y }, { axisByColumn: (coordinates as XyColumns & { axisByColumn?: Record<string, XyEncodedAxis> }).axisByColumn })
-    : applyComputedStyles(coordinates, evaluation, sourceStyleMode, fallbackColor, defaultSize, readsRowColors && coordinates.x.length > MAX_COLORED_ROWS);
-  const interactionColumns = { ...renderColumns, activeMask: evaluation.activeMask };
+  const renderColumns: XyColumns = reuseStyles
+    ? extendEvaluation(previous.result.renderColumns, {
+      axisByColumn: (coordinates as XyColumns & { axisByColumn?: Record<string, XyEncodedAxis> }).axisByColumn,
+      x: coordinates.x, xOrder: coordinates.xOrder, y: coordinates.y,
+    })
+    : applyComputedStyles(coordinates, evaluation, sourceStyleMode, fallbackColor, defaultSize, previous?.result.renderColumns);
+  const interactionColumns: XyColumns = extendEvaluation(renderColumns, { activeMask: evaluation.activeMask });
   const result: XyClientViewEvaluation = createEvaluation({
     activeMask: evaluation.activeMask,
     interactionColumns,
@@ -175,138 +174,122 @@ export function evaluateXyClientView(
   return result;
 }
 
+/** Styles that a view computes are written when something reads them. Charts paint them a block at a time instead. */
 function applyComputedStyles(
   columns: XyColumns,
-  evaluation: ClientDataViewEvaluation,
+  { styles }: ClientDataViewEvaluation,
   sourceStyleMode: 'ignore' | 'preserve',
   fallbackColor: number,
   defaultSize: number,
-  hasRowColors: boolean,
+  previous: XyColumns | undefined,
 ): XyColumns {
-  const pointCount = columns.x.length;
-  const computed = evaluation.styles;
-  const painter = hasRowColors && computed.color !== undefined ? createColorPainter(columns, computed.color, sourceStyleMode, fallbackColor) : null;
-  const color = painter !== null ? undefined : computed.color === undefined
-    ? sourceStyleMode === 'preserve' ? columns.color : undefined
-    : mergeColor(columns, computed.color, sourceStyleMode, fallbackColor);
-  const colorFormat = color === undefined
-    ? undefined
-    : computed.color === undefined ? columns.colorFormat : 'rgba32';
-  const opacity = mergeFloatChannel(
-    sourceStyleMode === 'preserve' ? columns.opacity : undefined,
-    computed.opacity,
-    pointCount,
-    1,
-  );
-  const size = mergeFloatChannel(
-    sourceStyleMode === 'preserve' ? columns.size : undefined,
-    computed.size,
-    pointCount,
-    defaultSize,
-  );
-  const rotation = mergeFloatChannel(
-    sourceStyleMode === 'preserve' ? columns.rotation ?? columns.rotationRadians : undefined,
-    computed.rotation,
-    pointCount,
-    0,
-  );
-  const shape = mergeShapeChannel(
-    sourceStyleMode === 'preserve' ? columns.shape : undefined,
-    computed.shape,
-    pointCount,
-  );
-  const styled = {
+  const keepsSource = sourceStyleMode === 'preserve';
+  const rotation = keepsSource ? columns.rotation ?? columns.rotationRadians : undefined;
+  const result: XyColumns = {
     ...columns,
-    color,
-    colorFormat,
-    opacity,
+    ...(!keepsSource && { color: undefined, opacity: undefined, shape: undefined, size: undefined }),
     rotation,
     rotationRadians: rotation,
-    shape,
-    size,
   };
-  return painter === null ? styled : setRowColors(styled, new RowColors(painter, pointCount));
+  if (result.color === undefined) result.colorFormat = undefined;
+  if (styles.color !== undefined) {
+    const { color } = styles;
+    const source = result.color;
+    result.colorFormat = 'rgba32';
+    const paints = source === undefined || source instanceof Uint32Array && source.length === columns.x.length
+      ? getStylePaints(color) : undefined;
+    const painting = paints && { base: source as Uint32Array | undefined ?? fallbackColor, paints };
+    defineStyleColumn(result, ['color'], () => mergeColor(source, color, columns.x.length, fallbackColor, painting), painting, previous);
+  }
+  for (const [keys, computed, fallback] of [
+    [['opacity'], styles.opacity, 1], [['rotation', 'rotationRadians'], styles.rotation, 0], [['size'], styles.size, defaultSize],
+  ] as const) {
+    if (computed === undefined) continue;
+    const source = result[keys[0]];
+    const painting = createNumberPainting(source, computed, columns.x.length, fallback);
+    defineStyleColumn(result, keys, () => mergeFloatChannel(source, computed, columns.x.length, fallback, painting), painting, previous);
+  }
+  if (styles.shape !== undefined) {
+    const { shape } = styles;
+    const source = result.shape;
+    defineStyleColumn(result, ['shape'], () => mergeShapeChannel(source, shape, columns.x.length));
+  }
+  return result;
 }
 
-/** Null when only `mergeColor` can tell the colors. */
-function createColorPainter(
-  { color, x }: XyColumns, computed: ClientComputedStyleChannel<Uint32Array>, sourceStyleMode: 'ignore' | 'preserve', fallbackColor: number,
-) {
-  const source = sourceStyleMode === 'preserve' ? color : undefined;
-  if (source !== undefined && !(source instanceof Uint32Array && source.length === x.length)) return null;
-  const paints = getStylePaints(computed);
-  return paints ? createRowPainter({ base: source ?? fallbackColor, paints }) : null;
+/** Null when only the slower way gives all values. */
+function writePainting(painting: RowPainting | undefined, count: number): Uint32Array<ArrayBuffer> | null {
+  const painter = painting && createRowPainter(painting);
+  if (!painter) return null;
+  const output = new Uint32Array(count);
+  painter.paint(0, count, output);
+  return output;
 }
 
 function mergeColor(
-  columns: XyColumns,
+  source: XyColumns['color'],
   computed: ClientComputedStyleChannel<Uint32Array>,
-  sourceStyleMode: 'ignore' | 'preserve',
+  count: number,
   fallbackColor: number,
+  painting: RowPainting | undefined,
 ): Uint32Array {
-  const output = new Uint32Array(columns.x.length);
-  const painter = createColorPainter(columns, computed, sourceStyleMode, fallbackColor);
-  if (painter !== null) {
-    painter.paint(0, output.length, output);
-    return output;
-  }
-  output.fill(fallbackColor);
-  if (sourceStyleMode === 'preserve') {
-    if (columns.color instanceof Uint32Array) output.set(columns.color);
-    else if (columns.color instanceof Uint8Array) {
-      for (let index = 0; index < output.length; index += 1) {
-        const offset = index * 4;
-        output[index] = (
-          ((columns.color[offset] ?? 0) << 24) |
-          ((columns.color[offset + 1] ?? 0) << 16) |
-          ((columns.color[offset + 2] ?? 0) << 8) |
-          (columns.color[offset + 3] ?? 255)
-        ) >>> 0;
-      }
+  const painted = writePainting(painting, count);
+  if (painted !== null) return painted;
+  const output = new Uint32Array(count).fill(fallbackColor);
+  if (source instanceof Uint32Array) output.set(source);
+  else if (source instanceof Uint8Array) {
+    for (let index = 0; index < count; index += 1) {
+      const offset = index * 4;
+      output[index] = (
+        ((source[offset] ?? 0) << 24) |
+        ((source[offset + 1] ?? 0) << 16) |
+        ((source[offset + 2] ?? 0) << 8) |
+        (source[offset + 3] ?? 255)
+      ) >>> 0;
     }
   }
   const { assigned, values } = computed;
-  for (let index = 0; index < output.length; index += 1) {
+  for (let index = 0; index < count; index += 1) {
     if (assigned[index] !== 0) output[index] = values[index] ?? output[index]!;
   }
   return output;
 }
 
+function createNumberPainting(
+  source: Float32Array | undefined, computed: ClientComputedStyleChannel<Float32Array>, count: number, fallback: number,
+): RowPainting | undefined {
+  const paints = getStylePaints(computed);
+  if (paints === undefined || (source !== undefined && source.length !== count)) return undefined;
+  const base = source === undefined
+    ? new Uint32Array(Float32Array.of(fallback).buffer)[0]! : new Uint32Array(source.buffer, source.byteOffset, count);
+  return { base, paints };
+}
+
 function mergeFloatChannel(
   source: Float32Array | undefined,
-  computed: ClientComputedStyleChannel<Float32Array> | undefined,
-  pointCount: number,
+  computed: ClientComputedStyleChannel<Float32Array>,
+  count: number,
   fallback: number,
-): Float32Array | undefined {
-  if (computed === undefined) return source;
-  const output = new Float32Array(pointCount);
-  const paints = getStylePaints(computed);
-  if (paints !== undefined && (source === undefined || source.length === pointCount)) {
-    const base = source === undefined
-      ? new Uint32Array(Float32Array.of(fallback).buffer)[0]! : new Uint32Array(source.buffer, source.byteOffset, pointCount);
-    const painter = createRowPainter({ base, paints });
-    if (painter !== null) {
-      painter.paint(0, pointCount, new Uint32Array(output.buffer));
-      return output;
-    }
-  }
+  painting: RowPainting | undefined,
+): Float32Array {
+  const painted = writePainting(painting, count);
+  if (painted !== null) return new Float32Array(painted.buffer);
+  const output = new Float32Array(count);
   if (source === undefined) output.fill(fallback);
-  else output.set(source.subarray(0, pointCount));
-  for (let index = 0; index < pointCount; index += 1) {
-    if (computed.assigned[index] !== 0) output[index] = computed.values[index] ?? fallback;
+  else output.set(source.subarray(0, count));
+  const { assigned, values } = computed;
+  for (let index = 0; index < count; index += 1) {
+    if (assigned[index] !== 0) output[index] = values[index] ?? fallback;
   }
   return output;
 }
 
 function mergeShapeChannel(
-  source: Uint8Array | undefined,
-  computed: ClientComputedStyleChannel<Uint8Array> | undefined,
-  pointCount: number,
-): Uint8Array | undefined {
-  if (computed === undefined) return source;
-  const output = source === undefined ? new Uint8Array(pointCount) : new Uint8Array(source);
-  for (let index = 0; index < pointCount; index += 1) {
-    if (computed.assigned[index] !== 0) output[index] = computed.values[index] ?? 0;
+  source: Uint8Array | undefined, { assigned, values }: ClientComputedStyleChannel<Uint8Array>, count: number,
+): Uint8Array {
+  const output = source === undefined ? new Uint8Array(count) : new Uint8Array(source);
+  for (let index = 0; index < count; index += 1) {
+    if (assigned[index] !== 0) output[index] = values[index] ?? 0;
   }
   return output;
 }

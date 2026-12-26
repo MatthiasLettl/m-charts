@@ -1,4 +1,5 @@
-import { getPointIndexAtXOrder, getXScanRange, withScatterXOrder } from './xOrder.js';
+import { getKnownXOrder } from '../../xy-plot/core/xOrder.js';
+import { getPointIndexAtXOrder, getXScanRange } from './xOrder.js';
 import { createSourceSelection } from './sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import type {
@@ -79,11 +80,13 @@ export function createFastScatterVisibleCompareSummary(
 ): FastScatterCompareSummary {
   const accumulators = createMetricAccumulators(spec);
   const xRange = normalizeRange(viewport.x);
-  columns = withScatterXOrder(columns);
-  const { startIndex, endIndex } = getXScanRange(columns, xRange);
+  // Rows without a known order are looked at one by one, as sorting them takes far longer.
+  const ordered = getKnownXOrder(columns);
+  const { startIndex, endIndex } = ordered === null ? { endIndex: columns.x.length, startIndex: 0 } : getXScanRange(ordered, xRange);
 
   for (let i = startIndex; i < endIndex; i++) {
-    const pointIndex = getPointIndexAtXOrder(columns, i);
+    const pointIndex = ordered === null ? i : getPointIndexAtXOrder(ordered, i);
+    if (ordered === null && !(columns.x[i]! >= xRange.min && columns.x[i]! <= xRange.max)) continue;
     if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
     for (const plot of spec.plots) {
       const y = columns.y[plot.yKey];

@@ -1,3 +1,4 @@
+import { getRowsCount, type Rows } from '../../client-data-view/core/rowList.js';
 import { findBubblePlaces, type BubblePlaces } from './bubblePlaces.js';
 import { canCullOnGpu, measureBubbles, type AllBubbles } from './bubbleLayer.js';
 import {
@@ -24,12 +25,12 @@ export class BubbleCache {
   constructor(private readonly keepsAll = true, private readonly selectedRows = new SelectedRows()) {}
 
   *collect(
-    columns: BubbleColumns, yValues: ArrayLike<number>, selected: Uint32Array | undefined, view: BubbleView,
+    columns: BubbleColumns, yValues: ArrayLike<number>, selected: Rows | undefined, view: BubbleView,
   ): Generator<void, { all: AllBubbles | null; bubbles: BubbleCounts; places: BubblePlaces }> {
     const entry = this.entries.get(view.yKey) ?? { places: yield* findBubblePlaces(columns, yValues) };
     this.entries.set(view.yKey, entry);
     const { places } = entry;
-    if (selected === undefined || selected.length === 0) entry.selected = undefined;
+    if (selected === undefined || getRowsCount(selected) === 0) entry.selected = undefined;
     else {
       const { bitset } = yield* this.selectedRows.find(selected, columns);
       if (entry.selected?.selection.bits !== bitset) {
