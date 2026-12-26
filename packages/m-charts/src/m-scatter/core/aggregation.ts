@@ -3,6 +3,7 @@ import { BubbleCache } from './bubbleCache.js';
 import { setAllBubbles } from './bubbleLayer.js';
 import { BubbleRows, type BubbleColumns } from './bubbles.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { runNow } from '../../plot-engine/core/rowWork.js';
 import type {
   FastScatterAggregationRequest,
   FastScatterAggregationSet,
@@ -63,10 +64,17 @@ export function buildFastScatterBubbleAggregation(
   columns: BubbleColumns & Pick<FastScatterPointColumns, 'xOrder'>,
   request: FastScatterBubbleAggregationRequest,
 ): FastScatterBubbleAggregationSet {
-  return finish(countBubbleAggregation(columns, request, Number.POSITIVE_INFINITY));
+  return snapshotAggregation(runNow(countBubbleAggregation(columns, request, Number.POSITIVE_INFINITY)));
 }
 
 const bubbleRows = new WeakMap<FastScatterBubbleSubplotAggregation, BubbleRows>();
+
+/** @internal The same with all columns filled, so that it stays as it is when the caller writes to the data afterwards. */
+export function snapshotAggregation<T extends FastScatterAggregationSet>(aggregation: T): T {
+  const result = { ...aggregation, subplots: aggregation.subplots.map((subplot) => ({ ...subplot })) } as T;
+  result.metrics = { ...aggregation.metrics, resultBytes: getFastScatterAggregationByteLength(result) };
+  return result;
+}
 
 /** @internal Like {@link buildFastScatterBubbleAggregation}, with pauses and at most `limit` bubbles per subplot. */
 export function* countBubbleAggregation(
@@ -115,7 +123,7 @@ export function buildFastScatterHeatmapAggregation(
   columns: HeatmapColumns & Pick<FastScatterPointColumns, 'xOrder'>,
   request: FastScatterHeatmapAggregationRequest,
 ): FastScatterHeatmapAggregationSet {
-  return finish(countHeatmapAggregation(columns, request));
+  return snapshotAggregation(runNow(countHeatmapAggregation(columns, request)));
 }
 
 /** @internal Like {@link buildFastScatterHeatmapAggregation}, with a chance to pause every few thousand rows. */
@@ -226,13 +234,6 @@ class WorkClock {
       if (step.done === true) return step.value;
       yield;
     }
-  }
-}
-
-function finish<T>(work: Generator<void, T>): T {
-  for (;;) {
-    const step = work.next();
-    if (step.done === true) return step.value;
   }
 }
 

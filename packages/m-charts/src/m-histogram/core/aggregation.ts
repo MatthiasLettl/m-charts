@@ -125,14 +125,20 @@ export function buildHistogramAggregation(
   const rows = getPreparedRows(request.preparedState, columns) ?? new HistogramRows(columns.valuesByParameter, columns.ids.length);
   // Callers may write to their arrays between two calls.
   rows.forgetRequest();
-  const { activeMask } = columns;
-  // Preserve the parameter-wide defaults of the original WebGL2 helper.
-  return buildHistogramBins(activeMask === undefined ? columns : { ...columns, activeMask: activeMask.slice() }, request, {
+  const selected = request.selectedSourceIndices;
+  const result = buildHistogramBins(columns, {
+    ...request,
+    // A new array, as the rows of a selection are known by their array.
+    ...(selected instanceof Uint32Array && { selectedSourceIndices: selected.slice() }),
+  }, {
+    // Preserve the parameter-wide defaults of the original WebGL2 helper.
     binSizes: createBinSizeLookup(request.binSizes, true),
     cache: new Map(),
     isWasm: false,
     rows,
   });
+  // The spread lists the rows of all bins.
+  return { ...result, subplots: result.subplots.map((subplot) => ({ ...subplot })) };
 }
 
 /** @internal Engines with a backend choice scope named settings per subplot. */

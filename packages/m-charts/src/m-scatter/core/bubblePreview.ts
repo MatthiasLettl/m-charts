@@ -1,5 +1,6 @@
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
-import { buildFastScatterBubbleAggregation } from './aggregation.js';
+import { runNow } from '../../plot-engine/core/rowWork.js';
+import { countBubbleAggregation } from './aggregation.js';
 import type { FastScatterAggregationRequest, FastScatterBubbleAggregationSet, FastScatterPointColumns } from './types.js';
 
 /** Charts with fewer rows count them before anybody notices. */
@@ -22,14 +23,14 @@ export function createBubblePreview(
     return Math.min(rowCount - 1, Math.floor((index + place) * rowsPerSample));
   });
   const pick = (values: ArrayLike<number>) => Float64Array.from(rows, (row) => values[row]!);
-  const preview = buildFastScatterBubbleAggregation({
+  const preview = runNow(countBubbleAggregation({
     // Rows without a position are left out.
     x: Float64Array.from(rows, (row) => clientRowIsActive(columns.activeMask, row) ? columns.x[row]! : Number.NaN),
     y: Object.fromEntries(request.subplots.flatMap(({ yKey }) => {
       const values = columns.y[yKey];
       return values === undefined ? [] : [[yKey, pick(values)]];
     })),
-  }, request);
+  }, request, Infinity));
   for (const { counts } of preview.subplots) {
     // A row without another at its place is most likely alone there.
     for (let index = 0; index < counts.length; index += 1) counts[index] = Math.round((counts[index]! - 1) * rowsPerSample) + 1;

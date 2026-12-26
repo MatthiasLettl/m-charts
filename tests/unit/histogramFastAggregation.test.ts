@@ -10,6 +10,7 @@ import {
   type HistogramColumns,
   type HistogramPlotSpec,
 } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { collectSourceIndices } from '../../packages/m-charts/src/m-histogram/core/sourceIndices.ts';
 
 const numericSpec = {
   mode: 'histogram',
@@ -363,6 +364,32 @@ assert.deepEqual(
   assert.notDeepEqual(second.selected, first.selected);
   columns.activeMask[0] = 0b1100_1100;
   assert.notDeepEqual(build().counts, second.counts);
+}
+
+// Callers may write to their arrays, also to the ones that a selection returned.
+{
+  const rowCount = 20_000;
+  const values = Float64Array.from({ length: rowCount }, (_, row) => row * 7 % 100);
+  const columns: HistogramColumns = { ids: new Array<string>(rowCount).fill(''), valuesByParameter: { value: values.slice() } };
+  const request: HistogramAggregationRequest = {
+    binSizes: [{ binSize: 10, mode: 'continuous', parameterKey: 'value', subplotId: 'value' }],
+    plotSpec: {
+      mode: 'histogram',
+      parameters: [{ domain: { max: 100, min: 0 }, key: 'value', kind: 'numeric', label: 'Value' }],
+      subplots: [{ id: 'value', label: 'Value', parameterKey: 'value' }],
+    },
+  };
+  const aggregation = buildHistogramAggregation(columns, request);
+  (columns.valuesByParameter.value as Float64Array).fill(0);
+  const rowsOfBin = (bin: number) => Array.from(values.keys()).filter((row) => Math.floor(values[row]! / 10) === bin);
+  assert.deepEqual(Array.from(materializeHistogramBinSourceIndices(aggregation.subplots[0]!, 3)).sort((left, right) => left - right), rowsOfBin(3));
+  (columns.valuesByParameter.value as Float64Array).set(values);
+  const selectedSourceIndices = collectSourceIndices([Uint32Array.from(rowsOfBin(3)), ...[1, 2, 4, 5].map((bin) => Uint32Array.from(rowsOfBin(bin)))]);
+  const readSelected = () => buildHistogramAggregation(columns, { ...request, selectedSourceIndices }).subplots[0]!.bins
+    .map(({ selectedCount }) => selectedCount);
+  assert.deepEqual(readSelected(), [0, 2_000, 2_000, 2_000, 2_000, 2_000, 0, 0, 0, 0]);
+  selectedSourceIndices.fill(rowsOfBin(9)[0]!);
+  assert.deepEqual(readSelected(), [0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
 }
 
 const timingRequest = createTimingRequest();

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   buildFastScatterBubbleAggregation, buildFastScatterHeatmapAggregation, countBubbleAggregation,
+  getFastScatterBubbleAggregateMembershipSpan, getFastScatterHeatmapCellMembershipSpan,
 } from '../../packages/m-charts/src/m-scatter/core/aggregation.js';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.js';
 import { BubbleCache } from '../../packages/m-charts/src/m-scatter/core/bubbleCache.js';
@@ -155,17 +156,44 @@ for (const length of [0, 1, 40, 20_000]) {
 // Every bubble of a view is there up to the limit, also when most of them have several rows.
 {
   const pairs = 70_000;
-  const x = Float64Array.from({ length: pairs * 2 + 100 }, (_, row) => row < pairs * 2 ? (row % pairs) / pairs : row);
-  const columns = { ids: [], x, y: { y: x } } as FastScatterPointColumns;
-  for (const cache of [new BubbleCache(), new BubbleCache(false)]) {
-    for (const size of [1, 0.01, 1]) {
+  // The single rows outside of the view do not count.
+  for (const [singles, limit] of [[100, pairs + 100], [pairs, pairs]] as const) {
+    const x = Float64Array.from({ length: pairs * 2 + singles }, (_, row) => row < pairs * 2 ? (row % pairs) / pairs : row);
+    const columns = { ids: [], x, y: { y: x } } as FastScatterPointColumns;
+    const caches = [new BubbleCache(), new BubbleCache(false)];
+    for (const [cache, size] of caches.flatMap((cache) => [1, 0.01, 1].map((size) => [cache, size] as const))) {
       const view = { max: size, min: 0 };
       const [subplot] = finish(countBubbleAggregation(columns, {
         mode: 'bubble', xRange: view, subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: view }],
-      }, pairs + 100, cache)).subplots;
+      }, limit, cache)).subplots;
       const expected = Float64Array.from({ length: pairs }, (_, place) => place / pairs).filter((value) => value <= size);
       assert.deepEqual('centerX' in subplot! && subplot.centerX, expected);
       assert.ok(subplot!.counts.every((count) => count === 2));
     }
+  }
+}
+
+// Results keep their rows when the caller writes to the data afterwards.
+{
+  const x = Float64Array.from({ length: 1_000 }, () => Math.floor(random() * 8));
+  const y = Float64Array.from({ length: 1_000 }, () => Math.floor(random() * 8));
+  const view = { max: 10, min: 0 };
+  const request = { xRange: view, subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: view }] };
+  const build = (columns: FastScatterPointColumns) => [
+    buildFastScatterBubbleAggregation(columns, { ...request, mode: 'bubble' }),
+    buildFastScatterWebgpuBubbleAggregation(columns, { ...request, mode: 'bubble' }),
+    buildFastScatterHeatmapAggregation(columns, { ...request, heatBinPx: 10, mode: 'heatmap' }),
+  ].map((aggregation) => ({ aggregation, span: () => {
+    const subplot = aggregation.subplots[0]!;
+    return 'centerX' in subplot ? getFastScatterBubbleAggregateMembershipSpan(subplot, 3) : getFastScatterHeatmapCellMembershipSpan(subplot, 3);
+  } }));
+  const columns = { color: new Uint32Array(1_000).fill(5), colorFormat: 'rgba32', ids: [], x: x.slice(), y: { y: y.slice() } } as FastScatterPointColumns;
+  const expected = build({ ...columns, x, y: { y } });
+  const results = build(columns);
+  for (const column of [columns.color, columns.x, columns.y.y]) (column as Float64Array).fill(1);
+  for (const [index, { aggregation, span }] of results.entries()) {
+    assert.deepEqual(span(), expected[index]!.span());
+    assert.deepEqual(aggregation.subplots, expected[index]!.aggregation.subplots);
+    assert.ok(aggregation.metrics.resultBytes > 4_000);
   }
 }
