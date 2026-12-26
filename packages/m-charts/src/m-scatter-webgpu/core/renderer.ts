@@ -76,7 +76,8 @@ import {
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-scatter/core/bubbles.js';
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
 import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } from './pointLayer.js';
-import { countHeatmapWithGpu } from './heatmapCounter.js';
+import { countHeatmapWithGpu, findCellRowsWithGpu } from './heatmapCounter.js';
+import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
 import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { ScatterPointStyles } from './pointStyles.js';
@@ -411,6 +412,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     } = rendererOptions;
     void _canvas;
     scatterGpuSelections.set(this, (request) => this.#selectRows(request));
+    heatmapRowFinders.set(this, (yKey, { columns: { x: { length: rowCount }, x: xValues }, end, grid, start, yValues }, isMarked) => {
+      const known = this.#getCountColumns(yKey, xValues, yValues);
+      return known && findCellRowsWithGpu(known.device, grid, isMarked, { end, rowCount, start, x: known.x, y: known.y }, known.isCurrent)
+        .catch(() => null);
+    });
     this.aggregationBackendPreference = _aggregationBackend ?? 'auto';
     void _dataDomain;
     void _indexedStyle;

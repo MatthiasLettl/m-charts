@@ -1078,12 +1078,16 @@ export function createXyEngine<
 
   function selectShape(request: ShapeSelection): XySelectionEvent | null {
     if (disposed) return null;
-    const { metricDetail, plotId, shape, tool } = request;
     const startedAt = performance.now();
-    const yKeys = getSelectionKeys(plotId, request.yKey);
-    const { candidateCount, mode, rows, shapeRows } = chart.selectAggregates?.(shape, context) ??
-      selectVisibleRows(shape, yKeys);
-    const durationMs = performance.now() - startedAt;
+    const found = chart.selectAggregates?.(request.shape, context) ??
+      selectVisibleRows(request.shape, getSelectionKeys(request.plotId, request.yKey));
+    return commitShape(request, found, performance.now() - startedAt);
+  }
+
+  function commitShape(
+    { metricDetail, plotId, selectionFilter, tool, yKey, ...request }: ShapeSelection, { candidateCount, mode, rows, shapeRows }: XyChartSelection,
+    durationMs: number,
+  ): XySelectionEvent {
     return commitSelection({
       durationMs,
       kind: request.kind ?? 'replace',
@@ -1093,7 +1097,7 @@ export function createXyEngine<
       operation: `${tool}-selection`,
       plotId,
       rows,
-      selectionFilter: request.selectionFilter(yKeys),
+      selectionFilter: selectionFilter(getSelectionKeys(plotId, yKey)),
       shapeRows,
       tool,
     });
@@ -1135,7 +1139,15 @@ export function createXyEngine<
     // the race when a stream is faster than that.
     for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {
       const { columns } = optionsState;
-      if (bounds === null || yKeys.length === 0 || chart.showsAggregates?.(context) === true) break;
+      if (bounds === null || yKeys.length === 0) break;
+      if (chart.showsAggregates?.(context) === true) {
+        const found = await chart.selectAggregatesAsync?.(request.shape, context, isCurrent);
+        if (!isCurrent()) return null;
+        // What is drawn instead of rows depends on all of the columns.
+        if (optionsState.columns !== columns) continue;
+        if (found == null) break;
+        return commitShape(request, found, performance.now() - startedAt);
+      }
       let rows: RowMask | null = null;
       let backendName = 'cpu';
       for (const yKey of yKeys) {

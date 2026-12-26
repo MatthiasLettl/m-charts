@@ -1,9 +1,10 @@
-import { getRowsCount, RowList, type Rows } from '../../client-data-view/core/rowList.js';
-import { rowMaskToIndices } from '../../client-data-view/core/rowMask.js';
+import { getRowsCount, type Rows } from '../../client-data-view/core/rowList.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { runInSlices } from '../../client-data-view/core/slices.js';
 import { createPlaceCounts, type PlaceCounts } from '../../plot-engine/core/rowKernels.js';
 import { waitFor, type RowWork } from '../../plot-engine/core/rowWork.js';
 import {
-  addHeatmapRow, countCells, countMarkedCells, findRowsInCells, FIRST_ROWS, getCell, type HeatmapGrid, type HeatmapSource,
+  addHeatmapRow, countCells, countMarkedCells, createCellSearch, FIRST_ROWS, getCell, type HeatmapGrid, type HeatmapSource,
 } from './heatmapCells.js';
 import { BLOCK_ROWS, createRowBlock, isAscending } from './rowBlocks.js';
 import type { SelectedRows } from './selectionBits.js';
@@ -28,6 +29,7 @@ export type CountedHeatmapRows = Pick<HeatmapRows, 'counts' | 'end' | 'firstRows
 
 /** With fewer rows, the processor is done before the GPU has answered. */
 const MIN_COUNTER_ROWS = 2 ** 20;
+const SLICE_MS = 8;
 
 /** The counts of a GPU, where rounding leaves some rows open. */
 export interface FoundHeatmapRows extends PlaceCounts {
@@ -136,15 +138,59 @@ export function listHeatmapRows(
   return list;
 }
 
-/** Source indices of all rows in the marked cells. */
-export function collectHeatmapRows(aggregation: FastScatterHeatmapSubplotAggregation, isMarked: Uint8Array): Rows {
+/** Which rows a GPU has found in some cells. */
+export interface CellRows {
+  /** Rows too close to the edge of a cell. They are not in `rows` yet. */
+  readonly closeRows: Uint32Array;
+  readonly rows: RowMask;
+}
+
+/** @internal Looks for rows somewhere else. Null when that is not possible for these rows. */
+export type HeatmapRowFinder = (
+  yKey: string, rows: Pick<HeatmapRows, 'columns' | 'end' | 'grid' | 'start' | 'yValues'>, isMarked: Uint8Array,
+) => Promise<CellRows | null> | null;
+
+/** @internal Renderers that find the rows of cells. Not a method, since custom renderers may have one of the same name. */
+export const heatmapRowFinders = new WeakMap<object, HeatmapRowFinder>();
+
+/** All rows in the marked cells, whether a client view shows them or not. Null when the heat map only has a list of them. */
+export function findHeatmapRows(aggregation: FastScatterHeatmapSubplotAggregation, isMarked: Uint8Array): RowMask | null {
+  const search = createHeatmapSearch(aggregation, isMarked);
+  search?.run(search.start, search.end);
+  return search && search.rows;
+}
+
+function createHeatmapSearch(aggregation: FastScatterHeatmapSubplotAggregation, isMarked: Uint8Array) {
   const rows = rowsByAggregation.get(aggregation);
-  if (rows !== undefined) {
-    const { columns, end, sourceIndex, start } = rows;
-    const mask = findRowsInCells(rows, isMarked, start, end);
-    return sourceIndex === undefined ? new RowList(mask, columns.x.length) : rowMaskToIndices(mask).map((row) => sourceIndex[row]!);
+  if (rows === undefined) return null;
+  const { columns: { x }, end, grid, start, yValues } = rows;
+  return { ...createCellSearch({ columns: { x }, grid, yValues }, isMarked), end, start: start - start % 32 };
+}
+
+/** The same without blocking the page. Undefined once `isCurrent` is false. */
+export async function findHeatmapRowsAsync(
+  aggregation: FastScatterHeatmapSubplotAggregation, isMarked: Uint8Array, isCurrent: () => boolean, finder?: HeatmapRowFinder,
+): Promise<RowMask | null | undefined> {
+  const source = rowsByAggregation.get(aggregation);
+  if (source === undefined) return null;
+  const { columns: { x }, end, grid, start, yValues } = source;
+  const found = end - start < MIN_COUNTER_ROWS ? null : await finder?.(aggregation.yKey, source, isMarked) ?? null;
+  if (!isCurrent()) return undefined;
+  if (found !== null) {
+    for (const row of found.closeRows) {
+      const cell = getCell(grid, x[row]!, yValues[row]!);
+      if (cell >= 0 && isMarked[cell] === 1) found.rows[row >>> 5]! |= 1 << (row & 31);
+    }
+    return found.rows;
   }
-  const { counts, membershipOffsets, sourceIndices } = aggregation;
+  const search = createHeatmapSearch(aggregation, isMarked)!;
+  return await runInSlices(search.start, search.end, SLICE_MS, isCurrent, search.run) ? search.rows : undefined;
+}
+
+/** Source indices of all rows in the marked cells, for a heat map that only has a list of them. */
+export function listMarkedHeatmapRows(
+  { counts, membershipOffsets, sourceIndices }: FastScatterHeatmapSubplotAggregation, isMarked: Uint8Array,
+): Uint32Array {
   const list = new Uint32Array(counts.reduce((total, count, cell) => isMarked[cell] === 1 ? total + count : total, 0));
   let length = 0;
   for (let cell = 0; cell < isMarked.length; cell += 1) {

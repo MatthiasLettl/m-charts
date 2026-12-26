@@ -1,8 +1,8 @@
 import { defineRows, RowList } from '../../packages/m-charts/src/client-data-view/core/rowList.ts';
 import { countHeatmapAggregation } from '../../packages/m-charts/src/m-scatter/core/aggregation.ts';
 import { findBubblePlaces } from '../../packages/m-charts/src/m-scatter/core/bubblePlaces.ts';
-import { getFirstHeatmapSourceIndices, type HeatmapCounter } from '../../packages/m-charts/src/m-scatter/core/heatmap.ts';
-import { countHeatmapWithGpu, type HeatmapGpuRows } from '../../packages/m-charts/src/m-scatter-webgpu/core/heatmapCounter.ts';
+import { findHeatmapRowsAsync, getFirstHeatmapSourceIndices, type HeatmapCounter, type HeatmapRowFinder } from '../../packages/m-charts/src/m-scatter/core/heatmap.ts';
+import { countHeatmapWithGpu, findCellRowsWithGpu, type HeatmapGpuRows } from '../../packages/m-charts/src/m-scatter-webgpu/core/heatmapCounter.ts';
 import { findRepeatedRowsWithGpu } from '../../packages/m-charts/src/m-scatter-webgpu/core/repeatedRows.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
@@ -34,7 +34,7 @@ function upload(device: GPUDevice, values: Column): HeatmapGpuRows['x'] {
   return { buffer: createBuffer(device, Float32Array.from(values, (value) => (value - offset) / 1000)), encoding: { offset, scale: 1000 }, storageMode: 0, values };
 }
 
-/** Counts on the graphics card and in a plain loop, with values on the edges of cells and next to them. Returns what differs. */
+/** Counts and selects on the graphics card and in a plain loop, with values on the edges of cells and next to them. Returns what differs. */
 export async function compareHeatmapCounts(rowCount: number) {
   const { device, errors } = await createDevice();
   let seed = 5;
@@ -99,6 +99,26 @@ export async function compareHeatmapCounts(rowCount: number) {
       const differs = cells.filter(({ count, first, selected: selectedCount }, cell) => subplot.counts[cell] !== count || subplot.selectedCounts[cell] !== selectedCount ||
         [...getFirstHeatmapSourceIndices(subplot, cell, 5) ?? []].join() !== first.join());
       if (differs.length > 0) wrong.push(`${name} ${isWhole}: ${differs.length} cells differ`);
+
+      // The rows of some cells, also those that a filter hides.
+      const isMarked = Uint8Array.from(cells, () => random() < 0.4 ? 1 : 0);
+      let found = 0;
+      const finder: HeatmapRowFinder = async (_, { end, grid, start }, marked) => {
+        const rows = await findCellRowsWithGpu(device, grid, marked, { end, rowCount, start, x: gpuX, y: gpuY }, () => true);
+        if (rows !== null) found += 1;
+        return rows;
+      };
+      const rowsOfCells = [await findHeatmapRowsAsync(subplot, isMarked, () => true, finder), await findHeatmapRowsAsync(subplot, isMarked, () => true)];
+      const expected = new Uint32Array(mask.length);
+      for (let row = 0; row < rowCount; row += 1) {
+        if (!(x[row]! >= min && x[row]! <= max && y[row]! >= min && y[row]! <= max)) continue;
+        const [column, line] = [Math.min(columns - 1, Math.trunc((x[row]! - min) / (max - min) * columns)), Math.min(lines - 1, Math.trunc((y[row]! - min) / (max - min) * lines))];
+        if (isMarked[line * columns + column] === 1) expected[row >>> 5]! |= 1 << (row & 31);
+      }
+      if (found !== 1) wrong.push(`${name} ${isWhole}: rows not found on the graphics card`);
+      rowsOfCells.forEach((rows, index) => {
+        if (String(rows) !== String(expected)) wrong.push(`${name} ${isWhole}: other rows ${index === 0 ? 'from the graphics card' : 'in slices'}`);
+      });
     }
     gpuX.buffer.destroy();
     gpuY.buffer.destroy();

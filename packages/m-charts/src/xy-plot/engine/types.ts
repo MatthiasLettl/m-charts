@@ -193,6 +193,10 @@ export interface XyChart<Options extends XyEngineOptions, Renderer extends XyRen
   ): Promise<unknown> | null;
   /** Selects what is drawn instead of single rows. Null means the rows inside the shape. */
   selectAggregates?(shape: XyChartShape, context: XyChartContext<Options, Renderer>): XyChartSelection | null;
+  /** The same without blocking the page. Null once `isCurrent` is false. */
+  selectAggregatesAsync?(
+    shape: XyChartShape, context: XyChartContext<Options, Renderer>, isCurrent: () => boolean,
+  ): Promise<XyChartSelection | null>;
   showsAggregates?(context: XyChartContext<Options, Renderer>): boolean;
   /** Additional fields of `getRenderSnapshot` and `getStateSnapshot`. */
   renderSnapshot?(context: XyChartContext<Options, Renderer>): object;
