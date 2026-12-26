@@ -6,9 +6,11 @@ use crate::numbers::Numbers;
 #[derive(Clone, Copy)]
 pub struct Parts {
     pub codes: *const u8,
-    /// One or two bytes for each code, or none.
+    /// Bytes for each code, or none.
     pub width: u32,
     pub count: usize,
+    /// The rows of a part follow each other, so that only the last one of all rows matters.
+    pub is_grouped: bool,
 }
 
 impl Parts {
@@ -18,9 +20,21 @@ impl Parts {
             match self.width {
                 0 => 0,
                 1 => usize::from(*self.codes.add(row)),
-                _ => usize::from(*self.codes.cast::<u16>().add(row)),
+                2 => usize::from(*self.codes.cast::<u16>().add(row)),
+                _ => *self.codes.cast::<u32>().add(row) as usize,
             }
         }
+    }
+
+    /// Where the value of a part is, and the mark next to it.
+    #[inline(always)]
+    fn place(self, part: usize) -> (usize, usize, f64) {
+        let place = if self.is_grouped { 0 } else { part };
+        (place, self.places() + place, part as f64 + 1.0)
+    }
+
+    pub fn places(self) -> usize {
+        if self.is_grouped { 1 } else { self.count }
     }
 }
 
@@ -45,8 +59,8 @@ fn visit_rows(mask: &Mask, rows: usize, descends: bool, mut visit: impl FnMut(us
     }
 }
 
-/// Leaves the value of the last marked row of each part, or of the first one when `is_forward`. A one for each part
-/// that has such a row follows.
+/// Leaves the value of the last marked row of each part, or of the first one when `is_forward`. Then follow the marks
+/// of these parts, which are their numbers from one on, and zero for a part without such a row.
 ///
 /// # Safety
 /// The codes have to be below the number of parts.
@@ -58,14 +72,14 @@ pub unsafe fn find_ends(
     mask: &Mask,
     rows: usize,
 ) {
-    let count = parts.count;
+    let count = parts.places();
     ends[..count * 2].fill(0.0);
     let mut missing = count;
     visit_rows(mask, rows, !is_forward, |row| {
-        let part = unsafe { parts.of(row) };
-        if ends[count + part] == 0.0 {
-            ends[part] = numbers[row];
-            ends[count + part] = 1.0;
+        let (place, marked, mark) = parts.place(unsafe { parts.of(row) });
+        if ends[marked] == 0.0 {
+            ends[place] = numbers[row];
+            ends[marked] = mark;
             missing -= 1;
         }
         missing > 0
@@ -95,16 +109,15 @@ pub unsafe fn subtract(
     mask: &Mask,
     rows: usize,
 ) {
-    let count = parts.count;
     visit_rows(mask, rows, how.is_forward, |row| {
-        let part = unsafe { parts.of(row) };
-        let (value, other) = (numbers[row], known[part]);
+        let (place, marked, mark) = parts.place(unsafe { parts.of(row) });
+        let (value, other) = (numbers[row], known[place]);
         let (later, earlier) = if how.is_forward {
             (other, value)
         } else {
             (value, other)
         };
-        let difference = if known[count + part] == 0.0 {
+        let difference = if known[marked] != mark {
             f64::NAN
         } else if how.is_whole {
             let (later, earlier) = (later.to_bits() as i64, earlier.to_bits() as i64);
@@ -115,8 +128,8 @@ pub unsafe fn subtract(
         } else {
             later - earlier
         };
-        known[part] = value;
-        known[count + part] = 1.0;
+        known[place] = value;
+        known[marked] = mark;
         numbers[row] = if difference.is_finite() {
             difference
         } else {

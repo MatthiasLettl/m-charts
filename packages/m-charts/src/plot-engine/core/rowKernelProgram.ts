@@ -238,13 +238,18 @@ export interface LineCounting {
 
 /** The parts that rows belong to. Each code is below `count`. */
 export interface KernelParts {
-  readonly codes?: Uint8Array | Uint16Array;
+  readonly codes?: Uint8Array | Uint16Array | Uint32Array;
   readonly count: number;
+  /** The rows of each part follow each other, which allows any number of parts. */
+  readonly isGrouped?: boolean;
 }
+
+/** Values that a block has to know about others, see `RowSubtraction`. */
+export const getKnownParts = ({ count, isGrouped }: KernelParts): number => isGrouped ? 1 : count;
 
 /**
  * Subtracts the value of the marked row before each one, or with `isForward` its own from the one after it. Both belong to the same part.
- * Without `known`, it only finds the last or first value of each part in a block: `count` values, and a one for each that is there.
+ * Without `known`, it only finds the last or first value of each part in a block: these values, and then the number of each part from one on, or zero without a value.
  */
 export interface RowSubtraction {
   readonly difference: BigInt64Array | NumberKernel;
@@ -579,16 +584,17 @@ export function compile(
     writeSteps(table, 0, { ...steps, above: 0, high: 0, low: 0 });
     return [{ a: slot(steps.values), code: PACK, table }];
   };
-  const subtractRows = ({ difference, isForward, known, missing, parts: { codes, count }, rows }: RowSubtraction): Step[] => {
-    const table = new Uint8Array(24);
+  const subtractRows = ({ difference, isForward, known, missing, parts, rows }: RowSubtraction): Step[] => {
+    const { codes, count, isGrouped = false } = parts;
+    const table = new Uint8Array(32);
     const isWhole = difference instanceof BigInt64Array;
     new Float64Array(table.buffer).set([missing]);
-    new Uint32Array(table.buffer, 8).set([count, codes?.BYTES_PER_ELEMENT ?? 0, Number(isForward), Number(isWhole)]);
+    new Uint32Array(table.buffer, 8).set([count, codes?.BYTES_PER_ELEMENT ?? 0, Number(isForward), Number(isWhole), Number(isGrouped)]);
     const values = isWhole ? [{ a: slot(difference), code: BITS_OF }] : calculate(difference);
     const steps = [...write(rows), ...values];
     const a = codes === undefined ? 0 : slot(codes);
     if (known === undefined) return [...steps, { a, code: FIND_ENDS, table }];
-    return [...steps, { a, b: columns.push({ blockLength: count * 2, shift: 0, values: known }) - 1, code: SUBTRACT_ROWS, table }];
+    return [...steps, { a, b: columns.push({ blockLength: getKnownParts(parts) * 2, shift: 0, values: known }) - 1, code: SUBTRACT_ROWS, table }];
   };
   const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
   const steps = 'op' in kernel ? write(kernel) : 'difference' in kernel ? subtractRows(kernel) : 'peaks' in kernel ? findPeaks(kernel) :

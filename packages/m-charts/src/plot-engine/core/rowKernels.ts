@@ -1,6 +1,6 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
-  checkZones, compile, getOutputLength, KERNEL_ROWS, LINE_TABLE_AT, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
+  checkZones, compile, getKnownParts, getOutputLength, KERNEL_ROWS, LINE_TABLE_AT, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
   type BlockKernel, type BlockOutput, type FormPainting, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting, type PlaceCounting, type RowCounting, type RowKernel,
   type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
@@ -208,7 +208,7 @@ export function createRowPainter(painting: FormPainting | RowPainting): RowPaint
   };
 }
 
-/** Parts beyond this number need more memory than they save time. */
+/** More parts than this need more memory than they save time, unless their rows are grouped. */
 export const MAX_KERNEL_PARTS = 2048;
 
 /**
@@ -216,7 +216,8 @@ export const MAX_KERNEL_PARTS = 2048;
  * calculation needs the slower way.
  */
 export function writeDifferences(subtraction: Omit<RowSubtraction, 'known'>, rowCount: number, out: Float64Array, order?: Uint32Array): boolean {
-  const { isForward, parts: { count } } = subtraction;
+  const { isForward, parts } = subtraction;
+  const count = getKnownParts(parts);
   const findEnds = count > MAX_KERNEL_PARTS ? null : prepare(subtraction);
   if (findEnds === null) return false;
   const size = count * 2;
@@ -234,6 +235,7 @@ export function writeDifferences(subtraction: Omit<RowSubtraction, 'known'>, row
       const flag = (count + part) * 2 + 1;
       if (from[at + flag] === 0) continue;
       last[flag] = from[at + flag]!;
+      last[flag - 1] = from[at + flag - 1]!;
       last[part * 2] = from[at + part * 2]!;
       last[part * 2 + 1] = from[at + part * 2 + 1]!;
     }

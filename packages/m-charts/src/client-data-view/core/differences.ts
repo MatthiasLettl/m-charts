@@ -1,4 +1,4 @@
-import { createRowRunner, KERNEL_ROWS, writeDifferences, writeRows, isAscending as checkOrder, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import { createRowRunner, KERNEL_ROWS, MAX_KERNEL_PARTS, writeDifferences, writeRows, isAscending as checkOrder, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { BLOCK_ROWS, isNumberArray, type BlockReader } from './columnScan.js';
@@ -36,14 +36,19 @@ export function calculateDifferences(
   { direction, input, missingValue, order, parts: partFields }: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number,
 ): Float64Array {
   const parts = derive(cache, 'parts', partFields, () => findParts(partFields, cache, rowCount));
-  const rows = order === undefined ? null : derive(cache, 'order', [order], () => orderRows(order, cache, rowCount));
+  const { codes, count } = parts;
+  // A kernel needs the rows of many parts one part after the other.
+  const isGrouped = count > MAX_KERNEL_PARTS;
+  const orderFields = order === undefined ? [] : [order];
+  const rows = isGrouped ? derive(cache, 'grouped order', [...partFields, ...orderFields], () => orderRows(order, codes, cache, rowCount))
+    : derive(cache, 'order', orderFields, () => orderRows(order, undefined, cache, rowCount));
   const isForward = direction === 'forward';
   const missing = missingValue === 'zero' ? 0 : NaN;
   const values = createSharedArray(Float64Array, rowCount);
-  const { codes, count } = parts;
-  const difference = rowCount < KERNEL_ROWS || codes instanceof Uint32Array ? undefined : getDifferenceKernel(input);
-  if (difference !== undefined && !(codes instanceof Uint32Array) &&
-    writeDifferences({ difference, isForward, missing, parts: { codes, count }, rows: { mask: activeMask, op: 'mask' } }, rowCount, values, rows ?? undefined)) return values;
+  const difference = rowCount < KERNEL_ROWS ? undefined : getDifferenceKernel(input);
+  if (difference !== undefined && writeDifferences(
+    { difference, isForward, missing, parts: { ...parts, isGrouped }, rows: { mask: activeMask, op: 'mask' } }, rowCount, values, rows ?? undefined,
+  )) return values;
 
   const subtract = createSubtraction(input, rowCount);
   /** The last row of each part, counted from one. */
@@ -185,8 +190,7 @@ function findManyParts(fields: readonly ClientDataField[], cache: ColumnCache, r
 function sortByFields(
   fields: readonly ClientDataField[], cache: ColumnCache, rowCount: number,
 ): { readonly rows: Uint32Array; isSame(row: number, other: number): boolean } {
-  const rows = createSharedArray(Uint32Array, rowCount);
-  for (let row = 0; row < rowCount; row += 1) rows[row] = row;
+  const rows = createRowNumbers(rowCount);
   const keysByField = fields.map((field) => createSortKeys(field, cache, rowCount));
   const keys = keysByField.reverse().flatMap((own) => own ?? []);
   if (!keysByField.includes(null)) {
@@ -211,9 +215,17 @@ function sortByFields(
   return { isSame: (row, other) => compare(row, other) === 0, rows };
 }
 
-/** All rows in the order of a field, or null when they are in this order already. Equal values keep the order of their rows. */
-function orderRows(field: ClientDataField, cache: ColumnCache, rowCount: number): Uint32Array | null {
-  return isInOrder(field) ? null : sortByFields([field], cache, rowCount).rows;
+/** All rows in the order of their parts and then of a field, or null when they are in this order already. Equal rows keep their order. */
+function orderRows(field: ClientDataField | undefined, codes: RowParts['codes'], cache: ColumnCache, rowCount: number): Uint32Array | null {
+  const rows = field === undefined || isInOrder(field) ? null : sortByFields([field], cache, rowCount).rows;
+  if (codes === undefined || rows === null && checkOrder(codes) === true) return rows;
+  return sortRows(rows ?? createRowNumbers(rowCount), codes);
+}
+
+function createRowNumbers(rowCount: number): Uint32Array {
+  const rows = createSharedArray(Uint32Array, rowCount);
+  for (let row = 0; row < rowCount; row += 1) rows[row] = row;
+  return rows;
 }
 
 /** Whether a quick look at the column behind a field tells that its values ascend. */

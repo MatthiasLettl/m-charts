@@ -90,6 +90,7 @@ struct Differences {
     code_width: u32,
     is_forward: u32,
     is_whole: u32,
+    is_grouped: u32,
 }
 
 const FILL: u32 = 0;
@@ -462,6 +463,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     let parts = differences::Parts {
                         codes: if steps.code_width == 0 { core::ptr::null() } else { column(op.a) },
                         count: steps.part_count as usize,
+                        is_grouped: steps.is_grouped == 1,
                         width: steps.code_width,
                     };
                     let (first, rest) = numbers.split_at_mut(1);
@@ -470,7 +472,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     if op.code == FIND_ENDS {
                         differences::find_ends(values, ends, parts, is_forward, mask, rows);
                     } else {
-                        let known = core::slice::from_raw_parts(column(op.b).cast(), parts.count * 2);
+                        let known = core::slice::from_raw_parts(column(op.b).cast(), parts.places() * 2);
                         ends[..known.len()].copy_from_slice(known);
                         let how = differences::Subtraction {
                             is_forward,
