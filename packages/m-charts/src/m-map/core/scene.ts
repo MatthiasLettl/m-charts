@@ -1,5 +1,6 @@
 import { createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { boundColumns } from '../../xy-plot/core/columnCache.js';
+import { getRowColors } from '../../xy-plot/core/rowColors.js';
 import { findRow } from '../../xy-plot/core/sourceSelection.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import {
@@ -423,7 +424,7 @@ export class MapScene {
     if (!isBound || old === null) return;
     // A filter keeps the looks of the rows.
     const isSameLook = spec === this.options.spec && theme?.layerColors === this.options.theme?.layerColors && (['color', 'opacity', 'rotation', 'rotationDegrees', 'rotationRadians', 'series', 'shape', 'size', 'width'] as const)
-      .every((name) => columns[name] === previous[name]);
+      .every((name) => columns[name] === previous[name]) && getRowColors(columns) === getRowColors(previous);
     if (!isSameLook) return;
     this.getLayers().forEach((state, index) => {
       const last = old[index]!;

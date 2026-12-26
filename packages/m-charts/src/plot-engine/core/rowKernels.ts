@@ -137,6 +137,8 @@ export function countMaskBlocks(mask: Uint32Array): Uint32Array | null {
 export interface RowPainter {
   /** Writes the rows from `from`, a multiple of 32, to `to`. The first one goes to `at`, which is `from` unless given. */
   paint(from: number, to: number, out: Uint32Array, at?: number): void;
+  /** The same for the rows of a list, one after the other from the start of `out`. */
+  paintRows(rows: Uint32Array, out: Uint32Array): void;
 }
 
 const PAINTED_ROWS = KERNEL_ROWS * 128;
@@ -152,6 +154,7 @@ export function createRowPainter(painting: RowPainting): RowPainter | null {
         run(start, end, { at: at + start - from, out, place: 'painted' });
       }
     },
+    paintRows: (rows, out) => { run(0, rows.length, { at: 0, out, place: 'painted' }, rows); },
   };
 }
 
@@ -212,18 +215,20 @@ export interface BlockJob extends BlockResults {
   readonly from: number;
   readonly output?: BlockOutput;
   readonly program: KernelProgram;
+  /** `from` and `to` are places in this list then. */
+  readonly rows?: Uint32Array;
   readonly to: number;
 }
 
-function prepare(kernel: RowKernel | RowPainting | RowWriting): ((from: number, to: number, output?: BlockOutput) => BlockResults) | null {
+function prepare(kernel: RowKernel | RowPainting | RowWriting): ((from: number, to: number, output?: BlockOutput, rows?: Uint32Array) => BlockResults) | null {
   const engine = getKernels();
   const program = engine && compile(kernel, engine.base);
   if (engine === null || program === null || !reserve(engine, program.bytes.byteLength)) return null;
   const stride = 1 + program.foundCount;
-  return (from, to, output) => {
+  return (from, to, output, rows) => {
     const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
-    const job = { from, output, program, results: new Float64Array(blockCount * stride), stride, to };
-    return runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) ??
+    const job = { from, output, program, results: new Float64Array(blockCount * stride), rows, stride, to };
+    return (rows === undefined ? runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) : null) ??
       (createBlockLoop(engine, job)(0, blockCount), job);
   };
 }
@@ -241,7 +246,7 @@ function reserve({ base, memory }: Kernels, bytes: number): boolean {
 
 /** Runs blocks of a job on this thread. Workers have the same loop, see `rowKernelThreads.ts`. */
 function createBlockLoop(
-  engine: Kernels, { from, output, program, results, stride, to }: BlockJob,
+  engine: Kernels, { from, output, program, results, rows, stride, to }: BlockJob,
 ): (firstBlock: number, endBlock: number) => void {
   const { base, memory: { buffer } } = engine;
   const bytes = new Uint8Array(buffer);
@@ -255,13 +260,14 @@ function createBlockLoop(
   let end = from;
   engine.load = (slot) => {
     const { shift, values } = program.columns[slot]!;
-    slots[slot]!.set((values as Float64Array).subarray(start >>> shift, Math.ceil(end / 2 ** shift)));
+    if (rows !== undefined) gatherRows(values as Float64Array, shift, rows.subarray(start, end), slots[slot]!);
+    else slots[slot]!.set((values as Float64Array).subarray(start >>> shift, Math.ceil(end / 2 ** shift)));
   };
   return (firstBlock, endBlock) => {
     for (let block = firstBlock; block < endBlock; block += 1) {
       start = from + block * KERNEL_ROWS;
       end = Math.min(to, start + KERNEL_ROWS);
-      for (const { at, step } of program.zoned) bytes[at] = checkZones(step, start, end);
+      for (const { at, step } of program.zoned) bytes[at] = rows === undefined ? checkZones(step, start, end) : 1;
       found.fill(0);
       results[block * stride] = engine.run(base, program.opCount, end - start);
       results.set(found, block * stride + 1);
@@ -271,4 +277,18 @@ function createBlockLoop(
       out.set(written!.subarray(0, Math.ceil((end - start) / 2 ** shift)), at + (block * KERNEL_ROWS >>> shift));
     }
   };
+}
+
+/** Values of a column or bits of a mask, one after the other. */
+function gatherRows(values: Float64Array, shift: number, rows: Uint32Array, out: Float64Array): void {
+  if (shift === 0) {
+    for (let index = 0; index < rows.length; index += 1) out[index] = values[rows[index]!]!;
+    return;
+  }
+  for (let start = 0; start < rows.length; start += 32) {
+    let bits = 0;
+    const end = Math.min(rows.length, start + 32);
+    for (let index = start; index < end; index += 1) bits |= (values[rows[index]! >>> 5]! >>> (rows[index]! & 31) & 1) << (index & 31);
+    out[start >>> 5] = bits;
+  }
 }

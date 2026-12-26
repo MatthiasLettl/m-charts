@@ -43,7 +43,7 @@ export function createMapViewSource(columns: MapColumns, hasPoints: boolean): Xy
 
 /** @internal Rows without a style keep the color and size of their layer. */
 export function evaluateMapClientView(binding: MapClientViewBinding, source: XyColumns, hasPoints: boolean): XyClientViewEvaluation {
-  const evaluation = evaluateXyClientView(binding, source, [0, 0, 0, 0], 0, false);
+  const evaluation = evaluateXyClientView(binding, source, [0, 0, 0, 0], 0, false, hasPoints);
   if (hasPoints) return evaluation;
   const { size: width, ...interactionColumns } = evaluation.interactionColumns;
   return extendEvaluation(evaluation, { interactionColumns: { ...interactionColumns, width } as XyColumns });

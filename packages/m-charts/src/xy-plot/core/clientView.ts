@@ -5,6 +5,7 @@ import { getStylePaints } from '../../client-data-view/core/styles.js';
 import { decodeClientField, isClientSource, projectClientField } from '../../client-data-view/core/encoding.js';
 import { createEvaluation } from '../../client-data-view/core/evaluation.js';
 import type { XyEncodedAxis } from './encodedAxis.js';
+import { RowColors, setRowColors } from './rowColors.js';
 import {
   createClientDataView,
   type ClientComputedStyleChannel,
@@ -80,6 +81,8 @@ export function createXyClientDataSet(
 
 /** More rows than this are not sorted by X. */
 const MAX_SORTED_ROWS = 100_000;
+/** Up to this size an array of all colors is quicker than a look at single rows. */
+const MAX_COLORED_ROWS = 100_000;
 
 interface XyViewCache {
   source: XyColumns;
@@ -99,6 +102,8 @@ export function evaluateXyClientView(
   defaultSize = 4,
   /** False for charts that never look rows up by their X value. */
   isXOrdered = true,
+  /** Whether the chart reads the `RowColors` of many rows. */
+  readsRowColors = false,
 ): XyClientViewEvaluation {
   const evaluation = binding.view.evaluate();
   if (evaluation.metrics.rowCount !== sourceColumns.x.length) {
@@ -151,7 +156,7 @@ export function evaluateXyClientView(
     previous.result.sourceStyleMode === sourceStyleMode && previous.fallbackColor === fallbackColor;
   const renderColumns = reuseStyles
     ? Object.assign({ ...previous.result.renderColumns, x: coordinates.x, xOrder: coordinates.xOrder, y: coordinates.y }, { axisByColumn: (coordinates as XyColumns & { axisByColumn?: Record<string, XyEncodedAxis> }).axisByColumn })
-    : applyComputedStyles(coordinates, evaluation, sourceStyleMode, fallbackColor, defaultSize);
+    : applyComputedStyles(coordinates, evaluation, sourceStyleMode, fallbackColor, defaultSize, readsRowColors && coordinates.x.length > MAX_COLORED_ROWS);
   const interactionColumns = { ...renderColumns, activeMask: evaluation.activeMask };
   const result: XyClientViewEvaluation = createEvaluation({
     activeMask: evaluation.activeMask,
@@ -176,10 +181,12 @@ function applyComputedStyles(
   sourceStyleMode: 'ignore' | 'preserve',
   fallbackColor: number,
   defaultSize: number,
+  hasRowColors: boolean,
 ): XyColumns {
   const pointCount = columns.x.length;
   const computed = evaluation.styles;
-  const color = computed.color === undefined
+  const painter = hasRowColors && computed.color !== undefined ? createColorPainter(columns, computed.color, sourceStyleMode, fallbackColor) : null;
+  const color = painter !== null ? undefined : computed.color === undefined
     ? sourceStyleMode === 'preserve' ? columns.color : undefined
     : mergeColor(columns, computed.color, sourceStyleMode, fallbackColor);
   const colorFormat = color === undefined
@@ -208,7 +215,7 @@ function applyComputedStyles(
     computed.shape,
     pointCount,
   );
-  return {
+  const styled = {
     ...columns,
     color,
     colorFormat,
@@ -218,6 +225,17 @@ function applyComputedStyles(
     shape,
     size,
   };
+  return painter === null ? styled : setRowColors(styled, new RowColors(painter, pointCount));
+}
+
+/** Null when only `mergeColor` can tell the colors. */
+function createColorPainter(
+  { color, x }: XyColumns, computed: ClientComputedStyleChannel<Uint32Array>, sourceStyleMode: 'ignore' | 'preserve', fallbackColor: number,
+) {
+  const source = sourceStyleMode === 'preserve' ? color : undefined;
+  if (source !== undefined && !(source instanceof Uint32Array && source.length === x.length)) return null;
+  const paints = getStylePaints(computed);
+  return paints ? createRowPainter({ base: source ?? fallbackColor, paints }) : null;
 }
 
 function mergeColor(
@@ -227,14 +245,10 @@ function mergeColor(
   fallbackColor: number,
 ): Uint32Array {
   const output = new Uint32Array(columns.x.length);
-  const source = sourceStyleMode === 'preserve' ? columns.color : undefined;
-  if (source === undefined || (source instanceof Uint32Array && source.length === output.length)) {
-    const paints = getStylePaints(computed);
-    const painter = paints && createRowPainter({ base: source ?? fallbackColor, paints });
-    if (painter) {
-      painter.paint(0, output.length, output);
-      return output;
-    }
+  const painter = createColorPainter(columns, computed, sourceStyleMode, fallbackColor);
+  if (painter !== null) {
+    painter.paint(0, output.length, output);
+    return output;
   }
   output.fill(fallbackColor);
   if (sourceStyleMode === 'preserve') {

@@ -1,10 +1,13 @@
-import { packPointStyle, packStrokeStyle } from './buffers.js';
+import { getRowColors, RowColors } from '../../xy-plot/core/rowColors.js';
+import { packPointStyle, packStrokeStyle, PART_ROWS } from './buffers.js';
 import {
   DEFAULT_MAP_POINT_SIZE_CSS_PX, getLayerLook, MAP_SHAPES, type ResolvedMapLayer, type ResolvedMapSpec,
 } from './spec.js';
 import type { MapColor, MapColumns } from './types.js';
 
 const DEGREES = Math.PI / 180;
+/** Colors of one part. */
+const painted = new Uint32Array(PART_ROWS);
 
 /** RGBA bytes in the order of the GPU. */
 export function packMapColor([red, green, blue, alpha]: MapColor, opacity = 1): number {
@@ -26,7 +29,7 @@ export class RowLooks {
   private readonly angles: ArrayLike<number> | undefined;
   private readonly colors: Uint32Array;
   private readonly dashes: Uint8Array;
-  private readonly ownColors: ArrayLike<number> | undefined;
+  private readonly ownColors: ArrayLike<number> | RowColors | undefined;
   private readonly opacities: Float32Array;
   /** The same for all points, unless rows have a style of their own. */
   private readonly pointStyle: number | undefined;
@@ -62,7 +65,7 @@ export class RowLooks {
       if (color instanceof Uint32Array && colorFormat === 'rgba8') {
         throw new TypeError('Uint32 color columns must use the rgba32 format.');
       }
-      this.ownColors = color;
+      this.ownColors = getRowColors(columns) ?? color;
       this.rowOpacity = opacity;
       this.sizes = isPoint ? size : width;
       if (isPoint) {
@@ -93,8 +96,8 @@ export class RowLooks {
     const { ownColors, rowOpacity } = this;
     let color = this.colors[series]!;
     if (ownColors !== undefined) {
-      if (ownColors instanceof Uint32Array) {
-        const own = ownColors[row]!;
+      if (ownColors instanceof Uint32Array || ownColors instanceof RowColors) {
+        const own = ownColors instanceof RowColors ? ownColors.read(row) : ownColors[row]!;
         // A row without a color of its own has the color of its layer.
         if ((own & 255) !== 0) {
           const alpha = Math.round((own & 255) * this.opacities[series]!);
@@ -126,10 +129,13 @@ export class RowLooks {
       else for (let index = 0; index < count; index += 1) out[index * 2] = colors[series[rows[start + index]!]!]!;
       return;
     }
-    if (rowOpacity === undefined && series === undefined && ownColors instanceof Uint32Array) {
+    if (rowOpacity === undefined && series === undefined && (ownColors instanceof Uint32Array || ownColors instanceof RowColors)) {
       const alphas = Uint32Array.from({ length: 256 }, (_, alpha) => Math.round(alpha * opacities[0]!) << 24);
+      const isPainted = ownColors instanceof RowColors;
+      if (isPainted) ownColors.readRows(rows.subarray(start, start + count), painted);
+      const from: Uint32Array = isPainted ? painted : ownColors;
       for (let index = 0; index < count; index += 1) {
-        const own = ownColors[rows[start + index]!]!;
+        const own = from[isPainted ? index : rows[start + index]!]!;
         out[index * 2] = (own & 255) === 0 ? colors[0]! : own >>> 24 | own >>> 8 & 0xff00 | (own & 0xff00) << 8 | alphas[own & 255]!;
       }
       return;
