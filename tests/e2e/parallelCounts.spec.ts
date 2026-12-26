@@ -32,11 +32,30 @@ test('pages only load what a view changes, and have the same as new ones', async
   // Otherwise only its column is loaded again.
   expect(bytes.narrowFilter).toBe(rows * 2);
   expect(bytes.unfilter).toBe(rows * 2);
-  expect(bytes.color).toBe(rows * 4);
+  // A shader paints the colors from the columns.
+  expect(bytes.color).toBeLessThan(2_000);
   // The colors of a column that an axis has only take a palette.
   expect(bytes.palette).toBeLessThan(2_000);
   expect(bytes.paletteAgain).toBeLessThan(2_000);
   expect(bytes.formula).toBe(rows * 2);
-  expect(bytes.rowColors).toBe(rows * 4);
+  expect(bytes.rowColors).toBeLessThan(rows * 2 + 2_000);
   expect(bytes.plain).toBe(0);
+});
+
+test('a shader paints the colors of kernels', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1');
+  const rows = 5_000_001;
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  const { errors, results } = await page.evaluate(async ({ fixture, rows }) => (await import(fixture)).comparePaintings({ rows }), { fixture, rows });
+  expect(errors).toEqual([]);
+  // Stored steps can only move a value over the edge between two steps of a color.
+  for (const name of ['formula', 'open', 'twoColumns']) {
+    expect(results[name].most, name).toBeLessThanOrEqual(1);
+    expect(results[name].differs, name).toBeLessThan(rows * 0.05);
+    // At most two columns that no axis has, and two rules with one bit per row.
+    expect(results[name].bytes, name).toBeLessThan(rows * 4.3);
+    expect(results[name].bytes, name).not.toBe(rows * 4);
+  }
+  // A value far away or a division by nearly nothing leaves too few steps, so kernels paint these.
+  for (const name of ['far', 'steep']) expect(results[name], name).toMatchObject({ bytes: rows * 4, differs: 0, most: 0 });
 });

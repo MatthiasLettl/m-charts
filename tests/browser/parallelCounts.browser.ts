@@ -1,9 +1,10 @@
-import type { ClientDataViewState } from '../../packages/m-charts/src/client-data-view/core/types.js';
+import type { ClientDataExpression, ClientDataViewState } from '../../packages/m-charts/src/client-data-view/core/types.js';
 import { createParallelClientDataView, evaluateParallelClientView } from '../../packages/m-charts/src/m-parallel/core/clientView.js';
 import { boundParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.js';
 import { CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.js';
 import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.js';
 import { GpuLineImages } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuLineImages.js';
+import { getPaintedRows } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.js';
 import { ParallelGpuPages } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.js';
 import { createParallelPlotBuffers } from '../../packages/m-charts/src/plots/index.js';
 
@@ -142,6 +143,84 @@ export async function comparePages({ rows }: { rows: number }) {
     const differs = Number(left.length !== right.length) + left.reduce((sum, words, part) => sum + words.reduce((count, word, at) => count + Number(word !== right[part]![at]), 0), 0);
     results[name] = { bytes, clamped: pages.clamped, differs };
     fresh.dispose();
+  }
+  pages.dispose();
+  device.destroy();
+  return { errors, results };
+}
+
+/** Paints styles with a shader and with kernels. Returns the largest difference of a part of a color, how many rows have one, and how many bytes went to the graphics card. */
+export async function comparePaintings({ rows }: { rows: number }) {
+  const device = await (await navigator.gpu.requestAdapter())!.requestDevice();
+  const errors: string[] = [];
+  device.onuncapturederror = ({ error }) => { errors.push(error.message); };
+  const createBuffer = device.createBuffer.bind(device);
+  device.createBuffer = (options) => createBuffer({ ...options, usage: options.usage & GPUBufferUsage.MAP_READ ? options.usage : options.usage | GPUBufferUsage.COPY_SRC });
+  let seed = 11;
+  const random = () => {
+    seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
+    return (seed >>> 0) / 2 ** 32;
+  };
+  const x = Float32Array.from({ length: rows }, (_, row) => row % 23 === 0 ? NaN : random() * 120 - 20);
+  const y = Float64Array.from({ length: rows }, (_, row) => row % 37 === 0 ? Infinity : random() * 100);
+  const whole = Uint16Array.from({ length: rows }, () => random() * 65_536);
+  const other = Float32Array.from({ length: rows }, () => random() * 360);
+  const kind = Uint8Array.from({ length: rows }, () => random() * 256);
+  const far = Float32Array.from({ length: rows }, (_, row) => row === 5 ? 1e9 : random() * 100);
+  const values = { x, whole };
+  const buffers = createParallelPlotBuffers({ axisOrder: ['x', 'whole'], ids: { length: rows } as unknown as string[], valuesByAxis: values });
+  const field = (name: string) => ({ field: name, op: 'field' }) as const;
+  const literal = (value: number) => ({ op: 'literal', value }) as const;
+  const both = (op: 'add' | 'divide' | 'max' | 'min' | 'multiply' | 'subtract', left: ClientDataExpression, right: ClientDataExpression): ClientDataExpression => ({ left, op, right });
+  const formulas: Record<string, ClientDataExpression> = {
+    difference: both('max', { input: both('subtract', field('x'), field('other')), op: 'abs' }, both('min', field('y'), literal(40))),
+    radius: { input: both('add', both('multiply', field('x'), field('x')), both('multiply', field('y'), field('y'))), op: 'sqrt' },
+    ratio: both('divide', { input: field('whole'), op: 'negate' }, both('add', field('other'), literal(100))),
+    steep: both('divide', field('y'), field('x')),
+  };
+  const color = (name: string, start: number, end: number, more = {}) => ({ domain: [start, end], field: name, op: 'continuous', range: ['#10f030', '#f01080'], ...more }) as const;
+  const opacity = (name: string, start: number, end: number) => ({ domain: [start, end], field: name, op: 'continuous', range: [0.2, 0.9] }) as const;
+  const between = (name: string, min: number, max: number) => ({ field: name, max, min, op: 'between' }) as const;
+  const byKind = { fallback: { op: 'constant', value: '#808080' }, field: 'kind', op: 'categorical', values: { 1: '#ff0000', 2: '#00ff00', 200: '#0000ff80' } } as const;
+  const styles: Record<string, ClientDataViewState['styles']> = {
+    formula: [{ channels: { color: color('radius', 20, 120), opacity: opacity('y', 0, 100) }, id: 'a' }, { channels: { color: byKind }, id: 'b', when: between('other', 0, 90) }],
+    open: [{ channels: { color: color('difference', 0, 200, { clamp: false }) }, id: 'a', when: between('x', 0, 60) }, { channels: { opacity: opacity('ratio', 0, -300) }, id: 'b', when: between('whole', 100, 50_000) }],
+    twoColumns: [{ channels: { color: color('other', 360, 0), opacity: opacity('whole', 0, 65_535) }, id: 'a' }],
+    far: [{ channels: { color: color('far', 0, 100), opacity: opacity('x', 0, 100) }, id: 'a' }],
+    steep: [{ channels: { color: color('steep', 0, 10), opacity: opacity('x', 0, 100) }, id: 'a' }],
+  };
+  const view = createParallelClientDataView({
+    buffers, fields: { far: { kind: 'numeric', values: far }, kind: { kind: 'numeric', values: kind }, other: { kind: 'numeric', values: other }, y: { kind: 'numeric', values: y } },
+    state: { filters: [], styles: [], transformations: Object.entries(formulas).map(([output, expression]) => ({ expression, id: output, op: 'calculate', output })) },
+  });
+  const binding = { view };
+  const pages = new ParallelGpuPages(device, evaluateParallelClientView(binding, buffers).buffers, () => new Promise((resolve) => { setTimeout(resolve); }));
+  await pages.load();
+  const results: Record<string, { bytes: number; differs: number; most: number }> = {};
+  for (const [name, own] of Object.entries(styles)) {
+    view.replaceState({ ...view.exportState(), styles: own });
+    const next = evaluateParallelClientView(binding, buffers).buffers;
+    const before = pages.uploadBytes;
+    pages.update(next);
+    await pages.loading;
+    const expected = new Uint8Array(rows * 4);
+    getPaintedRows(next.styleBuffers)!.painter.paint(0, rows, new Uint32Array(expected.buffer));
+    let [differs, most] = [0, 0];
+    for (const { colors, count, start } of pages.pages) {
+      const copy = device.createBuffer({ size: colors!.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(colors!, 0, copy, 0, colors!.size);
+      device.queue.submit([encoder.finish()]);
+      await copy.mapAsync(GPUMapMode.READ);
+      const painted = new Uint8Array(copy.getMappedRange());
+      for (let row = 0; row < count; row++) {
+        let own = 0;
+        for (let part = 0; part < 4; part++) own = Math.max(own, Math.abs(painted[row * 4 + part]! - expected[(start + row) * 4 + part]!));
+        most = Math.max(most, own);
+        differs += Number(own > 0);
+      }
+    }
+    results[name] = { bytes: pages.uploadBytes - before, differs, most };
   }
   pages.dispose();
   device.destroy();
