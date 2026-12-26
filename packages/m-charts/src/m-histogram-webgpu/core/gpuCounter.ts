@@ -2,11 +2,12 @@ import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import {
   collectCells, createCounts, fillMask, type BinCounts, type CountedRows, type NumberColumn,
 } from '../../m-histogram/core/binCounts.js';
-import { createBinCells, type BinCells, type BinGrid } from '../../m-histogram/core/binGrid.js';
+import { createBinCells, isCompact, type BinCells, type BinGrid } from '../../m-histogram/core/binGrid.js';
 import { MIN_ROWS_TO_WAIT, type CountElsewhere } from '../../m-histogram/core/binRows.js';
 import type { RowClasses } from '../../m-histogram/core/colorClasses.js';
 import type { LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { mayHaveThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { runInSlices, type RowWork } from '../../plot-engine/core/rowWork.js';
 import {
   createCountShader, getNumberFormat, PARAMS_BYTES, planFound, ROWS_PER_GROUP, type CountVariant, type NumberFormat,
@@ -62,6 +63,8 @@ export class GpuCounter implements CountElsewhere {
     }
     for (const values of columns) {
       if (values.length < MIN_ROWS_TO_WAIT || this.columns.has(values)) continue;
+      // Each number of such a column is counted once. Other threads do that as fast, and without a copy.
+      if (isCompact(values) && mayHaveThreads(values)) continue;
       this.columns.set(values, undefined);
       if (isReplaced) setTimeout(() => { void this.upload(values); }, REST_MS);
       else void this.upload(values);

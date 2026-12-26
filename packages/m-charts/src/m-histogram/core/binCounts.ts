@@ -1,15 +1,22 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { getRowMaskChange, type RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
-import { createRowCounter, createRowPainter, createRowRunner, type KernelNumbers, type KernelResult, type RowCounts, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import {
+  createNumberCounter, createRowCounter, createRowPainter, createRowRunner, type KernelNumbers, type KernelResult, type RowCounter, type RowCounts, type RowKernel,
+} from '../../plot-engine/core/rowKernels.js';
+import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
-import { classifyValue, createBinCells, OUTSIDE, type BinCells, type BinGrid } from './binGrid.js';
+import { classifyValue, createBinCells, isCompact, isNumberGrid, OUTSIDE, type BinCells, type BinGrid } from './binGrid.js';
 import type { RowColors } from './colorClasses.js';
 
 export type NumberColumn = KernelNumbers;
 
 /** Rows of one step, a multiple of those of a kernel. They take about a millisecond. */
 const ROWS_PER_COUNT = 1 << 20;
+/** The same for all cores together. */
+const ROWS_PER_JOB = 1 << 24;
+/** The same for each number on its own, as every step also adds all of these counts. */
+const ROWS_PER_NUMBER_COUNT = 1 << 23;
 /** The same for the loops without a kernel. */
 const ROWS_PER_LOOP = 1 << 16;
 
@@ -68,6 +75,28 @@ export function* measureNumbers(values: NumberColumn, min: number, max: number, 
   return { invalidCount, max: high, min: low, outsideCount };
 }
 
+/** Measures all rows on other cores. Null when the page has to do it. */
+export async function measureNumbersLater(values: NumberColumn): Promise<ColumnExtent | null> {
+  const extent = (await createRowRunner({ arg: { op: 'all' }, op: 'measure', values })?.runLater(0, values.length))?.ranges[0];
+  return extent ? { invalidCount: values.length - extent.finiteCount, max: extent.max, min: extent.min, outsideCount: 0 } : null;
+}
+
+/** The same as `measureNumbers`, from the counts of `createNumberGrid`. */
+export function measureCounts(counts: Uint32Array, { min: first }: BinGrid, min: number, max: number): ColumnExtent {
+  let [high, low, outsideCount] = [-Infinity, Infinity, 0];
+  counts.forEach((count, index) => {
+    const value = first + index;
+    if (count === 0) return;
+    if (value < min || value > max) {
+      outsideCount += count;
+      return;
+    }
+    low = Math.min(low, value);
+    high = value;
+  });
+  return { invalidCount: 0, max: high, min: low, outsideCount };
+}
+
 function* measureRows(values: NumberColumn, rows: RowKernel): RowWork<KernelResult['ranges'][number] | null> {
   const runner = createRowRunner({ arg: rows, op: 'measure', values });
   if (runner === null) return null;
@@ -96,23 +125,70 @@ export function* countBins(
   values: NumberColumn, grid: BinGrid, rows: CountedRows, usesKernels: boolean, parts: readonly RowPart[] = [[0, values.length]],
 ): RowWork<BinCounts> {
   const classCount = rows.colors?.classes ? rows.colors.palette.length : 0;
+  const numbers = usesKernels ? createNumberCounters(values, grid, rows) : null;
+  const steps = splitRows(parts, hasThreads([values]) ? ROWS_PER_JOB : numbers === null ? ROWS_PER_COUNT : ROWS_PER_NUMBER_COUNT);
+  if (numbers !== null) {
+    const [counts, marked] = [createCounts(grid, 0, false).counts, rows.marks && createCounts(grid, 0, false).counts];
+    for (const [first, end] of steps) {
+      numbers.all.count(first, end).forEach((count, bin) => { counts[bin]! += count; });
+      numbers.marked?.count(first, end).forEach((count, bin) => { marked![bin]! += count; });
+      yield;
+    }
+    return { ...createCounts(grid, 0, false), counts, marked };
+  }
   const cells = createBinCells(grid, values);
   if (cells === null) return createCounts(grid, classCount, rows.marks !== null);
-  const counter = usesKernels ? createRowCounter({
-    cells,
-    classes: rows.colors?.classes ? { ...rows.colors.classes.painting, count: classCount } : undefined,
-    marked: rows.marks === null ? undefined : toKernel(rows.marks, values.length),
-    rows: toKernel(rows.mask, values.length),
-  }) : null;
+  const counter = usesKernels ? createCellCounter(values, cells, rows, classCount) : null;
   if (counter === null) return yield* countInLoops(values, grid, rows, classCount, parts);
   let sums: RowCounts | null = null;
-  for (const [first, end] of splitRows(parts, ROWS_PER_COUNT)) {
+  for (const [first, end] of steps) {
     const part = counter.count(first, end);
     if (sums === null) sums = part;
     else addCounts(sums, part);
     yield;
   }
   return sums === null ? createCounts(grid, classCount, rows.marks !== null) : collectCells(sums, cells, grid, classCount);
+}
+
+/** Counts all rows on other cores, while the page does something else. Null when it has none, or none for this. */
+export async function countBinsLater(values: NumberColumn, grid: BinGrid, rows: CountedRows): Promise<BinCounts | null> {
+  const classCount = rows.colors?.classes ? rows.colors.palette.length : 0;
+  const numbers = createNumberCounters(values, grid, rows);
+  if (numbers !== null) {
+    const counts = await numbers.all.countLater(0, values.length);
+    const marked = counts && numbers.marked && await numbers.marked.countLater(0, values.length);
+    if (!counts || (numbers.marked && !marked)) return null;
+    return { ...createCounts(grid, 0, false), counts: new Uint32Array(counts.buffer), marked: marked && new Uint32Array(marked.buffer) };
+  }
+  const cells = createBinCells(grid, values);
+  if (cells === null) return createCounts(grid, classCount, rows.marks !== null);
+  const counts = await createCellCounter(values, cells, rows, classCount)?.countLater(0, values.length);
+  return counts ? collectCells(counts, cells, grid, classCount) : null;
+}
+
+function createCellCounter(values: NumberColumn, cells: BinCells, { colors, marks, mask }: CountedRows, classCount: number): RowCounter | null {
+  return createRowCounter({
+    cells,
+    classes: colors?.classes ? { ...colors.classes.painting, count: classCount } : undefined,
+    marked: marks === null ? undefined : toKernel(marks, values.length),
+    rows: toKernel(mask, values.length),
+  });
+}
+
+/** Null unless every number has a bin of its own. */
+function createNumberCounters(values: NumberColumn, grid: BinGrid, { colors, marks, mask }: CountedRows) {
+  if (!isCompact(values) || !isNumberGrid(values, grid) || colors?.classes) return null;
+  const shown = toKernel(mask, values.length);
+  const all = createNumberCounter({ counted: values, rows: shown });
+  const marked = marks && createNumberCounter({ counted: values, rows: { args: [shown, toKernel(marks, values.length)], op: 'and' } });
+  return all && (marks === null || marked !== null) ? { all, marked } : null;
+}
+
+/** The counts of a grid from those of `createNumberGrid`. */
+export function sumNumbers(numbers: BinCounts, { min }: BinGrid, grid: BinGrid, classCount: number): BinCounts {
+  const { firstRows, firstValues } = numbers;
+  const bins = Int32Array.from({ length: numbers.counts.length / (classCount || 1) }, (_, index) => classifyValue(grid, min + index));
+  return collectBins({ counts: numbers.counts, firstRows, firstValues, marked: numbers.marked }, bins, 0, grid, classCount);
 }
 
 function toKernel(mask: RowMask | null, rowCount: number): RowKernel {
@@ -151,12 +227,20 @@ export function createCounts({ binCount }: BinGrid, classCount: number, hasMarks
 }
 
 /** The counts of the bins from those of the cells. */
-export function collectCells({ counts, firstRows, firstValues, marked }: RowCounts, { bins }: BinCells, grid: BinGrid, classCount: number): BinCounts {
-  const result = createCounts(grid, classCount, marked.length > 0);
+export function collectCells(counts: RowCounts, { bins }: BinCells, grid: BinGrid, classCount: number): BinCounts {
+  // Cell zero has the rows outside of all cells.
+  return collectBins({ ...counts, marked: counts.marked.length > 0 ? counts.marked : null }, bins, 1, grid, classCount);
+}
+
+function collectBins(
+  { counts, firstRows, firstValues, marked }: Pick<BinCounts, 'counts' | 'firstRows' | 'firstValues' | 'marked'>, bins: Int32Array, firstCell: number,
+  grid: BinGrid, classCount: number,
+): BinCounts {
+  const result = createCounts(grid, classCount, marked !== null);
   const size = classCount || 1;
-  for (let cell = 1; cell < bins.length; cell += 1) {
+  for (let cell = firstCell; cell < bins.length; cell += 1) {
     const bin = bins[cell]!;
-    if (result.marked !== null && bin >= 0) result.marked[bin]! += marked[cell]!;
+    if (result.marked !== null && bin >= 0) result.marked[bin]! += marked![cell]!;
     for (let index = 0; index < size; index += 1) {
       const from = cell * size + index;
       const count = counts[from]!;

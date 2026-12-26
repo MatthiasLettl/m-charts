@@ -2,14 +2,18 @@ import { createSourceSelection } from '../../client-data-view/core/sourceSelecti
 import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { appendValues, type GrownValues } from '../../plot-engine/core/growingColumn.js';
+import { mayHaveThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
-import { measureNumbers, type ColumnExtent, type NumberColumn } from './binCounts.js';
-import { BinRows, createCategoryGrid, type CountMeans, type ReadColor } from './binRows.js';
+import {
+  countBinsLater, measureCounts, measureNumbers, measureNumbersLater, type BinCounts, type ColumnExtent, type NumberColumn,
+} from './binCounts.js';
+import { createNumberGrid } from './binGrid.js';
+import { BinRows, createCategoryGrid, createNumberBins, type CountMeans, type ReadColor } from './binRows.js';
 import { createColorEncoder, reuseClasses, type ColorEncoder, type RowColors } from './colorClasses.js';
 import { SelectedRows } from './selectedRows.js';
 import { getCollectedMask } from './sourceIndices.js';
-import type { HistogramColumns, HistogramRange, HistogramValueColumn } from './types.js';
+import type { HistogramColumns, HistogramPlotSpec, HistogramRange, HistogramValueColumn } from './types.js';
 
 // Only projections of an immutable client view can share a sorted index
 // across column objects. A fresh raw object may wrap refilled buffers.
@@ -35,13 +39,47 @@ export function histogramColorKey(columns: HistogramColumns): object | undefined
   return colorsByColumns.get(columns) ?? columns.color;
 }
 
+/** With so many rows, a look at all of them blocks the page for more than a frame. */
+const MIN_ROWS_TO_LOOK = 1 << 25;
+
+const firstLooks = new WeakMap<object, { readonly counted: BinCounts | null; readonly extent: ColumnExtent | null }>();
+
+/**
+ * Other threads look through the long columns of a chart before it starts, so
+ * that its first picture does not wait for them. An application can write to
+ * its columns later, so what they found has to be forgotten after the start.
+ */
+export async function lookThroughColumns(
+  { valuesByParameter }: Pick<HistogramColumns, 'valuesByParameter'>, { parameters, subplots }: Pick<HistogramPlotSpec, 'parameters' | 'subplots'>,
+): Promise<() => void> {
+  const shown = parameters.filter(({ key }) => subplots.some(({ parameterKey }) => parameterKey === key));
+  const long = shown.flatMap(({ domain, key }) => {
+    const values = valuesByParameter[key];
+    return isNumberColumn(values) && values.length >= MIN_ROWS_TO_LOOK && mayHaveThreads(values) ? [{ domain, values }] : [];
+  });
+  // Without a result, the chart looks for itself.
+  await Promise.allSettled(long.map(async ({ domain, values }) => {
+    const grid = createNumberGrid(values);
+    const counted = grid && await countBinsLater(values, grid, { colors: null, marks: null, mask: null });
+    firstLooks.set(values, { counted, extent: grid || domain ? null : await measureNumbersLater(values) });
+  }));
+  return () => { for (const { values } of long) firstLooks.delete(values); };
+}
+
 /** A column of numbers. */
 export class NumberRows {
   private extent: { readonly domain: HistogramRange; readonly result: ColumnExtent; readonly rowCount: number } | null;
 
+  /** Every bin of a column of small numbers follows from these. */
+  readonly byNumber: BinRows | null;
+
   /** The rows can start with those of `earlier`. */
-  constructor(readonly values: NumberColumn, private readonly usesKernels: boolean, earlier?: NumberRows) {
-    this.extent = earlier?.extent ?? null;
+  constructor(readonly values: NumberColumn, private readonly means: CountMeans, earlier?: NumberRows) {
+    this.byNumber = createNumberBins(values, means);
+    if (earlier?.byNumber) this.byNumber?.extend(earlier.byNumber);
+    const { counted, extent } = firstLooks.get(values) ?? {};
+    if (counted) this.byNumber?.setCounts(counted);
+    this.extent = extent ? { domain: { max: Infinity, min: -Infinity }, result: extent, rowCount: values.length } : earlier?.extent ?? null;
   }
 
   /** Covers the values from `min` to `max`. */
@@ -50,9 +88,11 @@ export class NumberRows {
   }
 
   *measureInSteps(domain: HistogramRange): RowWork<ColumnExtent> {
+    const { byNumber } = this;
+    if (byNumber?.counts) return measureCounts(byNumber.counts, byNumber.grid, domain.min, domain.max);
     const last = this.covers(domain) ? this.extent : null;
     if (last?.rowCount === this.values.length) return last.result;
-    const added = yield* measureNumbers(this.values.subarray(last?.rowCount ?? 0), domain.min, domain.max, this.usesKernels);
+    const added = yield* measureNumbers(this.values.subarray(last?.rowCount ?? 0), domain.min, domain.max, this.means.usesKernels);
     const result = last === null ? added : {
       invalidCount: last.result.invalidCount + added.invalidCount,
       max: Math.max(last.result.max, added.max),
@@ -65,7 +105,7 @@ export class NumberRows {
 
   /** Whether the last extent is that of this domain, too. */
   isMeasured(domain: HistogramRange): boolean {
-    return this.covers(domain) && this.extent!.rowCount === this.values.length;
+    return !!this.byNumber?.counts || (this.covers(domain) && this.extent!.rowCount === this.values.length);
   }
 
   private covers(domain: HistogramRange): boolean {
@@ -154,7 +194,7 @@ export class HistogramRows {
 
   private readNumbers(column: HistogramValueColumn, earlier?: NumberColumnRows): NumberColumnRows {
     const { converted, missingCount, values } = toNumbers(column, earlier);
-    return { converted, missingCount, rows: new NumberRows(values, this.means.usesKernels, earlier?.rows) };
+    return { converted, missingCount, rows: new NumberRows(values, this.means, earlier?.rows) };
   }
 
   /** Rows by category. Two more numbers stand for rows with another value and without one. */
@@ -258,12 +298,15 @@ export function getHistogramRows(columns: HistogramColumns): HistogramRows {
 export function createPreparedNumbers(rowIndices: Uint32Array, sortedValues: Float64Array): NumberColumnRows {
   const values = new Float64Array(rowIndices.reduce((count, row) => Math.max(count, row + 1), 0)).fill(Number.NaN);
   for (let index = 0; index < rowIndices.length; index += 1) values[rowIndices[index]!] = sortedValues[index]!;
-  return { missingCount: 0, rows: new NumberRows(values, true) };
+  return { missingCount: 0, rows: new NumberRows(values, { usesKernels: true }) };
 }
+
+const isNumberColumn = (column: HistogramValueColumn | undefined): column is Extract<HistogramValueColumn, NumberColumn> =>
+  ArrayBuffer.isView(column) && typeof column[0] !== 'bigint';
 
 /** Values that are no numbers become NaN. The rows can start with those of `earlier`. */
 function toNumbers(column: HistogramValueColumn, earlier?: NumberColumnRows): Omit<NumberColumnRows, 'rows'> & { readonly values: NumberColumn } {
-  if (ArrayBuffer.isView(column) && typeof column[0] !== 'bigint') return { missingCount: 0, values: column as NumberColumn };
+  if (isNumberColumn(column)) return { missingCount: 0, values: column };
   const firstRow = earlier?.converted?.values.length ?? 0;
   const added = new Float64Array(column.length - firstRow);
   let missingCount = firstRow === 0 ? 0 : earlier!.missingCount;

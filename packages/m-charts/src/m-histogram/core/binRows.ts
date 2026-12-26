@@ -4,10 +4,10 @@ import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWor
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import {
-  addRows, assignBins, continuesCounts, countBins, followCounts, followMarks, hasRow,
+  addRows, assignBins, continuesCounts, countBins, countBinsLater, followCounts, followMarks, hasRow, sumNumbers,
   type BinCounts, type CountedRows, type KnownCounts, type NumberColumn, type RowPart,
 } from './binCounts.js';
-import { classifyValue, createBinCells, getNext, type BinGrid } from './binGrid.js';
+import { classifyValue, createBinCells, createNumberGrid, getNext, type BinGrid } from './binGrid.js';
 import type { RowColors } from './colorClasses.js';
 import { SelectedRows } from './selectedRows.js';
 import type { HistogramColorStackSegment } from './types.js';
@@ -17,6 +17,11 @@ const ROWS_PER_MARK = 1 << 20;
 /** A sample takes about a millisecond. Many parts find values that are only in some places. */
 const SAMPLE_PARTS = 64;
 const ROWS_PER_SAMPLE_PART = 1 << 14;
+
+/** With fewer rows, a count of them takes no longer than a sum over all numbers of a compact column. */
+const MIN_ROWS_BY_NUMBER = 1 << 20;
+/** More classes for each number than this take too much memory. */
+const MAX_PLACES_BY_NUMBER = 1 << 18;
 
 /** Colors by row number, for charts with too many colors to count them. */
 export type ReadColor = (row: number) => number;
@@ -132,21 +137,29 @@ export class BinCounting {
   }
 }
 
+/** Bins with one number of a compact column each, or null for other columns. They count every row once for all views and widths of bins. */
+export function createNumberBins(values: NumberColumn, means: CountMeans): BinRows | null {
+  const grid = values.length < MIN_ROWS_BY_NUMBER ? null : createNumberGrid(values);
+  return grid && new BinRows(values, grid, means);
+}
+
 /** The rows in the bins of one subplot, whichever rows are hidden or marked. */
 export class BinRows {
-  /** The last counts, also for the bins with the same rows and more. */
-  private last: { counts: KnownCounts | null } = { counts: null };
+  /** The last counts, and those of all rows without colors. Bins with the same rows and more have them as well. */
+  private last: { all: KnownCounts | null; counts: KnownCounts | null } = { all: null, counts: null };
   private missing: BinRows | null = null;
 
   /** A chart that shows the counts also needs what `measure` finds out. */
   constructor(
     readonly values: NumberColumn, readonly grid: BinGrid, private readonly means: CountMeans,
-    private readonly measure: () => RowWork<unknown> = function* () {},
+    private readonly measure: () => RowWork<unknown> = function* () {}, private readonly byNumber: BinRows | null = null,
   ) {}
 
-  private get known(): KnownCounts | null {
-    const { counts } = this.last;
-    return counts !== null && counts.rowCount <= this.values.length ? counts : null;
+  /** The counts of these rows, or else the last ones. */
+  private getKnown(rows: Pick<CountedRows, 'colors' | 'mask'>): KnownCounts | null {
+    const { all, counts } = this.last;
+    const { length } = this.values;
+    return [counts, all].find((known) => known !== null && this.isSame(known, rows)) ?? (counts !== null && counts.rowCount <= length ? counts : null);
   }
 
   /** The rows start with those of `earlier`, whose counts can still be missing. */
@@ -155,25 +168,52 @@ export class BinRows {
     if (earlier.missing !== null) this.getMissing().extend(earlier.missing);
   }
 
+  /** The counts of all rows, when they are known. */
+  get counts(): Uint32Array | null {
+    const { all } = this.last;
+    return all?.rowCount === this.values.length ? all.counted.counts : null;
+  }
+
+  /** Takes over counts of all rows. */
+  setCounts(counted: BinCounts): void {
+    this.keep({ colors: null, marks: null, mask: null }, counted);
+  }
+
   /** How many rows a count has to look at. The rows before have known counts. */
-  countNewRows({ colors, marks, mask }: BinRequest): number {
-    const { known, values: { length } } = this;
-    const isAdded = known !== null && known.rowCount < length && typeof colors !== 'function' && continuesCounts(known, { colors, mask }) &&
-      (marks === null || (!(marks instanceof SelectedRows) && continues(marks, known.rows.marks)));
+  countNewRows(request: BinRequest): number {
+    const { values: { length } } = this;
+    const rows = findKnownRows(request);
+    if (rows === null) return length;
+    if (this.isCounted(rows)) return 0;
+    const known = (this.getSource(rows) ?? this).getKnown(rows);
+    const isAdded = known !== null && known.rowCount < length && continuesCounts(known, rows) && (rows.marks === null || continues(rows.marks, known.rows.marks));
     return isAdded ? length - known.rowCount : length;
   }
 
   count(request: BinRequest): BinCounting {
     const counting = new BinCounting(this.findCounts(request), this.means, async () => {
-      const { elsewhere } = this.means;
-      if (elsewhere === undefined || typeof request.colors === 'function' || this.countNewRows(request) < MIN_ROWS_TO_WAIT) return null;
+      if (typeof request.colors === 'function' || this.countNewRows(request) < MIN_ROWS_TO_WAIT) return null;
       const rows = (await runInSlices(this.prepare(request), () => true))!;
-      const counted = await elsewhere.count(this.values, this.grid, rows);
-      return counted && this.finish(request, rows, counted);
+      return await this.countLater(rows) ? this.sumRows(request, rows, runNow(this.findBins(rows))) : null;
     });
     // Then there is nothing to count.
-    if (this.hasCounts(request) && (request.marks === null || request.marks === this.known!.rows.marks || this.isWhole(request))) counting.read();
+    const rows = this.isWholeAndCounted(request) ? null : findKnownRows(request);
+    if (rows === null ? this.isWholeAndCounted(request) : this.isCounted(rows)) counting.read();
     return counting;
+  }
+
+  /** Returns whether something else than the page has counted these rows. */
+  private async countLater(rows: CountedRows): Promise<boolean> {
+    const source = this.getSource(rows);
+    if (source !== null) return source.countLater(rows);
+    const { grid, means: { elsewhere, usesKernels }, values } = this;
+    const countOnThreads = async () => usesKernels ? countBinsLater(values, grid, rows) : null;
+    const countElsewhere = async () => elsewhere?.count(values, grid, rows) ?? null;
+    // The graphics card would first need the class of every row.
+    const [first, second] = rows.colors?.classes ? [countOnThreads, countElsewhere] : [countElsewhere, countOnThreads];
+    const counted = await first() ?? await second();
+    if (counted !== null) this.keep(rows, counted);
+    return counted !== null;
   }
 
   private *prepare(request: BinRequest): RowWork<CountedRows> {
@@ -181,45 +221,72 @@ export class BinRows {
     return yield* findRows(request);
   }
 
-  private hasCounts({ colors, mask }: BinRequest): boolean {
-    const { known } = this;
-    return known?.rowCount === this.values.length && known.rows.mask === mask &&
-      (known.rows.colors?.classes ?? null) === (typeof colors === 'function' ? null : colors?.classes ?? null);
+  /** Bins that have the counts of these ones as well. */
+  private getSource({ colors }: CountedRows): BinRows | null {
+    const { byNumber } = this;
+    return byNumber !== null && (!colors?.classes || colors.palette.length * byNumber.grid.binCount <= MAX_PLACES_BY_NUMBER) ? byNumber : null;
   }
 
-  /** Whether the marks are all visible rows of some bins. */
-  private isWhole({ marks, mask }: BinRequest): boolean {
-    return marks instanceof SelectedRows && marks.source?.owner === this && marks.source.mask === mask;
+  private isSame({ rowCount, rows }: KnownCounts, { colors, mask }: Pick<CountedRows, 'colors' | 'mask'>): boolean {
+    return rowCount === this.values.length && rows.mask === mask && (rows.colors?.classes ?? null) === (colors?.classes ?? null);
+  }
+
+  private hasCounts(rows: Pick<CountedRows, 'colors' | 'mask'>, marks: RowMask | null = null): boolean {
+    const known = this.getKnown(rows);
+    return known !== null && this.isSame(known, rows) && (marks === null || marks === known.rows.marks);
+  }
+
+  private isCounted(rows: CountedRows): boolean {
+    return this.hasCounts(rows, rows.marks) || this.getSource(rows)?.isCounted(rows) === true;
+  }
+
+  /** Whether the marks are all visible rows of some bins with known counts. */
+  private isWholeAndCounted({ colors, marks, mask }: BinRequest): boolean {
+    return marks instanceof SelectedRows && marks.source?.owner === this && marks.source.mask === mask &&
+      typeof colors !== 'function' && this.hasCounts({ colors, mask });
+  }
+
+  private *findCounts(request: BinRequest): RowWork<CountedBins> {
+    if (this.isWholeAndCounted(request)) {
+      const { counted, rows } = this.getKnown({ colors: request.colors as RowColors | null, mask: request.mask })!;
+      const { bins } = (request.marks as SelectedRows).source!;
+      const marked = sumClasses(counted, rows.colors, this.grid.binCount).map((count, bin) => bins.has(bin) ? count : 0);
+      return this.sumRows(request, rows, { ...counted, marked });
+    }
+    const rows = yield* this.prepare(request);
+    return this.sumRows(request, rows, yield* this.findBins(rows));
   }
 
   /** Counts only what has changed since the last time. */
-  private *findCounts(request: BinRequest): RowWork<CountedBins> {
+  private *findBins(rows: CountedRows): RowWork<BinCounts> {
+    const source = this.getSource(rows);
+    const classCount = rows.colors?.classes ? rows.colors.palette.length : 0;
+    return this.keep(rows, source !== null && !this.hasCounts(rows, rows.marks)
+      ? sumNumbers(yield* source.findBins(rows), source.grid, this.grid, classCount) : yield* this.follow(rows));
+  }
+
+  private *follow(rows: CountedRows): RowWork<BinCounts> {
     const { grid, means: { usesKernels }, values } = this;
-    if (this.hasCounts(request) && this.isWhole(request)) {
-      const { counted, rows } = this.known!;
-      const { bins } = (request.marks as SelectedRows).source!;
-      const marked = sumClasses(counted, rows.colors, grid.binCount).map((count, bin) => bins.has(bin) ? count : 0);
-      return this.finish(request, { ...rows, marks: null }, { ...counted, marked });
-    }
-    const rows = yield* this.prepare(request);
-    const { known } = this;
-    const isSame = this.hasCounts(request);
+    const known = this.getKnown(rows);
+    const isSame = this.hasCounts(rows);
     const isAdded = known !== null && known.rowCount < values.length;
     const counted = known === null ? null : isSame ? known.counted : isAdded ? yield* addRows(values, grid, known, rows, usesKernels)
       : yield* followCounts(values, grid, known.counted, known.rows, rows);
-    if (counted === null) return this.finish(request, rows, yield* countBins(values, grid, rows, usesKernels));
-    if (rows.marks === null) return this.finish(request, rows, { ...counted, marked: null });
-    if (isSame ? known!.rows.marks === rows.marks : isAdded && counted.marked !== null) return this.finish(request, rows, counted);
+    if (counted === null) return yield* countBins(values, grid, rows, usesKernels);
+    if (rows.marks === null) return { ...counted, marked: null };
+    if (isSame ? known!.rows.marks === rows.marks : isAdded && counted.marked !== null) return counted;
     const marked = known!.rows.marks && (yield* followMarks(values, grid, known!.counted.marked!, known!.rows.marks, rows.marks));
-    return this.finish(request, rows, {
+    return {
       ...counted, marked: marked ?? (yield* countBins(values, grid, { colors: null, marks: null, mask: rows.marks }, usesKernels)).counts,
-    });
+    };
   }
 
-  private finish(request: BinRequest, rows: CountedRows, counted: BinCounts): CountedBins {
+  private keep(rows: CountedRows, counted: BinCounts): BinCounts {
     const rowCount = this.values.length;
-    if ((this.last.counts?.rowCount ?? 0) <= rowCount) this.last.counts = { counted, rowCount, rows };
-    return this.sumRows(request, rows, counted);
+    const known: KnownCounts = { counted, rowCount, rows };
+    if ((this.last.counts?.rowCount ?? 0) <= rowCount) this.last.counts = known;
+    if (rows.mask === null && !rows.colors?.classes && (this.last.all?.rowCount ?? 0) <= rowCount) this.last.all = known;
+    return counted;
   }
 
   /** Counts a few rows from all over a long column. Each of them stands for `rowsPerSample` rows. */
@@ -255,9 +322,9 @@ export class BinRows {
 
   private *mark(bins: ReadonlySet<number>, mask: RowMask | null): RowWork<RowMask> {
     const { values } = this;
-    const rows = new Uint32Array(Math.ceil(values.length / 32));
+    const length = Math.ceil(values.length / 32);
     const cells = createBinCells(this.grid, values);
-    if (cells === null) return rows;
+    if (cells === null) return new Uint32Array(length);
     const ranges: RowKernel[] = [];
     for (let cell = 1; cell < cells.bins.length; cell += 1) {
       if (!bins.has(cells.bins[cell]!)) continue;
@@ -266,8 +333,9 @@ export class BinRows {
       ranges.push({ max: getPrevious(cells.starts[cell]!), min, op: 'range', values });
     }
     const all: RowKernel = { args: [...(mask === null ? [] : [{ mask, op: 'mask' } as const]), { args: ranges, op: 'or' }], op: 'and' };
-    const isWhole = mask === null || mask.length >= rows.length;
+    const isWhole = mask === null || mask.length >= length;
     const runner = this.means.usesKernels && isWhole ? createRowRunner(all) : null;
+    const rows = runner?.createMask(values.length) ?? new Uint32Array(length);
     for (let start = 0; start < values.length; start += ROWS_PER_MARK) {
       const end = Math.min(values.length, start + ROWS_PER_MARK);
       if (runner !== null) runner.run(start, end, rows);
@@ -330,6 +398,11 @@ export class BinRows {
     });
     return stacks.map(stackCounts);
   }
+}
+
+/** Null when finding them takes a look at all rows. */
+function findKnownRows(request: BinRequest): CountedRows | null {
+  return typeof request.colors === 'function' || (request.marks instanceof SelectedRows && !request.marks.isFound) ? null : runNow(findRows(request));
 }
 
 /** The rows of a request as masks. */

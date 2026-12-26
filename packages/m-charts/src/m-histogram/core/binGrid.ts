@@ -38,6 +38,10 @@ export interface BinCells extends KernelCells {
 /** Null when no value of the column can be in view. */
 export function createBinCells(grid: BinGrid, values: KernelNumbers): BinCells | null {
   if (!(grid.min <= grid.max)) return null;
+  if (isNumberGrid(values, grid)) {
+    const starts = Float64Array.from({ length: grid.binCount + 1 }, (_, bin) => grid.min + bin);
+    return { bins: Int32Array.from(starts, (_, cell) => cell === 0 ? OUTSIDE : cell - 1), starts, values };
+  }
   const edges = [grid.min, getNext(grid.max)];
   if (grid.last === grid.last) edges.push(grid.last, getNext(grid.last));
   for (let bin = 0; bin <= grid.binCount; bin += 1) edges.push(findBinStart(grid, bin));
@@ -99,9 +103,29 @@ export function getNext(value: number): number {
 const float32 = new Float32Array(1);
 const bits32 = new Int32Array(float32.buffer);
 
+/** A bin for each number of a column of 8 or 16 bits. The bins of any other grid are sums of these. Null for other columns. */
+export function createNumberGrid(values: KernelNumbers): BinGrid | null {
+  if (!isCompact(values)) return null;
+  const binCount = 256 ** values.BYTES_PER_ELEMENT;
+  const min = values instanceof Int8Array || values instanceof Int16Array ? -binCount / 2 : 0;
+  return { binCount, firstBin: 0, last: Number.NaN, max: min + binCount - 1, min, origin: min, size: 1 };
+}
+
+export function isNumberGrid(values: KernelNumbers, { binCount, max, min, origin, size }: BinGrid): boolean {
+  const grid = createNumberGrid(values);
+  return grid !== null && size === 1 && binCount === grid.binCount && origin === grid.min && min === grid.min && max === grid.max;
+}
+
+export type CompactNumbers = Int8Array | Int16Array | Uint8Array | Uint16Array;
+
+export function isCompact(values: KernelNumbers): values is CompactNumbers {
+  return values instanceof Uint8Array || values instanceof Uint16Array || values instanceof Int8Array || values instanceof Int16Array;
+}
+
 /** The smallest number from `value` on that the column can hold, as far as it matters for a comparison. */
 export function roundUp(values: KernelNumbers, value: number): number {
-  if (!(values instanceof Float32Array)) return value;
+  // Adding zero turns -0 into 0.
+  if (!(values instanceof Float32Array)) return values instanceof Float64Array ? value : Math.ceil(value) + 0;
   float32[0] = value + 0;
   if (float32[0] < value) bits32[0]! += value >= 0 ? 1 : -1;
   return float32[0];

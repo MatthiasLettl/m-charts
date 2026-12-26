@@ -1,7 +1,40 @@
+import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
 import {
-  createLineCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting,
+  createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting,
   type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+
+/** Other threads look through long columns before the chart starts, and see later changes of them. */
+export async function startLongHistogram(renderer: 'webgl2' | 'webgpu') {
+  const rowCount = 2 ** 25 + 5;
+  const columns = { bytes: new Uint8Array(new SharedArrayBuffer(rowCount)), floats: new Float32Array(new SharedArrayBuffer(rowCount * 4)) };
+  for (let row = 0; row < rowCount; row += 1) columns.bytes[row] = Math.imul(row, 0x9e3779b1) >>> 26;
+  columns.floats.set(columns.bytes);
+  const parameters = Object.keys(columns).map((key) => ({ key, kind: 'numeric' as const, label: key }));
+  const host = document.createElement('div');
+  host.style.cssText = 'width:900px;height:600px';
+  document.body.append(host);
+  const options = (first: number) => {
+    columns.bytes[0] = first;
+    columns.floats[0] = first;
+    return {
+      columns: { ids: { length: rowCount } as readonly string[], valuesByParameter: { ...columns } }, renderer,
+      spec: { mode: 'histogram' as const, parameters, subplots: parameters.map(({ key, label }) => ({ id: key, label, parameterKey: key })) },
+    };
+  };
+  const results = [];
+  for (const first of [0, 255]) {
+    const plot = await createHistogramPlot(host, options(first));
+    const { aggregation } = plot.commands.getStateSnapshot();
+    results.push({
+      counts: aggregation.subplots.map(({ bins }) => bins.reduce((sum, { totalCount }) => sum + totalCount, 0)),
+      maxima: aggregation.subplots.map(({ domain }) => domain?.max),
+    });
+    plot.dispose();
+  }
+  host.remove();
+  return { results, rowCount };
+}
 
 /**
  * Runs kernels over the same rows in shared and in ordinary memory. Only the
@@ -110,6 +143,20 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     isSame: toText(oneTally.count(0, rowCount)) === toText(allTally.count(0, rowCount)),
     oneThreadMs: time(() => oneTally.count(0, rowCount)), threadsMs: time(() => allTally.count(0, rowCount)),
   };
+
+  // The page does not wait for these.
+  const { codes } = shared;
+  const [later, measured, tallied] = await Promise.all([
+    createNumberCounter({ counted: codes, rows: { mask, op: 'mask' } })!.countLater(0, rowCount),
+    createRowRunner(kernels.combined!(shared))!.runLater(0, rowCount), allTally.countLater(0, rowCount),
+  ]);
+  const byNumber = (values: Uint8Array) => createNumberCounter({ counted: values, rows: { mask, op: 'mask' } })!;
+  result.later = {
+    isSame: later !== null && tallied !== null && isSame(later, byNumber(plain.codes).count(0, rowCount)) && toText(tallied) === toText(oneTally.count(0, rowCount)) &&
+      JSON.stringify(measured) === JSON.stringify(createRowRunner(kernels.combined!(plain))!.run(0, rowCount)),
+    oneThreadMs: time(() => byNumber(plain.codes).count(0, rowCount)), threadsMs: time(() => byNumber(codes).count(0, rowCount)),
+  };
+  result.later.isSame &&= await byNumber(plain.codes).countLater(0, rowCount) === null;
 
   const calculate = ({ x, y }: typeof plain): RowWriting => ({
     number: { numbers: [{ op: 'column', values: x }, { op: 'column', values: y }], op: 'divide' }, rows: { mask, op: 'mask' },

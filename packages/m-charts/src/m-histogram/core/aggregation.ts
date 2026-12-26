@@ -1,4 +1,4 @@
-import { countMaskedRows, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { countMaskedRows, showsAllRows, type RowMask } from '../../client-data-view/core/rowMask.js';
 import {
   clipToDomain, getPreparedNumbers, isCategoryParameter, measureHistogramDomain, normalizeRange,
   type HistogramAggregationPreparedState, type HistogramCalculatedDomain,
@@ -212,7 +212,8 @@ export function buildHistogramBins(
   const filter: SubplotFilter = {
     colors: rows.getColors(columns),
     hovered: rows.getHoveredRows(normalizeOptionalSourceIndex(request.hoverSourceIndex), columns.sourceIndex),
-    mask: columns.activeMask ?? null,
+    // The counts of all rows are often there.
+    mask: columns.activeMask === undefined || showsAllRows(columns.activeMask, rows.rowCount) ? null : columns.activeMask,
     marks: rows.getSelectedRows(request.selectedRows ?? request.selectedSourceIndices, columns),
     sourceIndex: columns.sourceIndex,
   };
@@ -444,7 +445,7 @@ function planNumbers(
     min: Math.max(range.min, resolution.visibleRange.min),
   });
   return {
-    bins: new BinRows(numbers.values, grid, rows.means, () => numbers.measureInSteps(range)),
+    bins: new BinRows(numbers.values, grid, rows.means, () => numbers.measureInSteps(range), numbers.byNumber),
     describe: (bin) => createContinuousBinDescriptor(subplot.id, parameter.key, bin, plan),
     getPopulated() {
       const { max, min } = numbers.measure(range);
