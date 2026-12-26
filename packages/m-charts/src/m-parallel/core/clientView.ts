@@ -1,7 +1,7 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { decodeClientField, projectClientField } from '../../client-data-view/core/encoding.js';
 import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
-import { getFormula } from '../../client-data-view/core/formulaColumn.js';
+import { getFormula, isFormulaField } from '../../client-data-view/core/formulaColumn.js';
 import { getStylePaints } from '../../client-data-view/core/styles.js';
 import {
   createClientDataView, type ClientDataField, type ClientDataSet,
@@ -76,7 +76,7 @@ export function evaluateParallelClientView(
   for (const key of source.axisOrder) {
     const field = evaluation.fields[binding.fieldByAxis?.[key] ?? key];
     if (field === undefined) throw new TypeError(`Parallel client-view field for "${key}" is missing.`);
-    if (getFormula(field) === undefined && [field.values, decodedSources.get(field.values)].includes(source.rawValuesByAxis[key])) continue;
+    if (!isFormulaField(field) && [field.values, decodedSources.get(field.values)].includes(source.rawValuesByAxis[key])) continue;
     axes.set(key, projectAxis(field, source, key, previous?.axes.get(key)));
   }
   // Nothing about the lines but their rows changes with a filter, so a chart keeps what it has of them.
@@ -120,10 +120,8 @@ function projectAxis(field: ClientDataField, source: ParallelBuffers, key: strin
   const { encoding } = projection;
   const values = projection.values as ParallelRawValuesByAxis[string];
   const { max, min } = encoding.domain ?? { max: 1, min: 0 };
-  if (getFormula(field) !== undefined) {
-    if (previous?.values === values && previous.domain.max === max && previous.domain.min === min) return previous;
-    partlyShownColumns.add(values);
-  }
+  if (isFormulaField(field) && previous?.values === values && previous.domain.max === max && previous.domain.min === min) return previous;
+  if (getFormula(field) !== undefined) partlyShownColumns.add(values);
   const domain = { max, min, span: max - min };
   return { domain, field, values, metadata: { ...sourceMetadata, ...encoding, domain,
     ...(encoding.datetimeOriginNs === undefined ? {} : { datetimeOriginNsBigInt: BigInt(encoding.datetimeOriginNs) }),
