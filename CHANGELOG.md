@@ -93,7 +93,8 @@ from 8 to 55. All numbers are in the
 - `createParallelPlotBuffers` rounded times to about two minutes, so the rows of an hour were in the
   wrong places. Columns whose values are that far from zero now keep all digits.
 - Charts were empty while their size changed, such as when someone drags the edge of a window or a
-  panel. Scatter plots, lines and parallel coordinates now keep their picture until the next one.
+  panel. Scatter plots, lines and parallel coordinates now keep their canvas as it is until they draw
+  the next picture, which is one frame later.
 - Scatter plots with WebGL2 ignored `rotationRadians`. Only `rotation` turned their marks.
 - Scatter streams that paused while the GPU was busy did not show their last rows until the next change.
 - Streams of parallel coordinates drew all values of an axis as 0 when its batches came as
