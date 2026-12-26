@@ -1,8 +1,8 @@
 import type { RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import { createLineCounter, type LineCounter } from '../../plot-engine/core/rowKernels.js';
+import { createLineCounter, MIN_KERNEL_ROWS, type LineCounter } from '../../plot-engine/core/rowKernels.js';
 import { boundParallelBuffers, KeptLineCounts } from '../../m-parallel/core/keptLineCounts.js';
-import { CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from '../../m-parallel/core/lineCounting.js';
+import { CPU_ROWS_PER_MS, CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from '../../m-parallel/core/lineCounting.js';
 import { LINE_BLOCK_1, LINE_BLOCK_2, lineCrowd, lineSumScale, type LineComposite } from '../../m-parallel/core/lineDrawing.js';
 import {
   LINE_LAYERS, type LineBackend, type LineCountTask, type LinePicture, type LineTable, type LineView,
@@ -20,8 +20,6 @@ import { LINE_VALUE_STEPS } from './lineShaders.js';
 const GPU_COUNT_ROWS = 200_000;
 /** Longest share of a frame that counting may take on the GPU. */
 const GPU_COUNT_MS = 6;
-/** Tables are kept if counting again takes longer than this. */
-const QUICK_COUNT_MS = 4;
 /** Rows that show how fast the GPU counts. */
 const MEASURED_ROWS = 2 ** 20;
 /** Largest number of stored value steps that may fall on one step of a table. */
@@ -45,8 +43,8 @@ interface PageRows {
 export interface GpuLineTable extends LineTable {
   readonly buffer: GPUBuffer;
   readonly channels: 1 | 4;
-  /** Color units per opaque row. */
-  readonly colorUnit: number;
+  /** What an opaque line adds to its cell, less for a line that stands for others too. */
+  readonly unit: number;
   /** Cells that are drawn as lines, behind the arguments of the draw call, and whether the table holds others. */
   readonly heavy: GPUBuffer;
   readonly light: boolean;
@@ -74,10 +72,10 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   private encoder: GPUCommandEncoder | null = null;
   private framesBehind = 0;
   private changedRows: { buffer: GPUBuffer; change: RowMaskChange; generation: number; rows: PageRows[] } | null = null;
-  private readonly cpuCounts = new KeptLineCounts<Int32Array>();
+  private readonly cpuCounts = new KeptLineCounts<Int32Array>(({ layer }) => layer.buffers.recordCount / CPU_ROWS_PER_MS);
   /** Memory for the table that the CPU counts at the moment. */
   private counter: LineCounter | null | undefined;
-  private readonly gpuCounts = new KeptLineCounts<GPUBuffer>((buffer) => this.releaseCounts(buffer));
+  private readonly gpuCounts = new KeptLineCounts<GPUBuffer>(({ layer }) => layer.buffers.recordCount / this.rowsPerMs, (buffer) => this.releaseCounts(buffer));
   private readonly masks: { bits: RowMask; buffer: GPUBuffer; version: number }[] = [];
   private readonly pipelines: GpuLinePipelines;
   private rowsPerMs = 1_000_000;
@@ -117,13 +115,18 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     return this.framesBehind >= 3;
   }
 
-  countsQuickly(layer: LineRows): boolean {
+  countMs({ buffers: { recordCount }, rows }: LineRows): number {
     const { pages } = this;
-    return pages !== null && pages.ready && !pages.clamped && layer.buffers.recordCount < this.rowsPerMs * QUICK_COUNT_MS;
+    if (pages === null || pages.clamped || rows !== undefined || recordCount < GPU_COUNT_ROWS) return recordCount / CPU_ROWS_PER_MS;
+    return pages.ready ? recordCount / this.rowsPerMs : Infinity;
+  }
+
+  continues(request: LineCountRequest): boolean {
+    return (this.countsOnGpu(request) ? this.gpuCounts : this.cpuCounts).has(request);
   }
 
   count(request: LineCountRequest): LineCountTask<GpuLineTable> {
-    return this.countsOnGpu(request) ? this.countOnGpu(request) : this.countOnCpu(request);
+    return request.share === undefined && this.countsOnGpu(request) ? this.countOnGpu(request) : this.countOnCpu(request);
   }
 
   releaseTable({ buffer, heavy }: GpuLineTable): void {
@@ -189,7 +192,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   }
 
   drawTable(image: GpuLineImage | null, table: GpuLineTable, layer: LineRows, edges: Uint32Array, view: LineView): GpuLineImage {
-    const { channels } = table;
+    const { channels, unit } = table;
     const { area, coarse, grid } = view;
     const result = this.reuseImage(image, channels, view, coarse);
     const size = grid.count;
@@ -197,7 +200,6 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     const slope = 1 / width;
     const samples = Math.max(1, Math.ceil(size * slope));
     const fine = view.fine && (size + LINE_BLOCK_2) * 2 <= this.device.limits.maxTextureDimension2D ? 2 : 1;
-    const unit = channels === 4 ? table.colorUnit : 1;
     const scale = lineSumScale(layer.count, size * slope) / unit;
     result.scale = 1 / (scale * unit);
     const entries = lineTableSize(table.a);
@@ -306,7 +308,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       const uniforms = new ArrayBuffer(48);
       new Int32Array(uniforms).set([size, fine, swap, samples]);
       new Float32Array(uniforms).set([width], 4);
-      new Float32Array(uniforms)[7 + channels] = 1 / (scale * (channels === 4 ? table.colorUnit : 1) * samples);
+      new Float32Array(uniforms)[7 + channels] = 1 / (scale * table.unit * samples);
       draw(first, ...firstSize, 'first', uniforms, [cells.createView()]);
       draw(second, ...secondSize, 'second', uniforms, [first.createView()]);
       pictures.forEach((picture, shares) => {
@@ -404,20 +406,21 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   }
 
   private countOnCpu(request: LineCountRequest): LineCountTask<GpuLineTable> {
-    let counter: CpuLineCount | null = new CpuLineCount(request, this.counter ??= createLineCounter(), this.cpuCounts);
+    if (request.layer.buffers.recordCount >= MIN_KERNEL_ROWS) this.counter ??= createLineCounter();
+    let counter: CpuLineCount | null = new CpuLineCount(request, this.counter, this.cpuCounts);
     return {
       get started() { return counter?.started ?? true; },
       cancel() { counter = null; },
       run: (deadline) => {
         if (counter === null || !counter.run(deadline)) return null;
-        const { channels, colorShift, heavy, table } = counter;
+        const { channels, heavy, table, unit } = counter;
         const buffer = this.createTable(table.byteLength, false);
         // Earlier work may still read the buffer, and writes overtake it.
         this.flush();
         this.device.queue.writeBuffer(buffer, 0, table as Int32Array<ArrayBuffer>);
         counter = null;
         return {
-          a: request.a, b: request.b, buffer, channels, colorUnit: 255 / 2 ** colorShift,
+          a: request.a, b: request.b, buffer, channels, unit,
           heavy: this.createHeavyCells(heavy.cells.length, heavy.cells.length / (channels + 1), heavy.cells), light: heavy.threshold > 1,
           version: request.layer.version,
         };
@@ -491,8 +494,8 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
         }
         pass.end();
         const complete = rowsLeft.length === 0;
-        const colorUnit = 255 / 2 ** colorShift;
-        const threshold = heavyThreshold(layer.count, motion, channels === 4 ? Math.ceil(colorUnit) : 1);
+        const unit = channels === 4 ? 255 / 2 ** colorShift : 1;
+        const threshold = heavyThreshold(layer.count, motion, Math.ceil(unit));
         const limit = Math.max(1, Math.min(layer.count, heavyCellLimit(motion)));
         const heavy = complete ? this.createHeavyCells(limit * (channels + 1)) : null;
         if (heavy !== null) {
@@ -518,7 +521,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
           }
         }
         done = true;
-        return { a, b, buffer, channels, colorUnit, heavy: heavy!, light: threshold > 1, version: layer.version };
+        return { a, b, buffer, channels, heavy: heavy!, light: threshold > 1, unit, version: layer.version };
       },
     };
     const ready = () => { task.waiting = null; };

@@ -1,5 +1,5 @@
 import { mixBits } from '../../plot-engine/core/mixBits.js';
-import type { LineCounter, LineCounting } from '../../plot-engine/core/rowKernels.js';
+import { createRowRunner, MIN_KERNEL_ROWS, type LineCounter, type LineCounting } from '../../plot-engine/core/rowKernels.js';
 import { isShared } from '../../plot-engine/core/rowKernelThreads.js';
 import type { ParallelBuffers } from './buffers.js';
 import { isNumericColumn } from './columnRange.js';
@@ -33,6 +33,11 @@ const CELLS_PER_STEP = 262_144;
 /** Fewer marked rows are read one by one from a list. */
 const LISTED_ROWS = 2 ** 17;
 
+/** Kernels count about this many rows, for estimates. */
+export const CPU_ROWS_PER_MS = 600_000;
+/** A sample has runs of this many rows. Single rows from all over the columns would take much longer to read. */
+const SAMPLE_RUN = 4096;
+
 /** Rows a layer draws: all active ones, or a list without duplicates. */
 export interface LineRows {
   buffers: ParallelBuffers;
@@ -58,6 +63,8 @@ export interface LineCountRequest {
   layer: LineRows;
   /** For pictures while an axis moves, which need no exact steps. */
   motion: boolean;
+  /** About this share of the rows stands for all of them, for a first picture. */
+  share?: number;
 }
 
 function lineMask({ buffers, masks, rows }: LineRows, axis: string): Uint32Array | undefined {
@@ -85,6 +92,8 @@ export class CpuLineCount {
   readonly heavy: HeavyCells;
   readonly height: number;
   readonly table: Int32Array;
+  /** What an opaque line adds to its cell, less for a line that stands for others too. */
+  readonly unit: number;
   readonly width: number;
   /** Counts of an earlier brush that this one goes on from. */
   private counts: Int32Array | undefined;
@@ -98,12 +107,18 @@ export class CpuLineCount {
   /** The rows as kernels take them, or null for the loops. */
   private lines: LineCounting | null = null;
   private places: Uint32Array | undefined;
+  private readonly sample: { from: number; total: number }[] | undefined;
 
   /** A `counter` has the memory for one table at a time. */
   constructor(private readonly request: LineCountRequest, private readonly counter?: LineCounter | null, private readonly kept?: KeptLineCounts<Int32Array>) {
     this.channels = request.layer.styled ? 4 : 1;
     this.colorShift = this.channels === 4 ? lineColorShift(request.layer.buffers.recordCount) : 0;
-    this.heavy = { cells: [], threshold: heavyThreshold(request.layer.count, request.motion, this.channels === 4 ? 255 / 2 ** this.colorShift : 1) };
+    const total = lineRowTotal(request.layer);
+    this.sample = request.share === undefined ? undefined : sampleRuns(total, request.share);
+    const share = this.sample === undefined ? 1 : this.sample.length * SAMPLE_RUN / total;
+    const unit = this.channels === 4 ? 255 / 2 ** this.colorShift : 1;
+    this.unit = unit * share;
+    this.heavy = { cells: [], threshold: heavyThreshold(request.layer.count * share, request.motion, unit) };
     this.width = lineTableSize(request.a);
     this.height = lineTableSize(request.b);
     const length = this.width * this.height * this.channels;
@@ -157,7 +172,7 @@ export class CpuLineCount {
     }
     const rows = listedRows(layer);
     if (rows === undefined && this.counter) this.lines = createKernelLines(request, mask, this.colorShift);
-    return [{ ...(mask ? { mask } : {}), ...(rows ? { rows } : {}), table, total: rows?.length ?? layer.buffers.recordCount }];
+    return (this.sample ?? [{ total: lineRowTotal(layer) }]).map((run) => ({ ...run, ...(mask ? { mask } : {}), ...(rows ? { rows } : {}), table }));
   }
 
   private count({ mask, rows, sign = 1, table, total }: RowPass): void {
@@ -207,6 +222,16 @@ export class CpuLineCount {
       a, b, colorShift: this.colorShift, rowNumbers, shiftA: 0, shiftB: 0, sign, table, valuesA, valuesB, ...(colors ? { colors } : {}),
     }, 0, count, places);
   }
+}
+
+/** Rows that lie evenly all over the data, but not at the same place of each stretch, as rows can repeat after a few. */
+function sampleRuns(total: number, share: number): { from: number; total: number }[] {
+  const count = Math.max(1, Math.floor(total * Math.min(1, share) / SAMPLE_RUN));
+  const stretch = total / count;
+  return Array.from({ length: count }, (_, index) => {
+    const from = Math.floor((index * stretch + mixBits(index) / 2 ** 32 * (stretch - SAMPLE_RUN)) / 32) * 32;
+    return { from, total: from + SAMPLE_RUN };
+  });
 }
 
 function createKernelLines({ a, axisA, axisB, b, layer }: LineCountRequest, mask: Uint32Array | undefined, shift: number): LineCounting | null {
@@ -376,6 +401,8 @@ export function keepMarkedLines(masks: ReadonlyMap<string, Uint32Array>, rows: U
 /** Rows a mask of `recordCount` bits leaves visible. */
 export function countActiveRows(mask: Uint32Array | undefined, recordCount: number): number {
   if (mask === undefined) return recordCount;
+  const runner = recordCount >= MIN_KERNEL_ROWS && mask.length * 32 >= recordCount ? createRowRunner({ mask, op: 'mask' }) : null;
+  if (runner !== null) return runner.run(0, recordCount).markedCount;
   let count = 0;
   const words = recordCount >>> 5;
   for (let word = 0; word < words; word++) count += countBits(mask[word]! | 0);

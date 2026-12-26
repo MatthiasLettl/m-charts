@@ -462,6 +462,34 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
   }
 }
 
+// A sample has runs of rows from everywhere, and each of its lines stands for as many as the unit says.
+{
+  const count = 3_000_017;
+  const values = {
+    a: Float32Array.from({ length: count }, (_, row) => row / count), b: Float32Array.from({ length: count }, () => random()),
+  };
+  const all = createParallelWebgpuBuffers({ axisOrder: ['a', 'b'], ids: { length: count } as unknown as string[], valuesByAxis: values });
+  const steps = createRowSteps({ max: 1, min: 0 }, createRowGrid(20));
+  const lineCounter = createLineCounter();
+  for (const activeMask of [undefined, new Uint32Array(Math.ceil(count / 32)).fill(0x1111_1111)]) {
+    const layer = { buffers: { ...all, activeMask }, count: countActiveRows(activeMask, count), styled: false, version: 1 };
+    const tables = [undefined, lineCounter].map((memory) => {
+      const counter = new CpuLineCount({ a: steps, axisA: 'a', axisB: 'b', b: steps, layer, motion: false, share: 0.1 }, memory);
+      assert.ok(counter.run(Infinity));
+      assert.ok(counter.unit > 0.09 && counter.unit <= 0.1);
+      const lines = counter.heavy.cells.reduce((sum, value, index) => index % 2 === 1 ? sum + value : sum, counter.table.at(-1)!);
+      assert.ok(Math.abs(lines / counter.unit / layer.count - 1) < 1e-3, 'the lines of the sample stand for all rows');
+      return counter;
+    });
+    assert.deepEqual(tables[0]!.table, tables[1]!.table);
+    const rowSums = new Float64Array(lineTableSize(steps));
+    const { cells } = tables[0]!.heavy;
+    for (let index = 0; index < cells.length; index += 2) rowSums[cells[index]! % rowSums.length]! += cells[index + 1]!;
+    const used = rowSums.slice(4, -2);
+    assert.ok(Math.min(...used) > Math.max(...used) * 0.5, 'no part of the data is left out');
+  }
+}
+
 // The range of a typed column skips missing values and leaves infinite ones to the slow path with its error.
 assert.deepEqual(readColumnRange(Float32Array.of(3, Number.NaN, -2, 8, 1)), { max: 8, min: -2, missing: 1 });
 assert.deepEqual(readColumnRange(Uint8Array.of(3, 1)), { max: 3, min: 1, missing: 0 });

@@ -9,6 +9,9 @@ export const boundParallelBuffers = new WeakSet<ParallelBuffers>();
 
 /** Fewer rows are counted again as fast as their counts are copied. */
 const MIN_KEPT_ROWS = 2 ** 18;
+/** So many changed rows are read and counted in a millisecond, and so many take less than a frame. */
+const CHANGED_ROWS_PER_MS = 200_000;
+const QUICK_ROWS = 2 ** 20;
 /** Bytes per row that the counts may take while nothing changes. */
 const RESTING_BYTES = 2;
 
@@ -34,15 +37,25 @@ interface KeptCounts<T> {
 export class KeptLineCounts<T> {
   private readonly kept = new Map<string, KeptCounts<T>>();
 
-  constructor(private readonly release: (counts: T) => void = () => undefined) {}
+  /** `countMs` estimates how long it takes to count all rows again. */
+  constructor(private readonly countMs: (request: LineCountRequest) => number, private readonly release: (counts: T) => void = () => undefined) {}
 
   /** Whether the next brush or the next rows can go on from these counts. */
-  follows({ axisA, axisB, layer: { buffers, masks, rows, series }, motion }: LineCountRequest): boolean {
+  follows({ axisA, axisB, layer: { buffers, masks, rows, series }, motion, share }: LineCountRequest): boolean {
+    if (share !== undefined) return false;
     if (series !== undefined) return !motion && (rows?.length ?? buffers.recordCount) >= MIN_KEPT_ROWS;
     return !motion && rows === undefined && masks === undefined && buffers.activeMask !== undefined &&
       buffers.recordCount >= MIN_KEPT_ROWS && boundParallelBuffers.has(buffers) &&
       [buffers.rawValuesByAxis[axisA], buffers.rawValuesByAxis[axisB], buffers.styleBuffers?.color]
         .every((column) => column === undefined || (ArrayBuffer.isView(column) && column.byteOffset % 4 === 0));
+  }
+
+  /** Whether there are earlier counts with only a few rows to change. */
+  has(request: LineCountRequest): boolean {
+    const entry = this.kept.get(pairKey(request));
+    if (entry === undefined || !this.follows(request)) return false;
+    const change = this.changeSince(entry, request);
+    return change !== null && ('from' in change || change.change.count <= QUICK_ROWS);
   }
 
   /** Earlier counts and the rows to change in them or to add from a first one on, or null. The caller gives them back with `keep`. */
@@ -52,20 +65,9 @@ export class KeptLineCounts<T> {
     const entry = this.kept.get(key);
     if (entry === undefined) return null;
     this.kept.delete(key);
-    const { buffers, rows, series } = request.layer;
     const { counts } = entry;
-    if (sameSteps(entry.a, request.a) && sameSteps(entry.b, request.b) && entry.series === series) {
-      if (series !== undefined) {
-        const from = entry.rowCount;
-        if (from <= (rows?.length ?? buffers.recordCount) && entry.colorShift === colorShiftOf(request)) {
-          return rows === undefined ? { counts, from } : { change: { added: rows.subarray(from), removed: new Uint32Array(0) }, counts };
-        }
-      } else if (entry.color === buffers.styleBuffers?.color &&
-        entry.valuesA === buffers.rawValuesByAxis[request.axisA] && entry.valuesB === buffers.rawValuesByAxis[request.axisB]) {
-        const change = getRowMaskChange(entry.mask!, buffers.activeMask!);
-        if (change !== null) return { change, counts };
-      }
-    }
+    const change = this.changeSince(entry, request);
+    if (change !== null) return { ...change, counts };
     this.release(counts);
     return null;
   }
@@ -96,6 +98,20 @@ export class KeptLineCounts<T> {
 
   clear(): void {
     for (const key of [...this.kept.keys()]) this.remove(key);
+  }
+
+  private changeSince(entry: KeptCounts<T>, request: LineCountRequest): { change: RowMaskChange } | { from: number } | null {
+    const { a, axisA, axisB, b, layer: { buffers, rows, series } } = request;
+    if (!sameSteps(entry.a, a) || !sameSteps(entry.b, b) || entry.series !== series) return null;
+    if (series !== undefined) {
+      const from = entry.rowCount;
+      if (from > (rows?.length ?? buffers.recordCount) || entry.colorShift !== colorShiftOf(request)) return null;
+      return rows === undefined ? { from } : { change: { added: rows.subarray(from), count: rows.length - from, removed: new Uint32Array(0) } };
+    }
+    if (entry.color !== buffers.styleBuffers?.color || entry.valuesA !== buffers.rawValuesByAxis[axisA] ||
+      entry.valuesB !== buffers.rawValuesByAxis[axisB]) return null;
+    const change = getRowMaskChange(entry.mask!, buffers.activeMask!);
+    return change !== null && change.count / CHANGED_ROWS_PER_MS < this.countMs(request) ? { change } : null;
   }
 
   private remove(key: string): void {

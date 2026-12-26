@@ -1,5 +1,5 @@
 import type { ParallelAxisViewports, ParallelBuffers } from './buffers.js';
-import type { LineCountRequest, LineRows } from './lineCounting.js';
+import { lineRowTotal, type LineCountRequest, type LineRows } from './lineCounting.js';
 import { LINE_COUNT_LIMIT } from './lineDrawing.js';
 import {
   createMotionSteps,
@@ -24,6 +24,12 @@ export const LINE_PAUSE_MS = 90;
 const MIN_STEPS = 2;
 /** Bytes of tables that may wait for their pictures. */
 const WAITING_BYTES = 2 ** 26;
+/** Tables are kept if counting again takes longer than this. */
+const QUICK_COUNT_MS = 4;
+/** Longer counts get a first picture from a sample of this many rows for all pairs together. */
+const DRAFT_COUNT_MS = 16;
+const DRAFT_ROWS = 2 ** 22;
+const MIN_DRAFT_ROWS = 2 ** 18;
 /** Share of the visible range around it that a new motion table should still have. */
 const MOTION_MARGIN = 0.1;
 
@@ -70,8 +76,10 @@ export interface LineBackend<T extends LineTable, I> {
   maxSteps(others: number, channels: 1 | 4): number;
   /** Whether the GPU is still busy with earlier frames. */
   isBehind(): boolean;
-  /** Whether counting a layer again is so quick that its tables need not stay in memory. */
-  countsQuickly?(layer: LineRows): boolean;
+  /** About how long it takes to count all lines of a layer between two axes. */
+  countMs(layer: LineRows): number;
+  /** Whether earlier counts only need a few changes. */
+  continues(request: LineCountRequest): boolean;
   count(request: LineCountRequest): LineCountTask<T>;
   drawLines(image: I | null, layer: LineRows, axisA: string, axisB: string, rangeA: LineRange, rangeB: LineRange, view: LineView): I;
   /** `edges` holds the table entries below each row of the grid, for the left and then for the right axis. */
@@ -89,6 +97,8 @@ export interface LinePicture<I> {
 }
 
 interface Slot<T, I> {
+  /** Counts from some of the rows, until there are others. */
+  draft: T | null;
   image: I | null;
   drawn: { a: LineRange; b: LineRange; exact: boolean; fine: boolean; source: unknown; version: number; viewKey: string } | null;
   layer: number;
@@ -101,16 +111,19 @@ interface Task<T, I> {
   axes: readonly [string, string];
   b: LineRange;
   grid: RowGrid;
+  /** Is soon done, so that it goes on when the rows change again. */
+  isShort: boolean;
+  kind: 'draft' | 'motion' | 'rest';
   layer: LineRows;
-  motion: boolean;
   slot: Slot<T, I>;
   task: LineCountTask<T>;
 }
 
 /**
  * Keeps one picture per pair of neighboring axes and layer, and decides which
- * table it comes from: the exact one, a finer one while an axis moves, or the
- * best older one until either is counted. Both renderers share it.
+ * table it comes from: the exact one, a finer one while an axis moves, or, until
+ * either is counted, one from a sample of the rows or the best older one. Both
+ * renderers share it.
  */
 export class ParallelLineField<T extends LineTable, I> {
   private axes: { domain: LineRange; name: string; range: LineRange }[] = [];
@@ -206,11 +219,14 @@ export class ParallelLineField<T extends LineTable, I> {
       this.countMs += performance.now() - started;
       if (table === null) break;
       this.task = null;
-      const kind = task.motion ? 'motion' : 'rest';
-      const old = task.slot[kind];
-      task.slot[kind] = table;
+      const { kind, slot } = task;
+      const old = slot[kind];
+      slot[kind] = table;
       if (old !== null) this.backend.releaseTable(old);
-      this.counted.add(task.axes.join('\n'));
+      if (kind !== 'draft') {
+        this.releaseDraft(slot);
+        this.counted.add(task.axes.join('\n'));
+      }
       bytes += tableBytes(table, task.layer);
       finished = true;
     }
@@ -248,7 +264,7 @@ export class ParallelLineField<T extends LineTable, I> {
         if (!this.isSettled(slot, layer, pair)) {
           const lines = this.drawsLines(layer);
           const table = lines ? null : this.bestTable(slot, a, b);
-          const matches = lines || (table !== null && table.version === layer.version &&
+          const matches = lines || (table !== null && table !== slot.draft && table.version === layer.version &&
             stepsMatch(table.a, a.range, this.grid) && stepsMatch(table.b, b.range, this.grid));
           const source = lines ? layer.version : table;
           const coarse = lines || !hurry ? 1 : this.coarse;
@@ -324,7 +340,7 @@ export class ParallelLineField<T extends LineTable, I> {
 
   private slot(key: string, layer: number): Slot<T, I> {
     let slot = this.slots.get(key);
-    if (slot === undefined) this.slots.set(key, slot = { drawn: null, image: null, layer, motion: null, rest: null });
+    if (slot === undefined) this.slots.set(key, slot = { draft: null, drawn: null, image: null, layer, motion: null, rest: null });
     return slot;
   }
 
@@ -358,7 +374,8 @@ export class ParallelLineField<T extends LineTable, I> {
   }
 
   private bestTable(slot: Slot<T, I>, a: { range: LineRange }, b: { range: LineRange }): T | null {
-    const { motion, rest } = slot;
+    const { draft, motion, rest } = slot;
+    if (draft !== null && [motion, rest].every((table) => table === null || table.version < draft.version)) return draft;
     if (rest === null || motion === null) return rest ?? motion;
     if (motion.version !== rest.version) return motion.version > rest.version ? motion : rest;
     if (stepsMatch(rest.a, a.range, this.grid) && stepsMatch(rest.b, b.range, this.grid)) return rest;
@@ -392,12 +409,31 @@ export class ParallelLineField<T extends LineTable, I> {
     return good ? null : { a: steps[0]!, b: steps[1]!, motion: true };
   }
 
+  /** The share of the rows to count for a first picture of new rows, or null if they need none. */
+  private draftShare({ draft, motion, rest }: Slot<T, I>, request: LineCountRequest, pair: number): number | null {
+    const { layer } = request;
+    const axes = [this.axes[pair]!, this.axes[pair + 1]!];
+    if (rest?.version === layer.version || motion?.version === layer.version) return null;
+    if (draft?.version === layer.version && axes.every(({ domain, range }, index) => stepsCover(index === 0 ? draft.a : draft.b, range, domain))) return null;
+    if (this.countsSoon(request)) return null;
+    const pairs = this.axes.length - 1;
+    // Rows that a filter hides are quick to skip.
+    const total = lineRowTotal(layer);
+    const rows = Math.max(MIN_DRAFT_ROWS, DRAFT_ROWS / pairs) * Math.min(4, total / layer.count);
+    return rows * 4 <= total ? rows / total : null;
+  }
+
+  private countsSoon(request: LineCountRequest): boolean {
+    return this.backend.countMs(request.layer) * (this.axes.length - 1) <= DRAFT_COUNT_MS || this.backend.continues(request);
+  }
+
   private nextTask(): Task<T, I> | null {
     if (this.height === 0) return null;
     // Pairs next to a moving axis first.
     const pairs = Array.from({ length: Math.max(0, this.axes.length - 1) }, (_, pair) => pair);
     const moves = (pair: number) => this.movedAxes.has(this.axes[pair]!.name) || this.movedAxes.has(this.axes[pair + 1]!.name);
     if (this.movedAxes.size > 0) pairs.sort((left, right) => Number(moves(right)) - Number(moves(left)));
+    let createExact: (() => Task<T, I>) | undefined;
     for (let index = 0; index < LINE_LAYERS; index++) {
       const layer = this.layers[index];
       if (!layer) continue;
@@ -407,21 +443,26 @@ export class ParallelLineField<T extends LineTable, I> {
         const slot = this.slot(this.slotKey(index, pair), index);
         const needed = this.neededSteps(slot, layer, pair);
         if (needed === null) continue;
-        return {
-          a: a.range, axes: [a.name, b.name], b: b.range, grid: this.grid, layer, motion: needed.motion, slot,
-          task: this.backend.count({ a: needed.a, axisA: a.name, axisB: b.name, b: needed.b, layer, motion: needed.motion }),
-        };
+        const request = { a: needed.a, axisA: a.name, axisB: b.name, b: needed.b, layer, motion: needed.motion };
+        const create = (kind: Task<T, I>['kind'], share?: number): Task<T, I> => ({
+          a: a.range, axes: [a.name, b.name], b: b.range, grid: this.grid, isShort: layer.series !== undefined || this.countsSoon(request),
+          kind, layer, slot, task: this.backend.count({ ...request, share }),
+        });
+        // All pairs get their first picture before the first exact one.
+        const share = this.draftShare(slot, request, pair);
+        if (share !== null) return create('draft', share);
+        createExact ??= () => create(needed.motion ? 'motion' : 'rest');
       }
     }
-    return null;
+    return createExact?.() ?? null;
   }
 
-  private isUseful({ a, axes, b, grid, layer, motion, task }: Task<T, I>): boolean {
+  private isUseful({ a, axes, b, grid, isShort, kind, layer, task }: Task<T, I>): boolean {
     const pair = this.axes.findIndex((axis, index) => axis.name === axes[0] && this.axes[index + 1]?.name === axes[1]);
     if (pair < 0 || task.failed) return false;
-    // Rows that change faster than they are counted still get their pictures, a little later.
-    if (!task.started && !this.layers.includes(layer)) return false;
-    return (motion && this.moving) || (grid === this.grid && sameRange(a, this.axes[pair]!.range) && sameRange(b, this.axes[pair + 1]!.range));
+    // Rows that change faster than they are counted still get their pictures, a little later or from a sample.
+    if (!(task.started && isShort) && !this.layers.includes(layer)) return false;
+    return (kind === 'motion' && this.moving) || (grid === this.grid && sameRange(a, this.axes[pair]!.range) && sameRange(b, this.axes[pair + 1]!.range));
   }
 
   private cancelTask(): void {
@@ -431,16 +472,22 @@ export class ParallelLineField<T extends LineTable, I> {
 
   /** Tables of few rows take more memory than half of the counted values, and little time to count again. */
   private keepsTable({ rest }: Slot<T, I>, layer: LineRows): boolean {
-    return rest !== null && tableBytes(rest, layer) <= layer.count * (layer.styled ? 6 : 4) && !this.backend.countsQuickly?.(layer);
+    return rest !== null && tableBytes(rest, layer) <= layer.count * (layer.styled ? 6 : 4) && this.backend.countMs(layer) >= QUICK_COUNT_MS;
   }
 
   /** Frees the motion table, and the exact one too if `all`. */
   private releaseTables(slot: Slot<T, I>, all = true): void {
+    this.releaseDraft(slot);
     if (slot.motion !== null) this.backend.releaseTable(slot.motion);
     slot.motion = null;
     if (!all) return;
     if (slot.rest !== null) this.backend.releaseTable(slot.rest);
     slot.rest = null;
+  }
+
+  private releaseDraft(slot: Slot<T, I>): void {
+    if (slot.draft !== null) this.backend.releaseTable(slot.draft);
+    slot.draft = null;
   }
 
   private releaseSlot(key: string, slot: Slot<T, I>): void {

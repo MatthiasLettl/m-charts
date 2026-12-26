@@ -108,7 +108,7 @@ for (const isExpected of [false, true]) {
   const selected = new Uint32Array(Math.ceil(total / 32)).fill(0x5555_5555);
   const [a, b] = [createRowGrid(90), createRowGrid(61)].map((grid) => createRowSteps({ max: 80, min: 10 }, grid));
   for (const styled of [false, true]) {
-    const kept = new KeptLineCounts<Int32Array>();
+    const kept = new KeptLineCounts<Int32Array>(() => Infinity);
     const take = kept.take.bind(kept);
     let followed = 0;
     kept.take = (request) => {
