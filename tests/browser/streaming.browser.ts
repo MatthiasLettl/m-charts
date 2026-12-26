@@ -24,6 +24,8 @@ export interface StreamRequest {
   rows: number;
   /** Selects so many of the first rows before others follow. */
   selected?: number;
+  /** Sends the next batch only when the last one shows, and measures each of them. */
+  steps?: boolean;
   /** Takes the rows from the response of a server instead of memory. */
   url?: string;
 }
@@ -36,7 +38,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const round = (value: number) => Math.round(value * 10) / 10;
 
 /** Batches of the same few million values again and again. X grows with the rows for lines. */
-function createSource({ batch, chart, first = batch, pace, rows }: StreamRequest) {
+function createSource({ batch, chart, first = batch, pace, rows }: StreamRequest, isShown?: () => Promise<void>) {
   const isGrowing = chart === 'line';
   const poolRows = Math.max(first, Math.ceil(Math.min(rows, 4_000_000) / batch) * batch);
   const { x, y, z } = createOperationColumns(poolRows);
@@ -52,6 +54,7 @@ function createSource({ batch, chart, first = batch, pace, rows }: StreamRequest
         const wait = startedAt + (start - first) / pace * 1000 - performance.now();
         if (wait > 1) await sleep(wait);
       }
+      if (start > 0) await isShown?.();
       let ownX: Batch['x'] = part(x);
       if (isGrowing) {
         ownX = new Float64Array(count);
@@ -85,6 +88,21 @@ function createServerSource({ batch, chart, pace, rows, url }: StreamRequest) {
     }
   }
   return { read, sent };
+}
+
+/** Calls back for every draw call, also for those that a chart does not report. */
+function watchDrawing(onDraw: (target: object) => void): void {
+  const watch = <T extends object>(prototype: T | undefined, names: readonly (keyof T)[]) => {
+    for (const name of prototype ? names : []) {
+      const draw = prototype![name] as (...args: unknown[]) => unknown;
+      prototype![name] = function call(this: T, ...args: unknown[]) {
+        onDraw(this);
+        return draw.apply(this, args);
+      } as T[keyof T];
+    }
+  };
+  watch(globalThis.WebGL2RenderingContext?.prototype, ['drawArrays', 'drawArraysInstanced', 'drawElements', 'drawElementsInstanced']);
+  watch((globalThis as { GPUCanvasContext?: { prototype: { getCurrentTexture(): unknown } } }).GPUCanvasContext?.prototype, ['getCurrentTexture']);
 }
 
 /** Creates a chart for the stream. `move` shows a part of the data that depends on a number from 0 to 1. */
@@ -163,7 +181,8 @@ async function mount(
 
 /** Sends rows to a chart and measures how fast it shows them, and whether the page answers meanwhile. */
 export async function measureStream(request: StreamRequest) {
-  const { read, sent } = request.url === undefined ? createSource(request) : createServerSource(request);
+  let isShown: (() => Promise<void>) | undefined;
+  const { read, sent } = request.url === undefined ? createSource(request, async () => { await isShown?.(); }) : createServerSource(request);
   const heap = () => ((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 2 ** 20;
   await sleep(300);
   const heapBefore = heap();
@@ -188,7 +207,43 @@ export async function measureStream(request: StreamRequest) {
   };
   port2.postMessage(0);
   const startedAt = answeredAt = performance.now();
-  const mounted = await mount(request, read(), onMetrics);
+  const [draws, firstPictures, lastPictures]: [number[], number[], number[]] = [[], [], []];
+  let sentStep = false;
+  let blockedSteps = 0;
+  let context: object | undefined;
+  if (request.steps) watchDrawing((target) => { [context, lastAt] = [target, performance.now()]; });
+  const mounting = mount(request, read(), onMetrics);
+  if (request.steps) {
+    isShown = async () => {
+      const { plot } = await mounting;
+      const from = sent.at;
+      const finish = async () => {
+        if (context instanceof WebGL2RenderingContext) context.finish();
+        if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
+      };
+      while (lastAt < from) await sleep(0);
+      const draw = lastAt - from;
+      await finish();
+      const first = performance.now() - from;
+      let last = first;
+      for (let known = lastAt; performance.now() - lastAt < 250;) {
+        await sleep(2);
+        if (known === lastAt) continue;
+        known = lastAt;
+        await finish();
+        last = performance.now() - from;
+      }
+      if (sentStep) {
+        draws.push(draw);
+        firstPictures.push(first);
+        lastPictures.push(last);
+        blockedSteps = Math.max(blockedSteps, blocked);
+      }
+      sentStep = true;
+      blocked = 0;
+    };
+  }
+  const mounted = await mounting;
   const { host, move, plot } = mounted;
   const frames: number[] = [];
   const onFrame = (at: number) => {
@@ -225,6 +280,13 @@ export async function measureStream(request: StreamRequest) {
   const { loadedCount } = plot.streaming.getProgress();
   plot.dispose();
   host.remove();
+  if (request.steps) {
+    const middle = (values: readonly number[]) => round([...values].sort((a, b) => a - b)[values.length >> 1]!);
+    return {
+      drawMs: middle(draws), stepMs: middle(firstPictures), slowestStepMs: round(Math.max(...firstPictures)), settledMs: middle(lastPictures),
+      blockedMs: round(blockedSteps), steps: lastPictures.length, ...(error && { error }),
+    };
+  }
   return {
     millionRowsPerSecond: round(loadedCount / (doneAt - startedAt) / 1000),
     doneMs: Math.round(doneAt - startedAt),
