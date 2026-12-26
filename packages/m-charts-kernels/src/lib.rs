@@ -9,6 +9,7 @@
 #![allow(static_mut_refs)]
 
 mod count;
+mod groups;
 mod lines;
 mod measure;
 mod numbers;
@@ -120,6 +121,7 @@ const FADE: u32 = 35;
 const PACK_FORMS: u32 = 36;
 const PAINT_NUMBERS: u32 = 37;
 const COUNT_NUMBERS: u32 = 38;
+const GROUP: u32 = 39;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
 
@@ -379,6 +381,12 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     let shown = &masks[depth - 1];
                     count::tally(column(op.a), op.b, tally, rows, shown, marked, classes);
                 }
+                GROUP => {
+                    let groups = &mut *(op.c as *mut groups::Groups);
+                    let (rows, shown) = ((FIRST_ROW, rows), &masks[depth - 1]);
+                    let used = groups::add(column(op.a), op.b, groups, rows, shown, &PAINTED.0);
+                    FOUND[0] = f64::from(used);
+                }
                 COUNT_NUMBERS => {
                     depth -= 1;
                     if !is_empty(&masks[depth], rows) {
@@ -584,4 +592,36 @@ pub unsafe extern "C" fn trace(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bound(paths: *mut path::Paths, count: usize, total: usize) {
     unsafe { path::bound(&mut *paths, count, total) }
+}
+
+/// See `groups::split`.
+///
+/// # Safety
+/// `groups` has to be the table of a program, and `out` needs room for all of its groups.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn split_groups(
+    groups: *mut groups::Groups,
+    starts: *mut u32,
+    start_count: usize,
+    out: *mut groups::Group,
+) {
+    unsafe {
+        let starts = core::slice::from_raw_parts_mut(starts, start_count);
+        groups::split(&mut *groups, starts, out);
+    }
+}
+
+/// See `groups::merge`.
+///
+/// # Safety
+/// `spare` needs the same room as `groups`, and `slots` more places than there are groups.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn merge_groups(
+    groups: *mut groups::Group,
+    count: usize,
+    spare: *mut groups::Group,
+    slots: *mut u32,
+    bits: u32,
+) -> usize {
+    unsafe { groups::merge(groups, count, spare, slots, bits) }
 }

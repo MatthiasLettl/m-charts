@@ -169,6 +169,13 @@ export interface RowCounting {
   readonly rows: RowKernel;
 }
 
+/** Counts rows by the cell of their value and by their color, however many colors there are. See `rowGroups.ts`. */
+export interface RowGrouping {
+  readonly cells: KernelCells;
+  readonly colors: RowPainting;
+  readonly rows: RowKernel;
+}
+
 /** Counts how often each number of a column of 8 or 16 bits occurs, from the smallest number of its type on. */
 export interface NumberCounting {
   readonly counted: Int8Array | Int16Array | Uint8Array | Uint16Array;
@@ -234,7 +241,8 @@ export interface LineCounting {
 }
 
 export type BlockKernel =
-  | FormPainting | LineCounting | NumberCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowWriting;
+  | FormPainting | LineCounting | NumberCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowGrouping | RowKernel | RowPacking | RowPainting
+  | RowWriting;
 
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
@@ -286,6 +294,7 @@ const FADE = 35;
 const PACK_FORMS = 36;
 const PAINT_NUMBERS = 37;
 const COUNT_NUMBERS = 38;
+const GROUP = 39;
 const PACK = 40;
 const COUNT_LINES = 41;
 /** Where a table of counts is, from the start of its program. */
@@ -299,6 +308,11 @@ const CELLS_BYTES = 56;
 /** Where a tally and a count of places have their counts. */
 const TALLY_BYTES = 80;
 const PLACES_BYTES = 16;
+const GROUPS_BYTES = 72;
+/** A group of rows with the same color in a cell: the first value in 64 bits, the color, the cell, the count and the first row. */
+export const GROUP_BYTES = 24;
+/** A table with two to the power of this many places stays in the caches of most processors. */
+const GROUP_BITS = 17;
 /** Starts that one place of a guide can have. Each of them costs a step for every row. */
 const MAX_CELL_STEPS = 32;
 const MAX_GUIDE = 4096;
@@ -338,6 +352,29 @@ export interface KernelProgram {
   readonly zoned: readonly { readonly at: number; readonly step: ZonedStep }[];
   /** The counts of a `RowCounting` or `PlaceCounting`, in bytes from its first step. */
   readonly tally?: { readonly end: number; readonly start: number };
+  /** The same for a `RowGrouping`. */
+  readonly groups?: GroupTable;
+}
+
+/** Where a table of groups is, and where they go when it is full. */
+export interface GroupTable {
+  /** What the kernel knows about the table. */
+  readonly at: number;
+  readonly cellCount: number;
+  readonly end: number;
+  /** With more groups, the table has no room for those of another block. */
+  readonly limit: number;
+  readonly out: number;
+  /** Where the groups of each cell start. */
+  readonly starts: number;
+}
+
+function planGroups(at: number, cellCount: number): GroupTable {
+  const size = 2 ** GROUP_BITS;
+  const limit = size / 4 * 3 - KERNEL_ROWS;
+  const out = TABLE_AT + size * GROUP_BYTES;
+  const starts = out + (limit + KERNEL_ROWS) * GROUP_BYTES;
+  return { at, cellCount, end: starts + (cellCount + 2) * 4, limit, out, starts };
 }
 
 type ZonedStep = Pick<Extract<RowKernel, { readonly op: 'range' }>, 'max' | 'min'> & { readonly zones: KernelZones };
@@ -506,6 +543,16 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
     }];
     return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
   };
+  const group = ({ cells, colors, rows }: RowGrouping): Step[] => {
+    const table = createCellsTable(cells, GROUPS_BYTES);
+    isPossible &&= table !== null;
+    if (table !== null) new Uint32Array(table.buffer, CELLS_BYTES, 2).set([base + TABLE_AT, GROUP_BITS]);
+    const steps = write(rows);
+    const last: Step[] = [...paintAll(colors), {
+      a: slot(cells.values), b: typeOf(cells.values), code: GROUP, pointers: CELLS_POINTERS, table: table ?? undefined,
+    }];
+    return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+  };
   const countPlaces = ({ places, rows }: PlaceCounting): Step[] => {
     const table = new Uint8Array(PLACES_BYTES + planPlaces(places.count).end);
     const { firstRows, lastRows } = planPlaces(places.count);
@@ -540,7 +587,7 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
   const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
   const steps = 'op' in kernel ? write(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
     'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] :
-    'cells' in kernel ? tally(kernel) : 'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? writeNumbers(kernel) :
+    'cells' in kernel ? 'colors' in kernel ? group(kernel) : tally(kernel) : 'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? writeNumbers(kernel) :
     'paints' in kernel ? paintAll(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) :
     'counted' in kernel ? countNumbers(kernel) : countLines(kernel);
   if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
@@ -552,7 +599,8 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
     size += Math.ceil((table?.byteLength ?? 0) / 16) * 16;
     return at;
   });
-  if (('width' in kernel || 'counted' in kernel) && size > TABLE_AT) return null;
+  const isGrouping = 'cells' in kernel && 'colors' in kernel;
+  if (('width' in kernel || 'counted' in kernel || isGrouping) && size > TABLE_AT) return null;
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
   const zoned: KernelProgram['zoned'][number][] = [];
@@ -575,8 +623,10 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
   });
   const tallyAt = tables.at(-1)!;
   return {
-    bytes, columns, foundCount: 1 + measureCount * 3, opCount: steps.length,
-    tally: 'cells' in kernel
+    bytes, columns, foundCount: 1 + measureCount * 3,
+    groups: isGrouping ? planGroups(tables.at(-1)!, kernel.cells.starts.length) : undefined,
+    opCount: steps.length,
+    tally: 'cells' in kernel && !isGrouping
       ? { end: tallyAt + TALLY_BYTES + planTally(kernel).end, start: tallyAt + TALLY_BYTES }
       : 'rows' in kernel && 'places' in kernel
         ? { end: tallyAt + PLACES_BYTES + planPlaces(kernel.places.count).end, start: tallyAt + PLACES_BYTES }

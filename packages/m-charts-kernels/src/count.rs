@@ -249,7 +249,7 @@ struct Found(Painted);
 static mut FOUND: Found = Found([0; BLOCK]);
 
 /// Finds the cells of the rows that belong to each word of a mask. Skips words without a row.
-unsafe fn find(
+pub unsafe fn find(
     values: *const u8,
     kind: u32,
     cells: &Cells,
@@ -395,7 +395,7 @@ pub unsafe fn tally(
 }
 
 #[inline(always)]
-fn for_bits(bits: u32, mut run: impl FnMut(usize)) {
+pub fn for_bits(bits: u32, mut run: impl FnMut(usize)) {
     if bits == u32::MAX {
         (0..32).for_each(run);
         return;

@@ -3,6 +3,8 @@ import {
   createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting,
   type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+import { createRowGrouper } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
+import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
 /** Other threads look through long columns before the chart starts, and see later changes of them. */
 export async function startLongHistogram(renderer: 'webgl2' | 'webgpu') {
@@ -157,6 +159,25 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     oneThreadMs: time(() => byNumber(plain.codes).count(0, rowCount)), threadsMs: time(() => byNumber(codes).count(0, rowCount)),
   };
   result.later.isSame &&= await byNumber(plain.codes).countLater(0, rowCount) === null;
+
+  // Thousands of colors in each cell. More rows can follow, also after a count on this thread.
+  const group = ({ colors, x }: typeof plain) => {
+    const starts = Float64Array.from({ length: 9 }, (_, cell) => cell * 2 ** 21);
+    return createRowGrouper({ cells: { starts, values: x }, colors: { base: colors, paints: [] }, rows: { mask, op: 'mask' } }, [[1], [2, 3], [4], [5], [6], [7], [8]])!;
+  };
+  const half = KERNEL_ROWS * 40;
+  const oneGrouper = group(plain);
+  const startedAt = performance.now();
+  const grouped = runNow(oneGrouper.group([[0, rowCount]])).lists;
+  const oneThreadMs = performance.now() - startedAt;
+  const threaded = (await group(shared).groupLater(0, rowCount))!.lists;
+  const threadsMs = performance.now() - startedAt - oneThreadMs;
+  const followed = (await group(shared).groupLater(half, rowCount, runNow(oneGrouper.group([[0, half]])).parts))!.lists;
+  result.groups = {
+    isSame: grouped.length === 7 && grouped.every((list, index) => list.length > 6 * 10_000 &&
+      [threaded, followed].every((lists) => lists[index]!.length === list.length && isSame(list, lists[index]!))),
+    oneThreadMs, threadsMs,
+  };
 
   const calculate = ({ x, y }: typeof plain): RowWriting => ({
     number: { numbers: [{ op: 'column', values: x }, { op: 'column', values: y }], op: 'divide' }, rows: { mask, op: 'mask' },
