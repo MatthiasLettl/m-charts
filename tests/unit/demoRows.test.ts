@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 
 import { getDemoSizes, MAX_HISTOGRAM_STREAM_ROWS, parseDemoRows } from '../../apps/demo/src/state/demoRows.ts';
 
+// All tests run in one process, so the others get their globals back at the end.
+const names = ['matchMedia', 'navigator', 'screen'] as const;
+const before = names.map((name) => Object.getOwnPropertyDescriptor(globalThis, name));
+
 function setDevice({ deviceMemory, height = 1080, isTouch = false, width = 1920 }: {
   readonly deviceMemory?: number; readonly height?: number; readonly isTouch?: boolean; readonly width?: number;
 }) {
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { deviceMemory } });
-  Object.assign(globalThis, { matchMedia: () => ({ matches: isTouch }), screen: { height, width } });
+  const values = { matchMedia: () => ({ matches: isTouch }), navigator: { deviceMemory }, screen: { height, width } };
+  for (const name of names) Object.defineProperty(globalThis, name, { configurable: true, value: values[name], writable: true });
 }
 const read = (rows: string, limit?: number) => parseDemoRows(new URLSearchParams({ points: rows }), limit);
 
@@ -31,4 +35,8 @@ setDevice({ deviceMemory: 8, height: 844, isTouch: true, width: 390 });
 assert.equal(getDemoSizes().at(-1), 10_000_000);
 assert.equal(read('25000000'), 10_000_000);
 
+names.forEach((name, index) => {
+  if (before[index] === undefined) Reflect.deleteProperty(globalThis, name);
+  else Object.defineProperty(globalThis, name, before[index]);
+});
 console.log('demo rows tests passed');
