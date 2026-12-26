@@ -1,5 +1,5 @@
 import { createRowPainter, type RowKernel, type RowPaint, type RowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
-import { getStylePaints } from './styles.js';
+import { getPaintedRows, getStylePaints } from './styles.js';
 import type { ClientDataViewEvaluation } from './types.js';
 
 /** Shared color/opacity composition for row-based chart adapters. */
@@ -110,13 +110,6 @@ export function createClientRowPainting(
 
 /** The bits of a 32-bit float. */
 const ONE = 0x3f80_0000;
-
-/** The rows that a paint changes. */
-function getPaintedRows(paint: RowPaint): RowKernel {
-  const limits = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE };
-  return paint.op === 'ramp' ? { args: [paint.rows, { ...limits, op: 'range', values: paint.values }], op: 'and' }
-    : paint.op === 'formula' ? { args: [paint.rows, { ...limits, number: paint.number, op: 'between' }], op: 'and' } : paint.rows;
-}
 
 /** One word for each color, or null when only a loop can read them. */
 function toWords(colors: ArrayLike<number>, packed: boolean, rowCount: number): Uint32Array | null {

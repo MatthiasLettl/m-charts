@@ -1,10 +1,10 @@
-import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
-import { writeRows, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import { KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
-import { BLOCK_ROWS, isBlockEmpty, isNumberArray, withNumber, type BlockReader } from './columnScan.js';
-import { compileDataExpression, datetimeBigInt } from './expressions.js';
+import { BLOCK_ROWS, isNumberArray, withNumber, type BlockReader } from './columnScan.js';
+import { compileDataExpression, datetimeBigInt, finiteNumeric } from './expressions.js';
 import { createNumberReader, getColumnCodes, getTimeNumbers, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
+import { createFormulaColumn, createFormulaField, getFieldIdentity, getFormula, writeNumbers, type FormulaColumn } from './formulaColumn.js';
 import { compileNumberBlocks } from './numberBlocks.js';
 import { compareValues, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
 import { getRowMaskIndices, type RowMask } from './rowMask.js';
@@ -17,19 +17,35 @@ interface TransformationContext {
   readonly activeMask: RowMask;
   readonly cache: ColumnCache;
   readonly fields: Fields;
+  /** Formulas of the last evaluation, and the ones of this one. */
+  readonly formulas?: { readonly known: KnownFormulas; readonly used: KnownFormulas };
   readonly rowCount: number;
   readonly compileNested: RowPredicateCompiler;
 }
 
+/** By their definition, with the fields they read. */
+export type KnownFormulas = Map<string, { readonly column: FormulaColumn; readonly inputs: readonly object[] }>;
+
 /** Calculates the active rows. All others have no value. */
 export function evaluateTransformation(transformation: ClientDataTransformation, context: TransformationContext): ClientDataField {
-  const { activeMask, cache, compileNested, fields, rowCount } = context;
+  const { activeMask, cache, compileNested, fields, formulas, rowCount } = context;
+  /** `readRow` gives the value of a single row. */
+  const calculate = (read: BlockReader, readRow: (row: number) => ClientDataValue): ClientDataField => {
+    if (read.number === undefined || rowCount < KERNEL_ROWS) return { kind: 'numeric', values: writeNumbers(read, read.number, activeMask, rowCount) };
+    const key = JSON.stringify(transformation);
+    const inputs = findFields(transformation).map((name) => getFieldIdentity(requireField(fields, name)));
+    const known = formulas?.known.get(key);
+    const column = known?.inputs.length === inputs.length && known.inputs.every((input, index) => input === inputs[index])
+      ? known.column : createFormulaColumn(read, read.number, rowCount);
+    formulas?.used.set(key, { column, inputs });
+    return createFormulaField(column, activeMask, readRow);
+  };
   if (transformation.op === 'calculate') {
     const readNumbers = compileNumberBlocks(transformation.expression, {
       compileBlocks: (predicate) => compileBlockTest(predicate, fields, compileNested, cache), compileRows: compileNested, fields,
     });
-    if (readNumbers !== null) return calculateNumbers(readNumbers, activeMask, rowCount);
     const { kind, read } = compileDataExpression(transformation.expression, fields, compileNested);
+    if (readNumbers !== null) return calculate(readNumbers, read);
     const values = new Array<ClientDataValue>(rowCount).fill(null);
     for (const row of getRowMaskIndices(activeMask)) values[row] = read(row);
     return { kind, values };
@@ -43,41 +59,28 @@ export function evaluateTransformation(transformation: ClientDataTransformation,
   if (transformation.op === 'difference') return calculateDifferences(transformation, input, context);
   const { factor, offset } = transformation;
   const read = input.kind === 'numeric' ? createNumberReader(input) : createEpochReader(input);
-  return calculateNumbers(withNumber((start, count, out) => {
+  const readInput = createFieldReader(input);
+  return calculate(withNumber((start, count, out) => {
     read(start, count, out);
     for (let index = 0; index < count; index += 1) out[index] = out[index]! * factor + offset;
   }, read.number && {
     numbers: [{ numbers: [read.number, { op: 'number', value: factor }], op: 'multiply' }, { op: 'number', value: offset }], op: 'add',
-  }), activeMask, rowCount);
+  }), (row) => {
+    const value = input.kind === 'numeric' ? finiteNumeric(readInput(row)) : datetimeBigInt(readInput(row));
+    return value === null ? null : finiteNumeric(Number(value) * factor + offset);
+  });
 }
 
-function calculateNumbers(read: BlockReader, activeMask: RowMask, rowCount: number): ClientDataField {
-  const values = createArrayLike(Float64Array, rowCount, read.number && findColumn(read.number));
-  if (read.number && writeRows({ number: read.number, rows: { mask: activeMask, op: 'mask' } }, rowCount, values)) return { kind: 'numeric', values };
-  const block = new Float64Array(BLOCK_ROWS);
-  for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
-    const count = Math.min(BLOCK_ROWS, rowCount - start);
-    if (isBlockEmpty(count, activeMask, start >>> 5)) {
-      values.fill(NaN, start, start + count);
-      continue;
-    }
-    read(start, count, block);
-    for (let index = 0; index < count; index += 1) {
-      const value = block[index]!;
-      const isActive = (activeMask[(start + index) >>> 5]! >>> (index & 31) & 1) !== 0;
-      values[start + index] = isActive && value - value === 0 ? value : NaN;
-    }
-  }
-  return { kind: 'numeric', values };
+/** All fields that a definition names. */
+export function findFields(definition: unknown): string[] {
+  if (Array.isArray(definition)) return definition.flatMap(findFields);
+  if (definition === null || typeof definition !== 'object') return [];
+  return Object.entries(definition).flatMap(([key, value]: [string, unknown]) =>
+    typeof value !== 'string' ? findFields(value) : FIELD_KEYS.has(key) ? [value] : []);
 }
 
-/** One of the columns that a calculation reads. */
-function findColumn(number: NumberKernel): ArrayLike<number> | undefined {
-  if (number.op === 'column') return number.values;
-  if (number.op === 'number') return undefined;
-  const parts = 'numbers' in number ? number.numbers : number.op === 'pick' ? [number.number, number.otherwise] : [number.number];
-  return parts.map(findColumn).find((column) => column !== undefined);
-}
+const FIELD_KEYS: ReadonlySet<string> = new Set(['field', 'input', 'xField', 'yField']);
+
 
 const HIGH = 2 ** 32;
 
@@ -172,6 +175,8 @@ function createSubtraction(input: ClientDataField, rowCount: number): (row: numb
 
 /** The whole column as numbers. Copies only what is no such column yet. */
 function getNumbers(field: ClientDataField, read: BlockReader, rowCount: number): ArrayLike<number> {
+  const formula = getFormula(field);
+  if (formula !== undefined) return formula.column.getValues();
   if (field.kind === 'numeric' && !isFieldDecoded(field) && isNumberArray(field.values)) return field.values;
   const numbers = new Float64Array(rowCount);
   for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
