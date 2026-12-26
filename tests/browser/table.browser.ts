@@ -283,6 +283,40 @@ export async function streamOtherEncoding() {
   return { error, isWider: readWidth() > before, rows: plot.commands.getLayout().rowCount };
 }
 
+/** Whether the overview of a stream ends up as that of the same rows at once. */
+export async function streamOverview(sort: TablePlotOptions['sort'] = []) {
+  const count = 300_000;
+  const values = {
+    value: Float32Array.from({ length: count }, (_, row) => (row % 50 === 7 ? Number.NaN : Math.sin(row / 9_000) * (row % 40) + row / 60_000)),
+    zone: Array.from({ length: count }, (_, row) => ZONES[row < 200_000 ? (row >> 14) % 2 : row % 3]!),
+  };
+  const cut = (from: number, to: number): TableColumns => ({ values: { value: values.value.subarray(from, to), zone: values.zone.slice(from, to) } });
+  const batches = {
+    async *[Symbol.asyncIterator]() {
+      for (const [from, to] of [[0, 150_000], [150_000, 150_010], [150_010, 200_000], [200_000, 299_000], [299_000, count]] as const) {
+        yield { columns: cut(from, to) };
+        await settle(150);
+      }
+    },
+  };
+  const selectedSourceIndices = Uint32Array.from({ length: 5_000 }, (_, index) => 20_000 + index);
+  const look = async () => {
+    await settle(400);
+    const { canvas } = plot;
+    return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+  };
+  const streamed = await createTableStreamingPlot(host, { dataSource: { batches }, selectedSourceIndices, sort });
+  plot = streamed;
+  plot.commands.showOverview();
+  await streamed.streaming.done;
+  const own = await look();
+  await close();
+  plot = await createTablePlot(host, { columns: cut(0, count), selectedSourceIndices, sort });
+  plot.commands.showOverview();
+  const expected = await look();
+  return { colors: new Set(new Uint32Array(expected.buffer)).size, different: own.filter((value, index) => value !== expected[index]).length };
+}
+
 /** Batches that would change what the numbers before them mean. */
 export async function streamLateEncoding() {
   const axis = { columnKey: 'value', domain: { max: 1, min: 0 }, kind: 'numeric' as const, parameterName: 'value', title: 'Value' };

@@ -11,6 +11,7 @@ import type { StreamRequest } from '../tests/browser/streaming.browser.js';
  *   pnpm benchmark:streaming --charts scatter,line --renderers webgpu --rows 25000000 --batch 262144
  *   pnpm benchmark:streaming --batch 1000 --rows 2000000 --first 1000000     many small batches behind many rows
  *   pnpm benchmark:streaming --pace 10000000 --rows 25000000 --gestures      zooming and hovering while rows arrive
+ *   pnpm benchmark:streaming --first 5000000 --rows 6000000 --pace 500000 --selected 100000    with selected rows
  *   pnpm benchmark:streaming --server --pace 5000000 --batch 65536           from a server on this computer
  *
  * `doneMs` is the time until all rows show, `blockedMs` the longest time in which the page did not answer.
@@ -98,7 +99,7 @@ try {
                 await session?.send('Profiler.enable');
                 await session?.send('Profiler.start');
                 const request = {
-                  batch: Number(batch), chart, gestures: isSet('gestures'), isCounted: !isSet('uncounted'), look, renderer, rows: Number(rows), ...number('first'), ...number('pace'),
+                  batch: Number(batch), chart, gestures: isSet('gestures'), isCounted: !isSet('uncounted'), look, renderer, rows: Number(rows), ...number('first'), ...number('pace'), ...number('selected'),
                   ...(isSet('server') && { url: `${url}rows` }),
                 } as StreamRequest;
                 const result = await Promise.race([

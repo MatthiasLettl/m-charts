@@ -22,6 +22,8 @@ export interface StreamRequest {
   isCounted?: boolean;
   renderer: PlotRenderer;
   rows: number;
+  /** Selects so many of the first rows before others follow. */
+  selected?: number;
   /** Takes the rows from the response of a server instead of memory. */
   url?: string;
 }
@@ -203,6 +205,10 @@ export async function measureStream(request: StreamRequest) {
     requestAnimationFrame(onFrame);
   };
   requestAnimationFrame(onFrame);
+  if (request.selected !== undefined) {
+    while (plot.streaming.getProgress().loadedCount === 0) await sleep(1);
+    plot.update({ selectedSourceIndices: Uint32Array.from({ length: request.selected }, (_, index) => index * 7) } as never);
+  }
   let error: string | undefined;
   await plot.streaming.done.catch((reason) => { error = String(reason).slice(0, 200); });
   const arrivedAt = performance.now();

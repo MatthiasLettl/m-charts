@@ -141,6 +141,17 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
       assert.ok(Math.abs(level.mean[block]! - own.reduce((sum, value) => sum + value, 0) / own.length) < 1e-3);
     }
   }
+  // Rows that a stream adds go on from what is known.
+  for (const known of [5, BLOCK_ROWS * 32, BLOCK_ROWS * 36 + 3, count]) {
+    const first = { count: known, order: order.order };
+    const read = (row: number) => values[row]!;
+    const getCode = (row: number) => (row % 13 === 4 ? -1 : row % 9);
+    assert.deepEqual(runNow(createNumberLevels(order, read, { count: known, levels: runNow(createNumberLevels(first, read)) })), levels);
+    assert.deepEqual(
+      runNow(createCategoryLevels(order, getCode, { count: known, levels: runNow(createCategoryLevels(first, getCode)) })),
+      runNow(createCategoryLevels(order, getCode)),
+    );
+  }
   // Large numbers keep their small differences.
   const near = runNow(createNumberLevels({ count: 2 * BLOCK_ROWS, order: null }, (row) => 1_000_000 + (row < BLOCK_ROWS ? 0.01 : 0.02)));
   assert.ok(near.kind === 'numbers' && near.levels[0]!.max[1]! - near.levels[0]!.max[0]! > 0.009);

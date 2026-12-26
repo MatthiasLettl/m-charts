@@ -3,7 +3,7 @@ import { sortRows, type TableSortKey } from './sort.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
 
 /** Sorting all rows is as fast when the table has fewer known rows for each new one. */
-const SORTED_SHARE = 64;
+export const isFasterToInsert = (addedCount: number, knownCount: number) => addedCount * 64 <= knownCount;
 /** Rows that are copied at once, which takes about a millisecond. */
 const COPIED_ROWS = 1 << 21;
 
@@ -22,7 +22,7 @@ export function* insertRows(
   keys: readonly TableSortKey[], known: Uint32Array | null, knownCount: number, rowCount: number, locale?: string,
 ): RowWork<Uint32Array | null> {
   const addedCount = rowCount - knownCount;
-  if (addedCount * SORTED_SHARE > knownCount) return yield* sortRows(keys, rowCount, locale);
+  if (!isFasterToInsert(addedCount, knownCount)) return yield* sortRows(keys, rowCount, locale);
   /** Sorts the new rows among the rows at some positions. Later numbers than these stand for the new rows. */
   function* sortAmong(positions: Uint32Array): RowWork<Uint32Array | null> {
     const rows = new Uint32Array(positions.length + addedCount);
