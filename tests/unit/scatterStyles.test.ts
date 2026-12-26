@@ -13,7 +13,12 @@ const x = Float32Array.from({ length: count }, (_, row) => (row * 7919) % 1000 /
 const mass = Float64Array.from({ length: count }, (_, row) => row % 97 === 0 ? Number.NaN : 1.7e12 + (row * 104_729) % 5_000);
 const kinds = ['a', 'b', 'c', null];
 const kind = Array.from({ length: count }, (_, row) => kinds[(row * 31) % 4]!);
-const fields = { kind: { kind: 'categorical', values: kind }, mass: { kind: 'numeric', values: mass } } as const;
+const level = Uint8Array.from({ length: count }, (_, row) => (row * 7919) % 211);
+const depth = Uint16Array.from({ length: count }, (_, row) => (row * 104_729) % 65_521);
+const fields = {
+  depth: { kind: 'numeric', values: depth }, kind: { kind: 'categorical', values: kind },
+  level: { kind: 'numeric', values: level }, mass: { kind: 'numeric', values: mass },
+} as const;
 const source = { ids: [] as string[], x, y: { y: x } };
 
 function evaluate(styles: readonly ClientStyleRule[], columns = source) {
@@ -46,6 +51,8 @@ function runStyle(style: RowStyle, isSize: boolean): Uint32Array | Float32Array 
 const colorByKind = { op: 'categorical', field: 'kind', values: { a: '#ff0000', b: '#00ff0080' } } as const;
 const colorByMass = { op: 'continuous', field: 'mass', domain: [1.7e12 + 500, 1.7e12 + 4_000], range: ['#102030', '#f0e0d0'] } as const;
 const opacityByKind = { op: 'categorical', field: 'kind', values: { a: 0.25, c: 0.7 } } as const;
+const colorByLevel = { ...colorByMass, domain: [20, 180], field: 'level' } as const;
+const isHigh = { field: 'level', max: 250, min: 100.5, op: 'between' } as const;
 const isA = { field: 'kind', op: 'eq', value: 'a' } as const;
 const rule = (channels: ClientStyleRule['channels'], when?: ClientStyleRule['when']): ClientStyleRule => ({ channels, id: JSON.stringify([channels, when]), when });
 const constant = (value: number | string) => ({ op: 'constant', value }) as const;
@@ -64,6 +71,12 @@ for (const [name, styles, op] of [
   ['a scale over a color', [rule({ color: constant('#abcdef') }), rule({ color: colorByMass })], 'ramp'],
   ['a scale with opacity', [rule({ color: colorByMass, opacity: constant(0.4) })], 'ramp'],
   ['a scale without a clamp', [rule({ color: { ...colorByMass, clamp: false } })], 'ramp'],
+  ['a scale of small numbers', [rule({ color: colorByLevel })], 'codes'],
+  ['a scale of small numbers without a clamp', [rule({ color: { ...colorByLevel, clamp: false } })], 'codes'],
+  ['a scale of 16-bit numbers', [rule({ color: { ...colorByMass, domain: [60_000, 500], field: 'depth' } })], 'codes'],
+  ['a color for some small numbers', [rule({ color: constant('#123456') }), rule({ color: constant('#ffffff') }, isHigh)], 'codes'],
+  ['two scales of small numbers', [rule({ color: colorByLevel }), rule({ color: { ...colorByLevel, range: ['#ff0000', '#00ff00'] } }, isHigh)], 'codes'],
+  ['a color for some small numbers over another scale', [rule({ color: colorByMass }), rule({ color: constant('#ffffff') }, isHigh)], undefined],
   ['a scale for some rows', [rule({ color: colorByMass }, isA)], undefined],
   ['a scale with other opacities', [rule({ color: colorByMass, opacity: opacityByKind })], undefined],
 ] as const) {

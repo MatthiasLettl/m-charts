@@ -1,3 +1,5 @@
+import { runInSlices, runNow } from '../../plot-engine/core/rowWork.js';
+import { findXyDomainX } from '../core/transforms.js';
 import { boundColumns, resetColumnIndexes } from '../core/columnCache.js';
 import { findRow, normalizeHoverSourceIndex } from '../core/sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
@@ -84,6 +86,8 @@ import type {
 const DEFAULT_NAVIGATOR_CSS_PX = 36;
 const MAX_POINT_MARKERS = 100;
 const MAX_ASYNC_SELECTION_ATTEMPTS = 3;
+/** The page measures more rows in parts. */
+const MAX_ROWS_AT_ONCE = 2 ** 22;
 /** Selected ids that an event has. */
 const SAMPLE_SIZE = 5;
 const appendHandlers = new WeakMap<XyPlotInstance, (
@@ -156,8 +160,12 @@ export function createXyEngine<
   let activeReferenceLineHover: XyReferenceLineHoverEvent | null = null;
   let activeReferenceLineDraggingId: string | null = null;
   let viewportGeneration = 0;
-  let dataDomain = options.dataDomain ?? chart.calculateDomain(options.columns, options.spec);
+  // The range of X for the navigator. Finding it takes a pass over the column.
+  let xDomain = options.dataDomain?.x ?? null;
   let isDomainGiven = options.dataDomain !== undefined;
+  /** The column whose range is on its way. */
+  let measuredX: ArrayLike<number> | null = null;
+  const getXDomain = () => xDomain ??= runNow(findXyDomainX(optionsState.columns));
   const context: XyChartContext<Options, Renderer> = {
     emit: (event, payload) => emitter.emit(event as keyof XyEngineEvents, payload as never),
     getOptions: () => optionsState,
@@ -544,7 +552,7 @@ export function createXyEngine<
     getNavigatorWindowPixels(widthCssPx) {
       return calculateXyNavigatorWindowPixels(
         optionsState.viewport.x,
-        dataDomain.x,
+        getXDomain(),
         widthCssPx,
       );
     },
@@ -845,7 +853,7 @@ export function createXyEngine<
         return null;
       }
       const startedAt = performance.now();
-      const domain = dataDomain.x;
+      const domain = getXDomain();
       const x =
         request.edge === null
           ? dragXyNavigatorWindow({
@@ -1521,8 +1529,7 @@ export function createXyEngine<
         partialOptions.dataDomain !== undefined
       )) {
         isDomainGiven = partialOptions.dataDomain !== undefined;
-        dataDomain = partialOptions.dataDomain ??
-          chart.calculateDomain(optionsState.columns, optionsState.spec);
+        xDomain = partialOptions.dataDomain?.x ?? null;
       }
       if (isSelected && !hasSameRows(previousRows, nextRows)) {
         activeSelectionFilters = [];
@@ -1599,14 +1606,14 @@ export function createXyEngine<
     } else {
       renderer?.update({ columns });
     }
-    const domainChanged = !areXyDataDomainsEqual(dataDomain, nextDomain);
+    const domainChanged = xDomain?.min !== nextDomain.x.min || xDomain.max !== nextDomain.x.max;
     const previousColumns = optionsState.columns as XyDisplayColumns;
     const nextColumns = columns as XyDisplayColumns;
     const axesChanged = previousColumns.axisByColumn !== nextColumns.axisByColumn ||
       previousColumns.xKey !== nextColumns.xKey;
     chart.extendColumns?.(optionsState.columns, columns);
     optionsState = extendWithRows(optionsState, { columns, dataDomain: nextDomain });
-    dataDomain = nextDomain;
+    xDomain = nextDomain.x;
     if (domainChanged) refreshNavigatorOverlay();
     // Appended batches can add categories or widen datetime spans; axes read them from the layout.
     if (axesChanged) emitLayoutChange('data');
@@ -1626,20 +1633,6 @@ export function createXyEngine<
   }
 
   return instance;
-
-  function areXyDataDomainsEqual(
-    left: XyDataDomain,
-    right: XyDataDomain,
-  ): boolean {
-    if (
-      left.x.min !== right.x.min || left.x.max !== right.x.max ||
-      Object.keys(left.yByPlot).length !== Object.keys(right.yByPlot).length
-    ) return false;
-    return Object.entries(left.yByPlot).every(([plotId, range]) => {
-      const other = right.yByPlot[plotId];
-      return other !== undefined && range.min === other.min && range.max === other.max;
-    });
-  }
 
   function replaceOverlayKinds(
     kinds: readonly XyOverlayKind[],
@@ -1667,7 +1660,19 @@ export function createXyEngine<
       replaceOverlayKinds(['navigator'], [], 'clear');
       return;
     }
-    const domain = dataDomain.x;
+    if (xDomain === null && optionsState.columns.x.length > MAX_ROWS_AT_ONCE) {
+      const { x } = optionsState.columns;
+      if (measuredX === x) return;
+      measuredX = x;
+      void runInSlices(findXyDomainX(optionsState.columns), () => !disposed && xDomain === null && optionsState.columns.x === x).then((found) => {
+        if (measuredX === x) measuredX = null;
+        if (found === null) return;
+        xDomain = found;
+        refreshNavigatorOverlay();
+      });
+      return;
+    }
+    const domain = getXDomain();
     const windowPixels = calculateXyNavigatorWindowPixels(
       optionsState.viewport.x,
       domain,

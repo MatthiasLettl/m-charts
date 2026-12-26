@@ -167,7 +167,6 @@ export interface XyChart<Options extends XyEngineOptions, Renderer extends XyRen
   readonly overlayClassName: string;
   /** Starts the test ids of the canvas and the overlay. */
   readonly testId: string;
-  calculateDomain(columns: XyColumns, spec: XyPlotSpec): XyDataDomain;
   /** False while no single points are drawn that could get a marker. */
   canMarkPoints?(options: Options): boolean;
   /** Commands that only this chart has. */

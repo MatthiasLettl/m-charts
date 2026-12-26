@@ -3252,7 +3252,7 @@ async function createEncodedColumn(
   const write = createColumnWriter(values, encoding);
   for (let start = 0; start < pointCount; start += UPLOAD_ROWS) {
     const { at, bytes } = write(start, Math.min(pointCount, start + UPLOAD_ROWS));
-    device.queue.writeBuffer(buffer, at, bytes);
+    writeBytes(device.queue, buffer, at, bytes);
     await pause();
   }
   return {
@@ -3284,18 +3284,28 @@ function measureValues(values: ArrayLike<number>, start: number, end: number): F
   return { max, min };
 }
 
-/** Gives rows as the GPU stores them, and where they belong. The bytes are gone with the next rows. */
+/** The specification allows shared memory here, which not every browser may know. */
+function writeBytes(queue: GPUQueue, buffer: GPUBuffer, at: number, bytes: Uint8Array<ArrayBuffer>): void {
+  try {
+    queue.writeBuffer(buffer, at, bytes);
+  } catch (error) {
+    if (bytes.buffer instanceof ArrayBuffer) throw error;
+    queue.writeBuffer(buffer, at, Uint8Array.from(bytes));
+  }
+}
+
+/** Gives rows as the GPU stores them, and where they belong. The bytes can be those of the column, and are gone with the next rows. */
 function createColumnWriter(
   values: ArrayLike<number>, { offset, scale }: ColumnEncoding,
 ): (start: number, end: number) => { at: number; bytes: Uint8Array<ArrayBuffer> } {
-  const direct = values instanceof Uint8Array || values instanceof Uint16Array || (values instanceof Float32Array && offset === 0 && scale === 1);
-  const part = new Float32Array(Math.min(UPLOAD_ROWS, values.length));
-  if (direct) {
+  if (values instanceof Uint8Array || values instanceof Uint16Array || (values instanceof Float32Array && offset === 0 && scale === 1)) {
     const size = values.BYTES_PER_ELEMENT;
     return (start, end) => {
-      const bytes = new Uint8Array(part.buffer, 0, Math.ceil((end - start) * size / 4) * 4);
-      bytes.set(new Uint8Array(values.buffer, values.byteOffset + start * size, (end - start) * size));
-      return { at: start * size, bytes };
+      const bytes = new Uint8Array(values.buffer as ArrayBuffer, values.byteOffset + start * size, (end - start) * size);
+      if (bytes.length % 4 === 0) return { at: start * size, bytes };
+      const padded = new Uint8Array(Math.ceil(bytes.length / 4) * 4);
+      padded.set(bytes);
+      return { at: start * size, bytes: padded };
     };
   }
   // Rows without a finite value become NaN.
@@ -3306,6 +3316,7 @@ function createColumnWriter(
       ramp: { isClamped: false, span: scale, start: offset, to: { max: Infinity, min: -Infinity, numbers: [0, 1] } },
     }],
   }) : null;
+  const part = new Float32Array(Math.min(UPLOAD_ROWS, values.length));
   const words = new Uint32Array(part.buffer);
   return (start, end) => {
     if (painter === null) encodeRows(part, values, start, end, { offset, scale }, 0);
@@ -3334,7 +3345,7 @@ function* moveColumns(
       const write = createColumnWriter(values, encoding);
       for (let row = 0; row < values.length; row += UPLOAD_ROWS) {
         const { at, bytes } = write(row, Math.min(values.length, row + UPLOAD_ROWS));
-        device.queue.writeBuffer(buffer, at, bytes);
+        writeBytes(device.queue, buffer, at, bytes);
         yield;
       }
     }

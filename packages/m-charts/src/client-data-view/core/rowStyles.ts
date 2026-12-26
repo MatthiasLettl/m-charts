@@ -1,4 +1,4 @@
-import type { KernelNumbers, KernelRamp, RowKernel, RowPainting } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, type KernelNumbers, type KernelRamp, type RowKernel, type RowPainting } from '../../plot-engine/core/rowKernels.js';
 
 type Codes = Uint8Array | Uint16Array;
 
@@ -15,13 +15,15 @@ export function getRowStyle({ base, paints }: Pick<RowPainting, 'base' | 'paints
   if (codes !== undefined) {
     const { count, values } = codes;
     const palette = new Uint32Array(count);
+    const tables = paints.map((paint) => paint.op === 'ramp' && paint.values === values ? tabulate(paint, count) : null);
     for (let code = 0; code < palette.length; code += 1) {
       let style = typeof base === 'number' ? base : undefined;
-      for (const paint of paints) {
+      for (const [index, paint] of paints.entries()) {
         const isMarked = marksCode(paint.rows, values, code);
         if (isMarked === false) continue;
-        if (isMarked === undefined || paint.op === 'cells' || paint.op === 'ramp' || (paint.op === 'codes' && paint.values !== values)) return null;
-        style = paint.op === 'constant' ? paint.value : paint.palette[code]!;
+        const table = paint.op === 'codes' && paint.values === values ? paint.palette : tables[index];
+        if (isMarked === undefined || (paint.op !== 'constant' && !table)) return null;
+        style = paint.op === 'constant' ? paint.value : table![code] ?? 0;
       }
       if (style === undefined) return null;
       palette[code] = style;
@@ -41,10 +43,24 @@ export function getRowStyle({ base, paints }: Pick<RowPainting, 'base' | 'paints
   return style;
 }
 
+/** Numbers with so few different values are codes as well. */
+const asCodes = (values: ArrayLike<number>): ReturnType<typeof findCodes> =>
+  values instanceof Uint8Array || values instanceof Uint16Array ? { count: 2 ** (8 * values.BYTES_PER_ELEMENT), values } : undefined;
+
+/** The results of a ramp for all codes. */
+function tabulate(paint: Extract<RowPainting['paints'][number], { op: 'ramp' }>, count: number): Uint32Array {
+  const results = new Uint32Array(count);
+  const values = Uint16Array.from(results, (_, code) => code);
+  // Only rules that this can paint have a painting.
+  createRowPainter({ base: 0, paints: [{ ...paint, rows: { op: 'all' }, values }] })!.paint(0, count, results);
+  return results;
+}
+
 /** The first codes that something depends on, and how many there are. */
 function findCodes(paints: RowPainting['paints']): { count: number; values: Codes } | undefined {
   const inKernel = (kernel: RowKernel): ReturnType<typeof findCodes> => {
     if (kernel.op === 'codes') return { count: kernel.marks.length, values: kernel.values };
+    if (kernel.op === 'range') return asCodes(kernel.values);
     if (kernel.op === 'not') return inKernel(kernel.arg);
     if (kernel.op !== 'and' && kernel.op !== 'or') return undefined;
     for (const arg of kernel.args) {
@@ -54,7 +70,9 @@ function findCodes(paints: RowPainting['paints']): { count: number; values: Code
     return undefined;
   };
   for (const paint of paints) {
-    const found = paint.op === 'codes' ? { count: paint.palette.length, values: paint.values } : inKernel(paint.rows);
+    // Without limits, only the rows tell the largest number.
+    const found = paint.op === 'codes' ? { count: paint.palette.length, values: paint.values }
+      : (paint.op === 'ramp' && (paint.ramp.isClamped || 'colors' in paint.ramp.to) ? asCodes(paint.values) : undefined) ?? inKernel(paint.rows);
     if (found) return found;
   }
   return undefined;
@@ -66,6 +84,7 @@ function marksCode(kernel: RowKernel, values: Codes | null, code: number): boole
     case 'all': return true;
     case 'none': return false;
     case 'codes': return kernel.values === values ? kernel.marks[code] === 1 : undefined;
+    case 'range': return kernel.values === values ? code >= kernel.min && code <= kernel.max : undefined;
     case 'not': {
       const isMarked = marksCode(kernel.arg, values, code);
       return isMarked === undefined ? undefined : !isMarked;

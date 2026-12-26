@@ -10,7 +10,6 @@ import {
 import type { XyChart, XyChartContext, XyChartSelection, XyChartShape } from '../../xy-plot/engine/types.js';
 import {
   FAST_SCATTER_SHAPE_CODES,
-  calculateFastScatterDomain,
   createFastScatterPointRef,
   formatFastScatterAxisValue,
   isFastScatterPointInPolygon,
@@ -69,7 +68,6 @@ export function createFastScatterEngine(
 }
 
 const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> = {
-  calculateDomain: calculateFastScatterDomain,
   canMarkPoints: ({ visualizationMode = 'points' }) => visualizationMode === 'points',
   commands: (context): Pick<
     FastScatterPlotCommands, 'getAggregation' | 'playEasterEgg' | 'requestHeatmapBinSizeAdjust' | 'requestPointSizeAdjust'
