@@ -53,7 +53,11 @@ function createMeter(pictures: { first: number; last: number }, finishGpu: () =>
       const start = last = performance.now();
       pictures.first = 0;
       let error: string | undefined;
-      try { await work(); } catch (reason) { error = String(reason).slice(0, 120); }
+      try { await work(); } catch (reason) {
+        // Without a chart, no other step can run.
+        if (name === 'start') throw reason;
+        error = String(reason).slice(0, 120);
+      }
       await finishGpu();
       const returned = performance.now();
       // Charts draw in several steps, and can count millions of rows in between. The last one counts.

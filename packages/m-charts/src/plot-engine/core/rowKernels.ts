@@ -104,6 +104,14 @@ export function createRowRunner(kernel: RowKernel): RowRunner | null {
   };
 }
 
+/** How many rows of each block a mask marks. */
+export function countMaskBlocks(mask: Uint32Array): Uint32Array | null {
+  const run = prepare({ mask, op: 'mask' });
+  if (run === null) return null;
+  const { results, stride } = run(0, mask.length * 32);
+  return Uint32Array.from({ length: results.length / stride }, (_, block) => results[block * stride]!);
+}
+
 export interface RowPainter {
   /** Writes the rows from `from`, a multiple of 32, to `to`. The first one goes to `at`, which is `from` unless given. */
   paint(from: number, to: number, out: Uint32Array, at?: number): void;

@@ -47,6 +47,7 @@ const NAMES: Readonly<Record<string, string>> = {
   openMenu: '(rect: unknown, column: string, row: number) => void',
   openRow: '(row: number) => void',
   receive: '() => AsyncIterable<any>',
+  rowCount: 'number',
   save: '(value: unknown) => void',
   saveRange: '(range: unknown) => void',
   savedIds: 'string[]',

@@ -1,4 +1,4 @@
-import { createRowMask, countRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, countRowMask, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import {
@@ -11,7 +11,7 @@ import { createXySelectionState, mergeXySelectionSourceIndices } from '../../xy-
 import { findRow, invalidateRows, resolveRowId } from '../../xy-plot/core/sourceSelection.js';
 import { linkedSelections, ownSelections, selectionInputs } from '../../xy-plot/engine/selectionState.js';
 import type { XyRenderState } from '../../xy-plot/engine/state.js';
-import { viewSources } from '../core/clientView.js';
+import { getRowLooks, viewSources } from '../core/clientView.js';
 import {
   createDefaultTableSpec, createTableSources, getTableRowCount, resolveTableColumns, sampleRows, type ResolvedTableColumn, type TableColumnSource,
 } from '../core/columns.js';
@@ -23,7 +23,11 @@ import {
   countSelectedRows, createCategoryLevels, createNumberLevels, createSelectionMarks, findCategories, type TableColumnLevels,
 } from '../core/levels.js';
 import { CELL_PADDING, getCategoryCode, getColumnFont, TableRenderer, type TableColumnLook, type TableFrame } from '../core/renderer.js';
-import { createPositionMask, filterOrder, findPosition, hasRow, intersectMasks, resizeRowMask, type TableRowOrder } from '../core/rows.js';
+import {
+  appendRows, clipOrder, createPlainOrder, filterOrder, hasRow, intersectMasks, resizeRowMask, type TableRowOrder,
+} from '../core/rows.js';
+import { createSearchedOrder, type SearchedOrder } from '../core/search.js';
+import { createListedSelection, createMaskedSelection, type TableSelectedRows } from '../core/selection.js';
 import { sortRows } from '../core/sort.js';
 import { DEFAULT_FONT_SIZE, DEFAULT_NUMBER_FAMILY, resolveTableTheme, toCssFont, type ResolvedTableTheme, type TableFonts } from '../core/theme.js';
 import type {
@@ -47,6 +51,9 @@ const DEFAULT_HEADER_HEIGHT = 36;
 /** Up to this many rows a new order is ready at once. */
 const MAX_SYNC_SORT_ROWS = 200_000;
 const MAX_SYNC_FILTER_ROWS = 2_000_000;
+/** Longer searches for single pages cost more than the whole order. */
+const MAX_SEARCH_MS = 100;
+const COMPLETE_DELAY_MS = 150;
 const MAX_AUTO_WIDTH = 320;
 const WIDTH_SAMPLE_ROWS = 100;
 const MAX_SAMPLE_LOOKUPS = 50;
@@ -117,13 +124,19 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   let spec: TablePlotSpec = options.spec ?? createDefaultTableSpec(columns);
   let rowCount = getTableRowCount(columns);
   let resolved: readonly ResolvedTableColumn[] = resolveColumns();
+  let rowLooks = getRowLooks(columns);
   let states: readonly SizedState[] = [];
   /** Columns whose width still follows their content. */
   const autoWidths = new Set<string>();
 
   // Rows
   let sort: readonly TableSort[] = checkSort(options.sort ?? []);
-  let order: TableRowOrder = { count: rowCount, order: null };
+  let order: TableRowOrder = createPlainOrder(rowCount);
+  /** Set while `order` finds each row when somebody looks at it. */
+  let searched: SearchedOrder | null = null;
+  let isCompleting = false;
+  let completeTimer: ReturnType<typeof setTimeout> | undefined;
+  disposables.defer(() => clearTimeout(completeTimer));
   let sorted: { readonly key: string; readonly order: Uint32Array | null; readonly sources: readonly TableColumnSource[] } | null = null;
   let orderVersion = 0;
   let isOrdering = false;
@@ -139,13 +152,13 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   if (columns.sourceIndex !== undefined) invalidateRows(columns.sourceIndex);
 
   // Marks
-  let selectedSourceIndices = options.selectedSourceIndices ?? EMPTY;
+  let selection = createListedSelection(options.selectedSourceIndices ?? EMPTY);
   /** Whether a selection names rows that a stream can still add. */
   let hasLateRows = false;
   let isUpdating = false;
   /** Whether all rows should fit, also when a few of them fit anyway. */
   let isOverview = false;
-  let selectedMask: RowMask | null = toMask(selectedSourceIndices);
+  let selectedMask: RowMask | null = toMask(selection.sourceIndices);
   let selectedCounts: { readonly counts: Uint8Array; readonly mask: RowMask; readonly order: TableRowOrder; readonly total: number } | null = null;
   let hasScrollbarMarks = false;
   /** Also the selected rows that a client view hides. */
@@ -189,7 +202,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   const elements = createTableElements(document, idPrefix);
   const header = createTableHeader(document, idPrefix, () => {
     // Rows that a filter or a zoom hides stay as they are.
-    const visible = createPositionMask(order, 0, order.count, rowCount);
+    const visible = order.mark(0, order.count, rowCount);
     // The count for the box can still be on its way.
     const isAll = selectedMask !== null && visible.every((word, index) => (word & ~selectedMask![index]!) === 0);
     if (isAll) takeOut(visible, 'programmatic', performance.now());
@@ -249,7 +262,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     return Number.isInteger(row) && row >= 0 && row < rowCount ? row : -1;
   }
   const toSourceIndex = (row: number) => columns.sourceIndex?.[row] ?? row;
-  const getRow = (position: number) => order.order === null ? position : order.order[position]!;
+  const getRow = (position: number) => order.getRow(position);
 
   function toMask(sourceIndices: Uint32Array | readonly number[]): RowMask | null {
     if (sourceIndices.length === 0) return null;
@@ -269,7 +282,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   function getPosition(row: number): number {
     const known = positions.order === order ? positions.byRow.get(row) : undefined;
-    return known ?? rememberPosition(row, findPosition(order, row));
+    return known ?? rememberPosition(row, order.getPosition(row));
   }
 
   function rememberPosition(row: number, position: number): number {
@@ -494,9 +507,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   function* findOrder(mask: RowMask | null): RowWork<TableRowOrder> {
-    if (sort.length === 0) return yield* filterOrder(null, mask, rowCount);
-    const { isKnown, key, keys } = readSortKeys();
     const count = rowCount;
+    if (sort.length === 0) return yield* filterOrder(null, mask, count);
+    const { isKnown, key, keys } = readSortKeys();
     if (!isKnown) {
       const rows: Uint32Array | null = yield* sortRows(keys, count, optionsState.locale ?? 'en');
       sorted = { key, order: rows, sources: keys.map(({ source }) => source) };
@@ -509,11 +522,15 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   /** `place` moves the view before the new rows are drawn. */
   function refreshOrder(reason: TableRowsChangeEvent['reason'], place?: () => void): Promise<boolean> {
     const version = ++orderVersion;
+    clearTimeout(completeTimer);
+    completeTimer = undefined;
     if (place !== undefined) places.set(reason, place);
     const startedAt = performance.now();
-    const work = findOrder(intersectMasks(columns.activeMask, viewport.rows?.mask));
-    const apply = (next: TableRowOrder) => {
+    const mask = intersectMasks(columns.activeMask, viewport.rows?.mask);
+    const work = findOrder(mask);
+    const apply = (next: TableRowOrder, search: SearchedOrder | null = null) => {
       order = next;
+      searched = search;
       setOrdering(false);
       levels.clear();
       selectedCounts = null;
@@ -537,7 +554,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       emitter.emit('rowschange', { reason, rowCount: order.count });
       return true;
     };
-    if (sort.length === 0 || rowCount <= (readSortKeys().isKnown ? MAX_SYNC_FILTER_ROWS : MAX_SYNC_SORT_ROWS)) return Promise.resolve(apply(runNow(work)));
+    const { isKnown, keys } = readSortKeys();
+    if (sort.length === 0 || rowCount <= (isKnown ? mask === null ? Infinity : MAX_SYNC_FILTER_ROWS : MAX_SYNC_SORT_ROWS)) return Promise.resolve(apply(runNow(work)));
+    // The rows that show are ready at once. The others can wait until somebody needs them.
+    const search = createSearchedOrder(keys, mask && resizeRowMask(mask, rowCount), rowCount, optionsState.locale ?? 'en');
+    if (search !== null) return Promise.resolve(apply(search, search));
     setOrdering(true);
     return runInSlices(work, () => !disposed && version === orderVersion).then((next) => {
       if (next === null || disposed || version !== orderVersion) return false;
@@ -545,6 +566,25 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       // Rows that a stream added in the meantime wait at the end. One more pass sorts them in.
       if (!disposed && version === orderVersion && sort.length > 0 && !readSortKeys().isKnown) void refreshOrder('data');
       return true;
+    });
+  }
+
+  /** Finds the whole order in the background, for pictures of all rows and for those who look around a lot. */
+  function completeOrder(): void {
+    completeTimer = undefined;
+    if (disposed || searched === null || isCompleting) return;
+    const version = orderVersion;
+    const before = order;
+    isCompleting = true;
+    const work = findOrder(intersectMasks(columns.activeMask, viewport.rows?.mask));
+    void runInSlices(work, () => !disposed && version === orderVersion).then((next) => {
+      isCompleting = false;
+      if (next !== null && !disposed && version === orderVersion && order === before) {
+        order = next;
+        searched = null;
+        positions = { byRow: positions.order === before ? positions.byRow : new Map(), order };
+      }
+      requestRender();
     });
   }
 
@@ -600,7 +640,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (known?.source === source && known.order === order) return known.levels;
     const { categories } = getLook(column);
     const { readNumber } = source;
-    if (readNumber === null && categories == null) return null;
+    if ((readNumber === null && categories == null) || searched !== null) return null;
     const rows = order;
     levels.set(id, { levels: null, order: rows, source });
     schedule(`levels-${id}`, async () => {
@@ -640,11 +680,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       selectedCounts = { counts, mask, order: rows, total: sum(counts) };
       drawScrollbarMarks();
     };
-    if (rows.count <= MAX_SYNC_SORT_ROWS) {
+    if (rows.count <= MAX_SYNC_SORT_ROWS || rows.isPlain) {
       apply(runNow(countSelectedRows(rows, mask)));
       return;
     }
-    if (pendingWork.has('selected')) return;
+    if (searched !== null || pendingWork.has('selected')) return;
     schedule('selected', async () => {
       if (selectedMask === null) return;
       const [latestMask, latestRows] = [selectedMask, order];
@@ -682,6 +722,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function draw(): void {
     if (disposed || renderer === null) return;
     const startedAt = performance.now();
+    const isOverviewShown = viewport.rowHeight < MIN_TEXT_ROW_HEIGHT;
+    if (searched !== null && (isOverviewShown || selectedMask !== null || searched.getSearchMs() > MAX_SEARCH_MS)) {
+      // Not for every batch of a stream or every step of a filter.
+      if (!isCompleting) completeTimer ??= setTimeout(completeOrder, COMPLETE_DELAY_MS);
+    }
     refreshSelectedCounts();
     const elapsed = flash === null ? FLASH_MS : startedAt - flash.startedAt;
     if (elapsed >= FLASH_MS) flash = null;
@@ -689,15 +734,15 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     scrollbars?.y.update({ content: order.count, position: viewport.top, visible: geometry.bodyHeight / viewport.rowHeight });
     scrollbars?.x.update({ content: geometry.contentWidth, position: viewport.left, visible: geometry.bodyWidth - geometry.pinnedWidth });
     renderer.draw({
-      brush, columns, flash: flash && { row: flash.row, strength: 1 - elapsed / FLASH_MS },
-      focus: isFocusVisible && focus !== null && focus.position >= 0 ? focus : null, fonts, geometry, getLevels, getLook, getPosition, hoverRow, order,
+      brush, flash: flash && { row: flash.row, strength: 1 - elapsed / FLASH_MS },
+      focus: isFocusVisible && focus !== null && focus.position >= 0 ? focus : null, fonts, geometry, getLevels, getLook, getPosition, hoverRow, looks: rowLooks, order,
       rowColor: optionsState.rowColor ?? 'mark', selected: selectedMask, selectedCounts: selectedCounts?.order === order && selectedCounts.mask === selectedMask ? selectedCounts.counts : null,
       theme, viewport,
     });
     elements.update({ describeRow, fonts, geometry, rowCount: order.count, toRow: getRow, viewport });
     if (geometry.checkboxWidth > 0) header.setChecked(getCheckedState());
     const durationMs = performance.now() - startedAt;
-    emitMetrics({ at: performance.now(), durationMs, phase: 'render', pointCount: order.count, selectedPointCount: selectedSourceIndices.length });
+    emitMetrics({ at: performance.now(), durationMs, phase: 'render', pointCount: order.count, selectedPointCount: selection.count });
     emitter.emit('viewportrender', { columns: getPlaces(), viewport });
     if (flash !== null) requestRender();
     clearTimeout(mirrorTimer);
@@ -757,8 +802,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     emitter.emit('hoverchange', next);
   }
 
-  function setSelection(sourceIndices: Uint32Array, mask: RowMask | null): void {
-    selectedSourceIndices = sourceIndices;
+  function setSelection(next: TableSelectedRows, mask: RowMask | null): void {
+    selection = next;
     selectedMask = mask;
     requestRender();
   }
@@ -767,24 +812,37 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function commitSelection(
     rows: RowMask, kind: TableSelectionKind, tool: TableSelectionEvent['tool'], startedAt: number, keepsHidden = false, late: Uint32Array = EMPTY,
   ): TableSelectionEvent {
-    const known = rowsToSourceIndices(rows, keepsHidden ? { sourceIndex: columns.sourceIndex } : columns);
-    const own = late.length === 0 ? known : mergeXySelectionSourceIndices(known, late);
-    const isAppend = kind === 'append' && selectedSourceIndices.length > 0;
-    const { selectedCount, sourceIndices } = createXySelectionState(
-      { ids: [], sourceIndex: columns.sourceIndex }, isAppend ? mergeXySelectionSourceIndices(selectedSourceIndices, own) : own,
-    );
+    const isAppend = kind === 'append' && selection.count > 0;
+    const before = isAppend ? selection : null;
+    let own: TableSelectedRows;
+    let next: TableSelectedRows;
+    if (columns.sourceIndex === undefined && late.length === 0 && !hasLateRows) {
+      // A row is its own source index, so nobody has to list them.
+      const mask = keepsHidden || columns.activeMask === undefined ? rows : intersectMasks(rows, columns.activeMask)!;
+      own = createMaskedSelection(mask);
+      next = before === null || selectedMask === null ? own : createMaskedSelection(combineRowMasks(mask, selectedMask, 'union'));
+      setSelection(next, next.count === 0 ? null : next.mask);
+    } else {
+      const known = rowsToSourceIndices(rows, keepsHidden ? { sourceIndex: columns.sourceIndex } : columns);
+      own = createListedSelection(late.length === 0 ? known : mergeXySelectionSourceIndices(known, late));
+      next = createListedSelection(createXySelectionState(
+        { ids: [], sourceIndex: columns.sourceIndex }, before === null ? own.sourceIndices : mergeXySelectionSourceIndices(before.sourceIndices, own.sourceIndices),
+      ).sourceIndices);
+      setSelection(next, toMask(next.sourceIndices));
+    }
     // An application can also select rows that are not here, such as those of another page.
     const sampleIds: string[] = [];
-    for (let index = 0; columns.ids !== undefined && index < Math.min(selectedCount, MAX_SAMPLE_LOOKUPS) && sampleIds.length < 5; index += 1) {
-      const id = resolveRowId({ ids: columns.ids, sourceIndex: columns.sourceIndex }, sourceIndices[index]!);
+    for (const sourceIndex of columns.ids === undefined ? [] : next.getFirst(MAX_SAMPLE_LOOKUPS)) {
+      if (sampleIds.length === 5) break;
+      const id = resolveRowId({ ids: columns.ids!, sourceIndex: columns.sourceIndex }, sourceIndex);
       if (id !== undefined) sampleIds.push(id);
     }
     committedMask = kind === 'append' && committedMask !== null ? unite(committedMask, rows) : rows;
-    setSelection(sourceIndices, toMask(sourceIndices));
     const event: TableSelectionEvent = {
-      durationMs: performance.now() - startedAt, kind, plotId: TABLE_PLOT_ID, sampleIds, selectedCount, sourceIndices, tool, viewport,
+      durationMs: performance.now() - startedAt, kind, plotId: TABLE_PLOT_ID, sampleIds, selectedCount: next.count,
+      get sourceIndices() { return next.sourceIndices; }, tool, viewport,
     };
-    selectionInputs.set(event, { continues: ownSelections.has(instance), rows, sourceIndices: own });
+    selectionInputs.set(event, { continues: ownSelections.has(instance), rows, get sourceIndices() { return own.sourceIndices; } });
     ownSelections.add(instance);
     emitSelection(event);
     return event;
@@ -795,15 +853,16 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   /** Selected rows that are not here, such as those of another page or later ones of a stream. */
   function findAbsentSelection(): Uint32Array {
-    if (columns.sourceIndex === undefined) return hasLateRows ? selectedSourceIndices.filter((index) => index >= rowCount) : EMPTY;
+    if (columns.sourceIndex === undefined) return hasLateRows ? selection.sourceIndices.filter((index) => index >= rowCount) : EMPTY;
     // Links only select rows that are here.
-    if (linkedSelections.has(instance) || (selectedMask !== null && countRowMask(selectedMask) === selectedSourceIndices.length)) return EMPTY;
+    if (linkedSelections.has(instance) || (selectedMask !== null && countRowMask(selectedMask) === selection.count)) return EMPTY;
     const here = createSourceSelection(columns.sourceIndex.subarray(0, rowCount), rowCount);
-    return selectedSourceIndices.filter((index) => !here.has(index));
+    return selection.sourceIndices.filter((index) => !here.has(index));
   }
 
   function takeOut(rows: RowMask, tool: TableSelectionEvent['tool'], startedAt: number): TableSelectionEvent | null {
-    const rest = getWholeSelection()?.map((word, index) => word & ~rows[index]!);
+    const whole = getWholeSelection();
+    const rest = whole ? combineRowMasks(whole, rows, 'subtract') : undefined;
     const late = findAbsentSelection();
     return rest === undefined || (countRowMask(rest) === 0 && late.length === 0)
       ? commands.clearSelection() : commitSelection(rest, 'replace', tool, startedAt, !linkedSelections.has(instance), late);
@@ -819,7 +878,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if ('rows' in request) return resizeSet(request.rows);
     const mask = 'sourceIndices' in request
       ? toMask(request.sourceIndices) ?? createRowMask([], rowCount)
-      : createPositionMask(order, Math.floor(Math.min(request.from, request.to)), Math.floor(Math.max(request.from, request.to)) + 1, rowCount);
+      : order.mark(Math.floor(Math.min(request.from, request.to)), Math.floor(Math.max(request.from, request.to)) + 1, rowCount);
     return { count: countRowMask(mask), mask };
   }
 
@@ -859,19 +918,25 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function readSelection({ headers = false, maxRows = MAX_COPIED_ROWS }: { readonly headers?: boolean; readonly maxRows?: number } = {}) {
     const boxes = geometry.boxes.map(({ column }) => column).filter(({ spec: { key } }) => key !== undefined);
     const lines: string[] = headers ? [boxes.map(({ label, unit }) => toCellText(unit === undefined ? label : `${label} (${unit})`)).join('\t')] : [];
-    let count = 0;
-    let isTruncated = false;
-    for (let position = 0; selectedMask !== null && position < order.count; position += 1) {
-      const row = getRow(position);
-      if (!hasRow(selectedMask, row)) continue;
-      if (count >= maxRows) {
-        isTruncated = true;
-        break;
-      }
-      lines.push(boxes.map((column) => toCellText(column.format(row))).join('\t'));
-      count += 1;
+    const rows = findSelectedRows(maxRows + 1);
+    const count = Math.min(rows.length, maxRows);
+    for (const row of rows.slice(0, count)) lines.push(boxes.map((column) => toCellText(column.format(row))).join('\t'));
+    return { count, isTruncated: rows.length > maxRows, text: count === 0 ? '' : lines.join('\n') };
+  }
+
+  /** The first selected rows that show, in their order. */
+  function findSelectedRows(limit: number): readonly number[] | Uint32Array {
+    if (selectedMask === null) return [];
+    if (searched !== null) {
+      const mask = intersectMasks(intersectMasks(selectedMask, columns.activeMask), viewport.rows?.mask)!;
+      const found = createSearchedOrder(readSortKeys().keys, mask, rowCount, optionsState.locale ?? 'en')!;
+      return found.read(0, Math.min(found.count, limit));
     }
-    return { count, isTruncated, text: count === 0 ? '' : lines.join('\n') };
+    const rows: number[] = [];
+    for (let start = 0; start < order.count && rows.length < limit; start += ROWS_PER_STEP) {
+      for (const row of order.read(start, Math.min(order.count, start + ROWS_PER_STEP))) if (hasRow(selectedMask, row)) rows.push(row);
+    }
+    return rows.slice(0, limit);
   }
 
   const commands: TablePlotCommands = {
@@ -885,8 +950,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       const event: TableSelectionEvent = {
         durationMs: 0, kind: 'replace', plotId: TABLE_PLOT_ID, sampleIds: [], selectedCount: 0, sourceIndices: EMPTY, tool: 'programmatic', viewport,
       };
-      if (selectedSourceIndices.length === 0 && !linkedSelections.has(instance)) return event;
-      setSelection(EMPTY, null);
+      if (selection.count === 0 && !linkedSelections.has(instance)) return event;
+      setSelection(createListedSelection(EMPTY), null);
       selectionInputs.set(event, { continues: false, rows: createRowMask([], rowCount), sourceIndices: EMPTY });
       emitSelection(event);
       return event;
@@ -894,7 +959,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     async copySelection(textOptions = {}) {
       if (disposed) return false;
       const cell = focus === null || focus.columnId === null ? null : describeCell(focus.position, focus.columnId);
-      const hasSelection = selectedSourceIndices.length > 0;
+      const hasSelection = selection.count > 0;
       if (!hasSelection && cell === null) return false;
       const { count, isTruncated, text } = hasSelection ? readSelection(textOptions) : { count: 1, isTruncated: false, text: cell!.text };
       // A filter or a zoom can hide every selected row. What is in the clipboard stays there.
@@ -938,11 +1003,14 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     },
     getSelectionText: (textOptions) => readSelection(textOptions).text,
     getSourceIndex: (position) => Number.isInteger(position) && position >= 0 && position < order.count ? toSourceIndex(getRow(position)) : null,
-    getStateSnapshot: () => ({
-      columnLayout: getColumnLayout(), focusedCell: focus === null || focus.columnId === null ? null : describeCell(focus.position, focus.columnId),
-      hoverSourceIndex: hoverRow < 0 ? null : toSourceIndex(hoverRow), isOrdering, render: commands.getRenderSnapshot(), rowCount: order.count,
-      selectedSourceIndices, sort, viewport,
-    }),
+    getStateSnapshot() {
+      const selected = selection;
+      return {
+        columnLayout: getColumnLayout(), focusedCell: focus === null || focus.columnId === null ? null : describeCell(focus.position, focus.columnId),
+        hoverSourceIndex: hoverRow < 0 ? null : toSourceIndex(hoverRow), isOrdering, render: commands.getRenderSnapshot(), rowCount: order.count,
+        get selectedSourceIndices() { return selected.sourceIndices; }, sort, viewport,
+      };
+    },
     hoverAtPoint(point) {
       if (disposed) return null;
       const position = Math.floor(getPositionAtPoint(point.yCssPx));
@@ -998,7 +1066,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     },
     selectAll() {
       if (disposed) return null;
-      const event = commitSelection(createPositionMask(order, 0, order.count, rowCount), 'replace', 'programmatic', performance.now());
+      const event = commitSelection(order.mark(0, order.count, rowCount), 'replace', 'programmatic', performance.now());
       checkedState = 'all';
       return event;
     },
@@ -1105,6 +1173,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     rowCount = getTableRowCount(columns);
     try {
       resolved = resolveColumns();
+      rowLooks = getRowLooks(columns);
       checkSort(nextSort);
     } catch (error) {
       ({ columns, resolved, rowCount, spec } = before);
@@ -1160,16 +1229,20 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     // Another language, unit or formula also needs other widths. Filters and sorts do not.
     const hasNewValues = isNewData && resolved.some(({ source }) => !before.resolved.some((column) => column.source === source));
     if (hasNewValues || hasNewFont || nextSpec !== before.spec || optionsState.locale !== before.locale) fitAutoWidths();
-    if (nextSelection !== undefined && nextSelection !== selectedSourceIndices) {
-      if (!isVisibleLinkedRows(nextSelection) && !equalIndices(selectedSourceIndices, nextSelection)) {
+    // A list of the same length may be the one that the table gave out before.
+    const isSameCount = nextSelection?.length === selection.count;
+    if (nextSelection !== undefined && !(isSameCount && nextSelection === selection.sourceIndices)) {
+      const isLinked: boolean = isVisibleLinkedRows(nextSelection);
+      if (!isLinked && !(isSameCount && equalIndices(selection.sourceIndices, nextSelection))) {
         ownSelections.delete(instance);
         committedMask = null;
       }
-      setSelection(nextSelection, toMask(nextSelection));
+      setSelection(createListedSelection(nextSelection), toMask(nextSelection));
     } else if (before.rowCount !== rowCount || before.columns.sourceIndex !== columns.sourceIndex || (isRefilled && columns.sourceIndex !== undefined)) {
       // Without numbers of their own, rows that are gone can never come back.
-      const known = rowCount < before.rowCount && columns.sourceIndex === undefined ? selectedSourceIndices.filter((index) => index < rowCount) : selectedSourceIndices;
-      setSelection(known, toMask(known));
+      const { sourceIndices } = selection;
+      const known = rowCount < before.rowCount && columns.sourceIndex === undefined ? sourceIndices.filter((index) => index < rowCount) : sourceIndices;
+      setSelection(known === sourceIndices ? selection : createListedSelection(known), toMask(known));
       if (committedMask !== null) committedMask = resizeRowMask(committedMask, rowCount);
     }
     if (hoverSourceIndex !== undefined) {
@@ -1245,13 +1318,13 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       if (viewport.rows !== null) viewport = { ...viewport, rows: { ...viewport.rows, mask: resizeRowMask(viewport.rows.mask, rowCount) } };
       if (hasLateRows) {
         hasLateRows = false;
-        selectedMask = toMask(selectedSourceIndices);
+        selectedMask = toMask(selection.sourceIndices);
       } else if (selectedMask !== null) selectedMask = resizeRowMask(selectedMask, rowCount);
       if (hoverRow < 0 && hoveredIndex !== null) hoverRow = toRow(hoveredIndex);
       if (committedMask !== null) committedMask = resizeRowMask(committedMask, rowCount);
       fitAutoWidths([...sampleRows(rowCount - from, 8).map((row) => from + row), rowCount - 1]);
       layout();
-      if (sort.length === 0) {
+      if (sort.length === 0 || searched !== null) {
         void refreshOrder('data');
         return;
       }
@@ -1265,7 +1338,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       emitter.emit('rowschange', { reason: 'data', rowCount: order.count });
       if (!isOrdering) void refreshOrder('data');
     },
-    createPositionMask: (from, to) => createPositionMask(order, from, to, rowCount),
+    createPositionMask: (from, to) => order.mark(from, to, rowCount),
     finishAppend() {
       if (!disposed && sort.length > 0) void refreshOrder('data');
     },
@@ -1286,7 +1359,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     selectPositions(from, to, kind) {
       if (disposed) return null;
       const startedAt = performance.now();
-      return commitSelection(createPositionMask(order, from, to, rowCount), kind, to - from === 1 ? 'row' : 'rows', startedAt);
+      return commitSelection(order.mark(from, to, rowCount), kind, to - from === 1 ? 'row' : 'rows', startedAt);
     },
     setLinkedRows(rows) {
       committedMask = rows;
@@ -1304,7 +1377,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       requestRender();
     },
     isolatePositions(from, to) {
-      const mask = createPositionMask(order, from, to, rowCount);
+      const mask = order.mark(from, to, rowCount);
       zoomToSet({ count: Math.max(0, Math.min(order.count, to) - Math.max(0, from)), mask });
     },
     zoomToPositions(from, to) {
@@ -1383,20 +1456,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 /** Layouts leave out what is false. */
 const completeState = (state: TableColumnState): TableColumnState => ({ hidden: false, pinned: false, ...state });
 
-/** Leaves out rows that no longer exist until the new order is ready. */
-function clipOrder({ count, order }: TableRowOrder, rowCount: number): TableRowOrder {
-  const rows = order?.filter((row) => row < rowCount) ?? null;
-  return { count: rows?.length ?? Math.min(count, rowCount), order: rows };
-}
 
-function appendRows({ count, order }: TableRowOrder, from: number, to: number): TableRowOrder {
-  if (order === null && count === from) return { count: to, order: null };
-  const next = new Uint32Array(count + to - from);
-  if (order === null) for (let row = 0; row < count; row += 1) next[row] = row;
-  else next.set(order);
-  for (let row = from; row < to; row += 1) next[count + row - from] = row;
-  return { count: next.length, order: next };
-}
 
 const sum = (counts: Uint8Array) => counts.reduce((total, count) => total + count, 0);
 
