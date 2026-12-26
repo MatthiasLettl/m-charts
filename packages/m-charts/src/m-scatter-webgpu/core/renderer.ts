@@ -77,6 +77,7 @@ import {
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-scatter/core/bubbles.js';
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
 import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } from './pointLayer.js';
+import { countBubblesWithGpu } from './bubbleCounter.js';
 import { countHeatmapWithGpu, findCellRowsWithGpu } from './heatmapCounter.js';
 import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
@@ -915,6 +916,21 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       ).then((found) => found && (isSelectionKnown ? found : { ...found, selectedCounts: undefined }))
         // Without the device, for example after it was lost, the processor counts.
         .catch(() => null);
+    },
+    countBubbles: ({ selection, x: xValues, yKey, yValues, ...query }, isWanted) => {
+      const known = this.#getCountColumns(yKey, xValues, yValues);
+      if (known === null || known.gpu.clientViewAppliedEvaluation !== this.clientViewEvaluation) return null;
+      const { device, gpu, isCurrent, x, y } = known;
+      const { visibleBuffer: visible } = gpu;
+      // The renderer can still look for the selected rows, which are known here.
+      const own = selection === null || !this.selectionRun.busy ? null
+        : device.createBuffer({ size: selection.bitset.byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE });
+      if (own !== null) writeWords(device.queue, own, selection!.bitset);
+      const selected = selection === null ? null : own ?? gpu.selectedBuffer;
+      return countBubblesWithGpu(
+        device, { ...query, selection, x: xValues, yKey, yValues }, { selected, visible, x, y },
+        () => isWanted() && isCurrent() && gpu.visibleBuffer === visible && (selected === null || selected === own || gpu.selectedBuffer === selected),
+      ).catch(() => null).finally(() => own?.destroy());
     },
     findRepeatedRows: (yKey, xValues, yValues) => {
       const known = this.#getCountColumns(yKey, xValues, yValues);
