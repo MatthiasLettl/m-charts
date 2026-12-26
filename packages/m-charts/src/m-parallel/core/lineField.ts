@@ -130,7 +130,7 @@ export class ParallelLineField<T extends LineTable, I> {
   /** Time for counting or drawing the rows since the last change. */
   countMs = 0;
 
-  constructor(private readonly backend: LineBackend<T, I>, private readonly bins?: number) {}
+  constructor(private readonly backend: LineBackend<T, I>, private bins?: number) {}
 
   /** Pairs of axes that went through the rows since the last change. */
   get countedPairs(): number {
@@ -183,6 +183,13 @@ export class ParallelLineField<T extends LineTable, I> {
     this.width = width;
     this.height = height;
     this.grid = createRowGrid(height, 1, this.bins);
+  }
+
+  /** Steps along each axis, or one per row of pixels. */
+  setBins(bins: number | undefined): void {
+    if (bins === this.bins) return;
+    this.bins = bins;
+    if (this.height > 0) this.grid = createRowGrid(this.height, 1, bins);
   }
 
   /** Counts until `deadline`. Returns whether a table is new. */

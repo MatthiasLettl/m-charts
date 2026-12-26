@@ -43,6 +43,8 @@ export class RowLooks {
   constructor(
     readonly layer: ResolvedMapLayer, spec: ResolvedMapSpec, layerIndex: number, columns: MapColumns, seriesCount: number,
     palette: readonly MapColor[],
+    /** The looks of the rows before `start`, which stay as they are. */
+    previous: { readonly looks: RowLooks | undefined; readonly start: number } = { looks: undefined, start: 0 },
   ) {
     const looks = Array.from({ length: seriesCount }, (_, series) =>
       getLayerLook(spec, layerIndex, columns.series === undefined ? undefined : series, palette));
@@ -75,9 +77,9 @@ export class RowLooks {
       this.angles, this.ownColors, this.rotation, this.rowOpacity, this.shapes, this.sizes,
     ].every((column) => column === undefined);
     if ([this.angles, this.rotation, this.shapes, this.sizes].every((column) => column === undefined)) this.pointStyle = this.getPointStyle(0);
-    let max = isPoint ? this.size : Math.max(...this.widths) / 2;
+    let max = Math.max(isPoint ? this.size : Math.max(...this.widths) / 2, previous.looks?.maxRadius ?? 0);
     const sizes = this.sizes ?? [];
-    for (let row = 0; row < sizes.length; row += 1) {
+    for (let row = previous.start; row < sizes.length; row += 1) {
       const radius = isPoint ? sizes[row]! : sizes[row]! / 2;
       if (radius > max) max = radius;
     }

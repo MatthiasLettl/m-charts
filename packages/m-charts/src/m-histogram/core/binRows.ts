@@ -1,6 +1,6 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
-import { CellCounts, type FirstRowSearch } from './cellCounts.js';
+import { addCounts, CellCounts, type FirstRowSearch } from './cellCounts.js';
 import { ColorRanks, MarkedRanks } from './orderedRanks.js';
 import {
   findBin, type BinCounts, type BinGrid, type ColumnExtent, type NumberColumn, type RowColors, type RowPasses,
@@ -32,6 +32,8 @@ export interface CountedBins {
 export interface BinRows {
   count(mask: RowMask | null, colors: RowColors | ReadColor | null): CountedBins;
   countMarked(marks: RowMask): Uint32Array;
+  /** Goes on from the counts of the same bins for the first rows of the column. */
+  extend(earlier: BinRows): void;
   /** The bin of a row, or -1. */
   findBin(row: number): number;
   /** Rows of a bin that the mask shows. Sets do not need them in order, which is faster. */
@@ -51,6 +53,17 @@ export function hasRow(mask: RowMask | null, row: number): boolean {
 
 type RankUse = 'selected' | 'visible';
 
+/** The rows of a stream from `start` on that arrived one after the other. */
+interface OrderedPart {
+  readonly order: ValueOrder;
+  readonly start: number;
+}
+
+function getEnd(parts: readonly OrderedPart[]): number {
+  const last = parts.at(-1);
+  return last === undefined ? 0 : last.start + last.order.rowCount;
+}
+
 /** A column of numbers. Its rows are put in order for the second view, not for the first one. */
 export class NumberRows {
   private colorRanks: { readonly colors: RowColors; readonly mask: RowMask | null; readonly ranks: ColorRanks } | null = null;
@@ -58,9 +71,36 @@ export class NumberRows {
   private readonly markedRanks = new Map<RankUse, { readonly mask: RowMask; readonly ranks: MarkedRanks }>();
   private last: { readonly colors: RowColors | null; readonly mask: RowMask | null; scanCount: number; readonly since: number } =
     { colors: null, mask: null, scanCount: 0, since: -Infinity };
+  /** More rows are on their way, so that an order of all rows would not last. */
+  private isGrowing = false;
+  /** Whether a view had to count rows that an earlier one had counted already. */
+  private needsParts = false;
+  private nextPart: OrderedPart | null = null;
   private order: ValueOrder | null = null;
+  /** The first rows of a stream in a few parts. The rows after them are in no order yet. */
+  private parts: readonly OrderedPart[] = [];
 
   constructor(readonly values: NumberColumn, private readonly getPasses: () => RowPasses) {}
+
+  /** The same column with new rows at its end. */
+  extend(values: NumberColumn, getPasses: () => RowPasses): NumberRows {
+    const next = new NumberRows(values, getPasses);
+    next.isGrowing = true;
+    next.needsParts = this.needsParts;
+    next.nextPart = this.nextPart;
+    next.parts = this.order?.isReady ? [{ order: this.order, start: 0 }] : this.parts;
+    if (this.extent === null) return next;
+    const { domain, result } = this.extent;
+    const added = getPasses().measure(values.subarray(this.values.length), domain.min, domain.max);
+    next.extent = { domain, result: {
+      invalidCount: result.invalidCount + added.invalidCount,
+      isAscending: result.isAscending && added.isAscending && !(added.min < result.max),
+      max: Math.max(result.max, added.max),
+      min: Math.min(result.min, added.min),
+      outsideCount: result.outsideCount + added.outsideCount,
+    } };
+    return next;
+  }
 
   /** Covers the values from `min` to `max`. */
   measure(domain: HistogramRange): ColumnExtent {
@@ -74,11 +114,42 @@ export class NumberRows {
   }
 
   getOrder(): ValueOrder {
-    if (this.order !== null) return this.order;
+    return this.order ??= this.createOrder(0);
+  }
+
+  private createOrder(start: number): ValueOrder {
     const known = this.extent?.result;
-    this.order = new ValueOrder(this.values, known?.outsideCount === 0
-      ? known : this.getPasses().measure(this.values, -Number.MAX_VALUE, Number.MAX_VALUE));
-    return this.order;
+    if (start === 0 && known?.outsideCount === 0) return new ValueOrder(this.values, known);
+    const values = this.values.subarray(start);
+    return new ValueOrder(values, this.getPasses().measure(values, -Number.MAX_VALUE, Number.MAX_VALUE));
+  }
+
+  /** What is in order while a stream adds rows. */
+  getParts(mask: RowMask | null, colors: RowColors | null): readonly OrderedPart[] {
+    this.needsParts ||= this.isGrowing;
+    return mask === null && !colors?.codes ? this.parts : [];
+  }
+
+  /**
+   * Puts the rows in order that a stream has added, as soon as they are an eighth of the others.
+   * They take along the parts before them that are not longer, so that there are never many.
+   */
+  *prepareParts(): RowWork<void> {
+    if (!this.needsParts) return;
+    if (this.nextPart === null) {
+      const { length } = this.values;
+      let start = getEnd(this.parts);
+      if (length - start < Math.max(MIN_BACKGROUND_ROWS, start / 8)) return;
+      for (let index = this.parts.length - 1; index >= 0 && this.parts[index]!.order.rowCount <= length - start; index -= 1) {
+        start = this.parts[index]!.start;
+      }
+      this.nextPart = { order: this.createOrder(start), start };
+    }
+    const { nextPart } = this;
+    yield* nextPart.order.partition();
+    if (this.nextPart !== nextPart) return;
+    this.parts = [...this.parts.filter(({ start }) => start < nextPart.start), nextPart];
+    this.nextPart = null;
   }
 
   /** Whether there is nothing left to prepare. */
@@ -107,7 +178,9 @@ export class NumberRows {
   /** What the next view needs, except for the few buckets at the edges of its bins. */
   *prepare(): RowWork<void> {
     if (this.isInOrder()) return;
+    this.isGrowing = false;
     yield* this.getOrder().partition();
+    this.parts = [];
     if (!this.isSettled()) return;
     const { colors, mask } = this.last;
     if (mask !== null) yield* this.createMarkedRanks(mask, 'visible').work();
@@ -122,8 +195,8 @@ export class NumberRows {
   getOrderForCounts(mask: RowMask | null, colors: RowColors | null): ValueOrder | null {
     this.follow(mask, colors);
     const isReady = this.hasOrder() && (this.values.length <= MIN_BACKGROUND_ROWS || !colors?.codes || this.hasRanks());
-    if (isReady || this.last.scanCount === MAX_SCANS) return this.getOrder();
-    this.last.scanCount += 1;
+    if (isReady || (this.last.scanCount === MAX_SCANS && !this.isGrowing)) return this.getOrder();
+    if (!this.isGrowing) this.last.scanCount += 1;
     return null;
   }
 
@@ -153,8 +226,8 @@ export class NumberRows {
     return order.getRows()?.slice(start, end) ?? Uint32Array.from({ length: end - start }, (_, index) => start + index);
   }
 
-  scan(grid: BinGrid, mask: RowMask | null, colors: RowColors | null): BinCounts {
-    return this.getPasses().count(this.values, grid, mask, colors);
+  scan(grid: BinGrid, mask: RowMask | null, colors: RowColors | null, from = 0): BinCounts {
+    return this.getPasses().count(this.values, grid, mask, colors, from);
   }
 
   /** Whether the ranks of the last view are filled. Older ones do not matter. */
@@ -196,16 +269,23 @@ export class NumberBinRows implements BinRows {
     this.visible = new CellCounts(rows.values, grid, findFirstRow);
   }
 
+  extend(earlier: BinRows): void {
+    if (!(earlier instanceof NumberBinRows)) return;
+    this.selected.extend(earlier.selected);
+    this.visible.extend(earlier.visible);
+  }
+
   count(mask: RowMask | null, colors: RowColors | ReadColor | null): CountedBins {
     if (typeof colors === 'function') return this.countManyColors(mask, colors);
-    const cells = this.visible.get(mask, colors, () => this.countCells(mask, colors));
+    const cells = this.visible.get(mask, colors, (from) =>
+      (from === 0 ? this.countCells(mask, colors) : this.rows.scan(this.grid, mask, colors, from)));
     this.rows.follow(mask, colors);
     return stackCells(cells, colors);
   }
 
   countMarked(marks: RowMask): Uint32Array {
-    return this.selected.get(marks, null, () => {
-      if (!this.rows.hasOrder()) return this.rows.scan(this.grid, marks, null);
+    return this.selected.get(marks, null, (from) => {
+      if (from > 0 || !this.rows.hasOrder()) return this.rows.scan(this.grid, marks, null, from);
       const ranks = this.rows.getMarkedRanks(marks, 'selected');
       return { ...NO_FIRST_ROWS, counts: Uint32Array.from(this.getRuns(), (run) => countRun(run, ranks)), dropped: 0 };
     }).counts.slice();
@@ -213,16 +293,23 @@ export class NumberBinRows implements BinRows {
 
   private countCells(mask: RowMask | null, colors: RowColors | null): BinCounts {
     const order = this.rows.getOrderForCounts(mask, colors);
-    if (order === null) return this.rows.scan(this.grid, mask, colors);
-
-    const { grid } = this;
+    if (order === null) {
+      const parts = this.rows.getParts(mask, colors);
+      return parts.reduce((counted, part) => addCounts(this.countRuns(part.order, this.createRuns(part.order), null), counted, null, colors),
+        this.rows.scan(this.grid, mask, colors, getEnd(parts)));
+    }
     const ranks = mask === null ? null : this.rows.getMarkedRanks(mask, 'visible');
-    const counts = Uint32Array.from(this.getRuns(), (run) => countRun(run, ranks));
-    const visible = [order.find(grid.min), order.find(grid.max, true)];
+    const counted = this.countRuns(order, this.getRuns(), ranks);
+    return colors === null || colors.codes === null ? counted
+      : { ...counted, ...this.countColors(this.rows.getColorRanks(colors.codes, colors, mask)) };
+  }
+
+  private countRuns(order: ValueOrder, runs: readonly (readonly number[])[], ranks: MarkedRanks | null): BinCounts {
+    const { max, min } = this.grid;
+    const counts = Uint32Array.from(runs, (run) => countRun(run, ranks));
+    const visible = [order.find(min), order.find(max, true)];
     const total = visible[1]! > visible[0]! ? countRun(visible, ranks) : 0;
-    const dropped = total - counts.reduce((sum, count) => sum + count, 0);
-    return colors === null || colors.codes === null ? { ...NO_FIRST_ROWS, counts, dropped }
-      : { ...this.countColors(this.rows.getColorRanks(colors.codes, colors, mask)), dropped };
+    return { ...NO_FIRST_ROWS, counts, dropped: total - counts.reduce((sum, count) => sum + count, 0) };
   }
 
   findBin(row: number): number {
@@ -266,9 +353,11 @@ export class NumberBinRows implements BinRows {
 
   /** Bins are slices of the order: positions from and to, usually once per bin. */
   private getRuns(): readonly (readonly number[])[] {
-    if (this.runs !== null) return this.runs;
+    return this.runs ??= this.createRuns(this.rows.getOrder());
+  }
+
+  private createRuns(order: ValueOrder): readonly (readonly number[])[] {
     const { grid } = this;
-    const order = this.rows.getOrder();
     const start = order.find(grid.min);
     const end = Math.max(start, order.find(grid.max, true));
     const clamp = (position: number) => Math.min(end, Math.max(start, position));
@@ -286,7 +375,6 @@ export class NumberBinRows implements BinRows {
       runs.push(run);
       binStart = binEnd;
     }
-    this.runs = runs;
     return runs;
   }
 
@@ -357,6 +445,8 @@ export class NumberBinRows implements BinRows {
 /** A column with the numbers of categories. Numbers from `binCount` on belong to none. */
 export class CategoryBinRows implements BinRows {
   readonly grid: BinGrid;
+  private readonly missing: CellCounts;
+  private readonly missingGrid: BinGrid;
   private readonly selected: CellCounts;
   private readonly visible: CellCounts;
 
@@ -364,15 +454,25 @@ export class CategoryBinRows implements BinRows {
     readonly values: NumberColumn, private readonly binCount: number, private readonly getPasses: () => RowPasses,
   ) {
     this.grid = { binCount: Math.max(1, binCount), firstBin: 0, last: Number.NaN, max: binCount - 0.5, min: -0.5, origin: 0, size: 1 };
+    const missing = binCount + 1;
+    this.missingGrid = { ...this.grid, binCount: 1, last: missing, max: missing, min: missing };
     const findFirstRow = (search: FirstRowSearch) => this.findFirstRow(search);
+    this.missing = new CellCounts(values, this.missingGrid, findFirstRow);
     this.selected = new CellCounts(values, this.grid, findFirstRow);
     this.visible = new CellCounts(values, this.grid, findFirstRow);
+  }
+
+  extend(earlier: BinRows): void {
+    if (!(earlier instanceof CategoryBinRows)) return;
+    this.missing.extend(earlier.missing);
+    this.selected.extend(earlier.selected);
+    this.visible.extend(earlier.visible);
   }
 
   count(mask: RowMask | null, colors: RowColors | ReadColor | null): CountedBins {
     if (this.binCount === 0) return { counts: new Uint32Array(0), dropped: 0, stacks: null };
     if (typeof colors !== 'function') {
-      return stackCells(this.visible.get(mask, colors, () => this.getPasses().count(this.values, this.grid, mask, colors)), colors);
+      return stackCells(this.visible.get(mask, colors, (from) => this.getPasses().count(this.values, this.grid, mask, colors, from)), colors);
     }
     const counts = Array.from({ length: this.binCount }, () => new Map<number, number>());
     for (let row = 0; row < this.values.length; row += 1) {
@@ -385,7 +485,7 @@ export class CategoryBinRows implements BinRows {
 
   countMarked(marks: RowMask): Uint32Array {
     if (this.binCount === 0) return new Uint32Array(0);
-    return this.selected.get(marks, null, () => this.getPasses().count(this.values, this.grid, marks, null)).counts.slice();
+    return this.selected.get(marks, null, (from) => this.getPasses().count(this.values, this.grid, marks, null, from)).counts.slice();
   }
 
   findBin(row: number): number {
@@ -432,9 +532,9 @@ export class CategoryBinRows implements BinRows {
     return null;
   }
 
-  /** Rows with a number that stands for no category. */
-  countValue(value: number, mask: RowMask | null): number {
-    return this.getPasses().count(this.values, { ...this.grid, binCount: 1, last: value, max: value, min: value }, mask, null).counts[0]!;
+  /** Rows without a value. */
+  countMissing(mask: RowMask | null): number {
+    return this.missing.get(mask, null, (from) => this.getPasses().count(this.values, this.missingGrid, mask, null, from)).counts[0]!;
   }
 }
 

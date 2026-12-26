@@ -1,4 +1,5 @@
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { inspectParallelColumns, type ParallelInspectionQuery } from './inspection.js';
 import {
@@ -105,21 +106,21 @@ export class ParallelWebgl2SegmentRenderer {
   readonly setupMetrics: ParallelWebgl2RendererSetupMetrics;
   /** Resolves with the first complete picture. */
   readonly interactive: Promise<void>;
-  readonly renderMode: ParallelResolvedRenderMode;
+  renderMode: ParallelResolvedRenderMode;
 
   private readonly gl: WebGL2RenderingContext;
   private readonly images: WebglLineImages;
   private readonly field: ParallelLineField<WebglLineTable, WebglLineImage> | null = null;
   private readonly loop: LineFieldLoop<WebglLineImage> | null = null;
-  private readonly fallbackReason?: string;
+  private fallbackReason?: string;
   private readonly binResolution?: number;
-  private readonly directSegmentLimit?: number;
-  private readonly representativeLimit: number;
   private readonly rows: (LineRows | null)[] = [null, null, null];
   /** Rows the prebuilt segments of a caller connect, when they leave some out. */
   private readonly segmentMasks?: ReadonlyMap<string, Uint32Array>;
   private viewports: ParallelAxisViewports = {};
+  /** Changes with the view or the values, but not when a stream adds rows. */
   private version = 0;
+  private rowsVersion = 0;
   private hoverFocusActive = false;
   private lineOpacityScale: number;
   private theme: ParallelFastTheme;
@@ -128,7 +129,7 @@ export class ParallelWebgl2SegmentRenderer {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private buffers: ParallelBuffers,
-    options: ParallelWebgl2SegmentRendererOptions = {},
+    private readonly options: ParallelWebgl2SegmentRendererOptions = {},
   ) {
     const startedAt = performance.now();
     this.theme = options.theme ?? DEFAULT_THEME;
@@ -141,22 +142,15 @@ export class ParallelWebgl2SegmentRenderer {
     this.gl = gl;
     this.images = new WebglLineImages(gl);
     this.binResolution = options.binResolution === undefined ? undefined : normalizeParallelDensityBinResolution(options.binResolution);
-    this.directSegmentLimit = options.directSegmentLimit;
-    this.representativeLimit = resolveParallelRepresentativeRecordCount(buffers.recordCount, options.representativeRecordLimit);
-    const mode = resolveParallelRenderMode(buffers.recordCount, buffers.axisCount, options);
-    const unavailable = WebglLineImages.unavailable(gl);
-    if (unavailable === null) {
-      this.field = new ParallelLineField(this.images, mode === 'direct' ? undefined : this.binResolution);
+    if (WebglLineImages.unavailable(gl) === null) {
+      this.field = new ParallelLineField(this.images);
       this.loop = new LineFieldLoop<WebglLineImage>(this.field, (pictures) => {
         const draws = this.images.composite(pictures, this.look(), canvas.width, canvas.height);
         this.images.endFrame();
         return draws;
       });
-      this.renderMode = mode;
-    } else {
-      if (mode !== 'direct') this.fallbackReason = unavailable;
-      this.renderMode = 'direct';
     }
+    this.renderMode = this.updateMode();
     this.interactive = this.loop?.interactive ?? Promise.resolve();
     const segments = this.renderMode === 'direct' ? buffers.webglSegmentBuffers : undefined;
     this.segmentMasks = createSegmentMasks(buffers);
@@ -183,12 +177,29 @@ export class ParallelWebgl2SegmentRenderer {
       binResolution,
       ...(this.fallbackReason === undefined ? {} : { densityFallbackReason: this.fallbackReason }),
       densityVisible: this.renderMode !== 'direct' && this.loop?.complete === true,
-      directRecordCount: resolveParallelDirectRecordCount(buffers.recordCount, buffers.axisCount, this.directSegmentLimit),
+      directRecordCount: this.directRecordCount,
       lastAggregationMs: field?.countMs ?? 0,
       lastAggregationPairCount: field?.countedPairs ?? 0,
       renderMode: this.renderMode,
       representativeRecordCount: this.representativeLimit,
     };
+  }
+
+  /** @internal Shows rows that a stream has added at the end of the same axes. Returns false if they need a call of `draw`. */
+  appendRows(buffers: ParallelBuffers): boolean {
+    this.buffers = buffers;
+    this.renderMode = this.updateMode();
+    this.setRows(0, {
+      buffers, count: buffers.recordCount, series: this.rows[0]?.series ?? {}, styled: buffers.styleBuffers !== undefined, version: 0,
+    });
+    this.loop?.refresh();
+    return this.loop !== null;
+  }
+
+  /** @internal Resolves when the picture shows all rows. */
+  async settle(): Promise<void> {
+    const { height, width } = this.canvas.getBoundingClientRect();
+    if (width > 0 && height > 0) await this.loop?.settle();
   }
 
   updateAxisViewports(next: ParallelAxisViewports, options?: { phase: 'commit' | 'preview' }) {
@@ -277,6 +288,26 @@ export class ParallelWebgl2SegmentRenderer {
     return drawCallCount === null ? null : { drawCallCount, redrawMs: performance.now() - started };
   }
 
+  private get directRecordCount(): number {
+    const { buffers: { axisCount, recordCount }, options } = this;
+    return resolveParallelDirectRecordCount(recordCount, axisCount, options.directSegmentLimit);
+  }
+
+  private get representativeLimit(): number {
+    return resolveParallelRepresentativeRecordCount(this.buffers.recordCount, this.options.representativeRecordLimit);
+  }
+
+  private updateMode(): ParallelResolvedRenderMode {
+    const { buffers: { axisCount, recordCount }, field, options } = this;
+    const mode = resolveParallelRenderMode(recordCount, axisCount, options);
+    if (field === null) {
+      this.fallbackReason = mode === 'direct' ? undefined : WebglLineImages.unavailable(this.gl)!;
+      return 'direct';
+    }
+    field.setBins(mode === 'direct' ? undefined : this.binResolution);
+    return mode;
+  }
+
   private get lineAlpha(): number {
     return this.renderMode === 'direct' ? PARALLEL_DIRECT_LINE_ALPHA : PARALLEL_DENSITY_BASE_ALPHA;
   }
@@ -307,6 +338,11 @@ export class ParallelWebgl2SegmentRenderer {
   }
 
   private setMarkedRows(layer: number, buffers: ParallelBuffers, indices: Uint32Array): number {
+    const previous = this.rows[layer];
+    if (previous?.rows !== undefined && indices !== previous.rows && continues(indices, previous.rows)) {
+      this.setRows(layer, { ...previous, buffers, count: indices.length, rows: indices, series: previous.series ?? {} });
+      return indices.length;
+    }
     const rows = normalizeLineRows(buffers, indices);
     const masks = this.usesSegments() ? keepMarkedLines(this.segmentMasks!, rows) : undefined;
     this.setRows(layer, rows.length === 0 ? null : { buffers, count: rows.length, ...(masks ? { masks } : {}), rows, styled: false, version: 0 });
@@ -314,7 +350,7 @@ export class ParallelWebgl2SegmentRenderer {
   }
 
   private setRows(layer: number, rows: LineRows | null): void {
-    this.rows[layer] = rows === null ? null : { ...rows, version: ++this.version };
+    this.rows[layer] = rows === null ? null : { ...rows, version: ++this.rowsVersion };
     this.field?.setLayer(layer, this.rows[layer]!);
   }
 
@@ -332,8 +368,7 @@ export class ParallelWebgl2SegmentRenderer {
     let draws = 0;
     this.rows.forEach((layer, index) => {
       if (layer === null || layer.count === 0) return;
-      const limit = Math.max(this.representativeLimit, resolveParallelDirectRecordCount(
-        this.buffers.recordCount, this.buffers.axisCount, this.directSegmentLimit));
+      const limit = Math.max(this.representativeLimit, this.directRecordCount);
       const sample = layer.count <= limit ? layer : sampleLineRows(layer, limit);
       if (sample.count === 0) return;
       const total = lineRowTotal(sample);

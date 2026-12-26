@@ -20,7 +20,7 @@ import {
   SCROLLBAR_SIZE, TABLE_PLOT_ID, type TableGeometry,
 } from '../core/layout.js';
 import {
-  countSelectedRows, createCategoryLevels, createNumberLevels, createSelectionMarks, findCategories, type TableColumnLevels,
+  BLOCK_ROWS, countSelectedRows, createCategoryLevels, createNumberLevels, createSelectionMarks, findCategories, type TableColumnLevels,
 } from '../core/levels.js';
 import { CELL_PADDING, getCategoryCode, getColumnFont, TableRenderer, type TableColumnLook, type TableFrame } from '../core/renderer.js';
 import {
@@ -28,6 +28,7 @@ import {
 } from '../core/rows.js';
 import { createSearchedOrder, type SearchedOrder } from '../core/search.js';
 import { createListedSelection, createMaskedSelection, type TableSelectedRows } from '../core/selection.js';
+import { canInsertRows, insertRows, isFasterToInsert } from '../core/insertRows.js';
 import { sortRows } from '../core/sort.js';
 import { DEFAULT_FONT_SIZE, DEFAULT_NUMBER_FAMILY, resolveTableTheme, toCssFont, type ResolvedTableTheme, type TableFonts } from '../core/theme.js';
 import type {
@@ -50,6 +51,8 @@ import type { TableBinding, TableEngineOptions, TablePlotInstance, TablePlotUpda
 const DEFAULT_HEADER_HEIGHT = 36;
 /** Up to this many rows a new order is ready at once. */
 const MAX_SYNC_SORT_ROWS = 200_000;
+/** A stream sorts its new rows in after this many times the last sort. */
+const SORT_PAUSE = 4;
 const MAX_SYNC_FILTER_ROWS = 2_000_000;
 /** Longer searches for single pages cost more than the whole order. */
 const MAX_SEARCH_MS = 100;
@@ -95,6 +98,14 @@ export interface TableInternals {
   zoomToPositions(from: number, to: number): void;
 }
 
+/** All rows by the columns of a sort. Null as an order means that they lie in it. */
+interface SortedRows {
+  readonly key: string;
+  readonly order: Uint32Array | null;
+  readonly rowCount: number;
+  readonly sources: readonly TableColumnSource[];
+}
+
 const internals = new WeakMap<object, TableInternals>();
 let nextId = 1;
 
@@ -137,9 +148,13 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   let isCompleting = false;
   let completeTimer: ReturnType<typeof setTimeout> | undefined;
   disposables.defer(() => clearTimeout(completeTimer));
-  let sorted: { readonly key: string; readonly order: Uint32Array | null; readonly sources: readonly TableColumnSource[] } | null = null;
+  let sorted: SortedRows | null = null;
   let orderVersion = 0;
   let isOrdering = false;
+  /** When the rows of a stream are sorted in next. */
+  let nextOrderAt = 0;
+  let wasInsertion = false;
+  let orderTimer: ReturnType<typeof setTimeout> | undefined;
   /** Moves the view once its rows are ready, also when another order overtakes the one that asked for it. */
   const places = new Map<TableRowsChangeEvent['reason'], () => void>();
   /** What an update asked for while rows are sorted in the background. The ones before can have no room for it. */
@@ -173,7 +188,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   // What the overview knows about the columns.
   const looks = new Map<string, { look: TableColumnLook; readonly source: TableColumnSource }>();
-  const levels = new Map<string, { readonly levels: TableColumnLevels | null; readonly order: TableRowOrder; readonly source: TableColumnSource }>();
+  /** Of the first rows of a column. A stream only adds what follows them. */
+  const domains = new Map<string, { count: number; domain: Domain }>();
+  /** Of the rows at the first positions. */
+  const levels = new Map<string, { readonly categories: TableColumnLook['categories']; count: number; levels: TableColumnLevels | null }>();
   let backgroundWork: Promise<void> | null = null;
   const pendingWork = new Map<string, () => Promise<void>>();
 
@@ -221,6 +239,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   hostElement.append(canvas, elements.element, header.element, overlayElement, ...(scrollbars === null ? [] : [scrollbars.y.element, scrollbars.x.element]), mirror.element);
   let renderer: TableRenderer | null = null;
   disposables.defer(() => {
+    clearTimeout(orderTimer);
     bindingDisposables.dispose();
     scrollbars?.x.dispose();
     scrollbars?.y.dispose();
@@ -501,20 +520,35 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   function readSortKeys() {
     const keys = sort.map(({ columnId, direction }) => ({ isDescending: direction === 'descending', source: resolved.find(({ id }) => id === columnId)!.source }));
-    const key = JSON.stringify([rowCount, optionsState.locale, keys.map(({ isDescending, source }) => [isDescending, source.kind])]);
+    const key = JSON.stringify([optionsState.locale, keys.map(({ isDescending, source }) => [isDescending, source.kind])]);
     // A source stays the same one while its values and their meaning do.
-    return { isKnown: sorted?.key === key && keys.every(({ source }, index) => sorted!.sources[index] === source), key, keys };
+    const known = sorted?.key === key && keys.every(({ source }, index) => sorted!.sources[index] === source) ? sorted : null;
+    return { isKnown: known?.rowCount === rowCount, key, keys, known };
+  }
+
+  /** Sorted rows keep their order when a stream adds others, unless their values mean something else now. */
+  function continueSorted(rows: SortedRows, before: readonly ResolvedTableColumn[]): SortedRows | null {
+    const sources = rows.sources.flatMap((source) => {
+      const id = before.find((column) => column.source === source)?.id;
+      const next = resolved.find((column) => column.id === id)?.source;
+      return next === source || (next?.kind === source.kind && next.axis === source.axis && canInsertRows(next)) ? [next] : [];
+    });
+    return sources.length === rows.sources.length ? { ...rows, sources } : null;
   }
 
   function* findOrder(mask: RowMask | null): RowWork<TableRowOrder> {
     const count = rowCount;
     if (sort.length === 0) return yield* filterOrder(null, mask, count);
-    const { isKnown, key, keys } = readSortKeys();
+    const { isKnown, key, keys, known } = readSortKeys();
+    let rows = known?.order ?? null;
     if (!isKnown) {
-      const rows: Uint32Array | null = yield* sortRows(keys, count, optionsState.locale ?? 'en');
-      sorted = { key, order: rows, sources: keys.map(({ source }) => source) };
+      const before = resolved;
+      const locale = optionsState.locale ?? 'en';
+      rows = known === null || known.rowCount > count ? yield* sortRows(keys, count, locale)
+        : yield* insertRows(keys, known.order, known.rowCount, count, locale);
+      sorted = continueSorted({ key, order: rows, rowCount: count, sources: keys.map(({ source }) => source) }, before);
     }
-    const found = yield* filterOrder(sorted!.order, mask, count);
+    const found = yield* filterOrder(rows, mask, count);
     // Rows that a stream added in the meantime wait at the end.
     return mask === null && rowCount > count ? appendRows(found, count, rowCount) : found;
   }
@@ -525,14 +559,20 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     clearTimeout(completeTimer);
     completeTimer = undefined;
     if (place !== undefined) places.set(reason, place);
+    clearTimeout(orderTimer);
+    orderTimer = undefined;
     const startedAt = performance.now();
     const mask = intersectMasks(columns.activeMask, viewport.rows?.mask);
     const work = findOrder(mask);
+    const isInsertion = canInsertWaiting();
     const apply = (next: TableRowOrder, search: SearchedOrder | null = null) => {
+      const isSamePlaces = order.isPlain && next.isPlain && next.count >= order.count;
       order = next;
       searched = search;
       setOrdering(false);
-      levels.clear();
+      nextOrderAt = performance.now() + (performance.now() - startedAt) * SORT_PAUSE;
+      wasInsertion = isInsertion;
+      if (!isSamePlaces) levels.clear();
       selectedCounts = null;
       hostElement.setAttribute('aria-rowcount', String(order.count + 1));
       if (focus !== null && focus.position >= order.count) focus = order.count === 0 ? null : { ...focus, position: order.count - 1 };
@@ -557,14 +597,14 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const { isKnown, keys } = readSortKeys();
     if (sort.length === 0 || rowCount <= (isKnown ? mask === null ? Infinity : MAX_SYNC_FILTER_ROWS : MAX_SYNC_SORT_ROWS)) return Promise.resolve(apply(runNow(work)));
     // The rows that show are ready at once. The others can wait until somebody needs them.
-    const search = createSearchedOrder(keys, mask && resizeRowMask(mask, rowCount), rowCount, optionsState.locale ?? 'en');
+    const search = isInsertion ? null : createSearchedOrder(keys, mask && resizeRowMask(mask, rowCount), rowCount, optionsState.locale ?? 'en');
     if (search !== null) return Promise.resolve(apply(search, search));
     setOrdering(true);
     return runInSlices(work, () => !disposed && version === orderVersion).then((next) => {
       if (next === null || disposed || version !== orderVersion) return false;
       apply(next);
       // Rows that a stream added in the meantime wait at the end. One more pass sorts them in.
-      if (!disposed && version === orderVersion && sort.length > 0 && !readSortKeys().isKnown) void refreshOrder('data');
+      if (!disposed && version === orderVersion && sort.length > 0 && !readSortKeys().isKnown) sortInLater();
       return true;
     });
   }
@@ -579,13 +619,30 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const work = findOrder(intersectMasks(columns.activeMask, viewport.rows?.mask));
     void runInSlices(work, () => !disposed && version === orderVersion).then((next) => {
       isCompleting = false;
-      if (next !== null && !disposed && version === orderVersion && order === before) {
+      if (next !== null && !disposed && version === orderVersion) {
         order = next;
         searched = null;
         positions = { byRow: positions.order === before ? positions.byRow : new Map(), order };
+        // A stream added rows in the meantime.
+        if (!readSortKeys().isKnown) sortInLater();
       }
       requestRender();
     });
+  }
+
+  /** Whether the rows that wait at the end find their place without a sort of all rows. */
+  function canInsertWaiting(): boolean {
+    const known = sort.length === 0 ? null : readSortKeys().known;
+    return known !== null && isFasterToInsert(rowCount - known.rowCount, known.rowCount);
+  }
+
+  /** A stream would otherwise sort all the time. */
+  function sortInLater(): void {
+    if (isOrdering || orderTimer !== undefined) return;
+    // The time of a full sort says nothing about the first rows after it.
+    const waitMs = canInsertWaiting() && !wasInsertion ? 0 : nextOrderAt - performance.now();
+    if (waitMs <= 0) void refreshOrder('data');
+    else orderTimer = setTimeout(() => void refreshOrder('data'), waitMs);
   }
 
   function setOrdering(next: boolean): void {
@@ -613,8 +670,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   function getLook(column: ResolvedTableColumn): TableColumnLook {
     const { id, source } = column;
-    const known = looks.get(id);
-    if (known?.source === source) return known.look;
+    const last = looks.get(id);
+    if (last?.source === source) return last.look;
     const { readNumber } = source;
     const rows = sampleRows(rowCount, 4096);
     if (readNumber === null) {
@@ -623,33 +680,45 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       looks.set(id, { look, source });
       return look;
     }
-    const entry = { look: { domain: findDomain(rows.map(readNumber)) }, source };
-    looks.set(id, entry);
-    if (rowCount > rows.length) {
+    let known = domains.get(id);
+    if (known === undefined) domains.set(id, known = { count: 0, domain: NO_DOMAIN });
+    if (rowCount - known.count <= (known.count === 0 ? rows.length : ROWS_PER_STEP)) {
+      known.domain = runNow(readDomain(readNumber, known.count, rowCount, known.domain));
+      known.count = rowCount;
+    } else {
+      const [count, own] = [rowCount, known];
       schedule(`look-${id}`, async () => {
-        const domain = await runInSlices(readDomain(readNumber, rowCount), () => !disposed && looks.get(id) === entry, true);
-        if (domain !== null) entry.look = { domain };
+        if (own.count >= count) return;
+        const domain = await runInSlices(readDomain(readNumber, own.count, count, own.domain), () => !disposed && domains.get(id) === own, true);
+        if (domain === null) return;
+        Object.assign(own, { count, domain });
+        looks.delete(id);
       });
     }
-    return entry.look;
+    // Until all rows are read, some of them have to do.
+    const domain = known.count === rowCount ? known.domain : findDomain(rows.map(readNumber), known.domain);
+    const look = { domain: domain.max < domain.min ? { max: 1, min: 0 } : domain };
+    looks.set(id, { look, source });
+    return look;
   }
 
   function getLevels(column: ResolvedTableColumn): TableColumnLevels | null {
     const { id, source } = column;
-    const known = levels.get(id);
-    if (known?.source === source && known.order === order) return known.levels;
-    const { categories } = getLook(column);
     const { readNumber } = source;
+    const { categories } = getLook(column);
     if ((readNumber === null && categories == null) || searched !== null) return null;
-    const rows = order;
-    levels.set(id, { levels: null, order: rows, source });
+    let known = levels.get(id);
+    if (known === undefined || !hasSameCategories(known.categories, categories)) levels.set(id, known = { categories, count: 0, levels: null });
+    if (known.count === order.count) return known.levels;
+    const [own, rows] = [known, order];
+    const work = () => readNumber === null
+      ? createCategoryLevels(rows, (row) => getCategoryCode(source.values[row], categories!), own) : createNumberLevels(rows, readNumber, own);
+    if (own.count > 0 && rows.count - own.count <= ROWS_PER_STEP) return Object.assign(own, { count: rows.count, levels: runNow(work()) }).levels;
+    if (pendingWork.has(`levels-${id}`)) return null;
     schedule(`levels-${id}`, async () => {
-      const isCurrent = () => !disposed && levels.get(id)?.source === source && order === rows;
-      if (!isCurrent()) return;
-      const next = await runInSlices(readNumber === null
-        ? createCategoryLevels(rows, (row) => getCategoryCode(source.values[row], categories!)) : createNumberLevels(rows, readNumber), isCurrent, true);
-      if (next === null) return;
-      levels.set(id, { levels: next, order: rows, source });
+      if (levels.get(id) !== own || own.count >= rows.count) return;
+      const next = await runInSlices(work(), () => !disposed && levels.get(id) === own, true);
+      if (next !== null) Object.assign(own, { count: rows.count, levels: next });
       requestRender();
     });
     return null;
@@ -693,6 +762,14 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       selectedCounts = { counts, mask: latestMask, order: latestRows, total: sum(counts) };
       drawScrollbarMarks();
     });
+  }
+
+  /** Rows without a selection follow those that are counted. */
+  function keepSelectedCounts({ counts: known, total }: NonNullable<typeof selectedCounts>): void {
+    const counts = new Uint8Array(Math.ceil(order.count / BLOCK_ROWS));
+    counts.set(known);
+    selectedCounts = { counts, mask: selectedMask!, order, total };
+    drawScrollbarMarks();
   }
 
   function drawScrollbarMarks(): void {
@@ -1166,7 +1243,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   };
 
   /** Reads other data, or keeps the current one and explains what is wrong with it. */
-  function applyData(nextColumns: TableColumns, nextSpec: TablePlotSpec, nextSort: readonly TableSort[] = []): void {
+  function applyData(nextColumns: TableColumns, nextSpec: TablePlotSpec, nextSort: readonly TableSort[] = [], isAppending = false): void {
     const before = { columns, resolved, rowCount, spec };
     columns = nextColumns;
     spec = nextSpec;
@@ -1189,6 +1266,13 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     // Large arrays must not stay in memory once no column uses them.
     const sources = new Set(resolved.map(({ source }) => source));
     for (const [id, { source }] of looks) if (!sources.has(source)) looks.delete(id);
+    if (!isAppending) {
+      for (const { id, source } of before.resolved) {
+        if (sources.has(source)) continue;
+        domains.delete(id);
+        levels.delete(id);
+      }
+    }
     if (sorted?.sources.some((source) => !sources.has(source))) sorted = null;
     if (rowCount < before.rowCount) order = clipOrder(order, rowCount);
     sort = sort.filter(({ columnId }) => resolved.some(({ id }) => id === columnId));
@@ -1312,10 +1396,13 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   internals.set(instance, {
     append(next) {
       if (disposed) return;
-      const from = rowCount;
-      applyData(next, optionsState.spec ?? createDefaultTableSpec(next));
+      const [before, from, known] = [resolved, rowCount, sorted];
+      applyData(next, optionsState.spec ?? createDefaultTableSpec(next), [], true);
+      sorted = known && continueSorted(known, before);
       optionsState = { ...optionsState, columns: next };
       if (viewport.rows !== null) viewport = { ...viewport, rows: { ...viewport.rows, mask: resizeRowMask(viewport.rows.mask, rowCount) } };
+      // New rows are not selected, except those that the application knew before.
+      const counted = selectedCounts?.mask === selectedMask && !hasLateRows ? selectedCounts : null;
       if (hasLateRows) {
         hasLateRows = false;
         selectedMask = toMask(selection.sourceIndices);
@@ -1324,19 +1411,22 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       if (committedMask !== null) committedMask = resizeRowMask(committedMask, rowCount);
       fitAutoWidths([...sampleRows(rowCount - from, 8).map((row) => from + row), rowCount - 1]);
       layout();
-      if (sort.length === 0 || searched !== null) {
+      if (sort.length === 0) {
         void refreshOrder('data');
+        if (counted !== null && counted.order.isPlain && order.isPlain) keepSelectedCounts(counted);
         return;
       }
       // New rows wait at the end. A sort for every batch would never end.
       if (viewport.rows === null) order = appendRows(order, from, rowCount);
-      levels.clear();
+      if (counted !== null) keepSelectedCounts(counted);
       hostElement.setAttribute('aria-rowcount', String(order.count + 1));
       fitOverview();
       clampViewport('rows');
       requestRender();
       emitter.emit('rowschange', { reason: 'data', rowCount: order.count });
-      if (!isOrdering) void refreshOrder('data');
+      // New rows find their place in the whole order much faster than a search does.
+      if (searched === null) sortInLater();
+      else completeOrder();
     },
     createPositionMask: (from, to) => order.mark(from, to, rowCount),
     finishAppend() {
@@ -1466,27 +1556,33 @@ function unite(left: RowMask, right: RowMask): RowMask {
   return mask;
 }
 
-function findDomain(values: readonly number[]): { readonly max: number; readonly min: number } {
-  let max = -Infinity;
-  let min = Infinity;
+type Domain = NonNullable<TableColumnLook['domain']>;
+const NO_DOMAIN: Domain = { max: -Infinity, min: Infinity };
+
+function findDomain(values: readonly number[], { max, min }: Domain): Domain {
   for (const value of values) {
     if (!Number.isFinite(value)) continue;
     max = Math.max(max, value);
     min = Math.min(min, value);
   }
-  return max < min ? { max: 1, min: 0 } : { max, min };
+  return { max, min };
 }
 
-function* readDomain(read: (row: number) => number, rowCount: number): RowWork<{ readonly max: number; readonly min: number }> {
-  let max = -Infinity;
-  let min = Infinity;
-  for (let row = 0; row < rowCount; row += 1) {
+/** Adds the rows from `from` on to the domain of those before them. */
+function* readDomain(read: (row: number) => number, from: number, to: number, { max, min }: Domain): RowWork<Domain> {
+  for (let row = from; row < to; row += 1) {
     if (row % ROWS_PER_STEP === 0) yield;
     const value = read(row);
     if (value > max && value < Infinity) max = value;
     if (value < min && value > -Infinity) min = value;
   }
-  return max < min ? { max: 1, min: 0 } : { max, min };
+  return { max, min };
+}
+
+function hasSameCategories(left: TableColumnLook['categories'], right: TableColumnLook['categories']): boolean {
+  if (left == null || right == null) return left == right;
+  const others = right.keys();
+  return left.size === right.size && [...left.keys()].every((value) => value === others.next().value);
 }
 
 function equalIndices(left: Uint32Array, right: Uint32Array): boolean {

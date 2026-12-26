@@ -27,6 +27,7 @@ struct Uniforms {
   columnB: u32,
   axisCount: u32,
   rows: u32,
+  /** First row within the page, or place of the first one in the list of changed rows. */
   start: u32,
   masked: u32,
   colorShift: u32,
@@ -73,9 +74,10 @@ fn addLine(row: u32, step: u32) {
 
 @compute @workgroup_size(256)
 fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-  let row = group.x * 256u + local;
-  if (row >= uniforms.rows) { return; }
-  let source = uniforms.start + row;
+  let index = group.x * 256u + local;
+  if (index >= uniforms.rows) { return; }
+  let row = uniforms.start + index;
+  let source = uniforms.firstRow + row;
   if (uniforms.masked != 0u && (mask[source >> 5u] & (1u << (source & 31u))) == 0u) { return; }
   addLine(row, 1u);
 }

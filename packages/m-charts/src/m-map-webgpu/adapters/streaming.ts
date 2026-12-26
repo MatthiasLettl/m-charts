@@ -1,16 +1,17 @@
-import { nextWithAbort, closeIterator } from '../../plot-engine/core/streamSource.js';
+import { pumpStream } from '../../plot-engine/core/streamPump.js';
+import { closeIterator } from '../../plot-engine/core/streamSource.js';
 import {
   bindStreamingViewportInteractions, createStreamingViewportController, type StreamingViewportController,
 } from '../../plot-engine/core/streamingViewport.js';
 import { getMapLayerKeys } from '../../m-map/core/spec.js';
 import type { MapBounds, MapColumns, MapPlotSpec } from '../../m-map/core/types.js';
-import { calculateMapDomain } from '../../m-map/core/viewport.js';
+import { extendMapDomain } from '../../m-map/core/viewport.js';
 import { getMapInternals } from '../../m-map/engine/createMapEngine.js';
 import type { MapPlotInstance } from '../../m-map/engine/types.js';
 import type { XyPlotSpec } from '../../xy-plot/core/types.js';
+import { XyStreamStorage } from '../../xy-plot/engine/streamColumns.js';
 import {
-  appendStreamColumns, createStreamColumnStorage, createVisibleStreamColumns, ensureStreamColumnCapacity, normalizeStreamCapacity,
-  readNextNonEmptyBatch, throwIfAborted, validateStreamBatch, validateStreamCountHint, yieldToBrowser,
+  normalizeStreamCapacity, readNextNonEmptyBatch, throwIfAborted, validateStreamBatch, validateStreamCountHint,
   type XyStreamBatch, type XyStreamChart, type XyStreamProgress, type XyStreamSource,
 } from '../../xy-plot/engine/streaming.js';
 import { createMapWebgpuPlot } from '../engine/createMapWebgpuPlot.js';
@@ -98,14 +99,13 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
 
   let bounds: MapBounds | null = dataSource.domain ?? null;
   const extendBounds = (columns: MapColumns) => {
-    if (dataSource.domain === undefined) bounds = mergeMapBounds(bounds, calculateMapDomain(columns, spec));
+    if (dataSource.domain === undefined) bounds = extendMapDomain(bounds, columns, spec);
   };
-  let loadedCount = 0;
   let plot: T;
-  let storage: ReturnType<typeof createStreamColumnStorage>;
-  const getColumns = () => createVisibleStreamColumns(storage, loadedCount) as MapColumns;
+  let storage: XyStreamStorage;
+  const getColumns = (start = 0) => storage.getColumns(start) as MapColumns;
   const getProgress = (complete = false): MapStreamProgress => ({
-    capacity: storage.capacity, complete, ...(expectedCount !== undefined && { expectedCount }), loadedCount,
+    capacity: storage.capacity, complete, ...(expectedCount !== undefined && { expectedCount }), loadedCount: storage.count,
   });
   let progress: MapStreamProgress;
   try {
@@ -113,9 +113,10 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
     if (start === null) throw new Error('A streamed map source ended before supplying a non-empty batch.');
     const first = readRotation(start);
     const count = validate(first, 0);
-    storage = createStreamColumnStorage(first.columns, normalizeStreamCapacity(expectedCount ?? initialCapacity, count), dataSource.idAt, undefined);
-    appendStreamColumns(storage, first, 0, chart);
-    loadedCount = count;
+    storage = new XyStreamStorage(first, {
+      capacity: normalizeStreamCapacity(expectedCount ?? initialCapacity, count), chart, idAt: dataSource.idAt, isExpected: expectedCount !== undefined,
+    });
+    storage.append(first);
     const columns = getColumns();
     extendBounds(columns);
     progress = getProgress();
@@ -145,29 +146,34 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
     bindStreamingViewportInteractions(tracking.pause, (listener) => plot.on('viewportchange', listener)),
   ] : [];
 
+  /** Rows that the map has. */
+  let shownCount = storage.count;
   const done = (async () => {
     try {
       await plot.interactive;
-      while (!abortController.signal.aborted) {
-        const result = await nextWithAbort(iterator, abortController.signal);
-        if (result.done) break;
-        const batch = readRotation(result.value);
-        const count = validate(batch, loadedCount);
-        if (count === 0) continue;
-        ensureStreamColumnCapacity(storage, loadedCount + count);
-        appendStreamColumns(storage, batch, loadedCount, chart);
-        const startPoint = loadedCount;
-        loadedCount += count;
-        extendBounds(batch.columns as MapColumns);
-        getMapInternals(plot).append({ columns: getColumns(), startPoint });
-        if (isDisposed) break;
-        tracking.updateBounds(bounds);
-        progress = getProgress();
-        onStreamProgress?.(progress);
-        // Batches that are ready at once must not keep the page from painting.
-        await yieldToBrowser();
-      }
-      throwIfAborted(abortController.signal);
+      await pumpStream({
+        flush() {
+          if (isDisposed) return;
+          const startPoint = shownCount;
+          shownCount = storage.count;
+          extendBounds(getColumns(startPoint));
+          getMapInternals(plot).append({ columns: getColumns(), startPoint });
+          if (!isDisposed) tracking.updateBounds(bounds);
+        },
+        iterator,
+        onStored() {
+          if (isDisposed) return;
+          progress = getProgress();
+          onStreamProgress?.(progress);
+        },
+        signal: abortController.signal,
+        store(next) {
+          const batch = readRotation(next);
+          const count = validate(batch, storage.count);
+          if (count > 0) storage.append(batch);
+          return count;
+        },
+      });
       progress = getProgress(true);
       onStreamProgress?.(progress);
     } finally {
@@ -187,7 +193,7 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
       close();
     },
     done,
-    getColumns,
+    getColumns: () => getColumns(),
     getProgress: () => progress,
   };
   return Object.assign(plot, {
@@ -220,18 +226,3 @@ function readRotation(batch: XyStreamBatch): XyStreamBatch {
 
 const equalMapBounds = (left: MapBounds, right: MapBounds) =>
   left.altitude === right.altitude && left.x.min === right.x.min && left.x.max === right.x.max && left.y.min === right.y.min && left.y.max === right.y.max;
-
-/** Longitudes form a circle, so the second area moves to where both together stay smallest. */
-function mergeMapBounds(left: MapBounds | null, right: MapBounds | null): MapBounds | null {
-  if (left === null || right === null) return left ?? right;
-  const altitude = Math.max(left.altitude ?? 0, right.altitude ?? 0);
-  const shared = { ...(altitude > 0 && { altitude }), y: mergeRange(left.y, right.y) };
-  const [x] = [0, -360, 360]
-    .map((shift) => ({ max: Math.max(left.x.max, right.x.max + shift), min: Math.min(left.x.min, right.x.min + shift) }))
-    .sort((first, second) => first.max - first.min - (second.max - second.min));
-  if (x!.max - x!.min >= 360) return { ...shared, x: { max: 180, min: -180 } };
-  const offset = x!.min < -180 ? 360 : x!.min >= 180 ? -360 : 0;
-  return { ...shared, x: { max: x!.max + offset, min: x!.min + offset } };
-}
-
-const mergeRange = (left: MapBounds['y'], right: MapBounds['y']) => ({ max: Math.max(left.max, right.max), min: Math.min(left.min, right.min) });

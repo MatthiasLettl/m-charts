@@ -99,10 +99,11 @@ export interface CachedSubplot extends SubplotResult {
   readonly counted: CountedBins;
   readonly filter: SubplotFilter;
   readonly plan: SubplotPlan;
+  readonly rows: HistogramRows;
   readonly selectedCounts: Uint32Array | null;
 }
 
-/** @internal */
+/** @internal The cache can have counts of the same rows, or of the first ones of them. */
 export interface HistogramBuildContext {
   readonly binSizes: ReadonlyMap<string, number>;
   readonly cache: Map<HistogramSubplotId, CachedSubplot>;
@@ -164,9 +165,9 @@ export function buildHistogramBins(
     }
     const known = cache.get(subplot.id);
     const plan = !isCategoryParameter(parameter) ? planNumbers(parameter, subplot, request, context)
-      : known?.plan.parameter === parameter ? known.plan : planCategories(parameter, subplot, rows);
+      : known?.rows === rows && known.plan.parameter === parameter ? known.plan : planCategories(parameter, subplot, rows);
     const isAvailable = request.includeMembership !== false || (isCategoryParameter(parameter) && !context.isWasm);
-    const result = updateSubplot(known, plan, subplot, filter, isAvailable, counters);
+    const result = updateSubplot(known, plan, subplot, filter, isAvailable, rows, counters);
     cache.set(subplot.id, result);
     // Different requests can clamp to the same grid. Reuse its bins while
     // reporting the current request without changing old snapshots.
@@ -186,9 +187,12 @@ function updateSubplot(
   subplot: HistogramSubplotSpec,
   filter: SubplotFilter,
   isAvailable: boolean,
+  rows: HistogramRows,
   counters: HistogramBuildCounters,
 ): CachedSubplot {
-  const isSamePlan = known !== undefined && known.plan.key === plan.key && known.plan.parameter === plan.parameter;
+  const hasSameBins = known !== undefined && known.plan.key === plan.key && known.plan.parameter === plan.parameter;
+  const isSamePlan = hasSameBins && known.rows === rows;
+  if (hasSameBins && !isSamePlan) plan.bins.extend(known.plan.bins);
   const isSameCount = isSamePlan && known.filter.mask === filter.mask && known.filter.colors === filter.colors;
   const isSameSelection = isSameCount && known.filter.selected === filter.selected;
   if (isSameSelection && known.filter.sourceIndex === filter.sourceIndex && equalLists(known.filter.hovered, filter.hovered) &&
@@ -204,7 +208,7 @@ function updateSubplot(
   const totalCount = counted.counts.reduce((sum, count) => sum + count, 0);
   const extent = current.measure(counted, totalCount, filter.mask);
   if (!isSameSelection) counters.countedRows += totalCount + extent.rest;
-  const draft = { counted, filter, plan: current, selectedCounts };
+  const draft = { counted, filter, plan: current, rows, selectedCounts };
   return { ...draft, ...createSubplotResult(draft, subplot, totalCount, extent, isAvailable) };
 }
 
@@ -329,7 +333,7 @@ function planCategories(parameter: HistogramParameterSpec, subplot: HistogramSub
     key: 'categories',
     measure(_, totalCount, mask) {
       const rest = (mask === null ? column.length : countMaskedRows(mask, column.length)) - totalCount;
-      const missing = ArrayBuffer.isView(column) || rest === 0 ? 0 : bins.countValue(plan.categories.length + 1, mask);
+      const missing = ArrayBuffer.isView(column) || rest === 0 ? 0 : bins.countMissing(mask);
       return { invalid: rest - missing, missing, outside: 0, rest };
     },
     parameter,

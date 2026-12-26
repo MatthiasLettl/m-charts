@@ -58,7 +58,7 @@ import {
   type ScatterGpuSelectionRequest, type ScatterGpuSelectionResult,
 } from '../../m-scatter/core/asyncSelection.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
-import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
+import { getStreamPreviewMs, ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
 import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
@@ -634,7 +634,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     );
     gpu.uploadBytes += uploadBytes;
     this.streamingQueuedUploadBytes += uploadBytes;
-    this.aggregationProvider.reset();
+    this.aggregationProvider.append();
     this.aggregateDirty = true;
     // Appending points makes the cached frame incomplete, but it does not make
     // it unsafe to transform. Keep the last completed frame available for
@@ -2452,7 +2452,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         if (this.streamingAppendPending) {
           // Rows came while this frame was drawn. The pause keeps previews of
           // a fast stream from turning into a continuous GPU loop.
-          this.nextStreamingPreviewAt = performance.now() + STREAMING_PREVIEW_INTERVAL_MS;
+          this.nextStreamingPreviewAt = performance.now() + getStreamPreviewMs(this.aggregation, STREAMING_PREVIEW_INTERVAL_MS);
           this.scheduleStreamingPreview();
         } else this.scheduleDraw();
       }
@@ -2472,7 +2472,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const now = performance.now();
     const delayMs = Math.max(0, this.nextStreamingPreviewAt - now);
     if (delayMs === 0) {
-      this.nextStreamingPreviewAt = now + STREAMING_PREVIEW_INTERVAL_MS;
+      this.nextStreamingPreviewAt = now + getStreamPreviewMs(this.aggregation, STREAMING_PREVIEW_INTERVAL_MS);
       this.exactRequested = true;
       this.scheduleDraw();
       return;
@@ -2480,7 +2480,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.streamingPreviewTimer = globalThis.setTimeout(() => {
       this.streamingPreviewTimer = null;
       if (this.disposed || !this.streamingAppendPending) return;
-      this.nextStreamingPreviewAt = performance.now() + STREAMING_PREVIEW_INTERVAL_MS;
+      this.nextStreamingPreviewAt = performance.now() + getStreamPreviewMs(this.aggregation, STREAMING_PREVIEW_INTERVAL_MS);
       this.exactRequested = true;
       this.scheduleDraw();
     }, delayMs);
@@ -3148,13 +3148,18 @@ async function createEncodedColumn(
     : useRequestedRange && requestedMax! > offset
       ? requestedMax! - offset
       : Number.isFinite(max) && max > offset ? max - offset : 1;
+  // Mapping clears the whole buffer on the main thread, so a stream that
+  // begins with a few of its rows sends those instead.
+  const mappedAtCreation = pointCount * 2 >= pointCapacity;
   const buffer = device.createBuffer({
     label,
-    mappedAtCreation: true,
+    mappedAtCreation,
     size: byteLength,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE,
   });
-  const mapped = buffer.getMappedRange();
+  const mapped = mappedAtCreation
+    ? buffer.getMappedRange()
+    : new ArrayBuffer(encodedColumnAllocationBytes(compactUint8 ? 1 : compactUint16 ? 2 : 0, pointCount));
   if (compactUint8) {
     new Uint8Array(mapped).set(values as Uint8Array);
   } else if (compactUint16) {
@@ -3169,7 +3174,8 @@ async function createEncodedColumn(
       if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await pause();
     }
   }
-  buffer.unmap();
+  if (mappedAtCreation) buffer.unmap();
+  else device.queue.writeBuffer(buffer, 0, mapped);
   return {
     buffer,
     byteLength: compactInteger

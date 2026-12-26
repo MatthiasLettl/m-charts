@@ -33,6 +33,11 @@ interface HeatmapRows {
 
 const rowsByAggregation = new WeakMap<FastScatterHeatmapSubplotAggregation, HeatmapRows>();
 
+/** What a heat map has counted, for a pass that only adds the rows after them. */
+export interface CountedHeatmapRows extends Pick<HeatmapRows, 'end' | 'firstRows' | 'grid' | 'lastRows' | 'start'> {
+  readonly counts: Uint32Array;
+}
+
 type HeatmapCounts = Pick<
   FastScatterHeatmapSubplotAggregation, 'counts' | 'hovered' | 'populatedCellCount' | 'selectedCounts'
 >;
@@ -40,29 +45,36 @@ type HeatmapCounts = Pick<
 /**
  * Counts the rows of every cell in one pass over the columns, in the order in
  * which they lie in memory. Pauses are possible between any two blocks of rows.
+ * With `previous` the rows until its end are the same as before.
  */
 export function* countHeatmapRows(
   columns: HeatmapColumns, yValues: ArrayLike<number> | undefined, grid: HeatmapGrid,
-  selectedSourceIndices: Uint32Array | undefined, selectedRows: SelectedRows, hoverRows: readonly number[],
-): Generator<void, HeatmapCounts & { attach(aggregation: FastScatterHeatmapSubplotAggregation): void }> {
+  selectedSourceIndices: Uint32Array | undefined, selectedRows: SelectedRows, hoverRows: readonly number[], previous?: CountedHeatmapRows,
+): Generator<void, HeatmapCounts & {
+  attach(aggregation: FastScatterHeatmapSubplotAggregation): void;
+  readonly counted?: CountedHeatmapRows;
+}> {
   const cellCount = grid.xBinCount * grid.yBinCount;
-  const counts = new Uint32Array(cellCount);
   const hovered = new Uint8Array(cellCount);
   const selectedCounts = new Uint32Array(cellCount);
   if (yValues === undefined) {
-    return { attach: () => undefined, counts, hovered, populatedCellCount: 0, selectedCounts };
+    return { attach: () => undefined, counts: new Uint32Array(cellCount), hovered, populatedCellCount: 0, selectedCounts };
   }
   const { sourceIndex, x, xOrder } = columns;
+  // An order from the app tells nothing about the rows themselves.
+  const range = getVisibleRows(x, grid.xRange, xOrder === undefined && isScatterXSorted(x));
+  const known = previous !== undefined && previous.start === range.start && previous.end <= range.end && isSameGrid(previous.grid, grid)
+    ? previous : null;
+  const counts = known?.counts.slice() ?? new Uint32Array(cellCount);
   const rows: HeatmapRows = {
-    // An order from the app tells nothing about the rows themselves.
-    ...getVisibleRows(x, grid.xRange, xOrder === undefined && isScatterXSorted(x)),
+    ...range,
     block: createRowBlock(columns, yValues),
-    firstRows: new Uint32Array(cellCount * FIRST_ROWS),
+    firstRows: known?.firstRows.slice() ?? new Uint32Array(cellCount * FIRST_ROWS),
     grid,
-    lastRows: new Uint32Array(cellCount),
+    lastRows: known?.lastRows.slice() ?? new Uint32Array(cellCount),
     sourceIndex,
   };
-  for (let start = rows.start; start < rows.end; start += BLOCK_ROWS) {
+  for (let start = known?.end ?? rows.start; start < rows.end; start += BLOCK_ROWS) {
     const end = Math.min(rows.end, start + BLOCK_ROWS);
     rows.block.read(start, end);
     countBlock(rows, counts, start, end);
@@ -83,8 +95,15 @@ export function* countHeatmapRows(
   for (let cell = 0; cell < cellCount; cell += 1) if (counts[cell]! > 0) populatedCellCount += 1;
   return {
     attach: (aggregation) => { rowsByAggregation.set(aggregation, rows); },
-    counts, hovered, populatedCellCount, selectedCounts,
+    // An app can transfer the other ones to a worker.
+    counted: { ...rows, counts: counts.slice() }, counts, hovered, populatedCellCount, selectedCounts,
   };
+}
+
+function isSameGrid(left: HeatmapGrid, right: HeatmapGrid): boolean {
+  return left.xBinCount === right.xBinCount && left.yBinCount === right.yBinCount &&
+    left.xRange.min === right.xRange.min && left.xRange.max === right.xRange.max &&
+    left.yRange.min === right.yRange.min && left.yRange.max === right.yRange.max;
 }
 
 /** Keep the rule for edges in step with getBinIndex: the last cell includes the upper edge of the range. */

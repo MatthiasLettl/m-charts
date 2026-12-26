@@ -1,5 +1,6 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { getRowMaskChange, type RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { findBin, type BinCounts, type BinGrid, type NumberColumn, type RowColors } from './rowPasses.js';
 
 /** Rows that one change may read to find new first rows. More of them take as long as a new count. */
@@ -32,19 +33,31 @@ interface FollowedCounts extends BinCounts {
  */
 export class CellCounts {
   private readonly block = new Float64Array(1024);
+  /** Counts of fewer rows, which only miss the ones from `rowCount` on. */
+  private earlier: { readonly known: FollowedCounts; readonly rowCount: number } | null = null;
   private known: FollowedCounts | null = null;
 
   constructor(private readonly values: NumberColumn, private readonly grid: BinGrid, private readonly findFirstRow: FindFirstRow) {}
 
-  /** The next call can change the arrays. */
-  get(mask: RowMask | null, colors: RowColors | null, countAll: () => BinCounts): BinCounts {
-    const { known } = this;
+  /** Goes on from the counts of the same bins for the first rows of the column. */
+  extend({ known, values }: CellCounts): void {
+    if (known !== null) this.earlier = { known, rowCount: values.length };
+  }
+
+  /** The next call can change the arrays. `count` counts the rows from one on. */
+  get(mask: RowMask | null, colors: RowColors | null, count: (from: number) => BinCounts): BinCounts {
+    const { earlier, known } = this;
     if (known !== null && known.mask === mask && known.colors === colors) return known;
-    this.known = null;
+    this.earlier = this.known = null;
+    if (earlier !== null && continues(mask, earlier.known.mask) && continues(colors, earlier.known.colors) && canAdd(earlier.known.colors, colors)) {
+      const next: FollowedCounts = { ...addCounts(earlier.known, count(earlier.rowCount), earlier.known.colors, colors), colors, mask };
+      this.known = next;
+      return next;
+    }
     const change = known === null || known.colors !== colors || known.mask === null || mask === null
       ? null : getRowMaskChange(known.mask, mask);
     const isFollowed = change !== null && this.apply(known!, change, mask!);
-    const next: FollowedCounts = isFollowed ? { ...known!, mask } : { ...countAll(), colors, mask };
+    const next: FollowedCounts = isFollowed ? { ...known!, mask } : { ...count(0), colors, mask };
     this.known = next;
     return next;
   }
@@ -120,4 +133,26 @@ export class CellCounts {
       }
     }
   }
+}
+
+/** Counts without colors do not know the first rows. */
+const canAdd = (before: RowColors | null, colors: RowColors | null): boolean => (before?.codes ?? null) !== null || (colors?.codes ?? null) === null;
+
+/** `added` only has rows after the ones of `before`, and maybe more colors. */
+export function addCounts(before: BinCounts, added: BinCounts, beforeColors: RowColors | null, colors: RowColors | null): BinCounts {
+  const colorCount = colors?.codes ? colors.palette.length : 1;
+  const oldCount = beforeColors?.codes ? beforeColors.palette.length : 1;
+  const { counts, firstRows, firstValues } = added;
+  for (let old = 0; old < before.counts.length; old += 1) {
+    const count = before.counts[old]!;
+    if (count === 0) continue;
+    const cell = Math.floor(old / oldCount) * colorCount + old % oldCount;
+    // Of two equal values, the earlier row comes first.
+    if (firstRows.length > 0 && (counts[cell] === 0 || before.firstValues[old]! <= firstValues[cell]!)) {
+      firstRows[cell] = before.firstRows[old]!;
+      firstValues[cell] = before.firstValues[old]!;
+    }
+    counts[cell]! += count;
+  }
+  return { counts, dropped: before.dropped + added.dropped, firstRows, firstValues };
 }
