@@ -206,7 +206,7 @@ export function* filterBubbles(
   }
   const isComplete = count === end - start;
   function* pick<T extends Float64Array | Uint32Array>(column: T): RowWork<T> {
-    if (isComplete) return column.subarray(start, end) as T;
+    if (isComplete && count > 0) return column.subarray(start, end) as T;
     const picked = new (column.constructor as new (length: number) => T)(count);
     for (let index = 0; index < count; index += 1) {
       picked[index] = column[shown[index]!]!;

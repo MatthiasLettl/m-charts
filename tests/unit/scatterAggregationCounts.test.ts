@@ -379,5 +379,18 @@ for (const mode of ['bubble', 'heatmap'] as const) {
     assert.equal(result.subplots[0]!.counts.length, 0);
     const next = build(1, 'bubble', selected).subplots[0]!;
     assert.deepEqual([[...next.counts], [...next.selectedCounts]], [[1, 2], [0, selected ? 1 : 0]]);
+    const empty = build(-1, 'bubble', selected);
+    structuredClone(empty, { transfer: collectFastScatterAggregationTransferables(empty) });
+    assert.deepEqual([...build(1, 'bubble', selected).subplots[0]!.counts], [1, 2]);
+  }
+  const none = { ...columns, activeMask: new Uint32Array(1) };
+  provider.reset();
+  for (let time = 0; time < 2; time += 1) {
+    const empty = finish(provider.start(none, {
+      mode: 'bubble', xRange: { max: 2, min: 0 },
+      subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: { max: 2, min: 0 } }],
+    }));
+    assert.equal(empty.subplots[0]!.counts.length, 0);
+    structuredClone(empty, { transfer: collectFastScatterAggregationTransferables(empty) });
   }
 }
