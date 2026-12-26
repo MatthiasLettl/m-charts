@@ -1,5 +1,5 @@
 import {
-  createRowPainter, type KernelNumbers, type NumberKernel, type RowKernel, type RowPaint, type RowPainter, type RowPainting,
+  createRowPainter, type CellPaint, type KernelNumbers, type NumberKernel, type RowKernel, type RowPaint, type RowPainter, type RowPainting,
 } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelStyleBuffers } from './buffers.js';
 
@@ -126,6 +126,7 @@ function replaceColumns(
       case 'lte':
       case 'ne': return { ...kernel, numbers: [swapNumber(kernel.numbers[0]), swapNumber(kernel.numbers[1])] };
       case 'mask': return { mask: replaceMask(kernel.mask), op: 'mask' };
+      case 'places': return { ...kernel, arg: swapRows(kernel.arg), places: replaceColumns(kernel.places, replace, replaceMask) };
       case 'not':
       case 'count': return { ...kernel, arg: swapRows(kernel.arg) };
     }
@@ -136,9 +137,10 @@ function replaceColumns(
     if (kernel.op === 'pick') return { ...kernel, number: swapNumber(kernel.number), otherwise: swapNumber(kernel.otherwise), rows: swapRows(kernel.rows) };
     return 'number' in kernel ? { ...kernel, number: swapNumber(kernel.number) } : { ...kernel, numbers: [swapNumber(kernel.numbers[0]), swapNumber(kernel.numbers[1])] };
   };
-  const swapPaint = (paint: RowPaint): RowPaint => {
+  const swapPaint = (paint: CellPaint | RowPaint): CellPaint | RowPaint => {
     const rows = swapRows(paint.rows);
     if (paint.op === 'constant') return { ...paint, rows };
+    if (paint.op === 'cells') return { ...paint, cells: { ...paint.cells, values: swap(paint.cells.values) }, rows };
     return paint.op === 'codes' ? { ...paint, rows, values: swap(paint.values) } : { ...paint, rows, values: swap(paint.values) };
   };
   return { ...painting, base: typeof base === 'number' ? base : swap(base), paints: paints.map(swapPaint) };

@@ -3,7 +3,7 @@ import {
 } from '../densityOverview.js';
 import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterRange, FastScatterTheme } from '../types.js';
-import { SCATTER_MASK_GLSL, toGlRect, type ScatterWebglPoints } from './pointLayer.js';
+import { SCATTER_COLOR_GLSL, SCATTER_MASK_GLSL, toGlRect, type ScatterWebglPoints } from './pointLayer.js';
 import { createProgram } from './programs.js';
 
 const glsl = (value: number) => value.toFixed(8);
@@ -11,9 +11,9 @@ const glsl = (value: number) => value.toFixed(8);
 // One texel per point, added up with float blending.
 const ACCUMULATE_VERTEX_SHADER = `#version 300 es
 precision highp float;
+precision highp int;
 layout(location = 0) in float a_x;
 layout(location = 1) in float a_y;
-layout(location = 2) in vec4 a_color;
 uniform vec2 u_xRange;
 uniform vec2 u_yRange;
 uniform vec2 u_size;
@@ -24,6 +24,7 @@ uniform bool u_hasSelected;
 flat out vec4 v_color;
 flat out float v_selected;
 ${SCATTER_MASK_GLSL}
+${SCATTER_COLOR_GLSL}
 void main() {
   vec2 span = max(vec2(u_xRange.y - u_xRange.x, u_yRange.y - u_yRange.x), vec2(1e-9));
   vec2 position = (vec2(a_x, a_y) - vec2(u_xRange.x, u_yRange.x)) / span;
@@ -33,7 +34,7 @@ void main() {
   vec2 clip = (min(position * u_size, u_size - 0.5) / u_size) * 2.0 - 1.0;
   gl_PointSize = 1.0;
   gl_Position = inside && !hidden ? vec4(clip, 0.0, 1.0) : vec4(2.0, 2.0, 0.0, 1.0);
-  vec4 color = a_color * u_tint;
+  vec4 color = readColor(gl_VertexID) * u_tint;
   v_color = vec4(mix(color.rgb, u_colorMixColor, clamp(u_colorMixAmount, 0.0, 1.0)), color.a);
   v_selected = u_hasSelected && isMarked(u_selected, gl_VertexID) ? 1.0 : 0.0;
 }
@@ -256,7 +257,7 @@ export class ScatterWebglDensityLayer {
     gl.blendFunc(gl.ONE, gl.ONE);
     const accumulate = (name: string) => this.uniform(this.accumulateProgram, name);
     gl.useProgram(this.accumulateProgram);
-    const { hasActive, hasSelected, xOrigin, yOrigin } = points.bindRows(plotId);
+    const { hasActive, hasSelected, xOrigin, yOrigin } = points.bindRows(plotId, (name) => accumulate(`u_${name}`));
     gl.uniform2f(accumulate('u_xRange'), xRange.min - xOrigin, xRange.max - xOrigin);
     gl.uniform2f(accumulate('u_yRange'), yRange.min - yOrigin, yRange.max - yOrigin);
     gl.uniform2f(accumulate('u_size'), width, height);

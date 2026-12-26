@@ -58,6 +58,8 @@ await run('scatter indexed style, transforms, mapped-field guard, reset and over
   equal(mappedPlot.getWebgpuDiagnostics().clientView?.revision, 0, 'plot revision');
 });
 await run('parallel mask-only uploads, exact WASM selection, metadata updates and empty/reset views', async () => {
+  // Smaller tables are counted without the graphics card.
+  const rowCount = 250_000;
   const buffers = parallel.createParallelWebgpuBuffers({ ids: Array.from({ length: rowCount }, (_, i) => String(i)), axisOrder: ['v', 'w'], valuesByAxis: { v: Float64Array.from({ length: rowCount }, (_, i) => i), w: Float64Array.from({ length: rowCount }, (_, i) => i % 11) } });
   const view = parallel.createParallelClientDataView({ buffers });
   const plot = parallel.createParallelWebgpuPlot(host(`Parallel (${rowCount.toLocaleString()} rows)`), { buffers, renderMode: 'density', clientView: { view } }); plots.push(plot); await plot.ready;

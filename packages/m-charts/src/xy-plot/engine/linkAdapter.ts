@@ -1,5 +1,6 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { defineRows, RowList } from '../../client-data-view/core/rowList.js';
+import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import { createLinkHistory, hasPositionalRows, registerLinkAdapter, type LinkGesture } from '../../client-data-view/core/linkAdapter.js';
 import type { XyColumns, XySelectionEvent } from '../core/index.js';
@@ -71,9 +72,11 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
     const { filters, kind } = event;
     const shape = filters.at(-1);
     const filtered = view.evaluate().metrics.activeRowCount < rowCount;
-    const { rows, sourceIndices = event.sourceIndices } = getSelectionInput(event) ?? {};
+    const input = getSelectionInput(event);
+    const rows = input?.rows;
     if (rows !== undefined) return { kind, known: true, rows: () => rows };
     if (!filtered || shape === undefined) {
+      const { sourceIndices } = input ?? event;
       return { kind, known: true, rows: () => createRowMask(sourceIndices, rowCount) };
     }
     const { plotId, points, ranges, yKey, yKeys = [yKey] } = shape;
@@ -121,7 +124,7 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
     setHighlight,
     showSelection(rows) {
       const visible = combineRowMasks(rows, view.evaluate().activeMask, 'intersect');
-      plot.update({ selectedSourceIndices: rowMaskToIndices(visible) });
+      plot.update(defineRows({}, 'selectedSourceIndices', new RowList(visible, rowCount)));
     },
     view,
   });

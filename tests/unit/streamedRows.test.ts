@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 
 import type { HistogramColumns, HistogramPlotSpec } from '../../packages/m-charts/src/m-histogram/core/index.ts';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
-import { NumberBinRows, NumberRows } from '../../packages/m-charts/src/m-histogram/core/binRows.ts';
-import { createTypescriptKernel, findBin, RowPasses } from '../../packages/m-charts/src/m-histogram/core/rowPasses.ts';
-import { createWasmKernel } from '../../packages/m-charts/src/m-histogram/core/wasmRowKernel.ts';
+import { hasRow as isMarked } from '../../packages/m-charts/src/m-histogram/core/binCounts.ts';
+import { findBin, type BinGrid } from '../../packages/m-charts/src/m-histogram/core/binGrid.ts';
+import { BinRows } from '../../packages/m-charts/src/m-histogram/core/binRows.ts';
+import { encodeColors, type EncodedColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.ts';
 import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
 import { ParallelStreamStorage } from '../../packages/m-charts/src/m-parallel-webgpu/adapters/streamStorage.ts';
 import type { ParallelWebgpuStreamBatch } from '../../packages/m-charts/src/m-parallel-webgpu/index.ts';
@@ -13,7 +14,6 @@ import { KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/kept
 import { CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
 import { GrowingColumn, PartList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
-import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
 let seed = 5;
 const random = () => {
@@ -204,45 +204,72 @@ for (const colorCount of colorCounts) {
   }
 }
 
-// A stream that is zoomed at the same time puts its rows in order part by part. Views count them and the rest like all rows.
-for (const createKernel of [createTypescriptKernel, createWasmKernel]) {
-  const passes = new RowPasses(createKernel());
-  const count = 500_000;
-  const values = Float32Array.from({ length: count }, (_, row) => (random() < 0.01 ? NaN : random() < 0.01 ? 0.5 : random() * (row < 200_000 ? 1 : 1.5)));
-  const colors = [null, { codes: null, palette: Uint32Array.of(5) }, { codes: Uint8Array.from(values, () => random() * 3), palette: Uint32Array.of(1, 2, 3) }];
-  const mask = Uint32Array.from({ length: Math.ceil(count / 32) }, () => random() * 2 ** 32);
-  let rows = new NumberRows(values.subarray(0, 1000), () => passes);
-  let work = rows.prepareParts();
-  let mostParts = 0;
-  for (let length = 1000, step = 0; length < count; step += 1) {
-    length = Math.min(count, length + Math.floor(random() * 20_000));
-    rows = rows.extend(values.subarray(0, length), () => passes);
-    // Some orders are only ready after the next rows are there.
-    for (let slice = 0; slice < 4; slice += 1) if (work.next().done) work = rows.prepareParts();
-    const min = random() * 0.7;
-    const max = min + random() * 0.7;
-    const size = [0.01, 0.1, 0.037][step % 3]!;
-    const firstBin = Math.floor(min / size);
-    const grid = { binCount: Math.floor(max / size) - firstBin + 1, firstBin, last: max, max, min, origin: 0, size };
-    const visible = step % 7 === 6 ? mask : null;
-    const color = colors[step % 3]!;
-    mostParts = Math.max(mostParts, rows.getParts(visible, color).length);
-    const label = `${length} rows, step ${step}`;
-    const fresh = () => new NumberBinRows(new NumberRows(values.slice(0, length), () => passes), grid);
-    assert.deepEqual(new NumberBinRows(rows, grid).count(visible, color), fresh().count(visible, color), label);
-    assert.deepEqual(new NumberBinRows(rows, grid).countMarked(mask), fresh().countMarked(mask), label);
-    const expected = new Uint32Array(grid.binCount);
-    for (let row = 0; row < length; row += 1) {
-      const value = values[row]!;
-      const bin = value >= min && value <= max ? findBin(grid, value) : -1;
-      if (bin >= 0) expected[bin]! += 1;
+// Bins go on from the counts of the first rows, also with hidden, marked and colored rows, until another view needs new bins.
+for (const usesKernels of [true, false]) {
+  const count = usesKernels ? 400_000 : 60_000;
+  const values = Float32Array.from({ length: count }, (_, row) => (random() < 0.01 ? NaN : random() < 0.01 ? 0.5 : random() * (row < count / 2 ? 1 : 1.5)));
+  // Later rows have colors that earlier ones do not have.
+  const colors = Uint32Array.from({ length: count }, (_, row) => Math.floor(random() * Math.min(300, 1 + row / count * 400)));
+  const [allShown, allMarked] = [0, 1].map(() => Uint32Array.from({ length: Math.ceil(count / 32) }, () => random() * 2 ** 32)) as [Uint32Array, Uint32Array];
+  /** The bits of the first rows. */
+  const cut = (mask: Uint32Array, length: number): Uint32Array => {
+    const words = mask.slice(0, Math.ceil(length / 32));
+    if (length % 32 > 0) words[words.length - 1]! &= 2 ** (length % 32) - 1;
+    return words;
+  };
+  const means = { usesKernels };
+  for (const has of [{}, { mask: true }, { marks: true }, { colors: true }, { colors: true, marks: true, mask: true }] as { colors?: true; marks?: true; mask?: true }[]) {
+    let earlier: { colors: EncodedColors | null; marks: Uint32Array | null; mask: Uint32Array | null; rows: BinRows } | null = null;
+    let grid!: BinGrid;
+    let followed = 0;
+    for (let length = 1000, step = 0; length < count; step += 1) {
+      length = Math.min(count, length + 1 + Math.floor(random() * count / 20));
+      if (step % 8 === 0) {
+        const min = random() * 0.7;
+        const max = min + random() * 0.7;
+        const size = [0.01, 0.1, 0.037][step / 8 % 3]!;
+        const firstBin = Math.floor(min / size);
+        grid = { binCount: Math.floor(max / size) - firstBin + 1, firstBin, last: max, max, min, origin: 0, size };
+      }
+      const next = {
+        colors: has.colors ? encodeColors(length, (start, target) => target.set(colors.subarray(start, start + target.length)), earlier?.colors ?? undefined) : null,
+        marks: has.marks ? cut(allMarked, length) : null, mask: has.mask ? cut(allShown, length) : null,
+        rows: new BinRows(values.subarray(0, length), grid, means),
+      };
+      const { marks, mask, rows } = next;
+      if (earlier !== null) {
+        if (marks) markAppended(marks, earlier.marks!);
+        if (mask) markAppended(mask, earlier.mask!);
+        if (step % 8 > 0) rows.extend(earlier.rows);
+      }
+      if (rows.countOpenRows(next) < length) followed += 1;
+      const { counts, dropped, marked, stacks } = rows.count(next).read();
+      const expected = { counts: new Array<number>(grid.binCount).fill(0), dropped: 0, marked: new Array<number>(grid.binCount).fill(0) };
+      const firsts = Array.from({ length: grid.binCount }, () => new Map<number, { count: number; row: number; value: number }>());
+      for (let row = 0; row < length; row += 1) {
+        const value = values[row]!;
+        if (mask && !isMarked(mask, row) || !(value >= grid.min && value <= grid.max)) continue;
+        const bin = findBin(grid, value);
+        if (bin < 0) {
+          expected.dropped += 1;
+          continue;
+        }
+        expected.counts[bin]! += 1;
+        if (marks && isMarked(marks, row)) expected.marked[bin]! += 1;
+        const known = firsts[bin]!.get(colors[row]!);
+        if (known === undefined) firsts[bin]!.set(colors[row]!, { count: 1, row, value });
+        else Object.assign(known, { count: known.count + 1, ...(value < known.value && { row, value }) });
+      }
+      const label = `${Object.keys(has).join()}, ${length} rows, step ${step}, with kernels: ${usesKernels}`;
+      assert.deepEqual({ counts: [...counts], dropped, marked: marked && [...marked] }, { ...expected, marked: has.marks ? expected.marked : null }, label);
+      if (has.colors) {
+        assert.deepEqual(stacks!.map((stack) => stack.map(({ color, count }) => [color, count])), firsts.map((bin) =>
+          [...bin].sort(([, left], [, right]) => left.value - right.value || left.row - right.row).map(([color, { count }]) => [color, count])), label);
+      }
+      earlier = next;
     }
-    assert.deepEqual([...new NumberBinRows(rows, grid).count(null, null).counts], [...expected], label);
+    assert.ok(followed > 10, `${followed} counts have followed the stream`);
   }
-  assert.ok(mostParts > 1 && mostParts < 6, `${mostParts} parts`);
-  // The end of the stream needs all rows in order.
-  runNow(rows.prepare());
-  assert.ok(rows.hasOrder());
 }
 
 console.log('Streamed row tests passed');

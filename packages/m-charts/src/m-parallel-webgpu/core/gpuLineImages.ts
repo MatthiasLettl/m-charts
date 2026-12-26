@@ -711,6 +711,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     for (let from = 0; from < bits.length; from += MASK_UPLOAD_WORDS) {
       this.device.queue.writeBuffer(buffer, from * 4, bits.subarray(from, from + MASK_UPLOAD_WORDS) as Uint32Array<ArrayBuffer>);
     }
+    this.pages!.uploadBytes += bits.byteLength;
     this.gpuBytes += buffer.size;
     this.masks.push({ bits, buffer, version });
     // The next brush needs the masks from before.

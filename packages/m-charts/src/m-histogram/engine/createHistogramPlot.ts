@@ -17,7 +17,7 @@ export function createHistogramPlot(
   const binding = prepareHistogramBinding(options);
   // Without a choice, named bin sizes hold for all subplots of a parameter, as they always did here.
   const aggregationProvider = options.aggregationBackend === undefined
-    ? new AutoHistogramAggregationProvider('typescript', 'parameter')
+    ? new AutoHistogramAggregationProvider('typescript', 'parameter', true)
     : new AutoHistogramAggregationProvider(options.aggregationBackend);
   let renderer: HistogramWebglRenderer | undefined;
   const plot = createHistogramEngine(hostElement, { ...options, ...binding?.initial }, {

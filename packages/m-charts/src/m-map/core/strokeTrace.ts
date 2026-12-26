@@ -1,7 +1,8 @@
 import {
-  EARTH_RADIUS_METERS, encodePositions, latToRowUnits, lonToUnits, movePosition, packPoles, unitsToLat, unitsToLon, unpackPoles, WORLD_UNITS,
+  EARTH_RADIUS_METERS, latToRowUnits, lonToUnits, movePosition, packPoles, unitsToLat, unitsToLon, unpackPoles, WORLD_UNITS,
   type MapPositions,
 } from './mercator.js';
+import { encodePositions } from './positions.js';
 import { DEFAULT_MAP_RAY_LENGTH_METERS } from './spec.js';
 import type { MapColumns, MapPosition, MapRayLayer, MapSegmentLayer } from './types.js';
 

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 
 import {
-  createAllTest, createAnyTest, createBlockReader, createColumnZones, createNotTest, createRangeTest, createShapeSearch,
+  createAllTest, createAnyTest, createBlockReader, createColumnZones, createNotTest, createRangeTest, createShapeSearch, hasDifferentBlocks,
   measureColumn, runBlocks, type BlockTest,
 } from '../../packages/m-charts/src/client-data-view/core/columnScan.ts';
 import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH } from '../../packages/m-charts/src/client-data-view/core/polygonGrid.ts';
 import { countRowMask, createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import {
-  createKernelZones, createRowPacker, createRowRunner, hasRowKernels, KERNEL_ROWS, type KernelNumbers, type RowKernel,
+  createKernelZones, createRowCounter, createRowPacker, createRowPainter, createRowRunner, hasRowKernels, KERNEL_ROWS, type KernelNumbers, type RowKernel,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 let seed = 11;
@@ -69,6 +69,85 @@ for (const Type of types) {
     }), `${Type.name} members`);
   }
 }
+
+// Values are counted in the same cells as in a plain loop, with equal and other steps between the cells, and next to their starts.
+for (const Type of types) {
+  const round = Type === Float32Array ? Math.fround : Number;
+  const count = KERNEL_ROWS + 4099;
+  const scale = Type === Float32Array || Type === Float64Array ? 1 : 100;
+  for (const [low, step, cellCount] of [
+    [0, 0.1, 64], [0, 1, 7], [-0.3, 1 / 3, 300], [-1e6, 0.5, 40], [5, 3, 1], [-20, 7.7, 900], [1e5 + 0.1, 1 / 64, 200], [0, 0.1, 2],
+  ] as const) {
+    for (const isRegular of [true, false]) {
+      const starts = Float64Array.from([...new Set(Array.from({ length: cellCount + 1 }, (_, index) =>
+        round((low + (isRegular ? index : index + random() * 0.9 * (index % 3)) * step) * scale)))].sort((a, b) => a - b));
+      if (starts.length < 2) continue;
+      const near = (row: number) => {
+        const start = starts[Math.floor(random() * starts.length)]!;
+        return row % 4 === 0 ? start : row % 4 === 1 ? start + (random() - 0.5) * 2 ** -22 * Math.abs(start) : start + (random() - 0.5) * step * scale * 3;
+      };
+      const values: KernelNumbers = Type.from({ length: count }, (_, row) => random() < 0.05 ? pick(special) : near(row));
+      const codes = Uint8Array.from({ length: count }, () => random() * 5);
+      const [shown, marks] = [0.7, 0.2].map((share) => createRowMask(Array.from({ length: count }, (_, row) => row).filter((row) => row > 500 && random() < share), count));
+      const hasRow = (mask: Uint32Array, row: number) => (mask[row >>> 5]! >>> (row & 31) & 1) === 1;
+      const findCell = (value: number) => {
+        const next = starts.findIndex((start) => !(value >= start));
+        return next < 0 || Number.isNaN(value) ? 0 : next;
+      };
+      const cells = Array.from(values, findCell);
+      const from = 32 * 3;
+      const expected = {
+        classCounts: new Uint32Array(starts.length * 5), counts: new Uint32Array(starts.length),
+        firstRows: new Uint32Array(starts.length * 5), firstValues: new Float64Array(starts.length * 5).fill(Infinity), marked: new Uint32Array(starts.length),
+      };
+      const painted = Uint32Array.from({ length: count }, () => 77);
+      for (let row = from; row < count; row += 1) {
+        const cell = cells[row]!;
+        const place = cell * 5 + codes[row]!;
+        if (hasRow(shown, row)) painted[row] = cell + 1000;
+        if (cell === 0 || !hasRow(shown, row)) continue;
+        expected.counts[cell]! += 1;
+        expected.classCounts[place]! += 1;
+        if (hasRow(marks, row)) expected.marked[cell]! += 1;
+        if (values[row]! < expected.firstValues[place]!) {
+          expected.firstValues[place] = values[row]!;
+          expected.firstRows[place] = row;
+        }
+      }
+      const name = `${Type.name} from ${low} by ${step}, ${isRegular}`;
+      const input = { cells: { starts, values }, marked: { mask: marks, op: 'mask' }, rows: { mask: shown, op: 'mask' } } as const;
+      const counter = createRowCounter(input);
+      assert.ok(counter, name);
+      // Two runs start from zero each.
+      counter.count(0, count);
+      const result = counter.count(from, count);
+      assert.deepEqual([result.counts, result.marked, result.firstRows.length], [expected.counts, expected.marked, 0], name);
+      const palette = Uint32Array.from({ length: 256 }, (_, code) => code);
+      const classes = { base: 0, count: 5, paints: [{ op: 'codes', palette, rows: { op: 'all' }, values: codes }] } as const;
+      const colored = createRowCounter({ ...input, classes })!.count(from, count);
+      assert.deepEqual([colored.counts, colored.marked], [expected.classCounts, expected.marked], name);
+      assert.deepEqual(colored.firstValues.subarray(5), expected.firstValues.subarray(5), name);
+      colored.counts.forEach((classCount, place) => { if (classCount > 0) assert.equal(colored.firstRows[place], expected.firstRows[place], name); });
+      const out = new Uint32Array(count).fill(77);
+      createRowPainter({ base: 77, paints: [{ cells: input.cells, first: 1000, op: 'cells', rows: input.rows }] })!.paint(from, count, out);
+      assert.deepEqual(out, painted, name);
+    }
+  }
+}
+// Colors of the last work do not count for the rows after the last one.
+{
+  createRowPainter({ base: 0xffff_fff0, paints: [] })!.paint(0, KERNEL_ROWS, new Uint32Array(KERNEL_ROWS));
+  const paints = [{ op: 'codes', palette: Uint32Array.of(0, 1), rows: { op: 'all' }, values: Uint8Array.of(0, 1, 1) }] as const;
+  const cells = { starts: Float64Array.of(0, 1, 2), values: Float32Array.of(0.5, 0.25, 1) };
+  assert.deepEqual(createRowCounter({ cells, classes: { base: 0, count: 2, paints }, rows: { op: 'all' } })!.count(0, 3).counts, Uint32Array.of(0, 0, 1, 1, 0, 1));
+}
+// Far too many starts next to each other need the slower way.
+assert.equal(createRowCounter({
+  cells: { starts: Float64Array.from({ length: 100 }, (_, index) => index < 99 ? index * 1e-9 : 1e9), values: new Float64Array(1) }, rows: { op: 'all' },
+}) === null, false);
+assert.equal(createRowCounter({
+  cells: { starts: Float64Array.of(-1e9, ...Array.from({ length: 99 }, (_, index) => index * 1e-9), 1e9, 2e9), values: new Float64Array(1) }, rows: { op: 'all' },
+}), null);
 
 // Codes, 64-bit times, masks and every combination of them.
 {
@@ -155,6 +234,18 @@ for (const Type of [Float32Array, Float64Array, Int16Array]) {
       assert.equal(search.candidateCount, countRowMask(mark(count, hasX)));
     }
   }
+}
+
+// Zones only pay off where the blocks of a column differ.
+{
+  const count = 200_000;
+  const create = (find: (row: number) => number) => createBlockReader(Float64Array.from({ length: count }, (_, row) => find(row)));
+  const mixed = Array.from({ length: count }, random);
+  const columns: [boolean, (row: number) => number][] = [
+    [false, (row) => mixed[row]!], [false, (row) => mixed[row]! + mixed[count - 1 - row]! + mixed[row ^ 1]!], [true, (row) => row], [true, () => 5], [true, () => Number.NaN],
+    [true, (row) => mixed[row]! + Math.floor(row / 20_000)], [true, (row) => row < count / 2 ? mixed[row]! : Number.NaN],
+  ];
+  for (const [isUseful, find] of columns) assert.equal(hasDifferentBlocks(count, create(find)), isUseful, String(find));
 }
 
 // Tests with a kernel and the loops behind them agree, with and without zones.

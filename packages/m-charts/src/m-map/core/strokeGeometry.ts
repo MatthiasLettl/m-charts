@@ -19,20 +19,24 @@ export class StrokeProjection {
     this.pieceUnits = camera.globeness > 0 ? getPieceUnits(camera.radiusPx) : Infinity;
   }
 
-  /** Calls `visit` for every visible piece from a row to the next one of its path, or to its end. Stops when it returns true. */
-  visitPieces({ altitude, endAltitude, ends, layer, order: { positions } }: LayerData, row: number, next: number, visit: () => boolean): boolean {
+  /** Calls `visit` for every visible piece of a row to its end. Stops when it returns true. */
+  visitStroke({ altitude, endAltitude, ends, layer, order: { positions } }: LayerData, row: number, visit: () => boolean): boolean {
+    const [x, y] = [positions.x[row]!, positions.y[row]!];
+    if (layer.type === 'ray') this.trace.setRay(layer as MapRayLayer, this.columns, row, positions, ends!, this.pieceUnits);
+    else this.trace.setLine(x, y, ends!.x[row]!, ends!.y[row]!, this.pieceUnits);
+    return this.visitTrace(x, y, toAltitude(altitude, row), toAltitude(endAltitude, row), visit);
+  }
+
+  /** The same for the way between two rows of a path. */
+  visitWay(x: number, y: number, altitude: number, endX: number, endY: number, endAltitude: number, visit: () => boolean): boolean {
+    this.trace.setLine(x, y, endX, endY, this.pieceUnits);
+    return this.visitTrace(x, y, altitude, endAltitude, visit);
+  }
+
+  private visitTrace(x: number, y: number, from: number, to: number, visit: () => boolean): boolean {
     const { camera, trace } = this;
-    if (ends !== undefined && layer.type === 'ray') {
-      trace.setRay(layer as MapRayLayer, this.columns, row, positions, ends, this.pieceUnits);
-    } else if (ends !== undefined) {
-      trace.setLine(positions.x[row]!, positions.y[row]!, ends.x[row]!, ends.y[row]!, this.pieceUnits);
-    } else {
-      trace.setLine(positions.x[row]!, positions.y[row]!, positions.x[next]!, positions.y[next]!, this.pieceUnits);
-    }
-    const startX = ((positions.x[row]! - camera.originX) | 0) + this.copy * WORLD_UNITS;
-    const startY = positions.y[row]! - camera.originY;
-    const from = toAltitude(altitude, row);
-    const to = ends === undefined ? toAltitude(altitude, next) : toAltitude(endAltitude, row);
+    const startX = ((x - camera.originX) | 0) + this.copy * WORLD_UNITS;
+    const startY = y - camera.originY;
     const pieces = trace.count - 1;
     for (let index = 0; index < pieces; index += 1) {
       const isVisible = this.project(

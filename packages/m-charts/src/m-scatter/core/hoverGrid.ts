@@ -1,7 +1,9 @@
-import { runInSlices, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { isNumberArray } from '../../client-data-view/core/columnScan.js';
+import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
+import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { BLOCK_ROWS, createRowBlock, type RowBlock } from './rowBlocks.js';
 import { getXRevision } from './xOrder.js';
-import type { FastScatterHoverGridIndex, FastScatterPointColumns } from './types.js';
+import type { FastScatterHoverGridIndex, FastScatterPointColumns, FastScatterRange } from './types.js';
 
 type GridColumns = Pick<FastScatterPointColumns, 'x'>;
 
@@ -12,6 +14,16 @@ const SAMPLE_ROWS = 16_384;
 const OUTLIER_SHARE = 0.005;
 /** A grid is renewed once this share of the rows is newer. */
 const MAX_NEW_SHARE = 0.25;
+/** A kernel looks through this many rows in about a millisecond. */
+const STEP_ROWS = 2 ** 21;
+/** Up to here it finds the rows near the pointer again for every hover. */
+const MAX_DIRECT_ROWS = 4 * STEP_ROWS;
+
+/** What is close enough to the pointer. */
+export interface HoverBox {
+  readonly x: FastScatterRange;
+  readonly y: FastScatterRange;
+}
 
 /** A grid over the first `rows` rows. Later ones came with a stream. */
 export interface HoverGrid {
@@ -19,9 +31,19 @@ export interface HoverGrid {
   readonly rows: number;
 }
 
+/** The rows of a box until `end`. Later ones came with a stream. */
+interface NearRows {
+  readonly box: HoverBox;
+  readonly end: number;
+  readonly rows: readonly number[];
+}
+
 interface Entry {
   building: Promise<void> | null;
   current: HoverGrid | null;
+  /** The rows of the last place that was hovered before the grid was there. */
+  near: NearRows | null;
+  wanted?: HoverBox;
 }
 
 /** Grids by the values of Y, and by X until its values change. */
@@ -38,12 +60,98 @@ export function prepareHoverGrid(columns: GridColumns, yValues: ArrayLike<number
   return current === null ? building : null;
 }
 
-function requestGrid(columns: GridColumns, yValues: ArrayLike<number>, yKey: string): Entry {
+/**
+ * Null when a hover over this box is fast. Otherwise a kernel finds the rows of the box first,
+ * and then the grid is built for the next ones.
+ */
+export function prepareHoverRows(columns: GridColumns, yValues: ArrayLike<number>, yKey: string, box: HoverBox): Promise<void> | null {
+  const entry = getEntry(columns, yValues);
+  if (entry.current !== null || contains(entry.near?.box, box)) return null;
+  const work = findRowsInBox(columns.x, yValues, box, 0, columns.x.length);
+  if (work === null) return prepareHoverGrid(columns, yValues, yKey);
+  const revision = getXRevision(columns.x);
+  entry.wanted = box;
+  return runInSlices(work, () => entry.wanted === box && getXRevision(columns.x) === revision).then((rows) => {
+    if (rows !== null) entry.near = { box, end: columns.x.length, rows };
+    requestGrid(columns, yValues, yKey);
+  });
+}
+
+/** Rows that `prepareHoverRows` found for this box or a larger one. */
+export function getHoverRows(columns: GridColumns, yValues: ArrayLike<number>, box: HoverBox): NearRows | null {
+  const { near } = getEntry(columns, yValues);
+  return contains(near?.box, box) ? near : null;
+}
+
+function contains(outer: HoverBox | undefined, inner: HoverBox): boolean {
+  return outer !== undefined && (['x', 'y'] as const).every((axis) => outer[axis].min <= inner[axis].min && outer[axis].max >= inner[axis].max);
+}
+
+/** Visits the rows inside of a box, without an index. */
+export function visitRowsInBox(
+  x: FastScatterPointColumns['x'], yValues: ArrayLike<number>, box: HoverBox, from: number, to: number, visit: (row: number) => void,
+): void {
+  if (from >= to) return;
+  const work = findRowsInBox(x, yValues, box, from, to);
+  if (work !== null) {
+    for (const row of runNow(work)) visit(row);
+    return;
+  }
+  const block = createRowBlock({ x }, yValues);
+  for (let start = from; start < to; start += BLOCK_ROWS) {
+    const end = Math.min(to, start + BLOCK_ROWS);
+    block.read(start, end);
+    for (let index = 0; index < end - start; index += 1) {
+      const xValue = block.x[index]!;
+      if (!(xValue >= box.x.min && xValue <= box.x.max)) continue;
+      const yValue = block.y[index]!;
+      if (yValue >= box.y.min && yValue <= box.y.max) visit(start + index);
+    }
+  }
+}
+
+/** Whether a kernel finds the rows of a box fast enough to do it for every hover. */
+export function canSearchDirectly(x: ArrayLike<number>, yValues: ArrayLike<number>, rowCount: number): boolean {
+  return rowCount <= MAX_DIRECT_ROWS && findRowsInBox(x, yValues, { x: { max: 0, min: 0 }, y: { max: 0, min: 0 } }, 0, 0) !== null;
+}
+
+/** Null when no kernel can do it. */
+function findRowsInBox(
+  x: ArrayLike<number>, yValues: ArrayLike<number>, box: HoverBox, from: number, to: number,
+): RowWork<number[]> | null {
+  if (!isNumberArray(x) || !isNumberArray(yValues)) return null;
+  const runner = createRowRunner({ args: [{ ...box.x, op: 'range', values: x }, { ...box.y, op: 'range', values: yValues }], op: 'and' });
+  if (runner === null) return null;
+  return function* findRows() {
+    const rows: number[] = [];
+    const marks = new Uint32Array(Math.ceil(to / 32));
+    for (let start = from - from % 32; start < to; start += STEP_ROWS) {
+      const end = Math.min(to, start + STEP_ROWS);
+      if (runner.run(start, end, marks).markedCount > 0) {
+        for (let index = start >>> 5; index * 32 < end; index += 1) {
+          for (let word = marks[index]!; word !== 0; word &= word - 1) {
+            const row = index * 32 + 31 - Math.clz32(word & -word);
+            if (row >= from) rows.push(row);
+          }
+        }
+      }
+      yield;
+    }
+    return rows;
+  }();
+}
+
+function getEntry(columns: GridColumns, yValues: ArrayLike<number>): Entry {
   const revision = getXRevision(columns.x);
   let byY = entries.get(revision);
   if (byY === undefined) entries.set(revision, byY = new WeakMap());
   let entry = byY.get(yValues);
-  if (entry === undefined) byY.set(yValues, entry = { building: null, current: null });
+  if (entry === undefined) byY.set(yValues, entry = { building: null, current: null, near: null });
+  return entry;
+}
+
+function requestGrid(columns: GridColumns, yValues: ArrayLike<number>, yKey: string): Entry {
+  const entry = getEntry(columns, yValues);
   const rows = columns.x.length;
   if (entry.building === null && (entry.current === null || rows - entry.current.rows > rows * MAX_NEW_SHARE)) {
     entry.building = build(entry, columns, yValues, yKey);
@@ -69,7 +177,9 @@ async function build(entry: Entry, columns: GridColumns, yValues: ArrayLike<numb
   const revision = getXRevision(columns.x);
   const grid = await runInSlices(createHoverGrid(columns, yValues, yKey), () => getXRevision(columns.x) === revision);
   entry.building = null;
-  if (grid !== null) entry.current = { grid, rows: columns.x.length };
+  if (grid === null) return;
+  entry.current = { grid, rows: columns.x.length };
+  entry.near = null;
 }
 
 /** Lists the rows of every cell of a grid. */

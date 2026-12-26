@@ -8,6 +8,7 @@ import {
   type HistogramRendererRenderMetrics,
   type HistogramRendererUpdate,
 } from '../../m-histogram/core/index.js';
+import { isEstimate } from '../../m-histogram/core/aggregation.js';
 import type { HistogramRendererLike } from '../../m-histogram/engine/index.js';
 import {
   WebgpuTimestampProfiler,
@@ -39,6 +40,8 @@ interface GpuResources {
 
 export class HistogramWebgpuRenderer implements HistogramRendererLike {
   readonly interactive: Promise<void>;
+  /** @internal Gets the device as soon as the first picture is there, and null when it is lost. */
+  onDevice?: (context: LeasedWebgpuContext | null) => void;
   readonly ready: Promise<void>;
   private buffersDirty = true;
   private context: LeasedWebgpuContext | null = null;
@@ -123,7 +126,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     if (update.devicePixelRatio !== undefined) {
       this.devicePixelRatio = normalizeDpr(update.devicePixelRatio);
     }
-    if (aggregationChanged) this.emitAggregationMetrics(this.options.aggregation);
+    if (aggregationChanged && !isEstimate(this.options.aggregation)) this.emitAggregationMetrics(this.options.aggregation);
     this.buffersDirty ||= dirty;
   }
 
@@ -205,6 +208,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.onDevice?.(null);
     this.destroyGpuResources();
     this.gpuTimer?.dispose();
     this.gpuTimer = null;
@@ -257,7 +261,9 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     });
     this.render();
     await waitForGpuWork(context.device.queue);
-    if (!this.disposed) this.resolveInteractive();
+    if (this.disposed) return;
+    this.resolveInteractive();
+    this.onDevice?.(context);
   }
 
   private handleDeviceLost(
@@ -267,6 +273,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     sharedGpu: HistogramWebgpuRendererOptions['sharedGpu'],
   ): void {
     if (this.disposed) return;
+    this.onDevice?.(null);
     this.destroyGpuResources();
     this.gpuTimer?.dispose();
     this.gpuTimer = null;

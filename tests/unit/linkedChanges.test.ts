@@ -2,10 +2,8 @@ import assert from 'node:assert/strict';
 
 import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
 import { getRowMaskChange } from '../../packages/m-charts/src/client-data-view/core/rowMaskChange.js';
-import { CategoryBinRows, NumberBinRows, NumberRows } from '../../packages/m-charts/src/m-histogram/core/binRows.js';
-import {
-  createTypescriptKernel, RowPasses, type NumberColumn, type RowColors,
-} from '../../packages/m-charts/src/m-histogram/core/rowPasses.js';
+import { BinRows, createCategoryGrid, type CountedBins } from '../../packages/m-charts/src/m-histogram/core/binRows.js';
+import { encodeColors, type RowColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.js';
 import { boundParallelBuffers, KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.js';
 import { createLineCounter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.js';
 import { countActiveRows, CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.js';
@@ -63,34 +61,35 @@ function* brush(steps: number): Generator<RowMask> {
 
 // Bars, also with colors, whose order in a bar follows the first row of each.
 {
-  const passes = new RowPasses(createTypescriptKernel());
-  const encode = (count: number): RowColors => ({
-    codes: Uint8Array.from(createRows((row) => random() < 0.9 ? row % Math.min(3, count) : random() * count)),
-    palette: Uint32Array.from({ length: count }, (_, color) => color * 7 + 1),
-  });
-  const colorings: (RowColors | null)[] = [null, { codes: null, palette: Uint32Array.of(5) }, encode(4), encode(60)];
+  const encode = (count: number): RowColors => encodeColors(rowCount, (start, target) => target.forEach((_, index) => {
+    target[index] = (random() < 0.9 ? (start + index) % Math.min(3, count) : Math.floor(random() * count)) * 7 + 1;
+  }))!;
+  const colorings: (RowColors | null)[] = [null, encode(1), encode(4), encode(60)];
   const categories = Uint16Array.from(createRows(() => random() * 9));
-  const createBins: Record<string, (column: NumberColumn) => CategoryBinRows | NumberBinRows> = {
-    categories: () => new CategoryBinRows(categories, 7, () => passes),
-    numbers: (column) => new NumberBinRows(new NumberRows(column, () => passes), {
+  const createBins: Record<string, (usesKernels: boolean) => BinRows> = {
+    categories: (usesKernels) => new BinRows(categories, createCategoryGrid(7), { usesKernels }),
+    numbers: (usesKernels) => new BinRows(values, {
       binCount: 23, firstBin: 4, last: 74.3, max: 74.3, min: 12.7, origin: 0, size: 2.7,
-    }),
+    }, { usesKernels }),
   };
   for (const [name, create] of Object.entries(createBins)) {
     for (const colors of colorings) {
-      const followed = create(values);
-      let before: ReturnType<typeof followed.count> | null = null;
+      const followed = create(true);
+      let before: CountedBins | null = null;
       let copy = '';
+      let marks: RowMask | null = null;
       for (const mask of brush(45)) {
         const label = `${name} with ${colors?.palette.length ?? 0} colors`;
-        const counted = followed.count(mask, colors);
-        const fresh = create(values);
-        assert.deepEqual(counted, fresh.count(mask, colors), label);
-        assert.deepEqual(followed.countMarked(mask), fresh.countMarked(mask), label);
+        if (marks !== null) marks = combineRowMasks(marks, mask, 'intersect');
+        const counted = followed.count({ colors, marks, mask }).read();
+        assert.deepEqual(counted, create(false).count({ colors, marks, mask }).read(), label);
         // Results that somebody has already must not change.
         if (before !== null) assert.equal(JSON.stringify(before), copy);
         before = counted;
         copy = JSON.stringify(counted);
+        // The marks can also change on their own.
+        marks = random() < 0.2 ? null : random() < 0.5 ? mask : marks;
+        assert.deepEqual(followed.count({ colors, marks, mask }).read(), create(false).count({ colors, marks, mask }).read(), label);
       }
     }
   }

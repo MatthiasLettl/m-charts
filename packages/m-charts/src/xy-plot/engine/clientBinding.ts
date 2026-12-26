@@ -1,5 +1,6 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
-import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import { getVisibleLinkedRowList } from '../../client-data-view/core/linkAdapter.js';
+import { defineRows, extendWithRows } from '../../client-data-view/core/rowList.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { boundColumns, retainColumnIndexes } from '../core/columnCache.js';
 import type { XyClientViewBinding, XyClientViewEvaluation } from '../core/clientView.js';
@@ -49,24 +50,28 @@ export function bindClientView<Options extends XyEngineOptions, Plot extends XyP
       const update = plot.update.bind(plot);
       const refresh = (mutable: Partial<XyEngineOptions> = {}) => {
         evaluation = evaluateBound();
-        update({
-          ...(highlight === null ? {} : {
-            selectedSourceIndices: getVisibleLinkedRows(highlight, evaluation.activeMask),
-          }),
-          ...mutable,
-          columns: evaluation.interactionColumns,
-          ...getDerivedOptions?.(evaluation, options),
-        });
+        const linked = highlight === null ? {} :
+          defineRows({}, 'selectedSourceIndices', getVisibleLinkedRowList(highlight, evaluation.activeMask, columns.x.length));
+        update(extendWithRows(extendWithRows(linked, mutable), {
+          columns: evaluation.interactionColumns, ...getDerivedOptions?.(evaluation, options),
+        }));
         apply?.(evaluation);
       };
-      plot.update = ({ columns: next, ...mutable }: Partial<XyEngineOptions>) => {
+      plot.update = (changes: Partial<XyEngineOptions>) => {
+        const { columns: next } = changes;
+        const mutable = extendWithRows({}, changes);
+        delete mutable.columns;
         if (next !== undefined && next !== columns) {
           throw new TypeError(`${name} source columns are immutable while clientView is attached; recreate the view and plot for a new dataset.`);
         }
         const isStale = needsEvaluation(mutable as Partial<Options>, options);
-        options = { ...options, ...Object.fromEntries(Object.entries(mutable).filter(([, value]) => value !== undefined)) };
+        const known = extendWithRows({}, mutable) as Partial<Options>;
+        // A selection is no part of the view, so that nothing has to list its rows here.
+        delete known.selectedSourceIndices;
+        for (const [key, value] of Object.entries(known)) if (value === undefined) delete known[key as keyof Options];
+        options = { ...options, ...known };
         if (isStale) refresh(mutable);
-        else update({ ...mutable, ...getDerivedOptions?.(evaluation, options) });
+        else update(extendWithRows(mutable, getDerivedOptions?.(evaluation, options) ?? {}));
       };
       plot.use(() => clientView.view.on('change', () => refresh()));
       registerXyLink(plot, {

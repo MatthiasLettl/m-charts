@@ -1,10 +1,10 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { getClientViewFilterMask } from '../../client-data-view/core/controller.js';
-import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { evaluateHistogramClientView } from '../core/clientView.js';
 import { resolveHistogramRendererTheme } from '../core/renderer.js';
-import { registerHistogramLink } from './linkAdapter.js';
+import { SelectedRows } from '../core/selectedRows.js';
+import { getHistogramLinkAccess, getVisibleRows, registerHistogramLink } from './linkAdapter.js';
 import type { HistogramPlotInstance, HistogramPlotOptions } from './types.js';
 
 export function prepareHistogramBinding(options: HistogramPlotOptions) {
@@ -71,15 +71,10 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
           previous.activeMask !== evaluation.activeMask;
         const maskOnly = previousFilterMask === filterMask &&
           previous.columns.valuesByParameter === evaluation.columns.valuesByParameter;
-        update({
-          columns: evaluation.columns, spec,
-          ...(dataChanged ? {
-            hoverSourceIndex: null,
-          } : {}),
-          ...(dataChanged && highlight !== null
-            ? { selectedSourceIndices: getVisibleLinkedRows(highlight, evaluation.activeMask) }
-            : dataChanged && !maskOnly ? { selectedSourceIndices: [] } : {}),
-        });
+        getHistogramLinkAccess(plot).update({ columns: evaluation.columns, spec, ...(dataChanged && { hoverSourceIndex: null }) },
+          !dataChanged ? undefined
+            : highlight !== null ? { isRepeated: true, rows: getVisibleRows(highlight, evaluation.activeMask) }
+            : maskOnly ? undefined : { isRepeated: false, rows: SelectedRows.none });
         plot.commands.render();
       }));
       registerHistogramLink(plot, {

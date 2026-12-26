@@ -1,6 +1,6 @@
 import {
-  createLineCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting, type RowKernel,
-  type RowPacker, type RowPaint, type RowWriting,
+  createLineCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting,
+  type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 /**
@@ -98,6 +98,18 @@ export async function compareThreads(rowCount: number, rounds = 5) {
       oneThreadMs: time(() => count(oneCounter, plain)), threadsMs: time(() => count(allCounter, shared)),
     };
   }
+
+  const count = ({ codes, x, y }: typeof plain): RowCounting => ({
+    cells: { starts: Float64Array.from({ length: 65 }, (_, cell) => cell * 2 ** 18), values: x },
+    classes: { base: 0, count: 256, paints: [{ op: 'codes', palette: Uint32Array.from({ length: 256 }, (_, code) => code), rows: { op: 'all' }, values: codes }] },
+    marked: { max: 5e6, min: 0, op: 'range', values: y }, rows: { mask, op: 'mask' },
+  });
+  const [oneRowCounter, allRowCounter] = [createRowCounter(count(plain))!, createRowCounter(count(shared))!];
+  const toText = ({ counts, firstRows, firstValues, marked }: ReturnType<typeof oneRowCounter.count>) => JSON.stringify([counts, firstRows, firstValues, marked]);
+  result.count = {
+    isSame: toText(oneRowCounter.count(0, rowCount)) === toText(allRowCounter.count(0, rowCount)),
+    oneThreadMs: time(() => oneRowCounter.count(0, rowCount)), threadsMs: time(() => allRowCounter.count(0, rowCount)),
+  };
 
   const calculate = ({ x, y }: typeof plain): RowWriting => ({
     number: { numbers: [{ op: 'column', values: x }, { op: 'column', values: y }], op: 'divide' }, rows: { mask, op: 'mask' },

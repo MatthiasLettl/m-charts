@@ -1,4 +1,6 @@
+import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { createRowRunner, MIN_KERNEL_ROWS, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { withXOrder } from '../../xy-plot/core/xOrder.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import { NO_POSITION } from './lineLevels.js';
@@ -328,22 +330,23 @@ export function appendLineValues(
 function readRange(values: ArrayLike<number>, start: number, end: number): Omit<LineValues, 'values'> {
   let max = -Infinity;
   let min = Infinity;
-  // One value that is not a number makes both of them NaN.
+  let isComplete = true;
+  const runner = end - start >= MIN_KERNEL_ROWS && isNumberArray(values)
+    ? createRowRunner({ arg: { op: 'all' }, op: 'measure', values: values.subarray(start, end) }) : null;
+  if (runner !== null) {
+    const [range] = runner.run(0, end - start).ranges;
+    return { isComplete: range!.finiteCount === end - start, max: range!.max, min: range!.min };
+  }
   for (let position = start; position < end; position += 1) {
     const value = values[position]!;
-    max = Math.max(max, value);
-    min = Math.min(min, value);
+    if (!Number.isFinite(value)) {
+      isComplete = false;
+      continue;
+    }
+    if (value > max) max = value;
+    if (value < min) min = value;
   }
-  if (max - min < Infinity || start >= end) return { isComplete: true, max, min };
-  max = -Infinity;
-  min = Infinity;
-  for (let position = start; position < end; position += 1) {
-    const value = values[position]!;
-    if (!Number.isFinite(value)) continue;
-    max = Math.max(max, value);
-    min = Math.min(min, value);
-  }
-  return { isComplete: false, max, min };
+  return { isComplete, max, min };
 }
 
 /** One bit per position from `start` whose row is part of the mask and has a value. Null when all of them have one. */
@@ -352,6 +355,12 @@ export function createActiveBits(
 ): Uint32Array | null {
   if (mask === undefined && isComplete) return null;
   const bits = new Uint32Array(rowMaskLength(end - start));
+  if (start === 0 && end >= MIN_KERNEL_ROWS && isNumberArray(values)) {
+    const rows: RowKernel[] = mask === undefined ? [] : [{ mask: order === null ? mask : gatherBits(mask, order, end), op: 'mask' }];
+    if (!isComplete) rows.push({ max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values });
+    const result = createRowRunner({ args: rows, op: 'and' })?.run(0, end, bits);
+    if (result !== undefined) return result.markedCount === end ? null : bits;
+  }
   let hasGaps = false;
   for (let word = 0; word < bits.length; word += 1) {
     const first = start + word * 32;
@@ -372,6 +381,20 @@ export function createActiveBits(
     if ((own | (last - first === 32 ? 0 : -1 << (last - first))) !== -1) hasGaps = true;
   }
   return hasGaps ? bits : null;
+}
+
+/** The bits of the rows at the first positions. */
+function gatherBits(mask: RowMask, order: Uint32Array, count: number): Uint32Array {
+  const bits = new Uint32Array(rowMaskLength(count));
+  for (let word = 0, position = 0; word < bits.length; word += 1) {
+    let own = 0;
+    for (let shift = 0; shift < 32 && position < count; shift += 1, position += 1) {
+      const row = order[position]!;
+      own |= (mask[row >>> 5]! >>> (row & 31) & 1) << shift;
+    }
+    bits[word] = own;
+  }
+  return bits;
 }
 
 /** First position from `start` whose X value is not below `target`. Fast when it is close to `start`. */

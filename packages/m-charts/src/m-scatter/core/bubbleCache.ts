@@ -1,4 +1,7 @@
-import { findBubblePlaces, type BubblePlaces } from './bubblePlaces.js';
+import { getRowsCount, type Rows } from '../../client-data-view/core/rowList.js';
+import { waitFor, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { getRowMaskCount } from '../../client-data-view/core/rowMask.js';
+import { filterBubblePlaces, findBubblePlaces, type BubblePlaces, type RepeatedRowFinder } from './bubblePlaces.js';
 import { canCullOnGpu, measureBubbles, type AllBubbles } from './bubbleLayer.js';
 import {
   collectBubbles, countSelectedPlaces, filterBubbles, selectBubbles,
@@ -6,6 +9,8 @@ import {
 } from './bubbles.js';
 import { SelectedRows } from './selectionBits.js';
 
+/** Asking the graphics card takes longer for fewer rows. */
+const MIN_FINDER_ROWS = 2 ** 20;
 const EVERYTHING = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE };
 
 type AllCounts = AllBubbles & BubbleCounts;
@@ -21,15 +26,19 @@ interface Entry {
 export class BubbleCache {
   private readonly entries = new Map<string, Entry>();
 
-  constructor(private readonly keepsAll = true, private readonly selectedRows = new SelectedRows()) {}
+  /** `knownPlaces` keeps the places of all rows by Y column, for the next filter. */
+  constructor(
+    private readonly keepsAll = true, private readonly selectedRows = new SelectedRows(),
+    private readonly knownPlaces?: Map<string, BubblePlaces>,
+  ) {}
 
   *collect(
-    columns: BubbleColumns, yValues: ArrayLike<number>, selected: Uint32Array | undefined, view: BubbleView,
-  ): Generator<void, { all: AllBubbles | null; bubbles: BubbleCounts; places: BubblePlaces }> {
-    const entry = this.entries.get(view.yKey) ?? { places: yield* findBubblePlaces(columns, yValues) };
+    columns: BubbleColumns, yValues: ArrayLike<number>, selected: Rows | undefined, view: BubbleView, finder?: RepeatedRowFinder,
+  ): RowWork<{ all: AllBubbles | null; bubbles: BubbleCounts; places: BubblePlaces }> {
+    const entry = this.entries.get(view.yKey) ?? { places: yield* this.findPlaces(columns, yValues, view.yKey, finder) };
     this.entries.set(view.yKey, entry);
     const { places } = entry;
-    if (selected === undefined || selected.length === 0) entry.selected = undefined;
+    if (selected === undefined || getRowsCount(selected) === 0) entry.selected = undefined;
     else {
       const { bitset } = yield* this.selectedRows.find(selected, columns);
       if (entry.selected?.selection.bits !== bitset) {
@@ -57,6 +66,21 @@ export class BubbleCache {
     }
     const bubbles = yield* filterBubbles(all, columns, yValues, view);
     return { all: (yield* canCullOnGpu(all, view.xRange, view.yRange)) ? all : null, bubbles, places };
+  }
+
+  private *findPlaces(
+    columns: BubbleColumns, yValues: ArrayLike<number>, yKey: string, finder: RepeatedRowFinder | undefined,
+  ): RowWork<BubblePlaces> {
+    const { knownPlaces } = this;
+    if (knownPlaces === undefined) return yield* findBubblePlaces(columns, yValues);
+    const { activeMask, x } = columns;
+    let all = knownPlaces.get(yKey);
+    if (all === undefined) {
+      const repeated = yield* waitFor(x.length < MIN_FINDER_ROWS ? null : finder?.(yKey, x, yValues) ?? null);
+      all = yield* findBubblePlaces({ x }, yValues, repeated);
+      knownPlaces.set(yKey, all);
+    }
+    return activeMask === undefined || getRowMaskCount(activeMask) === x.length ? all : yield* filterBubblePlaces(all, activeMask, x, yValues);
   }
 }
 

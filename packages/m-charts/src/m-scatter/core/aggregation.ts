@@ -1,10 +1,12 @@
-import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, type CountedHeatmapRows, type HeatmapColumns } from './heatmap.js';
+import { getRows } from '../../client-data-view/core/rowList.js';
+import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, type CountedHeatmapRows, type HeatmapColumns, type HeatmapCounter } from './heatmap.js';
 import { BubbleCache } from './bubbleCache.js';
+import type { RepeatedRowFinder } from './bubblePlaces.js';
 import { setAllBubbles } from './bubbleLayer.js';
 import { BubbleRows, type BubbleColumns } from './bubbles.js';
 import { SelectedRows } from './selectionBits.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
-import { runNow } from '../../plot-engine/core/rowWork.js';
+import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import type {
   FastScatterAggregationRequest,
   FastScatterAggregationSet,
@@ -80,7 +82,8 @@ export function snapshotAggregation<T extends FastScatterAggregationSet>(aggrega
 /** @internal Like {@link buildFastScatterBubbleAggregation}, with pauses and at most `limit` bubbles per subplot. */
 export function* countBubbleAggregation(
   columns: BubbleColumns, request: FastScatterBubbleAggregationRequest, limit: number, cache = new BubbleCache(false),
-): Generator<void, FastScatterBubbleAggregationSet> {
+  finder?: RepeatedRowFinder,
+): RowWork<FastScatterBubbleAggregationSet> {
   const clock = new WorkClock();
   const xRange = normalizeRange(request.xRange);
   const hoverRows = findSourceRows(columns, normalizeOptionalSourceIndex(request.hoverSourceIndex));
@@ -93,8 +96,8 @@ export function* countBubbleAggregation(
       continue;
     }
     const { all, bubbles: { keys, ...bubbles }, places } = yield* clock.measure(cache.collect(
-      columns, yValues, request.selectedSourceIndices,
-      { hoverRows, limit: Math.max(1, Math.floor(limit)), plotHeightPx, plotId, plotWidthPx, xRange, yKey, yRange },
+      columns, yValues, getRows(request, 'selectedSourceIndices'),
+      { hoverRows, limit: Math.max(1, Math.floor(limit)), plotHeightPx, plotId, plotWidthPx, xRange, yKey, yRange }, finder,
     ));
     const rows = new BubbleRows(columns, yValues, places, keys, bubbles.counts);
     const aggregation = withLazyColumns<FastScatterBubbleSubplotAggregation>(
@@ -135,7 +138,8 @@ export function buildFastScatterHeatmapAggregation(
 export function* countHeatmapAggregation(
   columns: HeatmapColumns, request: FastScatterHeatmapAggregationRequest, selectedRows = new SelectedRows(),
   countedByPlot = new Map<string, CountedHeatmapRows>(),
-): Generator<void, FastScatterHeatmapAggregationSet> {
+  counter?: HeatmapCounter,
+): RowWork<FastScatterHeatmapAggregationSet> {
   const clock = new WorkClock();
   const hoverRows = findSourceRows(columns, normalizeOptionalSourceIndex(request.hoverSourceIndex));
   const xRange = normalizeRange(request.xRange);
@@ -153,7 +157,8 @@ export function* countHeatmapAggregation(
     };
     const plotKey = JSON.stringify([subplot.plotId, subplot.yKey]);
     const { attach, counted, ...counts } = yield* clock.measure(countHeatmapRows(
-      columns, columns.y[subplot.yKey], grid, request.selectedSourceIndices, selectedRows, hoverRows, countedByPlot.get(plotKey),
+      columns, columns.y[subplot.yKey], grid, getRows(request, 'selectedSourceIndices'), selectedRows, hoverRows, countedByPlot.get(plotKey),
+      counter && ((rows) => counter(subplot.yKey, rows)),
     ));
     if (counted !== undefined) countedByPlot.set(plotKey, counted);
     const aggregation: FastScatterHeatmapSubplotAggregation = withLazyColumns<FastScatterHeatmapSubplotAggregation>({
@@ -238,13 +243,13 @@ function getLazyByteLength(result: object, keys: readonly LazyColumn[]): number 
 class WorkClock {
   workMs = 0;
 
-  *measure<T>(work: Generator<void, T>): Generator<void, T> {
+  *measure<T>(work: RowWork<T>): RowWork<T> {
     for (;;) {
       const startedAt = performance.now();
       const step = work.next();
       this.workMs += performance.now() - startedAt;
       if (step.done === true) return step.value;
-      yield;
+      yield step.value;
     }
   }
 }

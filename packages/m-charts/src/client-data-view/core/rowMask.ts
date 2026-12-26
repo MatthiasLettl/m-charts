@@ -72,6 +72,11 @@ export function getRowMaskCount(mask: RowMask): number {
   return count;
 }
 
+/** Whether this mask is known to mark all rows. Does not look at other masks. */
+export function isKnownFullRowMask(mask: RowMask, rowCount: number): boolean {
+  return counts.get(mask) === rowCount;
+}
+
 /** Remembers the count of a mask that no longer changes, for whoever knows it already. */
 export function setRowMaskCount(mask: RowMask, count: number): RowMask {
   counts.set(mask, count);

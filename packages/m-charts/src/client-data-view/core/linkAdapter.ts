@@ -1,4 +1,5 @@
 import type { ClientDataView } from './types.js';
+import { RowList } from './rowList.js';
 import { combineRowMasks, rowMaskToIndices, type RowMask } from './rowMask.js';
 import { toDisposable, type Disposable } from '../../plot-engine/core/disposable.js';
 
@@ -165,8 +166,15 @@ export function getVisibleLinkedRows(selection: RowMask, activeMask: RowMask): U
   return rows;
 }
 
+/** @internal The same rows without a list of them. */
+export function getVisibleLinkedRowList(selection: RowMask, activeMask: RowMask, rowCount: number): RowList {
+  const rows = new RowList(combineRowMasks(selection, activeMask, 'intersect'), rowCount);
+  visibleRows.add(rows);
+  return rows;
+}
+
 /** @internal */
-export function isVisibleLinkedRows(rows: Uint32Array | readonly number[] | undefined): rows is Uint32Array {
+export function isVisibleLinkedRows(rows: Uint32Array | readonly number[] | RowList | undefined): rows is Uint32Array {
   return rows !== undefined && visibleRows.has(rows);
 }
 

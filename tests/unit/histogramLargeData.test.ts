@@ -2,22 +2,19 @@ import assert from 'node:assert/strict';
 
 import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
 import { materializeHistogramBinSourceIndices } from '../../packages/m-charts/src/m-histogram/core/aggregation.js';
-import { ColorRanks, MarkedRanks } from '../../packages/m-charts/src/m-histogram/core/orderedRanks.js';
-import {
-  createTypescriptKernel, RowPasses, type NumberColumn,
-} from '../../packages/m-charts/src/m-histogram/core/rowPasses.js';
+import { assignBins, countBins, measureNumbers, type NumberColumn } from '../../packages/m-charts/src/m-histogram/core/binCounts.js';
+import { classifyValue } from '../../packages/m-charts/src/m-histogram/core/binGrid.js';
+import { encodeColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.js';
 import { collectSourceIndices, getCollectedMask } from '../../packages/m-charts/src/m-histogram/core/sourceIndices.js';
-import { ValueOrder } from '../../packages/m-charts/src/m-histogram/core/valueOrder.js';
-import { createWasmKernel } from '../../packages/m-charts/src/m-histogram/core/wasmRowKernel.js';
+import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.js';
 import type { HistogramColumns, HistogramPlotSpec } from '../../packages/m-charts/src/m-histogram/core/index.js';
 
-// More rows than are put in order at once, so that all ways of counting take part.
+// More rows than a loop or a kernel counts at once.
 const rowCount = 150_001;
 let seed = 11;
 const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const createRows = <T>(create: (row: number) => T) => Array.from({ length: rowCount }, (_, row) => create(row));
-const passes = { 'rust-wasm': new RowPasses(createWasmKernel()), typescript: new RowPasses(createTypescriptKernel()) };
 
 const gaussian = () => 50 + (random() + random() + random() - 1.5) * 40;
 const columnsByShape: Record<string, NumberColumn> = {
@@ -34,73 +31,64 @@ const columnsByShape: Record<string, NumberColumn> = {
   zeros: Float64Array.from(createRows(() => random() < 0.5 ? random() < 0.5 ? 0 : -0 : random() - 0.5)),
 };
 
+// WebAssembly and plain loops give the same counts as this one, for grids whose edges are close to many values.
+const grids = [
+  { binCount: 40, firstBin: 20, last: 60, max: 60, min: 20.5, origin: 0, size: 1 },
+  { binCount: 80, firstBin: 400, last: 48, max: 48, min: 40, origin: 0, size: 0.1 },
+  { binCount: 30, firstBin: 0, last: 100, max: 100, min: 0, origin: 0, size: 100 / 30 },
+  // The last bin goes on after its edge, and the first one starts before the view.
+  { binCount: 3, firstBin: 7, last: 50, max: 55, min: 34.2, origin: -0.3, size: 5 },
+  { binCount: 5, firstBin: 0, last: 1, max: -1, min: 1, origin: 0, size: 1 },
+];
 for (const [shape, values] of Object.entries(columnsByShape)) {
-  const expected = createRows((row) => row).filter((row) => Number.isFinite(values[row]!))
-    .sort((left, right) => values[left]! - values[right]! || left - right);
-  const extents = Object.values(passes).map((pass) => pass.measure(values, -Number.MAX_VALUE, Number.MAX_VALUE));
-  assert.deepEqual(extents[0], extents[1], shape);
-  assert.equal(extents[0]!.isAscending, shape === 'ascending' || shape === 'constant', shape);
-
-  const order = new ValueOrder(values, extents[0]!);
-  const mask = createRowMask(expected.filter((row) => row % 3 === 0), rowCount);
-  const codes = Uint8Array.from(createRows((row) => row * 7 % 5));
-  const marked = new MarkedRanks(order, mask);
-  const colored = new ColorRanks(order, codes, { codes, palette: new Uint32Array(5) }, mask);
-  // Lookups come at any time, also while rows are still being sorted and ranks are half filled.
-  let works = [marked.work(), colored.work()];
-  for (let turn = 0; !order.isSorted || !marked.isReady || !colored.isReady; turn += 1) {
-    order.sortSome();
-    if (works.every((work) => work.next().done)) works = [marked.work(), colored.work()];
-    if (turn % 9 !== 0) continue;
-    const value = values[expected[Math.floor(random() * expected.length)]!]!;
-    assert.equal(order.find(value), expected.findIndex((row) => values[row]! >= value), shape);
-    assert.equal(order.find(value, true), 1 + expected.findLastIndex((row) => values[row]! <= value), shape);
-    const start = Math.floor(random() * expected.length);
-    order.sort(start, start + 100);
-  }
-  assert.deepEqual(order.getRows() ?? Uint32Array.from(expected.keys()), Uint32Array.from(expected), shape);
-  assert.equal(order.getRows() === null, shape === 'ascending' || shape === 'constant', shape);
-  for (let check = 0; check < 40; check += 1) {
-    const [start, end] = [random(), random()].map((share) => Math.floor(share * (expected.length + 1))).sort((a, b) => a - b);
-    const rows = expected.slice(start, end).filter((row) => row % 3 === 0);
-    assert.equal(marked.count(end!) - marked.count(start!), rows.length, shape);
-    const counts = new Uint32Array(5);
-    colored.addCounts(start!, end!, counts, 0);
-    assert.deepEqual([...counts], [0, 1, 2, 3, 4].map((code) => rows.filter((row) => codes[row] === code).length), shape);
-    const firsts = new Uint32Array(5);
-    colored.findFirst(start!, end!, counts, 0, firsts);
-    assert.deepEqual([...firsts].map((position, code) => counts[code] === 0 ? undefined : expected[position]),
-      [0, 1, 2, 3, 4].map((code) => rows.find((row) => codes[row] === code)), shape);
-  }
-}
-
-// Rust and TypeScript run the same passes.
-{
-  const { gaps, tenths } = columnsByShape;
-  const [always, base, selected] = [0.1, 0.8, 0.3].map((share) => createRowMask(createRows((row) => row).filter(() => random() < share), rowCount));
-  const steps = Int16Array.from(createRows(() => random() * 34 - 1));
-  const grid = { binCount: 40, firstBin: 20, last: 60, max: 60, min: 20.5, origin: 0, size: 1 };
-  const colors = Uint32Array.from(createRows(() => Math.floor(random() * 255) * 0x010203));
-  const results = Object.values(passes).map((pass) => {
-    const encoded = pass.encodeColors(rowCount, (start, target) => target.set(colors.subarray(start, start + target.length)))!;
-    const bins = new Int32Array(rowCount);
-    pass.assign(gaps!, grid, (part, firstRow) => bins.set(part, firstRow));
-    return {
-      bins, encoded,
-      counts: [null, base!].flatMap((mask) => [null, encoded].map((rowColors) => pass.count(gaps!, grid, mask, rowColors))),
-      tiles: [null, always!].flatMap((rows) => [null, base!].map((mask) => pass.countTile({
-        always: rows, base: mask, channelCount: 3, codes: Uint8Array.from(steps, (step) => Math.abs(step) % 2),
-        grids: [{ grid, offset: 0, values: gaps! }, { grid, offset: 120, values: tenths! }], selected: selected!, stepCount: 33, steps, width: 240,
-      }))),
+  const colors = Uint32Array.from(createRows(() => Math.floor(random() * 5) * 0x010203));
+  const encoded = encodeColors(rowCount, (start, target) => target.set(colors.subarray(start, start + target.length)))!;
+  assert.deepEqual(encoded.palette, Uint32Array.from(new Set(colors)), shape);
+  const [mask, marks] = [0.7, 0.2].map((share) => createRowMask(createRows((row) => row).filter(() => random() < share), rowCount));
+  const isIn = (rows: Uint32Array, row: number) => (rows[row >>> 5]! >>> (row & 31) & 1) === 1;
+  for (const grid of grids) {
+    const bins = Int32Array.from(values, (value) => classifyValue(grid, value));
+    const expected = {
+      counts: new Uint32Array(grid.binCount), dropped: 0, firstRows: new Map<number, number>(), marked: new Uint32Array(grid.binCount),
     };
-  });
-  assert.deepEqual(results[0], results[1]);
-  assert.deepEqual(results[0]!.encoded.codes!.map((code) => results[0]!.encoded.palette[code]! % 251), Uint8Array.from(colors, (color) => color % 251));
-  assert.equal(passes.typescript.encodeColors(rowCount, (start, target) => target.forEach((_, index) => { target[index] = (start + index) % 256; })), null);
+    const classCounts = new Uint32Array(grid.binCount * 5);
+    bins.forEach((bin, row) => {
+      if (!isIn(mask!, row) || bin === -2) return;
+      if (bin < 0) {
+        expected.dropped += 1;
+        return;
+      }
+      expected.counts[bin]! += 1;
+      if (isIn(marks!, row)) expected.marked[bin]! += 1;
+      const place = bin * 5 + encoded.palette.indexOf(colors[row]!);
+      classCounts[place]! += 1;
+      const first = expected.firstRows.get(place);
+      if (first === undefined || values[row]! < values[first]!) expected.firstRows.set(place, row);
+    });
+    for (const usesKernels of [true, false]) {
+      const label = JSON.stringify({ grid, shape, usesKernels });
+      const plain = runNow(countBins(values, grid, { colors: null, marks: marks!, mask: mask! }, usesKernels));
+      assert.deepEqual([plain.counts, plain.dropped, plain.marked], [expected.counts, expected.dropped, expected.marked], label);
+      const colored = runNow(countBins(values, grid, { colors: encoded, marks: null, mask: mask! }, usesKernels));
+      assert.deepEqual([colored.counts, colored.dropped, colored.marked], [classCounts, expected.dropped, null], label);
+      for (const [place, row] of expected.firstRows) assert.deepEqual([colored.firstRows[place], colored.firstValues[place]! + 0], [row, values[row]! + 0], label);
+      const assigned = new Int32Array(rowCount);
+      assignBins(values, grid, usesKernels, (part, firstRow) => assigned.set(part, firstRow));
+      assert.deepEqual(assigned, bins.map((bin) => Math.max(-1, bin)), label);
+    }
+  }
+  const finite = [...values].filter(Number.isFinite);
+  for (const [min, max] of [[-Number.MAX_VALUE, Number.MAX_VALUE], [10, 42]] as const) {
+    const inside = finite.filter((value) => value >= min && value <= max);
+    for (const usesKernels of [true, false]) assert.deepEqual(runNow(measureNumbers(values, min, max, usesKernels)), {
+      invalidCount: rowCount - finite.length, max: inside.reduce((high, value) => Math.max(high, value), -Infinity),
+      min: inside.reduce((low, value) => Math.min(low, value), Infinity), outsideCount: finite.length - inside.length,
+    }, `${shape} ${min}`);
+  }
 }
 
 const rowIds = { length: rowCount } as readonly string[];
-const palettes = { few: 4, many: 300, one: 1 };
+const palettes = { few: 4, many: 300, one: 1, tooMany: 70_000 };
 const createColors = (count: number) => Uint32Array.from(createRows(() => (Math.floor(random() * count) * 0x010305 + 255) >>> 0));
 const views = [undefined, { max: 100, min: 0 }, { max: 61.7, min: 33.3 }, { max: 50.4, min: 50.1 }, { max: 50.4, min: 50.1 }, { max: 55, min: 45 }];
 

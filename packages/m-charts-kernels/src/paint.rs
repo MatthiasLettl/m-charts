@@ -1,6 +1,6 @@
 //! Writes a color or a number for the marked rows, 32 bits each.
 use crate::values::*;
-use crate::{BLOCK, Mask};
+use crate::{BLOCK, Mask, spread4};
 use core::arch::wasm32::*;
 
 pub type Painted = [u32; BLOCK];
@@ -32,10 +32,8 @@ fn for_marked(rows: usize, mask: &Mask, mut word: impl FnMut(usize, u32)) {
 
 /// Keeps the old values of unmarked rows.
 #[inline(always)]
-unsafe fn write4(out: *mut v128, bits: u32, value: v128) {
-    let lanes = u32x4(1, 2, 4, 8);
-    let marked = i32x4_eq(v128_and(u32x4_splat(bits), lanes), lanes);
-    unsafe { v128_store(out, v128_bitselect(value, v128_load(out), marked)) }
+pub unsafe fn write4(out: *mut v128, bits: u32, value: v128) {
+    unsafe { v128_store(out, v128_bitselect(value, v128_load(out), spread4(bits))) }
 }
 
 pub unsafe fn constant(value: u32, rows: usize, mask: &Mask, out: &mut Painted) {

@@ -1,6 +1,7 @@
 import {
   createKernelZones, createRowRunner, MIN_KERNEL_ROWS, type KernelZones, type NumberKernel, type RowKernel, type RowRunner,
 } from '../../plot-engine/core/rowKernels.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
 import { countBits, countRowMask } from './rowMask.js';
 import type { ClientDataValue } from './types.js';
@@ -229,6 +230,23 @@ export function createColumnZones(length: number, read: BlockReader): ColumnZone
   return zones;
 }
 
+const SAMPLE_BLOCKS = 32;
+
+/** Whether blocks differ in a sample. Where each of them has values from everywhere, zones cannot decide one. */
+export function hasDifferentBlocks(length: number, read: BlockReader): boolean {
+  const step = Math.floor(length / SAMPLE_BLOCKS);
+  if (step < BLOCK_ROWS) return true;
+  const block = new Float64Array(BLOCK_ROWS);
+  const zones = Array.from({ length: SAMPLE_BLOCKS }, (_, index) => {
+    const found = new Float64Array(2);
+    read(index * step, BLOCK_ROWS, block);
+    measureBlock(block, BLOCK_ROWS, found);
+    return [found[0]!, found[1]!] as const;
+  });
+  const span = Math.max(...zones.map(([, max]) => max)) - Math.min(...zones.map(([min]) => min));
+  return zones.some(([min, max]) => !(max - min > span / 2));
+}
+
 /** Writes the smallest and largest finite value to `found` and returns how many are finite. */
 function measureBlock(values: Float64Array, count: number, found: Float64Array): number {
   let min = Infinity;
@@ -282,6 +300,30 @@ export function measureColumn(
     measureBlock(values, count, found);
     min = Math.min(min, found[0]!);
     max = Math.max(max, found[1]!);
+  }
+  return min <= max ? { max, min } : undefined;
+}
+
+/** Rows that a kernel measures in a few milliseconds. */
+const MEASURE_STEP_ROWS = 2 ** 22;
+
+/** The smallest and largest finite value of a column, with pauses. */
+export function* measureColumnInSteps(values: ArrayLike<number>): RowWork<{ readonly max: number; readonly min: number } | undefined> {
+  const runner = isNumberArray(values) ? createRowRunner({ arg: { op: 'all' }, op: 'measure', values }) : null;
+  const read = createBlockReader(values);
+  const [block, found] = [new Float64Array(BLOCK_ROWS), new Float64Array(2)];
+  let [max, min] = [-Infinity, Infinity];
+  for (let start = 0; start < values.length;) {
+    const count = Math.min(runner === null ? BLOCK_ROWS : MEASURE_STEP_ROWS, values.length - start);
+    const range = runner?.run(start, start + count).ranges[0];
+    if (range === undefined) {
+      read(start, count, block);
+      measureBlock(block, count, found);
+    }
+    min = Math.min(min, range?.min ?? found[0]!);
+    max = Math.max(max, range?.max ?? found[1]!);
+    start += count;
+    yield;
   }
   return min <= max ? { max, min } : undefined;
 }

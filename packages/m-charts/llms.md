@@ -5243,7 +5243,7 @@ How to use them is described in [Parallel coordinates](https://m-charts.matthias
 | `inspection` | `ParallelFastInspectionState \| null` | Row shown in detail. |
 | `preselectedOverlayEnabled` | `boolean` | Highlights `preselectedSourceIndices`. |
 | `preselectedSourceIndices` | `Uint32Array` | Source rows to highlight before the user filters. |
-| `selectedVisualUpdateDelayMs` | `number` | Waits this long before drawing a new selection, so fast changes are drawn once. |
+| `selectedVisualUpdateDelayMs` | `number` | Waits this long before drawing a new selection, so fast changes are drawn once. Default: 0. |
 
 ### Columns
 

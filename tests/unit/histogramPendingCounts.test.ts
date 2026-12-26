@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+
+import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import {
+  buildHistogramAggregation, getPendingCounts, isEstimate, selectHistogramBins, type HistogramBuildRequest,
+} from '../../packages/m-charts/src/m-histogram/core/aggregation.ts';
+import { countBins } from '../../packages/m-charts/src/m-histogram/core/binCounts.ts';
+import type { CountElsewhere } from '../../packages/m-charts/src/m-histogram/core/binRows.ts';
+import type { HistogramAggregationSet, HistogramColumns, HistogramRange } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
+import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
+
+// Enough rows for a chart to draw estimates first.
+const rowCount = (1 << 22) + 100;
+const values = new Float32Array(rowCount);
+const color = new Uint32Array(rowCount);
+for (let row = 0; row < rowCount; row += 1) {
+  const value = (Math.imul(row, 0x9e3779b1) >>> 0) / 2 ** 32;
+  values[row] = value * value * 100;
+  color[row] = row % 3 * 0x0102_03ff;
+}
+// Some rows are outside of the domain or have no number.
+values.set([NaN, -5, 1000, Infinity], 40);
+const parameters = [{ domain: { max: 100, min: 0 }, key: 'v', kind: 'numeric' as const, label: 'V' }];
+const plotSpec = { mode: 'histogram' as const, parameters, subplots: [{ id: 'v', label: 'V', parameterKey: 'v' }] };
+const columns: HistogramColumns = { color, ids: { length: rowCount } as unknown as HistogramColumns['ids'], valuesByParameter: { v: values } };
+const zoom = (x: HistogramRange, rest: Partial<HistogramBuildRequest> = {}): HistogramBuildRequest =>
+  ({ canWait: true, plotSpec, viewport: { subplotById: { v: { x, y: { max: 1, min: 0 } } } }, ...rest });
+const readBins = ({ subplots }: HistogramAggregationSet) => subplots[0]!.bins.map(({ descriptor, selectedCount, stack, totalCount }) => ({ descriptor, selectedCount, stack, totalCount }));
+/** An assertion about the counts themselves would print all rows. */
+const isPending = (aggregation: HistogramAggregationSet) => getPendingCounts(aggregation) !== null;
+const buildPlain = (data: HistogramColumns, request: HistogramBuildRequest) => readBins(buildHistogramAggregation(data, { ...request, selectedSourceIndices: request.selectedRows?.getList() }));
+
+for (const usesKernels of [true, false]) {
+  const provider = new AutoHistogramAggregationProvider('auto', 'subplot', usesKernels);
+  // The first bars come from a sample of the rows.
+  const all = provider.build(columns, zoom({ max: 100, min: 0 }));
+  assert.ok(isPending(all));
+  const { bins: sampled, domain } = getPendingCounts(all)!.estimate.subplots[0]!;
+  // Nothing has looked at all values yet.
+  assert.equal(domain, undefined);
+  buildPlain(columns, zoom({ max: 100, min: 0 })).forEach(({ stack, totalCount }, bin) => {
+    assert.ok(Math.abs(sampled[bin]!.totalCount - totalCount) < totalCount * 0.05);
+    assert.deepEqual(sampled[bin]!.stack.map(({ color }) => color).sort(), stack.map(({ color }) => color).sort());
+  });
+  assert.equal(await getPendingCounts(all)!.wait(() => true), true);
+  const plain = buildHistogramAggregation(columns, zoom({ max: 100, min: 0 }));
+  assert.deepEqual([all.metrics.invalidValueCount, all.metrics.outOfDomainValueCount], [2, 2]);
+  assert.deepEqual([all.metrics, all.subplots[0]!.domain], [{ ...plain.metrics, aggregateBuildMs: all.metrics.aggregateBuildMs }, plain.subplots[0]!.domain]);
+
+  const request = zoom({ max: 32, min: 7 });
+  const pending = getPendingCounts(provider.build(columns, request))!;
+  const estimate = pending.estimate.subplots[0]!;
+  assert.ok(isEstimate(pending.estimate) && !pending.isDone);
+  const expected = buildPlain(columns, request);
+  assert.deepEqual(estimate.bins.map(({ descriptor }) => descriptor), expected.map(({ descriptor }) => descriptor));
+  // The estimate is close where the bars before were narrow enough, and has all colors.
+  estimate.bins.forEach(({ stack, totalCount }, bin) => {
+    assert.ok(Math.abs(totalCount - expected[bin]!.totalCount) < expected[bin]!.totalCount * 0.2);
+    assert.equal(stack.length, 3);
+    assert.ok(Math.abs(stack.at(-1)!.endCount - totalCount) < 1e-6 * totalCount);
+  });
+  assert.equal(await pending.wait(() => true), true);
+  assert.ok(pending.isDone && pending.durationMs > 0);
+
+  // Who reads the bars of a build gets the real counts at once.
+  const next = provider.build(columns, zoom({ max: 30, min: 5 }));
+  assert.ok(isPending(next));
+  assert.deepEqual(readBins(next), buildPlain(columns, zoom({ max: 30, min: 5 })));
+  assert.ok(!isPending(next));
+
+  // During a gesture, only the count that has started and the last one are done.
+  const steps = [20, 21, 22, 23].map((max) => provider.build(columns, zoom({ max, min: 5 })));
+  const counts = steps.map((step) => getPendingCounts(step)!);
+  const results = await Promise.all(counts.map((count, index) => count.wait(() => index === counts.length - 1)));
+  assert.deepEqual([results, counts.map(({ isDone }) => isDone)], [[false, false, false, true], [false, false, false, true]]);
+  assert.deepEqual(readBins(steps.at(-1)!), buildPlain(columns, zoom({ max: 23, min: 5 })));
+  const [first, second] = [40, 41].map((max) => getPendingCounts(provider.build(columns, zoom({ max, min: 5 })))!);
+  let isCurrent = true;
+  const waiting = first!.wait(() => isCurrent);
+  await new Promise((resolve) => setTimeout(resolve));
+  isCurrent = false;
+  assert.deepEqual([await waiting, first!.isDone, await second!.wait(() => true)], [false, true, true]);
+
+  // The widest view is still there on the way back.
+  const back = provider.build(columns, zoom({ max: 100, min: 0 }));
+  assert.ok(!isPending(back) && back.subplots[0] === all.subplots[0]);
+
+  // Whole bars are selected without looking at a row, and stay selected in other views and masks.
+  const view = provider.build(columns, zoom({ max: 50, min: 0 }));
+  const selectedRows = selectHistogramBins(view.subplots[0]!, new Set([1, 2, 5]))!;
+  const selected = provider.build(columns, zoom({ max: 50, min: 0 }, { selectedRows }));
+  assert.ok(!isPending(selected));
+  assert.deepEqual(readBins(selected), buildPlain(columns, zoom({ max: 50, min: 0 }, { selectedRows })));
+  assert.equal(selectedRows.count, selectedRows.getList().length);
+  const activeMask = createRowMask(Array.from({ length: rowCount >> 1 }, (_, index) => index * 2), rowCount);
+  for (const [data, range] of [[columns, { max: 20, min: 3 }], [{ ...columns, activeMask }, { max: 20, min: 3 }], [{ ...columns, activeMask }, { max: 60, min: 3 }]] as const) {
+    const result = provider.build(data, zoom(range, { selectedRows }));
+    const missing = getPendingCounts(result);
+    if (missing !== null) assert.equal(await missing.wait(() => true), true);
+    assert.deepEqual(readBins(result), buildPlain(data, zoom(range, { selectedRows })));
+  }
+  // Other data shares nothing with the bars before, and streams should not flicker.
+  assert.ok(!isPending(provider.build({ ...columns, valuesByParameter: { v: values.slice() } }, zoom({ max: 60, min: 3 }))));
+  provider.dispose();
+}
+
+// Another place can count, and the processor does it when that fails.
+const answers = ['counts', 'nothing', 'error'];
+const asked: string[] = [];
+let shown: readonly unknown[] = [];
+const elsewhere: CountElsewhere = {
+  async count(column, grid, rows) {
+    const answer = answers[asked.length]!;
+    asked.push(answer);
+    if (answer === 'error') throw new Error('The device is lost.');
+    return answer === 'counts' ? runNow(countBins(column, grid, rows, false)) : null;
+  },
+  prepare(next) { shown = next; },
+};
+const provider = new AutoHistogramAggregationProvider();
+await getPendingCounts(provider.build(columns, zoom({ max: 100, min: 0 })))!.wait(() => true);
+provider.countElsewhere(elsewhere);
+assert.ok(shown.length === 1 && shown[0] === values);
+for (const max of [50, 51, 52]) {
+  const result = provider.build(columns, zoom({ max, min: 1 }));
+  assert.equal(await getPendingCounts(result)!.wait(() => true), true);
+  assert.deepEqual(readBins(result), buildPlain(columns, zoom({ max, min: 1 })));
+}
+assert.deepEqual(asked, answers);
+provider.countElsewhere(undefined);
+assert.equal(await getPendingCounts(provider.build(columns, zoom({ max: 53, min: 1 })))!.wait(() => true), true);
+assert.equal(asked.length, 3);

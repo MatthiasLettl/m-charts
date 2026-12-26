@@ -10,7 +10,7 @@ ${MAP_UNIFORM_FIELDS.map(([name, type]) => `  ${name}: vec4${type === 'uint' ? '
 
 @group(0) @binding(0) var<uniform> u: Values;
 @group(1) @binding(0) var<storage, read> flags: array<u32>;
-@group(2) @binding(0) var coveredLevels: texture_2d_array<f32>;
+@group(2) @binding(0) var coveredLevels: texture_2d_array<u32>;
 
 const PI = 3.14159265359;
 const WORLD = 4294967296.0;
