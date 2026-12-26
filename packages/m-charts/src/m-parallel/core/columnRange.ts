@@ -9,8 +9,30 @@ export function isNumericColumn(values: unknown): values is NumericColumn {
     !(values instanceof BigInt64Array) && !(values instanceof BigUint64Array);
 }
 
+/** The smallest and largest value of types that columns often use up, because their values were scaled to them. */
+const TYPE_ENDS = new Map<unknown, readonly [min: number, max: number]>([
+  [Int8Array, [-128, 127]], [Int16Array, [-32_768, 32_767]], [Uint8Array, [0, 255]], [Uint8ClampedArray, [0, 255]], [Uint16Array, [0, 65_535]],
+]);
+const ENDS_ROWS = 2 ** 22;
+
 /** Smallest and largest value and the number of NaN values, or null if there are infinite ones. */
 export function readColumnRange(values: NumericColumn): { max: number; min: number; missing: number } | null {
+  const ends = TYPE_ENDS.get(values.constructor);
+  return ends !== undefined && values.length > ENDS_ROWS ? readIntegerRange(values, ends) : readWholeRange(values);
+}
+
+/** Stops as soon as there is nothing smaller or larger to find. */
+function readIntegerRange(values: NumericColumn, [least, most]: readonly [min: number, max: number]): { max: number; min: number; missing: number } {
+  let [min, max] = [Infinity, -Infinity];
+  for (let from = 0; from < values.length && (min > least || max < most); from += ENDS_ROWS) {
+    const found = readWholeRange(values.subarray(from, from + ENDS_ROWS))!;
+    min = Math.min(min, found.min);
+    max = Math.max(max, found.max);
+  }
+  return { max, min, missing: 0 };
+}
+
+function readWholeRange(values: NumericColumn): { max: number; min: number; missing: number } | null {
   const found = findRows({ arg: { op: 'all' }, op: 'measure', values }, values.length)?.ranges[0];
   if (found !== undefined) {
     const { finiteCount, max, min } = found;
