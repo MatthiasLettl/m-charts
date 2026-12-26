@@ -620,7 +620,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     void runInSlices(work, () => !disposed && version === orderVersion).then((next) => {
       isCompleting = false;
       if (next !== null && !disposed && version === orderVersion) {
-        order = next;
+        // A search finds the place of a row and marks a range of them faster than a list of all rows.
+        order = next.isPlain || next.count !== before.count ? next
+          : { ...next, getPosition: (row) => before.getPosition(row), mark: (from, to, count) => before.mark(from, to, count) };
         searched = null;
         positions = { byRow: positions.order === before ? positions.byRow : new Map(), order };
         // A stream added rows in the meantime.

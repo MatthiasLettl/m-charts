@@ -2,7 +2,7 @@ import { countRowMask, rowMaskLength, type RowMask } from '../../client-data-vie
 import { createRowRunner, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { createColumnSource, type TableColumnSource } from './columns.js';
 import { createListedOrder, createMaskedOrder, createPlainOrder, hasRow, type TableRowOrder } from './rows.js';
-import { createSortKeys, getOrderedNumbers, sortRows, type TableSortKey } from './sort.js';
+import { getOrderedNumbers, rankCodes, sortRows, type TableSortKey } from './sort.js';
 import { runNow } from './work.js';
 
 type Key = bigint | number;
@@ -78,20 +78,15 @@ function createSearchColumn({ isDescending, source }: TableSortKey, locale: stri
   if (isCode) {
     if (!(values instanceof Uint8Array || values instanceof Uint16Array)) return null;
     if (values instanceof Uint16Array && kind === 'categorical' && !(axis?.kind === 'categorical' && axis.categories.length <= MAX_CODES)) return null;
-    // The place of each code among all of them.
-    const codes = Uint16Array.from({ length: values instanceof Uint8Array ? 1 << 8 : 1 << 16 }, (_, code) => code);
-    const { low, missing } = runNow(createSortKeys(createColumnSource(codes, codes.length, axis, kind), codes.length, locale));
-    const readKey = (code: number) => missing?.[code] ? null : low[code]!;
+    const ranks = runNow(rankCodes(source, locale))!;
+    const readKey = (code: number) => Number.isNaN(ranks[code]) ? null : ranks[code]!;
     return {
       first: isDescending ? Infinity : -Infinity, isDescending, last: isDescending ? -Infinity : Infinity,
-      gather: (rows) => createColumnSource(Float64Array.from(rows, (row) => readKey(values[row]!) ?? NaN), rows.length),
+      gather: (rows) => createColumnSource(Float64Array.from(rows, (row) => ranks[values[row]!]!), rows.length),
       readKey: (row) => readKey(values[row]!),
       select: (from, to) => {
         const [min, max] = isDescending ? [to, from] : [from, to];
-        const marks = Uint8Array.from(codes, (code) => {
-          const key = readKey(code);
-          return Number(key !== null && key >= min && key <= max);
-        });
+        const marks = Uint8Array.from(ranks, (rank) => Number(rank >= min && rank <= max));
         return { marks, op: 'codes', values };
       },
     };

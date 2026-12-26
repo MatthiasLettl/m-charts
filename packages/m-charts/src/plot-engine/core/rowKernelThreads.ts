@@ -1,5 +1,7 @@
 import { checkZones, getOutputLength, KERNEL_ROWS, TYPES, typeOf, type BlockOutput } from './rowKernelProgram.js';
 import type { BlockJob, KernelModule } from './rowKernels.js';
+import type { RowWork } from './rowWork.js';
+import { SORT_SOURCE } from './sortSource.js';
 
 /**
  * Runs kernels on all processor cores while the page waits. That needs columns
@@ -11,7 +13,7 @@ import type { BlockJob, KernelModule } from './rowKernels.js';
  */
 
 /** With fewer rows, a single thread is done before the other ones wake up. */
-const MIN_ROWS = 1 << 20;
+export const MIN_THREAD_ROWS = 1 << 20;
 /** Adding the tables of all threads takes as long as counting some rows per cell. */
 const MIN_ROWS_PER_CELL = 2;
 /** A thread takes this many blocks at once. */
@@ -21,6 +23,10 @@ const TABLE_PARTS = 64;
 const MAX_WORKERS = 15;
 /** A worker that takes longer has died. */
 const MAX_WAIT_MS = 1000;
+/** A longer time between two looks at the workers is not one of waiting. */
+const MAX_PAUSE_MS = 200;
+/** Work in the background hands out so little at once that a kernel the page waits for soon gets its turn. */
+const CHUNKS_PER_WORKER = 4;
 
 /** The counters of a job in shared memory. */
 const NEXT_GROUP = 0;
@@ -40,6 +46,14 @@ onmessage = ({ data }) => {
     const { exports } = new WebAssembly.Instance(data.module, { host: { exp: Math.exp, load: (slot) => load(slot), log: Math.log, log10: Math.log10, pow: Math.pow } });
     kernels = { ...data, exports };
     postMessage(0);
+    return;
+  }
+  if (data.phase) {
+    const { chunkCount, chunkRows, control, count, phase } = data;
+    for (let chunk = Atomics.add(control, ${NEXT_GROUP}, 1); chunk < chunkCount; chunk = Atomics.add(control, ${NEXT_GROUP}, 1)) {
+      sortPhases[phase](data, chunk * chunkRows, Math.min(count, (chunk + 1) * chunkRows), chunk);
+      Atomics.add(control, ${DONE_GROUPS}, 1);
+    }
     return;
   }
   const { bytes, columns, control, foundCount, from, groupCount, opCount, output, results, rows, stride, table, tableAt, tally, to, zoned } = data;
@@ -117,7 +131,8 @@ function gatherRows(values, shift, start, end, rows, out) {
 }
 function addCounts(table, counts, from, to) {
   for (let cell = from; cell < to; cell += 1) table[cell] = table[cell] + counts[cell] | 0;
-}`;
+}
+${SORT_SOURCE}`;
 
 interface Threads {
   /** The ones that answered. */
@@ -148,7 +163,7 @@ export function createSharedArray<T extends ArrayBufferView>(
   /** The rows of the jobs that need it. */
   rowCount = length,
 ): T {
-  const Memory = rowCount >= MIN_ROWS && globalThis.crossOriginIsolated ? SharedArrayBuffer as unknown as typeof ArrayBuffer : ArrayBuffer;
+  const Memory = rowCount >= MIN_THREAD_ROWS && globalThis.crossOriginIsolated ? SharedArrayBuffer as unknown as typeof ArrayBuffer : ArrayBuffer;
   return new Type(new Memory(length * Type.BYTES_PER_ELEMENT));
 }
 
@@ -164,7 +179,7 @@ const MAX_START_MS = 150;
 export async function prepareThreads(columns: Iterable<unknown>, getModule: () => KernelModule | null): Promise<void> {
   if (threads === undefined) {
     let isUseful = false;
-    for (const values of columns) isUseful ||= ArrayBuffer.isView(values) && isShared(values) && (values as Uint8Array).length >= MIN_ROWS;
+    for (const values of columns) isUseful ||= ArrayBuffer.isView(values) && isShared(values) && (values as Uint8Array).length >= MIN_THREAD_ROWS;
     const module = isUseful ? getModule() : null;
     if (module === null) return;
     threads = startThreads(module);
@@ -211,7 +226,7 @@ export function runOnThreads(
   kernels: KernelModule, job: BlockJob, createLoop: (job: BlockJob) => (firstBlock: number, endBlock: number) => void,
 ): BlockJob | null {
   const { from, output, program: { bytes, columns, foundCount, opCount, tally, zoned }, results, rows, stride, table, tallies, to } = job;
-  if (to - from < Math.max(MIN_ROWS, (table?.length ?? 0) * MIN_ROWS_PER_CELL) || !columns.every(({ shift, values }) => shift === 5 || isShared(values)) ||
+  if (to - from < Math.max(MIN_THREAD_ROWS, (table?.length ?? 0) * MIN_ROWS_PER_CELL) || !columns.every(({ shift, values }) => shift === 5 || isShared(values)) ||
     !columns.some(({ values }) => isShared(values)) || rows !== undefined && !isShared(rows)) return null;
   if (threads === undefined) threads = startThreads(kernels);
   if (threads === null || threads.ready.length === 0) return null;
@@ -235,7 +250,7 @@ export function runOnThreads(
       if (isShared(values)) return { at: 0, blockLength, shift, type: typeOf(values), values };
       const at = rows === undefined ? from >>> shift : 0;
       const end = rows === undefined ? Math.ceil(to / 2 ** shift) : values.length;
-      return { at, shift, type: typeOf(values), values: copyToSharedMemory((values as Uint32Array).subarray(at, end)) };
+      return { at, shift, type: typeOf(values), values: toShared((values as Uint32Array).subarray(at, end)) };
     }),
     control, foundCount, from, groupCount, opCount, output: sharedOutput && { ...sharedOutput, type: typeOf(sharedOutput.out) },
     results: sharedResults, rows, stride, table: sharedTable, tableAt: table?.byteOffset, to,
@@ -278,7 +293,44 @@ export function runOnThreads(
   return job;
 }
 
-function copyToSharedMemory(values: Uint32Array): Uint32Array {
+/**
+ * Lets the workers share the chunks of a step, while the page can go on. False without workers, or when one of them died.
+ * What they wrote so far is worth nothing then.
+ */
+export function* runOnWorkers(step: { readonly phase: string } & Readonly<Record<string, unknown>>, chunkCount: number): RowWork<boolean> {
+  if (threads == null) return false;
+  const chunksAtOnce = threads.ready.length * CHUNKS_PER_WORKER;
+  for (let chunk = 0; chunk < chunkCount; chunk += chunksAtOnce) {
+    if (threads == null || threads.ready.length === 0) return false;
+    const end = Math.min(chunkCount, chunk + chunksAtOnce);
+    const control = new Int32Array(new SharedArrayBuffer(8));
+    control[NEXT_GROUP] = chunk;
+    for (const worker of threads.ready) worker.postMessage({ ...step, chunkCount: end, control });
+    let known = 0;
+    let deadline = 0;
+    let lastLook = -Infinity;
+    for (;;) {
+      const doneCount = Atomics.load(control, DONE_GROUPS);
+      if (doneCount === end - chunk) break;
+      const now = performance.now();
+      // A page that slept did not wait, and its workers may have slept too.
+      if (doneCount > known || now - lastLook > MAX_PAUSE_MS) deadline = now + MAX_WAIT_MS;
+      else if (now > deadline) {
+        for (const worker of threads?.ready ?? []) worker.terminate();
+        threads = null;
+        return false;
+      }
+      known = doneCount;
+      lastLook = now;
+      yield;
+    }
+  }
+  return true;
+}
+
+/** The array itself, or a copy that workers can read. */
+export function toShared(values: Uint32Array): Uint32Array {
+  if (isShared(values)) return values;
   const copy = new Uint32Array(new SharedArrayBuffer(values.byteLength));
   copy.set(values);
   return copy;
