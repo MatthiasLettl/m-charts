@@ -71,7 +71,6 @@ const DEFAULT_BASE_CANVAS_CLASS = 'parallel-fast-engine-canvas';
 const DEFAULT_BASE_CANVAS_LABEL = 'Parallel coordinate canvas';
 const DEFAULT_HOST_CLASS = 'parallel-fast-engine-host';
 const DEFAULT_HOVER_CANVAS_CLASS = 'parallel-fast-engine-hover-canvas';
-const DEFAULT_SELECTED_VISUAL_UPDATE_DELAY_MS = 100;
 
 const explicitSelections = new WeakSet<object>();
 
@@ -1647,13 +1646,7 @@ function normalizeOptions(options: ParallelFastPlotOptions): RequiredOptions {
     preselectedSourceIndices:
       options.preselectedSourceIndices ?? options.buffers.preselectedSourceIndices,
     selectedSourceIndices: options.selectedSourceIndices ?? new Uint32Array(0),
-    selectedVisualUpdateDelayMs: Math.max(
-      0,
-      normalizeFinite(
-        options.selectedVisualUpdateDelayMs,
-        DEFAULT_SELECTED_VISUAL_UPDATE_DELAY_MS,
-      ),
-    ),
+    selectedVisualUpdateDelayMs: Math.max(0, normalizeFinite(options.selectedVisualUpdateDelayMs, 0)),
     deferSelectionUntilRenderer: options.deferSelectionUntilRenderer ?? false,
     rendererKind: options.rendererKind ?? 'webgl2-segments',
     skipWebglContextLifecycle: options.skipWebglContextLifecycle ?? false,

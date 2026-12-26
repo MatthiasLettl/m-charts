@@ -160,7 +160,7 @@ export interface ParallelFastPlotOptions {
   representativeRecordLimit?: number;
   /** Source rows shown as selected. */
   selectedSourceIndices?: Uint32Array;
-  /** Waits this long before drawing a new selection, so fast changes are drawn once. */
+  /** Waits this long before drawing a new selection, so fast changes are drawn once. Default: 0. */
   selectedVisualUpdateDelayMs?: number;
   skipWebglContextLifecycle?: boolean;
   /** Defers initial brush selection until an asynchronous renderer is ready. */
