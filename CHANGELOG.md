@@ -32,8 +32,7 @@ from 8 to 55. All numbers are in the
 - **Scatter plots** show every point, however many there are. WebGPU drew a sample of up to a
   million before. Points that others cover completely are left out while drawing, which changes
   nothing in the picture. The idea comes from
-  [Hierarchical Z-Buffer Visibility](https://doi.org/10.1145/166117.166147) (Greene, Kass and
-  Miller, 1993).
+  [Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang and others, 1997).
 - **Moving views** no longer wait for the picture. The chart moves the last one and prepares the next
   one beside it, for gestures and for views that your app sets.
 - **Heatmaps and bubbles** count in short slices, so no gesture waits for them. Until a million or more
@@ -98,7 +97,8 @@ from 8 to 55. All numbers are in the
   the next picture, which is one frame later.
 - With WebGL2, histograms and parallel coordinates stayed empty after the graphics card had started
   again, for example after a crash of its driver. Now they draw their picture again like all others.
-- Scatter plots with WebGL2 ignored `rotationRadians`. Only `rotation` turned their marks.
+- Scatter plots with WebGL2 ignored `rotationRadians`. Only `rotation` turned their marks. On both renderers,
+  the labels of pinned points did not follow it either.
 - After a scatter plot with WebGL2 had changed from a heatmap to points, a rectangle or lasso still selected
   whole cells of the heatmap.
 - With WebGL2, a brush without any rows did not dim the density of parallel coordinates until the next change.

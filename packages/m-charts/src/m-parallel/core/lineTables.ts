@@ -12,12 +12,14 @@ import {
 /**
  * Counts of the lines between two neighboring axes, like the pairwise 2D
  * histograms in Stumpfegger et al., "GPU Accelerated Scalable Parallel
- * Coordinates Plots" (2022, doi 10.1016/j.cag.2022.10.008), who build on
- * the binned plots of Novotny and Hauser.
+ * Coordinates Plots" (2022, https://doi.org/10.1016/j.cag.2022.10.008), who
+ * build on the binned plots of Novotny and Hauser (2006).
  *
  * A table has one cell per pair of value steps. It is stored as a summed-area
- * table, so the lines between any two ranges of values take four lookups and a
- * zoom only looks up other ranges instead of visiting the rows again.
+ * table (Crow, "Summed-Area Tables for Texture Mapping", SIGGRAPH 1984,
+ * https://doi.org/10.1145/800031.808600), so the lines between any two ranges of
+ * values take four lookups and a zoom only looks up other ranges instead of
+ * visiting the rows again.
  */
 
 /** Raw values at the bottom and at the top of an axis. */
@@ -226,8 +228,16 @@ const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 /** Color sums stay below 2^32 for this many rows. More rows drop the lowest bits of each color. */
 export function lineColorShift(rowCount: number): number {
-  return Math.max(0, Math.ceil(Math.log2(Math.max(1, rowCount) * 255 / 2 ** 32)));
+  return Math.max(0, Math.ceil(Math.log2(Math.max(1, rowCount) / 2 ** 24)));
 }
+
+/**
+ * Sums only hold whole numbers, and a transparent row adds fractions of them. Always rounding
+ * them the same way would make many faint rows darker than their color. So every row rounds at another
+ * place between two numbers. Multiples of the golden ratio spread these places evenly, also for some rows of many:
+ * https://en.wikipedia.org/wiki/Low-discrepancy_sequence#Additive_recurrence
+ */
+const GOLDEN_RATIO = 0x9e37_79b1;
 
 export interface LineCountInput {
   a: AxisSteps;
@@ -344,7 +354,8 @@ function countColoredLines(input: LineCountInput, from: number, to: number): voi
   const { a, b, mask, shiftA, shiftB, table, valuesA, valuesB } = input;
   const colors = input.colors!;
   const shiftColors = input.shiftColors ?? 0;
-  const drop = input.colorShift ?? 0;
+  const shift = 16 + (input.colorShift ?? 0);
+  const placeShift = 40 - shift;
   const { above: aboveA, high: highA, low: lowA, offset: offsetA, origin: originA, scale: scaleA } = createLookup(a);
   const { above: aboveB, high: highB, low: lowB, offset: offsetB, origin: originB, scale: scaleB } = createLookup(b);
   const width = lineTableSize(a);
@@ -359,12 +370,13 @@ function countColoredLines(input: LineCountInput, from: number, to: number): voi
     const column = x >= lowA && x <= highA ? x | 0 : outside(x, lowA, aboveA);
     const line = y >= lowB && y <= highB ? y | 0 : outside(y, lowB, aboveB);
     const cell = (Math.imul(line, width) + column) << 2;
-    // alpha / 255 as a multiple of 1/256, which keeps opaque colors exact.
-    const weight = alpha + (alpha >>> 7);
-    table[cell] = (table[cell]! + ((Math.imul(color & 255, weight) + 128) >> (8 + drop))) | 0;
-    table[cell + 1] = (table[cell + 1]! + ((Math.imul((color >>> 8) & 255, weight) + 128) >> (8 + drop))) | 0;
-    table[cell + 2] = (table[cell + 2]! + ((Math.imul((color >>> 16) & 255, weight) + 128) >> (8 + drop))) | 0;
-    table[cell + 3] = (table[cell + 3]! + Math.max(1, alpha >> drop)) | 0;
+    // alpha / 255 as a multiple of 2^-16. Alpha counts as 255 * weight, so a color never gets more than its alpha, and opaque ones are exact.
+    const weight = alpha * 257 + 1;
+    const place = (Math.imul(row, GOLDEN_RATIO) >>> placeShift) << 8;
+    table[cell] = (table[cell]! + ((Math.imul(color & 255, weight) + place) >> shift)) | 0;
+    table[cell + 1] = (table[cell + 1]! + ((Math.imul((color >>> 8) & 255, weight) + place) >> shift)) | 0;
+    table[cell + 2] = (table[cell + 2]! + ((Math.imul((color >>> 16) & 255, weight) + place) >> shift)) | 0;
+    table[cell + 3] = (table[cell + 3]! + ((Math.imul(255, weight) + place) >> shift)) | 0;
   }
 }
 
@@ -372,7 +384,8 @@ function countListedColoredLines(input: LineCountInput, rows: Uint32Array, from:
   const { a, b, shiftA, shiftB, sign = 1, table, valuesA, valuesB } = input;
   const colors = input.colors!;
   const shiftColors = input.shiftColors ?? 0;
-  const drop = input.colorShift ?? 0;
+  const shift = 16 + (input.colorShift ?? 0);
+  const placeShift = 40 - shift;
   const { above: aboveA, high: highA, low: lowA, offset: offsetA, origin: originA, scale: scaleA } = createLookup(a);
   const { above: aboveB, high: highB, low: lowB, offset: offsetB, origin: originB, scale: scaleB } = createLookup(b);
   const width = lineTableSize(a);
@@ -386,11 +399,12 @@ function countListedColoredLines(input: LineCountInput, rows: Uint32Array, from:
     const column = x >= lowA && x <= highA ? x | 0 : outside(x, lowA, aboveA);
     const line = y >= lowB && y <= highB ? y | 0 : outside(y, lowB, aboveB);
     const cell = (Math.imul(line, width) + column) << 2;
-    const weight = alpha + (alpha >>> 7);
-    table[cell] = (table[cell]! + sign * ((Math.imul(color & 255, weight) + 128) >> (8 + drop))) | 0;
-    table[cell + 1] = (table[cell + 1]! + sign * ((Math.imul((color >>> 8) & 255, weight) + 128) >> (8 + drop))) | 0;
-    table[cell + 2] = (table[cell + 2]! + sign * ((Math.imul((color >>> 16) & 255, weight) + 128) >> (8 + drop))) | 0;
-    table[cell + 3] = (table[cell + 3]! + sign * Math.max(1, alpha >> drop)) | 0;
+    const weight = alpha * 257 + 1;
+    const place = (Math.imul(row, GOLDEN_RATIO) >>> placeShift) << 8;
+    table[cell] = (table[cell]! + sign * ((Math.imul(color & 255, weight) + place) >> shift)) | 0;
+    table[cell + 1] = (table[cell + 1]! + sign * ((Math.imul((color >>> 8) & 255, weight) + place) >> shift)) | 0;
+    table[cell + 2] = (table[cell + 2]! + sign * ((Math.imul((color >>> 16) & 255, weight) + place) >> shift)) | 0;
+    table[cell + 3] = (table[cell + 3]! + sign * ((Math.imul(255, weight) + place) >> shift)) | 0;
   }
 }
 

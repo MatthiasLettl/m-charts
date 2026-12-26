@@ -6,6 +6,7 @@ const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
 
 const cases = {
   'every line of colored rows': { rows: 60_000, styled: true },
+  'very transparent rows': { faint: 2, rows: 60_000, styled: true },
   'a deep zoom': { rows: 60_000, viewports: { v0: { max: 50.5, min: 50 }, v1: { max: 41, min: 40 } } },
   'a selection in a zoomed view': { brush: { max: 80, min: 70 }, rows: 60_000, viewports: { v0: { max: 90, min: 30 } } },
   'many axes': { axes: 8, rows: 40_000 },

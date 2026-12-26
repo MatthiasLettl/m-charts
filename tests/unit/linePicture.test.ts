@@ -101,14 +101,49 @@ function drawPixels({ draws }: LineFrame): Uint32Array {
   // The front-most lines that may just miss a pixel, and that surely fill it.
   const uncertain = new Float64Array(widthPx * heightPx);
   const opaque = new Float64Array(widthPx * heightPx);
+  // Lines are in front of all areas.
+  const areaDepth = new Float64Array(widthPx * heightPx).fill(-1);
+  const isAreaUncertain = new Uint8Array(widthPx * heightPx);
   for (const draw of draws) {
-    if (draw.kind === 'area') continue;
+    // The background.
+    if (draw === draws[0]) continue;
     const floats = draw.points.getUpload();
     const words = new Uint32Array(floats.buffer, floats.byteOffset, floats.length);
-    for (let point = draw.first; point < draw.first + draw.count - 1; point += 1) drawSegment(draw, floats, words, point);
+    for (let point = draw.first; point < draw.first + draw.count - 1; point += 1) {
+      if (draw.kind === 'area') drawArea(draw, floats, words, point);
+      else drawSegment(draw, floats, words, point);
+    }
   }
-  return Uint32Array.from(uncertain, (index, pixel) => index > opaque[pixel]! ? 0
+  return Uint32Array.from(uncertain, (index, pixel) => index > opaque[pixel]! || isAreaUncertain[pixel] === 1 ? 0
     : (Math.round(color[pixel * 3]!) << 16 | Math.round(color[pixel * 3 + 1]!) << 8 | Math.round(color[pixel * 3 + 2]!)) + 1);
+
+  /** Fills between a segment and the baseline. */
+  function drawArea({ baselinePx, opacity, scissor, transform }: LineDraw, floats: Float32Array, words: Uint32Array, point: number): void {
+    const style = words[point * 5 + 3]!;
+    if ((style & 8191) === 0) return;
+    const [x0, x1] = [0, 5].map((at) => floats[point * 5 + at]! * transform.scaleX + transform.x) as [number, number];
+    const [y0, y1] = [1, 6].map((at) => floats[point * 5 + at]! * transform.scaleY + transform.y) as [number, number];
+    const rgba = words[point * 5 + 2]!;
+    const alpha = (rgba >>> 24) / 255 * opacity;
+    for (let column = Math.max(scissor.x, Math.ceil(x0 - 0.5)); column < Math.min(scissor.x + scissor.width, x1 - 0.5); column += 1) {
+      const y = y0 + (y1 - y0) * (column + 0.5 - x0) / (x1 - x0);
+      const [from, to] = [Math.min(y, baselinePx), Math.max(y, baselinePx)];
+      const lastRow = Math.min(scissor.y + scissor.height, to + TOLERANCE - 0.5);
+      for (let row = Math.max(scissor.y, Math.ceil(from - TOLERANCE - 0.5)); row < lastRow; row += 1) {
+        const pixel = row * widthPx + column;
+        if (style >>> 16 <= areaDepth[pixel]!) continue;
+        if (row + 0.5 < from + TOLERANCE || row + 0.5 > to - TOLERANCE) {
+          isAreaUncertain[pixel] = 1;
+          continue;
+        }
+        if (alpha === 1) isAreaUncertain[pixel] = 0;
+        areaDepth[pixel] = style >>> 16;
+        for (let channel = 0; channel < 3; channel += 1) {
+          color[pixel * 3 + channel] = color[pixel * 3 + channel]! * (1 - alpha) + (rgba >>> channel * 8 & 255) * alpha;
+        }
+      }
+    }
+  }
 
   function drawSegment({ scissor, transform }: LineDraw, floats: Float32Array, words: Uint32Array, point: number): void {
     const style = words[point * 5 + 3]!;
@@ -135,7 +170,10 @@ function drawPixels({ draws }: LineFrame): Uint32Array {
           uncertain[pixel] = Math.max(uncertain[pixel]!, index);
           continue;
         }
-        if (alpha === 1) opaque[pixel] = index;
+        if (alpha === 1) {
+          opaque[pixel] = index;
+          isAreaUncertain[pixel] = 0;
+        }
         depth[pixel] = index;
         for (let channel = 0; channel < 3; channel += 1) {
           color[pixel * 3 + channel] = color[pixel * 3 + channel]! * (1 - alpha) + (rgba >>> channel * 8 & 255) * alpha;
@@ -231,6 +269,24 @@ for (const [low, high] of [[-10, 20], [6.5, 12.8], [-2.8, 3.5]] as const) {
     for (const own of [scene, reference]) own.update({ viewport: { x: range(1, 6), yByPlot: { p: range(bottom, 10) } } });
     scene.getFrame();
     assertSamePixels(scene, reference, `view from ${bottom} for lines from ${low}`);
+  }
+}
+
+// An area reaches from its line to the baseline, also where the view shows neither of them. An edge of the view moves with it.
+for (const [low, high] of [[1, 9], [15, 16], [-6, -5]] as const) {
+  const columns = createColumns(300, 100, () => low + random() * (high - low));
+  for (const areaBaseline of [0, 5, 30, 'bottom', 'top'] as const) {
+    for (const areaOpacity of [0.2, 1]) {
+      const options = { areaBaseline, areaOpacity, visualizationMode: 'area', viewport: { x: range(1, 6), yByPlot: { p: range(20, 10) } } } as const;
+      const scene = createScene(columns, options);
+      const reference = createReference(columns, options);
+      scene.getFrame();
+      for (const bottom of [1, 3, 5, 4, 2, -8, -10, -11, 0]) {
+        for (const own of [scene, reference]) own.update({ viewport: { x: range(1, 6), yByPlot: { p: range(bottom, 10) } } });
+        scene.getFrame();
+        assertSamePixels(scene, reference, `area from ${low} to ${areaBaseline} with opacity ${areaOpacity} in a view from ${bottom}`, { maxDifference: 1 });
+      }
+    }
   }
 }
 

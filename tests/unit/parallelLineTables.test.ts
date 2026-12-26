@@ -5,7 +5,7 @@ import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../package
 import { readColumnRange } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
 import { CpuLineCount, countActiveRows, gatherLines, normalizeLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import {
-  createMotionSteps, createRowGrid, createRowPlacer, createRowSteps, lineDisplayValue, lineTableSize, LINE_HEAVY_CELLS, resolveLineRange, stepsCover, stepsMatch,
+  countLines, createMotionSteps, createRowGrid, createRowPlacer, createRowSteps, lineColorShift, lineDisplayValue, lineTableSize, LINE_HEAVY_CELLS, resolveLineRange, stepsCover, stepsMatch,
   writeEntryRows, writeRowEdges,
   type AxisSteps, type LineRange, type RowGrid,
 } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
@@ -113,6 +113,42 @@ for (const height of [37, 100]) {
   for (let right = 0; right < 37; right++) for (let left = 0; left < 37; left++) for (let channel = 0; channel < 4; channel++) {
     const cell = right * 37 + left;
     assert.ok(Math.abs(lines(left, right, channel) - expected[cell * 4 + channel]!) <= 1.01 * rowsOf[cell]!, 'each row rounds by one unit at most');
+  }
+}
+
+// Many faint rows keep their color, also where the sums have no room for all bits. Taking rows away gives the counts from before.
+{
+  const steps = createRowSteps({ max: 1, min: 0 }, createRowGrid(4));
+  const rows = 40_000;
+  const values = new Float32Array(rows);
+  const listed = Uint32Array.from({ length: rows / 5 }, (_, index) => index * 5 + 2);
+  for (const colorShift of [0, 1, 2, 5]) for (const opacity of [1, 2, 3, 7, 40, 128, 254, 255]) for (const rgb of [[255, 128, 0], [100, 20, 3]] as const) {
+    const input = {
+      a: steps, b: steps, colors: new Uint32Array(rows).fill((opacity << 24 | rgb[2] << 16 | rgb[1] << 8 | rgb[0]) >>> 0), colorShift,
+      shiftA: 0, shiftB: 0, table: new Int32Array(lineTableSize(steps) ** 2 * 4), valuesA: values, valuesB: values,
+    };
+    const name = `rgb(${rgb}) with opacity ${opacity} and ${colorShift} bits less`;
+    const check = (count: number) => {
+      const cell = input.table.findLastIndex((sum) => sum !== 0) >> 2;
+      const sums = input.table.subarray(cell * 4, cell * 4 + 4);
+      [...rgb, 255].forEach((value, channel) => {
+        const expected = count * value * opacity / 255 / 2 ** colorShift;
+        assert.ok(Math.abs(sums[channel]! - expected) <= 4 + count * 0.004 / 2 ** colorShift, `${name}: ${sums[channel]} instead of ${expected}`);
+        assert.ok(sums[channel]! <= sums[3]!, 'no color is brighter than its opacity allows');
+      });
+    };
+    countLines(input, 0, rows);
+    check(rows);
+    const before = input.table.slice();
+    countLines(input, 0, listed.length, listed);
+    countLines({ ...input, sign: -1 }, 0, listed.length, listed);
+    assert.deepEqual(input.table, before);
+    countLines({ ...input, sign: -1 }, 0, rows, Uint32Array.from({ length: rows }, (_, row) => row).filter((row) => row % 5 !== 2));
+    check(listed.length);
+  }
+  for (const rowCount of [1, 2 ** 24, 2 ** 24 + 1, 25_000_000, 2 ** 25, 2 ** 25 + 1, 500_000_000]) {
+    const shift = lineColorShift(rowCount);
+    assert.ok(rowCount * (255 / 2 ** shift) <= 2 ** 32 && (shift === 0 || rowCount * 256 / 2 ** (shift - 1) > 2 ** 32), `${rowCount} rows`);
   }
 }
 

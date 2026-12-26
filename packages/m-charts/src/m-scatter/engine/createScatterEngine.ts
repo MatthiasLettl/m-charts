@@ -349,9 +349,10 @@ function getPointVisualCenterOffsetCssPx(
     return { xCssPx: 0, yCssPx: 0 };
   }
 
-  const rotation = optionsState.columns.rotation?.[pointIndex] ?? 0;
+  const { columns } = optionsState;
+  const rotation = (columns.rotation ?? columns.rotationRadians)?.[pointIndex] ?? 0;
   const size =
-    optionsState.columns.size?.[pointIndex] ?? DEFAULT_POINT_MARKER_SIZE_CSS_PX;
+    columns.size?.[pointIndex] ?? DEFAULT_POINT_MARKER_SIZE_CSS_PX;
   const pointSizeScale = optionsState.pointSizeScale ?? 1;
   if (
     !Number.isFinite(rotation) ||

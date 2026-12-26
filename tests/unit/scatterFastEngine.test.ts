@@ -627,25 +627,26 @@ assert.equal(snapshot.render.renderState, 'ready');
 
 const markerHost = new FakeElement(document);
 markerHost.setRect(360, 240);
+const markerColumns = {
+  ids: ['marker-0', 'marker-1'],
+  x: new Float64Array([0.25, 0.75]),
+  rotation: new Float32Array([0, (Math.PI * 3) / 2]),
+  shape: new Uint8Array([
+    FAST_SCATTER_SHAPE_CODES.circle,
+    FAST_SCATTER_SHAPE_CODES.pin,
+  ]),
+  size: new Float32Array([4, 10]),
+  sourceIndex: new Uint32Array([1, 0]),
+  y: {
+    y: new Float64Array([0.5, 0.75]),
+    z: new Float64Array([0.25, Number.NaN]),
+  },
+};
 const markerPlot = createFastScatterPlot(
   markerHost as unknown as HTMLElement,
   {
     ...createOptions((rendererOptions) => new MockRenderer(rendererOptions.onMetrics ?? (() => {}))),
-    columns: {
-      ids: ['marker-0', 'marker-1'],
-      x: new Float64Array([0.25, 0.75]),
-      rotation: new Float32Array([0, (Math.PI * 3) / 2]),
-      shape: new Uint8Array([
-        FAST_SCATTER_SHAPE_CODES.circle,
-        FAST_SCATTER_SHAPE_CODES.pin,
-      ]),
-      size: new Float32Array([4, 10]),
-      sourceIndex: new Uint32Array([1, 0]),
-      y: {
-        y: new Float64Array([0.5, 0.75]),
-        z: new Float64Array([0.25, Number.NaN]),
-      },
-    },
+    columns: markerColumns,
     spec: {
       plots: [
         { id: 'plot-y', label: 'Y', yKey: 'y' },
@@ -691,6 +692,10 @@ assert.ok(
   'pin marker should align to the visual center to the right of the data anchor',
 );
 const firstMarkerX = firstMarker?.line.xCssPx;
+// Both names of the rotation place the marker.
+const { rotation: markerRotation, ...unrotatedColumns } = markerColumns;
+markerPlot.update({ columns: { ...unrotatedColumns, rotationRadians: markerRotation } });
+assert.equal(markerPlot.commands.getOverlays().find((overlay) => overlay.kind === 'point-marker')?.line.xCssPx, firstMarkerX);
 markerPlot.commands.setViewport(
   {
     x: { max: 0.5, min: 0 },

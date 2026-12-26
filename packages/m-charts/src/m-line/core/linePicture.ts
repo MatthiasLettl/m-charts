@@ -105,7 +105,7 @@ export class LinePicture {
     this.setDataRange();
     const reach = content.maxReachPx + 1;
     const height = bottom - top;
-    const [yLow, yHigh] = content.yRange;
+    const [yLow, yHigh] = this.getYRange();
     this.windowBottom = Math.min(height * (1 + MARGIN_Y), Math.max(height, (yMax - yLow) * yScale + reach));
     this.windowTop = Math.max(-height * MARGIN_Y, Math.min(0, (yMax - yHigh) * yScale - reach));
   }
@@ -127,7 +127,8 @@ export class LinePicture {
 
   /** Whether the picture shows every pixel of an area as it should be, once its strips are complete. */
   isExactFor({ bottom, left, right, top, xScale, yMax, yScale }: LineArea): boolean {
-    const { area, content: { maxReachPx, yRange: [yLow, yHigh] } } = this;
+    const { area, content: { maxReachPx } } = this;
+    const [yLow, yHigh] = this.getYRange();
     if (Math.abs(area.xScale / xScale - 1) * (right - left) > SAME_SCALE_PX ||
       Math.abs(area.yScale / yScale - 1) * (bottom - top) > SAME_SCALE_PX) return false;
     // How far the picture has moved down since it was made.
@@ -258,9 +259,17 @@ export class LinePicture {
     strips.splice(index < 0 ? strips.length : index, 0, next);
   }
 
+  /** Where the picture can show something. An area reaches from its line to the baseline. */
+  private getYRange(): readonly [low: number, high: number] {
+    const { areaBaseline, layers, yRange: [low, high] } = this.content;
+    if (!layers.some(({ hasArea }) => hasArea)) return [low, high];
+    return areaBaseline === 'bottom' ? [-Infinity, high] : areaBaseline === 'top' ? [low, Infinity] : [Math.min(low, areaBaseline), Math.max(high, areaBaseline)];
+  }
+
+  /** An edge of the view moves with it, so the picture fills everything up to its own edge. */
   private getBaseline(): number {
-    const { area: { bottom, top, yMax, yScale }, content: { areaBaseline } } = this;
-    return areaBaseline === 'top' ? 0 : areaBaseline === 'bottom' ? bottom - top : (yMax - areaBaseline) * yScale;
+    const { area: { yMax, yScale }, content: { areaBaseline }, windowBottom, windowTop } = this;
+    return areaBaseline === 'top' ? windowTop : areaBaseline === 'bottom' ? windowBottom : (yMax - areaBaseline) * yScale;
   }
 }
 

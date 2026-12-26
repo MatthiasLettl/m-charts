@@ -4,6 +4,8 @@ import type { ParallelAxisViewports } from '../../packages/m-charts/src/plots/in
 interface Case {
   axes?: number;
   brush?: { max: number; min: number };
+  /** Colors with this opacity from 0 to 255 instead of the two usual ones. */
+  faint?: number;
   /** Hides the plot while it still counts. */
   hides?: boolean;
   renderer: 'webgl2' | 'webgpu';
@@ -19,14 +21,14 @@ const FIRST_ALPHA = 0.22;
 const SELECTED_ALPHA = 0.92 * 0.95;
 
 /** Compares the picture of a plot with one that adds up every line on its own. */
-export async function compareWithReference({ axes = 3, brush, hides = false, renderer, rows, styled = false, viewports = {} }: Case) {
+export async function compareWithReference({ axes = 3, brush, faint, hides = false, renderer, rows, styled = false, viewports = {} }: Case) {
   let seed = 11;
   const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
   const names = Array.from({ length: axes }, (_, axis) => `v${axis}`);
   const valuesByAxis = Object.fromEntries(names.map((name, axis) => [name, Float32Array.from({ length: rows }, (_, row) =>
     row === 0 ? 0 : row === 1 ? 100 : axis === 1 && row % 50 === 0 ? Number.NaN : axis === 2 ? row % 9 * 12.5 : (random() + random() + random()) * 100 / 3)]));
   const color = new Uint8Array(rows * 4);
-  for (let row = 0; row < rows; row++) color.set(valuesByAxis.v0![row]! > 60 ? [230, 60, 20, 255] : [20, 140, 60, 90], row * 4);
+  for (let row = 0; row < rows; row++) color.set(valuesByAxis.v0![row]! > 60 ? [230, 60, 20, faint ?? 255] : [20, 140, 60, faint ?? 90], row * 4);
   const host = document.querySelector<HTMLElement>('#host')!;
   const plot = await createParallelPlot(host, {
     buffers: createParallelPlotBuffers({

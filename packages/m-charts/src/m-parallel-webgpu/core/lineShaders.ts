@@ -59,12 +59,14 @@ fn addLine(row: u32, step: u32) {
   let color = colors[row];
   let alpha = color >> 24u;
   if (alpha == 0u) { return; }
-  let weight = alpha + (alpha >> 7u);
-  let shift = 8u + uniforms.colorShift;
-  atomicAdd(&table[cell * 4u], (((color & 255u) * weight + 128u) >> shift) * step);
-  atomicAdd(&table[cell * 4u + 1u], ((((color >> 8u) & 255u) * weight + 128u) >> shift) * step);
-  atomicAdd(&table[cell * 4u + 2u], ((((color >> 16u) & 255u) * weight + 128u) >> shift) * step);
-  atomicAdd(&table[cell * 4u + 3u], max(1u, alpha >> uniforms.colorShift) * step);
+  let shift = 16u + uniforms.colorShift;
+  // As in countColoredLines: every row rounds at another place.
+  let weight = alpha * 257u + 1u;
+  let place = ((row * 0x9e3779b1u) >> (40u - shift)) << 8u;
+  atomicAdd(&table[cell * 4u], (((color & 255u) * weight + place) >> shift) * step);
+  atomicAdd(&table[cell * 4u + 1u], ((((color >> 8u) & 255u) * weight + place) >> shift) * step);
+  atomicAdd(&table[cell * 4u + 2u], ((((color >> 16u) & 255u) * weight + place) >> shift) * step);
+  atomicAdd(&table[cell * 4u + 3u], ((255u * weight + place) >> shift) * step);
 }
 
 @compute @workgroup_size(256)
