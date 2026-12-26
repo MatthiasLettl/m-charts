@@ -4,22 +4,22 @@ import {
   COLOR_COLUMNS, createColorPacker, createFormPacker, DEFAULT_FORM, FORM_COLUMNS, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
   getFormStyle, getLargestSize, hasColumn, hasOwnColors, hasOwnForms, hasPainting, isPackedColor, isSameColor, packForm,
 } from '../../m-scatter/core/pointStyles.js';
+import {
+  copyBytes, describeColumn, findPaintColumn, MAX_KEPT_BYTES, type ColumnLayer, type PaintColumn,
+} from '../../m-scatter/core/paintJob.js';
 import { RampValues } from '../../m-scatter/core/rampValues.js';
 import { findLargestSize, planColors, planForms, type StylePlan } from '../../m-scatter/core/stylePlan.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
-import type { KernelNumbers } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices } from '../../plot-engine/core/rowWork.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
 import { paceUploads } from '../../plot-engine-webgpu/core/upload.js';
 import { FAST_SCATTER_WEBGPU_STYLE_COMPOSE_SHADER } from './shaders.js';
-import { isRawColumn, paintStyles, type ColumnLayer, type PaintColumn } from './stylePainter.js';
+import { paintStyles } from './stylePainter.js';
 import type { FastScatterWebgpuPackedStyles } from './types.js';
 
 /** 1 MB. Chromium takes three times as long for all rows with larger parts. */
 const CHUNK_ROWS = 262_144;
 const WORKGROUP_ROWS = 256;
-/** Columns stay on the GPU for the next change of a style, as long as they do not need more than this. */
-const MAX_KEPT_BYTES = 2 ** 30;
 /** Largest size of the looks that follow from the number of a row. */
 const MAX_INDEXED_SIZE = 5;
 
@@ -73,7 +73,7 @@ export class ScatterPointStyles {
   /** The styles before these, whose buffers these use as well. */
   private base: ScatterPointStyles | null = null;
   /** The columns that the words follow from. */
-  private columns: PaintColumn[] = [];
+  private columns: PaintColumn<GPUBuffer>[] = [];
   private flags = 0;
   private floats?: ReadonlyMap<unknown, GPUBuffer>;
   private hasOwnColor = false;
@@ -193,26 +193,16 @@ export class ScatterPointStyles {
   }
 
   /** A column of a rule, which is on the GPU already unless its values are new. */
-  private async getColumn(layer: ColumnLayer): Promise<PaintColumn> {
-    const { values } = layer;
-    const isRaw = isRawColumn(layer);
-    const rows = this.rowCount;
-    const known = [...this.columns, ...this.base?.columns ?? []].find((column) => isSameColumn(column.values, values) &&
-      (isRaw ? column.numbers === undefined : layer.op === 'ramp' && column.numbers?.isPreciseFor(layer.ramp)));
+  private async getColumn(layer: ColumnLayer): Promise<PaintColumn<GPUBuffer>> {
+    const known = findPaintColumn([...this.columns, ...this.base?.columns ?? []], layer);
     if (known !== undefined) {
       if (!this.columns.includes(known)) this.columns.push(known);
       return known;
     }
-    const shared = isRaw ? this.floats?.get(values) : undefined;
-    if (shared !== undefined) return { buffer: shared, values };
-    const numbers = layer.op === 'ramp' && !isRaw ? new RampValues(values, layer.ramp) : undefined;
-    const raw = values as KernelNumbers;
-    const perWord = isRaw ? 4 / raw.BYTES_PER_ELEMENT : 1;
-    const count = Math.ceil(rows / perWord);
-    const buffer = await this.createWords('style-column', count, numbers === undefined
-      ? (words, start, length) => { copyBytes(raw.subarray(start * perWord, Math.min(rows, (start + length) * perWord)), words); }
-      : (words, start, length) => { numbers.write(new Float32Array(words.buffer, words.byteOffset, length), start, length); }, { size: count * 4 });
-    const column = { buffer, numbers, values };
+    const shared = this.floats?.get(layer.values);
+    if (shared !== undefined) return { buffer: shared, values: layer.values };
+    const { numbers, values, wordCount, write } = describeColumn(layer, this.rowCount);
+    const column = { buffer: await this.createWords('style-column', wordCount, write, { size: wordCount * 4 }), numbers, values };
     this.columns.push(column);
     return column;
   }
@@ -222,8 +212,10 @@ export class ScatterPointStyles {
     const { base } = this;
     const source = base?.sources[name];
     if (source === undefined || source.lookup !== undefined || !source.keys.every((key, index) => key === keys[index])) return null;
-    this.columns.push(...base!.columns.filter((column) => !this.columns.includes(column) &&
-      plan?.layers.some((layer) => layer.op !== 'constant' && isSameColumn(layer.values, column.values))));
+    for (const layer of plan?.layers ?? []) {
+      const column = layer.op === 'constant' ? undefined : findPaintColumn(base!.columns, layer);
+      if (column !== undefined && !this.columns.includes(column)) this.columns.push(column);
+    }
     return base![name];
   }
 
@@ -583,15 +575,6 @@ export class ScatterPointStyles {
     uniforms.destroy();
     empty.destroy();
   }
-}
-
-function isSameColumn(left: PaintColumn['values'], right: PaintColumn['values']): boolean {
-  return left === right || (!('op' in left) && !('op' in right) && left.constructor === right.constructor &&
-    left.buffer === right.buffer && left.byteOffset === right.byteOffset && left.length === right.length);
-}
-
-function copyBytes(values: ArrayBufferView, words: Words): void {
-  new Uint8Array(words.buffer, words.byteOffset, words.byteLength).set(new Uint8Array(values.buffer, values.byteOffset, values.byteLength));
 }
 
 /** Where the codes start, whether they have 16 bits, and the word for each of them. */

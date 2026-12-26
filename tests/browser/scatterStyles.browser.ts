@@ -1,0 +1,176 @@
+import { createScatterClientDataView, type ClientStyleRule } from '../../packages/m-charts/src/index.ts';
+import { packForm } from '../../packages/m-charts/src/m-scatter/core/pointStyles.ts';
+import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.ts';
+import { ScatterWebglPoints } from '../../packages/m-charts/src/m-scatter/core/webgl/pointLayer.ts';
+import { ScatterPointStyles } from '../../packages/m-charts/src/m-scatter-webgpu/core/pointStyles.ts';
+import { evaluateXyClientView } from '../../packages/m-charts/src/xy-plot/core/clientView.ts';
+
+type Words = Record<'colors' | 'forms', Uint32Array>;
+
+/** The styles of a chart on the graphics card. */
+interface Painter {
+  readonly errors: readonly string[];
+  /** Returns the uploaded bytes. */
+  paint(columns: FastScatterPointColumns): Promise<{ readonly bytes: number; readonly maxPointSize: number; readonly words: Words }>;
+}
+
+async function createGpuPainter(): Promise<Painter> {
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  const device = await adapter!.requestDevice();
+  const errors: string[] = [];
+  device.addEventListener('uncapturederror', ({ error }) => { errors.push(error.message); });
+  let base: ScatterPointStyles | null = null;
+  const read = async (buffer: GPUBuffer) => {
+    const copy = device.createBuffer({ size: buffer.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(buffer, 0, copy, 0, buffer.size);
+    device.queue.submit([encoder.finish()]);
+    await copy.mapAsync(GPUMapMode.READ);
+    const words = new Uint32Array(copy.getMappedRange().slice(0));
+    copy.destroy();
+    return words;
+  };
+  return {
+    errors,
+    async paint(columns) {
+      const styles: ScatterPointStyles = await ScatterPointStyles.fromColumns(device, columns, columns.x.length, { base, floats: new Map() });
+      const { maxPointSize, uploadBytes } = styles;
+      styles.takeOver();
+      base?.destroy();
+      base = styles;
+      return { bytes: uploadBytes, maxPointSize, words: { colors: await read(styles.colors!), forms: await read(styles.forms!) } };
+    },
+  };
+}
+
+function createWebglPainter(columns: FastScatterPointColumns): Painter {
+  const gl = document.createElement('canvas').getContext('webgl2')!;
+  const points = new ScatterWebglPoints(gl);
+  points.setColumns({ ids: [], x: columns.x, y: columns.y }, [{ plotId: 'main', yKey: 'y' }]);
+  const errors: string[] = [];
+  return {
+    errors,
+    async paint(next) {
+      const bytes = points.setStyles(next);
+      const read = (name: 'colors' | 'forms') => {
+        const words = new Uint32Array(next.x.length);
+        gl.bindBuffer(gl.ARRAY_BUFFER, (points as unknown as Record<typeof name, { buffer: WebGLBuffer }>)[name].buffer);
+        gl.getBufferSubData(gl.ARRAY_BUFFER, 0, words);
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+        return words;
+      };
+      const words = { colors: read('colors'), forms: read('forms') };
+      const error = gl.getError();
+      if (error !== gl.NO_ERROR) errors.push(`WebGL error ${error}`);
+      return { bytes, maxPointSize: points.maxPointSize, words };
+    },
+  };
+}
+
+/** What the written columns say, packed by a plain loop. */
+function packRows({ color, opacity, rotationRadians, shape, size, x }: FastScatterPointColumns): Words {
+  const colors = new Uint32Array(x.length);
+  const forms = new Uint32Array(x.length);
+  for (let row = 0; row < x.length; row += 1) {
+    const [red, green, blue, alpha] = color instanceof Uint8Array ? color.subarray(row * 4, row * 4 + 4)
+      : [24, 16, 8, 0].map((shift) => color![row]! >>> shift & 255);
+    const share = Math.max(0, Math.min(1, opacity?.[row] ?? 1)) || 0;
+    colors[row] = (red! | green! << 8 | blue! << 16 | Math.round(alpha! * share) << 24) >>> 0;
+    forms[row] = packForm(shape?.[row] ?? 0, rotationRadians?.[row] ?? 0, size?.[row] ?? 4);
+  }
+  return { colors, forms };
+}
+
+/** Rows that differ, and those by more than one step. */
+function compareWords(expected: Words, actual: Words): { different: number; far: number } {
+  let [different, far] = [0, 0];
+  const isNear = (left: number, right: number, wrap = Infinity) => Math.abs(left - right) <= 1 || Math.abs(left - right) === wrap - 1;
+  for (const [row, word] of expected.colors.entries()) {
+    const other = actual.colors[row]!;
+    if (word === other) continue;
+    different += 1;
+    if (![0, 8, 16, 24].every((shift) => isNear(word >>> shift & 255, other >>> shift & 255))) far += 1;
+  }
+  for (const [row, word] of expected.forms.entries()) {
+    const other = actual.forms[row]!;
+    if (word === other) continue;
+    different += 1;
+    if ((word & 7) !== (other & 7) || !isNear(word >>> 3 & 8191, other >>> 3 & 8191, 8192) || !isNear(word >>> 16, other >>> 16)) far += 1;
+  }
+  return { different, far };
+}
+
+const field = (name: string) => ({ field: name, op: 'field' }) as const;
+const ramp = <T extends number | string>(name: string, domain: readonly [number, number], range: readonly [T, T]) =>
+  ({ domain, field: name, op: 'continuous', range }) as const;
+const byKind = (values: readonly (number | string)[]) =>
+  ({ field: 'kind', op: 'categorical', values: Object.fromEntries(values.map((value, index) => [String(index), value])) }) as const;
+
+/** Lets the graphics card work out colors and forms of rows, and compares them with the columns that an application reads. */
+export async function comparePaintedStyles(renderer: 'webgl2' | 'webgpu', rows: number) {
+  let seed = 1;
+  const random = () => (seed = seed * 48_271 % 2_147_483_647) / 2_147_483_647;
+  const fill = <T extends Float32Array | Float64Array | Uint8Array | Uint16Array>(values: T, write: (row: number) => number) => {
+    for (let row = 0; row < rows; row += 1) values[row] = write(row);
+    return values;
+  };
+  const x = fill(new Float32Array(rows), () => random() * 100);
+  const columns = { ids: [], x, y: { y: fill(new Float32Array(rows), () => random() * 100) } };
+  const fields = {
+    kind: { kind: 'categorical', values: fill(new Uint8Array(rows), () => random() * 8) },
+    level: { kind: 'numeric', values: fill(new Uint8Array(rows), () => random() * 256) },
+    share: { kind: 'numeric', values: fill(new Uint16Array(rows), () => random() * 65_536) },
+    time: { kind: 'numeric', values: fill(new Float64Array(rows), (row) => row % 97 === 0 ? Number.NaN : 1.7e12 + random() * 1e9) },
+    turn: { kind: 'numeric', values: fill(new Float32Array(rows), (row) => row % 89 === 0 ? Number.NaN : random() * 360) },
+  } as const;
+  const everything: ClientStyleRule = {
+    channels: {
+      color: ramp('radius', [20, 120], ['#3b82f6', '#e11d48']), opacity: ramp('share', [0, 65_535], [0.3, 1]),
+      rotation: ramp('turn', [0, 360], [0, 6.28]), shape: byKind([0, 1, 2, 3, 4, 0, 1, 2]), size: ramp('scaled', [0, 200], [2, 9]),
+    }, id: 'all',
+  };
+  const kinds: ClientStyleRule = {
+    channels: { color: byKind(['#16a34a', '#f59e0b', '#7c3aed80', '#0ea5e9', '#dc2626', '#111827', '#db2777', '#65a30d']) },
+    id: 'kinds', when: { field: 'turn', max: 90, min: 0, op: 'between' },
+  };
+  const some: readonly ClientStyleRule[] = [
+    { channels: { color: { op: 'constant', value: '#12345678' }, size: { op: 'constant', value: 7 } }, id: 'high', when: { field: 'level', op: 'gt', value: 200 } },
+    {
+      channels: { color: ramp('time', [1.7e12 + 1e8, 1.7e12 + 9e8], ['#000000', '#ffffff']), opacity: ramp('level', [0, 255], [0, 1]), rotation: ramp('turn', [0, 360], [0, 6.28]) },
+      id: 'time', when: { field: 'share', op: 'lt', value: 30_000 },
+    },
+  ];
+  const source = {
+    ...columns, color: fill(new Uint8Array(rows * 4) as Uint8Array, () => 0), opacity: fill(new Float32Array(rows), () => random() * 1.5 - 0.2),
+    shape: fill(new Uint8Array(rows), () => random() * 5), size: fill(new Float32Array(rows), () => random() * 12),
+  };
+  for (let index = 0; index < source.color.length; index += 1) source.color[index] = random() * 256;
+  const transformations = [
+    {
+      expression: { input: { left: { left: field('x'), op: 'multiply', right: field('x') }, op: 'add', right: { left: field('turn'), op: 'multiply', right: field('turn') } }, op: 'sqrt' },
+      id: 'radius', op: 'calculate', output: 'radius',
+    },
+    { factor: 2, id: 'scale', input: 'level', offset: 5, op: 'affine', output: 'scaled' },
+  ] as const;
+
+  const painter = renderer === 'webgpu' ? await createGpuPainter() : createWebglPainter(columns);
+  const results: Record<string, { bytesPerRow: number; different: number; far: number; hasLargestSize: boolean }> = {};
+  for (const [name, own, steps] of [
+    ['rules', columns, [[everything, kinds], [{ ...everything, channels: { ...everything.channels, color: ramp('radius', [30, 200], ['#111111', '#f97316']) } }, kinds]]],
+    ['source', source, [some, [some[1]!]]],
+  ] as const) {
+    const view = createScatterClientDataView({ columns: own, fields, state: { transformations } });
+    for (const [step, styles] of steps.entries()) {
+      view.replaceState({ ...view.getState(), styles });
+      const { renderColumns } = evaluateXyClientView({ view }, own);
+      const { bytes, maxPointSize, words } = await painter.paint(renderColumns);
+      const { size = [4] } = renderColumns;
+      let largest = 0;
+      for (const value of size) largest = Math.max(largest, value);
+      results[`${name} ${step}`] = {
+        bytesPerRow: bytes / rows, ...compareWords(packRows(renderColumns), words), hasLargestSize: maxPointSize >= largest && maxPointSize <= 12,
+      };
+    }
+  }
+  return { errors: painter.errors, results };
+}
