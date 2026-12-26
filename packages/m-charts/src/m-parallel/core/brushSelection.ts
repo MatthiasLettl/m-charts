@@ -105,6 +105,20 @@ export class BrushSelection {
   }
 }
 
+/** The result for rows that a graphics card has found. They are only looked for here once something reads them. */
+export function createCountedResult(buffers: ParallelBuffers, intervals: ParallelBrushIntervals, selectedCount: number): ParallelBrushSelectionResult {
+  const find = () => getMarkedRows(selectParallelRecordIdsByBrushes(buffers, intervals));
+  const marked = new MarkedRows(selectedCount, () => find().rows, () => find().mask!, buffers.activeMask, intervals);
+  const result: ParallelBrushSelectionResult = {
+    activeBrushes: normalizeParallelBrushIntervals(intervals, buffers.axisOrder),
+    selectedCount,
+    sourceIndexCreationMs: 0,
+    get sourceIndices() { return marked.rows; },
+  };
+  markedRows.set(result, marked);
+  return result;
+}
+
 /** Lists the rows once something reads `sourceIndices`. */
 export function selectParallelRecordIdsByBrushes(
   buffers: ParallelBuffers,

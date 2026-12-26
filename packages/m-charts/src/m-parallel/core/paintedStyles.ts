@@ -2,7 +2,6 @@ import {
   createRowPainter, type KernelNumbers, type NumberKernel, type RowKernel, type RowPaint, type RowPainter, type RowPainting,
 } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelStyleBuffers } from './buffers.js';
-import { PARALLEL_DENSITY_VALUE_STEPS } from './density.js';
 
 interface PaintedRows {
   readonly painter: RowPainter;
@@ -76,18 +75,19 @@ export function getOnlyColumn(painting: RowPainting): KernelColumn | null | unde
 const RAMP_PART = 2 ** -8;
 
 /**
- * The colors of values that are stored in steps, as a graphics card has them, and at the end the one of no value.
- * Null if the steps could mix up values with different colors.
+ * The colors of all values that a graphics card can store with these bits, from the first one on. Values that are not
+ * stored exactly have one more for no value. Null if the steps could mix up values with different colors.
  */
-export function createPalette(painting: RowPainting, column: KernelColumn, { max, min }: { max: number; min: number }): Uint32Array | null {
+export function createPalette(
+  painting: RowPainting, column: KernelColumn, { bits, exact, first, step }: { bits: number; exact: boolean; first: number; step: number },
+): Uint32Array | null {
   if (column instanceof BigInt64Array) return null;
   const isWhole = !(column instanceof Float32Array || column instanceof Float64Array);
-  const step = (max - min) / PARALLEL_DENSITY_VALUE_STEPS;
   if (!(isWhole && step <= 1) && !painting.paints.every((paint) => paint.rows.op === 'all' &&
     (paint.op === 'constant' || paint.op === 'ramp' && step <= Math.abs(paint.ramp.span) * RAMP_PART))) return null;
-  const values = createColumn(column, PARALLEL_DENSITY_VALUE_STEPS + 2);
-  for (let index = 0; index < values.length; index++) values[index] = isWhole ? Math.round(min + index * step) : min + index * step;
-  values[PARALLEL_DENSITY_VALUE_STEPS + 1] = NaN;
+  const values = createColumn(column, 2 ** bits);
+  for (let index = 0; index < values.length; index++) values[index] = isWhole ? Math.round(first + index * step) : first + index * step;
+  if (!exact) values[values.length - 1] = NaN;
   return paintAll(replaceColumns(painting, () => values, (mask) => mask), values.length);
 }
 

@@ -119,6 +119,7 @@ export function getParallelStreamTarget(plot: ParallelFastPlotInstance): Paralle
 type EngineRenderer = Omit<ParallelFastRendererLike, 'updateClientViewBuffers'> & {
   updateClientViewBuffers?(buffers: ParallelBuffers, selected?: MarkedRows): Promise<void>;
   updateSelectedRows?(selected: MarkedRows): ParallelWebgl2SelectedUpdateMetrics;
+  findBrushedRows?(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals): MarkedRows | null;
 };
 
 export interface ParallelEngineDependencies {
@@ -1459,7 +1460,7 @@ export function createParallelEngine(
           // The rows of a brush change with the visible ones, so that one picture shows both.
           const committedNow = committedBrushIntervals ?? brushIntervals;
           const nextRows = getActiveBrushes(committedNow, requestedBuffers).length === 0
-            ? selected : getMarkedRows(selectByBrushes(requestedBuffers, committedNow));
+            ? selected : activeRenderer.findBrushedRows?.(requestedBuffers, committedNow) ?? getMarkedRows(selectByBrushes(requestedBuffers, committedNow));
           void activeRenderer.updateClientViewBuffers!(requestedBuffers, nextRows).then(() => {
             if (disposed || optionsState.buffers !== requestedBuffers || renderer !== activeRenderer) return;
             activeRenderer.updateTheme(optionsState.theme);
