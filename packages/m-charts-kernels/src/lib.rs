@@ -119,6 +119,7 @@ const HOLD: u32 = 34;
 const FADE: u32 = 35;
 const PACK_FORMS: u32 = 36;
 const PAINT_NUMBERS: u32 = 37;
+const LOOK_UP: u32 = 38;
 const BITS_OF: u32 = 42;
 const TO_EPOCHS: u32 = 43;
 const ELAPSE: u32 = 44;
@@ -427,6 +428,10 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     let bits = core::slice::from_raw_parts(column(op.a).cast(), rows);
                     numbers[number_depth][..rows].copy_from_slice(bits);
                     number_depth += 1;
+                }
+                LOOK_UP => {
+                    let table = core::slice::from_raw_parts(op.c as *const f64, op.a as usize);
+                    numbers::look_up(&mut numbers[number_depth - 1], table, rows);
                 }
                 TO_EPOCHS => {
                     let origin = op.min.to_bits() as i64;

@@ -125,6 +125,14 @@ export function createArrayLike<T extends ArrayBufferView>(
   return new Type(new Memory(length * Type.BYTES_PER_ELEMENT));
 }
 
+/** An array that all cores can read where the page allows it. */
+export function createSharedArray<T extends ArrayBufferView>(
+  Type: { readonly BYTES_PER_ELEMENT: number; new (buffer: ArrayBuffer): T }, length: number,
+): T {
+  const Memory = length >= MIN_ROWS && globalThis.crossOriginIsolated ? SharedArrayBuffer as unknown as typeof ArrayBuffer : ArrayBuffer;
+  return new Type(new Memory(length * Type.BYTES_PER_ELEMENT));
+}
+
 /** Whether all cores can take part in a test of these columns. */
 export function hasThreads(columns: readonly ArrayLike<unknown>[]): boolean {
   return threads != null && threads.ready.length > 0 && columns.every((values) => ArrayBuffer.isView(values) && isShared(values));

@@ -2,11 +2,11 @@ import {
   createBlockReader, createColumnZones, createRowReader, fillBlock, hasDifferentBlocks, isNumberArray, withKernel, withNumber, type BlockReader, type BlockTest,
   type ColumnZones, type NumberArray,
 } from './columnScan.js';
-import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
+import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { createRowRunner, writeRows, type KernelTimes } from '../../plot-engine/core/rowKernels.js';
 import { datetimeBigInt } from './expressions.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
-import { getFieldIdentity, getFormula } from './formulaColumn.js';
+import { getFieldIdentity, getFormula, getValueFormula } from './formulaColumn.js';
 import type { ClientDataField, ClientDataValue } from './types.js';
 
 /**
@@ -138,13 +138,15 @@ const MAX_CODES = 0x1_0000;
 
 /** Null for a column with too many different values. Takes up to two bytes per row, once. */
 export function getColumnCodes(field: ClientDataField, { codes }: ColumnCache): ColumnCodes | null {
+  const calculated = getValueFormula(field)?.column.codes;
+  if (calculated) return calculated;
   const key = getColumnKey(field);
   let known = codes.get(key);
   if (known === undefined) {
     const decoding = getFieldDecoding(field);
-    const formula = getFormula(field);
-    const source = formula?.column.getValues() ?? decoding?.source ?? field.values;
-    const readSource = formula === undefined ? decoding?.readSource : undefined;
+    const numbers = getFormula(field)?.column.getValues();
+    const source = numbers ?? decoding?.source ?? field.values;
+    const readSource = numbers === undefined ? decoding?.readSource : undefined;
     known = decoding?.hasOwnTimes ? null : createColumnCodes(source, readSource ?? ((row) => source[row]));
     if (known !== null && decoding !== undefined) {
       known = { codes: known.codes, values: known.values.map((value) => decoding.decode(value, -1)) };
@@ -175,7 +177,7 @@ function createNumberCodes(source: NumberArray): ColumnCodes | null {
 
 function createMappedCodes(source: ArrayLike<ClientDataValue>, read: (row: number) => ClientDataValue): ColumnCodes | null {
   const known = new Map<ClientDataValue, number>();
-  let codes: Uint8Array | Uint16Array = new Uint8Array(source.length);
+  let codes = createSharedArray<Uint8Array | Uint16Array>(Uint8Array, source.length);
   let last: ClientDataValue;
   let code = -1;
   for (let row = 0; row < source.length; row += 1) {
@@ -186,7 +188,11 @@ function createMappedCodes(source: ArrayLike<ClientDataValue>, read: (row: numbe
         if (known.size === MAX_CODES) return null;
         code = known.size;
         known.set(value, code);
-        if (code === 256) codes = new Uint16Array(codes);
+        if (code === 256) {
+          const first = codes.subarray(0, row);
+          codes = createSharedArray(Uint16Array, source.length);
+          codes.set(first);
+        }
       } else code = found;
       last = value;
     }

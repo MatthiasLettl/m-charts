@@ -74,6 +74,8 @@ export type NumberKernel =
   | { readonly op: typeof UNARY_STEPS[number]; readonly number: NumberKernel }
   /** Missing unless both values are there. Only `coalesce` takes the second one for a missing first one. */
   | { readonly op: typeof BINARY_STEPS[number]; readonly numbers: readonly [NumberKernel, NumberKernel] }
+  /** The number at this place of a table, and a missing value for everything that is no place of it. */
+  | { readonly op: 'lookup'; readonly number: NumberKernel; readonly table: Float64Array }
   /** Nanoseconds since 1970, from a whole number of them since `origin`. */
   | { readonly op: 'epoch'; readonly number: NumberKernel; readonly origin: bigint }
   /** Nanoseconds from the first to the second time. */
@@ -286,6 +288,7 @@ const HOLD = 34;
 const FADE = 35;
 const PACK_FORMS = 36;
 const PAINT_NUMBERS = 37;
+const LOOK_UP = 38;
 const BITS_OF = 42;
 const TO_EPOCHS = 43;
 const ELAPSE = 44;
@@ -384,6 +387,7 @@ export function compile(
       numberDepth -= 1;
       return steps;
     }
+    if (node.op === 'lookup') return [...calculate(node.number), { a: node.table.length, code: LOOK_UP, table: toBytes(node.table) }];
     if (node.op === 'epoch') return [...calculate(node.number), { code: TO_EPOCHS, min: node.origin }];
     if (node.op === 'elapsed') {
       const isWhole = node.times.map((time) => 'epochs' in time);

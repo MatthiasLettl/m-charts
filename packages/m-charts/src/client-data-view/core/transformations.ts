@@ -1,10 +1,13 @@
 import { KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
-import { BLOCK_ROWS, isNumberArray, withNumber, type BlockReader } from './columnScan.js';
+import { BLOCK_ROWS, createRowReader, isNumberArray, withNumber, type BlockReader } from './columnScan.js';
+import { calculateCodes, type CodeContext } from './codeFormula.js';
 import { compileDataExpression, datetimeBigInt, finiteNumeric } from './expressions.js';
 import { createNumberReader, getColumnCodes, getTimeNumbers, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
-import { createFormulaColumn, createFormulaField, getFieldIdentity, getFormula, writeNumbers, type FormulaColumn } from './formulaColumn.js';
+import {
+  createFormulaColumn, createFormulaField, createValueColumn, createValueField, getFieldIdentity, getFormula, writeNumbers, type FormulaColumn, type ValueColumn,
+} from './formulaColumn.js';
 import { compileNumberBlocks } from './numberBlocks.js';
 import { compareValues, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
 import { getRowMaskIndices, type RowMask } from './rowMask.js';
@@ -24,28 +27,39 @@ interface TransformationContext {
 }
 
 /** By their definition, with the fields they read. */
-export type KnownFormulas = Map<string, { readonly column: FormulaColumn; readonly inputs: readonly object[] }>;
+export type KnownFormulas = Map<string, { readonly column: FormulaColumn | ValueColumn; readonly inputs: readonly object[] }>;
 
 /** Calculates the active rows. All others have no value. */
 export function evaluateTransformation(transformation: ClientDataTransformation, context: TransformationContext): ClientDataField {
   const { activeMask, cache, compileNested, fields, formulas, rowCount } = context;
-  /** `readRow` gives the value of a single row. */
-  const calculate = (read: BlockReader, readRow: (row: number) => ClientDataValue): ClientDataField => {
-    if (read.number === undefined || rowCount < KERNEL_ROWS) return { kind: 'numeric', values: writeNumbers(read, read.number, activeMask, rowCount) };
+  /** A filter does not change the column of a formula. */
+  const reuse = <Column extends FormulaColumn | ValueColumn>(create: () => Column): Column => {
     const key = JSON.stringify(transformation);
     const inputs = findFields(transformation).map((name) => getFieldIdentity(requireField(fields, name)));
     const known = formulas?.known.get(key);
     const column = known?.inputs.length === inputs.length && known.inputs.every((input, index) => input === inputs[index])
-      ? known.column : createFormulaColumn(read, read.number, rowCount);
+      ? known.column as Column : create();
     formulas?.used.set(key, { column, inputs });
-    return createFormulaField(column, activeMask, readRow);
+    return column;
+  };
+  /** `readRow` gives the value of a single row. */
+  const calculate = (read: BlockReader, readRow: (row: number) => ClientDataValue): ClientDataField => {
+    const { number } = read;
+    return number === undefined || rowCount < KERNEL_ROWS ? { kind: 'numeric', values: writeNumbers(read, number, activeMask, rowCount) }
+      : createFormulaField(reuse(() => createFormulaColumn(read, number, rowCount)), activeMask, readRow);
   };
   if (transformation.op === 'calculate') {
-    const readNumbers = compileNumberBlocks(transformation.expression, {
-      compileBlocks: (predicate) => compileBlockTest(predicate, fields, compileNested, cache), compileRows: compileNested, fields,
-    });
-    const { kind, read } = compileDataExpression(transformation.expression, fields, compileNested);
+    const { expression } = transformation;
+    const blocks: CodeContext = {
+      cache, compileBlocks: (predicate) => compileBlockTest(predicate, fields, compileNested, cache), compileRows: compileNested, fields, rowCount,
+    };
+    const readNumbers = compileNumberBlocks(expression, blocks);
+    const { kind, read } = compileDataExpression(expression, fields, compileNested);
     if (readNumbers !== null) return calculate(readNumbers, read);
+    if (rowCount >= KERNEL_ROWS) {
+      const column = reuse(() => createValueColumn(kind, rowCount, kind === 'datetime-ns' ? null : calculateCodes(expression, blocks), read));
+      return createValueField(column, activeMask);
+    }
     const values = new Array<ClientDataValue>(rowCount).fill(null);
     for (const row of getRowMaskIndices(activeMask)) values[row] = read(row);
     return { kind, values };
@@ -58,7 +72,7 @@ export function evaluateTransformation(transformation: ClientDataTransformation,
   }
   if (transformation.op === 'difference') return calculateDifferences(transformation, input, context);
   const { factor, offset } = transformation;
-  const read = createNumberReader(input);
+  const read = input.kind === 'numeric' ? createNumberReader(input) : createEpochReader(input);
   const readInput = createFieldReader(input);
   return calculate(withNumber((start, count, out) => {
     read(start, count, out);
@@ -81,8 +95,14 @@ export function findFields(definition: unknown): string[] {
 
 const FIELD_KEYS: ReadonlySet<string> = new Set(['field', 'input', 'xField', 'yField']);
 
-
 const HIGH = 2 ** 32;
+
+/** Nanoseconds since 1970, rounded once to the closest number as a conversion of the exact time is. */
+function createEpochReader(field: ClientDataField): BlockReader {
+  if (isFieldDecoded(field) || field.values instanceof BigInt64Array) return createNumberReader(field);
+  const readRow = createFieldReader(field);
+  return getTimeNumbers(field)?.read ?? createRowReader((row) => datetimeBigInt(readRow(row)));
+}
 
 /** The lower and the upper half of every time in a column of 64 bit integers. */
 function getEpochHalves(field: ClientDataField): Int32Array | null {
