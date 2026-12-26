@@ -97,5 +97,6 @@ export type { TableStreamBatch, TableStreamingController, TableStreamProgress, T
 export { createClientDataView, type ClientDataView } from '../client-data-view/index.js';
 
 export * from './streaming.js';
+export { readColumnBatches, type ColumnBatch, type ColumnBatchOptions } from '../plot-engine/core/columnBatches.js';
 
 export * from '../plot-link/index.js';

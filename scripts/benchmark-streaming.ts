@@ -1,4 +1,5 @@
-import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { build } from 'esbuild';
 import { chromium, firefox, webkit } from '@playwright/test';
@@ -10,6 +11,7 @@ import type { StreamRequest } from '../tests/browser/streaming.browser.js';
  *   pnpm benchmark:streaming --charts scatter,line --renderers webgpu --rows 25000000 --batch 262144
  *   pnpm benchmark:streaming --batch 1000 --rows 2000000 --first 1000000     many small batches behind many rows
  *   pnpm benchmark:streaming --pace 10000000 --rows 25000000 --gestures      zooming and hovering while rows arrive
+ *   pnpm benchmark:streaming --server --pace 5000000 --batch 65536           from a server on this computer
  *
  * `doneMs` is the time until all rows show, `blockedMs` the longest time in which the page did not answer.
  */
@@ -43,7 +45,24 @@ const { outputFiles } = await build({
   bundle: true, entryPoints: ['tests/browser/streaming.browser.ts'], format: 'iife', globalName: 'benchmark', write: false,
 });
 const html = `<!doctype html><style>body{margin:0}</style><div id="host"></div><script>${outputFiles[0]!.text.replaceAll('</script', '<\\/script')}</script>`;
-const server = createServer((_, response) => {
+/** Blocks with the same few random numbers, each block with one column after the other. */
+async function sendRows(query: URLSearchParams, response: ServerResponse) {
+  const [batch, pace, rows] = ['batch', 'pace', 'rows'].map((name) => Number(query.get(name) ?? 0)) as [number, number, number];
+  const block = Buffer.from(Float32Array.from({ length: batch * 3 }, Math.random).buffer);
+  const startedAt = performance.now();
+  for (let sent = 0; sent < rows && !response.destroyed; sent += batch) {
+    const waitMs = pace > 0 ? startedAt + sent / pace * 1000 - performance.now() : 0;
+    if (waitMs > 1) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    const count = Math.min(batch, rows - sent);
+    const bytes = count === batch ? block : Buffer.concat([0, 1, 2].map((column) => block.subarray(column * batch * 4, (column * batch + count) * 4)));
+    if (!response.write(bytes)) await Promise.race([once(response, 'drain'), once(response, 'close')]);
+  }
+  response.end();
+}
+
+const server = createServer((request, response) => {
+  const { pathname, searchParams } = new URL(request.url!, 'http://localhost');
+  if (pathname === '/rows') return void sendRows(searchParams, response);
   response.setHeader('content-type', 'text/html; charset=utf-8');
   response.end(html);
 }).listen(0, '127.0.0.1');
@@ -80,6 +99,7 @@ try {
                 await session?.send('Profiler.start');
                 const request = {
                   batch: Number(batch), chart, gestures: isSet('gestures'), isCounted: !isSet('uncounted'), look, renderer, rows: Number(rows), ...number('first'), ...number('pace'),
+                  ...(isSet('server') && { url: `${url}rows` }),
                 } as StreamRequest;
                 const result = await Promise.race([
                   page.evaluate((options) =>

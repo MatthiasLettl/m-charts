@@ -1,7 +1,7 @@
 import {
   createDefaultHistogramBindings, createDefaultLineBindings, createDefaultMapBindings, createDefaultParallelBindings, createDefaultScatterBindings,
   createDefaultTableBindings, createHistogramStreamingPlot, createLineStreamingPlot, createMapStreamingPlot, createParallelStreamingPlot,
-  createScatterStreamingPlot, createTableStreamingPlot, type PlotRenderer,
+  createScatterStreamingPlot, createTableStreamingPlot, readColumnBatches, type PlotRenderer,
 } from '@matthiaslettl/m-charts';
 import { createHost } from './dataCore.browser';
 import { createOperationColumns } from './operations.browser';
@@ -22,9 +22,11 @@ export interface StreamRequest {
   isCounted?: boolean;
   renderer: PlotRenderer;
   rows: number;
+  /** Takes the rows from the response of a server instead of memory. */
+  url?: string;
 }
 
-interface Batch { count: number; start: number; x: Float32Array | Float64Array; y: Float32Array; z: Float32Array }
+interface Batch { count: number; ids?: readonly string[]; start: number; x: Float32Array | Float64Array; y: Float32Array; z: Float32Array }
 
 const unit = { max: 1, min: 0, span: 1 };
 const range = (min: number, size: number) => ({ max: min + size, min });
@@ -66,6 +68,23 @@ async function* map<T, R>(source: AsyncIterable<T>, change: (value: T) => R): As
   for await (const value of source) yield change(value);
 }
 
+/** The same values from a server, in blocks as large as a batch. */
+function createServerSource({ batch, chart, pace, rows, url }: StreamRequest) {
+  const sent = { at: 0, batches: 0, rows: 0 };
+  async function* read(): AsyncGenerator<Batch> {
+    const { body } = await fetch(`${url}?${new URLSearchParams({ batch: String(batch), rows: String(rows), ...(pace !== undefined && { pace: String(pace) }) })}`);
+    const batches = readColumnBatches(body!, { columns: { x: Float32Array, y: Float32Array, z: Float32Array }, rowsPerBlock: batch });
+    for await (const { columns: { x, y, z }, count, ids } of batches) {
+      const start = sent.rows;
+      sent.batches += 1;
+      sent.rows += count;
+      sent.at = performance.now();
+      yield { count, ids, start, x: chart === 'line' ? Float64Array.from(x, (_, row) => start + row) : x, y, z };
+    }
+  }
+  return { read, sent };
+}
+
 /** Creates a chart for the stream. `move` shows a part of the data that depends on a number from 0 to 1. */
 async function mount(
   { batch, chart, first = batch, isCounted = true, look = 'points', renderer, rows }: StreamRequest, batches: AsyncIterable<Batch>, onMetrics: (metric: object) => void,
@@ -81,7 +100,7 @@ async function mount(
     const plot = await create(host, {
       ...shared, axisMode: 'xy', mode: 'zoom', ...(chart === 'scatter' && look !== 'sorted' && { visualizationMode: look }),
       dataSource: {
-        ...count, batches: map(batches, ({ count: size, x, y }) => ({ columns: { ids: getIds(size), x, y: { y } } })), idAt: String,
+        ...count, batches: map(batches, ({ count: size, ids = getIds(size), x, y }) => ({ columns: { ids, x, y: { y } } })), idAt: String,
         spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
       },
     });
@@ -96,7 +115,7 @@ async function mount(
     const plot = await createMapStreamingPlot(host, {
       ...shared,
       dataSource: {
-        ...count, batches: map(batches, ({ count: size, x, y }) => ({ columns: { ids: getIds(size), x, y: { y } } })), idAt: String,
+        ...count, batches: map(batches, ({ count: size, ids = getIds(size), x, y }) => ({ columns: { ids, x, y: { y } } })), idAt: String,
         spec: { layers: [{ opacity: 0.5, size: 1.5, type: 'point', yKey: 'y' }] },
       },
     });
@@ -110,7 +129,7 @@ async function mount(
     const plot = await createHistogramStreamingPlot(host, {
       ...shared,
       dataSource: {
-        ...count, batches: map(batches, ({ count: size, z }) => ({ columns: { ids: getIds(size), valuesByParameter: { z } } })),
+        ...count, batches: map(batches, ({ count: size, ids = getIds(size), z }) => ({ columns: { ids, valuesByParameter: { z } } })),
         spec: { mode: 'histogram', parameters: [{ domain: unit, key: 'z', kind: 'numeric', label: 'Z' }], subplots: [{ id: 'z', label: 'Z', parameterKey: 'z' }] },
       },
     });
@@ -124,7 +143,7 @@ async function mount(
     const plot = await createParallelStreamingPlot(host, {
       ...shared,
       dataSource: {
-        ...count, batches: map(batches, ({ count: size, x, y, z }) => ({ columns: { axisOrder: ['x', 'y', 'z'], ids: getIds(size), valuesByAxis: { x, y, z } } })),
+        ...count, batches: map(batches, ({ count: size, ids = getIds(size), x, y, z }) => ({ columns: { axisOrder: ['x', 'y', 'z'], ids, valuesByAxis: { x, y, z } } })),
         domainsByAxis: { x: unit, y: unit, z: unit },
       },
     });
@@ -142,7 +161,7 @@ async function mount(
 
 /** Sends rows to a chart and measures how fast it shows them, and whether the page answers meanwhile. */
 export async function measureStream(request: StreamRequest) {
-  const { read, sent } = createSource(request);
+  const { read, sent } = request.url === undefined ? createSource(request) : createServerSource(request);
   const heap = () => ((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 2 ** 20;
   await sleep(300);
   const heapBefore = heap();
