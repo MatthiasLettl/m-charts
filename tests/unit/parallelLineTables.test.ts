@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 
-import { BrushSelection, selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/brushSelection.ts';
+import { BrushSelection, getMarkedRows, selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/brushSelection.ts';
 import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import { readColumnRange } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
-import { CpuLineCount, countActiveRows, gatherLines, lineRowTotal, normalizeLineRows, sampleLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
+import { boundParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
+import { MarkedRows } from '../../packages/m-charts/src/m-parallel/core/markedRows.ts';
+import { CpuLineCount, countActiveRows, createMarkedLayer, gatherLines, lineRowTotal, normalizeLineRows, sampleLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import {
   countLines, createMotionSteps, createRowGrid, createRowPlacer, createRowSteps, lineColorShift, lineDisplayValue, lineTableSize, heavyCellLimit, resolveLineRange, stepsCover, stepsMatch,
   writeEntryRows, writeRowEdges,
   type AxisSteps, type LineRange, type RowGrid,
 } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
+import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { mixBits } from '../../packages/m-charts/src/plot-engine/core/mixBits.ts';
 import { copyMaskBits, maskOffset, packValues } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
 
 let seed = 11;
@@ -321,18 +325,57 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
   assert.equal(countActiveRows(activeMask, 131), all.slice(0, 131).filter(visible).length);
 }
 
-// Brushes find the same rows as a check of each row, in one go or in slices.
+// Brushes find the same rows as a check of each row, in one go or in steps, and list them once somebody reads the list.
 {
   const brushes = { a: [{ max: 25, min: 10 }, { max: 50, min: 75 }], b: { max: 100, min: 50 } };
   const inside = (row: number) => ((a[row]! >= 10 && a[row]! <= 25) || (a[row]! >= 50 && a[row]! <= 75)) && b[row]! >= 50 && b[row]! <= 100;
   assert.deepEqual([...selectParallelRecordIdsByBrushes(buffers, brushes).sourceIndices], all.filter(inside));
-  const sliced = new BrushSelection({ ...buffers, activeMask }, brushes);
-  let slices = 1;
-  while (!sliced.run(-Infinity)) slices++;
-  assert.equal(slices, Math.ceil(count / 16_384));
-  assert.deepEqual([...sliced.result.sourceIndices], all.filter((row) => visible(row) && inside(row)));
-  assert.equal(sliced.result.selectedCount, sliced.result.sourceIndices.length);
   assert.equal(selectParallelRecordIdsByBrushes(buffers, {}).selectedCount, count);
+
+  const others = Uint32Array.from({ length: activeMask.length }, (_, word) => mixBits(word));
+  others[others.length - 1]! &= 0xffff_ffff >>> (32 - count % 32);
+  const views = [activeMask, others].map((mask) => ({ ...buffers, activeMask: mask }));
+  for (const isBound of [false, true]) {
+    if (isBound) for (const view of views) boundParallelBuffers.add(view);
+    // The second view has other visible rows of the same values.
+    for (const view of views) {
+      const isVisible = (row: number) => (view.activeMask[row >>> 5]! >>> (row & 31) & 1) === 1;
+      const result = selectParallelRecordIdsByBrushes(view, brushes);
+      const expected = all.filter((row) => isVisible(row) && inside(row));
+      assert.equal(result.selectedCount, expected.length);
+      const marked = getMarkedRows(result);
+      const layer = createMarkedLayer(view, marked)!;
+      assert.equal(layer.count, expected.length);
+      assert.deepEqual([...layer.rows!], expected);
+      assert.deepEqual([...result.sourceIndices], expected);
+      assert.equal(result.sourceIndices, result.sourceIndices);
+      // The rows of a brush in the other view.
+      const [next] = views.filter((other) => other !== view);
+      assert.deepEqual([...createMarkedLayer(next!, marked)!.rows!], expected.filter((row) => (next!.activeMask[row >>> 5]! >>> (row & 31) & 1) === 1));
+      assert.equal(selectParallelRecordIdsByBrushes(view, brushes) === result, isBound);
+    }
+  }
+  assert.equal(createMarkedLayer(buffers, getMarkedRows(selectParallelRecordIdsByBrushes(buffers, { a: { max: -5, min: -6 } }))), null);
+}
+
+// Many marked rows stay a mask, which more rows of a stream leave as it is.
+{
+  const recordCount = 2 ** 22 + 1_000;
+  const values = Float32Array.from({ length: recordCount }, (_, row) => mixBits(row) / 2 ** 32);
+  const large = { ...buffers, activeMask: undefined, recordCount, rawValuesByAxis: { a: values, b: values } };
+  const selection = new BrushSelection({ ...large, recordCount: recordCount - 500 }, { a: { max: 0.75, min: 0.25 } });
+  assert.equal(selection.run(-Infinity), false);
+  assert.equal(selection.run(-Infinity), true);
+  const { selectedCount } = selection.result;
+  const marked = getMarkedRows(selection.result);
+  const expected = Array.from(values.keys()).filter((row) => row < recordCount - 500 && values[row]! >= 0.25 && values[row]! <= 0.75);
+  assert.equal(selectedCount, expected.length);
+  for (const rows of [marked, MarkedRows.list(Uint32Array.from(expected))]) {
+    const layer = createMarkedLayer(large, rows)!;
+    assert.equal(layer.rows, undefined);
+    assert.equal(layer.count, expected.length);
+    assert.deepEqual(rowMaskToIndices(layer.buffers.activeMask!), Uint32Array.from(expected));
+  }
 }
 
 // Pages hold shares of the domain in 16 bits. Missing values and values outside of it stand out.

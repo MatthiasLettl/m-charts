@@ -27,6 +27,9 @@ export function createOperationColumns(rowCount: number, isShared = false) {
   return { x, y, z };
 }
 
+/** The page works on something when it does not answer for this long. */
+const BUSY_MS = 7;
+
 /** Runs an operation and reports when its last picture was there, and how long the page did not answer. */
 function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown> | void) {
   const results: Record<string, { blockedMs: number; doneMs: number; error?: string }> = {};
@@ -35,11 +38,13 @@ function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown
     async run(name: string, work: () => unknown) {
       let last = performance.now();
       let blocked = 0;
+      let busy = 0;
       let running = true;
       const { port1, port2 } = new MessageChannel();
       port1.onmessage = () => {
         const now = performance.now();
         blocked = Math.max(blocked, now - last);
+        if (now - last > BUSY_MS) busy = now;
         last = now;
         if (running) setTimeout(() => port2.postMessage(0));
       };
@@ -51,8 +56,8 @@ function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown
       try { await work(); } catch (reason) { error = String(reason).slice(0, 120); }
       await finishGpu();
       const returned = performance.now();
-      // Charts draw in several steps. The last one counts.
-      while (performance.now() - Math.max(lastPicture(), last - 20, start) < 0 || performance.now() - Math.max(lastPicture(), returned) < 250) await sleep(20);
+      // Charts count and draw in several steps. The last picture counts.
+      while (performance.now() - Math.max(lastPicture(), busy, returned) < 250) await sleep(20);
       running = false;
       port1.close();
       results[name] = { blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), ...(error && { error }) };
@@ -75,6 +80,14 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
   const ids = createIds(rowCount);
   let picture = 0;
   const onMetrics = () => { picture = performance.now(); };
+  // The charts with WebGL2 do not report the pictures that they draw between two frames.
+  for (const name of ['drawArrays', 'drawArraysInstanced', 'drawElements'] as const) {
+    const draw = WebGL2RenderingContext.prototype[name] as (...args: number[]) => void;
+    WebGL2RenderingContext.prototype[name] = function (this: WebGL2RenderingContext, ...args: number[]) {
+      onMetrics();
+      draw.apply(this, args);
+    };
+  }
   const plots: { dispose(): void; hostElement: HTMLElement }[] = [];
   const finishGpu = async () => {
     for (const plot of plots) if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();

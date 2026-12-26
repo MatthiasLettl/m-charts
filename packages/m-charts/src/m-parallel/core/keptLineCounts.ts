@@ -67,10 +67,8 @@ export class KeptLineCounts<T> {
       valuesA: buffers.rawValuesByAxis[axisA], valuesB: buffers.rawValuesByAxis[axisB],
     });
     // Pairs that are no longer next to each other go first.
-    for (const oldest of this.kept.keys()) {
-      if (this.kept.size < buffers.axisCount) break;
-      this.remove(oldest);
-    }
+    const known = [...this.kept.keys()].filter((other) => other.startsWith(key.slice(0, key.indexOf('\n') + 1)));
+    for (const oldest of known.slice(0, 1 - buffers.axisCount)) this.remove(oldest);
   }
 
   /** Frees counts that are large for the number of rows. */
@@ -96,8 +94,8 @@ export class KeptLineCounts<T> {
   }
 }
 
-function pairKey({ axisA, axisB }: LineCountRequest): string {
-  return `${axisA}\n${axisB}`;
+function pairKey({ axisA, axisB, layer: { layer } }: LineCountRequest): string {
+  return `${layer}\n${axisA}\n${axisB}`;
 }
 
 function sameSteps(left: AxisSteps, right: AxisSteps): boolean {

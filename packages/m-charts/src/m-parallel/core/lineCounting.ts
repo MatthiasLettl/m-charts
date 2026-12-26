@@ -1,6 +1,7 @@
 import { mixBits } from '../../plot-engine/core/mixBits.js';
 import type { ParallelBuffers } from './buffers.js';
-import type { KeptLineCounts } from './keptLineCounts.js';
+import { createRowMask, getRowMaskIndices, rowMaskLength } from '../../client-data-view/core/rowMask.js';
+import { boundParallelBuffers, type KeptLineCounts } from './keptLineCounts.js';
 import {
   countLines,
   createRowPlacer,
@@ -17,15 +18,20 @@ import {
   type LineRange,
   type RowGrid,
 } from './lineTables.js';
+import { intersectRows, type MarkedRows } from './markedRows.js';
 
 /** Rows between two looks at the clock, about a fifth of a millisecond. */
 const ROWS_PER_STEP = 65_536;
 const CELLS_PER_STEP = 262_144;
+/** Fewer marked rows are read one by one from a list. */
+const LISTED_ROWS = 2 ** 17;
 
 /** Rows a layer draws: all active ones, or a list without duplicates. */
 export interface LineRows {
   buffers: ParallelBuffers;
   count: number;
+  /** Place among the layers of the plot. */
+  layer?: number;
   /** Rows with a line from this axis to the next one, instead of `rows` and the mask of the buffers. */
   masks?: ReadonlyMap<string, Uint32Array>;
   rows?: Uint32Array;
@@ -240,6 +246,32 @@ function getPackedColors(buffers: ParallelBuffers): Uint32Array | null {
   const scratch = new Uint32Array(0);
   const colors = readLineColors(buffers, 0, 0, () => scratch)?.colors;
   return colors === undefined || colors === scratch ? null : colors;
+}
+
+/** A layer with those of the marked rows that are visible, or null without any. */
+export function createMarkedLayer(buffers: ParallelBuffers, marked: MarkedRows): Omit<LineRows, 'version'> | null {
+  const { activeMask, recordCount } = buffers;
+  let { count, mask } = marked;
+  let rows: Uint32Array | undefined;
+  if (mask === undefined) {
+    rows = normalizeLineRows(buffers, marked.rows);
+    count = rows.length;
+    if (count > LISTED_ROWS) mask = createRowMask(rows, recordCount);
+  } else {
+    if (mask.length < rowMaskLength(recordCount)) {
+      // A stream has brought more rows.
+      const longer = new Uint32Array(rowMaskLength(recordCount));
+      longer.set(mask);
+      mask = longer;
+    }
+    if (marked.activeMask !== activeMask) ({ count, mask } = intersectRows(mask, activeMask, recordCount));
+  }
+  if (count === 0) return null;
+  if (count <= LISTED_ROWS) return { buffers, count, rows: rows ?? getRowMaskIndices(mask!), styled: false };
+  const own = { ...buffers, activeMask: mask };
+  // Nobody else has this mask, so that it stays as it is.
+  if (boundParallelBuffers.has(buffers)) boundParallelBuffers.add(own);
+  return { buffers: own, count, styled: false };
 }
 
 /** `rows` without rows that are hidden, missing or listed twice, in ascending order. */
