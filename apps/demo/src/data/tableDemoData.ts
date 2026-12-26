@@ -1,19 +1,13 @@
 import type { TableColumns, TableColumnSpec, TablePlotSpec, TableStreamSource } from '@matthiaslettl/m-charts';
 
 import type { TableTexts } from '../intl/texts/table.ts';
-import { RIDE_DRIVERS, RIDE_ZONES, RIDES_START_MS, type RideRequest, type RideRows } from './rideTable.ts';
-import { createRowWorker } from './workerRows.ts';
+import { loadRows, makeRowChunks } from './loadRows.ts';
+import { RIDE_DRIVERS, RIDE_ZONES, type RideRequest, rideRowMaker, type RideRows, RIDES_START_MS } from './rideTable.ts';
+import { sliceColumns } from './rowMaker.ts';
 
-// Small enough that a batch never takes longer than a frame.
-const BATCH_ROWS = 65_536;
 /** After the stored rides, a few new ones arrive at a time. */
 const LIVE_ROWS = 20_000;
 const LIVE_PAUSE_MS = 400;
-
-function createRideWorker(signal: AbortSignal) {
-  signal.throwIfAborted();
-  return createRowWorker<RideRequest, RideRows>(new Worker(new URL('./rideTable.worker.ts', import.meta.url), { type: 'module' }), signal);
-}
 
 const describeCategories = (columnKey: string, title: string, values: readonly string[], labels = values) => ({
   categories: values.map((value, encoded) => ({ encoded, label: labels[encoded]!, value })),
@@ -46,14 +40,7 @@ export const createRideSpec = (t: TableTexts, render: NonNullable<TableColumnSpe
 });
 
 /** All rides at once. */
-export async function loadRides(start: RideRequest, signal: AbortSignal): Promise<RideRows> {
-  const worker = createRideWorker(signal);
-  try {
-    return (await worker.ask({ count: start.rows, start }))!;
-  } finally {
-    worker.stop();
-  }
-}
+export const loadRides = (request: RideRequest, signal: AbortSignal): Promise<RideRows> => loadRows(rideRowMaker, request, signal);
 
 export const createRideColumns = (rides: RideRows, t: TableTexts): TableColumns =>
   ({ axisByColumn: createRideAxes(t), rowCount: rides.ride.length, values: { ...rides } });
@@ -62,20 +49,18 @@ export const createRideColumns = (rides: RideRows, t: TableTexts): TableColumns 
 export function createRideBatches({ rows }: RideRequest, signal: AbortSignal, t: TableTexts): TableStreamSource['batches'] {
   return {
     async *[Symbol.asyncIterator]() {
-      const worker = createRideWorker(signal);
       const axisByColumn = createRideAxes(t);
-      try {
-        let count = 0;
-        let rides = await worker.ask({ count: Math.min(BATCH_ROWS, rows), start: { rows: rows + LIVE_ROWS } });
-        while (rides !== null) {
-          yield { columns: { axisByColumn, values: { ...rides } } };
-          count += rides.ride.length;
+      let count = 0;
+      for await (const rides of makeRowChunks(rideRowMaker, { rows: rows + LIVE_ROWS }, signal)) {
+        for (let start = 0; start < rides.ride.length;) {
           const isLive = count >= rows;
           if (isLive) await new Promise((resolve) => setTimeout(resolve, LIVE_PAUSE_MS));
-          rides = await worker.ask({ count: isLive ? 1 + Math.floor(Math.random() * 6) : Math.min(BATCH_ROWS, rows - count) });
+          signal.throwIfAborted();
+          const end = Math.min(rides.ride.length, start + (isLive ? 1 + Math.floor(Math.random() * 6) : rows - count));
+          yield { columns: { axisByColumn, values: sliceColumns(rides, start, end) } };
+          count += end - start;
+          start = end;
         }
-      } finally {
-        worker.stop();
       }
     },
   };

@@ -12,7 +12,7 @@ for (const route of ['m-scatter', 'm-histogram']) {
         last = now;
       }, 10);
     });
-    await page.goto(`/${route}?renderer=webgl2&points=1000000&generate=auto`);
+    await page.goto(`/${route}?renderer=webgl2&points=1000000`);
     await expect(page.locator('[data-record-count="1000000"] canvas').first()).toBeVisible({ timeout: 30_000 });
     await page.waitForTimeout(1_000);
     // Reading every value once for a checksum took over 2 seconds, and 23 with ten million rows.

@@ -158,7 +158,7 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
   } else if (chart === 'table') {
     plot = await openTable(page, 'rowColor=mark&checkboxes=off&columns=ride:90:h,info:36:h,pickup:150:h,driver:120,zone:110,distance:160,duration:160,fare:160', 720);
   } else {
-    await page.goto(`${base}/m-${chart}?renderer=webgpu&points=1000000&generate=auto`);
+    await page.goto(`${base}/m-${chart}?renderer=webgpu&points=1000000`);
     plot = page.locator(chart === 'scatter' ? '[data-testid="scatter-fast-hit-region"]' : '.histogram-fast-engine-overlay').last();
     await plot.waitFor({ timeout: 90_000 });
     await page.getByRole('button', { name: /^Signal value/u }).first().click();
@@ -234,7 +234,7 @@ const PREVIEWS: Readonly<Record<string, () => Promise<readonly (readonly Picture
   /** The large histogram of the demo page. Its bars are stacked by category. */
   async histogram() {
     const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, viewport: { height: 860, width: 1660 } });
-    await page.goto(`${base}/m-histogram?renderer=webgpu&points=1000000&generate=auto`);
+    await page.goto(`${base}/m-histogram?renderer=webgpu&points=1000000`);
     const plot = page.locator('.histogram-fast-engine-overlay').last();
     await plot.waitFor({ timeout: 90_000 });
     await page.getByRole('button', { name: /^Signal value/u }).first().click();

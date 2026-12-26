@@ -1,6 +1,5 @@
 /// <reference types="vite/client" />
-import { generateAndStoreScatterWebgpuDataset } from '../../apps/demo/src/data/scatterWebgpuDatasetStore.js';
-import { loadParallelWebgpuDataset, LocalParallelWebgpuDatasetUnavailableError } from '../../apps/demo/src/data/parallelWebgpuDatasetAdapter.js';
+import { loadParallelData } from '../../apps/demo/src/data/parallelData.js';
 import * as parallel from '../../packages/m-charts/src/m-parallel-webgpu/index.js';
 
 const params = new URLSearchParams(location.search);
@@ -17,15 +16,7 @@ const summarize = (values: number[]) => {
   return { median: sorted[Math.floor(sorted.length / 2)], p95: sorted[Math.ceil(sorted.length * 0.95) - 1], max: sorted.at(-1) };
 };
 try {
-  const load = () => loadParallelWebgpuDataset({ pointCount: rows, fixtureUrl: '', tableMode: 'single', residentClientView: true,
-    signal: new AbortController().signal, startedAt: performance.now() });
-  const loaded = await load().catch(async (error: unknown) => {
-    if (!(error instanceof LocalParallelWebgpuDatasetUnavailableError)) throw error;
-    status.textContent = `Generating ${rows.toLocaleString()} local rows…`;
-    await generateAndStoreScatterWebgpuDataset({ pointCount: rows, signal: new AbortController().signal,
-      onProgress: ({ completedPages, pageCount }) => { status.textContent = `Generating page ${completedPages}/${pageCount}`; } });
-    return load();
-  });
+  const loaded = await loadParallelData(rows, [], new AbortController().signal);
   const plot = parallel.createParallelWebgpuPlot(host, { buffers: loaded.buffers });
   window.addEventListener('pagehide', () => plot.dispose());
   await plot.ready;

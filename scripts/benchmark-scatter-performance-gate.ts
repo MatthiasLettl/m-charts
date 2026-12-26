@@ -1,11 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 
 import { chromium, type Locator, type Page } from '@playwright/test';
-
-interface ScatterDataset {
-  records: unknown[];
-}
 
 interface BrowserCanvas {
   height: number;
@@ -172,11 +167,11 @@ const NONBLANK_TIMEOUT_MS = 300_000;
 const ACTION_TIMEOUT_MS = 5_000;
 const SCATTER_FAST_PROBE_TIMEOUT_MS = 30_000;
 const METRIC_TIMEOUT_MS = 30_000;
-const DATASET_PATH = new URL('../apps/demo/public/data/m-scatter-sample.json', import.meta.url);
+/** What the page shows without parameters. */
+const RECORD_COUNT = 1_000_000;
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const expectedRecordCount = readScatterDataset(DATASET_PATH).records.length;
   await assertPortAvailable(options.port);
   const server = startViteServer(options.port);
   const baseUrl = `http://127.0.0.1:${options.port}`;
@@ -187,7 +182,7 @@ async function main() {
     const results: BenchmarkResult[] = [];
     for (let run = 1; run <= options.runs; run += 1) {
       console.error(`benchmark:scatter run ${run}/${options.runs} /m-scatter`);
-      const scatterFast = await benchmarkScatterFastRoute(baseUrl, expectedRecordCount);
+      const scatterFast = await benchmarkScatterFastRoute(baseUrl, RECORD_COUNT);
       results.push({
         run,
         scatterFast,
@@ -1641,10 +1636,6 @@ async function isScreenshotNonblank(page: Page): Promise<boolean> {
 
 function numberMetric(value: number | string | boolean | null | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function readScatterDataset(path: URL): ScatterDataset {
-  return JSON.parse(readFileSync(path, 'utf8')) as ScatterDataset;
 }
 
 function parseArgs(args: string[]): Options {

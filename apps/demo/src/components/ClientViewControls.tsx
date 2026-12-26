@@ -46,7 +46,7 @@ const RIDE_FIELDS = {
   texts: { category: 'Keep airport rides', colors: 'One color per zone', flag: 'Keep rides with a tip' },
 } as const;
 
-export function ClientViewControls({ view, selectedSourceIndices, selectedCount, resolveSelectedSourceIndices, onApplied, chart, uploads, sourceDomains, transformedDomains }: {
+export function ClientViewControls({ view, selectedSourceIndices, selectedCount, resolveSelectedSourceIndices, onApplied, chart, uploads, sourceDomains, textFieldKeys = [], transformedDomains }: {
   view: ClientDataViewInstance;
   selectedSourceIndices: ArrayLike<number>;
   selectedCount?: number;
@@ -54,6 +54,8 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
   onApplied?: (action: ClientPipelineAction) => void;
   chart: 'histogram' | 'line' | 'map' | 'parallel' | 'table';
   sourceDomains?: Readonly<Record<string, { min: number; max: number }>>;
+  /** Fields with texts. The panel reads values of the others to find out. */
+  textFieldKeys?: readonly string[];
   transformedDomains?: Readonly<Record<string, { min: number; max: number }>>;
   uploads?: { sourceUploadBytes: number; viewUploadBytes: number };
 }) {
@@ -71,7 +73,8 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
     const values = rangeFields[field]?.values;
     const domain = (filterStage === 'transformed' ? transformedDomains : sourceDomains)?.[field];
     let low = domain?.min ?? Infinity; let high = domain?.max ?? -Infinity;
-    if (domain === undefined && values) for (let i = 0; i < values.length; i += 1) {
+    // The range is only a suggestion, so a million of the values are enough.
+    if (domain === undefined && values) for (let i = 0, step = Math.max(1, Math.floor(values.length / 1_000_000)); i < values.length; i += step) {
       const value = values[i];
       if (typeof value === 'number' && Number.isFinite(value)) { low = Math.min(low, value); high = Math.max(high, value); }
     }
@@ -100,7 +103,7 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
   const [textQuery, setTextQuery] = useState('');
   const textFields = Object.entries(filterStage === 'transformed' ? evaluation.fields : sourceFields)
     // The zones have other names in German, and two other filters for them.
-    .filter(([key, field]) => field.kind === 'categorical' && !(chart === 'table' && key === 'zone') && Array.from({ length: Math.min(field.values.length, 32) }, (_, row) => field.values[row]).some((value) => typeof value === 'string'))
+    .filter(([key, field]) => field.kind === 'categorical' && !(chart === 'table' && key === 'zone') && (textFieldKeys.includes(key) || Array.from({ length: Math.min(field.values.length, 32) }, (_, row) => field.values[row]).some((value) => typeof value === 'string')))
     .map(([key]) => key);
   const selectedTextField = textFields.includes(textField) ? textField : textFields[0];
   const apply = useCallback(async (action: () => void, kind: ClientPipelineAction = 'filter') => {
