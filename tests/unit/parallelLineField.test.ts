@@ -8,6 +8,7 @@ import { LineFieldLoop } from '../../packages/m-charts/src/m-parallel/core/lineF
 interface Table extends LineTable { id: number; motion: boolean; pair: string }
 interface Image { source: string }
 
+const { now } = performance;
 let time = 1_000;
 performance.now = () => time;
 
@@ -225,5 +226,8 @@ for (const [count, tables] of [[1_000_000, 3], [200_000, 0]] as const) {
   await unseen.interactive;
   assert.equal(unseen.complete, false, 'a hidden plot does not hold up its start');
 }
+
+// All unit files share one process.
+performance.now = now;
 
 console.log('parallel line field tests passed');

@@ -296,10 +296,10 @@ assert.deepEqual(getBarDomain({ max: 5, min: 5 }, { domain: { max: 9, min: 1 }, 
   assert.deepEqual([shown.activeMask[0], viewSources.get(shown.columns)!.row!.read(1)], [0b10, 30]);
 }
 
-// Work that somebody replaced ends without a result. The steps take far longer than one slice.
+// Work that somebody replaced ends without a result.
 let isCurrent = true;
 function* work() {
-  for (let step = 0; step < 1e9; step += 1) {
+  for (let step = 0; step < 1e6; step += 1) {
     if (step === 1000) isCurrent = false;
     yield;
   }

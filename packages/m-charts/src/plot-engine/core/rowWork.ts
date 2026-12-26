@@ -53,3 +53,45 @@ export function yieldToPage(): Promise<void> {
     port2.postMessage(null);
   });
 }
+
+/** Shortest time between two frames lately. */
+let frameMs = 1000 / 60;
+
+/**
+ * Yields like `yieldToPage`, and lets a late frame come first. Some browsers skip frames
+ * for messages that follow each other closely.
+ */
+export function createFramePace(): () => Promise<void> {
+  let askedAt: number | null = null;
+  let lastFrame = 0;
+  let onFrame: (() => void) | null = null;
+  let hasFrames = typeof requestAnimationFrame === 'function';
+  const askForFrame = () => {
+    askedAt = performance.now();
+    requestAnimationFrame((time) => {
+      const gap = time - lastFrame;
+      if (gap > 3) frameMs = Math.min(gap, frameMs * 1.05);
+      lastFrame = time;
+      askedAt = null;
+      onFrame?.();
+    });
+  };
+  return async () => {
+    await yieldToPage();
+    if (!hasFrames) return;
+    if (askedAt === null) return askForFrame();
+    if (performance.now() - askedAt < frameMs) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        hasFrames = false;
+        resolve();
+      }, MAX_FRAME_MS);
+      onFrame = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    onFrame = null;
+    await yieldToPage();
+  };
+}

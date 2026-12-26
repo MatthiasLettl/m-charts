@@ -1,4 +1,4 @@
-import { yieldToPage, type RowWork } from './rowWork.js';
+import { createFramePace, type RowWork } from './rowWork.js';
 
 /** A frame that has to wait longer than this shows the last result instead. */
 const MAX_FRAME_WORK_MS = 8;
@@ -42,9 +42,10 @@ export class WorkRun<T extends object> {
   }
 
   private async finish(work: RowWork<T>, onFinish: (result: T) => void): Promise<void> {
+    const letFramesPass = createFramePace();
     let result: T | null = null;
     while (result === null) {
-      await yieldToPage();
+      await letFramesPass();
       if (this.work !== work) return;
       result = this.continue(work, MAX_BACKGROUND_WORK_MS);
     }
