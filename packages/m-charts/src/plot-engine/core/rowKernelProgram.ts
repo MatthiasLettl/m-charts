@@ -55,10 +55,34 @@ export type RowKernel =
   | { readonly op: 'and' | 'or'; readonly args: readonly RowKernel[] }
   | { readonly op: 'not'; readonly arg: RowKernel }
   | { readonly op: 'mask'; readonly mask: Uint32Array }
+  /** Rows with a number from `min` to `max`, both included. */
+  | { readonly op: 'between'; readonly max: number; readonly min: number; readonly number: NumberKernel }
+  /** Rows where both numbers are there and compare like this. */
+  | { readonly op: 'eq' | 'lt' | 'lte' | 'ne'; readonly numbers: readonly [NumberKernel, NumberKernel] }
   /** Also counts the rows of `arg`, see `KernelResult.count`. */
   | { readonly op: 'count'; readonly arg: RowKernel }
   /** Also finds the smallest and largest finite value in the rows of `arg`. */
   | { readonly op: 'measure'; readonly arg: RowKernel; readonly values: KernelNumbers };
+
+/** Calculates a 64-bit float for each row. Numbers that are not finite stand for a missing value. */
+export type NumberKernel =
+  | { readonly op: 'column'; readonly values: KernelNumbers }
+  | { readonly op: 'number'; readonly value: number }
+  /** A missing value stays missing. */
+  | { readonly op: typeof UNARY_STEPS[number]; readonly number: NumberKernel }
+  /** Missing unless both values are there. Only `coalesce` takes the second one for a missing first one. */
+  | { readonly op: typeof BINARY_STEPS[number]; readonly numbers: readonly [NumberKernel, NumberKernel] }
+  /** `number` in the rows, and `otherwise` in all others. */
+  | { readonly op: 'pick'; readonly number: NumberKernel; readonly otherwise: NumberKernel; readonly rows: RowKernel };
+
+/** Writes a number for each row. */
+export interface RowWriting {
+  readonly number: NumberKernel;
+  /** All others get NaN. */
+  readonly rows: RowKernel;
+  /** The numbers become integers of this type, and `count` tells how many of them stay the same. */
+  readonly codes?: typeof Uint8Array | typeof Uint16Array;
+}
 
 /** Gives each marked row 32 bits: a color as in 0xRRGGBBAA, or the bits of a 32-bit float. */
 export type RowPaint =
@@ -122,6 +146,7 @@ const OP_BYTES = 32;
 const SLOT_COUNT = 16;
 const MAX_DEPTH = 16;
 const MAX_MEASURED = 20;
+const MAX_NUMBERS = 8;
 /** The numbers of the steps, as in `lib.rs`. */
 const FILL = 0;
 const RANGE = 1;
@@ -142,6 +167,19 @@ const PAINT = 15;
 const PAINT_CODES = 16;
 const PAINT_RAMP = 17;
 const SWAP_PAINT = 18;
+const NUMBERS_OF = 19;
+const NUMBER = 20;
+const STEP = 21;
+const PICK = 22;
+const COMPARE = 23;
+const BETWEEN = 24;
+const KEEP = 25;
+const TO_CODES = 26;
+/** In the order of `numbers.rs`. */
+export const UNARY_STEPS = ['abs', 'ceil', 'floor', 'negate', 'round', 'sqrt'] as const;
+export const BINARY_STEPS = ['add', 'subtract', 'multiply', 'divide', 'max', 'min', 'coalesce'] as const;
+/** One for less, two for equal, four for greater. */
+const COMPARISONS = { eq: 2, lt: 1, lte: 3, ne: 5 } as const;
 const PACK = 40;
 const COUNT_LINES = 41;
 /** Where a table of lines is, counted from the start of its program. */
@@ -187,12 +225,16 @@ export const typeOf = (values: KernelColumn): number =>
 
 const toBytes = (values: ArrayBufferView): Uint8Array => new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
 
+const isIn = <T extends string>(names: readonly T[], op: string): op is T => (names as readonly string[]).includes(op);
+
 /** Null for more columns or levels than a program can have. */
-export function compile(kernel: LineCounting | RowKernel | RowPacking | RowPainting, base: number): KernelProgram | null {
+export function compile(kernel: LineCounting | RowKernel | RowPacking | RowPainting | RowWriting, base: number): KernelProgram | null {
   const columns: ProgramColumn[] = [];
   let measureCount = 0;
   let depth = 0;
   let deepest = 0;
+  let numberDepth = 0;
+  let deepestNumber = 0;
   const slot = (values: KernelColumn, shift = 0): number => {
     const known = columns.findIndex((column) => column.values === values && column.shift === shift);
     return known >= 0 ? known : columns.push({ shift, values }) - 1;
@@ -201,6 +243,28 @@ export function compile(kernel: LineCounting | RowKernel | RowPacking | RowPaint
     depth += 1;
     deepest = Math.max(deepest, depth);
     return [step];
+  };
+  const calculate = (node: NumberKernel): Step[] => {
+    if (node.op === 'column' || node.op === 'number') {
+      numberDepth += 1;
+      deepestNumber = Math.max(deepestNumber, numberDepth);
+      return [node.op === 'number' ? { code: NUMBER, min: node.value } : { a: slot(node.values), b: typeOf(node.values), code: NUMBERS_OF }];
+    }
+    if (node.op === 'pick') {
+      const steps = [...calculate(node.otherwise), ...write(node.rows), ...calculate(node.number), { code: PICK }];
+      depth -= 1;
+      numberDepth -= 1;
+      return steps;
+    }
+    if (isIn(UNARY_STEPS, node.op)) {
+      return [...calculate((node as { readonly number: NumberKernel }).number), { a: UNARY_STEPS.indexOf(node.op), code: STEP }];
+    }
+    const { numbers: [first, second], op } = node as Extract<NumberKernel, { readonly numbers: unknown }>;
+    const a = UNARY_STEPS.length + BINARY_STEPS.indexOf(op);
+    if (second.op === 'number') return [...calculate(first), { a, code: STEP, min: second.value }];
+    const steps = [...calculate(first), ...calculate(second), { a, b: 1, code: STEP }];
+    numberDepth -= 1;
+    return steps;
   };
   const write = (node: RowKernel): Step[] => {
     switch (node.op) {
@@ -219,6 +283,19 @@ export function compile(kernel: LineCounting | RowKernel | RowPacking | RowPaint
       case 'mask': return push({ a: slot(node.mask, 5), code: MASK });
       case 'not': return [...write(node.arg), { code: NOT }];
       case 'count': return [...write(node.arg), { code: COUNT }];
+      case 'between': {
+        const steps = [...calculate(node.number), ...push({ code: BETWEEN, max: node.max, min: node.min })];
+        numberDepth -= 1;
+        return steps;
+      }
+      case 'eq':
+      case 'lt':
+      case 'lte':
+      case 'ne': {
+        const steps = [...node.numbers.flatMap(calculate), ...push({ a: COMPARISONS[node.op], code: COMPARE })];
+        numberDepth -= 2;
+        return steps;
+      }
       case 'measure': {
         const steps = write(node.arg);
         steps.push({ a: slot(node.values), b: typeOf(node.values), c: 1 + measureCount * 3, code: MEASURE });
@@ -260,6 +337,10 @@ export function compile(kernel: LineCounting | RowKernel | RowPacking | RowPaint
     ...paints.flatMap(paint),
     ...(isRedFirst ? [{ code: SWAP_PAINT }] : []),
   ];
+  const writeNumbers = ({ codes, number, rows }: RowWriting): Step[] => [
+    ...calculate(number), ...write(rows), { code: KEEP },
+    ...(codes ? [{ a: typeOf(new codes()), code: TO_CODES }] : []),
+  ];
   const countLines = ({ a, b, colors, rows, width }: LineCounting): Step[] => {
     const table = new Uint8Array(STEPS_BYTES * 2 + 24);
     writeSteps(table, 0, a);
@@ -277,8 +358,9 @@ export function compile(kernel: LineCounting | RowKernel | RowPacking | RowPaint
     writeSteps(table, 0, { ...steps, above: 0, high: 0, low: 0 });
     return [{ a: slot(steps.values), code: PACK, table }];
   };
-  const steps = 'op' in kernel ? write(kernel) : 'paints' in kernel ? paintAll(kernel) : 'steps' in kernel ? pack(kernel) : countLines(kernel);
-  if (columns.length > SLOT_COUNT || deepest > MAX_DEPTH || measureCount > MAX_MEASURED) return null;
+  const steps = 'op' in kernel ? write(kernel) : 'number' in kernel ? writeNumbers(kernel) : 'paints' in kernel ? paintAll(kernel) :
+    'steps' in kernel ? pack(kernel) : countLines(kernel);
+  if (columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
 
   // Tables follow the steps, each at a multiple of 16 bytes.
   let size = steps.length * OP_BYTES;

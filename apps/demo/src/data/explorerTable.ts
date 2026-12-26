@@ -11,11 +11,15 @@ export interface TableColumn {
   readonly decimals?: number;
   /** What the axes show at first. */
   readonly domain: Range;
+  /** The smallest and largest of `values`, where somebody knows them already. */
+  readonly extent?: Range;
   /** Whole numbers only, also the origin. */
   readonly integer?: boolean;
   readonly key: string;
   readonly kind: ColumnKind;
   readonly label: string;
+  /** How many numbers or times are missing, where somebody knows it already. */
+  readonly missing?: number;
   /**
    * What the values count from: epoch milliseconds for `time`, 0 by default for numbers. Plots draw with single
    * precision, which cannot tell apart large values that are close together.
@@ -32,6 +36,8 @@ export interface ExplorerTable {
   readonly rowCount: number;
   /** What a row is called, in the plural. */
   readonly rowsLabel: string;
+  /** Rows of the whole table for each one here, 1 by default. */
+  readonly step?: number;
 }
 
 /** What each plot shows, as column keys. The visitor can change all of it. */
@@ -71,6 +77,24 @@ export function roundDomain({ max, min }: Range): Range {
 }
 /** Without the noise of floating-point multiples such as 0.30000000000000004. */
 const clean = (value: number) => Number(value.toPrecision(14));
+
+/** The smallest and largest value. Reads all of them unless the column knows. */
+export function findExtent({ extent, values }: TableColumn): Range {
+  if (extent !== undefined) return extent;
+  let [min, max] = [Infinity, -Infinity];
+  for (const value of values) {
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  return { max, min };
+}
+
+export function countMissing({ kind, missing, values }: TableColumn): number {
+  if (missing !== undefined || kind === 'category') return missing ?? 0;
+  let count = 0;
+  for (const value of values) if (Number.isNaN(value)) count += 1;
+  return count;
+}
 
 export function categoryDomain(count: number): Range {
   return { max: count - 0.5, min: -0.5 };
@@ -242,8 +266,10 @@ export function findPlaces(columns: readonly TableColumn[]): PlaceColumns | null
     if (column.kind !== 'number') return [];
     const words = column.label.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     const at = words.findIndex((word) => names.test(word));
-    const { origin = 0, values } = column;
-    if (at < 0 || !values.every((value) => Number.isNaN(value) || Math.abs(value + origin) <= limit)) return [];
+    if (at < 0) return [];
+    const { max, min } = findExtent(column);
+    const { origin = 0 } = column;
+    if (min + origin < -limit || max + origin > limit) return [];
     // A table can have more than one pair, such as a start and an end.
     return [{ key: column.key, rest: words.filter((_, index) => index !== at).join(' ') }];
   });
@@ -253,6 +279,27 @@ export function findPlaces(columns: readonly TableColumn[]): PlaceColumns | null
     if (latitude !== undefined) return { x: key, y: latitude.key };
   }
   return null;
+}
+
+/** Enough for the look of a chart with many more, and drawn in a moment. */
+const SAMPLE_ROWS = 2_000_000;
+
+/** Every so many rows of a large table, with the axes of all of them, or null when drawing all of them is quick, too. */
+export function sampleRows<Table extends ExplorerTable>(table: Table): Table | null {
+  const step = Math.floor(table.rowCount / SAMPLE_ROWS);
+  if (step < 3) return null;
+  const rowCount = Math.ceil(table.rowCount / step);
+  const columns = table.columns.map((column): TableColumn => {
+    const values = new (column.values.constructor as Float64ArrayConstructor)(rowCount);
+    let missing = 0;
+    for (let row = 0; row < rowCount; row += 1) {
+      const value = column.values[row * step]!;
+      values[row] = value;
+      if (Number.isNaN(value)) missing += 1;
+    }
+    return { ...column, missing, values };
+  });
+  return { ...table, columns, rowCount, step };
 }
 
 export function suggestCharts({ columns }: ExplorerTable): ChartColumns {

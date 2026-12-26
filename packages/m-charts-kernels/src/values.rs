@@ -56,17 +56,13 @@ pub fn narrow(values: *const u8, kind: u32, rows: usize, room: usize) -> *const 
     }
 }
 
-/// The values as 64-bit floats, in the first or the second room when they have another type.
-pub fn widen(values: *const u8, kind: u32, rows: usize, room: usize) -> *const f64 {
-    if kind == F64 {
-        return values.cast();
-    }
-    let wide = unsafe { &mut WIDE.0[room][..rows] };
+/// Writes the values as 64-bit floats.
+pub fn copy(values: *const u8, kind: u32, out: &mut [f64]) {
     macro_rules! fill {
         ($type:ty) => {{
-            let values = unsafe { core::slice::from_raw_parts(values.cast::<$type>(), rows) };
-            for (wide, value) in wide.iter_mut().zip(values) {
-                *wide = f64::from(*value);
+            let values = unsafe { core::slice::from_raw_parts(values.cast::<$type>(), out.len()) };
+            for (out, value) in out.iter_mut().zip(values) {
+                *out = f64::from(*value);
             }
         }};
     }
@@ -77,8 +73,18 @@ pub fn widen(values: *const u8, kind: u32, rows: usize, room: usize) -> *const f
         I16 => fill!(i16),
         U32 => fill!(u32),
         I32 => fill!(i32),
-        _ => fill!(f32),
+        F32 => fill!(f32),
+        _ => fill!(f64),
     }
+}
+
+/// The values as 64-bit floats, in the first or the second room when they have another type.
+pub fn widen(values: *const u8, kind: u32, rows: usize, room: usize) -> *const f64 {
+    if kind == F64 {
+        return values.cast();
+    }
+    let wide = unsafe { &mut WIDE.0[room][..rows] };
+    copy(values, kind, wide);
     wide.as_ptr()
 }
 

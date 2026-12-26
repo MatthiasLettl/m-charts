@@ -1,10 +1,11 @@
 import {
   createHistogramClientDataView, createHistogramPlot, createParallelClientDataView, createParallelPlot, createParallelPlotBuffers,
-  createPlotLink, createScatterClientDataView, createScatterPlot, createSharedGpu, type ResolvedPlotRenderer,
+  createPlotLink, createScatterClientDataView, createScatterPlot, createSharedGpu, createTableClientDataView,
+  createTablePlot, type ResolvedPlotRenderer,
 } from '@matthiaslettl/m-charts';
 import { createHost, createIds, frame } from './dataCore.browser';
 
-export type OperationsChart = 'axes' | 'histogram' | 'linked' | 'parallel' | 'scatter';
+export type OperationsChart = 'axes' | 'histogram' | 'linked' | 'parallel' | 'scatter' | 'table';
 
 const unit = { max: 1, min: 0 };
 const round = (value: number) => Math.round(value * 10) / 10;
@@ -54,7 +55,11 @@ function createMeter(pictures: { first: number; last: number }, finishGpu: () =>
       pictures.first = 0;
       const start = last = performance.now();
       let error: string | undefined;
-      try { await work(); } catch (reason) { error = String(reason).slice(0, 120); }
+      try { await work(); } catch (reason) {
+        // Without a chart, no other step can run.
+        if (name === 'start') throw reason;
+        error = String(reason).slice(0, 120);
+      }
       await finishGpu();
       const returned = performance.now();
       // Charts count and draw in several steps. The last picture counts.
@@ -212,6 +217,29 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('color', () => select(() => view.addStyle(rule)));
       await run('colorAgain', () => select(() => view.updateStyle('color', { ...rule, channels: { color: { ...rule.channels.color, range: ['#0f766e', '#e11d48'] } } })));
       await run('brushClear', () => select(() => plot.commands.clearBrushes()));
+    } else if (chart === 'table') {
+      const columns = { values: { x, y, z } };
+      const view = createTableClientDataView({ columns });
+      let plot!: Awaited<ReturnType<typeof createTablePlot>>;
+      await run('start', async () => {
+        plot = await createTablePlot(createHost(...size), { clientView: { view }, columns, onMetrics });
+        plots.push(plot);
+      });
+      const { commands } = plot;
+      await run('scroll', () => { commands.scrollBy({ rows: rowCount / 2 }); });
+      await run('sort', () => commands.setSort([{ columnId: 'x', direction: 'ascending' }]));
+      await run('sortDown', () => commands.setSort([{ columnId: 'x', direction: 'descending' }]));
+      await run('sortOther', () => commands.setSort([{ columnId: 'y', direction: 'ascending' }]));
+      await run('filterSorted', () => view.addFilter(range));
+      await run('unfilterSorted', () => view.removeFilter('z'));
+      await run('unsort', () => commands.setSort([]));
+      await run('filter', () => view.addFilter(range));
+      await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
+      await run('unfilter', () => view.removeFilter('z'));
+      await run('color', () => view.addStyle(rule));
+      await run('select', () => { commands.selectRows({ from: 1000, to: rowCount / 2 }); });
+      await run('clear', () => { commands.clearSelection(); });
+      await run('overview', () => { commands.showOverview(); });
     } else {
       let linked!: { histogram: Awaited<ReturnType<typeof createHistogram>>; parallel: Awaited<ReturnType<typeof createParallel>>; scatter: Awaited<ReturnType<typeof createScatter>> };
       await run('start', async () => { linked = { histogram: await createHistogram(), parallel: await createParallel(), scatter: await createScatter() }; });

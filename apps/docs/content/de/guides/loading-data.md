@@ -1,7 +1,7 @@
 ---
 title: Daten laden
 description: Mach aus JSON, CSV, Parquet oder einem Datenbankergebnis die Spalten, die ein Diagramm liest.
-source: e260b8c4fa4e
+source: 9fca72326776
 ---
 
 Die Diagramme laden selbst nichts. Sie lesen typisierte Arrays, eines pro Spalte, und jedes Format kann
@@ -30,8 +30,10 @@ Ersetze sie ebenfalls in der Abfrage, zum Beispiel mit `coalesce(fare, 'nan')::F
 Nimm einen Parser, den du magst, bei großen Dateien in einem [Web Worker](#große-dateien). Füll die
 Arrays dann wie oben. Der [Explorer der Demo](https://m-charts.matthiaslettl.com/explorer) öffnet
 Dateien in CSV und Parquet, und
-[sein Quellcode](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/readTableFile.ts)
-zeigt, wie sich Zeiten, Kategorien und Dezimalkommas erkennen lassen.
+sein Quellcode zeigt, wie sich
+[Zeiten, Kategorien und Dezimalkommas erkennen](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/readings.ts)
+lassen und wie
+[mehrere Worker eine große Datei lesen](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/loadTable.ts).
 
 ## Welches Array für welchen Wert
 
@@ -52,13 +54,27 @@ Wie du Kategorien und Zeiten auf einer Achse benennst, steht unter
   die Arrays als
   [übertragbare Objekte](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Transferable_objects).
   Dabei wird nichts kopiert:
-  `postMessage(columns, [columns.x.buffer, columns.y.fare.buffer])`.
+  `postMessage(columns, [columns.x.buffer, columns.y.fare.buffer])`. Spalten in
+  [gemeinsamem Speicher](/guides/speed/#alle-prozessorkerne-nutzen) musst du nicht übertragen, und mehrere
+  Worker können sie gleichzeitig füllen.
 - **Schick Spalten, kein JSON.** Zehn Millionen Zeilen mit zwei `Float32`-Spalten sind binär 80 MB, als
   JSON ein Vielfaches davon.
 - **Zeig die ersten Zeilen früh.** Mit [Live-Daten](/guides/streaming/) erscheint das Diagramm mit dem
   ersten Paket.
 - **Halte die IDs kurz.** Texte brauchen mehr Speicher als alle Zahlen einer Zeile. Reicht eine
   Zeilennummer, erzeuge die IDs erst, wenn du sie brauchst, siehe [Tempo](/guides/speed/#speicher).
+
+## Von einem Server alle Zeilen
+
+Am schnellsten ist eine binäre Datei pro Spalte, denn dann muss der Browser nichts umwandeln. Schreib jeden
+Teil gleich an seinen Platz, wenn er ankommt. So gibt es keine zweite Kopie der Spalte, und alle
+Prozessorkerne können den Speicher nutzen:
+
+::code{name="column"}
+
+Sollen die ersten Zeilen erscheinen, bevor die letzten da sind, schick die Zeilen in Paketen und nimm
+[Live-Daten](/guides/streaming/). CSV- und Parquet-Dateien von einem Server gehen wie lokale, denn auch der
+Inhalt einer Antwort ist ein Datenstrom.
 
 ## Von einem Server nur das Nötige
 

@@ -187,8 +187,11 @@ plot.on('sortchange', ({ sort }) => save(sort));
 ```
 
 Missing values always come last, and rows with the same value keep their order.
-Sorting runs in small steps, so the page stays usable. Until the new order is
-ready, the table shows the old one. The option `sort` sets the first order. To
+The first rows of the new order show at once, also with 100 million rows, since the
+table only looks for the rows in view. The rest follows in the background. All rows are
+sorted first if a column is no typed array or has more than 4,096 categories, or if the page
+does not allow WebAssembly. That runs in small steps. Until the new order is ready, the table
+shows the old one, and `isOrdering` in `getStateSnapshot()` is `true`. The option `sort` sets the first order. To
 reset the view in that time, use `commands.fitRows()`. A `viewport` in `update`
 that repeats the last reported view counts as passed back and changes nothing.
 
@@ -402,7 +405,11 @@ and has larger targets for fingers.
 
 - The table only touches the rows in view, so the number of rows does not matter
   while you scroll.
-- Sorting uses a radix sort over the typed arrays. It works in steps of 8 ms.
+- After a sort, the table looks at a sample of the rows to estimate which values are in view, and
+  finds their rows in one pass. The idea comes from
+  [Floyd and Rivest](https://doi.org/10.1145/360680.360691) (1975). The order of all rows follows in the
+  background, with a radix sort in steps of 8 ms.
+- A selection is one bit per row. It only becomes a list when you read `sourceIndices`.
 - The overview reads prepared summaries of 128 rows each, for every column. They
   are made in the background once you zoom out, in at most 5 ms per frame.
 

@@ -1,5 +1,6 @@
 import {
-  createLineCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, type LineCounter, type LineCounting, type RowKernel, type RowPacker, type RowPaint,
+  createLineCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting, type RowKernel,
+  type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 /**
@@ -97,5 +98,21 @@ export async function compareThreads(rowCount: number, rounds = 5) {
       oneThreadMs: time(() => count(oneCounter, plain)), threadsMs: time(() => count(allCounter, shared)),
     };
   }
+
+  const calculate = ({ x, y }: typeof plain): RowWriting => ({
+    number: { numbers: [{ op: 'column', values: x }, { op: 'column', values: y }], op: 'divide' }, rows: { mask, op: 'mask' },
+  });
+  const [oneNumbers, allNumbers] = [new Float64Array(rowCount), new Float64Array(new SharedArrayBuffer(rowCount * 8))];
+  const times = {
+    oneThreadMs: time(() => writeRows(calculate(plain), rowCount, oneNumbers)), threadsMs: time(() => writeRows(calculate(shared), rowCount, allNumbers)),
+  };
+  const [oneCodes, allCodes] = [new Uint8Array(rowCount), new Uint8Array(rowCount)];
+  const encode = ({ codes }: typeof plain): RowWriting => ({ codes: Uint8Array, number: { op: 'column', values: codes }, rows: { op: 'all' } });
+  const counts = [writeRows(encode(plain), rowCount, oneCodes)!.count, writeRows(encode(shared), rowCount, allCodes)!.count];
+  result.numbers = {
+    isSame: oneNumbers.every((value, row) => Object.is(value, allNumbers[row])) && counts.every((count) => count === rowCount) &&
+      oneCodes.every((code, row) => code === allCodes[row] && code === plain.codes[row]),
+    ...times,
+  };
   return result;
 }

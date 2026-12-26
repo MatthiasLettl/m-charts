@@ -9,7 +9,7 @@ import {
   type DefaultScatterAxesOptions, type DefaultScatterBindingsOptions,
   type HistogramPlotInstance, type LinePlotInstance, type MapPlotInstance, type MapViewport, type ParallelPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu, type TablePlotInstance,
 } from '@matthiaslettl/m-charts';
-import { categoryDomain, formatTick, formatValue, getCategoryColors, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
+import { categoryDomain, countMissing, findExtent, formatTick, formatValue, getCategoryColors, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
 import type { ExplorerTexts } from '../../intl/texts/explorer.ts';
 import type { DemoRenderer } from '../../state/demoRenderer.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
@@ -357,13 +357,13 @@ const getHistogramTheme = (mode: ThemeMode) => ({
   ...createHistogramRendererTheme(mode), defaultBarColor: [0.47, 0.53, 0.62, 1] as const,
 });
 
-/** The height for all bars, rounded up so that the four steps of the axis are round numbers. */
-function fitBars(plot: HistogramPlotInstance) {
-  const { max } = createDefaultHistogramViewport(plot.commands.getStateSnapshot().aggregation).subplotById.x!.y;
+/** The height for all bars, rounded up so that the four steps of the axis are round numbers. A bar stands for `step` times its rows. */
+function fitBars(plot: HistogramPlotInstance, step: number) {
+  const max = createDefaultHistogramViewport(plot.commands.getStateSnapshot().aggregation).subplotById.x!.y.max * step;
   const unit = 10 ** Math.floor(Math.log10(Math.max(4, max) / 4));
-  const step = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((factor) => factor * unit)
+  const tick = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((factor) => factor * unit)
     .find((value) => Number.isInteger(value) && value * 4 >= max)!;
-  return { max: step * 4, min: 0 };
+  return { max: tick * 4 / step, min: 0 };
 }
 
 const MAX_INTEGER_BARS = 60;
@@ -371,12 +371,8 @@ const MAX_NAMED_INTEGERS = 13;
 
 /** Bars of whole numbers hold equally many of them. Uneven bars would look like a pattern in the data. */
 function fitIntegers(column: TableColumn, locale: string) {
-  const { origin = 0, values } = column;
-  let [min, max] = [Infinity, -Infinity];
-  for (const value of values) {
-    if (value < min) min = value;
-    if (value > max) max = value;
-  }
+  const { origin = 0 } = column;
+  const { max, min } = findExtent(column);
   // Each of a few numbers gets a label below its bar.
   if (max - min < MAX_NAMED_INTEGERS) {
     const { max: right, min: left } = categoryDomain(max - min + 1);
@@ -395,6 +391,9 @@ function fitIntegers(column: TableColumn, locale: string) {
   return { binSize: step / bars, domain: { max: end - origin, min: start - origin }, max, step, ticks };
 }
 
+/** The counts of all rows, written like those that a histogram counts itself. */
+const COUNTS = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1, notation: 'compact' });
+
 /** The width of a tick label below a histogram. */
 function createMeasure(host: HTMLElement): (text: string) => number {
   const context = document.createElement('canvas').getContext('2d')!;
@@ -408,7 +407,7 @@ function createMeasure(host: HTMLElement): (text: string) => number {
 export async function createHistogram(
   host: HTMLElement, setup: PlotSetup, column: TableColumn, view?: Range,
 ): Promise<ExplorerPlot<Range>> {
-  const { controls, id, ids, look, onBoxes, onDetails, onStep, onZoom, selection, t, themeMode } = setup;
+  const { controls, id, ids, look, onBoxes, onDetails, onStep, onZoom, selection, t, table: { step = 1 }, themeMode } = setup;
   const format = (value: number) => formatValue(column, value, t.locale) ?? t('missing');
   const integers = column.integer === true ? fitIntegers(column, t.locale) : null;
   const domain = integers?.domain ?? column.domain;
@@ -436,7 +435,7 @@ export async function createHistogram(
     plot.commands.setBinSizes({ binSizes: [{ binSize, mode: 'continuous', parameterKey: 'x', subplotId: 'x' }] });
   };
   applyLook(look);
-  const show = (x: Range) => plot.commands.setViewport({ subplotById: { x: { x, y: fitBars(plot) } } }, 'programmatic');
+  const show = (x: Range) => plot.commands.setViewport({ subplotById: { x: { x, y: fitBars(plot, step) } } }, 'programmatic');
   // The last bin can end after the axis, which would give it odd ticks.
   show(view ?? domain);
   const zoom = trackZoom<Range>(domain, view ?? domain, show, onZoom);
@@ -463,7 +462,7 @@ export async function createHistogram(
   let names: { labels: readonly string[]; place: string } = { labels: [], place: '' };
   const axes = createDefaultHistogramAxes({
     formatTick({ axis, label, rect, value }) {
-      if (axis === 'y') return t.label(label);
+      if (axis === 'y') return step === 1 ? t.label(label) : t.label(COUNTS.format(value * step));
       const range = plot.commands.getStateSnapshot().viewport.subplotById.x?.x ?? domain;
       if (categories === undefined) return formatTick(column, value, range, t.locale);
       const barWidth = rect.widthCssPx / (range.max - range.min);
@@ -553,7 +552,7 @@ export async function createParallel(
   }, {
     // The axes reach over round ranges instead of the smallest and largest value.
     preparedDomainsByAxis: Object.fromEntries(axes.map(({ domain, key }) => [key, { ...domain, span: domain.max - domain.min }])),
-    preparedMissingValueCountByAxis: Object.fromEntries(axes.map(({ key, values }) => [key, countMissing(values)])),
+    preparedMissingValueCountByAxis: Object.fromEntries(axes.map((column) => [column.key, countMissing(column)])),
     trustedEncodedTypedColumns: true,
   });
   const plot = await createParallelPlot(host, {
@@ -616,10 +615,4 @@ export async function createParallel(
     setTheme: (mode) => plot.update({ theme: getParallelFastTheme(mode) }),
     steps: STEPS,
   };
-}
-
-function countMissing(values: TableColumn['values']): number {
-  let missing = 0;
-  if (!(values instanceof Uint8Array)) for (const value of values) if (Number.isNaN(value)) missing += 1;
-  return missing;
 }

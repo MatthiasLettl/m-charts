@@ -10,6 +10,7 @@
 
 mod lines;
 mod measure;
+mod numbers;
 mod paint;
 mod polygon;
 mod scan;
@@ -23,6 +24,7 @@ const WORDS: usize = BLOCK / 32;
 const SLOTS: usize = 16;
 const DEPTH: usize = 16;
 const RESULTS: usize = 64;
+const NUMBER_DEPTH: usize = 8;
 
 pub type Mask = [u32; WORDS];
 
@@ -32,9 +34,12 @@ struct Slots([[u8; BLOCK * 8]; SLOTS]);
 struct Masks([Mask; DEPTH]);
 #[repr(C, align(16))]
 struct Paints(paint::Painted);
+#[repr(C, align(16))]
+struct NumberStack([numbers::Numbers; NUMBER_DEPTH]);
 
 static mut COLUMNS: Slots = Slots([[0; BLOCK * 8]; SLOTS]);
 static mut PAINTED: Paints = Paints([0; BLOCK]);
+static mut NUMBERS: NumberStack = NumberStack([[0.0; BLOCK]; NUMBER_DEPTH]);
 static mut MASKS: Masks = Masks([[0; WORDS]; DEPTH]);
 /// Results next to the masks: a count, and then the smallest value, the largest value and the number of finite values of each measured column.
 static mut FOUND: [f64; RESULTS] = [0.0; RESULTS];
@@ -89,6 +94,14 @@ const PAINT: u32 = 15;
 const PAINT_CODES: u32 = 16;
 const PAINT_RAMP: u32 = 17;
 const SWAP_PAINT: u32 = 18;
+const NUMBERS_OF: u32 = 19;
+const NUMBER: u32 = 20;
+const STEP: u32 = 21;
+const PICK: u32 = 22;
+const COMPARE: u32 = 23;
+const BETWEEN: u32 = 24;
+const KEEP: u32 = 25;
+const TO_CODES: u32 = 26;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
 
@@ -115,6 +128,11 @@ pub extern "C" fn painted() -> *const u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn first() -> *mut u32 {
     &raw mut FIRST_ROW
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn numbers() -> *const f64 {
+    &raw const NUMBERS as _
 }
 
 #[unsafe(no_mangle)]
@@ -167,6 +185,8 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
         LOADED = 0;
         let ops = core::slice::from_raw_parts(ops, op_count);
         let masks = &mut MASKS.0;
+        let numbers = &mut NUMBERS.0;
+        let mut number_depth = 0;
         // The number of masks on the stack. The first one is the result.
         let mut depth = 0;
         let mut at = 0;
@@ -316,6 +336,48 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         let mask = &masks[depth];
                         lines::count(a, b, colors.cast(), lines, FIRST_ROW, rows, mask);
                     }
+                }
+                NUMBERS_OF => {
+                    values::copy(column(op.a), op.b, &mut numbers[number_depth][..rows]);
+                    number_depth += 1;
+                }
+                NUMBER => {
+                    numbers[number_depth][..rows].fill(op.min);
+                    number_depth += 1;
+                }
+                STEP => {
+                    // The second operand is a number of its own, one for each row, or not there.
+                    let (is_same, value) = (op.b == 0, [op.min; 2]);
+                    number_depth -= usize::from(!is_same);
+                    let (first, rest) = numbers.split_at_mut(number_depth);
+                    let other: &[f64] = if is_same { &value } else { &rest[0] };
+                    numbers::step(op.a, &mut first[number_depth - 1], other, is_same, rows);
+                }
+                PICK => {
+                    depth -= 1;
+                    number_depth -= 1;
+                    let (first, rest) = numbers.split_at_mut(number_depth);
+                    numbers::pick(&mut first[number_depth - 1], &rest[0], &masks[depth], rows);
+                }
+                COMPARE => {
+                    number_depth -= 2;
+                    let (first, second) = (&numbers[number_depth], &numbers[number_depth + 1]);
+                    numbers::compare(op.a, first, second, rows, &mut masks[depth]);
+                    trim(&mut masks[depth], rows);
+                    depth += 1;
+                }
+                BETWEEN => {
+                    number_depth -= 1;
+                    let values = numbers[number_depth].as_ptr().cast();
+                    scan::range(values, values::F64, op.min, op.max, rows, &mut masks[depth]);
+                    trim(&mut masks[depth], rows);
+                    depth += 1;
+                }
+                // Both work on the last number.
+                KEEP => numbers::keep(&mut numbers[0], &masks[depth - 1], rows),
+                TO_CODES => {
+                    let same = numbers::to_codes(&numbers[0], op.a, rows, &mut PAINTED.0);
+                    FOUND[0] = f64::from(same);
                 }
                 _ => unreachable(),
             }

@@ -39,6 +39,7 @@ export const getExplorerTexts = createTexts({
   'This file could not be read. It may be damaged or use an unusual format.':
     'Diese Datei konnte nicht gelesen werden. Vielleicht ist sie beschädigt oder hat ein ungewöhnliches Format.',
   'Every row of this file has more cells than its header.': 'Jede Zeile dieser Datei hat mehr Zellen als ihre Kopfzeile.',
+  'This file needs more memory than this browser has.': 'Diese Datei braucht mehr Arbeitsspeicher, als dieser Browser hat.',
   'This file has no rows.': 'Diese Datei hat keine Zeilen.',
   'This file has no columns with numbers, dates or a few repeated values.': 'Diese Datei hat keine Spalten mit Zahlen, Datumsangaben oder wenigen, sich wiederholenden Werten.',
   'This is not a CSV or Parquet file.': 'Das ist keine CSV- oder Parquet-Datei.',
@@ -165,6 +166,7 @@ export const getExplorerTexts = createTexts({
   'Two to {$count} columns': 'Zwei bis {$count} Spalten',
   'Hold an axis, then drag along it to select.': 'Halte eine Achse und zieh dann daran entlang, um auszuwählen.',
   'Reset zoom': 'Zoom zurücksetzen',
+  'Drawing all {$count :number} {$rows}…': 'Alle {$count :number} {$rows} werden gezeichnet …',
   'Drawing…': 'Wird gezeichnet …',
   'This chart could not start in this browser.': 'Dieses Diagramm konnte in diesem Browser nicht starten.',
 

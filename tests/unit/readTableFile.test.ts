@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { openAsBlob } from 'node:fs';
 
 import {
-  createLegend, createRowColors, findPlaces, formatTick, formatValue, roundDomain, roundIntegerDomain, suggestCharts, type TableColumn,
+  createLegend, createRowColors, findPlaces, formatTick, formatValue, roundDomain, roundIntegerDomain, sampleRows, suggestCharts, type TableColumn,
 } from '../../apps/demo/src/data/explorerTable.ts';
 import { fitBarNames } from '../../apps/demo/src/routes/explorer/barNames.ts';
 import { CsvRows, readTableFile, TableFileError, type ReadLimits } from '../../apps/demo/src/data/readTableFile.ts';
@@ -349,6 +349,21 @@ for (const [min, max, from, to, steps] of [
       });
     }
   }
+}
+
+// A sample of a large table keeps the axes of all rows, and says how many rows each of its own stands for.
+{
+  const values = Float32Array.from({ length: 7_000_000 }, (_, row) => (row % 6 === 0 ? NaN : row));
+  const extent = { max: 6_999_999, min: 1 };
+  const table = {
+    columns: [{ domain: { max: 8e6, min: 0 }, extent, integer: true, key: 'a', kind: 'number', label: 'A', missing: 1_166_667, values }],
+    name: 'test', rowCount: values.length, rowsLabel: 'rows',
+  } as const;
+  const sample = sampleRows(table)!;
+  assert.deepEqual([sample.step, sample.rowCount, sample.columns[0]!.missing], [3, 2_333_334, 1_166_667]);
+  assert.deepEqual([...sample.columns[0]!.values.slice(0, 3)], [NaN, 3, NaN]);
+  assert.deepEqual([sample.columns[0]!.domain, sample.columns[0]!.extent], [table.columns[0].domain, extent]);
+  assert.equal(sampleRows({ ...table, rowCount: 5_000_000 }), null);
 }
 
 console.log('table file tests passed');

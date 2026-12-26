@@ -1,5 +1,5 @@
 import {
-  createRowPainter, type KernelNumbers, type RowKernel, type RowPaint, type RowPainter, type RowPainting,
+  createRowPainter, type KernelNumbers, type NumberKernel, type RowKernel, type RowPaint, type RowPainter, type RowPainting,
 } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelStyleBuffers } from './buffers.js';
 import { PARALLEL_DENSITY_VALUE_STEPS } from './density.js';
@@ -120,10 +120,21 @@ function replaceColumns(
       case 'polygon': return { ...kernel, arg: swapRows(kernel.arg), x: swap(kernel.x), y: swap(kernel.y) };
       case 'and':
       case 'or': return { ...kernel, args: kernel.args.map(swapRows) };
+      case 'between': return { ...kernel, number: swapNumber(kernel.number) };
+      case 'eq':
+      case 'lt':
+      case 'lte':
+      case 'ne': return { ...kernel, numbers: [swapNumber(kernel.numbers[0]), swapNumber(kernel.numbers[1])] };
       case 'mask': return { mask: replaceMask(kernel.mask), op: 'mask' };
       case 'not':
       case 'count': return { ...kernel, arg: swapRows(kernel.arg) };
     }
+  };
+  const swapNumber = (kernel: NumberKernel): NumberKernel => {
+    if (kernel.op === 'number') return kernel;
+    if (kernel.op === 'column') return { op: 'column', values: swap(kernel.values) };
+    if (kernel.op === 'pick') return { ...kernel, number: swapNumber(kernel.number), otherwise: swapNumber(kernel.otherwise), rows: swapRows(kernel.rows) };
+    return 'number' in kernel ? { ...kernel, number: swapNumber(kernel.number) } : { ...kernel, numbers: [swapNumber(kernel.numbers[0]), swapNumber(kernel.numbers[1])] };
   };
   const swapPaint = (paint: RowPaint): RowPaint => {
     const rows = swapRows(paint.rows);

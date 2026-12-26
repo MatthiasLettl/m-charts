@@ -293,11 +293,14 @@ function compileComparison(
         : createAnyTest([compare(a, b, false), compare(b, a, false)]);
   const readA = markMissing(readLeft);
   const readB = markMissing(readRight);
-  return (start, count, out, at) => {
+  const numbers = readLeft.number && readRight.number && ([readLeft.number, readRight.number] as const);
+  const kernel = numbers && (comparison === 'gt' || comparison === 'gte'
+    ? { numbers: [numbers[1], numbers[0]], op: comparison === 'gt' ? 'lt' : 'lte' } as const : { numbers, op: comparison });
+  return withKernel((start, count, out, at) => {
     readA(start, count, a);
     readB(start, count, b);
     test(start, count, out, at);
-  };
+  }, kernel);
 }
 
 function compilePolygon(
