@@ -25,7 +25,8 @@ struct Uniforms {
   countB: u32,
   columnA: u32,
   columnB: u32,
-  axisCount: u32,
+  /** Distance between the values of two rows. The columns are where their first rows are. */
+  rowStep: u32,
   rows: u32,
   /** First row within the page, or place of the first one in the list of changed rows. */
   start: u32,
@@ -42,7 +43,7 @@ struct Uniforms {
 override CHANNELS: u32 = 1u;
 
 fn entry(row: u32, column: u32, axis: Axis, count: u32) -> u32 {
-  let index = row * uniforms.axisCount + column;
+  let index = row * uniforms.rowStep + column;
   let value = (values[index >> 1u] >> ((index & 1u) * 16u)) & 65535u;
   if (value == 65535u) { return 1u; }
   let position = f32(value) * axis.scale + axis.offset;

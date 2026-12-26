@@ -343,7 +343,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     const { gpu } = this;
     if (hit === undefined || gpu === null || hit.gpu !== gpu || hit.version !== this.version) return false;
     gpu.inspection.drawGroup(
-      canvas, gpu.pages.pages, this.buffers.recordCount, this.buffers.axisCount, sourceIndices, hit.preparedVersion, color);
+      canvas, gpu.pages.pages, gpu.images.rowMask(this.rows[0]!), this.buffers.recordCount, this.buffers.axisCount, sourceIndices, hit.preparedVersion, color);
     return true;
   }
 
@@ -527,7 +527,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     if (buffers.axisCount < 2 || query.plotWidthPx <= 0 || query.plotHeightPx <= 0) return null;
     const pairRange = resolveParallelWebgpuHoverPairRange(buffers.axisCount, query.axisPosition, query.maxDistancePx, query.plotWidthPx);
     this.writeAxes(gpu);
-    const hit = await gpu.inspection.find(gpu.pages.pages, buffers.recordCount, buffers.axisCount, query, pairRange, this.canvas);
+    const hit = await gpu.inspection.find(
+      gpu.pages.pages, gpu.images.rowMask(this.rows[0]!), buffers.recordCount, buffers.axisCount, query, pairRange, this.canvas);
     if (hit === null || this.version !== version) return null;
     const geometry = resolveParallelWebgpuInspectionGeometry(buffers, hit.sourceIndex, query, viewports, pairRange);
     if (geometry === null || geometry.distancePx > query.maxDistancePx) return null;

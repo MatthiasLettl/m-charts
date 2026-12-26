@@ -1,5 +1,7 @@
 import type { RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
-import { KeptLineCounts } from '../../m-parallel/core/keptLineCounts.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { createLineCounter, type LineCounter } from '../../plot-engine/core/rowKernels.js';
+import { boundParallelBuffers, KeptLineCounts } from '../../m-parallel/core/keptLineCounts.js';
 import { CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from '../../m-parallel/core/lineCounting.js';
 import { LINE_BLOCK_1, LINE_BLOCK_2, lineCrowd, lineSumScale, type LineComposite } from '../../m-parallel/core/lineDrawing.js';
 import {
@@ -27,6 +29,9 @@ const EXACT_STEPS = LINE_VALUE_STEPS / 8;
 const MOTION_STEPS = LINE_VALUE_STEPS / 2;
 const ARENA_BYTES = 2 ** 20;
 const WORKGROUP_ROWS = 256;
+/** Rows between two looks at how long the GPU may take. */
+const MAX_COUNTED_ROWS = 2 ** 20;
+const MASK_UPLOAD_WORDS = 2 ** 18;
 /** A stream can bring thousands of small pages, and each takes a place in the arena. */
 const PAGES_PER_PASS = 1024;
 
@@ -70,8 +75,10 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   private framesBehind = 0;
   private changedRows: { buffer: GPUBuffer; change: RowMaskChange; generation: number; rows: PageRows[] } | null = null;
   private readonly cpuCounts = new KeptLineCounts<Int32Array>();
+  /** Memory for the table that the CPU counts at the moment. */
+  private counter: LineCounter | null | undefined;
   private readonly gpuCounts = new KeptLineCounts<GPUBuffer>((buffer) => this.releaseCounts(buffer));
-  private readonly masks: { buffer: GPUBuffer; version: number }[] = [];
+  private readonly masks: { bits: RowMask; buffer: GPUBuffer; version: number }[] = [];
   private readonly pipelines: GpuLinePipelines;
   private rowsPerMs = 1_000_000;
   /** Number of cells with lines in the table that was counted last. */
@@ -361,6 +368,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   releaseWorkspace(): void {
     this.flush();
     this.cpuCounts.rest();
+    this.counter = undefined;
     this.gpuCounts.rest();
     this.releaseChangedRows();
     if (this.spare !== null) {
@@ -386,9 +394,9 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
 
   private countsOnGpu({ a, axisA, axisB, b, layer, motion }: LineCountRequest): boolean {
     const { pages } = this;
-    const { buffers, count, rows } = layer;
+    const { buffers, rows } = layer;
     // Waiting for rows that load takes less time than counting them on the CPU as well.
-    if (pages === null || pages.clamped || (rows === undefined ? buffers.recordCount : count) < GPU_COUNT_ROWS) return false;
+    if (pages === null || pages.clamped || rows !== undefined || buffers.recordCount < GPU_COUNT_ROWS) return false;
     return [[a, axisA], [b, axisB]].every(([steps, axis]) => {
       const { domain } = resolveLineRange(buffers, axis as string, {});
       return (steps as AxisSteps).scale * (domain.max - domain.min) <= (motion ? MOTION_STEPS : EXACT_STEPS);
@@ -396,7 +404,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   }
 
   private countOnCpu(request: LineCountRequest): LineCountTask<GpuLineTable> {
-    let counter: CpuLineCount | null = new CpuLineCount(request, undefined, this.cpuCounts);
+    let counter: CpuLineCount | null = new CpuLineCount(request, this.counter ??= createLineCounter(), this.cpuCounts);
     return {
       get started() { return counter?.started ?? true; },
       cancel() { counter = null; },
@@ -535,7 +543,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     writeAxis(a, axisA, 0);
     writeAxis(b, axisB, 4);
     data.set([
-      a.count, b.count, this.pages!.column(axisA), this.pages!.column(axisB), buffers.axisCount, count, start,
+      a.count, b.count, this.pages!.column(axisA) * page.columnStep, this.pages!.column(axisB) * page.columnStep, page.rowStep, count, start,
       masked ? 1 : 0, colorShift, page.start,
     ], 8);
     return data;
@@ -590,23 +598,23 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     this.changedRows = null;
   }
 
-  /** One bit per counted row, or null if all rows count. */
-  private rowMask({ buffers, rows, version }: LineRows): GPUBuffer | null {
-    if (rows === undefined && buffers.activeMask === undefined) return null;
-    const existing = this.masks.find((mask) => mask.version === version);
-    if (existing !== undefined) return existing.buffer;
-    let bits = buffers.activeMask;
-    if (rows !== undefined) {
-      bits = new Uint32Array(Math.ceil(buffers.recordCount / 32));
-      for (let index = 0; index < rows.length; index++) {
-        const row = rows[index]!;
-        bits[row >>> 5]! |= 1 << (row & 31);
-      }
+  /** One bit per visible row, or null if all rows are. */
+  rowMask({ buffers, version }: LineRows): GPUBuffer | null {
+    const { activeMask: bits } = buffers;
+    if (bits === undefined) return null;
+    const isFixed = boundParallelBuffers.has(buffers);
+    const known = this.masks.findIndex((mask) => mask.bits === bits && (isFixed || mask.version === version));
+    if (known >= 0) {
+      const [mask] = this.masks.splice(known, 1);
+      this.masks.push(mask!);
+      return mask!.buffer;
     }
-    const buffer = this.createBuffer(bits!.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'parallel counted rows');
-    this.device.queue.writeBuffer(buffer, 0, bits as Uint32Array<ArrayBuffer>);
+    const buffer = this.createBuffer(bits.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'parallel visible rows');
+    for (let from = 0; from < bits.length; from += MASK_UPLOAD_WORDS) {
+      this.device.queue.writeBuffer(buffer, from * 4, bits.subarray(from, from + MASK_UPLOAD_WORDS) as Uint32Array<ArrayBuffer>);
+    }
     this.gpuBytes += buffer.size;
-    this.masks.push({ buffer, version });
+    this.masks.push({ bits, buffer, version });
     if (this.masks.length > LINE_LAYERS) {
       const oldest = this.masks.shift()!.buffer;
       this.gpuBytes -= oldest.size;
@@ -726,9 +734,10 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
 function pageRows(pages: readonly ParallelGpuPage[], from: number, to: number): PageRows[] {
   const rows: PageRows[] = [];
   for (const page of pages) {
-    const start = Math.max(0, from - page.start);
-    const count = Math.min(page.count, to - page.start) - start;
-    if (count > 0) rows.push({ count, page, start });
+    const end = Math.min(page.count, to - page.start);
+    for (let start = Math.max(0, from - page.start); start < end; start += MAX_COUNTED_ROWS) {
+      rows.push({ count: Math.min(MAX_COUNTED_ROWS, end - start), page, start });
+    }
   }
   return rows;
 }

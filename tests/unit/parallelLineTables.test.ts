@@ -12,8 +12,9 @@ import {
   type AxisSteps, type LineRange, type RowGrid,
 } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
 import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { createLineCounter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { mixBits } from '../../packages/m-charts/src/plot-engine/core/mixBits.ts';
-import { copyMaskBits, maskOffset, packValues } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
+import { createColumnPacker, packValues } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
 
 let seed = 11;
 const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
@@ -396,10 +397,69 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
   source.domainsByAxis.x = { max: 9, min: 0, span: 9 };
   assert.equal(packValues(source, 1, 3, values), true);
   assert.equal(values[3], 65_534);
-  const target = new Uint32Array(3);
-  copyMaskBits(activeMask, 45, 70, target);
-  for (let bit = 0; bit < 70; bit++) assert.equal((target[bit >>> 5]! >>> (bit & 31)) & 1, Number(visible(45 + bit)));
-  assert.equal(maskOffset(5, 3), 32);
+  // Columns for the graphics card have the same values as rows, for views, for typed columns and for constant ones.
+  const long = 40_005;
+  const mixed = Float64Array.from({ length: long }, (_, row) => [Number.NaN, Infinity, -Infinity, -1, 0, 9, 9.00007, 9.00008][row % 97] ?? random() * 9);
+  const wide = {
+    axisCount: 4, axisOrder: ['a', 'b', 'c', 'd'],
+    domainsByAxis: { a: { max: 9, min: 0, span: 9 }, b: { max: 9, min: 0, span: 9 }, c: { max: 4, min: 4, span: 0 }, d: { max: 255, min: 0, span: 255 } },
+    rawValuesByAxis: {
+      a: mixed, b: { __parallelCompactGetValue: (row: number) => mixed[row]!, length: long } as unknown as Float64Array, c: Float32Array.from(mixed),
+      d: Uint8Array.from({ length: long }, () => random() * 256) as unknown as Float32Array,
+    },
+  };
+  for (const [from, to] of [[0, long], [32, 33], [7, 20_000]] as const) {
+    const rowByRow = new Uint16Array((to - from) * 4);
+    const clamped = packValues(wide, from, to - from, rowByRow);
+    const packed = wide.axisOrder.map((axis) => {
+      const words = new Uint32Array(Math.ceil((to - from) / 2));
+      return { clamped: createColumnPacker(wide, axis)(from, to, words), values: new Uint16Array(words.buffer, 0, to - from) };
+    });
+    assert.equal(packed.some((column) => column.clamped), clamped);
+    packed.forEach(({ values }, axis) => assert.deepEqual(values, rowByRow.filter((_, index) => index % 4 === axis), `axis ${axis}`));
+  }
+}
+
+// The kernel counts the same lines as the loops, for all types of columns and steps, also when it stops in between.
+{
+  const count = 100_003;
+  const far = 1.7e15;
+  const values = {
+    a: Float32Array.from({ length: count }, () => random() < 0.05 ? special[Math.floor(random() * special.length)]! : random() * 100),
+    b: Float64Array.from({ length: count }, () => random() < 0.05 ? NaN : far + Math.floor(random() * 100)),
+    c: Uint8Array.from({ length: count }, () => random() * 100),
+    d: Int16Array.from({ length: count }, () => random() * 200 - 100),
+    e: Uint32Array.from({ length: count }, () => random() * 100),
+  };
+  const styles = createParallelWebgpuBuffers({
+    axisOrder: ['a', 'b', 'c', 'd', 'e'], color: new Uint8Array(count * 4).map((_, index) => index % 28 === 3 ? 0 : random() * 256),
+    colorFormat: 'rgba8', ids: { length: count } as unknown as string[], valuesByAxis: values,
+  });
+  const mask = new Uint32Array(Math.ceil(count / 32)).map((_, word) => word % 9 < 3 ? 0xffff_ffff : word % 9 < 5 ? 0 : random() * 2 ** 32);
+  const lineCounter = createLineCounter()!;
+  const domains = { a: [0, 100], b: [far, far + 100], c: [0, 100], d: [-100, 100], e: [0, 100] } as const;
+  const pairs = [['a', 'b'], ['b', 'c'], ['c', 'd'], ['d', 'e'], ['e', 'a']] as const;
+  for (const [axisA, axisB] of pairs) {
+    for (const motion of [false, true]) {
+      const [stepsA, stepsB] = ([axisA, axisB] as const).map((axis, index) => {
+        const [min, max] = domains[axis];
+        const [grid, range] = [createRowGrid(120 + index * 70), { max: max - (max - min) * 0.2, min: min + (max - min) * 0.3 }];
+        return motion ? createMotionSteps(range, { max, min }, grid, 700) : createRowSteps(range, grid);
+      }) as [AxisSteps, AxisSteps];
+      for (const styled of [false, true]) {
+        for (const activeMask of [undefined, mask]) {
+          const layer = { buffers: { ...styles, activeMask }, count: countActiveRows(activeMask, count), styled, version: 1 };
+          const request = { a: stepsA, axisA, axisB, b: stepsB, layer, motion };
+          const [kernel, loop] = [new CpuLineCount(request, lineCounter), new CpuLineCount(request)];
+          while (!kernel.run(0)) assert.ok(kernel.started);
+          assert.ok(loop.run(Infinity));
+          const name = `${axisA} to ${axisB}, colors ${styled}, some rows ${activeMask !== undefined}`;
+          assert.ok(kernel.table.length === loop.table.length && kernel.table.every((sum, cell) => sum === loop.table[cell]), name);
+          assert.deepEqual(kernel.heavy, loop.heavy, name);
+        }
+      }
+    }
+  }
 }
 
 // The range of a typed column skips missing values and leaves infinite ones to the slow path with its error.
