@@ -52,7 +52,7 @@ from 8 to 55. All numbers are in the
 - **Client views** filter, style and calculate in blocks of rows, several times faster.
 - **Hovering** in a scatter plot of unsorted rows no longer blocks the page. The first time took
   0.6 seconds with 25 million rows.
-- Charts need less memory in the page and on the graphics card. A scatter plot adds 121 KiB instead of
+- Charts need less memory in the page and on the graphics card. A scatter plot adds 122 KiB instead of
   165 to your page, compressed, histograms and parallel coordinates a little less than before, lines 71
   instead of 54, and maps 94 instead of 70. `@matthiaslettl/m-charts` still has no dependencies apart
   from types.
