@@ -363,8 +363,8 @@ for (const mode of ['bubble', 'heatmap'] as const) {
 {
   const columns = { ids: [], x: Float64Array.of(0, 1, 1, 2), y: { y: Float64Array.of(0, 1, 1, 2) } } as FastScatterPointColumns;
   const provider = new ScatterAggregationProvider();
-  const build = (max: number, mode: 'bubble' | 'heatmap', selectedSourceIndices?: Uint32Array) => finish(provider.start(columns, {
-    ...(mode === 'heatmap' ? { heatBinPx: 50, mode } : { mode }), selectedSourceIndices, xRange: { max, min: 0 },
+  const build = (max: number, mode: 'bubble' | 'heatmap', selectedSourceIndices?: Uint32Array, min = 0) => finish(provider.start(columns, {
+    ...(mode === 'heatmap' ? { heatBinPx: 50, mode } : { mode }), selectedSourceIndices, xRange: { max, min },
     subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: { max: 2, min: 0 } }],
   }));
   for (const mode of ['bubble', 'heatmap'] as const) {
@@ -379,7 +379,8 @@ for (const mode of ['bubble', 'heatmap'] as const) {
     assert.equal(result.subplots[0]!.counts.length, 0);
     const next = build(1, 'bubble', selected).subplots[0]!;
     assert.deepEqual([[...next.counts], [...next.selectedCounts]], [[1, 2], [0, selected ? 1 : 0]]);
-    const empty = build(-1, 'bubble', selected);
+    const empty = build(0.6, 'bubble', selected, 0.4);
+    assert.equal(empty.subplots[0]!.counts.length, 0);
     structuredClone(empty, { transfer: collectFastScatterAggregationTransferables(empty) });
     assert.deepEqual([...build(1, 'bubble', selected).subplots[0]!.counts], [1, 2]);
   }
