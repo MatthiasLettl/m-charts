@@ -130,7 +130,8 @@ export class LinePicture {
     const { area, content: { maxReachPx, yRange: [yLow, yHigh] } } = this;
     if (Math.abs(area.xScale / xScale - 1) * (right - left) > SAME_SCALE_PX ||
       Math.abs(area.yScale / yScale - 1) * (bottom - top) > SAME_SCALE_PX) return false;
-    const offset = (area.yMax - yMax) * yScale;
+    // How far the picture has moved down since it was made.
+    const offset = (yMax - area.yMax) * yScale;
     const first = Math.max(0, (yMax - yHigh) * yScale - maxReachPx);
     const last = Math.min(bottom - top, (yMax - yLow) * yScale + maxReachPx);
     return first >= last || (offset + this.windowTop <= first + SAME_SCALE_PX && offset + this.windowBottom >= last - SAME_SCALE_PX);

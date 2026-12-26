@@ -180,6 +180,7 @@ export class LineScene {
     }
     this.options = next;
     if (next.columns !== previous.columns) this.resetColumns(previous.columns);
+    if (next.spec !== previous.spec) this.releaseMissing();
     if (next.spec !== previous.spec || next.theme !== previous.theme || next.columns !== previous.columns) {
       this.resetEntries();
       this.validate();
@@ -274,6 +275,14 @@ export class LineScene {
   releasePictures(): void {
     for (const key of [...this.pictures.keys()]) this.releasePicture(key);
     this.frame = null;
+  }
+
+  /** Pictures of subplots that are gone. */
+  private releaseMissing(): void {
+    const { spec: { plots } } = this.options;
+    for (const key of [...this.pictures.keys()]) {
+      if (!plots.some(({ id }) => key === `lines:${id}` || key === `selection:${id}`)) this.releasePicture(key);
+    }
   }
 
   private releasePicture(key: string): void {

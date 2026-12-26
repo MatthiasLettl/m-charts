@@ -434,6 +434,23 @@ for (const next of [Float64Array.of(1, 2, 3, 4), Float64Array.of(1, 2, 4, 3)]) {
   assert.ok(flat.yByPlot.p!.max > 0 && flat.yByPlot.p!.min === 0);
 }
 
+// Pictures of a subplot go with it.
+{
+  const x = Float64Array.from({ length: 40_000 }, (_, row) => row / 4_000);
+  const plots = ['p', 'q', 'r'].map((id) => ({ id, label: id, yKey: 'a' }));
+  const scene = createScene({ x, y: { a: x } }, { spec: { plots, xLabel: 'X' } });
+  // Too many points for a single frame.
+  Object.assign(scene, { countPoints: () => Infinity });
+  const { pictures } = scene as unknown as { pictures: ReadonlyMap<string, unknown> };
+  for (let count = 3; count > 0; count -= 1) {
+    const spec = resolveLineSpec({ plots: plots.slice(0, count), xLabel: 'X' });
+    scene.update({ selectedSourceIndices: Uint32Array.of(7, 8), spec, viewport: { x: range(0, 10), yByPlot: { p: range(0, 10), q: range(0, 10), r: range(0, 10) } } });
+    assert.ok(pictures.size <= count * 2);
+    scene.getFrame();
+    assert.equal(pictures.size, count * 2);
+  }
+}
+
 assert.throws(() => createScene({ x: Float64Array.of(1), y: {} }), /needs the column "a"/u);
 assert.throws(() => createScene({ x: Float64Array.of(1), y: { a: Float64Array.of(1, 2) } }), /has 2 rows for 1 points/u);
 assert.throws(

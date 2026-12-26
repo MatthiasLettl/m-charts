@@ -222,6 +222,18 @@ for (const [name, columns, options, limits] of [
   }
 }
 
+// Lines above and below the first view are there when it moves up or down to them, also if all others are on one side.
+for (const [low, high] of [[-10, 20], [6.5, 12.8], [-2.8, 3.5]] as const) {
+  const columns = createColumns(300, 100, (row) => low + (row % 300 + random()) / 300 * (high - low));
+  const scene = createScene(columns, {});
+  const reference = createReference(columns, {});
+  for (const bottom of [0, 3, 0, -3, 2, 4, 7, -1, -4, 0.2]) {
+    for (const own of [scene, reference]) own.update({ viewport: { x: range(1, 6), yByPlot: { p: range(bottom, 10) } } });
+    scene.getFrame();
+    assertSamePixels(scene, reference, `view from ${bottom} for lines from ${low}`);
+  }
+}
+
 // New rows give the same picture as all rows at once, in a view that stays and in one that follows them. Some come late.
 for (const isFollowing of [false, true]) {
   const all = createColumns(250, 200, noise);
