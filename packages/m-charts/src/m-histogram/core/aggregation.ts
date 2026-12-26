@@ -143,6 +143,11 @@ export function getPendingCounts(aggregation: HistogramAggregationSet): PendingC
   return pending === undefined || pending.isDone ? null : pending;
 }
 
+/** @internal For who needs the bins and not their counts. While some are missing, these have the counts of an estimate. */
+export function getReadyBins(aggregation: HistogramAggregationSet): HistogramAggregationSet {
+  return getPendingCounts(aggregation)?.estimate ?? aggregation;
+}
+
 /** @internal Whether its counts only fill the frames until the real ones are there. */
 export function isEstimate(aggregation: HistogramAggregationSet): boolean {
   return estimates.has(aggregation);

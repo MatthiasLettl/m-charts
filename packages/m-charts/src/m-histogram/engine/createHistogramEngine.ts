@@ -49,7 +49,7 @@ import {
   type HistogramRendererOptions,
 } from '../core/index.js';
 import {
-  createBinSizeLookup, getPendingCounts, getRequestedBinSize, readHistogramBinRows, selectHistogramBins, withBuildMs,
+  createBinSizeLookup, getPendingCounts, getReadyBins, getRequestedBinSize, readHistogramBinRows, selectHistogramBins, withBuildMs,
   type HistogramBuildRequest,
 } from '../core/aggregation.js';
 import { histogramIndexKey } from '../core/histogramRows.js';
@@ -249,8 +249,10 @@ export function createHistogramEngine(
       const isCurrent = () => !disposed && state.aggregation === aggregation;
       void pending.wait(isCurrent).then(() => {
         if (!isCurrent()) return;
-        renderer?.update({ ...getDrawn(), selectedBinKeys: getRenderableSelectedBinKeys(state) });
-        renderer?.render();
+        if (!previewsAggregation) {
+          renderer?.update({ ...getDrawn(), selectedBinKeys: getRenderableSelectedBinKeys(state) });
+          renderer?.render();
+        }
         if (estimatedViewports.has(state.viewport)) emitLayoutChange('binsizes');
       });
     }
@@ -1522,8 +1524,7 @@ export function createHistogramEngine(
     const rows = describeRows(selectedRows ?? SelectedRows.none, columns);
     return copyFields({
       binDescriptors: selectedBins.map((match) => match.bin.descriptor),
-      // Those of the estimate are the same bins, without waiting for their counts.
-      candidateBinCount: (getPendingCounts(state.aggregation)?.estimate ?? state.aggregation).metrics.binCount,
+      candidateBinCount: getReadyBins(state.aggregation).metrics.binCount,
       kind: 'replace' as const,
       selectedBinCount: selectedBins.length,
       selectedRows,
