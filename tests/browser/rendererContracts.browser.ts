@@ -84,6 +84,41 @@ export async function startup(chart: keyof typeof plots, renderer?: PlotRenderer
   }
 }
 
+/** Whether a canvas loses its picture in a frame that does not draw it again, while the size of the plot changes. */
+export async function resizePlot(chart: keyof typeof plots, renderer: ResolvedPlotRenderer) {
+  const plot = await plots[chart]({ renderer });
+  await plot.ready;
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const canvas = host.querySelector('canvas')!;
+  let draws = 0;
+  const methods = renderer === 'webgpu' ? [[GPUQueue.prototype, 'submit']] as const
+    : (['drawArrays', 'drawArraysInstanced', 'drawElements', 'drawElementsInstanced'] as const).map((name) => [WebGL2RenderingContext.prototype, name] as const);
+  const restore = methods.map(([owner, name]) => {
+    const method = Reflect.get(owner, name) as (...values: unknown[]) => unknown;
+    Reflect.set(owner, name, function count(this: unknown, ...values: unknown[]) { draws += 1; return method.apply(this, values); });
+    return () => Reflect.set(owner, name, method);
+  });
+  const { cssText } = host.style;
+  const widths = [canvas.width];
+  let empty = 0;
+  // Runs after the observer of the plot and before the browser shows the frame.
+  const observer = new ResizeObserver(() => { if (canvas.width !== widths.at(-1) && draws === 0) empty += 1; });
+  observer.observe(host);
+  for (let step = 1; step <= 6; step += 1) {
+    await frame();
+    draws = 0;
+    widths.push(canvas.width);
+    host.style.width = `${600 - step * 20}px`;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const result = { empty, expected: Math.floor(480 * devicePixelRatio), width: canvas.width };
+  observer.disconnect();
+  restore.forEach((action) => action());
+  plot.dispose();
+  host.style.cssText = cssText;
+  return result;
+}
+
 export async function exerciseParallel(
   renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend, renderMode?: 'density',
 ) {

@@ -1092,7 +1092,8 @@ export function createParallelEngine(
       if (disposed) {
         return;
       }
-      syncCanvasSize();
+      // A canvas that changes its size is empty, so the last picture stays until the next one is drawn.
+      if (renderer === null) syncCanvasSize();
       scheduleRender();
       emitLayoutChange('resize');
     }),

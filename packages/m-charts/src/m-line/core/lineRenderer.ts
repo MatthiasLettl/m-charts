@@ -64,6 +64,7 @@ export abstract class LineRenderer implements XyRendererLike {
   private gestureTimer: ReturnType<typeof setTimeout> | undefined;
   private gpuMs: number | undefined;
   private hasSize = false;
+  private heightPx = 0;
   private isGesture = false;
   private lastFrame: DrawnFrame | null = null;
   private lastFrameAt = 0;
@@ -77,6 +78,8 @@ export abstract class LineRenderer implements XyRendererLike {
   protected readonly scene: LineScene;
   private streamTimer: ReturnType<typeof setTimeout> | undefined;
   private viewport: LineViewport;
+  /** The size that the canvas gets with the next picture. */
+  private widthPx = 0;
 
   protected constructor({ canvas, onMetrics, onViewportRender, spec, ...options }: LineRendererOptions) {
     this.canvas = canvas;
@@ -130,12 +133,17 @@ export abstract class LineRenderer implements XyRendererLike {
     if (this.isDisposed) return;
     const ratio = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
     this.hasSize = widthCssPx > 0 && heightCssPx > 0;
-    const width = this.hasSize ? Math.max(1, Math.floor(widthCssPx * ratio)) : 0;
-    const height = this.hasSize ? Math.max(1, Math.floor(heightCssPx * ratio)) : 0;
-    if (this.canvas.width !== width) this.canvas.width = width;
-    if (this.canvas.height !== height) this.canvas.height = height;
-    this.scene.resize(widthCssPx, heightCssPx, width);
+    this.widthPx = this.hasSize ? Math.max(1, Math.floor(widthCssPx * ratio)) : 0;
+    this.heightPx = this.hasSize ? Math.max(1, Math.floor(heightCssPx * ratio)) : 0;
+    // A canvas that changes its size is empty, so it keeps its picture until the next one.
+    if (!this.hasSize || this.lastFrame === null) this.sizeCanvas();
+    this.scene.resize(widthCssPx, heightCssPx, this.widthPx);
     this.scheduleDraw();
+  }
+
+  private sizeCanvas(): void {
+    if (this.canvas.width !== this.widthPx) this.canvas.width = this.widthPx;
+    if (this.canvas.height !== this.heightPx) this.canvas.height = this.heightPx;
   }
 
   /** @internal Rows of a stream. The rows before `startPoint` stay as they are. */
@@ -250,6 +258,7 @@ export abstract class LineRenderer implements XyRendererLike {
     this.prepareMs = prepareMs;
     // The old picture stays until the new one is ready.
     if (!this.needsDraw && deadline !== Infinity && isSameFrame(frame, this.lastFrame)) return;
+    this.sizeCanvas();
     const metrics = this.drawFrame(frame);
     if (metrics === null) return;
     this.gpuMs = metrics.gpuDurationMs;

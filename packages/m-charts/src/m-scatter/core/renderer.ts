@@ -345,6 +345,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private partialFrame: PartialFrame | null = null;
   private canceledFrames = 0;
   private heightCssPx = 0;
+  private heightPx = 0;
   private hoverSourceIndex: number | null = null;
   private plotRects: FastScatterPlotRect[] = [];
   private lastRenderDrawCalls: number | undefined;
@@ -357,6 +358,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private previewTimer?: number;
   private nextPreviewCount = 0;
   private widthCssPx = 0;
+  /** The size that the canvas gets with the next picture. */
+  private widthPx = 0;
 
   constructor({
     canvas,
@@ -723,11 +726,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
         ? Math.max(1, Math.floor(this.heightCssPx * pixelRatio))
         : 0;
 
-    const canvasChanged = this.canvas.width !== width || this.canvas.height !== height;
-    if (canvasChanged) {
-      this.canvas.width = width;
-      this.canvas.height = height;
-    }
+    const canvasChanged = this.widthPx !== width || this.heightPx !== height;
+    this.widthPx = width;
+    this.heightPx = height;
+    // A canvas that changes its size is empty, so it keeps its picture until the next one.
+    if (width === 0 || height === 0 || this.shownViewport === undefined) this.sizeCanvas();
     // Observers also report the size a new plot already has.
     if (canvasChanged || this.widthCssPx !== previousWidthCssPx || this.heightCssPx !== previousHeightCssPx) {
       this.msPerRow = 0;
@@ -872,17 +875,23 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }
 
   private get pixelRatio(): number {
-    return normalizeDevicePixelRatio(this.canvas.width / this.widthCssPx);
+    return normalizeDevicePixelRatio(this.widthPx / this.widthCssPx);
+  }
+
+  private sizeCanvas(): void {
+    if (this.canvas.width !== this.widthPx) this.canvas.width = this.widthPx;
+    if (this.canvas.height !== this.heightPx) this.canvas.height = this.heightPx;
   }
 
   private clearCanvas(): void {
     const gl = this.gl;
+    this.sizeCanvas();
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.SCISSOR_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.scissor(0, 0, this.canvas.width, this.canvas.height);
+    gl.viewport(0, 0, this.widthPx, this.heightPx);
+    gl.scissor(0, 0, this.widthPx, this.heightPx);
     gl.clearColor(...(this.options.theme ?? DEFAULT_THEME).backgroundColor);
     gl.clear(gl.COLOR_BUFFER_BIT);
   }
@@ -985,7 +994,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
     this.hasNewBubbles = false;
     this.imageStart = null;
-    images.start(renderPlan.items, this.canvas.width, this.canvas.height,
+    images.start(renderPlan.items, this.widthPx, this.heightPx,
       (items, target) => this.drawBubblesInSteps(items, target, { getMaxRows: () => images.rowsPerPart }), MOVING_MARGIN);
     this.continueImage();
   }
@@ -1002,7 +1011,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   private composeImage({ items }: FastScatterSubplotRenderPlan): void {
     this.images?.compose(items, (this.options.theme ?? DEFAULT_THEME).subplotBackgroundColor, (rect) =>
-      applyDeviceViewport(this.gl, this.canvas.height, rect));
+      applyDeviceViewport(this.gl, this.heightPx, rect));
   }
 
   /** Starts an image whose sides reach past the plots by a share of their size. */
@@ -1010,7 +1019,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.updateRows();
     const scene = this.resolvePointScene(renderPlan);
     this.imageStart = { at: performance.now(), rows: this.countRowsToDraw(renderPlan), viewport: this.options.viewport };
-    this.withImages((images) => images.start(renderPlan.items, this.canvas.width, this.canvas.height,
+    this.withImages((images) => images.start(renderPlan.items, this.widthPx, this.heightPx,
       (items, target) => this.drawPointsInSteps(scene, items, target, { getMaxRows: () => images.rowsPerPart }), margin));
   }
 
@@ -1066,7 +1075,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const durationMs = isBubble ? Math.max(cpuMs, this.bubblesMs) : cpuMs;
     const isLive = points ? !this.exceedsFrameBudget : durationMs <= SLOW_FRAME_MS &&
       (!isBubble || this.bubbleBuffers.reduce((sum, { instanceCount }) => sum + instanceCount, 0) <= MAX_LIVE_BUBBLES);
-    const { height, width } = this.canvas;
+    const { heightPx: height, widthPx: width } = this;
     this.imageShown = false;
     this.shownViewport = viewport;
     this.lastCompleteFrame = { at: performance.now(), durationMs };
@@ -1163,7 +1172,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   /** Moves the origin of columns that are too coarse for this view. Many rows take several frames. */
   private sharpenPositions(complete: boolean): void {
     if (this.originRun.busy && !complete) return;
-    const moves = this.points.findOriginMoves(this.options.columns, this.options.viewport, this.canvas);
+    const moves = this.points.findOriginMoves(this.options.columns, this.options.viewport, { height: this.heightPx, width: this.widthPx });
     if (moves.length === 0) return;
     const work = this.points.moveOrigins(moves);
     if (complete) {
@@ -1181,8 +1190,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (
       this.widthCssPx <= 0 ||
       this.heightCssPx <= 0 ||
-      this.canvas.width <= 0 ||
-      this.canvas.height <= 0 ||
+      this.widthPx <= 0 ||
+      this.heightPx <= 0 ||
       this.gl.isContextLost()
     ) {
       return;
@@ -1231,7 +1240,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     } else {
       if (aggregateMode === 'bubble') {
         this.images?.cancelBuild();
-        const steps = this.drawBubblesInSteps(renderPlan.items, { framebuffer: null, height: this.canvas.height }, {
+        const steps = this.drawBubblesInSteps(renderPlan.items, { framebuffer: null, height: this.heightPx }, {
           getMaxRows: () => Number.POSITIVE_INFINITY, skipPlotId: easterEggPlotId,
         });
         while (steps.next().done !== true) aggregateDrawCalls += 1;
@@ -1386,7 +1395,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     // An image in work uses the same textures.
     this.images?.cancelBuild();
     this.updateRows();
-    const target = { framebuffer: null, height: this.canvas.height };
+    const target = { framebuffer: null, height: this.heightPx };
     let drawCalls = 0;
     const steps = this.drawPointsInSteps(scene, items, target, { getMaxRows: () => Number.POSITIVE_INFINITY, skipPlotId });
     while (steps.next().done !== true) drawCalls += 1;
@@ -1567,9 +1576,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (currentX.length === 0) return 0;
     updateFastScatterEasterEggPositions(frame.playback, frame.elapsedMs, currentX, currentY);
     points.setColumns({ color, colorFormat: 'rgba8', ids: [], size, x: currentX, y: { y: currentY } }, [{ plotId: 'y', yKey: 'y' }]);
-    applyDeviceViewport(this.gl, this.canvas.height, frame.item.deviceRect);
+    applyDeviceViewport(this.gl, this.heightPx, frame.item.deviceRect);
     points.draw({
-      count: currentX.length, isSelected: false, plotId: 'y', rect: toGlRect(frame.item.deviceRect, this.canvas.height), start: 0,
+      count: currentX.length, isSelected: false, plotId: 'y', rect: toGlRect(frame.item.deviceRect, this.heightPx), start: 0,
       xRange: { max: 1, min: 0 }, yRange: { max: 1, min: 0 },
     }, {
       alpha: 1, colorMix: [1, 1, 1, 0], defaultColor: [1, 1, 1, 1], pointScale: pixelRatio, selectedColor: theme.selectedOverlayColor, selectedGrowth: 0,
@@ -1584,7 +1593,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     theme: FastScatterTheme,
   ): void {
     this.gl.clearColor(...theme.subplotBackgroundColor);
-    applyDeviceViewport(this.gl, this.canvas.height, item.deviceRect);
+    applyDeviceViewport(this.gl, this.heightPx, item.deviceRect);
     this.gl.clear(this.gl.COLOR_BUFFER_BIT);
   }
 
@@ -1794,7 +1803,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         continue;
       }
 
-      applyDeviceViewport(gl, this.canvas.height, item.deviceRect);
+      applyDeviceViewport(gl, this.heightPx, item.deviceRect);
       gl.clearColor(...theme.subplotBackgroundColor);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.uniform2f(

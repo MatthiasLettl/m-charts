@@ -139,6 +139,14 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   });
 }
 
+for (const renderer of ['webgl2', 'webgpu'] as const) for (const chart of ['scatter', 'line', 'map', 'histogram', 'parallel'] as const) {
+  test(`${renderer} ${chart} keeps its picture while its size changes`, async ({ page }) => {
+    test.skip(!hardware);
+    const result = await page.evaluate(async ({ chart, contracts, renderer }) => (await import(contracts)).resizePlot(chart, renderer), { chart, contracts, renderer });
+    expect(result).toEqual({ empty: 0, expected: result.expected, width: result.expected });
+  });
+}
+
 for (const chart of ['scatter', 'line', 'histogram', 'parallel'] as const) {
   test(`${chart} reports its GPU and prefers WebGL2 on a GPU to WebGPU in software`, async ({ page }) => {
     test.skip(!hardware);

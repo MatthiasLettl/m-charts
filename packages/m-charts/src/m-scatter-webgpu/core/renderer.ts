@@ -374,6 +374,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private streamingPreviewTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private nextStreamingPreviewAt = 0;
   private widthCssPx = 0;
+  /** The size that the canvas gets with the next picture. */
+  private canvasSize = { height: 0, width: 0 };
   private clientViewEvaluation: FastScatterClientViewEvaluation | null;
   private clientViewUploadBytes = 0;
   private totalSourceUploadBytes = 0;
@@ -773,13 +775,21 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const height = this.heightCssPx > 0
       ? Math.max(1, Math.floor(this.heightCssPx * this.devicePixelRatio))
       : 0;
-    if (this.rendererOptions.canvas.width !== width) this.rendererOptions.canvas.width = width;
-    if (this.rendererOptions.canvas.height !== height) this.rendererOptions.canvas.height = height;
+    this.canvasSize = { height, width };
+    // A canvas that changes its size is empty, so it keeps its picture until the next one.
+    if (width === 0 || height === 0 || this.cacheSnapshot === null) this.sizeCanvas();
     this.cancelExactFrame();
     this.cacheReady = false;
     this.aggregateDirty = true;
     this.exactRequested = true;
     this.scheduleDraw();
+  }
+
+  private sizeCanvas(): void {
+    const { canvas } = this.rendererOptions;
+    const { height, width } = this.canvasSize;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
   }
 
   render(): void {
@@ -1367,7 +1377,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const gpu = this.gpu;
     if (this.clientViewEvaluation !== null &&
       gpu?.clientViewAppliedEvaluation !== this.clientViewEvaluation) return;
-    const canvas = this.rendererOptions.canvas;
+    const canvas = this.canvasSize;
     if (
       this.disposed || context === null || gpu === null ||
       canvas.width <= 0 || canvas.height <= 0 ||
@@ -1402,7 +1412,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   /** Moves the origin of columns that are too coarse for this view. Many rows take several frames. */
   private sharpenPositions(device: GPUDevice, gpu: GpuResources): void {
     if (this.originRun.busy || normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points') return;
-    const { canvas } = this.rendererOptions;
+    const canvas = this.canvasSize;
     const { viewport } = this.options;
     const users: ColumnUser[] = [];
     const add = (column: EncodedColumn, range: FastScatterRange | undefined, sizePx: number, plot?: PlotResources) => {
@@ -1496,7 +1506,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   ): Generator<number, void, undefined> {
     const frame = getFrame();
     const { options } = this;
-    const { canvas } = this.rendererOptions;
+    const canvas = this.canvasSize;
     const startedAt = performance.now();
     this.ensureCacheTexture(context.device, context.format, gpu, canvas.width, canvas.height);
     const theme = options.theme ?? DEFAULT_THEME;
@@ -2206,7 +2216,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const context = this.context;
     const gpu = this.gpu;
     const snapshot = this.cacheSnapshot;
-    const canvas = this.rendererOptions.canvas;
+    const canvas = this.canvasSize;
     if (
       this.disposed || context === null || gpu === null || snapshot === null ||
       canvas.width <= 0 || canvas.height <= 0
@@ -2280,7 +2290,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     theme: FastScatterTheme,
     timestampWrites?: GPURenderPassTimestampWrites,
   ): number {
-    const canvas = this.rendererOptions.canvas;
+    const canvas = this.canvasSize;
+    this.sizeCanvas();
     const pass = encoder.beginRenderPass({
       colorAttachments: [{
         clearValue: toGpuColor(theme.backgroundColor),
