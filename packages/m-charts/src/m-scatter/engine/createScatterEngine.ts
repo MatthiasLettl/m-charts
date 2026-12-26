@@ -18,6 +18,7 @@ import {
   type FastScatterAggregationSet,
   type FastScatterDataDomain,
   type FastScatterDisplayColumns,
+  type FastScatterHeatmapAggregationSet,
   type FastScatterHoverEvent,
   type FastScatterPointColumns,
   type FastScatterRendererOptions,
@@ -161,21 +162,31 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
   overlayClassName: 'scatter-fast-engine-overlay',
   renderSnapshot: (context) => ({ aggregation: getCountedAggregation(context) }),
   selectAggregates: selectHeatmapCells,
-  showsAggregates: (context) => getShownAggregation(context)?.kind === 'heatmap',
+  showsAggregates: (context) => completeHeatmap(context) !== null,
   stateSnapshot: ({ heatmapBinSizePx, pointSizeScale, visualizationMode = 'points' }) =>
     ({ heatmapBinSizePx, pointSizeScale, visualizationMode }),
   testId: 'scatter-fast-engine',
 };
 
-/** A renderer can keep the counts of the last heat map while points show. */
-const showsPoints = (context: ScatterContext) => (context.getOptions().visualizationMode ?? 'points') === 'points';
-
+/** A renderer keeps the counts of the last mode until it has counted for the next one. */
 function getCountedAggregation(context: ScatterContext): FastScatterAggregationSet | null {
-  return showsPoints(context) ? null : context.getRenderer()?.getAggregation?.() ?? null;
+  return ofMode(context, context.getRenderer()?.getAggregation?.());
 }
 
 function getShownAggregation(context: ScatterContext): FastScatterAggregationSet | null {
-  return showsPoints(context) ? null : getCountedAggregation(context) ?? context.getOptions().aggregation ?? null;
+  return getCountedAggregation(context) ?? ofMode(context, context.getOptions().aggregation);
+}
+
+/** The heat map of the view and the rows as they are now, or null in the other modes. */
+function completeHeatmap(context: ScatterContext): FastScatterHeatmapAggregationSet | null {
+  if (context.getOptions().visualizationMode !== 'heatmap') return null;
+  context.getRenderer()?.completeAggregation?.();
+  const aggregation = getShownAggregation(context);
+  return aggregation?.kind === 'heatmap' ? aggregation : null;
+}
+
+function ofMode(context: ScatterContext, aggregation: FastScatterAggregationSet | null | undefined): FastScatterAggregationSet | null {
+  return aggregation?.kind === context.getOptions().visualizationMode ? aggregation ?? null : null;
 }
 
 /** The chart shell of the demo, whose plot can have no size of its own yet. */
@@ -194,8 +205,8 @@ function getFallbackRect(hostElement: HTMLElement): DOMRect | undefined {
 
 /** A heat map selects the whole cells whose center is inside the shape. */
 function selectHeatmapCells(shape: XyChartShape, context: ScatterContext): XyChartSelection | null {
-  const aggregation = getShownAggregation(context);
-  if (aggregation?.kind !== 'heatmap') return null;
+  const aggregation = completeHeatmap(context);
+  if (aggregation === null) return null;
   const subplot = aggregation.subplots.find((candidate) => candidate.plotId === shape.plotId);
   if (subplot === undefined || ('points' in shape && shape.points.length < 3)) {
     return { candidateCount: 0, mode: 'aggregate-heatmap', sourceIndices: new Uint32Array(0) };
@@ -222,12 +233,8 @@ function lookupAggregateHoverAtPoint(
   context: ScatterContext,
 ): FastScatterHoverEvent | null {
   const optionsState = context.getOptions();
-  const visualizationMode = optionsState.visualizationMode ?? 'points';
-  if (visualizationMode === 'points') {
-    return null;
-  }
   const aggregation = getShownAggregation(context);
-  if (aggregation === null || aggregation.kind !== visualizationMode) {
+  if (aggregation === null) {
     return null;
   }
   const plotRects = context.getPlotRects();

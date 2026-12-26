@@ -511,21 +511,32 @@ assert.equal(aggregateHoverEvents.at(-1)?.aggregate?.kind, 'bubble');
 assert.equal(aggregateHoverEvents.at(-1)?.aggregate?.count, 2);
 assert.deepEqual(aggregateRenderers[0]!.updates.at(-1), { hoverSourceIndex: 0 });
 
-// A renderer can keep the counts of the last heat map. While points show, a shape selects points and not cells.
+// A renderer can keep the counts of the last heat map. While points or bubbles show, a shape selects points and not cells.
 {
   const unit = { max: 1, min: 0 };
   const rows = { ids: ['0', '1'], x: Float64Array.of(0.1, 0.4), y: { y: Float64Array.of(0.1, 0.4) } };
   const heatmap = buildFastScatterHeatmapAggregation(rows, {
     heatBinPx: 100, mode: 'heatmap', subplots: [{ plotHeightPx: 100, plotId: 'plot-y', plotWidthPx: 100, yKey: 'y', yRange: unit }], xRange: unit,
   });
+  const modeRenderer: MockRenderer & { completeAggregation?: () => void } = new MockRenderer(() => {});
   const modePlot = createFastScatterPlot(aggregateHost as unknown as HTMLElement, {
     ...aggregateOptions, columns: rows, mode: 'select', visualizationMode: 'heatmap',
-    rendererFactory: () => Object.assign(new MockRenderer(() => {}), { aggregation: heatmap }),
+    rendererFactory: () => Object.assign(modeRenderer, { aggregation: heatmap }),
   });
   const select = (max: number) => [...modePlot.commands.selectRectangle({ bounds: { x: { max, min: 0 }, y: unit }, plotId: 'plot-y' })!.sourceIndices];
   assert.deepEqual([select(0.2), select(0.6)], [[], [0, 1]]);
-  modePlot.update({ visualizationMode: 'points' });
-  assert.deepEqual([select(0.2), modePlot.commands.getAggregation(), modePlot.commands.getRenderSnapshot().aggregation], [[0], null, null]);
+  for (const visualizationMode of ['points', 'bubble'] as const) {
+    modePlot.update({ visualizationMode });
+    assert.deepEqual([select(0.2), modePlot.commands.getAggregation(), modePlot.commands.getRenderSnapshot().aggregation], [[0], null, null]);
+  }
+  // A shape does not wait for counts that belong to an earlier filter.
+  modePlot.update({ visualizationMode: 'heatmap' });
+  modeRenderer.completeAggregation = () => {
+    modeRenderer.aggregation = buildFastScatterHeatmapAggregation({ ...rows, activeMask: Uint32Array.of(0b10) }, {
+      heatBinPx: 100, mode: 'heatmap', subplots: [{ plotHeightPx: 100, plotId: 'plot-y', plotWidthPx: 100, yKey: 'y', yRange: unit }], xRange: unit,
+    });
+  };
+  assert.deepEqual(select(0.6), [1]);
   modePlot.dispose();
 }
 

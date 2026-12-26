@@ -626,6 +626,54 @@ export async function exerciseScatter(renderer: ResolvedPlotRenderer, aggregatio
   } finally { plot.dispose(); }
 }
 
+/** Rows of a shape right after a change that a chart still counts for, next to those it finds later. */
+export async function selectWhileCounting(renderer: ResolvedPlotRenderer) {
+  const rows = 3_000_000;
+  let seed = 7;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const x = Float64Array.from({ length: rows }, random);
+  const y = Float64Array.from({ length: rows }, random);
+  const columns = { ids: new Array<string>(rows).fill('row'), x, y: { y } };
+  const view = createScatterClientDataView({ ...scatter, columns });
+  const plot = await createScatterPlot(host, {
+    ...scatter, columns, renderer, clientView: { view }, selectedSourceIndices: Uint32Array.of(1, 2, 3), visualizationMode: 'heatmap',
+  });
+  try {
+    const { commands } = plot;
+    const bounds = { x: { max: 0.61, min: 0.13 }, y: { max: 0.7, min: 0.2 }, yKey: 'y' };
+    const select = () => commands.selectRectangle({ bounds, plotId: 'y' })!.sourceIndices;
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 700));
+    const compare = async (change: () => void) => {
+      await settle();
+      change();
+      const early = select();
+      await settle();
+      const late = select();
+      return { count: early.length, same: early.length === late.length && early.every((row, index) => row === late[index]) };
+    };
+    const filtered = await compare(() => view.addFilter({ id: 'left', predicate: { field: 'x', op: 'lt', value: 0.5 } }));
+    const zoomed = await compare(() => commands.setViewport({ x: { max: 0.7, min: 0.1 }, yByPlot: { y: unit } }));
+    await settle();
+    const shown = select().length;
+    host.style.display = 'none';
+    commands.resize();
+    await settle();
+    const hidden = select().length === shown;
+    host.style.display = '';
+    commands.resize();
+    await settle();
+    plot.update({ visualizationMode: 'bubble' });
+    const early = commands.getAggregation()?.kind ?? null;
+    const bubbles = select();
+    let inside = 0;
+    for (let row = 0; row < rows; row++) if (x[row]! < 0.5 && x[row]! >= 0.13 && y[row]! >= 0.2 && y[row]! <= 0.7) inside++;
+    return { bubbles: bubbles.length === inside, early, filtered, hidden, zoomed };
+  } finally {
+    host.style.display = '';
+    plot.dispose();
+  }
+}
+
 const lineRange = { min: 0, max: 10 };
 const lineSpec = {
   xLabel: 'X',

@@ -30,6 +30,8 @@ import type {
 export interface FastScatterRendererLike extends FastScatterController {
   applyClientView?(evaluation: FastScatterClientViewEvaluation): Promise<void> | void;
   appendData?(options: FastScatterRendererAppendOptions): Promise<void> | void;
+  /** Finishes the counts of the current view and rows before it returns, if they are not ready. */
+  completeAggregation?(): void;
   finishDataAppend?(): Promise<void> | void;
   getAggregation?(): FastScatterAggregationSet | null;
   isPointRendered?(pointIndex: number, plotId: string): boolean;

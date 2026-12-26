@@ -224,6 +224,14 @@ const DEFAULT_EASTER_EGG_COLOR_RGBA8: readonly [number, number, number, number] 
   219,
   235,
 ];
+// Colors of the heatmap, with straight steps between them.
+//
+// `viridis` and `magma` by Nathaniel Smith and Stefan van der Walt, CC0:
+// https://github.com/BIDS/colormap
+//
+// `turbo` after the colormap Turbo, Copyright 2019 Google LLC, by Anton Mikhailov, under the
+// Apache License 2.0, shortened to six colors. See THIRD_PARTY_NOTICES.md:
+// https://gist.github.com/mikhailov-work/6a308c20e494d9e0ccc29036b28faa7a
 const HEATMAP_PALETTES = {
   magma: [
     [0, 0, 4],
@@ -762,6 +770,17 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   getAggregation(): FastScatterAggregationSet | null {
     return this.lastAggregation;
+  }
+
+  /** @internal Counts right away what would otherwise wait for the next frames. */
+  completeAggregation(): void {
+    const mode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
+    if (this.disposed || mode === 'points' || this.gl.isContextLost()) return;
+    // A hidden chart keeps the cells it showed last.
+    if (this.widthPx === 0 || this.heightPx === 0) return;
+    const previous = this.lastAggregation;
+    this.prepareAggregate(this.createRenderPlan(), mode, true);
+    if (this.lastAggregation !== previous) this.scheduleDraw();
   }
 
   playEasterEgg(options: FastScatterEasterEggPlaybackOptions = {}): boolean {

@@ -447,6 +447,17 @@ test('fixed WebGL2 factories keep TypeScript defaults, neutral factories opt int
   expect(result).toEqual({ backends: ['typescript', 'rust-wasm', 'rust-wasm'], legacy: 0, selection: [1, 2] });
 });
 
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} scatter plots select the rows of the current view while they still count`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).selectWhileCounting(renderer), { fixture, renderer });
+    expect(result).toEqual({
+      bubbles: true, early: null, filtered: { count: expect.any(Number), same: true }, hidden: true, zoomed: { count: expect.any(Number), same: true },
+    });
+    expect(result.filtered.count).toBeGreaterThan(400_000);
+  });
+}
+
 test('disposing WebGL2 plots releases outstanding GPU timer queries', async ({ page }) => {
   const result = await page.evaluate(async (url) => {
     const { plots } = await import(url);

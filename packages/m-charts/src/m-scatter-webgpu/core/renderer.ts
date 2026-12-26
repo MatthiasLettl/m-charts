@@ -801,6 +801,20 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     return this.aggregation;
   }
 
+  /** @internal Counts right away what would otherwise wait for the next frames. */
+  completeAggregation(): void {
+    const { context, gpu } = this;
+    if (this.disposed || context === null || gpu === null) return;
+    if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points') return;
+    // A hidden chart keeps the cells it showed last.
+    if (this.canvasSize.width === 0 || this.canvasSize.height === 0) return;
+    const previous = this.aggregation;
+    this.prepareAggregate(context.device, gpu, true);
+    if (this.aggregation === previous) return;
+    this.exactRequested = true;
+    this.scheduleDraw();
+  }
+
   playEasterEgg(options: FastScatterEasterEggPlaybackOptions = {}): boolean {
     if (this.disposed || this.easterEggPlayback !== null) return false;
     this.easterEggPlayback = createFastScatterEasterEggPlayback(options);
@@ -1981,7 +1995,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
    * Counts again if the view or the data changed. Frames show the last counts at
    * their place in the new view until that is done. False without any counts.
    */
-  private prepareAggregate(device: GPUDevice, gpu: GpuResources): boolean {
+  private prepareAggregate(device: GPUDevice, gpu: GpuResources, complete = false): boolean {
     const mode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
     if (mode === 'points') {
       this.deleteAggregateResources();
@@ -1994,15 +2008,17 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.deleteAggregateResources();
       this.aggregateDirty = true;
     }
-    if (this.aggregateDirty && !this.aggregationRun.busy) {
+    const isBusy = this.aggregationRun.busy;
+    const getPlotRects = () => createFastScatterLayout(this.options.spec, {
+      focusedPlotId: this.options.focusedPlotId,
+      heightCssPx: this.heightCssPx,
+      navigatorCssPx: this.options.navigatorCssPx,
+      widthCssPx: this.widthCssPx,
+    }).plotRects;
+    if (this.aggregateDirty && (complete || !isBusy)) {
       this.aggregateDirty = false;
       this.aggregatedMode = mode;
-      const { plotRects } = createFastScatterLayout(this.options.spec, {
-        focusedPlotId: this.options.focusedPlotId,
-        heightCssPx: this.heightCssPx,
-        navigatorCssPx: this.options.navigatorCssPx,
-        widthCssPx: this.widthCssPx,
-      });
+      const plotRects = getPlotRects();
       const external = this.options.aggregation;
       if (external !== undefined) {
         this.aggregationBackend = 'external';
@@ -2032,7 +2048,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         ...common, mode, heatBinPx: normalizeHeatmapBinSize(this.options.heatmapBinSizePx),
       };
       const work = this.aggregationProvider.start(this.options.columns, request);
-      const aggregation = this.aggregationRun.start(work, (result) => {
+      const aggregation = complete ? this.aggregationRun.complete(work) : this.aggregationRun.start(work, (result) => {
         if (this.disposed || this.gpu !== gpu) return;
         this.showAggregation(device, gpu, mode, plotRects, result);
         this.exactRequested = true;
@@ -2048,6 +2064,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           this.showsPreview = true;
         }
       }
+    } else if (complete && isBusy) {
+      this.showAggregation(device, gpu, mode, getPlotRects(), this.aggregationRun.complete());
     } else if (this.aggregateVisualDirty && this.shownRects !== null && !this.showsPreview) {
       this.showAggregation(device, gpu, mode, this.shownRects, this.aggregation);
     }
