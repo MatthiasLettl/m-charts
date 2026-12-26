@@ -103,16 +103,21 @@ export function rowMaskToIndices(mask: RowMask): Uint32Array {
   return rows;
 }
 
-const previews = new WeakSet<RowMask>();
+/** The masks of linked charts, and whether their gesture still runs. */
+const linkedMasks = new WeakMap<RowMask, boolean>();
+
+/** Whether a link made this mask, so that it no longer changes. An app can write other rows into its own ones. */
+export function isLinkedRowMask(mask: RowMask): boolean {
+  return linkedMasks.has(mask);
+}
 
 /** Whether these rows belong to a gesture that still runs, so that a chart may show them step by step. */
 export function isPreviewRowMask(mask: RowMask | undefined): boolean {
-  return mask !== undefined && previews.has(mask);
+  return mask !== undefined && linkedMasks.get(mask) === true;
 }
 
-export function markPreviewRowMask(mask: RowMask, isPreview = true): void {
-  if (isPreview) previews.add(mask);
-  else previews.delete(mask);
+export function markLinkedRowMask(mask: RowMask, isPreview: boolean): void {
+  linkedMasks.set(mask, isPreview);
 }
 
 const indicesByMask = new WeakMap<RowMask, Uint32Array>();

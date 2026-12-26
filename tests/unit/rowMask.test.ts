@@ -45,6 +45,17 @@ view.removeFilter('min');
 assert.deepEqual([...view.evaluate().activeSourceIndices], [0, 1, 3]);
 assert.throws(() => view.setRowMask(new Uint32Array(2)), TypeError);
 assert.deepEqual([...view.evaluate().activeSourceIndices], [0, 1, 3]);
+// An app can write into its masks in turn. Results from before keep their rows.
+{
+  const masks = [createRowMask([0, 1, 3], 5), createRowMask([0], 5)];
+  view.setRowMask(masks[0]!);
+  const first = view.evaluate();
+  view.setRowMask(masks[1]!);
+  masks[0]![0] = 0b10010;
+  view.setRowMask(masks[0]!);
+  assert.deepEqual([view.evaluate().metrics.activeRowCount, ...view.evaluate().activeSourceIndices], [2, 1, 4]);
+  assert.deepEqual([...first.activeMask], [0b1011]);
+}
 view.setRowMask(null);
 assert.equal(view.evaluate().metrics.activeRowCount, 5);
 

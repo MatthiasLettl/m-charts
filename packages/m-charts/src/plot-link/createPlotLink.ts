@@ -3,7 +3,7 @@ import {
 } from '../client-data-view/core/controller.js';
 import {
   assertRowCount, assertRowMask, combineRowMasks, createRowMask, equalRowMasks, getCombinedRowMask, getRowMaskCount, isRowMaskEmpty,
-  markPreviewRowMask, rowMaskToIndices, type RowMask,
+  markLinkedRowMask, rowMaskToIndices, type RowMask,
 } from '../client-data-view/core/rowMask.js';
 import {
   CELL_EDGE, CELL_INSIDE, createCellSearch, createRowsTest, MIN_CELL_SEARCH_ROWS, type CellSearch,
@@ -228,7 +228,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
 
   function applyMask(connection: Connection, mask: RowMask | null, isPreview = false): void {
     const { applied } = connection;
-    if (mask !== null) markPreviewRowMask(mask, isPreview);
+    if (mask !== null) markLinkedRowMask(mask, isPreview);
     if (mask === applied || (mask !== null && applied !== null && equalRowMasks(mask, applied))) return;
     // Listeners of the view can change the link again before this returns.
     connection.applied = mask;
