@@ -60,13 +60,14 @@ import {
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
 import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
+import { defineRows, extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner } from '../../plot-engine/core/rowKernels.js';
 import { type RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../../m-scatter/core/nearOrigin.js';
 import { isCachedViewNear, isCachedViewOutdated, locateInImage } from '../../m-scatter/core/cachedView.js';
 import { getVisibleRows } from '../../m-scatter/core/visibleRows.js';
-import { createSelectionBits, createSelectionBitsInSteps, type SelectionBits } from '../../m-scatter/core/selectionBits.js';
+import { createSelectionBits, createSelectionBitsInSteps, getKnownBits, type SelectionBits } from '../../m-scatter/core/selectionBits.js';
 import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
@@ -442,9 +443,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const rebuild =
       (!clientViewColumnUpdate && options.columns !== undefined && options.columns !== previous.columns) ||
       (options.spec !== undefined && options.spec !== previous.spec);
-    const selectionChanged =
-      options.selectedSourceIndices !== undefined &&
-      options.selectedSourceIndices !== previous.selectedSourceIndices;
+    const nextRows = getRows(options, 'selectedSourceIndices');
+    const selectionChanged = nextRows !== undefined && nextRows !== getRows(previous, 'selectedSourceIndices');
     const viewportChanged = options.viewport !== undefined &&
       !areViewportsEqual(options.viewport, previous.viewport);
     const navigatorChanged =
@@ -483,7 +483,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         normalizeFastScatterVisualizationMode(
           options.visualizationMode ?? previous.visualizationMode,
         ) === 'heatmap');
-    this.options = { ...previous, ...options };
+    this.options = extendWithRows(previous, options);
     this.rendererOptions.canvas.dataset.renderer =
       `webgpu-${normalizeFastScatterVisualizationMode(this.options.visualizationMode)}`;
 
@@ -500,7 +500,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const needsSelection = this.selectionRun.busy && options.visualizationMode !== undefined &&
       options.visualizationMode !== previous.visualizationMode;
     if ((selectionChanged || needsSelection) && this.context !== null && this.gpu !== null) {
-      this.updateSelectedIndices(this.options.selectedSourceIndices ?? new Uint32Array(0));
+      this.updateSelectedRows();
     }
     if (drawChanged || selectionChanged) {
       this.exactRequested = true;
@@ -511,7 +511,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   async applyClientView(evaluation: FastScatterClientViewEvaluation): Promise<void> {
     if (this.disposed) return;
     this.clientViewEvaluation = evaluation;
-    this.options = { ...this.options, columns: evaluation.interactionColumns };
+    this.options = extendWithRows(this.options, { columns: evaluation.interactionColumns });
     if (this.context === null || this.gpu === null) return;
     try {
       await this.applyClientViewResources();
@@ -542,7 +542,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const context = this.context;
     const gpu = this.gpu;
     if (context === null || gpu === null) {
-      this.options = { ...this.options, columns };
+      this.options = extendWithRows(this.options, { columns });
       this.pointCapacity = nextPointCapacity;
       return;
     }
@@ -591,10 +591,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
     // Queue growth before publishing the larger logical count. Later writes and
     // draws execute after the GPU-to-GPU prefix copies on the same queue.
-    this.options = { ...this.options, columns };
+    this.options = extendWithRows(this.options, { columns });
     this.pointCapacity = nextPointCapacity;
-    if ((grew || this.selectionRun.busy) && this.options.selectedSourceIndices?.length) {
-      this.updateSelectedIndices(this.options.selectedSourceIndices);
+    if ((grew || this.selectionRun.busy) && getRowsCount(getRows(this.options, 'selectedSourceIndices')) > 0) {
+      this.updateSelectedRows();
     } else if (this.pendingSelectionBits) {
       // The selection was written for the reserved capacity. Only the
       // newly visible part contributes to the count and draw decision.
@@ -700,7 +700,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   ): void {
     if (this.disposed) return;
     const changed = !areViewportsEqual(viewport, this.options.viewport);
-    this.options = { ...this.options, viewport };
+    this.options = extendWithRows(this.options, { viewport });
     const mode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
     const drawnCount = this.aggregatePlots.reduce((total, { instances }) => total + instances.count, 0);
     if (mode === 'heatmap' || (mode === 'bubble' && drawnCount <= MAX_LIVE_BUBBLES)) {
@@ -1113,7 +1113,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.cacheSnapshot = null;
     this.sampleReady = false;
     this.exactRequested = true;
-    this.updateSelectedIndices(this.options.selectedSourceIndices ?? new Uint32Array(0));
+    this.updateSelectedRows();
     this.emitMetrics({
       durationMs: performance.now() - startedAt,
       phase: 'buffer-upload',
@@ -1284,27 +1284,27 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
   }
 
-  private updateSelectedIndices(sourceIndices: Uint32Array): void {
+  private updateSelectedRows(): void {
     const { gpu } = this;
     if (this.context === null || gpu === null) return;
     const startedAt = performance.now();
     const { columns } = this.options;
     const { x, sourceIndex } = columns;
-    let selection: SelectionBits | null;
-    if (sourceIndices.length === 0) {
+    const rows = getRows(this.options, 'selectedSourceIndices') ?? new Uint32Array(0);
+    let selection: SelectionBits | null = getKnownBits(rows, columns, gpu.pointCapacity);
+    if (selection !== null) {
       this.selectionRun.cancel();
-      selection = { bitset: sourceIndices, count: 0, pending: false };
     } else if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points') {
       this.selectionRun.cancel();
       selection = createSelectionBits(
-        sourceIndices, x.length, gpu.identitySourceOrder ? undefined : sourceIndex,
+        listRows(rows), x.length, gpu.identitySourceOrder ? undefined : sourceIndex,
         gpu.inverseSourceIndex, gpu.identitySourceOrder ? gpu.pointCapacity : x.length,
       );
     } else {
       // Heat maps and bubbles show the selection in their counts, which look for the same rows.
       const work = gpu.identitySourceOrder && gpu.pointCapacity > x.length
-        ? createSelectionBitsInSteps(sourceIndices, x.length, undefined, undefined, gpu.pointCapacity)
-        : this.aggregationProvider.findSelectedRows(sourceIndices, columns);
+        ? createSelectionBitsInSteps(listRows(rows), x.length, undefined, undefined, gpu.pointCapacity)
+        : this.aggregationProvider.findSelectedRows(rows, columns);
       selection = this.selectionRun.start(work, (found) => {
         if (this.gpu !== gpu) return;
         this.showSelection(found, startedAt);
@@ -2042,7 +2042,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       }
       const common = {
         hoverSourceIndex: null,
-        selectedSourceIndices: this.options.selectedSourceIndices,
         subplots: this.options.spec.plots.flatMap((plot, index) => {
           const rect = plotRects[index];
           const yRange = this.options.viewport.yByPlot[plot.id];
@@ -2059,9 +2058,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         xRange: this.options.viewport.x,
       };
       this.aggregationBackend = 'typescript';
-      const request = mode === 'bubble' ? { ...common, mode } : {
+      const request = defineRows(mode === 'bubble' ? { ...common, mode } : {
         ...common, mode, heatBinPx: normalizeHeatmapBinSize(this.options.heatmapBinSizePx),
-      };
+      }, 'selectedSourceIndices', getRows(this.options, 'selectedSourceIndices') ?? new Uint32Array(0));
       const work = this.aggregationProvider.start(this.options.columns, request);
       const aggregation = complete ? this.aggregationRun.complete(work) : this.aggregationRun.start(work, (result) => {
         if (this.disposed || this.gpu !== gpu) return;

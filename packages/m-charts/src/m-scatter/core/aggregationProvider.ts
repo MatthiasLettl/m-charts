@@ -1,3 +1,4 @@
+import { getRows, getRowsCount, type Rows } from '../../client-data-view/core/rowList.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { countBubbleAggregation, countHeatmapAggregation } from './aggregation.js';
 import { BubbleCache } from './bubbleCache.js';
@@ -21,12 +22,12 @@ export class ScatterAggregationProvider {
     this.selectedRows.forget();
   }
 
-  findSelectedRows(ids: Uint32Array, columns: FastScatterPointColumns): RowWork<SelectionBits> {
+  findSelectedRows(ids: Rows, columns: FastScatterPointColumns): RowWork<SelectionBits> {
     return this.selectedRows.find(ids, columns);
   }
 
   start(columns: FastScatterPointColumns, request: FastScatterAggregationRequest): RowWork<FastScatterAggregationSet> {
-    if (!request.selectedSourceIndices?.length) this.forgetSelection();
+    if (getRowsCount(getRows(request, 'selectedSourceIndices')) === 0) this.forgetSelection();
     return request.mode === 'heatmap'
       ? countHeatmapAggregation(columns, request, this.selectedRows)
       : countBubbles(columns, request, this.bubbles);

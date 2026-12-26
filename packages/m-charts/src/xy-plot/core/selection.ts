@@ -1,4 +1,5 @@
 import { BLOCK_ROWS, createBlockReader, createRangeTest, createShapeSearch, runBlocks } from '../../client-data-view/core/columnScan.js';
+import { getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, countRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { resolveRowId } from './sourceSelection.js';
 import {
@@ -155,11 +156,13 @@ export function createRowTest(
   y: XyColumns['x'],
   shape: RowShape,
   checkOrder = true,
+  /** How many rows are tested. */
+  testCount = columns.x.length,
 ): RowTest {
   const { activeMask, x } = columns;
   const xRange = normalizeRange(shape.x);
   const yRange = normalizeRange(shape.y);
-  const polygon = shape.points === undefined ? undefined : createPolygonTest(shape.points, x.length);
+  const polygon = shape.points === undefined ? undefined : createPolygonTest(shape.points, testCount);
   const isInside = (xValue: number, yValue: number) => {
     if (polygon === undefined) return true;
     const cell = polygon.grid === null ? POLYGON_CELL_EDGE : classifyPolygonCell(polygon.grid, xValue, yValue);
@@ -260,6 +263,23 @@ function collectRows(
   const search = createRowSearch(columns, y, shape);
   search.run(search.start, search.end);
   return { candidateCount: search.getCandidateCount(), sourceIndices: rowsToSourceIndices(search.rows, columns) };
+}
+
+/** The rows that are also active. Without own source indices, they stay a mask. */
+export function getVisibleRows(rows: RowMask, columns: Pick<SelectionColumns, 'activeMask' | 'sourceIndex' | 'x'>): Rows {
+  const { activeMask, sourceIndex, x } = columns;
+  if (sourceIndex !== undefined) return rowsToSourceIndices(rows, columns);
+  return new RowList(activeMask === undefined ? rows : combineRowMasks(rows, activeMask, 'intersect'), x.length);
+}
+
+/** The rows of both. */
+export function mergeRows(left: Rows | undefined, right: Rows): Rows {
+  if (left instanceof RowList && right instanceof RowList) {
+    const [longer, shorter] = left.mask.length < right.mask.length ? [right, left] : [left, right];
+    return new RowList(combineRowMasks(longer.mask, shorter.mask, 'union'), Math.max(left.rowCount, right.rowCount));
+  }
+  if (right instanceof RowList && getRowsCount(left) === 0) return right;
+  return mergeXySelectionSourceIndices(listRows(left ?? new Uint32Array(0)), listRows(right));
 }
 
 /** Sorted source indices of the rows that are also active. */

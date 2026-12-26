@@ -1,3 +1,4 @@
+import { getRows } from '../../client-data-view/core/rowList.js';
 import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, type HeatmapColumns } from './heatmap.js';
 import { BubbleCache } from './bubbleCache.js';
 import { setAllBubbles } from './bubbleLayer.js';
@@ -93,7 +94,7 @@ export function* countBubbleAggregation(
       continue;
     }
     const { all, bubbles: { keys, ...bubbles }, places } = yield* clock.measure(cache.collect(
-      columns, yValues, request.selectedSourceIndices,
+      columns, yValues, getRows(request, 'selectedSourceIndices'),
       { hoverRows, limit: Math.max(1, Math.floor(limit)), plotHeightPx, plotId, plotWidthPx, xRange, yKey, yRange },
     ));
     const rows = new BubbleRows(columns, yValues, places, keys, bubbles.counts);
@@ -148,7 +149,7 @@ export function* countHeatmapAggregation(
       yRange,
     };
     const { attach, ...counts } = yield* clock.measure(countHeatmapRows(
-      columns, columns.y[subplot.yKey], grid, request.selectedSourceIndices, selectedRows, hoverRows,
+      columns, columns.y[subplot.yKey], grid, getRows(request, 'selectedSourceIndices'), selectedRows, hoverRows,
     ));
     const aggregation: FastScatterHeatmapSubplotAggregation = withLazyColumns<FastScatterHeatmapSubplotAggregation>({
       ...counts,

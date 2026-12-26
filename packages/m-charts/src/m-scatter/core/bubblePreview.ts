@@ -1,4 +1,5 @@
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { getRows, getRowsCount } from '../../client-data-view/core/rowList.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
 import { countBubbleAggregation } from './aggregation.js';
 import type { FastScatterAggregationRequest, FastScatterBubbleAggregationSet, FastScatterPointColumns } from './types.js';
@@ -15,7 +16,7 @@ export function createBubblePreview(
   columns: FastScatterPointColumns, request: FastScatterAggregationRequest,
 ): FastScatterBubbleAggregationSet | null {
   const rowCount = columns.x.length;
-  if (request.mode !== 'bubble' || rowCount < MIN_ROWS || (request.selectedSourceIndices?.length ?? 0) > 0) return null;
+  if (request.mode !== 'bubble' || rowCount < MIN_ROWS || getRowsCount(getRows(request, 'selectedSourceIndices')) > 0) return null;
   const rowsPerSample = rowCount / SAMPLED_ROWS;
   const rows = Uint32Array.from({ length: SAMPLED_ROWS }, (_, index) => {
     // One row at a different place of every part, so that no pattern in the order of the rows shows.

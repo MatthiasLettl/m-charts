@@ -209,7 +209,7 @@ function selectHeatmapCells(shape: XyChartShape, context: ScatterContext): XyCha
   if (aggregation === null) return null;
   const subplot = aggregation.subplots.find((candidate) => candidate.plotId === shape.plotId);
   if (subplot === undefined || ('points' in shape && shape.points.length < 3)) {
-    return { candidateCount: 0, mode: 'aggregate-heatmap', sourceIndices: new Uint32Array(0) };
+    return { candidateCount: 0, mode: 'aggregate-heatmap', rows: new Uint32Array(0) };
   }
   const isSelected = new Uint8Array(subplot.cellCount);
   let candidateCount = 0;
@@ -225,7 +225,7 @@ function selectHeatmapCells(shape: XyChartShape, context: ScatterContext): XyCha
       : center.x >= shape.x.min && center.x <= shape.x.max && center.y >= shape.y.min && center.y <= shape.y.max;
     if (isInside) isSelected[cellIndex] = 1;
   }
-  return { candidateCount, mode: 'aggregate-heatmap', sourceIndices: collectHeatmapRows(subplot, isSelected) };
+  return { candidateCount, mode: 'aggregate-heatmap', rows: collectHeatmapRows(subplot, isSelected) };
 }
 
 function lookupAggregateHoverAtPoint(

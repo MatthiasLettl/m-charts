@@ -1,3 +1,4 @@
+import { getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { countBits } from '../../client-data-view/core/rowMask.js';
 import { createSourceSelectionInSteps, type SourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
@@ -66,13 +67,27 @@ function markRows(
   return count;
 }
 
+/** The bits of rows that are a mask already, with room for rows that arrive later. */
+export function getKnownBits(
+  rows: Rows, { sourceIndex, x: { length: pointCount } }: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>, capacity = pointCount,
+): SelectionBits | null {
+  if (getRowsCount(rows) === 0) return { bitset: new Uint32Array(0), count: 0, pending: false };
+  if (!(rows instanceof RowList) || sourceIndex !== undefined || rows.rowCount > pointCount) return null;
+  const { count, mask } = rows;
+  const words = Math.ceil(capacity / 32);
+  if (words <= mask.length) return { bitset: mask, count, pending: false };
+  const bitset = new Uint32Array(words);
+  bitset.set(mask);
+  return { bitset, count, pending: false };
+}
+
 /**
  * Finds the rows of a selection once for all who ask, also while they still wait
  * for it. The IDs must not change until `forget`.
  */
 export class SelectedRows {
   private lookup: {
-    readonly ids: Uint32Array; result?: SelectionBits; readonly rowCount: number;
+    readonly ids: Rows; result?: SelectionBits; readonly rowCount: number;
     readonly sourceIndex: Uint32Array | undefined; readonly work: RowWork<SelectionBits>;
   } | null = null;
 
@@ -80,10 +95,13 @@ export class SelectedRows {
     this.lookup = null;
   }
 
-  *find(ids: Uint32Array, { sourceIndex, x: { length: rowCount } }: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>): RowWork<SelectionBits> {
+  *find(ids: Rows, columns: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>): RowWork<SelectionBits> {
+    const known = getKnownBits(ids, columns);
+    if (known !== null) return known;
+    const { sourceIndex, x: { length: rowCount } } = columns;
     let { lookup } = this;
     if (lookup?.ids !== ids || lookup.sourceIndex !== sourceIndex || lookup.rowCount !== rowCount) {
-      lookup = { ids, rowCount, sourceIndex, work: createSelectionBitsInSteps(ids, rowCount, sourceIndex) };
+      lookup = { ids, rowCount, sourceIndex, work: createSelectionBitsInSteps(listRows(ids), rowCount, sourceIndex) };
       this.lookup = lookup;
     }
     while (lookup.result === undefined) {

@@ -1,3 +1,4 @@
+import { getRowsCount, type Rows } from '../../client-data-view/core/rowList.js';
 import { BLOCK_ROWS, createRowBlock, isAscending, type RowBlock } from './rowBlocks.js';
 import type { SelectedRows } from './selectionBits.js';
 import { getVisibleRows } from './visibleRows.js';
@@ -43,7 +44,7 @@ type HeatmapCounts = Pick<
  */
 export function* countHeatmapRows(
   columns: HeatmapColumns, yValues: ArrayLike<number> | undefined, grid: HeatmapGrid,
-  selectedSourceIndices: Uint32Array | undefined, selectedRows: SelectedRows, hoverRows: readonly number[],
+  selected: Rows | undefined, selectedRows: SelectedRows, hoverRows: readonly number[],
 ): Generator<void, HeatmapCounts & { attach(aggregation: FastScatterHeatmapSubplotAggregation): void }> {
   const cellCount = grid.xBinCount * grid.yBinCount;
   const counts = new Uint32Array(cellCount);
@@ -68,8 +69,8 @@ export function* countHeatmapRows(
     countBlock(rows, counts, start, end);
     yield;
   }
-  if (selectedSourceIndices !== undefined && selectedSourceIndices.length > 0) {
-    const { bitset: bits } = yield* selectedRows.find(selectedSourceIndices, columns);
+  if (selected !== undefined && getRowsCount(selected) > 0) {
+    const { bitset: bits } = yield* selectedRows.find(selected, columns);
     for (let word = rows.start >>> 5; word < bits.length; word += ROW_YIELD_WORDS) {
       yield;
       countMarkedRows(columns, yValues, grid, bits.subarray(word, word + ROW_YIELD_WORDS), word * 32, selectedCounts);
