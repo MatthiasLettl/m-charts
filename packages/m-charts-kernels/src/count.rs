@@ -388,7 +388,6 @@ pub unsafe fn tally(
         }
         match tally.class_kind {
             U8 => count!(u8),
-            U16 => count!(u16),
             _ => count!(u32),
         }
     }

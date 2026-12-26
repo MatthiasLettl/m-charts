@@ -172,7 +172,7 @@ export interface FormPainting {
 export interface RowCounting {
   readonly cells: KernelCells;
   /** Counts the classes of each cell on their own. A painting gives each row the number of its class, unless a column has it. */
-  readonly classes?: RowPainting & { readonly codes?: Uint8Array | Uint16Array; readonly count: number };
+  readonly classes?: RowPainting & { readonly codes?: Uint8Array; readonly count: number };
   /** Some of the rows that are counted once more, without classes. */
   readonly marked?: RowKernel;
   readonly rows: RowKernel;
