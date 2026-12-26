@@ -10,5 +10,8 @@ export function buildFastScatterWebgpuBubbleAggregation(
   columns: BubbleColumns, request: FastScatterBubbleAggregationRequest,
   maxAggregates = MAX_BUBBLE_AGGREGATES_PER_SUBPLOT,
 ): FastScatterBubbleAggregationSet {
-  return snapshotAggregation(runNow(countBubbleAggregation(columns, request, maxAggregates)));
+  const { color, colorFormat } = columns;
+  // Places and counts do not need the colors, so a wrong format is no error here.
+  const isReadable = color instanceof Uint32Array ? colorFormat === 'rgba32' : colorFormat !== 'rgba32';
+  return snapshotAggregation(runNow(countBubbleAggregation(isReadable ? columns : { ...columns, color: undefined }, request, maxAggregates)));
 }

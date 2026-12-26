@@ -72,6 +72,13 @@ for (const [renderer, rows] of [['webgl2', 400_000], ['webgpu', 60_000]] as cons
   });
 }
 
+test('WebGPU shows the last view of a pan as soon as the GPU has time, also while a stream is open', async ({ page }) => {
+  test.skip(!hardware);
+  const { last, shown, whileBusy } = await page.evaluate(async (images) => (await import(images)).panOpenStream(60_000), images);
+  expect(whileBusy).toBeLessThan(last);
+  expect(shown).toBe(last);
+});
+
 for (const renderer of ['webgl2', 'webgpu'] as const) {
   test(`${renderer} plots with the same Y column can be deep in different places of it`, async ({ page }) => {
     test.skip(!hardware);

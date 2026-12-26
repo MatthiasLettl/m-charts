@@ -198,6 +198,17 @@ for (const length of [0, 1, 40, 20_000]) {
   }
 }
 
+// Colors in a format that does not fit are no reason for WebGPU to have no bubbles, and 0 and -0 are one place.
+{
+  const view = { max: 1, min: -1 };
+  const columns = { color: Uint32Array.of(5, 6), ids: [], x: Float64Array.of(0, -0), y: { y: Float64Array.of(-0, 0) } } as unknown as FastScatterPointColumns;
+  const count = (colorFormat?: 'rgba32') => buildFastScatterWebgpuBubbleAggregation({ ...columns, colorFormat }, {
+    mode: 'bubble', subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: view }], xRange: view,
+  }).subplots[0]!;
+  assert.deepEqual([...count().representativeColor, ...count().counts], [0xffff_ffff, 2]);
+  assert.deepEqual([...count('rgba32').representativeColor], [5]);
+}
+
 // An order from the app counts more than what is known about the values from before.
 {
   const x = Float64Array.of(0, 1, 2, 3);

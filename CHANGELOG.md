@@ -86,6 +86,8 @@ from 8 to 55. All numbers are in the
 - Parallel coordinates have no gap at an axis between two columns anymore, and selected lines cover
   the ones below exactly.
 - WebGPU draws selected cells of heatmaps and their borders like WebGL2.
+- Bubbles at 0 and -0 are one bubble. `buildFastScatterWebgpuBubbleAggregation` returns the colors of the
+  first rows as `representativeColor`, like `buildFastScatterBubbleAggregation`. It was always white.
 - WebGPU scatter plots drew points in the wrong places in views that show less than a 10^12th of the
   range of all values.
 - Scatter plots with WebGL2 and line charts drew the wrong scale when a view spans less than a

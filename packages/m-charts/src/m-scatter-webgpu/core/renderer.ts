@@ -357,6 +357,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private lastVisibleRange = { end: 0, start: 0 };
   private options: FastScatterControllerOptions;
   private pendingDraw = false;
+  /** The last frame waits to be moved until the GPU has shown an earlier view. */
+  private pendingCachedDraw = false;
   private pointCapacity: number;
   private sampleReady = false;
   private rebuildVersion = 0;
@@ -823,7 +825,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     try {
       return await selectScatterRowsWithGpu(context.device, request, xIndexedMode === 0 ? x : {
         // Some buffer has to be bound. Row numbers above 2^24 are as exact as other stored values.
-        buffer: y.buffer, encoding: { offset: 0, scale: 1 }, storageMode: xIndexedMode === 1 ? 3 : 4,
+        get buffer() { return y.buffer; }, encoding: { offset: 0, scale: 1 }, storageMode: xIndexedMode === 1 ? 3 : 4,
       }, y, isCurrent);
     } catch {
       // Without the device, for example after it was lost, the CPU still answers.
@@ -2184,9 +2186,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     ) return;
     if (this.inFlightCachedFrameCount >= MAX_PARTS_IN_WORK) {
       this.coalescedFrameCount += 1;
-      this.pendingDraw = true;
+      this.pendingCachedDraw = true;
       return;
     }
+    this.pendingCachedDraw = false;
     this.ensureCacheTexture(context.device, context.format, gpu, canvas.width, canvas.height);
     if (!this.cacheReady) {
       this.exactRequested = true;
@@ -2376,6 +2379,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         this.firstFrameResolved = true;
         this.resolveFirstFrame();
       }
+      if (this.pendingCachedDraw && this.cacheReady && this.easterEggPlayback === null) this.drawCachedFrame();
       if (this.pendingDraw) {
         this.pendingDraw = false;
         if (this.streamingAppendPending) {

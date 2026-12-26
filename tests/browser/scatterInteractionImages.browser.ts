@@ -313,6 +313,51 @@ export async function pauseStream(renderer: 'webgl2' | 'webgpu', rows: number) {
   }
 }
 
+/** Pans an open stream while the GPU is busy. The X where the last view starts, and the one shown right after the GPU is done. */
+export async function panOpenStream(rows: number) {
+  let isBusy = Promise.resolve();
+  const queue = GPUQueue.prototype;
+  const { onSubmittedWorkDone } = queue;
+  queue.onSubmittedWorkDone = async function () {
+    await onSubmittedWorkDone.call(this);
+    await isBusy;
+  };
+  let finish = () => {};
+  const isFinished = new Promise<void>((done) => { finish = done; });
+  const { ids, x, y } = createColumns(rows, 0);
+  async function* batches() {
+    for (const start of [0, rows / 2]) {
+      const [from, to] = [start, start + rows / 2];
+      yield { columns: { ids: Array.from({ length: rows / 2 }, (_, row) => ids.at(from + row)!), x: x.slice(from, to), y: { a: y.a.slice(from, to) } } };
+    }
+    await isFinished;
+  }
+  const viewAt = (min: number) => ({ x: range(min), yByPlot: { a: range(0, 1) } });
+  const plot = await createScatterStreamingPlot(host, {
+    axisMode: 'xy', dataSource: { batches: batches(), domain: viewAt(0), spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' } },
+    mode: 'pan', renderer: 'webgpu', viewport: viewAt(0), viewportPolicy: 'preserve',
+  });
+  try {
+    await wait(700);
+    let shown = 0;
+    plot.on('viewportrender', ({ viewport }) => { shown = viewport.x.min; });
+    let release = () => {};
+    isBusy = new Promise((done) => { release = done; });
+    let last = 0;
+    for (; last < 0.3; await nextFrame()) plot.commands.setViewport(viewAt(last += 0.05), 'drag', 'preview');
+    const whileBusy = shown;
+    release();
+    await nextFrame();
+    await nextFrame();
+    return { last, shown, whileBusy };
+  } finally {
+    Object.assign(queue, { onSubmittedWorkDone });
+    finish();
+    await plot.streaming.done;
+    plot.dispose();
+  }
+}
+
 /** Two plots that are deep in different places of the same Y column. Compares them with plots that have a column each. */
 export async function shareColumn(renderer: 'webgl2' | 'webgpu', rows: number) {
   const columns = createColumns(rows, 0);
