@@ -86,8 +86,9 @@ from 8 to 55. All numbers are in the
 - Parallel coordinates have no gap at an axis between two columns anymore, and selected lines cover
   the ones below exactly.
 - WebGPU draws selected cells of heatmaps and their borders like WebGL2.
+- Scatter streams that paused while the GPU was busy did not show their last rows until the next change.
 - Streams of parallel coordinates drew all values of an axis as 0 when its batches came as
-  `Float64Array`, as plain arrays or as text.
+  `Float64Array`.
 
 ### Demo
 

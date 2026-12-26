@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { sortRows } from '../../packages/m-charts/src/plot-engine/core/sortRows.js';
+import { ROWS_PER_STEP } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
+import { sortRows, sortRowsInSteps } from '../../packages/m-charts/src/plot-engine/core/sortRows.js';
 
 let seed = 3;
 const random = () => (seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
@@ -26,3 +27,20 @@ for (const [name, create] of Object.entries(columns)) {
 }
 // Only the given rows, in the order in which equal values were given.
 assert.deepEqual([...sortRows(Uint32Array.of(4, 0, 2, 3), [2, 9, 1, 2, 2])], [2, 4, 0, 3]);
+
+// Pauses after some rows, also when all values are the same or already in order.
+for (const name of ['constant', 'floats', 'repeated', 'sorted']) {
+  const length = 10 * ROWS_PER_STEP;
+  const values = columns[name]!(length);
+  let reads = 0;
+  let mostReads = 0;
+  const counted = new Proxy(values, { get: (target, key) => {
+    reads += 1;
+    return Reflect.get(target, key) as number;
+  } });
+  for (const work = sortRowsInSteps(Uint32Array.from({ length }, (_, index) => index), counted); work.next().done !== true;) {
+    mostReads = Math.max(mostReads, reads);
+    reads = 0;
+  }
+  assert.ok(Math.max(mostReads, reads) <= 2 * ROWS_PER_STEP, `${name} ${mostReads}`);
+}

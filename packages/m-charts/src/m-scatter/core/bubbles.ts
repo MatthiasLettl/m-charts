@@ -86,33 +86,31 @@ export function* collectBubbles(
   }
   yield;
   const bounds = { xMax, xMin, yMax, yMin };
-  // Half of the limit is left for single rows, unless all fit. They may take what remains of the other half.
-  const isPlaceLimited = placeCount > view.limit / 2 && placeCount + places.singleCount > view.limit;
-  const shown = new PixelPicker(
-    isPlaceLimited ? Math.ceil(view.limit / 2) : placeCount, isPlaceLimited, selection !== null, view, bounds, placeCount,
-  );
-  const candidates = visible.subarray(0, placeCount);
-  if (isPlaceLimited) {
-    yield* sortRowsInSteps(candidates, places.counts);
-    candidates.reverse();
-  }
-  shown.addPlaces(candidates, places, selection);
-  const shownPlaces = shown.finish();
-  yield;
-
   const { x: xValues } = columns;
   const rows = getVisibleRows(xValues, view.xRange, isScatterXSorted(xValues));
-  const limit = view.limit - shownPlaces.length;
-  const singles = new PixelPicker(limit, rows.end - rows.start > limit, selection !== null, view, bounds, 0);
+  // Half of the limit is left for places with several rows, unless they need less.
+  const limit = Math.max(view.limit - placeCount, Math.floor(view.limit / 2));
+  const singles = new PixelPicker(limit, rows.end - rows.start > limit, selection !== null, view, bounds);
   const block = createRowBlock(columns, yValues);
   for (let end = rows.end; end > rows.start; end -= BLOCK_ROWS) {
     const start = Math.max(rows.start, end - BLOCK_ROWS);
     block.read(start, end);
-    singles.addBlock(block, start, end - start, places.isShared, selection?.bits);
+    yield* singles.addBlock(block, start, end - start, places.isShared, selection?.bits);
     yield;
   }
-  const shownRows = singles.finish();
+  const shownRows = yield* singles.finish();
   yield;
+
+  const placeLimit = view.limit - shownRows.length;
+  let shownPlaces: Uint32Array = visible.subarray(0, placeCount);
+  if (placeCount > placeLimit) {
+    yield* sortRowsInSteps(shownPlaces, places.counts);
+    shownPlaces.reverse();
+    const picker = new PixelPicker(placeLimit, true, selection !== null, view, bounds);
+    yield* picker.addPlaces(shownPlaces, places, selection);
+    shownPlaces = yield* picker.finish();
+    yield;
+  }
 
   const placeTotal = shownPlaces.length;
   const count = placeTotal + shownRows.length;
@@ -135,7 +133,8 @@ export function* collectBubbles(
   for (let start = 0, next = ROWS_PER_STEP; start < count;) {
     let end = start + 1;
     while (end < count && x[order[end]!] === x[order[start]!]) end += 1;
-    if (end - start > 1) sortRows(order.subarray(start, end), y);
+    if (end - start > ROWS_PER_STEP) yield* sortRowsInSteps(order.subarray(start, end), y);
+    else if (end - start > 1) sortRows(order.subarray(start, end), y);
     start = end;
     if (start < next) continue;
     next = start + ROWS_PER_STEP;
@@ -271,7 +270,7 @@ class PixelPicker {
 
   constructor(
     private readonly limit: number, isLimited: boolean, hasSelection: boolean, view: BubbleView,
-    private readonly bounds: Bounds, capacity: number,
+    private readonly bounds: Bounds,
   ) {
     const width = Math.max(1, view.plotWidthPx);
     const height = Math.max(1, view.plotHeightPx);
@@ -286,25 +285,26 @@ class PixelPicker {
     this.columnCount = Math.ceil(width / cellSize) + 2;
     this.lineCount = Math.ceil(height / cellSize) + 2;
     this.used = isLimited ? new Uint8Array(this.columnCount * this.lineCount * 2) : null;
-    this.items = new Uint32Array(Math.max(BLOCK_ROWS, capacity));
+    this.items = new Uint32Array(BLOCK_ROWS);
     this.ranks = new Uint8Array(isLimited ? this.items.length : 0);
   }
 
-  addPlaces(candidates: Uint32Array, places: BubblePlaces, selection: BubbleSelection | null): void {
+  *addPlaces(candidates: Uint32Array, places: BubblePlaces, selection: BubbleSelection | null): RowWork<void> {
     this.total = candidates.length;
     this.length = candidates.length;
-    this.items.set(candidates);
-    if (this.used === null) return;
+    this.items = candidates;
+    this.ranks = new Uint8Array(candidates.length);
     for (let index = 0; index < candidates.length; index += 1) {
       const place = candidates[index]!;
       this.ranks[index] = this.rank(places.x[place]!, places.y[place]!, selection !== null && selection.counts[place]! > 0);
+      if (index % ROWS_PER_STEP === 0) yield;
     }
   }
 
   /** Rows of a block from the last to the first, without those that share their place. */
-  addBlock(
+  *addBlock(
     { x, y }: RowBlock, firstRow: number, length: number, isShared: Uint32Array, selected: Uint32Array | undefined,
-  ): void {
+  ): RowWork<void> {
     this.reserve(length);
     const { bounds: { xMax, xMin, yMax, yMin }, items, used } = this;
     let next = this.length;
@@ -326,16 +326,19 @@ class PixelPicker {
     }
     this.length = next;
     this.total += total;
-    if (!this.isThinned && next > this.limit) this.thin(MAX_PER_CELL);
+    if (!this.isThinned && next > this.limit) yield* this.thin(MAX_PER_CELL);
   }
 
-  finish(): Uint32Array {
+  *finish(): RowWork<Uint32Array> {
     if (this.length > this.limit) {
       const counts = new Uint32Array(MAX_PER_CELL + 1);
-      for (let index = 0; index < this.length; index += 1) counts[this.ranks[index]!]! += 1;
+      for (let index = 0; index < this.length; index += 1) {
+        counts[this.ranks[index]!]! += 1;
+        if (index % ROWS_PER_STEP === 0) yield;
+      }
       let depth = 1;
       for (let kept = counts[0]! + counts[1]!; depth < MAX_PER_CELL && kept <= this.limit; kept += counts[depth]!) depth += 1;
-      this.thin(depth);
+      yield* this.thin(depth);
     }
     return this.items.slice(0, Math.min(this.length, this.limit));
   }
@@ -362,10 +365,11 @@ class PixelPicker {
     this.ranks = ranks;
   }
 
-  private thin(depth: number): void {
+  private *thin(depth: number): RowWork<void> {
     this.isThinned = true;
     let next = 0;
     for (let index = 0; index < this.length; index += 1) {
+      if (index % ROWS_PER_STEP === 0) yield;
       if (this.ranks[index]! >= depth) continue;
       this.items[next] = this.items[index]!;
       this.ranks[next] = this.ranks[index]!;
