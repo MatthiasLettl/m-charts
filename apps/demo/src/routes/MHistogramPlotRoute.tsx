@@ -40,9 +40,8 @@ import {
 } from '@matthiaslettl/m-charts';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
-import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
+import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView';
 import { ClientViewControls } from '../components/ClientViewControls';
-import { demoClientFields } from '../state/demoClientView';
 import {
   useCallback,
   useEffect,
@@ -53,22 +52,18 @@ import {
 import { useSearchParams } from 'react-router-dom';
 import {
   HISTOGRAM_BARS_DATASET_URL,
-  MIXED_TABLE_FIXTURE_URL,
   parseFastRouteTableMode,
   type FastRouteTableMode,
 } from '../data/fastRouteDataMode.ts';
 import {
-  FAST_PLOT_E2E_SCHEMA_DATA_URL_PARAM,
-  FAST_PLOT_E2E_SCHEMA_URL_PARAM,
-  FAST_PLOT_E2E_TABLE_FIXTURE_PARAM,
   loadFastPlotMixedTableFixture,
-  loadScatterFastBenchmarkSource,
+  loadScatterFastFixture,
   resolveFastPlotFixtureUrl,
-  resolveScatterFastSchemaDataUrl,
-  resolveScatterFastSchemaUrl,
+  resolveScatterFastSchemaUrls,
+  type ScatterFastSchemaUrls,
 } from '../data/fastPlotTableSources.ts';
-import { loadHistogramWebgpuDataset } from '../data/histogramWebgpuDatasetAdapter.ts';
-import { prepareHistogramWebgpuDemoStream } from '../data/webgpuStreamingAdapters.ts';
+import { loadSecondaryRows, PRIMARY_TABLE } from '../data/benchmarkTables.ts';
+import { loadHistogramData, openHistogramStream } from '../data/histogramData.ts';
 import {
   isInteractionAxis,
   type InteractionAxis,
@@ -83,7 +78,8 @@ import {
 } from './DemoRouteChrome.tsx';
 import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
-import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
+import { describeRouteVariant, parseStreamKind } from '../state/demoRouteMeta.ts';
+import { parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
 import { describeGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
@@ -91,8 +87,6 @@ import { getHistogramTexts, type HistogramTexts } from '../intl/texts/histogram.
 import { translateAll } from '../intl/translateAll.ts';
 
 const HISTOGRAM_MODE_PARAM = 'histMode';
-const HISTOGRAM_WEBGPU_POINT_COUNT_PARAM = 'points';
-const HISTOGRAM_WEBGPU_POINT_COUNTS = [1_000_000, 10_000_000, 25_000_000] as const;
 const HISTOGRAM_BIN_SIZE_PARAM = 'binSize';
 const HISTOGRAM_BIN_SIZE_PREFIX = 'histBinSize';
 const HISTOGRAM_FOCUSED_SUBPLOT_PARAM = 'subplot';
@@ -171,6 +165,7 @@ type HistogramDatasetState =
   | { message: string; status: 'error' }
   | {
       aggregation?: HistogramAggregationSet;
+      clientFields?: DemoClientFields;
       columns?: HistogramColumns;
       loadMs: number;
       metadata: HistogramDatasetAdapterMetadata;
@@ -302,9 +297,9 @@ export function MHistogramPlotRoute() {
   const { themeMode, themePreference } = useThemeMode();
   const histMode = useMemo(() => parseHistogramRouteMode(searchParams), [searchParams]);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
-  const pagedDataset = usesPagedDataset(searchParams);
+  const hasRowsParam = searchParams.has(ROWS_PARAM);
   const webgpuPointCount = useMemo(
-    () => parseHistogramWebgpuPointCount(searchParams),
+    () => parseDemoRows(searchParams),
     [searchParams],
   );
   const webgpuAggregationBackend = useMemo(
@@ -312,7 +307,6 @@ export function MHistogramPlotRoute() {
     [searchParams],
   );
   const webgpuStreamingKind = parseStreamKind(searchParams);
-  const webgpuStreaming = webgpuStreamingKind !== null;
   const selectionMode = useMemo(
     () => parseHistogramSelectionMode(searchParams),
     [searchParams],
@@ -336,42 +330,8 @@ export function MHistogramPlotRoute() {
     () => createHistogramRendererTheme(themeMode),
     [themeMode],
   );
-  const mixedTableFixtureParam = searchParams.get(FAST_PLOT_E2E_TABLE_FIXTURE_PARAM);
-  const scatterFastSchemaDataParam = searchParams.get(
-    FAST_PLOT_E2E_SCHEMA_DATA_URL_PARAM,
-  );
-  const scatterFastSchemaParam = searchParams.get(FAST_PLOT_E2E_SCHEMA_URL_PARAM);
-  const dataSourceSearchParams = useMemo(() => {
-    const params = new URLSearchParams();
-    if (mixedTableFixtureParam !== null) {
-      params.set(FAST_PLOT_E2E_TABLE_FIXTURE_PARAM, mixedTableFixtureParam);
-    }
-    if (scatterFastSchemaDataParam !== null) {
-      params.set(FAST_PLOT_E2E_SCHEMA_DATA_URL_PARAM, scatterFastSchemaDataParam);
-    }
-    if (scatterFastSchemaParam !== null) {
-      params.set(FAST_PLOT_E2E_SCHEMA_URL_PARAM, scatterFastSchemaParam);
-    }
-    return params;
-  }, [mixedTableFixtureParam, scatterFastSchemaDataParam, scatterFastSchemaParam]);
-  const mixedTableFixtureUrl = useMemo(
-    () => resolveFastPlotFixtureUrl(dataSourceSearchParams, MIXED_TABLE_FIXTURE_URL),
-    [dataSourceSearchParams],
-  );
-  const scatterFastSchemaDataUrl = useMemo(
-    () => resolveScatterFastSchemaDataUrl(dataSourceSearchParams),
-    [dataSourceSearchParams],
-  );
-  const scatterFastSchemaUrl = useMemo(
-    () => resolveScatterFastSchemaUrl(dataSourceSearchParams),
-    [dataSourceSearchParams],
-  );
-  const scatterFastLoadParams = useMemo(() => {
-    const params = new URLSearchParams();
-    params.set('__e2eScatterFastSchemaDataUrl', scatterFastSchemaDataUrl);
-    params.set('__e2eScatterFastSchemaUrl', scatterFastSchemaUrl);
-    return params;
-  }, [scatterFastSchemaDataUrl, scatterFastSchemaUrl]);
+  const mixedTableFixtureUrl = resolveFastPlotFixtureUrl(searchParams);
+  const { datasetUrl: schemaFixtureDataUrl = null, schemaUrl: schemaFixtureUrl = null } = resolveScatterFastSchemaUrls(searchParams) ?? {};
   const preserveDrawingBuffer =
     import.meta.env.DEV && searchParams.has('__e2ePreserveDrawingBuffer');
   const binSizeSearchKey = useMemo(
@@ -672,44 +632,17 @@ export function MHistogramPlotRoute() {
       recordLastBinSizeCycle(null);
 
       try {
-        const loaded =
-          histMode === 'bar'
-            ? await loadHistogramBarDataset(startedAt)
-            : webgpuStreaming
-              ? await prepareHistogramWebgpuDemoStream({
-                    kind: webgpuStreamingKind ?? 'local',
-                    pointCount: webgpuPointCount,
-                    ...(tableMode === 'multi'
-                      ? {
-                          secondaryFixtureUrl: mixedTableFixtureUrl.replace(
-                            /\.json(?=($|[?#]))/u,
-                            '.secondary.json',
-                          ),
-                        }
-                      : {}),
-                    signal: abortController.signal,
-                    startedAt,
-                  }).then(({ source, ...stream }) => ({
-                    ...stream,
-                    recordExportAvailable: true,
-                    status: 'loaded' as const,
-                    streamingSource: source,
-                  }))
-            : pagedDataset
-              ? {
-                  ...(await loadHistogramWebgpuDataset({
-                    fixtureUrl: mixedTableFixtureUrl,
-                    pointCount: webgpuPointCount,
-                    signal: abortController.signal,
-                    startedAt,
-                    tableMode,
-                  })),
-                  recordExportAvailable: true,
-                  status: 'loaded' as const,
-                }
-            : tableMode === 'multi'
-              ? await loadHistogramMixedTableDataset(startedAt, mixedTableFixtureUrl)
-              : await loadHistogramSingleTableDataset(startedAt, scatterFastLoadParams);
+        const { signal } = abortController;
+        const isMulti = tableMode === 'multi';
+        const loaded = histMode === 'bar'
+          ? await loadHistogramBarDataset(startedAt)
+          : webgpuStreamingKind === null && !hasRowsParam && isMulti && mixedTableFixtureUrl !== null
+            ? await loadHistogramMixedTableDataset(startedAt, mixedTableFixtureUrl, signal)
+            : webgpuStreamingKind === null && !hasRowsParam && !isMulti && schemaFixtureDataUrl !== null && schemaFixtureUrl !== null
+              ? await loadHistogramSingleTableDataset(startedAt, { datasetUrl: schemaFixtureDataUrl, schemaUrl: schemaFixtureUrl }, signal)
+              : await loadGeneratedHistogramDataset(
+                  startedAt, webgpuPointCount, isMulti ? await loadSecondaryRows(mixedTableFixtureUrl, signal) : [], webgpuStreamingKind, signal,
+                );
 
         if (isActive) {
           setDatasetState(loaded);
@@ -740,19 +673,19 @@ export function MHistogramPlotRoute() {
     histMode,
     mixedTableFixtureUrl,
     recordLastBinSizeCycle,
-    pagedDataset,
-    scatterFastLoadParams,
+    hasRowsParam,
+    schemaFixtureDataUrl,
+    schemaFixtureUrl,
     tableMode,
     webgpuPointCount,
-    webgpuStreaming,
     webgpuStreamingKind,
   ]);
 
   const clientViewBinding = useMemo<HistogramClientViewBinding | undefined>(() => {
-    if (datasetState.status !== 'loaded' || datasetState.streamingSource !== undefined || histMode !== 'histogram' || datasetState.columns === undefined) return undefined;
-    const columns = datasetState.columns;
+    if (datasetState.status !== 'loaded' || datasetState.streamingSource !== undefined || histMode !== 'histogram' || datasetState.columns === undefined || datasetState.clientFields === undefined) return undefined;
+    const { clientFields: fields, columns } = datasetState;
     return { view: createHistogramClientDataView({ columns, datasetKey: 'histogram-webgpu-demo',
-      asyncEvaluator: createDemoAsyncEvaluator(), fields: demoClientFields(columns.ids.length, columns.sourceIndex) }) };
+      asyncEvaluator: createDemoAsyncEvaluator(), fields }) };
   }, [datasetState, histMode]);
   useDisposeClientView(clientViewBinding?.view);
   const binSizes = useMemo(() => {
@@ -1744,37 +1677,34 @@ export function MHistogramPlotRoute() {
     [setSearchParams],
   );
 
-  const selectWebgpuPointCount = useCallback((pointCount: number) => {
-    if (pagedDataset && pointCount === webgpuPointCount) return;
-    const next = new URL(window.location.href);
-    next.searchParams.set(HISTOGRAM_WEBGPU_POINT_COUNT_PARAM, String(pointCount));
-    window.location.assign(next.href);
-  }, [pagedDataset, webgpuPointCount]);
+  // Other rows start the page anew, see `DataPage`.
+  const openRows = useCallback((change: (params: URLSearchParams) => void) => {
+    const next = new URLSearchParams(window.location.search);
+    change(next);
+    setRouterSearchParams(next);
+  }, [setRouterSearchParams]);
 
   const selectHistogramMode = useCallback((mode: HistogramRouteMode) => {
     if (mode === histMode) return;
-    const next = new URL(window.location.href);
-    if (mode === 'histogram') {
-      next.searchParams.delete(HISTOGRAM_MODE_PARAM);
-    } else {
-      next.searchParams.set(HISTOGRAM_MODE_PARAM, mode);
-      next.searchParams.delete('webgpuData');
-    }
-    window.location.assign(next.href);
-  }, [histMode]);
+    openRows((params) => {
+      if (mode === 'histogram') {
+        params.delete(HISTOGRAM_MODE_PARAM);
+      } else {
+        params.set(HISTOGRAM_MODE_PARAM, mode);
+        params.delete('webgpuData');
+      }
+    });
+  }, [histMode, openRows]);
 
   const selectWebgpuAggregationBackend = useCallback(
     (backend: AggregationBackend) => {
       if (backend === webgpuAggregationBackend) return;
-      const next = new URL(window.location.href);
-      if (backend === 'auto') {
-        next.searchParams.delete(AGGREGATION_BACKEND_PARAM);
-      } else {
-        next.searchParams.set(AGGREGATION_BACKEND_PARAM, backend);
-      }
-      window.location.assign(next.href);
+      openRows((params) => {
+        if (backend === 'auto') params.delete(AGGREGATION_BACKEND_PARAM);
+        else params.set(AGGREGATION_BACKEND_PARAM, backend);
+      });
     },
-    [webgpuAggregationBackend],
+    [openRows, webgpuAggregationBackend],
   );
 
   const resetViewport = useCallback(() => {
@@ -2014,9 +1944,7 @@ export function MHistogramPlotRoute() {
               <div className="scatter-webgpu-dataset-controls">
                 <DatasetControls
                   chart="histogram"
-                  disabled={histMode === 'bar'}
-                  onPointCount={selectWebgpuPointCount}
-                  pointCount={histMode === 'bar' ? null : webgpuPointCount}
+                  pointCount={webgpuPointCount}
                   renderer={resolvedRenderer ?? (requestedRenderer === 'webgl2' ? 'webgl2' : 'webgpu')}
                   streamKind={webgpuStreamingKind}
                   tableMode={tableMode}
@@ -2030,7 +1958,7 @@ export function MHistogramPlotRoute() {
                     <p className="compact-note">
                       {webgpuStreamingKind === 'function'
                         ? t('The browser passes response.body to the incremental JSON-record decoder, maps each batch to histogram columns, and never materializes the complete HTTP payload first.')
-                        : webgpuStreaming
+                        : webgpuStreamingKind !== null
                         ? t('Streaming uses the same renderer, axes, aggregation, and interactions. Batches come from the shared browser-local dataset; the seeded worker is used only when no stored copy exists.')
                         : t('Includes process phase, acceptance, signal value, and the original record colors.')}
                     </p>
@@ -2148,7 +2076,7 @@ export function MHistogramPlotRoute() {
                   <dd>
                     {datasetState.status === 'loaded'
                       ? t.number(streamProgress?.loadedCount ?? datasetState.metadata.recordCount)
-                      : t(describePendingDataset(datasetState.status))}
+                      : t(datasetState.status === 'error' ? 'unavailable' : 'loading')}
                   </dd>
                 </div>
                 <div>
@@ -2590,58 +2518,66 @@ function renderMeasurementGuide(
   );
 }
 
+async function loadGeneratedHistogramDataset(
+  startedAt: number,
+  rows: number,
+  secondary: Awaited<ReturnType<typeof loadSecondaryRows>>,
+  streamKind: 'function' | 'local' | null,
+  signal: AbortSignal,
+): Promise<Extract<HistogramDatasetState, { status: 'loaded' }>> {
+  if (streamKind !== null) {
+    const { source, ...data } = await openHistogramStream({ kind: streamKind, rows, secondary, signal });
+    return {
+      ...data,
+      loadMs: performance.now() - startedAt,
+      recordExportAvailable: true,
+      sourceFormat: `${streamKind}-webgpu-stream`,
+      status: 'loaded',
+      streamingSource: source,
+    };
+  }
+  const [data, clientFields] = await Promise.all([
+    loadHistogramData(rows, secondary, signal), loadDemoClientFields(rows + secondary.length, signal),
+  ]);
+  return { ...data, clientFields, loadMs: performance.now() - startedAt, recordExportAvailable: true, sourceFormat: 'generated', status: 'loaded' };
+}
+
 async function loadHistogramSingleTableDataset(
   startedAt: number,
-  searchParams: URLSearchParams,
+  urls: ScatterFastSchemaUrls,
+  signal: AbortSignal,
 ): Promise<Extract<HistogramDatasetState, { status: 'loaded' }>> {
-  const source = await loadScatterFastBenchmarkSource(searchParams);
-  const adapted = adaptScatterFastBenchmarkSourceForHistogram(source);
+  const source = await loadScatterFastFixture(urls);
+  const adapted = adaptScatterFastBenchmarkSourceForHistogram({ ...source, tableName: PRIMARY_TABLE });
   return {
+    clientFields: await loadDemoClientFields(adapted.columns.ids.length, signal),
     columns: adapted.columns,
     loadMs: performance.now() - startedAt,
     metadata: adapted.metadata,
     recordExportAvailable: true,
-    sourceFormat: source.sourceFormat,
+    sourceFormat: 'json-records',
     spec: adapted.spec,
     status: 'loaded',
   };
 }
 
-function parseHistogramWebgpuPointCount(params: URLSearchParams): number {
-  const value = Number(params.get(HISTOGRAM_WEBGPU_POINT_COUNT_PARAM));
-  return HISTOGRAM_WEBGPU_POINT_COUNTS.includes(
-    value as (typeof HISTOGRAM_WEBGPU_POINT_COUNTS)[number],
-  )
-    ? value
-    : HISTOGRAM_WEBGPU_POINT_COUNTS[0];
-}
-
-
 async function loadHistogramMixedTableDataset(
   startedAt: number,
   fixtureUrl: string,
+  signal: AbortSignal,
 ): Promise<Extract<HistogramDatasetState, { status: 'loaded' }>> {
-  try {
-    const loaded = await loadFastPlotMixedTableFixture(fixtureUrl);
-    const adapted = adaptMixedTablesForHistogram(loaded.fixture);
-    return {
-      columns: adapted.columns,
-      loadMs: performance.now() - startedAt,
-      metadata: adapted.metadata,
-      recordExportAvailable: true,
-      sourceFormat: 'mixed-table-json',
-      spec: adapted.spec,
-      status: 'loaded',
-    };
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('not found')) {
-      throw new Error(
-        `${error.message} Generate it with: pnpm generate:data -- --kind mixed-tables --count 1000000 --secondary-count 1000 --seed 1`,
-        { cause: error },
-      );
-    }
-    throw error;
-  }
+  const loaded = await loadFastPlotMixedTableFixture(fixtureUrl);
+  const adapted = adaptMixedTablesForHistogram(loaded.fixture);
+  return {
+    clientFields: await loadDemoClientFields(adapted.columns.ids.length, signal),
+    columns: adapted.columns,
+    loadMs: performance.now() - startedAt,
+    metadata: adapted.metadata,
+    recordExportAvailable: true,
+    sourceFormat: 'mixed-table-json',
+    spec: adapted.spec,
+    status: 'loaded',
+  };
 }
 
 async function loadHistogramBarDataset(

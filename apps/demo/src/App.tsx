@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
+import { Fragment, lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
 import { useTexts } from './intl/LanguageProvider.tsx';
 import { getCommonTexts } from './intl/texts/common.ts';
 import { NOT_FOUND_TITLE, PAGES, SITE_URL } from './pageMeta.ts';
 import { OverviewPage } from './routes/OverviewPage.tsx';
+import { AGGREGATION_BACKEND_PARAM } from './state/aggregationBackend.ts';
 
 // The start page does not wait for the code of the charts.
 const ExplorerPage = lazy(async () => ({ default: (await import('./routes/ExplorerPage.tsx')).ExplorerPage }));
@@ -71,6 +72,13 @@ function LegacyRendererRedirect({
   return <Navigate replace to={{ hash, pathname: to, search: `?${next.toString()}` }} />;
 }
 
+/** Starts a chart page anew when it shall show other rows, without loading the document again. */
+function DataPage({ children }: { children: ReactNode }) {
+  const params = new URLSearchParams(useLocation().search);
+  const key = ['points', 'tables', 'turbines', 'webgpuData', 'histMode', AGGREGATION_BACKEND_PARAM].map((name) => params.get(name)).join();
+  return <Fragment key={key}>{children}</Fragment>;
+}
+
 function LinkedRedirect() {
   const { hash, search } = useLocation();
   return <Navigate replace to={{ hash, pathname: '/explorer', search }} />;
@@ -86,14 +94,14 @@ export default function App() {
           <Route path="/" element={<OverviewPage />} />
           <Route path="/explorer" element={<ExplorerPage />} />
           <Route path="/lab" element={<LabPage />} />
-          <Route path="/m-scatter" element={<MScatterPlotRoute />} />
+          <Route path="/m-scatter" element={<DataPage><MScatterPlotRoute /></DataPage>} />
           <Route path="/m-scatter-fixture" element={<MScatterPackageFixture />} />
-          <Route path="/m-line" element={<MLinePlotRoute />} />
-          <Route path="/m-map" element={<MMapPlotRoute />} />
-          <Route path="/m-parallel" element={<MParallelPlotRoute />} />
+          <Route path="/m-line" element={<DataPage><MLinePlotRoute /></DataPage>} />
+          <Route path="/m-map" element={<DataPage><MMapPlotRoute /></DataPage>} />
+          <Route path="/m-parallel" element={<DataPage><MParallelPlotRoute /></DataPage>} />
           <Route path="/m-parallel-fixture" element={<MParallelPackageFixture />} />
-          <Route path="/m-table" element={<MTablePlotRoute />} />
-          <Route path="/m-histogram" element={<MHistogramPlotRoute />} />
+          <Route path="/m-table" element={<DataPage><MTablePlotRoute /></DataPage>} />
+          <Route path="/m-histogram" element={<DataPage><MHistogramPlotRoute /></DataPage>} />
           <Route path="/m-histogram-fixture" element={<MHistogramPackageFixture />} />
           {/* Old links keep working. Earlier releases had a page for linked charts and one route per renderer. */}
           <Route path="/linked" element={<LinkedRedirect />} />

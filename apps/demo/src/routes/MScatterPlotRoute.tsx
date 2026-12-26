@@ -1,14 +1,11 @@
-import { fetchDemoSample } from '../data/fetchDemoSample.ts';
-import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from '../components/ClientPipelinePanel';
-import { createDemoAsyncEvaluator, demoClientFields, useDisposeClientView } from '../state/demoClientView';
+import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView';
 import {
   startTransition,
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
@@ -19,45 +16,19 @@ import {
 import { flushSync } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 
+import { parseFastRouteTableMode, type FastRouteTableMode } from '../data/fastRouteDataMode.ts';
 import {
-  MIXED_TABLE_FIXTURE_URL,
-  parseFastRouteTableMode,
-  type FastRouteTableMode,
-} from '../data/fastRouteDataMode.ts';
-import {
-  SCATTER_FAST_COLUMNAR_URL,
-  SCATTER_FAST_DATASET_URL,
-  SCATTER_FAST_SCHEMA_URL,
+  loadFastPlotMixedTableFixture,
+  loadScatterFastFixture,
   resolveFastPlotFixtureUrl,
-  resolveScatterFastSchemaDataUrl,
-  resolveScatterFastSchemaUrl,
+  resolveScatterFastSchemaUrls,
+  type ScatterFastSchemaUrls,
 } from '../data/fastPlotTableSources.ts';
-import {
-  loadScatterDatasetWithMetrics,
-  SAMPLE_DATASET_URL,
-} from '../data/loadDataset.ts';
-import {
-  createLazySingleTableRecordIdentityArray,
-  createLazySingleValueArray,
-} from '../data/identity.ts';
-import { MIXED_TABLE_NAMES, type MixedTableFixture } from '../data/mixedTableFixtures.ts';
+import { describeTables, loadSecondaryRows } from '../data/benchmarkTables.ts';
+import { getScatterSpec, loadScatterColumns, openScatterStream } from '../data/scatterData.ts';
 import {
   SCATTER_Y_ATTRIBUTES,
-  type ScatterDataset,
-  type ScatterYAttribute,
 } from '../data/types.ts';
-import {
-  SCATTER_WEBGPU_SCHEMA,
-  type ScatterWebgpuPagedManifest,
-  type ScatterWebgpuPagedManifestPage,
-} from '../data/scatterWebgpuDatasetFormat.ts';
-import {
-  deleteStoredScatterWebgpuDataset,
-  generateAndStoreScatterWebgpuDataset,
-  getStoredScatterWebgpuDataset,
-  readStoredScatterWebgpuPage,
-  SCATTER_WEBGPU_DEMO_POINT_COUNTS,
-} from '../data/scatterWebgpuDatasetStore.ts';
 import {
   createScatterReferenceLineCoordinate,
   parseScatterReferenceLineRecords,
@@ -66,10 +37,7 @@ import {
   type ScatterReferenceLineAxisContext,
   type ScatterReferenceLineRecord,
 } from '../data/scatterReferenceLines.ts';
-import {
-  prepareScatterWebgpuDemoStream,
-  type ScatterWebgpuDemoStreamKind,
-} from '../data/scatterWebgpuStreaming.ts';
+import type { BenchmarkStreamKind } from '../data/benchmarkStream.ts';
 import {
   FAST_SCATTER_HEATMAP_BIN_SIZE_PARAM,
   FAST_SCATTER_VISUALIZATION_PARAM,
@@ -96,32 +64,27 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { assertWebglDatasetFits } from '../data/webglDatasetLimit.ts';
+import { parseDemoRows, ROWS_PARAM, useRowCheck } from '../state/demoRows.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
-import { describePendingDataset, describeRouteVariant, usesPagedDataset } from '../state/demoRouteMeta.ts';
+import { describeRouteVariant } from '../state/demoRouteMeta.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type DemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import {
   adaptMixedTablesForFastScatter,
-  adaptScatterDatasetForFastScatter,
   createDefaultScatterBindings,
   createFastScatterClientDataView,
   createScatterPlot,
   createScatterStreamingPlot,
-  diagnoseWebgpuSupport,
   evaluateFastScatterClientView,
   axisToPixel,
   calculateFastScatterDomain,
   computeFastScatterOutOfRangeMarkers,
-  encodeFastScatterSchemaRows,
   createFastScatterViewportWithSharedX,
   createFastScatterSourceDisplayFields,
   createFastScatterMeasurementDisplayFields,
   createFastScatterSelectionState,
   createDefaultFastScatterViewport,
   createFastScatterLayout,
-  createFastScatterCompactHoverIndex,
-  createFastScatterHoverIndex,
   FAST_SCATTER_DEFAULT_OPACITY_SCALE,
   FAST_SCATTER_OPACITY_SCALE_PARAM,
   FAST_SCATTER_POINT_SIZE_SCALE_PARAM,
@@ -141,12 +104,10 @@ import {
   serializeFastScatterSelectedRecordsForExport,
   type FastScatterAlphaMode,
   type FastScatterBufferBuildMetrics,
-  type FastScatterDatasetSchema,
   type FastScatterDataDomain,
   type FastScatterDisplayColumns,
   type FastScatterEncodedAxis,
   type FastScatterEncodedSchemaColumns,
-  type FastScatterEncodeSchemaResult,
   type FastScatterHeatmapPalette,
   type FastScatterHoverEvent,
   type FastScatterHoverIndexSet,
@@ -185,7 +146,6 @@ import {
   type ScatterWebgpuPlotInstance,
   type ScatterWebgpuPlotOptions,
 } from '@matthiaslettl/m-charts';
-import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getScatterTexts, type ScatterTexts } from '../intl/texts/scatter.ts';
 import { translateAll } from '../intl/translateAll.ts';
@@ -266,41 +226,27 @@ declare global {
 
 type DatasetLoadState =
   | { status: 'loading' }
-  | { status: 'missing'; message?: string; pointCount: number }
-  | {
-      status: 'generating';
-      /** Started by an overview `?generate=auto` link, not the Generate button. */
-      automatic?: boolean;
-      completedPages: number;
-      pageCount: number;
-      pointCount: number;
-    }
   | { status: 'error'; message: string }
   | {
       status: 'loaded';
       adaptedDataset: LoadedFastScatterDataset;
       bufferBuildMetrics: FastScatterBufferBuildMetrics;
-      dataset: ScatterDataset;
-      compatibilityBuildMs?: number;
-      columnarBytes?: number;
-      columnarDecodeMs?: number;
+      /** Values that only the filters use. */
+      clientFields?: DemoClientFields;
       fetchMs: number;
       loadTimeMs: number;
       parseMs: number;
       schemaEncodeMs?: number;
       sourceFormat:
-        | 'columnar-binary'
+        | 'generated'
         | 'json-records'
-        | 'legacy-json-records'
         | 'mixed-table-json'
         | 'http-webgpu-stream'
-        | 'indexeddb-webgpu-binary'
         | 'local-webgpu-stream'
-        | 'paged-webgpu-binary'
         | 'server-function-webgpu-stream';
       sourceUrl: string;
       streaming?: {
-        kind: ScatterWebgpuDemoStreamKind;
+        kind: BenchmarkStreamKind;
         source: FastScatterWebgpuStreamSource;
       };
       tableMetadata?: FastScatterRouteTableMetadata;
@@ -310,7 +256,6 @@ interface LoadedFastScatterDataset {
   columns: FastScatterDisplayColumns;
   domain?: FastScatterDataDomain;
   hoverIndex?: FastScatterHoverIndexSet | null;
-  isLegacyViewport: boolean;
   packedStyles?: FastScatterWebgpuPackedStyles;
   spec: FastScatterPlotSpec;
 }
@@ -608,73 +553,17 @@ export function MScatterPlotRoute() {
   const [streamedDisplayColumns, setStreamedDisplayColumns] =
     useState<FastScatterDisplayColumns | null>(null);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
-  const mixedTableFixtureUrl = useMemo(
-    () => resolveFastPlotFixtureUrl(searchParams, MIXED_TABLE_FIXTURE_URL),
-    [searchParams],
-  );
-  const scatterFastSchemaDataUrl = useMemo(
-    () => resolveScatterFastSchemaDataUrl(searchParams),
-    [searchParams],
-  );
-  const scatterFastSchemaUrl = useMemo(
-    () => resolveScatterFastSchemaUrl(searchParams),
-    [searchParams],
-  );
-  const pagedDataset = usesPagedDataset(searchParams);
-  const webgpuPointCount = useMemo(
-    () => pagedDataset ? parseWebgpuPointCount(searchParams) : null,
-    [pagedDataset, searchParams],
-  );
-  // Generated datasets have renderer-specific size limits. They are checked
-  // apart from loading, so a renderer switch keeps the loaded dataset and its
-  // client view, and a failed check reruns for the next renderer.
-  const capacityRenderer: ResolvedDemoRenderer | null =
-    webgpuPointCount === null || (webgpuStreamKind !== null && webgpuStreamKind !== 'local')
-      ? null
-      : requestedRenderer === 'auto'
-        ? autoResolvedRenderer ?? expectedRenderer
-        : requestedRenderer;
-  const capacityKey = capacityRenderer === null ? null : `${capacityRenderer}:${webgpuPointCount}`;
-  const [capacityCheck, setCapacityCheck] = useState<{ error: string | null; key: string } | null>(null);
+  const mixedTableFixtureUrl = useMemo(() => resolveFastPlotFixtureUrl(searchParams), [searchParams]);
+  const schemaFixture = useMemo(() => resolveScatterFastSchemaUrls(searchParams), [searchParams]);
+  const hasRowsParam = searchParams.has(ROWS_PARAM);
+  const webgpuPointCount = useMemo(() => parseDemoRows(searchParams), [searchParams]);
+  // How many rows fit depends on the renderer. This is checked apart from
+  // loading, so a renderer switch keeps the loaded rows and their client view.
+  const capacityRenderer = requestedRenderer === 'auto' ? autoResolvedRenderer ?? expectedRenderer : requestedRenderer;
+  const capacityError = useRowCheck(webgpuStreamKind === null || webgpuStreamKind === 'local' ? webgpuPointCount : null, capacityRenderer);
   // Lives here, not in the chart shell, which unmounts during a capacity check.
   const pointMarkerSourceIndicesRef = useRef<readonly number[]>([]);
-  // Loading starts once any renderer accepted this size, and is not repeated on switches.
-  const [capacityClearedPointCount, setCapacityClearedPointCount] = useState<number | null>(null);
-  useEffect(() => {
-    if (capacityRenderer === null || webgpuPointCount === null) return;
-    let active = true;
-    const key = `${capacityRenderer}:${webgpuPointCount}`;
-    void (async () => {
-      let error: string | null = null;
-      try {
-        if (capacityRenderer === 'webgpu') await assertWebgpuPointCapacity(webgpuPointCount);
-        else assertWebglDatasetFits(webgpuPointCount);
-      } catch (caught) {
-        error = caught instanceof Error ? caught.message : 'Unknown dataset capacity error.';
-      }
-      if (!active) return;
-      setCapacityCheck({ error, key });
-      if (error === null) setCapacityClearedPointCount(webgpuPointCount);
-    })();
-    return () => {
-      active = false;
-    };
-  }, [capacityRenderer, webgpuPointCount]);
-  const capacityError = capacityKey !== null && capacityCheck?.key === capacityKey ? capacityCheck.error : null;
-  const datasetCapacityReady = capacityRenderer === null || capacityClearedPointCount === webgpuPointCount;
-  const useHttpWebgpuDataset =
-    webgpuStreamKind === null &&
-    searchParams.get(WEBGPU_DATA_SOURCE_PARAM) === 'http';
   const webgpuDatasetMode = webgpuStreamKind === null ? tableMode : 'stream';
-  const datasetGenerationAbortRef = useRef<AbortController | null>(null);
-  const componentActiveRef = useRef(true);
-  const [datasetRefreshVersion, setDatasetRefreshVersion] = useState(0);
-  const shouldLoadLegacyScatterDatasetRef = useRef(
-    import.meta.env.DEV &&
-      !searchParams.has('__e2eScatterFastSchemaDataset') &&
-      (searchParams.has('__e2eDataset') || SAMPLE_DATASET_URL.includes('scatter-e2e')),
-  );
-
   useEffect(() => {
     let isActive = true;
     const abortController = new AbortController();
@@ -682,36 +571,14 @@ export function MScatterPlotRoute() {
 
     async function loadDataset() {
       try {
-        const loadResult =
-          webgpuPointCount !== null && webgpuStreamKind !== null
-              ? await loadWebgpuStreamingDataset(
-                startedAt,
-                webgpuPointCount,
-                webgpuStreamKind,
-                abortController.signal,
-                tableMode === 'multi'
-                  ? deriveSecondaryTableFixtureUrl(mixedTableFixtureUrl)
-                  : null,
-              )
-          : webgpuPointCount !== null
-            ? await loadWebgpuScatterDataset(
-                startedAt,
-                webgpuPointCount,
-                abortController.signal,
-                useHttpWebgpuDataset ? 'http' : 'indexeddb',
-                tableMode === 'multi'
-                  ? deriveSecondaryTableFixtureUrl(mixedTableFixtureUrl)
-                  : null,
-              )
-            : tableMode === 'multi'
-            ? await loadMixedTableFastScatterDataset(startedAt, mixedTableFixtureUrl)
-            : shouldLoadLegacyScatterDatasetRef.current
-              ? await loadLegacyFastScatterDataset(startedAt)
-              : await loadSchemaFastScatterDataset(
-                  startedAt,
-                  scatterFastSchemaDataUrl,
-                  scatterFastSchemaUrl,
-                );
+        const { signal } = abortController;
+        const loadResult = webgpuStreamKind !== null
+          ? await loadWebgpuStreamingDataset(
+              startedAt, webgpuPointCount, webgpuStreamKind, signal, tableMode === 'multi', mixedTableFixtureUrl,
+            )
+          : hasRowsParam || (tableMode === 'multi' ? mixedTableFixtureUrl : schemaFixture) === null
+            ? await loadGeneratedScatterDataset(startedAt, webgpuPointCount, signal, tableMode === 'multi', mixedTableFixtureUrl)
+            : await loadScatterFixture(startedAt, tableMode === 'multi' ? mixedTableFixtureUrl! : schemaFixture!, signal);
 
         if (!isActive) {
           return;
@@ -726,14 +593,6 @@ export function MScatterPlotRoute() {
           return;
         }
 
-        if (
-          error instanceof LocalWebgpuDatasetUnavailableError &&
-          webgpuPointCount !== null
-        ) {
-          setDatasetState({ status: 'missing', pointCount: webgpuPointCount });
-          return;
-        }
-
         setDatasetState({
           status: 'error',
           message:
@@ -744,145 +603,13 @@ export function MScatterPlotRoute() {
       }
     }
 
-    if (!datasetCapacityReady) return;
     void loadDataset();
 
     return () => {
       isActive = false;
       abortController.abort();
     };
-  }, [
-    datasetCapacityReady,
-    mixedTableFixtureUrl,
-    scatterFastSchemaDataUrl,
-    scatterFastSchemaUrl,
-    datasetRefreshVersion,
-    tableMode,
-    useHttpWebgpuDataset,
-    webgpuStreamKind,
-    webgpuPointCount,
-  ]);
-
-  useEffect(() => {
-    componentActiveRef.current = true;
-    return () => {
-      componentActiveRef.current = false;
-      datasetGenerationAbortRef.current?.abort();
-    };
-  }, []);
-
-  const generateWebgpuDataset = useCallback(async (options: { automatic?: boolean } = {}) => {
-    if (webgpuPointCount === null) return;
-    datasetGenerationAbortRef.current?.abort();
-    const abortController = new AbortController();
-    datasetGenerationAbortRef.current = abortController;
-    const automatic = options.automatic === true;
-    setDatasetState({
-      status: 'generating',
-      automatic,
-      completedPages: 0,
-      pageCount: Math.ceil(webgpuPointCount / 250_000),
-      pointCount: webgpuPointCount,
-    });
-    try {
-      await generateAndStoreScatterWebgpuDataset({
-        onProgress: ({ completedPages, pageCount }) => {
-          if (
-            componentActiveRef.current &&
-            datasetGenerationAbortRef.current === abortController &&
-            !abortController.signal.aborted
-          ) {
-            setDatasetState({
-              status: 'generating',
-              automatic,
-              completedPages,
-              pageCount,
-              pointCount: webgpuPointCount,
-            });
-          }
-        },
-        pointCount: webgpuPointCount,
-        signal: abortController.signal,
-      });
-      // The dataset is stored even when Cancel landed after the last write, so
-      // leave the progress screen for the loading state either way.
-      if (
-        componentActiveRef.current &&
-        datasetGenerationAbortRef.current === abortController
-      ) {
-        setDatasetState({ status: 'loading' });
-        setDatasetRefreshVersion((version) => version + 1);
-      }
-    } catch (error) {
-      if (
-        !componentActiveRef.current ||
-        datasetGenerationAbortRef.current !== abortController
-      ) {
-        return;
-      }
-      if (abortController.signal.aborted) {
-        setDatasetState({ status: 'missing', pointCount: webgpuPointCount });
-      } else {
-        setDatasetState({
-          status: 'missing',
-          message: error instanceof Error
-            ? error.message
-            : 'Unknown dataset generation error.',
-          pointCount: webgpuPointCount,
-        });
-      }
-    } finally {
-      if (datasetGenerationAbortRef.current === abortController) {
-        datasetGenerationAbortRef.current = null;
-      }
-    }
-  }, [webgpuPointCount]);
-
-  const generateWebgpuDatasetAutomatically = useCallback(
-    (options: { automatic: true }) => void generateWebgpuDataset(options),
-    [generateWebgpuDataset],
-  );
-  const autoGeneratePending = useWebgpuAutoGenerate({
-    datasetStatus: datasetState.status,
-    enabled: pagedDataset,
-    generate: generateWebgpuDatasetAutomatically,
-    pointCount: webgpuPointCount,
-    searchParams,
-    setSearchParams: setRouterSearchParams,
-  });
-
-  const deleteWebgpuDataset = useCallback(async () => {
-    if (webgpuPointCount === null) return;
-    datasetGenerationAbortRef.current?.abort();
-    // A run that settles after this delete must not change the screen.
-    datasetGenerationAbortRef.current = null;
-    try {
-      await deleteStoredScatterWebgpuDataset(webgpuPointCount);
-      setDatasetState({ status: 'missing', pointCount: webgpuPointCount });
-    } catch (error) {
-      setDatasetState({
-        status: 'error',
-        message: error instanceof Error ? error.message : 'Could not delete the local dataset.',
-      });
-    }
-  }, [webgpuPointCount]);
-
-  const selectWebgpuPointCount = useCallback((pointCount: number) => {
-    if (pointCount === webgpuPointCount) return;
-    const next = new URL(window.location.href);
-    next.searchParams.set(WEBGPU_POINT_COUNT_PARAM, String(pointCount));
-    window.location.assign(next.href);
-  }, [webgpuPointCount]);
-
-  const selectWebgpuStreamKind = useCallback((kind: ScatterWebgpuDemoStreamKind) => {
-    if (kind === webgpuStreamKind) return;
-    const next = new URL(window.location.href);
-    next.searchParams.set(WEBGPU_DATA_SOURCE_PARAM, `stream-${kind}`);
-    next.searchParams.delete(FAST_SCATTER_X_AXIS_PARAM);
-    next.searchParams.set(FAST_SCATTER_X_MODE_PARAM, DEFAULT_FAST_SCATTER_X_MODE);
-    clearFastScatterViewportSearchParams(next.searchParams);
-    window.location.assign(next.href);
-  }, [webgpuStreamKind]);
+  }, [hasRowsParam, mixedTableFixtureUrl, schemaFixture, tableMode, webgpuStreamKind, webgpuPointCount]);
 
   const handleWebgpuStreamProgress = useCallback((
     progress: FastScatterWebgpuLiveStreamProgress | null,
@@ -939,18 +666,17 @@ export function MScatterPlotRoute() {
     ) return null;
     return plottedDataset.columns;
   }, [plottedDataset, webgpuStreamKind]);
+  const datasetClientFields = datasetState.status === 'loaded' ? datasetState.clientFields : undefined;
   const clientView = useMemo<ClientDataView | null>(() => {
-    if (
-      clientViewColumns === null
-    ) return null;
-    const { group: glyphGroup, isReferenceMember, sourceRow } = demoClientFields(clientViewColumns.x.length);
+    if (clientViewColumns === null || datasetClientFields === undefined) return null;
+    const { group: glyphGroup, isReferenceMember, sourceRow } = datasetClientFields;
     return createFastScatterClientDataView({
       columns: clientViewColumns,
       datasetKey: 'scatter-webgpu-demo',
       asyncEvaluator: createDemoAsyncEvaluator(),
       fields: { glyphGroup, isReferenceMember, sourceRow },
     });
-  }, [clientViewColumns]);
+  }, [clientViewColumns, datasetClientFields]);
   useDisposeClientView(clientView);
   const [clientMutationError, setClientMutationError] = useState('');
   const [clientPending, setClientPending] = useState(false);
@@ -1486,28 +1212,12 @@ export function MScatterPlotRoute() {
       return null;
     }
 
-    if (!plottedDataset.isLegacyViewport) {
-      return parseFastScatterSearchViewport(
-        searchParams,
-        plottedDataset.spec,
-        defaultFastViewport,
-      );
-    }
-
-    if (urlState === null) {
-      return defaultFastViewport;
-    }
-
-    return {
-      x: urlState.viewport.x,
-      yByPlot: Object.fromEntries(
-        plottedDataset.spec.plots.map((plot, index) => [
-          plot.id,
-          getPrototypeViewportYRange(urlState.viewport, plot.yKey, index),
-        ]),
-      ),
-    };
-  }, [defaultFastViewport, plottedDataset, searchParams, urlState]);
+    return parseFastScatterSearchViewport(
+      searchParams,
+      plottedDataset.spec,
+      defaultFastViewport,
+    );
+  }, [defaultFastViewport, plottedDataset, searchParams]);
   const effectiveMode = heldMode ?? normalizeFastScatterRouteMode(urlState?.mode);
   const renderedFastViewport = transientFastViewport ?? fastViewport;
   const plotInteractionActive = isPlotInteractionGateActive(plotInteractionGate);
@@ -1537,20 +1247,19 @@ export function MScatterPlotRoute() {
   const updateUrlState = useCallback(
     (state: PrototypeSearchState) => {
       cancelPendingInteractionSearchState();
-      if (plottedDataset !== null && !plottedDataset.isLegacyViewport) {
-        writeFastScatterSearchState({
-          axis: state.axis,
-          baseParams: searchParamsRef.current,
-          mode: state.mode,
-          setSearchParams,
-          spec: plottedDataset.spec,
-          viewport: renderedFastViewport ??
-            defaultFastViewport ?? { x: state.viewport.x, yByPlot: {} },
-        });
+      if (plottedDataset === null) {
+        writeSearchState(state);
         return;
       }
-
-      writeSearchState(state);
+      writeFastScatterSearchState({
+        axis: state.axis,
+        baseParams: searchParamsRef.current,
+        mode: state.mode,
+        setSearchParams,
+        spec: plottedDataset.spec,
+        viewport: renderedFastViewport ??
+          defaultFastViewport ?? { x: state.viewport.x, yByPlot: {} },
+      });
     },
     [
       cancelPendingInteractionSearchState,
@@ -1608,20 +1317,9 @@ export function MScatterPlotRoute() {
       const nextState = {
         axis: currentUrlState.axis,
         mode: normalizeFastScatterRouteMode(currentUrlState.mode),
-        viewport: plottedDataset.isLegacyViewport
-          ? convertFastViewportToPrototypeViewport(
-              viewport,
-              plottedDataset.spec,
-              currentUrlState.viewport,
-            )
-          : currentUrlState.viewport,
+        viewport: currentUrlState.viewport,
       };
       const writeNextState = (viewportToWrite: FastScatterViewport) => {
-        if (plottedDataset.isLegacyViewport) {
-          writeSearchState(nextState);
-          return;
-        }
-
         writeFastScatterSearchState({
           axis: nextState.axis,
           baseParams: searchParamsRef.current,
@@ -1668,7 +1366,6 @@ export function MScatterPlotRoute() {
       fastViewport,
       plottedDataset,
       setSearchParams,
-      writeSearchState,
     ],
   );
 
@@ -1932,9 +1629,10 @@ export function MScatterPlotRoute() {
     if (sample.length === 0) return;
     const domain = getClientViewProjectedDomain();
     if (domain === null) return;
-    const rangeFor = (values: ArrayLike<number>) => calculateTypedArrayDomain(
-      Float64Array.from(sample, (index) => values[index] ?? Number.NaN),
-    );
+    const rangeFor = (values: ArrayLike<number>) => {
+      const found = Array.from(sample, (index) => values[index]!).filter(Number.isFinite);
+      return found.length === 0 ? { max: 0, min: 0 } : { max: Math.max(...found), min: Math.min(...found) };
+    };
     const yByPlot = { ...domain.yByPlot };
     if (clientViewNumericPlot !== null) {
       const values = projection.renderColumns.y[clientViewNumericPlot.yKey];
@@ -2142,21 +1840,13 @@ export function MScatterPlotRoute() {
     if (clientView !== null) setTransientFastViewport(resetFastViewport);
     viewportHistoryRef.current = [];
     setFocusedPlotId(null);
-    if (!plottedDataset.isLegacyViewport) {
-      writeFastScatterSearchState({
-        axis: currentUrlState.axis,
-        baseParams: searchParamsRef.current,
-        mode: normalizeFastScatterRouteMode(currentUrlState.mode),
-        setSearchParams,
-        spec: plottedDataset.spec,
-        viewport: resetFastViewport,
-      });
-      return;
-    }
-
-    writeSearchState({
-      ...currentUrlState,
-      viewport: defaultViewport,
+    writeFastScatterSearchState({
+      axis: currentUrlState.axis,
+      baseParams: searchParamsRef.current,
+      mode: normalizeFastScatterRouteMode(currentUrlState.mode),
+      setSearchParams,
+      spec: plottedDataset.spec,
+      viewport: resetFastViewport,
     });
   }, [
     cancelPendingInteractionSearchState,
@@ -2166,7 +1856,6 @@ export function MScatterPlotRoute() {
     defaultViewport,
     plottedDataset,
     setSearchParams,
-    writeSearchState,
   ]);
 
   const handlePlotInteractionHoverChange = useCallback((isHovered: boolean) => {
@@ -2281,20 +1970,6 @@ export function MScatterPlotRoute() {
       viewportHistoryRef.current = [];
       const nextParams = new URLSearchParams(searchParamsRef.current);
       nextParams.set(FAST_SCATTER_X_MODE_PARAM, nextMode);
-
-      if (nextDataset.isLegacyViewport) {
-        const nextRouteState: PrototypeSearchState = {
-          ...currentUrlState,
-          viewport: convertFastViewportToPrototypeViewport(
-            viewportToWrite,
-            nextDataset.spec,
-            currentUrlState.viewport,
-          ),
-        };
-        const serialized = serializePrototypeSearchParams(nextRouteState, nextParams);
-        setSearchParams(serialized, { replace: true });
-        return;
-      }
 
       writeFastScatterSearchState({
         axis: currentUrlState.axis,
@@ -2586,22 +2261,12 @@ export function MScatterPlotRoute() {
               <ClientSelectionMenu menu={selectionMenu}
                 onDismiss={() => setSelectionMenu(null)} onKeep={keepSelectionWithClientFilter} />
             )}
-            {capacityError !== null || datasetState.status === 'error' ? (
+            {typeof capacityError === 'string' || datasetState.status === 'error' ? (
               <div className="workspace-placeholder" role="alert">
                 <h2>{t('Scatter dataset unavailable')}</h2>
                 <p>{t.known(capacityError ?? (datasetState.status === 'error' ? datasetState.message : ''))}</p>
               </div>
-            ) : (datasetState.status === 'missing' || datasetState.status === 'generating') ? (
-              <WebgpuDatasetSetup
-                rendererBackend={rendererBackend}
-                automaticPending={autoGeneratePending}
-                datasetState={datasetState}
-                onCancel={() => datasetGenerationAbortRef.current?.abort()}
-                onGenerate={() => void generateWebgpuDataset()}
-                onSelectPointCount={selectWebgpuPointCount}
-                pointCount={webgpuPointCount ?? DEFAULT_WEBGPU_POINT_COUNT}
-              />
-            ) : requestedRenderer !== 'auto' && capacityKey !== null && capacityCheck?.key !== capacityKey ? (
+            ) : requestedRenderer !== 'auto' && capacityError === undefined ? (
               // An explicit switch waits for that renderer's size check. Auto skips
               // this, since its key changes once the renderer resolves.
               <div className="workspace-placeholder" role="status">
@@ -2832,30 +2497,12 @@ export function MScatterPlotRoute() {
             data-dataset-parse-ms={formatDiagnosticNumber(
               datasetState.status === 'loaded' ? datasetState.parseMs : undefined,
             )}
-            data-schema-encode-ms={formatDiagnosticNumber(
-              datasetState.status === 'loaded' ? datasetState.schemaEncodeMs : undefined,
-            )}
-            data-compatibility-object-materialization-ms={formatDiagnosticNumber(
-              datasetState.status === 'loaded'
-                ? datasetState.compatibilityBuildMs
-                : undefined,
-            )}
             data-dataset-load-ms={formatDiagnosticNumber(
               datasetState.status === 'loaded' ? datasetState.loadTimeMs : undefined,
             )}
             data-dataset-source-format={
               datasetState.status === 'loaded' ? datasetState.sourceFormat : 'pending'
             }
-            data-columnar-decode-ms={formatDiagnosticNumber(
-              datasetState.status === 'loaded'
-                ? datasetState.columnarDecodeMs
-                : undefined,
-            )}
-            data-columnar-bytes={formatDiagnosticInteger(
-              datasetState.status === 'loaded'
-                ? datasetState.columnarBytes
-                : undefined,
-            )}
             data-buffer-build-ms={formatDiagnosticNumber(
               datasetState.status === 'loaded'
                 ? datasetState.bufferBuildMetrics.buildMs
@@ -3103,10 +2750,8 @@ export function MScatterPlotRoute() {
               <div className="scatter-webgpu-dataset-controls">
                 <DatasetControls
                   chart="scatter"
-                  disabled={datasetState.status === 'generating'}
-                  onPointCount={selectWebgpuPointCount}
-                  onStreamKind={selectWebgpuStreamKind}
-                  pointCount={webgpuPointCount ?? DEFAULT_WEBGPU_POINT_COUNT}
+                  onChange={clearStreamSearchParams}
+                  pointCount={webgpuPointCount}
                   renderer={rendererBackend}
                   streamKind={webgpuStreamKind}
                   tableMode={tableMode}
@@ -3122,23 +2767,12 @@ export function MScatterPlotRoute() {
                         ? t('Primary table size. The multiple-table demo adds a fixed 1,000-record secondary table with shared and secondary-only columns.')
                         : webgpuStreamKind === 'function'
                           ? t('A small Vercel Function sends one genuinely chunked JSON response. The browser decodes records incrementally into typed batches without calling response.json().')
-                          : t('Streaming uses the same renderer, axes, interaction bindings, and display modes. Browser-local batches use IndexedDB or the seeded worker; static HTTP batches arrive from small binary pages.')}
+                          : t('Streaming uses the same renderer, axes, interaction bindings, and display modes. Browser-local batches come from workers; static HTTP batches arrive from small binary pages.')}
                     </p>
                     <p className="compact-note">
                       {t('Every point in view is drawn, except where others cover it completely.')}{' '}
                       {t('Rectangle and lasso selection evaluate every source record.')}
                     </p>
-                    {pagedDataset && webgpuStreamKind === null && !useHttpWebgpuDataset &&
-                        datasetState.status === 'loaded' ? (
-                      <button
-                        className="secondary-link"
-                        data-testid="scatter-webgpu-delete-dataset"
-                        onClick={() => void deleteWebgpuDataset()}
-                        type="button"
-                      >
-                        {t('Delete local dataset')}
-                      </button>
-                    ) : null}
                   </div>
                 </details>
                 {streamProgress !== null ? (
@@ -3166,7 +2800,7 @@ export function MScatterPlotRoute() {
                       ? formatCount(
                           streamProgress?.loadedCount ?? plottedDataset?.columns.x.length ?? 0,
                         )
-                      : describePendingDataset(datasetState.status))}
+                      : datasetState.status === 'error' ? 'unavailable' : 'loading')}
                   </dd>
                 </div>
                 <div>
@@ -4124,7 +3758,7 @@ export function MScatterPlotRoute() {
                   <dd>
                     {datasetState.status === 'loaded'
                       ? datasetState.sourceUrl
-                      : SCATTER_FAST_DATASET_URL}
+                      : '–'}
                   </dd>
                 </div>
                 <div>
@@ -4328,53 +3962,42 @@ export function MScatterPlotRoute() {
   );
 }
 
-async function loadWebgpuScatterDataset(
+async function loadGeneratedScatterDataset(
   startedAt: number,
-  pointCount: number,
+  rows: number,
   signal: AbortSignal,
-  source: 'http' | 'indexeddb',
+  hasSecondary: boolean,
   secondaryFixtureUrl: string | null,
 ): Promise<Omit<LoadedDatasetState, 'status'>> {
-  const primaryPromise = source === 'http'
-    ? loadPagedWebgpuScatterDataset(
-        startedAt,
-        pointCount,
-        signal,
-        undefined,
-        secondaryFixtureUrl === null,
-      )
-    : loadStoredWebgpuScatterDataset(
-        startedAt,
-        pointCount,
-        signal,
-        secondaryFixtureUrl === null,
-      );
-  if (secondaryFixtureUrl === null) {
-    return primaryPromise;
-  }
-  const primary = await primaryPromise;
-  const secondary = await loadMixedTableFastScatterDataset(
-    startedAt,
-    secondaryFixtureUrl,
-  );
-  return appendSecondaryTableToWebgpuDataset(primary, secondary);
+  const secondary = hasSecondary ? await loadSecondaryRows(secondaryFixtureUrl, signal) : [];
+  const [{ byteLength, columns, packedStyles }, clientFields] = await Promise.all([
+    loadScatterColumns(rows, secondary, signal), loadDemoClientFields(rows + secondary.length, signal),
+  ]);
+  const spec = getScatterSpec(hasSecondary);
+  const loadTimeMs = performance.now() - startedAt;
+  return {
+    adaptedDataset: { columns, hoverIndex: null, packedStyles, spec },
+    bufferBuildMetrics: { buildMs: 0, byteLength, recordCount: columns.x.length, yKeyCount: spec.plots.length },
+    clientFields,
+    fetchMs: loadTimeMs,
+    loadTimeMs,
+    parseMs: 0,
+    sourceFormat: 'generated',
+    sourceUrl: 'generated',
+    tableMetadata: { tableCount: hasSecondary ? 2 : 1, ...describeTables(rows, secondary) },
+  };
 }
 
 async function loadWebgpuStreamingDataset(
   startedAt: number,
   requestedPointCount: number,
-  kind: ScatterWebgpuDemoStreamKind,
+  kind: BenchmarkStreamKind,
   signal: AbortSignal,
+  hasSecondary: boolean,
   secondaryFixtureUrl: string | null,
 ): Promise<Omit<LoadedDatasetState, 'status'>> {
-  const fetchStartedAt = performance.now();
-  const prepare = () => prepareScatterWebgpuDemoStream({
-    kind,
-    pointCount: requestedPointCount,
-    ...(secondaryFixtureUrl === null ? {} : { secondaryFixtureUrl }),
-    signal,
-  });
-  const prepared = await prepare();
+  const secondary = hasSecondary ? await loadSecondaryRows(secondaryFixtureUrl, signal) : [];
+  const { firstBatch, rows, source: openedSource, url } = await openScatterStream({ kind, rows: requestedPointCount, secondary, signal });
   const unknownDomain = isDemoTestControlEnabled(new URLSearchParams(window.location.search), '__e2eStreamUnknownDomain');
   const batchColumns = (input: FastScatterPointColumns): FastScatterPointColumns => {
     if (!unknownDomain) return input;
@@ -4396,22 +4019,16 @@ async function loadWebgpuStreamingDataset(
       ]),
     ) } as FastScatterPointColumns;
   };
-  // A renderer switch creates a new plot that streams again from the first
-  // batch. The prepared stream is single-use, so later plots prepare a new one.
-  let initialClaimed = false;
-  const source: FastScatterWebgpuStreamSource = {
-    ...prepared.source,
-    ...(unknownDomain ? { domain: undefined } : {}),
+  const source: FastScatterWebgpuStreamSource = unknownDomain ? {
+    ...openedSource,
     batches: { async *[Symbol.asyncIterator]() {
-      const batches = initialClaimed ? (await prepare()).source.batches : prepared.source.batches;
-      initialClaimed = true;
-      for await (const batch of batches) {
-        yield unknownDomain ? { ...batch, columns: batchColumns(batch.columns) } : batch;
-      }
+      for await (const batch of openedSource.batches) yield { ...batch, columns: batchColumns(batch.columns) };
     } },
-  };
-  const columns = batchColumns(prepared.firstBatch.columns) as FastScatterDisplayColumns;
-  const packedStyleBytes = prepared.firstBatch.packedStyles?.byteLength ?? 0;
+    domain: undefined,
+  } : openedSource;
+  const columns = batchColumns(firstBatch.columns) as FastScatterDisplayColumns;
+  const loadTimeMs = performance.now() - startedAt;
+  const packedStyleBytes = firstBatch.packedStyles?.byteLength ?? 0;
   const byteLength = columns.x.byteLength + Object.values(columns.y).reduce(
     (total, values) => total + values.byteLength,
     0,
@@ -4421,35 +4038,23 @@ async function loadWebgpuStreamingDataset(
       columns,
       domain: source.domain,
       hoverIndex: null,
-      isLegacyViewport: false,
-      spec: prepared.source.spec,
+      spec: source.spec,
     },
     bufferBuildMetrics: {
       buildMs: 0,
       byteLength,
       recordCount: columns.x.length,
-      yKeyCount: prepared.source.spec.plots.length,
+      yKeyCount: source.spec.plots.length,
     },
-    columnarBytes: kind === 'http' ? byteLength : 0,
-    columnarDecodeMs: 0,
-    dataset: createSchemaMetadataScatterDataset({
-      columns: columns as FastScatterEncodedSchemaColumns,
-      spec: prepared.source.spec,
-    }),
-    fetchMs: performance.now() - fetchStartedAt,
-    loadTimeMs: performance.now() - startedAt,
+    fetchMs: loadTimeMs,
+    loadTimeMs,
     parseMs: 0,
-    schemaEncodeMs: 0,
     sourceFormat: kind === 'function'
       ? 'server-function-webgpu-stream'
       : kind === 'http' ? 'http-webgpu-stream' : 'local-webgpu-stream',
-    sourceUrl: prepared.sourceUrl,
+    sourceUrl: url,
     streaming: { kind, source },
-    tableMetadata: {
-      tableCount: prepared.tableNames.length,
-      tableNames: prepared.tableNames,
-      tableRecordCounts: prepared.tableRecordCounts,
-    },
+    tableMetadata: { tableCount: hasSecondary ? 2 : 1, ...describeTables(rows, secondary) },
   };
 }
 
@@ -4809,28 +4414,6 @@ function parseMetricDetail(detail: string | undefined): Record<string, unknown> 
   }
 }
 
-function convertFastViewportToPrototypeViewport(
-  viewport: FastScatterViewport,
-  spec: FastScatterPlotSpec,
-  fallback: ViewportState,
-): ViewportState {
-  const nextViewport: ViewportState = {
-    ...fallback,
-    x: viewport.x,
-  };
-
-  for (let index = 0; index < spec.plots.length; index += 1) {
-    const plot = spec.plots[index]!;
-    const yRange = viewport.yByPlot[plot.id];
-    const yKey = getPrototypeViewportYKey(plot.yKey, index);
-
-    if (yRange !== undefined) {
-      nextViewport[yKey] = yRange;
-    }
-  }
-
-  return nextViewport;
-}
 
 function parseFastScatterSearchViewport(
   params: URLSearchParams,
@@ -5375,6 +4958,13 @@ function formatViewportParamNumber(value: number): string {
   return Number.isFinite(value) ? String(value) : '0';
 }
 
+/** A stream always shows the time, and all of it. */
+function clearStreamSearchParams(params: URLSearchParams): void {
+  params.delete(FAST_SCATTER_X_AXIS_PARAM);
+  params.set(FAST_SCATTER_X_MODE_PARAM, DEFAULT_FAST_SCATTER_X_MODE);
+  clearFastScatterViewportSearchParams(params);
+}
+
 function clearFastScatterViewportSearchParams(params: URLSearchParams): void {
   params.delete('xMin');
   params.delete('xMax');
@@ -5387,13 +4977,6 @@ function clearFastScatterViewportSearchParams(params: URLSearchParams): void {
   }
 }
 
-function getPrototypeViewportYRange(
-  viewport: ViewportState,
-  yKey: string,
-  plotIndex: number,
-): FastScatterRange {
-  return viewport[getPrototypeViewportYKey(yKey, plotIndex)];
-}
 
 function createPrototypeViewportFromFastScatterViewport(
   viewport: FastScatterViewport,
@@ -5416,209 +4999,46 @@ function createPrototypeViewportFromFastScatterViewport(
   } as ViewportState;
 }
 
-function getPrototypeViewportYKey(
-  yKey: string,
-  plotIndex: number,
-): ScatterYAttribute {
-  return isScatterYAttribute(yKey)
-    ? yKey
-    : SCATTER_Y_ATTRIBUTES[Math.min(plotIndex, SCATTER_Y_ATTRIBUTES.length - 1)]!;
-}
-
-async function loadLegacyFastScatterDataset(
+/** The rows of a file that a test opens. */
+async function loadScatterFixture(
   startedAt: number,
+  source: ScatterFastSchemaUrls | string,
+  signal: AbortSignal,
 ): Promise<Omit<LoadedDatasetState, 'status'>> {
-  const { dataset, metrics } = await loadScatterDatasetWithMetrics(SAMPLE_DATASET_URL);
-  const adaptedDataset = adaptScatterDatasetForFastScatter(dataset);
-  const columns = attachSingleTableIdentityToFastScatterColumns(adaptedDataset.columns);
-
+  const isMixed = typeof source === 'string';
+  const { columns, decodeMs, fetchMs, parseMs, spec } = isMixed
+    ? await loadMixedTableFixture(source) : await loadScatterFastFixture(source);
+  const count = columns.x.length;
+  const arrays = [
+    columns.x, ...Object.values(columns.y), columns.color, columns.opacity, columns.size, columns.rotationDegrees,
+    columns.rotationRadians, columns.shape, columns.sourceIndex,
+  ];
+  const tableRecordCounts: Record<string, number> = {};
+  for (const table of columns.tableBySourceIndex) tableRecordCounts[table] = (tableRecordCounts[table] ?? 0) + 1;
+  const tableNames = Object.keys(tableRecordCounts);
   return {
-    adaptedDataset: {
-      ...adaptedDataset,
-      columns,
-      isLegacyViewport: true,
-    },
-    bufferBuildMetrics: adaptedDataset.columns.metrics,
-    dataset,
-    fetchMs: metrics.fetchMs,
-    loadTimeMs: performance.now() - startedAt,
-    parseMs: metrics.parseMs,
-    sourceFormat: 'legacy-json-records',
-    sourceUrl: SAMPLE_DATASET_URL,
-    tableMetadata: createSingleTableMetadata(columns.x.length),
-  };
-}
-
-async function loadSchemaFastScatterDataset(
-  startedAt: number,
-  datasetUrl: string,
-  schemaUrl: string,
-): Promise<Omit<LoadedDatasetState, 'status'>> {
-  const columnar =
-    datasetUrl === SCATTER_FAST_DATASET_URL && schemaUrl === SCATTER_FAST_SCHEMA_URL
-      ? await loadColumnarFastScatterDataset(startedAt, schemaUrl).catch(() => null)
-      : null;
-  if (columnar !== null) {
-    return columnar;
-  }
-
-  const fetchStartedAt = performance.now();
-  const [datasetResponse, schemaResponse] = await Promise.all([
-    fetchDemoSample(datasetUrl, { headers: { Accept: 'application/json' } }),
-    fetch(schemaUrl, { headers: { Accept: 'application/json' } }),
-  ]);
-  const fetchMs = performance.now() - fetchStartedAt;
-
-  if (!datasetResponse.ok || !schemaResponse.ok) {
-    const mixedTableDataset = await loadMixedTableFastScatterDataset(
-      startedAt,
-      MIXED_TABLE_FIXTURE_URL,
-    ).catch(() => null);
-    if (mixedTableDataset !== null) {
-      return mixedTableDataset;
-    }
-
-    throw new Error(
-      `m-scatter schema dataset not found. Generate it with: pnpm generate:data -- --kind scatter-fast --count 1000000 --seed 1`,
-    );
-  }
-
-  const parseStartedAt = performance.now();
-  const [datasetPayload, schema] = (await Promise.all([
-    datasetResponse.json(),
-    schemaResponse.json(),
-  ])) as [{ records?: unknown }, FastScatterDatasetSchema];
-  const parseMs = performance.now() - parseStartedAt;
-
-  if (!Array.isArray(datasetPayload.records)) {
-    throw new Error('m-scatter schema dataset must include records.');
-  }
-
-  const encodeStartedAt = performance.now();
-  const encoded = encodeFastScatterSchemaRows(
-    datasetPayload.records as readonly Readonly<Record<string, unknown>>[],
-    schema,
-  );
-  const columns = attachSingleTableIdentityToFastScatterColumns(encoded.columns);
-  const buildMs = performance.now() - encodeStartedAt;
-  const compatibilityStartedAt = performance.now();
-  const dataset = createSchemaMetadataScatterDataset(encoded);
-  const compatibilityBuildMs = performance.now() - compatibilityStartedAt;
-  const byteLength =
-    columns.x.byteLength +
-    Object.values(columns.y).reduce((sum, column) => sum + column.byteLength, 0) +
-    (columns.color?.byteLength ?? 0) +
-    (columns.opacity?.byteLength ?? 0) +
-    (columns.size?.byteLength ?? 0) +
-    (columns.rotationDegrees?.byteLength ?? 0) +
-    (columns.rotationRadians?.byteLength ?? 0) +
-    (columns.shape?.byteLength ?? 0) +
-    columns.sourceIndex.byteLength;
-
-  return {
-    adaptedDataset: {
-      columns,
-      isLegacyViewport: false,
-      spec: encoded.spec,
-    },
+    adaptedDataset: { columns, spec },
     bufferBuildMetrics: {
-      buildMs,
-      byteLength,
-      recordCount: columns.x.length,
+      buildMs: decodeMs,
+      byteLength: arrays.reduce((sum, values) => sum + (values?.byteLength ?? 0), 0),
+      recordCount: count,
       yKeyCount: Object.keys(columns.y).length,
     },
-    compatibilityBuildMs,
-    dataset,
+    clientFields: await loadDemoClientFields(count, signal),
     fetchMs,
     loadTimeMs: performance.now() - startedAt,
     parseMs,
-    schemaEncodeMs: buildMs,
-    sourceFormat: 'json-records',
-    sourceUrl: datasetUrl,
-    tableMetadata: createSingleTableMetadata(columns.x.length),
+    sourceFormat: isMixed ? 'mixed-table-json' : 'json-records',
+    sourceUrl: isMixed ? source : source.datasetUrl,
+    tableMetadata: { tableCount: tableNames.length, tableNames, tableRecordCounts },
   };
 }
 
-async function loadMixedTableFastScatterDataset(
-  startedAt: number,
-  fixtureUrl: string,
-): Promise<Omit<LoadedDatasetState, 'status'>> {
-  const fetchStartedAt = performance.now();
-  const response = await fetchDemoSample(fixtureUrl, {
-    headers: { Accept: 'application/json' },
-  });
-  const fetchMs = performance.now() - fetchStartedAt;
-
-  if (!response.ok) {
-    throw new Error('Mixed-table fixture not available.');
-  }
-
-  const parseStartedAt = performance.now();
-  const payload: unknown = await response.json();
-  const parseMs = performance.now() - parseStartedAt;
-
-  if (!isMixedTableFixturePayload(payload)) {
-    throw new Error('Mixed-table fixture payload is invalid.');
-  }
-
-  const encodeStartedAt = performance.now();
-  const adaptedDataset = adaptMixedTablesForFastScatter(payload);
-  const buildMs = performance.now() - encodeStartedAt;
-  const compatibilityStartedAt = performance.now();
-  const dataset = createSchemaMetadataScatterDataset({
-    columns: adaptedDataset.columns,
-    spec: adaptedDataset.spec,
-  });
-  const compatibilityBuildMs = performance.now() - compatibilityStartedAt;
-  const byteLength =
-    adaptedDataset.columns.x.byteLength +
-    Object.values(adaptedDataset.columns.y).reduce(
-      (sum, column) => sum + column.byteLength,
-      0,
-    ) +
-    (adaptedDataset.columns.color?.byteLength ?? 0) +
-    (adaptedDataset.columns.opacity?.byteLength ?? 0) +
-    (adaptedDataset.columns.size?.byteLength ?? 0) +
-    (adaptedDataset.columns.rotationDegrees?.byteLength ?? 0) +
-    (adaptedDataset.columns.rotationRadians?.byteLength ?? 0) +
-    (adaptedDataset.columns.shape?.byteLength ?? 0) +
-    adaptedDataset.columns.sourceIndex.byteLength;
-
-  return {
-    adaptedDataset: {
-      columns: adaptedDataset.columns,
-      isLegacyViewport: false,
-      spec: adaptedDataset.spec,
-    },
-    bufferBuildMetrics: {
-      buildMs,
-      byteLength,
-      recordCount: adaptedDataset.columns.x.length,
-      yKeyCount: Object.keys(adaptedDataset.columns.y).length,
-    },
-    compatibilityBuildMs,
-    dataset,
-    fetchMs,
-    loadTimeMs: performance.now() - startedAt,
-    parseMs,
-    schemaEncodeMs: buildMs,
-    sourceFormat: 'mixed-table-json',
-    sourceUrl: fixtureUrl,
-    tableMetadata: {
-      tableCount: adaptedDataset.metadata.tableNames.length,
-      tableNames: adaptedDataset.metadata.tableNames,
-      tableRecordCounts: adaptedDataset.metadata.tableRecordCounts,
-    },
-  };
-}
-
-function isMixedTableFixturePayload(payload: unknown): payload is MixedTableFixture {
-  return (
-    typeof payload === 'object' &&
-    payload !== null &&
-    Array.isArray((payload as { tables?: unknown }).tables) &&
-    typeof (payload as { metadata?: { count?: unknown } }).metadata?.count === 'number'
-  );
+async function loadMixedTableFixture(url: string) {
+  const { fetchMs, fixture, parseMs } = await loadFastPlotMixedTableFixture(url);
+  const startedAt = performance.now();
+  const { columns, spec } = adaptMixedTablesForFastScatter(fixture);
+  return { columns, decodeMs: performance.now() - startedAt, fetchMs, parseMs, spec };
 }
 
 function formatScatterTableRecordCounts(
@@ -5628,373 +5048,6 @@ function formatScatterTableRecordCounts(
   return entries.length === 0
     ? 'none'
     : entries.map(([name, count]) => `${name}:${count}`).join(',');
-}
-
-function attachSingleTableIdentityToFastScatterColumns<
-  TColumns extends FastScatterDisplayColumns,
->(columns: TColumns): TColumns {
-  const tableName = MIXED_TABLE_NAMES[0];
-
-  return {
-    ...columns,
-    recordIdentityBySourceIndex: createLazySingleTableRecordIdentityArray(
-      columns.ids,
-      tableName,
-    ),
-    tableBySourceIndex: createLazySingleValueArray(columns.ids.length, tableName),
-  };
-}
-
-function createSingleTableMetadata(recordCount: number): FastScatterRouteTableMetadata {
-  const tableName = MIXED_TABLE_NAMES[0];
-  return {
-    tableCount: 1,
-    tableNames: [tableName],
-    tableRecordCounts: { [tableName]: recordCount },
-  };
-}
-
-interface ScatterFastColumnarManifest {
-  binary: string;
-  columns: Record<string, ScatterFastColumnarColumn>;
-  count: number;
-  domains: Record<string, { max: number; min: number }>;
-  idPrefix: string;
-  idWidth: number;
-  timestampOriginNs: string;
-  version: 1;
-}
-
-interface ScatterFastColumnarColumn {
-  byteLength: number;
-  byteOffset: number;
-  length: number;
-  type: string;
-}
-
-async function loadColumnarFastScatterDataset(
-  startedAt: number,
-  schemaUrl: string,
-): Promise<Omit<LoadedDatasetState, 'status'>> {
-  const fetchStartedAt = performance.now();
-  const [manifestResponse, schemaResponse] = await Promise.all([
-    fetch(SCATTER_FAST_COLUMNAR_URL, { headers: { Accept: 'application/json' } }),
-    fetch(schemaUrl, { headers: { Accept: 'application/json' } }),
-  ]);
-  if (!manifestResponse.ok || !schemaResponse.ok) {
-    throw new Error('m-scatter columnar dataset is not available.');
-  }
-
-  const parseStartedAt = performance.now();
-  const [manifest, schema] = (await Promise.all([
-    manifestResponse.json(),
-    schemaResponse.json(),
-  ])) as [ScatterFastColumnarManifest, FastScatterDatasetSchema];
-  const parseMs = performance.now() - parseStartedAt;
-  const binaryUrl = new URL(manifest.binary, manifestResponse.url).toString();
-  const binaryResponse = await fetchDemoSample(binaryUrl, {
-    headers: { Accept: 'application/octet-stream' },
-  });
-  if (!binaryResponse.ok) {
-    throw new Error('m-scatter columnar binary payload is not available.');
-  }
-  const binaryBuffer = await binaryResponse.arrayBuffer();
-  const fetchMs = performance.now() - fetchStartedAt;
-
-  const decodeStartedAt = performance.now();
-  const encoded = decodeScatterFastColumnarManifest(manifest, schema, binaryBuffer);
-  const columns = attachSingleTableIdentityToFastScatterColumns(encoded.columns);
-  const buildMs = performance.now() - decodeStartedAt;
-  const compatibilityStartedAt = performance.now();
-  const dataset = createSchemaMetadataScatterDataset({ columns, spec: encoded.spec });
-  const compatibilityBuildMs = performance.now() - compatibilityStartedAt;
-
-  return {
-    adaptedDataset: {
-      columns,
-      isLegacyViewport: false,
-      spec: encoded.spec,
-    },
-    bufferBuildMetrics: {
-      buildMs,
-      byteLength: binaryBuffer.byteLength,
-      recordCount: columns.x.length,
-      yKeyCount: Object.keys(columns.y).length,
-    },
-    columnarBytes: binaryBuffer.byteLength,
-    columnarDecodeMs: buildMs,
-    compatibilityBuildMs,
-    dataset,
-    fetchMs,
-    loadTimeMs: performance.now() - startedAt,
-    parseMs,
-    schemaEncodeMs: 0,
-    sourceFormat: 'columnar-binary',
-    sourceUrl: SCATTER_FAST_COLUMNAR_URL,
-    tableMetadata: createSingleTableMetadata(columns.x.length),
-  };
-}
-
-function decodeScatterFastColumnarManifest(
-  manifest: ScatterFastColumnarManifest,
-  schema: FastScatterDatasetSchema,
-  binaryBuffer: ArrayBuffer,
-): FastScatterEncodeSchemaResult {
-  if (manifest.version !== 1) {
-    throw new Error(`Unsupported scatter-fast columnar version ${manifest.version}.`);
-  }
-
-  const timestampNs = readColumnarArray<BigInt64Array>(
-    manifest,
-    binaryBuffer,
-    'timestampNs',
-    'BigInt64Array',
-    BigInt64Array,
-  );
-  const ids = createLazyIdArray(manifest.idPrefix, manifest.idWidth, manifest.count);
-  const axisByColumn = createColumnarAxisMap(manifest, schema, timestampNs);
-  const columns: FastScatterEncodedSchemaColumns = {
-    axisByColumn,
-    color: readColumnarArray(manifest, binaryBuffer, 'color', 'Uint8Array', Uint8Array),
-    colorFormat: 'rgba8',
-    ids,
-    opacity: readColumnarArray(
-      manifest,
-      binaryBuffer,
-      'opacity',
-      'Float32Array',
-      Float32Array,
-    ),
-    rotation: readColumnarArray(
-      manifest,
-      binaryBuffer,
-      'rotationRadians',
-      'Float32Array',
-      Float32Array,
-    ),
-    rotationDegrees: readColumnarArray(
-      manifest,
-      binaryBuffer,
-      'rotationDegrees',
-      'Float32Array',
-      Float32Array,
-    ),
-    rotationRadians: readColumnarArray(
-      manifest,
-      binaryBuffer,
-      'rotationRadians',
-      'Float32Array',
-      Float32Array,
-    ),
-    shape: readColumnarArray(manifest, binaryBuffer, 'shape', 'Uint8Array', Uint8Array),
-    size: readColumnarArray(manifest, binaryBuffer, 'size', 'Float32Array', Float32Array),
-    sourceIndex: readColumnarArray(
-      manifest,
-      binaryBuffer,
-      'sourceIndex',
-      'Uint32Array',
-      Uint32Array,
-    ),
-    x: readColumnarArray(manifest, binaryBuffer, 'x', 'Float64Array', Float64Array),
-    xKey: schema.x.column,
-    y: {
-      accepted: readColumnarArray(
-        manifest,
-        binaryBuffer,
-        'accepted',
-        'Float64Array',
-        Float64Array,
-      ),
-      phase: readColumnarArray(manifest, binaryBuffer, 'phase', 'Float64Array', Float64Array),
-      signalValue: readColumnarArray(
-        manifest,
-        binaryBuffer,
-        'signalValue',
-        'Float64Array',
-        Float64Array,
-      ),
-    },
-  };
-
-  return {
-    columns,
-    spec: {
-      xLabel: createColumnarAxisTitle(requireColumnarSchemaColumn(schema, schema.x.column), schema.x.title),
-      plots: schema.plots.map((plot) => {
-        const column = requireColumnarSchemaColumn(schema, plot.y.column);
-
-        return {
-          id: plot.id,
-          label: plot.label ?? createColumnarAxisTitle(column, plot.y.title),
-          yKey: plot.y.column,
-        };
-      }),
-    },
-  };
-}
-
-function readColumnarArray<TArray extends ArrayBufferView>(
-  manifest: ScatterFastColumnarManifest,
-  buffer: ArrayBuffer,
-  name: string,
-  expectedType: string,
-  constructor: {
-    new (buffer: ArrayBuffer, byteOffset: number, length: number): TArray;
-  },
-): TArray {
-  const column = manifest.columns[name];
-  if (column === undefined || column.type !== expectedType) {
-    throw new Error(`m-scatter columnar column "${name}" is missing or invalid.`);
-  }
-
-  return new constructor(buffer, column.byteOffset, column.length);
-}
-
-function createColumnarAxisMap(
-  manifest: ScatterFastColumnarManifest,
-  schema: FastScatterDatasetSchema,
-  timestampNs: BigInt64Array,
-): Readonly<Record<string, FastScatterEncodedAxis>> {
-  const axisByColumn: Record<string, FastScatterEncodedAxis> = {};
-  for (const column of schema.columns) {
-    if (column.role !== 'x' && column.role !== 'y') {
-      continue;
-    }
-
-    const domain = manifest.domains[column.key] ?? { min: 0, max: 0 };
-    if (column.axisType === 'datetime-ns') {
-      axisByColumn[column.key] = {
-        columnKey: column.key,
-        datetimeOriginNs: manifest.timestampOriginNs,
-        datetimeOriginNsBigInt: BigInt(manifest.timestampOriginNs),
-        domain,
-        epochNsValues: createLazyBigIntStringArray(timestampNs),
-        kind: 'datetime-ns',
-        parameterName: column.parameterName ?? column.key,
-        ...(column.source === undefined ? {} : { source: column.source }),
-        title: createColumnarAxisTitle(column),
-        unit: column.unit,
-      };
-    } else if (column.axisType === 'categorical' || column.axisType === 'boolean') {
-      axisByColumn[column.key] = {
-        categories: (column.categories ?? []).map((category, index) => ({
-          encoded: category.order ?? index,
-          label: category.label ?? String(category.value),
-          value: String(category.value),
-        })),
-        columnKey: column.key,
-        domain,
-        kind: column.axisType,
-        parameterName: column.parameterName ?? column.key,
-        ...(column.source === undefined ? {} : { source: column.source }),
-        title: createColumnarAxisTitle(column),
-        unit: column.unit,
-      };
-    } else {
-      axisByColumn[column.key] = {
-        columnKey: column.key,
-        domain,
-        kind: 'numeric',
-        parameterName: column.parameterName ?? column.key,
-        ...(column.source === undefined ? {} : { source: column.source }),
-        title: createColumnarAxisTitle(column),
-        unit: column.unit,
-      };
-    }
-  }
-
-  return axisByColumn;
-}
-
-function createLazyIdArray(
-  prefix: string,
-  width: number,
-  count: number,
-): readonly string[] {
-  return new Proxy({ length: count }, {
-    get(target, property) {
-      if (property === 'length') {
-        return target.length;
-      }
-      if (typeof property === 'string' && /^\d+$/u.test(property)) {
-        const index = Number(property);
-        return index < target.length ? `${prefix}${String(index).padStart(width, '0')}` : undefined;
-      }
-
-      return undefined;
-    },
-  }) as unknown as readonly string[];
-}
-
-function createLazyBigIntStringArray(values: BigInt64Array): readonly string[] {
-  return new Proxy({ length: values.length }, {
-    get(target, property) {
-      if (property === 'length') {
-        return target.length;
-      }
-      if (typeof property === 'string' && /^\d+$/u.test(property)) {
-        const index = Number(property);
-        return index < values.length ? values[index]?.toString() : undefined;
-      }
-
-      return undefined;
-    },
-  }) as unknown as readonly string[];
-}
-
-function requireColumnarSchemaColumn(
-  schema: FastScatterDatasetSchema,
-  key: string,
-): FastScatterDatasetSchema['columns'][number] {
-  const column = schema.columns.find((candidate) => candidate.key === key);
-  if (column === undefined) {
-    throw new Error(`m-scatter columnar schema column "${key}" is missing.`);
-  }
-
-  return column;
-}
-
-function createColumnarAxisTitle(
-  column: FastScatterDatasetSchema['columns'][number],
-  override?: string,
-): string {
-  const base = override ?? column.title ?? column.parameterName ?? column.key;
-
-  return column.unit === undefined ? base : `${base} (${column.unit})`;
-}
-
-function createSchemaMetadataScatterDataset(
-  encoded: FastScatterEncodeSchemaResult,
-): ScatterDataset {
-  return {
-    metadata: {
-      attributes: {
-        category: 'category',
-        color: 'color',
-        id: 'id',
-        opacity: 'opacity',
-        rotation: 'rotation',
-        shape: 'shape',
-        size: 'size',
-        styleGroup: 'styleGroup',
-        x: 'x',
-        y: ['a', 'b', 'c'],
-      },
-      categories: ['core'],
-      count: encoded.columns.x.length,
-      createdAt: new Date(0).toISOString(),
-      seed: 0,
-      styleGroups: ['default'],
-      styles: {
-        color: { attribute: 'color', format: '#RRGGBB' },
-        opacity: { attribute: 'opacity', max: 1, min: 0 },
-        rotation: { attribute: 'rotation', max: 360, min: 0, nullable: true, unit: 'deg' },
-        shape: { attribute: 'shape', values: ['circle', 'rectangle', 'triangle', 'pin', 'arrow'] },
-        size: { attribute: 'size', max: 8, min: 1, unit: 'px' },
-      },
-    },
-    records: [],
-  };
 }
 
 function ClientSelectionMenu({ menu, onDismiss, onKeep }: {
@@ -6046,913 +5099,16 @@ function ClientSelectionMenu({ menu, onDismiss, onKeep }: {
   </div>;
 }
 
-const DEFAULT_WEBGPU_POINT_COUNT = 1_000_000;
-const MAX_WEBGPU_DEMO_POINT_COUNT = 25_000_000;
-const WEBGPU_POINT_COUNT_PARAM = 'points';
 const WEBGPU_DATA_SOURCE_PARAM = 'webgpuData';
-const SCATTER_WEBGPU_10M_MANIFEST_URL = '/data/scatter-webgpu-10m.json';
-const SCATTER_WEBGPU_25M_MANIFEST_URL = '/data/scatter-webgpu-25m.json';
-const WEBGPU_STYLE_PREFETCH_PAGES = 4;
-
-function webgpuManifestUrl(pointCount: number): string {
-  return pointCount > 10_000_000
-    ? SCATTER_WEBGPU_25M_MANIFEST_URL
-    : SCATTER_WEBGPU_10M_MANIFEST_URL;
-}
-
-class PagedWebgpuDatasetUnavailableError extends Error {}
-class LocalWebgpuDatasetUnavailableError extends Error {}
-
-interface ScatterWebgpuPageSource {
-  loadCoordinatePage: (
-    page: ScatterWebgpuPagedManifestPage,
-    pageIndex: number,
-    signal: AbortSignal,
-  ) => Promise<ArrayBuffer>;
-  loadStylePage: (
-    page: ScatterWebgpuPagedManifestPage,
-    pageIndex: number,
-    signal: AbortSignal,
-  ) => Promise<ArrayBuffer>;
-  manifest: ScatterWebgpuPagedManifest;
-  schema: FastScatterDatasetSchema;
-  sourceFormat: 'indexeddb-webgpu-binary' | 'paged-webgpu-binary';
-  sourceUrl: string;
-}
-
-async function loadStoredWebgpuScatterDataset(
-  startedAt: number,
-  requestedPointCount: number,
-  signal: AbortSignal,
-  buildHoverIndex = true,
-): Promise<Omit<LoadedDatasetState, 'status'>> {
-  const stored = await getStoredScatterWebgpuDataset(requestedPointCount);
-  if (stored === null) {
-    throw new LocalWebgpuDatasetUnavailableError(
-      'Generate this WebGPU dataset in the browser before loading it.',
-    );
-  }
-  const loadPage = (
-    kind: 'coordinates' | 'styles',
-    _page: ScatterWebgpuPagedManifestPage,
-    pageIndex: number,
-    pageSignal: AbortSignal,
-  ) => {
-    throwIfAborted(pageSignal);
-    return readStoredScatterWebgpuPage(stored.datasetId, kind, pageIndex);
-  };
-  return loadPagedWebgpuScatterDataset(
-    startedAt,
-    requestedPointCount,
-    signal,
-    {
-      loadCoordinatePage: (page, pageIndex, pageSignal) =>
-        loadPage('coordinates', page, pageIndex, pageSignal),
-      loadStylePage: (page, pageIndex, pageSignal) =>
-        loadPage('styles', page, pageIndex, pageSignal),
-      manifest: stored.manifest,
-      schema: SCATTER_WEBGPU_SCHEMA,
-      sourceFormat: 'indexeddb-webgpu-binary',
-      sourceUrl: `indexeddb://${stored.datasetId}`,
-    },
-    buildHoverIndex,
-  );
-}
-
-async function loadPagedWebgpuScatterDataset(
-  startedAt: number,
-  requestedPointCount: number,
-  signal: AbortSignal,
-  providedSource?: ScatterWebgpuPageSource,
-  buildHoverIndex = true,
-): Promise<Omit<LoadedDatasetState, 'status'>> {
-  const fetchStartedAt = performance.now();
-  throwIfAborted(signal);
-  let source = providedSource;
-  if (source === undefined) {
-    const manifestUrl = webgpuManifestUrl(requestedPointCount);
-    const [manifestResponse, schemaResponse] = await Promise.all([
-      fetch(manifestUrl, { signal }),
-      fetch(SCATTER_FAST_SCHEMA_URL, { signal }),
-    ]);
-    if (!manifestResponse.ok || !schemaResponse.ok) {
-      throw new PagedWebgpuDatasetUnavailableError(
-        'The diagnostic HTTP WebGPU dataset is not available.',
-      );
-    }
-    const [manifest, schema] = (await Promise.all([
-      manifestResponse.json(),
-      schemaResponse.json(),
-    ])) as [ScatterWebgpuPagedManifest, FastScatterDatasetSchema];
-    source = {
-      loadCoordinatePage: async (page, _pageIndex, pageSignal) => {
-        const response = await fetch(new URL(page.binary, manifestResponse.url), {
-          signal: pageSignal,
-        });
-        if (!response.ok) {
-          throw new Error(`WebGPU scatter page ${page.binary} is unavailable.`);
-        }
-        return response.arrayBuffer();
-      },
-      loadStylePage: async (page, _pageIndex, pageSignal) => {
-        const response = await fetch(new URL(page.styleBinary, manifestResponse.url), {
-          signal: pageSignal,
-        });
-        if (!response.ok) {
-          throw new Error(`WebGPU scatter style page ${page.styleBinary} is unavailable.`);
-        }
-        return response.arrayBuffer();
-      },
-      manifest,
-      schema,
-      sourceFormat: 'paged-webgpu-binary',
-      sourceUrl: manifestUrl,
-    };
-  }
-  const { manifest, schema } = source;
-  throwIfAborted(signal);
-  if (
-    (manifest.version !== 2 && manifest.version !== 3 &&
-      manifest.version !== 4 && manifest.version !== 5 && manifest.version !== 6 &&
-      manifest.version !== 7) ||
-    manifest.format !== 'm-scatter-webgpu-paged' ||
-    !Number.isSafeInteger(manifest.count) || !Array.isArray(manifest.pages)
-  ) {
-    throw new Error('The paged WebGPU scatter manifest is invalid.');
-  }
-  const pointCount = Math.min(requestedPointCount, manifest.count);
-  if (pointCount !== requestedPointCount) {
-    throw new Error(
-      `Paged WebGPU dataset contains ${manifest.count} points, but ${requestedPointCount} were requested.`,
-    );
-  }
-  throwIfAborted(signal);
-  const scaledX = manifest.version >= 4;
-  const generatedX = manifest.xStorage === 'generated-overlap-index';
-  const x = generatedX
-    ? createGeneratedOverlapXColumn(pointCount)
-    : scaledX
-      ? new Uint32Array(pointCount)
-      : new Float64Array(pointCount);
-  const phase = new Uint8Array(pointCount);
-  const accepted = new Uint8Array(pointCount);
-  const compactSignal = manifest.version >= 5;
-  const signalValue = compactSignal
-    ? new Uint16Array(pointCount)
-    : new Float32Array(pointCount);
-  let binaryBytes = 0;
-
-  const coordinatePages = manifest.pages.filter((page) => page.startIndex < pointCount);
-  await runBoundedTasks(coordinatePages, 4, async (page) => {
-    throwIfAborted(signal);
-    const pageIndex = manifest.pages.indexOf(page);
-    const buffer = await source.loadCoordinatePage(page, pageIndex, signal);
-    binaryBytes += buffer.byteLength;
-    const copyCount = Math.min(page.count, pointCount - page.startIndex);
-    if (!generatedX && scaledX) {
-      copyPagedWebgpuColumn(
-        x as Uint32Array, page, buffer, 'x', 'Uint32Array', Uint32Array, copyCount,
-      );
-    } else if (!generatedX) {
-      copyPagedWebgpuColumn(
-        x as Float64Array, page, buffer, 'x', 'Float64Array', Float64Array, copyCount,
-      );
-    }
-    copyPagedWebgpuColumn(phase, page, buffer, 'phase', 'Uint8Array', Uint8Array, copyCount);
-    copyPagedWebgpuColumn(accepted, page, buffer, 'accepted', 'Uint8Array', Uint8Array, copyCount);
-    if (compactSignal) {
-      copyPagedWebgpuColumn(
-        signalValue as Uint16Array,
-        page,
-        buffer,
-        'signalValue',
-        'Uint16Array',
-        Uint16Array,
-        copyCount,
-      );
-    } else {
-      copyPagedWebgpuColumn(
-        signalValue as Float32Array,
-        page,
-        buffer,
-        'signalValue',
-        'Float32Array',
-        Float32Array,
-        copyCount,
-      );
-    }
-    await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-  });
-  const fetchMs = performance.now() - fetchStartedAt;
-  const ids = createLazyIdArray(manifest.idPrefix, manifest.idWidth, pointCount);
-  const y = { accepted, phase, signalValue };
-  const runtimeManifest = pointCount === manifest.count
-    ? manifest
-    : {
-        ...manifest,
-        domains: {
-          ...manifest.domains,
-          signalValue: calculateTypedArrayDomain(signalValue),
-          timestampNs: calculateTypedArrayDomain(x),
-        },
-      };
-  const axisByColumn = createPagedWebgpuAxisMap(runtimeManifest, schema, x);
-  const columns = {
-    axisByColumn,
-    ids,
-    x,
-    xKey: schema.x.column,
-    y,
-  } as FastScatterDisplayColumns;
-  const spec: FastScatterPlotSpec = {
-    xLabel: createColumnarAxisTitle(
-      requireColumnarSchemaColumn(schema, schema.x.column),
-      schema.x.title,
-    ),
-    plots: schema.plots.map((plot) => {
-      const column = requireColumnarSchemaColumn(schema, plot.y.column);
-      return {
-        id: plot.id,
-        label: plot.label ?? createColumnarAxisTitle(column, plot.y.title),
-        yKey: plot.y.column,
-      };
-    }),
-  };
-  const indexStartedAt = performance.now();
-  const hoverIndex = !buildHoverIndex
-    ? null
-    : pointCount <= DEFAULT_WEBGPU_POINT_COUNT
-      ? createFastScatterHoverIndex(columns, {
-          yKeys: spec.plots.map((plot) => plot.yKey),
-        })
-      : await createFastScatterCompactHoverIndex(columns, {
-          sortedX: true,
-          yDomainByKey: runtimeManifest.domains,
-          yKeys: spec.plots.map((plot) => plot.yKey),
-        });
-  const buildMs = performance.now() - indexStartedAt;
-  const hoverIndexBytes = hoverIndex === null
-    ? 0
-    : calculateFastScatterHoverIndexBytes(hoverIndex, columns);
-  const dataset = createSchemaMetadataScatterDataset({
-    columns: columns as FastScatterEncodedSchemaColumns,
-    spec,
-  });
-  const residentBytes = x.byteLength + phase.byteLength + accepted.byteLength +
-    signalValue.byteLength + hoverIndexBytes;
-
-  return {
-    adaptedDataset: {
-      columns,
-      hoverIndex,
-      isLegacyViewport: false,
-      packedStyles: {
-        createPages: () => streamPagedWebgpuStyles(
-          manifest.pages,
-          pointCount,
-          signal,
-          manifest.styleStrideBytes ?? 12,
-          source.loadStylePage,
-        ),
-        maxPointSize: manifest.maxPointSize,
-        pointCount,
-        styleStrideBytes: manifest.styleStrideBytes ?? 12,
-      },
-      spec,
-    },
-    bufferBuildMetrics: {
-      buildMs,
-      byteLength: residentBytes,
-      recordCount: pointCount,
-      yKeyCount: spec.plots.length,
-    },
-    columnarBytes: binaryBytes,
-    columnarDecodeMs: 0,
-    dataset,
-    fetchMs,
-    loadTimeMs: performance.now() - startedAt,
-    parseMs: 0,
-    schemaEncodeMs: 0,
-    sourceFormat: source.sourceFormat,
-    sourceUrl: source.sourceUrl,
-    tableMetadata: createSingleTableMetadata(pointCount),
-  };
-}
-
-function deriveSecondaryTableFixtureUrl(fixtureUrl: string): string {
-  return fixtureUrl.replace(/\.json(?=($|[?#]))/u, '.secondary.json');
-}
-
-async function appendSecondaryTableToWebgpuDataset(
-  primary: Omit<LoadedDatasetState, 'status'>,
-  secondary: Omit<LoadedDatasetState, 'status'>,
-): Promise<Omit<LoadedDatasetState, 'status'>> {
-  const startedAt = performance.now();
-  const primaryColumns = primary.adaptedDataset.columns;
-  const secondaryColumns = secondary.adaptedDataset.columns;
-  const primaryCount = primaryColumns.x.length;
-  const secondaryCount = secondaryColumns.x.length;
-  const totalCount = primaryCount + secondaryCount;
-  const x = appendWebgpuTableXColumn(primaryColumns.x, secondaryCount);
-  const y: Record<string, FastScatterDisplayColumns['x']> = {};
-  const primaryYKeys = new Set(Object.keys(primaryColumns.y));
-
-  for (const [key, primaryValues] of Object.entries(primaryColumns.y)) {
-    const secondaryValues = secondaryColumns.y[key];
-    y[key] = appendWebgpuSharedYColumn(
-      primaryValues,
-      secondaryValues,
-      primaryColumns.axisByColumn?.[key],
-      secondaryCount,
-    );
-  }
-  for (const [key, secondaryValues] of Object.entries(secondaryColumns.y)) {
-    if (primaryYKeys.has(key)) continue;
-    const values = new Float32Array(totalCount);
-    values.fill(Number.NaN, 0, primaryCount);
-    for (let index = 0; index < secondaryCount; index += 1) {
-      values[primaryCount + index] = secondaryValues[index] ?? Number.NaN;
-    }
-    y[key] = values;
-  }
-
-  const primaryXKey = primaryColumns.xKey;
-  const primaryXAxis = primaryXKey === undefined
-    ? undefined
-    : primaryColumns.axisByColumn?.[primaryXKey];
-  const xDomain = (x as ArrayLike<number> & { generatedOverlapIndex?: boolean })
-    .generatedOverlapIndex
-      ? {
-          min: 0,
-          max: totalCount === 0 ? 0 : generatedOverlapXValue(totalCount - 1),
-        }
-      : calculateTypedArrayDomain(x);
-  const axisByColumn: Record<string, FastScatterEncodedAxis> = {
-    ...(secondaryColumns.axisByColumn ?? {}),
-    ...(primaryColumns.axisByColumn ?? {}),
-  };
-  for (const [key, values] of Object.entries(y)) {
-    const axis = axisByColumn[key];
-    if (axis !== undefined && axis.kind === 'numeric') {
-      axisByColumn[key] = {
-        ...axis,
-        domain: calculateTypedArrayDomain(values),
-      };
-    }
-  }
-  if (primaryXKey !== undefined && primaryXAxis !== undefined) {
-    axisByColumn[primaryXKey] = primaryXAxis.kind === 'datetime-ns'
-      ? {
-          ...primaryXAxis,
-          domain: xDomain,
-          epochNsValues: createLazyEpochNsArray(
-            primaryXAxis.datetimeOriginNs,
-            x as Float64Array | Uint32Array,
-            primaryXAxis.encodedScaleMs ?? 1,
-          ),
-        }
-      : { ...primaryXAxis, domain: xDomain };
-  }
-
-  const ids = createCombinedReadonlyArray(primaryColumns.ids, secondaryColumns.ids);
-  const primaryTableName = primary.tableMetadata?.tableNames[0] ?? MIXED_TABLE_NAMES[0];
-  const secondaryTableName = secondary.tableMetadata?.tableNames[0] ?? MIXED_TABLE_NAMES[1];
-  const tableBySourceIndex = createCombinedReadonlyArray(
-    createLazySingleValueArray(primaryCount, primaryTableName),
-    createLazySingleValueArray(secondaryCount, secondaryTableName),
-  );
-  const recordIdentityBySourceIndex = new Proxy({ length: totalCount }, {
-    get(target, property) {
-      if (property === 'length') return target.length;
-      if (typeof property !== 'string' || !/^\d+$/u.test(property)) return undefined;
-      const sourceIndex = Number(property);
-      if (sourceIndex >= totalCount) return undefined;
-      return {
-        id: ids[sourceIndex] ?? String(sourceIndex),
-        sourceIndex,
-        table: tableBySourceIndex[sourceIndex] ?? primaryTableName,
-      };
-    },
-  }) as unknown as NonNullable<FastScatterDisplayColumns['recordIdentityBySourceIndex']>;
-  const plots = [
-    ...primary.adaptedDataset.spec.plots,
-    ...secondary.adaptedDataset.spec.plots.filter(
-      (plot) => !primary.adaptedDataset.spec.plots.some(
-        (primaryPlot) => primaryPlot.yKey === plot.yKey,
-      ),
-    ),
-  ];
-  const columns: FastScatterDisplayColumns = {
-    axisByColumn,
-    ids,
-    recordIdentityBySourceIndex,
-    tableBySourceIndex,
-    x,
-    xKey: primaryXKey,
-    y,
-  };
-  const spec: FastScatterPlotSpec = {
-    plots,
-    xLabel: primary.adaptedDataset.spec.xLabel,
-  };
-  const hoverIndex = totalCount <= DEFAULT_WEBGPU_POINT_COUNT
-    ? createFastScatterHoverIndex(columns, {
-        yKeys: plots.map((plot) => plot.yKey),
-      })
-    : await createFastScatterCompactHoverIndex(columns, {
-        sortedX: true,
-        yDomainByKey: Object.fromEntries(
-          Object.entries(axisByColumn).map(([key, axis]) => [key, axis.domain]),
-        ),
-        yKeys: plots.map((plot) => plot.yKey),
-      });
-  const hoverIndexBytes = calculateFastScatterHoverIndexBytes(hoverIndex, columns);
-  const packedStyles = appendWebgpuPackedStyles(
-    primary.adaptedDataset.packedStyles,
-    secondaryColumns,
-    primaryCount,
-  );
-  const byteLength = Object.values(y).reduce((sum, values) => sum + values.byteLength, 0) +
-    x.byteLength + hoverIndexBytes;
-
-  return {
-    ...primary,
-    adaptedDataset: {
-      columns,
-      hoverIndex,
-      isLegacyViewport: false,
-      packedStyles,
-      spec,
-    },
-    bufferBuildMetrics: {
-      buildMs: primary.bufferBuildMetrics.buildMs + performance.now() - startedAt,
-      byteLength,
-      recordCount: totalCount,
-      yKeyCount: Object.keys(y).length,
-    },
-    dataset: {
-      ...primary.dataset,
-      metadata: {
-        ...primary.dataset.metadata,
-        count: totalCount,
-      },
-    },
-    fetchMs: primary.fetchMs + secondary.fetchMs,
-    loadTimeMs: Math.max(primary.loadTimeMs, secondary.loadTimeMs) +
-      performance.now() - startedAt,
-    parseMs: primary.parseMs + secondary.parseMs,
-    schemaEncodeMs: (primary.schemaEncodeMs ?? 0) + (secondary.schemaEncodeMs ?? 0),
-    sourceUrl: `${primary.sourceUrl} + ${secondary.sourceUrl}`,
-    tableMetadata: {
-      tableCount: 2,
-      tableNames: [primaryTableName, secondaryTableName],
-      tableRecordCounts: {
-        [primaryTableName]: primaryCount,
-        [secondaryTableName]: secondaryCount,
-      },
-    },
-  };
-}
-
-function appendWebgpuTableXColumn(
-  primary: FastScatterDisplayColumns['x'],
-  secondaryCount: number,
-): FastScatterDisplayColumns['x'] {
-  const totalCount = primary.length + secondaryCount;
-  if ((primary as ArrayLike<number> & { generatedOverlapIndex?: boolean }).generatedOverlapIndex) {
-    return createGeneratedOverlapXColumn(totalCount);
-  }
-  const result = new Float64Array(totalCount);
-  result.set(primary as Float64Array, 0);
-  const start = primary.length === 0 ? 0 : (primary[primary.length - 1] ?? 0) + 1;
-  for (let index = 0; index < secondaryCount; index += 1) {
-    result[primary.length + index] = start + index;
-  }
-  return result;
-}
-
-function appendWebgpuSharedYColumn(
-  primary: FastScatterDisplayColumns['x'],
-  secondary: FastScatterDisplayColumns['x'] | undefined,
-  axis: FastScatterEncodedAxis | undefined,
-  secondaryCount: number,
-): FastScatterDisplayColumns['x'] {
-  const totalCount = primary.length + secondaryCount;
-  if (primary instanceof Uint8Array) {
-    const result = new Uint8Array(totalCount);
-    result.set(primary);
-    for (let index = 0; index < secondaryCount; index += 1) {
-      result[primary.length + index] = secondary?.[index] ?? 0;
-    }
-    return result;
-  }
-  if (primary instanceof Uint16Array) {
-    const result = new Uint16Array(totalCount);
-    result.set(primary);
-    const scale = axis?.kind === 'numeric' ? axis.encodedScale ?? 1 : 1;
-    for (let index = 0; index < secondaryCount; index += 1) {
-      result[primary.length + index] = Math.round((secondary?.[index] ?? 0) / scale);
-    }
-    return result;
-  }
-  const result = new Float32Array(totalCount);
-  result.set(primary);
-  for (let index = 0; index < secondaryCount; index += 1) {
-    result[primary.length + index] = secondary?.[index] ?? Number.NaN;
-  }
-  return result;
-}
-
-function createCombinedReadonlyArray<T>(
-  first: readonly T[],
-  second: readonly T[],
-): readonly T[] {
-  const firstLength = first.length;
-  const length = firstLength + second.length;
-  return new Proxy({ length }, {
-    get(target, property) {
-      if (property === 'length') return target.length;
-      if (typeof property !== 'string' || !/^\d+$/u.test(property)) return undefined;
-      const index = Number(property);
-      return index < firstLength ? first[index] : second[index - firstLength];
-    },
-  }) as unknown as readonly T[];
-}
-
-function appendWebgpuPackedStyles(
-  primary: FastScatterWebgpuPackedStyles | undefined,
-  secondary: FastScatterDisplayColumns,
-  primaryCount: number,
-): FastScatterWebgpuPackedStyles | undefined {
-  if (primary === undefined) return undefined;
-  const styleStrideBytes = primary.styleStrideBytes ?? 4;
-  const secondaryData = packWebgpuTableStyles(secondary, styleStrideBytes);
-  const secondaryMaxPointSize = calculateTypedArrayDomain(
-    secondary.size ?? new Float32Array(0),
-  ).max;
-  return {
-    createPages: async function* createPages() {
-      if ('data' in primary) {
-        yield { data: primary.data, startPoint: 0 };
-      } else {
-        yield* primary.createPages();
-      }
-      yield { data: secondaryData, startPoint: primaryCount };
-    },
-    maxPointSize: Math.max(primary.maxPointSize, secondaryMaxPointSize),
-    pointCount: primaryCount + secondary.x.length,
-    styleStrideBytes,
-  };
-}
-
-function packWebgpuTableStyles(
-  columns: FastScatterDisplayColumns,
-  styleStrideBytes: 4 | 8 | 12,
-): Uint32Array {
-  const wordsPerPoint = styleStrideBytes / Uint32Array.BYTES_PER_ELEMENT;
-  const result = new Uint32Array(columns.x.length * wordsPerPoint);
-  const resultFloats = new Float32Array(result.buffer);
-  const color = columns.color;
-  for (let index = 0; index < columns.x.length; index += 1) {
-    const colorOffset = index * 4;
-    const red = color?.[colorOffset] ?? 37;
-    const green = color?.[colorOffset + 1] ?? 99;
-    const blue = color?.[colorOffset + 2] ?? 235;
-    const alpha = color?.[colorOffset + 3] ?? 255;
-    const opacity = Math.round(Math.max(0, Math.min(1, columns.opacity?.[index] ?? 1)) * 255);
-    const shape = Math.max(0, Math.min(7, columns.shape?.[index] ?? 0));
-    const rotation = columns.rotationRadians?.[index] ?? columns.rotation?.[index] ?? 0;
-    const fullTurn = Math.PI * 2;
-    const signedRotation = ((rotation + Math.PI) % fullTurn + fullTurn) % fullTurn - Math.PI;
-    const normalizedRotation = (signedRotation + Math.PI) / fullTurn;
-    const size = Math.max(0, columns.size?.[index] ?? 3);
-    if (styleStrideBytes === 4) {
-      const rgb565 = Math.round((red / 255) * 31) |
-        (Math.round((green / 255) * 63) << 5) |
-        (Math.round((blue / 255) * 31) << 11);
-      result[index] = (
-        rgb565 |
-        (Math.round(((opacity * alpha) / (255 * 255)) * 15) << 16) |
-        (shape << 20) |
-        (Math.round(normalizedRotation * 63) << 23) |
-        (Math.max(0, Math.min(7, Math.round(size - 1))) << 29)
-      ) >>> 0;
-      continue;
-    }
-    const outputOffset = index * wordsPerPoint;
-    result[outputOffset] = (red | (green << 8) | (blue << 16) | (alpha << 24)) >>> 0;
-    if (styleStrideBytes === 8) {
-      result[outputOffset + 1] = (
-        opacity |
-        (shape << 8) |
-        (Math.round(normalizedRotation * 1023) << 11) |
-        (Math.min(2047, Math.round(size * 4)) << 21)
-      ) >>> 0;
-    } else {
-      result[outputOffset + 1] = (
-        opacity |
-        (shape << 8) |
-        (Math.round(normalizedRotation * 65535) << 16)
-      ) >>> 0;
-      resultFloats[outputOffset + 2] = size;
-    }
-  }
-  return result;
-}
-
-async function assertWebgpuPointCapacity(pointCount: number): Promise<void> {
-  const support = await diagnoseWebgpuSupport();
-  if (!support.adapterAvailable || support.limits === undefined) {
-    // Preserve the renderer lifecycle on unavailable platforms so the chart
-    // surface can expose its normal WebGPU availability error. Capacity checks
-    // apply only when an adapter returned concrete limits.
-    return;
-  }
-  const styleBytes = pointCount * 4;
-  const styleAllocationBytes = styleBytes > 128 * 1024 * 1024
-    ? Math.ceil(styleBytes / 16) * 8
-    : styleBytes;
-  const coordinateBytes = pointCount * Float32Array.BYTES_PER_ELEMENT;
-  const requiredBindingBytes = Math.max(
-    coordinateBytes,
-    Math.min(styleBytes, 128 * 1024 * 1024),
-  );
-  const failures: string[] = [];
-  if (support.limits.maxBufferSize < Math.max(styleAllocationBytes, coordinateBytes)) {
-    failures.push(
-      `maxBufferSize=${support.limits.maxBufferSize} requires at least ${Math.max(styleAllocationBytes, coordinateBytes)}`,
-    );
-  }
-  if (support.limits.maxStorageBufferBindingSize < requiredBindingBytes) {
-    failures.push(
-      `maxStorageBufferBindingSize=${support.limits.maxStorageBufferBindingSize} requires at least ${requiredBindingBytes}`,
-    );
-  }
-  if (support.limits.maxStorageBuffersPerShaderStage < 7) {
-    failures.push(
-      `maxStorageBuffersPerShaderStage=${support.limits.maxStorageBuffersPerShaderStage} requires at least 7`,
-    );
-  }
-  if (failures.length > 0) {
-    throw new Error(
-      `This WebGPU adapter cannot render ${pointCount.toLocaleString('en-US')} individually styled points: ${failures.join('; ')}.`,
-    );
-  }
-}
-
-async function runBoundedTasks<T>(
-  values: readonly T[],
-  concurrency: number,
-  task: (value: T) => Promise<void>,
-): Promise<void> {
-  let nextIndex = 0;
-  const workerCount = Math.min(values.length, Math.max(1, Math.floor(concurrency)));
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (nextIndex < values.length) {
-      const index = nextIndex;
-      nextIndex += 1;
-      await task(values[index]!);
-    }
-  }));
-}
-
-function calculateTypedArrayDomain(
-  values: Float32Array | Float64Array | Uint8Array | Uint16Array | Uint32Array,
-): FastScatterRange {
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  for (const value of values) {
-    if (!Number.isFinite(value)) continue;
-    min = Math.min(min, value);
-    max = Math.max(max, value);
-  }
-  return {
-    min: Number.isFinite(min) ? min : 0,
-    max: Number.isFinite(max) ? max : 0,
-  };
-}
-
-function copyPagedWebgpuColumn<
-  TArray extends Float32Array | Float64Array | Uint8Array | Uint16Array | Uint32Array,
->(
-  target: TArray,
-  page: ScatterWebgpuPagedManifestPage,
-  buffer: ArrayBuffer,
-  name: string,
-  expectedType: string,
-  constructor: { new(buffer: ArrayBuffer, byteOffset: number, length: number): TArray },
-  copyCount: number,
-  targetOffset = page.startIndex,
-): void {
-  const descriptor = page.columns[name];
-  if (descriptor === undefined || descriptor.type !== expectedType) {
-    throw new Error(`WebGPU scatter page column ${name} is missing or invalid.`);
-  }
-  const values = new constructor(buffer, descriptor.byteOffset, descriptor.length);
-  target.set(values.subarray(0, copyCount) as TArray, targetOffset);
-}
-
-async function* streamPagedWebgpuStyles(
-  pages: readonly ScatterWebgpuPagedManifestPage[],
-  pointCount: number,
-  signal: AbortSignal,
-  strideBytes: 4 | 8 | 12,
-  loadPage: ScatterWebgpuPageSource['loadStylePage'],
-): AsyncGenerator<{ data: Uint32Array; startPoint: number }> {
-  const activePages = pages.filter((page) => page.startIndex < pointCount);
-  const pendingBuffers = new Map<number, Promise<ArrayBuffer>>();
-  const prefetch = (pageIndex: number) => {
-    const page = activePages[pageIndex];
-    if (page !== undefined) {
-      pendingBuffers.set(pageIndex, loadPage(page, pages.indexOf(page), signal));
-    }
-  };
-  for (
-    let pageIndex = 0;
-    pageIndex < Math.min(WEBGPU_STYLE_PREFETCH_PAGES, activePages.length);
-    pageIndex += 1
-  ) {
-    prefetch(pageIndex);
-  }
-  for (let pageIndex = 0; pageIndex < activePages.length; pageIndex += 1) {
-    const page = activePages[pageIndex]!;
-    const buffer = await pendingBuffers.get(pageIndex)!;
-    pendingBuffers.delete(pageIndex);
-    prefetch(pageIndex + WEBGPU_STYLE_PREFETCH_PAGES);
-    const pagePointCount = Math.min(page.count, pointCount - page.startIndex);
-    const expectedByteLength = pagePointCount * strideBytes;
-    if (
-      buffer.byteLength < expectedByteLength ||
-      page.styleByteLength !== page.count * strideBytes
-    ) {
-      throw new Error(`WebGPU scatter style page ${page.styleBinary} is invalid.`);
-    }
-    yield {
-      data: new Uint32Array(buffer, 0, pagePointCount * (strideBytes / 4)),
-      startPoint: page.startIndex,
-    };
-  }
-}
-
-function createPagedWebgpuAxisMap(
-  manifest: ScatterWebgpuPagedManifest,
-  schema: FastScatterDatasetSchema,
-  x: Float64Array | Uint32Array,
-): Readonly<Record<string, FastScatterEncodedAxis>> {
-  const result: Record<string, FastScatterEncodedAxis> = {};
-  for (const column of schema.columns) {
-    if (column.role !== 'x' && column.role !== 'y') continue;
-    const domain = manifest.domains[column.key] ?? { min: 0, max: 0 };
-    if (column.axisType === 'datetime-ns') {
-      result[column.key] = {
-        columnKey: column.key,
-        datetimeOriginNs: manifest.timestampOriginNs,
-        datetimeOriginNsBigInt: BigInt(manifest.timestampOriginNs),
-        ...(manifest.xScaleMs === undefined ? {} : { encodedScaleMs: manifest.xScaleMs }),
-        domain,
-        epochNsValues: createLazyEpochNsArray(
-          manifest.timestampOriginNs,
-          x,
-          manifest.xScaleMs ?? 1,
-        ),
-        kind: 'datetime-ns',
-        parameterName: column.parameterName ?? column.key,
-        title: createColumnarAxisTitle(column),
-        unit: column.unit,
-      };
-    } else if (column.axisType === 'categorical' || column.axisType === 'boolean') {
-      result[column.key] = {
-        categories: (column.categories ?? []).map((category, index) => ({
-          encoded: category.order ?? index,
-          label: category.label ?? String(category.value),
-          value: String(category.value),
-        })),
-        columnKey: column.key,
-        domain,
-        kind: column.axisType,
-        parameterName: column.parameterName ?? column.key,
-        title: createColumnarAxisTitle(column),
-        unit: column.unit,
-      };
-    } else {
-      result[column.key] = {
-        columnKey: column.key,
-        domain,
-        ...(manifest.columnScales?.[column.key] === undefined
-          ? {}
-          : { encodedScale: manifest.columnScales[column.key] }),
-        kind: 'numeric',
-        parameterName: column.parameterName ?? column.key,
-        title: createColumnarAxisTitle(column),
-        unit: column.unit,
-      };
-    }
-  }
-  return result;
-}
-
-function createLazyEpochNsArray(
-  origin: string,
-  x: Float64Array | Uint32Array,
-  scaleMs: number,
-): readonly string[] {
-  const originNs = BigInt(origin);
-  return new Proxy({ length: x.length }, {
-    get(target, property) {
-      if (property === 'length') return target.length;
-      if (typeof property === 'string' && /^\d+$/u.test(property)) {
-        const index = Number(property);
-        if (index >= target.length) return undefined;
-        return (
-          originNs + BigInt(Math.round((x[index] ?? 0) * scaleMs * 1_000_000))
-        ).toString();
-      }
-      return undefined;
-    },
-  }) as unknown as readonly string[];
-}
-
-function createGeneratedOverlapXColumn(pointCount: number): Uint32Array {
-  const target = {
-    byteLength: 0,
-    generatedOverlapIndex: true,
-    length: pointCount,
-  };
-  return new Proxy(target, {
-    get(source, property) {
-      if (property === Symbol.iterator) {
-        return function* iterator() {
-          for (let index = 0; index < pointCount; index += 1) {
-            yield generatedOverlapXValue(index);
-          }
-        };
-      }
-      if (property in source) return source[property as keyof typeof source];
-      if (typeof property === 'string' && /^\d+$/u.test(property)) {
-        const index = Number(property);
-        return index < pointCount ? generatedOverlapXValue(index) : undefined;
-      }
-      return undefined;
-    },
-  }) as unknown as Uint32Array;
-}
-
-function generatedOverlapXValue(index: number): number {
-  const blockStart = Math.floor(index / 24) * 24;
-  const offset = index - blockStart;
-  if (offset >= 2 && offset < 5) return blockStart + 2;
-  if (offset >= 14 && offset < 16) return blockStart + 14;
-  return index;
-}
-
-function parseWebgpuPointCount(searchParams: URLSearchParams): number {
-  const raw = searchParams.get(WEBGPU_POINT_COUNT_PARAM);
-  if (raw === null) return DEFAULT_WEBGPU_POINT_COUNT;
-  const count = Number(raw);
-  return Number.isSafeInteger(count) && count > 0
-    ? Math.min(MAX_WEBGPU_DEMO_POINT_COUNT, count)
-    : DEFAULT_WEBGPU_POINT_COUNT;
-}
 
 function parseWebgpuStreamKind(
   searchParams: URLSearchParams,
-): ScatterWebgpuDemoStreamKind | null {
+): BenchmarkStreamKind | null {
   const value = searchParams.get(WEBGPU_DATA_SOURCE_PARAM);
   if (value === 'stream-local') return 'local';
   if (value === 'stream-http') return 'http';
   if (value === 'stream-function') return 'function';
   return null;
-}
-
-function calculateFastScatterHoverIndexBytes(
-  index: FastScatterHoverIndexSet,
-  columns?: Pick<FastScatterDisplayColumns, 'y'>,
-): number {
-  const seen = new Set<ArrayBufferLike>(
-    Object.values(columns?.y ?? {}).map((values) => values.buffer),
-  );
-  let total = 0;
-  const add = (values: ArrayBufferView) => {
-    if (seen.has(values.buffer)) return;
-    seen.add(values.buffer);
-    total += values.byteLength;
-  };
-  for (const grid of Object.values(index.gridsByYKey)) {
-    add(grid.cellOffsets);
-    add(grid.pointIndices);
-  }
-  for (const compact of Object.values(index.compactByYKey ?? {})) {
-    add(compact.yBins);
-    add(compact.blockOccupancy);
-    add(compact.overviewIndices);
-  }
-  return total;
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted === true) {
-    throw new DOMException('WebGPU dataset loading was aborted.', 'AbortError');
-  }
 }
 
 const SCATTER_STARTUP_OPTION_KEYS = [
@@ -8100,117 +6256,7 @@ function PlotLoadingOverlay({
   );
 }
 
-function WebgpuDatasetSetup({
-  rendererBackend,
-  automaticPending,
-  datasetState,
-  onCancel,
-  onGenerate,
-  onSelectPointCount,
-  pointCount,
-}: {
-  rendererBackend: 'webgpu' | 'webgl2';
-  automaticPending: boolean;
-  datasetState: Extract<DatasetLoadState, { status: 'generating' | 'missing' }>;
-  onCancel: () => void;
-  onGenerate: () => void;
-  onSelectPointCount: (pointCount: number) => void;
-  pointCount: number;
-}) {
-  const t = useTexts(getScatterTexts);
-  const progress = datasetState.status === 'generating' && datasetState.pageCount > 0
-    ? datasetState.completedPages / datasetState.pageCount
-    : 0;
-  const automatic = datasetState.status === 'generating'
-    ? datasetState.automatic === true
-    : automaticPending;
-  const headingId = useId();
-  return (
-    <div
-      className="workspace-placeholder scatter-webgpu-dataset-setup"
-      data-automatic={automatic ? 'true' : undefined}
-      data-testid="scatter-webgpu-dataset-setup"
-    >
-      <span aria-hidden="true" className="dataset-setup-icon">
-        <DatabaseZap />
-      </span>
-      {automatic ? (
-        <>
-          <h2 id={headingId}>{t('Preparing {$count} points', { count: t.label(formatCompactPointCount(pointCount)) })}</h2>
-          <p>
-            {t('Generated once in this browser and kept for future visits. Nothing is uploaded.')}
-          </p>
-        </>
-      ) : (
-        <>
-          <h2>{t('Generate the shared demo dataset')}</h2>
-          <p>
-            {t('The data is generated in this browser and kept in IndexedDB for future visits. Nothing is uploaded. The selected dataset uses about {$size} of browser storage. In multiple-table mode, the build-generated 1,000-record secondary table is added after the primary dataset loads.', {
-              size: t.label(formatBytes(pointCount * 8)),
-            })}
-          </p>
-        </>
-      )}
-      {datasetState.status === 'missing' && datasetState.message !== undefined ? (
-        <p role="alert">{t.known(datasetState.message)}</p>
-      ) : null}
-      <div
-        aria-label={t('{$renderer} dataset size', { renderer: rendererBackend === 'webgpu' ? 'WebGPU' : 'WebGL2' })}
-        className="segmented-control"
-        hidden={automatic}
-        role="group"
-      >
-        {SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((candidate) => (
-          <button
-            className={pointCount === candidate ? 'is-active' : undefined}
-            disabled={datasetState.status === 'generating'}
-            key={candidate}
-            onClick={() => onSelectPointCount(candidate)}
-            type="button"
-          >
-            {t('{$count} points', { count: t.label(formatCompactPointCount(candidate)) })}
-          </button>
-        ))}
-      </div>
-      {datasetState.status === 'generating' || automatic ? (
-        <div aria-live="polite" className="scatter-webgpu-generation-progress" role="status">
-          <progress
-            aria-label={automatic ? undefined : t('Dataset generation progress')}
-            aria-labelledby={automatic ? headingId : undefined}
-            max={1}
-            value={progress}
-          />
-          <span>
-            {t('{$done} of {$count} points', {
-              count: t.label(formatCompactPointCount(pointCount)),
-              done: t.label(formatCompactPointCount(Math.round(progress * pointCount))),
-            })}
-          </span>
-          {datasetState.status === 'generating' ? (
-            <button className="secondary-link" onClick={onCancel} type="button">
-              {t('Cancel')}
-            </button>
-          ) : null}
-        </div>
-      ) : (
-        <button
-          className="dataset-setup-generate"
-          data-testid="scatter-webgpu-generate-dataset"
-          onClick={onGenerate}
-          type="button"
-        >
-          {t('Generate {$count} points locally', { count: t.label(formatCompactPointCount(pointCount)) })}
-        </button>
-      )}
-    </div>
-  );
-}
 
-function formatCompactPointCount(pointCount: number): string {
-  if (pointCount >= 999_500) return `${Number((pointCount / 1_000_000).toFixed(2))}M`;
-  if (pointCount >= 1_000) return `${Math.round(pointCount / 1_000)}K`;
-  return String(pointCount);
-}
 
 function MScatterEngineOverlayLayer({
   columns,
@@ -9165,10 +7211,6 @@ function resolveRouteCursorTooltipPlacement(
       Math.max(inset, y),
     )}px)`,
   };
-}
-
-function isScatterYAttribute(value: string): value is ScatterYAttribute {
-  return SCATTER_Y_ATTRIBUTES.includes(value as ScatterYAttribute);
 }
 
 function getOpacityScaleForShortcut(

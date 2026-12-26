@@ -1,6 +1,7 @@
 import type { ExplorerTable } from './explorerTable.ts';
+import { loadRows } from './loadRows.ts';
 import type { ReadLimits, ReadNotes, TableFileProblem } from './readTableFile.ts';
-import type { SampleId } from './sampleTables.ts';
+import { type SampleId, SAMPLES } from './sampleTables.ts';
 import type { TableFileReply } from './tableFile.worker.ts';
 
 const DAMAGED = 'This file could not be read. It may be damaged or use an unusual format.';
@@ -29,9 +30,9 @@ function ask<T>(worker: Worker, question: unknown, signal: AbortSignal, read: (m
   }).finally(() => worker.terminate());
 }
 
-export function loadSampleTable(id: SampleId, count: number, signal: AbortSignal): Promise<ExplorerTable> {
-  const worker = new Worker(new URL('./sampleTable.worker.ts', import.meta.url), { type: 'module' });
-  return ask(worker, { count, id }, signal, (table) => table as ExplorerTable);
+export async function loadSampleTable(id: SampleId, count: number, signal: AbortSignal): Promise<ExplorerTable> {
+  const { describe, getRequest, maker } = SAMPLES[id];
+  return describe(await loadRows(maker, getRequest(count), signal));
 }
 
 /** Phones and computers with few cores or without a GPU start with fewer rows. */

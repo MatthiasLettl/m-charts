@@ -10,13 +10,13 @@ import {
 
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
-import { listFlights } from '../data/flights.ts';
-import { createFlightBatches, loadFlightColumns, RAISED_FACTOR } from '../data/mapDemoData.ts';
-import { SCATTER_WEBGPU_DEMO_POINT_COUNTS } from '../data/scatterWebgpuDatasetStore.ts';
+import { listFlights, RAISED_FACTOR } from '../data/flights.ts';
+import { createFlightBatches, loadFlightColumns } from '../data/mapDemoData.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
-import { createDemoAsyncEvaluator, demoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
+import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
+import { getDemoSizes, parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
 import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { getMapTheme } from '../theme/plotTheme.ts';
@@ -101,18 +101,10 @@ interface Request { readonly isStream: boolean; readonly rows: number }
 interface Mounted { readonly map: MapLibreMap | null; readonly plot: MapPlotInstance; readonly renderer: ResolvedDemoRenderer }
 
 function readRequest(params: URLSearchParams): Request {
-  const points = Number(params.get('points'));
   return {
     isStream: params.get('webgpuData') === 'stream-local',
-    rows: (SCATTER_WEBGPU_DEMO_POINT_COUNTS as readonly number[]).includes(points) ? points : SCATTER_WEBGPU_DEMO_POINT_COUNTS[0],
+    rows: parseDemoRows(params),
   };
-}
-
-/** Another dataset is another page. The view, the look and the theme stay. */
-function openRequest(change: (params: URLSearchParams) => void) {
-  const next = new URL(window.location.href);
-  change(next.searchParams);
-  window.location.assign(next.href);
 }
 
 /** The whole world, as large as the page allows. */
@@ -149,15 +141,22 @@ const formatPlace = ({ x, y }: { readonly x: number; readonly y: number }, t: Ma
 
 export function MMapPlotRoute() {
   const t = useTexts(getMapTexts);
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
   const [{ isStream, rows }] = useState(() => readRequest(searchParams));
   const flights = useMemo(() => listFlights(rows), [rows]);
+  /** Other rows start the page anew, see `DataPage`. The view, the look and the theme stay. */
+  const openRequest = (change: (params: URLSearchParams) => void) => {
+    const next = new URLSearchParams(window.location.search);
+    change(next);
+    setSearchParams(next);
+  };
 
   const hostRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<MapZoom | null>(null);
-  const [columns, setColumns] = useState<MapColumns | null>(null);
+  const [data, setData] = useState<{ readonly columns: MapColumns; readonly fields: DemoClientFields } | null>(null);
+  const columns = data?.columns ?? null;
   const [mounted, setMounted] = useState<Mounted | null>(null);
   const [gpu, setGpu] = useState<DemoGpu | null>(null);
   const [state, setState] = useState<{ message?: string; status: string }>({ status: 'loading' });
@@ -191,19 +190,17 @@ export function MMapPlotRoute() {
   useEffect(() => {
     if (isStream) return;
     const loading = new AbortController();
-    loadFlightColumns(rows, loading.signal).then((next) => {
-      if (!loading.signal.aborted) setColumns(next);
+    Promise.all([loadFlightColumns(rows, loading.signal), loadDemoClientFields(rows, loading.signal)]).then(([columns, fields]) => {
+      if (!loading.signal.aborted) setData({ columns, fields });
     }, (error: unknown) => {
       if (!loading.signal.aborted) setState({ message: String(error), status: 'error' });
     });
     return () => loading.abort();
   }, [isStream, rows]);
 
-  const clientView = useMemo(() => (columns === null ? undefined : {
-    view: createMapClientDataView({
-      asyncEvaluator: createDemoAsyncEvaluator(), columns, datasetKey: 'map-demo', fields: demoClientFields(columns.ids.length),
-    }),
-  }), [columns]);
+  const clientView = useMemo(() => (data === null ? undefined : {
+    view: createMapClientDataView({ ...data, asyncEvaluator: createDemoAsyncEvaluator(), datasetKey: 'map-demo' }),
+  }), [data]);
   useDisposeClientView(clientView?.view);
 
   useEffect(() => {
@@ -448,8 +445,8 @@ export function MMapPlotRoute() {
               />
               <Choice
                 label={t('Rows')}
-                onChange={(value) => openRequest((params) => params.set('points', value))}
-                options={SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((count) => [String(count), t.compact(count)])}
+                onChange={(value) => openRequest((params) => params.set(ROWS_PARAM, value))}
+                options={getDemoSizes().map((count) => [String(count), t.compact(count)])}
                 testId="map-rows"
                 value={String(rows)}
               />

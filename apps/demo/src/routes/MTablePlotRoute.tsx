@@ -10,7 +10,6 @@ import { ClientViewControls, type ClientPipelineAction } from '../components/Cli
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { RIDE_DRIVERS, RIDE_ZONES, type RideRows } from '../data/rideTable.ts';
-import { SCATTER_WEBGPU_DEMO_POINT_COUNTS } from '../data/scatterWebgpuDatasetStore.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
 import { createRideBatches, createRideColumns, createRideSpec, loadRides } from '../data/tableDemoData.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
@@ -18,6 +17,7 @@ import { getTableTexts } from '../intl/texts/table.ts';
 import { translateAll } from '../intl/translateAll.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
+import { getDemoSizes, parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
 import { getRuleId } from '../state/ruleIds.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
@@ -146,18 +146,10 @@ interface Request { readonly isLive: boolean; readonly rows: number }
 interface Drawn { readonly orderMs?: number; readonly renderMs?: number }
 
 function readRequest(params: URLSearchParams): Request {
-  const points = Number(params.get('points'));
   return {
     isLive: params.get('webgpuData') === 'stream-local',
-    rows: (SCATTER_WEBGPU_DEMO_POINT_COUNTS as readonly number[]).includes(points) ? points : SCATTER_WEBGPU_DEMO_POINT_COUNTS[0],
+    rows: parseDemoRows(params),
   };
-}
-
-/** Another dataset is another page. The columns, the order and the theme stay. */
-function openRequest(change: (params: URLSearchParams) => void) {
-  const next = new URL(window.location.href);
-  change(next.searchParams);
-  window.location.assign(next.href);
 }
 
 function createMask(values: ArrayLike<number>, test: (value: number) => boolean): Uint32Array {
@@ -182,10 +174,16 @@ export function MTablePlotRoute() {
   const t = useTexts(getTableTexts);
   // The rules of the panel belong to the view of the data and outlive a change of the language.
   const [firstTexts] = useState(() => t);
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
   const [{ isLive, rows }] = useState(() => readRequest(searchParams));
+  /** Other rows start the page anew, see `DataPage`. The columns, the order and the theme stay. */
+  const openRequest = (change: (params: URLSearchParams) => void) => {
+    const next = new URLSearchParams(window.location.search);
+    change(next);
+    setSearchParams(next);
+  };
 
   const hostRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<ReturnType<typeof trackZoom<TableViewport>> | null>(null);
@@ -538,8 +536,8 @@ export function MTablePlotRoute() {
               />
               <Choice
                 label={t('Rows')}
-                onChange={(value) => openRequest((params) => params.set('points', value))}
-                options={SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((count) => [String(count), t.compact(count)])}
+                onChange={(value) => openRequest((params) => params.set(ROWS_PARAM, value))}
+                options={getDemoSizes().map((count) => [String(count), t.compact(count)])}
                 testId="table-rows"
                 value={String(rows)}
               />
