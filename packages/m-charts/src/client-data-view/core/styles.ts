@@ -30,6 +30,8 @@ const MAX_CACHED_VALUES = 4096;
 export function evaluateStyles(
   rules: readonly ClientStyleRule[], fields: Readonly<Record<string, ClientDataField>>, activeMask: RowMask, rowCount: number,
   compileNested: RowPredicateCompiler, cache: ColumnCache,
+  /** Styles of the same rules and fields, for other rows. */
+  known?: ClientComputedStyles,
 ): ClientComputedStyles {
   const enabledRules = rules.filter((rule) => rule.enabled !== false);
   const showsAll = getRowMaskCount(activeMask) === rowCount;
@@ -56,7 +58,8 @@ export function evaluateStyles(
       }
       return { assigned, values, ...(constant === null ? {} : { constant: values[0] ?? constant }) };
     };
-    const paints = rowCount < MIN_PAINTED_ROWS ? null : createPaints(channelRules, { cache, channel, compileTest, fields });
+    const paints = rowCount < MIN_PAINTED_ROWS ? null
+      : known?.[channel] && getStylePaints(known[channel]) || createPaints(channelRules, { cache, channel, compileTest, fields });
     Object.assign(result, { [channel]: paints === null ? write() : createPaintedChannel(paints, write, channelRules, channel, showsAll) });
   }
   return result;

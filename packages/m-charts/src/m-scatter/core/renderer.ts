@@ -13,6 +13,7 @@ import { ScatterAggregationProvider } from './aggregationProvider.js';
 import { MAX_LIVE_BUBBLES } from './bubbles.js';
 import type { ScatterWasmAggregationDiagnostics } from './wasmAggregation.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
+import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import { createBubblePreview } from './bubblePreview.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
@@ -304,6 +305,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private readonly aggregationProvider = new ScatterAggregationProvider();
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<object>();
+  private readonly styleRun = new WorkRun<object>();
   private readonly selectionRun = new WorkRun<SelectionBits>();
   private bubbleBuffers: BubbleBuffers[] = [];
   private bubblePlots: BubblePlot[] = [];
@@ -439,7 +441,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       return;
     }
 
-    const columnsChanged =
+    let columnsChanged =
       options.columns !== undefined && options.columns !== this.options.columns;
     const specChanged = options.spec !== undefined && options.spec !== this.options.spec;
     const focusedPlotChanged =
@@ -513,9 +515,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.aggregateBuffersDirty = true;
     }
 
-    const stylesChanged = previous.color !== nextColumns.color || previous.shape !== nextColumns.shape ||
-      previous.opacity !== nextColumns.opacity || previous.rotation !== nextColumns.rotation ||
-      previous.size !== nextColumns.size;
+    const stylesChanged = !hasSameStyles(previous, nextColumns);
     const rowsChanged = reuseCoordinates && previous.activeMask !== nextColumns.activeMask;
     // Pictures of the next rows, while the images stay as they are.
     const followsBrush = rowsChanged && !stylesChanged && isPreviewRowMask(nextColumns.activeMask) &&
@@ -527,7 +527,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
         this.selectionDirty = this.selectionDirty || Boolean(this.selectedSourceIndices?.length);
         this.followBrush(followsBrush);
       }
-      if (stylesChanged) this.points.setStyles(nextColumns);
+      if (stylesChanged) this.updateStyles(nextColumns);
+      // The canvas can keep its picture until the new styles are there.
+      if (stylesChanged && !rowsChanged && this.styleRun.busy) columnsChanged = false;
     }
 
     if (selectionChanged) {
@@ -650,6 +652,14 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.rowsDirty = false;
   }
 
+  /** Many rows take several frames. Until then the points keep their look. */
+  private updateStyles(columns: FastScatterPointColumns): void {
+    this.styleRun.start(this.points.writeStyles(columns), () => {
+      this.dropImages();
+      this.scheduleDraw();
+    });
+  }
+
   /** The finished images no longer match the options. */
   private dropImages(): void {
     this.hasNewImage = false;
@@ -673,6 +683,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const grow = count > this.streamCapacity;
     if (grow) this.streamCapacity = Math.max(count, capacity);
     this.originRun.cancel();
+    this.styleRun.cancel();
     const uploadBytes = this.points.append(columns, startPoint, this.streamCapacity);
     this.options = { ...this.options, columns };
     if (this.selectedSourceIndices?.length) {
@@ -802,6 +813,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.disposed = true;
     this.aggregationRun.cancel();
     this.originRun.cancel();
+    this.styleRun.cancel();
     this.selectionRun.cancel();
     window.clearTimeout(this.previewTimer);
     window.clearTimeout(this.followEndTimer);
@@ -840,6 +852,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.streamCapacity = 0;
     this.isStreaming = false;
     this.originRun.cancel();
+    this.styleRun.cancel();
     this.plotColumns = spec.plots.map(({ id, yKey }) => ({ plotId: id, yKey }));
     const uploadBytes = this.points.setColumns(columns, this.plotColumns);
     this.points.setActive(columns.activeMask);
@@ -1230,6 +1243,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     // The canvas keeps what it shows until the first result is there.
     if (aggregateMode !== null && !this.prepareAggregate(renderPlan, aggregateMode, complete)) return;
     if (aggregateMode === null && partialFrame === null) {
+      if (complete) this.styleRun.complete();
       this.sharpenPositions(complete);
       if (complete) this.cancelPartialFrame();
       else if (this.drawInParts(renderPlan)) return;

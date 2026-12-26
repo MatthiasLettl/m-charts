@@ -35,6 +35,21 @@ fn unpackForm(form: u32) -> Form {
 }
 `;
 
+/**
+ * Styles that follow from a code or a number of the row. A buffer with codes
+ * starts with a header, see `createPaletteHeader` in `pointStyles.ts`.
+ */
+const createLookupWgsl = (buffer: string, name: string) => /* wgsl */ `
+fn lookUp${name}(row: u32) -> u32 {
+  let isWide = ${buffer}[1];
+  let shift = 2u - isWide;
+  let word = ${buffer}[${buffer}[0] + (row >> shift)];
+  let code = word >> ((row & ((1u << shift) - 1u)) * (8u << isWide));
+  return ${buffer}[2u + (code & select(0xffu, 0xffffu, isWide == 1u))];
+}
+
+`;
+
 export const FAST_SCATTER_WEBGPU_SHADER = /* wgsl */ `
 struct RenderUniforms {
   ranges: vec4f,
@@ -50,6 +65,18 @@ struct RenderUniforms {
   tint: vec4f,
   // How to read styles, the form of points without own forms, and how to read x.
   style: vec4u,
+  colorRamp: Ramp,
+  sizeRamp: Ramp,
+};
+
+// Turns a number of the row into a color or a size.
+struct Ramp {
+  // Where it starts in two parts, a factor, and whether positions end at 0 and 1.
+  place: vec4f,
+  // The first and the last color, or the first, last, smallest and largest size.
+  ends: vec4u,
+  // The color or form of rows without a value.
+  base: vec4u,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: RenderUniforms;
@@ -62,6 +89,20 @@ struct RenderUniforms {
 @group(0) @binding(7) var<storage, read> visibleMembership: array<u32>;
 ${STYLE_WGSL}
 const IS_INDEXED = 8u;
+const HAS_COLOR_CODES = 16u;
+const HAS_COLOR_RAMP = 32u;
+const HAS_FORM_CODES = 64u;
+const HAS_FORM_RAMP = 128u;
+${createLookupWgsl('colors', 'Color')}
+${createLookupWgsl('forms', 'Form')}
+fn isFinite(word: u32) -> bool {
+  return (word & 0x7f800000u) != 0x7f800000u;
+}
+
+fn getRampPosition(word: u32, place: vec4f) -> f32 {
+  let position = (bitcast<f32>(word) - place.x - place.y) * place.z;
+  return select(position, clamp(position, 0.0, 1.0), place.w != 0.0);
+}
 
 struct VertexOutput {
   @builtin(position) position: vec4f,
@@ -80,6 +121,16 @@ fn getColor(pointIndex: u32) -> vec4f {
       235.0 / 255.0 * (0.36 + f32(pointIndex % 5u) * 0.13),
     );
   }
+  if ((flags & HAS_COLOR_CODES) != 0u) { return unpack4x8unorm(lookUpColor(pointIndex)) * uniforms.tint; }
+  if ((flags & HAS_COLOR_RAMP) != 0u) {
+    let ramp = uniforms.colorRamp;
+    let word = colors[pointIndex];
+    if (!isFinite(word)) { return unpack4x8unorm(ramp.base.x) * uniforms.tint; }
+    let first = unpack4x8unorm(ramp.ends.x) * 255.0;
+    let last = unpack4x8unorm(ramp.ends.y) * 255.0;
+    let color = floor(first + (last - first) * getRampPosition(word, ramp.place) + 0.5);
+    return clamp(color, vec4f(0.0), vec4f(255.0)) / 255.0 * uniforms.tint;
+  }
   if ((flags & HAS_COLORS) == 0u) { return uniforms.tint; }
   if ((flags & IS_COMPACT) != 0u) { return unpackCompactColor(colors[pointIndex]); }
   return unpack4x8unorm(colors[pointIndex]) * uniforms.tint;
@@ -92,6 +143,19 @@ fn getForm(pointIndex: u32) -> Form {
   }
   if ((flags & IS_COMPACT) != 0u) { return unpackCompactForm(colors[pointIndex]); }
   if ((flags & HAS_FORMS) != 0u) { return unpackForm(forms[pointIndex]); }
+  if ((flags & HAS_FORM_CODES) != 0u) { return unpackForm(lookUpForm(pointIndex)); }
+  if ((flags & HAS_FORM_RAMP) != 0u) {
+    let ramp = uniforms.sizeRamp;
+    let word = forms[pointIndex];
+    var form = unpackForm(ramp.base.x);
+    if (isFinite(word)) {
+      let ends = bitcast<vec4f>(ramp.ends);
+      let size = clamp(mix(ends.x, ends.y, getRampPosition(word, ramp.place)), ends.z, ends.w);
+      // As precise as in packForm, so that marks look the same.
+      form.size = bitcast<f32>((bitcast<u32>(size) + 0x1000u) & 0xffffe000u);
+    }
+    return form;
+  }
   return unpackForm(uniforms.style.y);
 }
 

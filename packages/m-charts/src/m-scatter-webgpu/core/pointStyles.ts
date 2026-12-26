@@ -1,13 +1,16 @@
 import type { FastScatterClientViewEvaluation, FastScatterPointColumns } from '../../m-scatter/core/index.js';
+import type { RowStyle } from '../../client-data-view/core/rowStyles.js';
 import {
-  createColorPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getCommonColor, getCommonForm, hasOwnColors, hasOwnForms, isPackedColor, isSameColor,
-  packForm, packForms,
+  createColorPacker, createFormPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
+  getFormStyle, getLargestSize, hasColumn, hasOwnColors, hasOwnForms, isSameColor, packForm,
 } from '../../m-scatter/core/pointStyles.js';
+import { RampValues } from '../../m-scatter/core/rampValues.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
 import { FAST_SCATTER_WEBGPU_STYLE_COMPOSE_SHADER } from './shaders.js';
 import type { FastScatterWebgpuPackedStyles } from './types.js';
 
+/** 1 MB. Chromium takes three times as long for all rows with larger parts. */
 const CHUNK_ROWS = 262_144;
 const WORKGROUP_ROWS = 256;
 /** Largest size of the looks that follow from the number of a row. */
@@ -18,9 +21,22 @@ const HAS_COLORS = 1;
 const HAS_FORMS = 2;
 const IS_COMPACT = 4;
 const IS_INDEXED = 8;
+/** The words of a row follow from a code or a number of the row. */
+const HAS_COLOR_CODES = 16;
+const HAS_COLOR_RAMP = 32;
+const HAS_FORM_CODES = 64;
+const HAS_FORM_RAMP = 128;
 
 type Words = Uint32Array<ArrayBuffer>;
 type Fill = (target: Words, start: number, count: number) => void;
+type StyleLookup = Extract<RowStyle, { op: 'codes' | 'ramp' }>;
+
+/** Where the colors or the forms of the rows come from. */
+interface Source {
+  readonly keys: readonly unknown[];
+  /** Belongs to the buffer when the shader looks the styles up. */
+  readonly lookup?: { readonly numbers?: RampValues; readonly style: StyleLookup };
+}
 
 export interface AppendedPointStyles {
   readonly capacity: number;
@@ -45,14 +61,20 @@ export class ScatterPointStyles {
   form = DEFAULT_FORM;
   forms: GPUBuffer | null = null;
   maxPointSize = DEFAULT_POINT_SIZE;
+  /** Bytes that went to the GPU for these styles, without what they took over. */
+  uploadBytes = 0;
+  /** The styles before these, whose buffers these use as well. */
+  private base: ScatterPointStyles | null = null;
   private flags = 0;
+  private floats?: ReadonlyMap<unknown, GPUBuffer>;
   private hasOwnColor = false;
+  private sources: { colors?: Source; forms?: Source } = {};
 
   private constructor(private readonly device: GPUDevice, private capacity: number) {}
 
   /** Whether all rows have the same color, so that their order does not change the image. */
   get hasOneColor(): boolean {
-    return (this.flags & (HAS_COLORS | IS_INDEXED)) === 0;
+    return this.colors === null && (this.flags & IS_INDEXED) === 0;
   }
 
   /** Size of a point without an own size. */
@@ -60,39 +82,138 @@ export class ScatterPointStyles {
     return this.forms === null ? this.maxPointSize : DEFAULT_POINT_SIZE;
   }
 
-  /** `isIndexed` gives rows without own styles a look that follows from their number. */
+  /**
+   * `isIndexed` gives rows without own styles a look that follows from their
+   * number. What is on the GPU for `base` is used again. Call `takeOver` then.
+   * `floats` has the columns that are on the GPU as they are.
+   */
   static async fromColumns(
-    device: GPUDevice, columns: FastScatterPointColumns, capacity: number, isIndexed = false,
+    device: GPUDevice, columns: FastScatterPointColumns, capacity: number,
+    { base = null, floats, isIndexed = false }: {
+      base?: ScatterPointStyles | null; floats?: ReadonlyMap<unknown, GPUBuffer>; isIndexed?: boolean;
+    } = {},
   ): Promise<ScatterPointStyles> {
     const styles = new ScatterPointStyles(device, capacity);
-    const count = columns.x.length;
+    styles.base = base;
+    styles.floats = floats;
     const hasForms = hasOwnForms(columns);
     if (isIndexed && !hasForms && !hasOwnColors(columns)) {
       styles.flags = IS_INDEXED;
       styles.maxPointSize = MAX_INDEXED_SIZE;
       return styles;
     }
-    styles.hasOwnColor = columns.color !== undefined;
-    const commonColor = getCommonColor(columns);
-    if (commonColor !== null) {
-      styles.color = commonColor;
-    } else {
-      styles.flags |= HAS_COLORS;
-      styles.colors = await styles.createWords('colors', count, getColorFill(columns));
-    }
-    if (!hasForms) return styles;
-    const common = getCommonForm(columns);
-    if (common !== null) {
-      styles.form = common.form;
-      styles.maxPointSize = common.size;
+    try {
+      await styles.setColors(columns);
+      if (hasForms) await styles.setForms(columns);
       return styles;
+    } catch (error) {
+      styles.destroy();
+      throw error;
     }
-    styles.maxPointSize = 0;
-    styles.forms = await styles.createWords('forms', count, (words, start, rows) => {
-      styles.maxPointSize = Math.max(styles.maxPointSize, packForms(words, columns, start, rows));
-    });
-    styles.flags |= HAS_FORMS;
-    return styles;
+  }
+
+  private async setColors(columns: FastScatterPointColumns): Promise<void> {
+    const keys = getColorKeys(columns);
+    this.hasOwnColor = hasColumn(columns, 'color');
+    const style = getColorStyle(columns);
+    const common = style === null ? getCommonColor(columns) : style.op === 'constant' ? unpackColor(style.value) : null;
+    if (common !== null) {
+      this.color = common;
+      return;
+    }
+    if (style === null || style.op === 'constant') {
+      this.flags |= HAS_COLORS;
+      this.colors = this.getSharedBuffer('colors', keys) ?? await this.createWords('colors', columns.x.length, createColorPacker(columns));
+      this.sources.colors = { keys };
+    } else {
+      this.flags |= style.op === 'codes' ? HAS_COLOR_CODES : HAS_COLOR_RAMP;
+      this.colors = await this.createLookup('colors', style, keys);
+    }
+  }
+
+  private async setForms(columns: FastScatterPointColumns): Promise<void> {
+    const keys = getFormKeys(columns);
+    const style = getFormStyle(columns);
+    if (style === null || style.op === 'constant') {
+      const common = style === null ? getCommonForm(columns) : { form: style.value, size: getLargestSize(style) };
+      if (common !== null) {
+        this.form = common.form;
+        this.maxPointSize = common.size;
+        return;
+      }
+      this.flags |= HAS_FORMS;
+      const shared = this.getSharedBuffer('forms', keys);
+      if (shared !== null) this.maxPointSize = this.base!.maxPointSize;
+      else {
+        this.maxPointSize = 0;
+        const pack = createFormPacker(columns);
+        this.forms = await this.createWords('forms', columns.x.length, (words, start, rows) => {
+          this.maxPointSize = Math.max(this.maxPointSize, pack(words, start, rows));
+        });
+      }
+      this.forms ??= shared;
+      this.sources.forms = { keys };
+    } else {
+      this.flags |= style.op === 'codes' ? HAS_FORM_CODES : HAS_FORM_RAMP;
+      this.maxPointSize = getLargestSize(style);
+      this.forms = await this.createLookup('forms', style, keys);
+    }
+  }
+
+  /** The buffer of `base` with the same words. */
+  private getSharedBuffer(name: 'colors' | 'forms', keys: readonly unknown[]): GPUBuffer | null {
+    const source = this.base?.sources[name];
+    return source !== undefined && source.lookup === undefined && source.keys.every((key, index) => key === keys[index])
+      ? this.base![name] : null;
+  }
+
+  /** A buffer with the values of all rows. With another palette or scale it stays. */
+  private async createLookup(name: 'colors' | 'forms', style: StyleLookup, keys: readonly unknown[]): Promise<GPUBuffer> {
+    const known = this.base?.sources[name]?.lookup;
+    if (known?.style.values === style.values && known.style.op === style.op &&
+      (style.op === 'codes' ? (known.style as typeof style).palette.length === style.palette.length : known.numbers!.isPreciseFor(style.ramp))) {
+      this.sources[name] = { keys, lookup: { numbers: known.numbers, style } };
+      return this.base![name]!;
+    }
+    const numbers = style.op === 'ramp' ? new RampValues(style.values, style.ramp) : undefined;
+    this.sources[name] = { keys, lookup: { numbers, style } };
+    const count = style.values.length;
+    if (style.op === 'ramp') {
+      const column = this.floats?.get(style.values);
+      if (column === undefined) {
+        return this.createWords(name, count, (words, start, rows) => {
+          numbers!.write(new Float32Array(words.buffer, words.byteOffset, rows), start, rows);
+        });
+      }
+      const buffer = this.createBuffer(name);
+      const encoder = this.device.createCommandEncoder({ label: 'm-scatter-webgpu/copy-column' });
+      encoder.copyBufferToBuffer(column, 0, buffer, 0, count * 4);
+      this.device.queue.submit([encoder.finish()]);
+      return buffer;
+    }
+    const codes = style.values;
+    const perWord = 4 / codes.BYTES_PER_ELEMENT;
+    return this.createWords(name, Math.ceil(count / perWord), (words, start, length) => {
+      const part = codes.subarray(start * perWord, (start + length) * perWord);
+      new Uint8Array(words.buffer, words.byteOffset, length * 4).set(new Uint8Array(part.buffer, part.byteOffset, part.byteLength));
+    }, createPaletteHeader(style));
+  }
+
+  /** Takes the shared buffers from the styles before these, whose other buffers can be destroyed then. */
+  takeOver(): void {
+    const { base } = this;
+    this.base = null;
+    if (base === null) return;
+    for (const name of ['colors', 'forms'] as const) {
+      const buffer = this[name];
+      if (buffer === null || base[name] !== buffer) continue;
+      base[name] = null;
+      const style = this.sources[name]?.lookup?.style;
+      if (style?.op !== 'codes') continue;
+      const header = createPaletteHeader(style);
+      this.device.queue.writeBuffer(buffer, 0, header);
+      this.uploadBytes += header.byteLength;
+    }
   }
 
   static async fromPacked(
@@ -164,9 +285,9 @@ export class ScatterPointStyles {
   }
 
   /** The styles that a client view computes over a source whose styles are only on the GPU. */
-  static async compose(source: ScatterPointStyles, { metrics, renderColumns, styles: computed }: FastScatterClientViewEvaluation): Promise<{
-    styles: ScatterPointStyles; uploadBytes: number;
-  }> {
+  static async compose(
+    source: ScatterPointStyles, { metrics, renderColumns, styles: computed }: FastScatterClientViewEvaluation,
+  ): Promise<ScatterPointStyles> {
     const { capacity, device } = source;
     const count = metrics.rowCount;
     const styles = new ScatterPointStyles(device, capacity);
@@ -176,14 +297,15 @@ export class ScatterPointStyles {
     const masks = await styles.createWords('style-masks', count, (words, start, rows) => {
       for (let index = 0; index < rows; index += 1) words[index] = createStyleMask(computed, start + index);
     });
-    styles.colors = await styles.createWords('colors', count, getColorFill(renderColumns));
+    styles.colors = await styles.createWords('colors', count, createColorPacker(renderColumns));
+    const packForms = createFormPacker(renderColumns);
     styles.forms = await styles.createWords('forms', count, (words, start, rows) => {
-      maxPointSize = Math.max(maxPointSize, packForms(words, renderColumns, start, rows));
+      maxPointSize = Math.max(maxPointSize, packForms(words, start, rows));
     });
     styles.maxPointSize = computed.size === undefined ? source.maxPointSize : Math.max(source.maxPointSize, maxPointSize);
     source.encodeComposition(styles, masks, count);
     masks.destroy();
-    return { styles, uploadBytes: styles.byteLength + masks.size };
+    return styles;
   }
 
   get byteLength(): number {
@@ -192,6 +314,20 @@ export class ScatterPointStyles {
 
   get mode(): 'columns' | 'constant' | 'indexed' {
     return this.flags & IS_INDEXED ? 'indexed' : this.colors === null && this.forms === null ? 'constant' : 'columns';
+  }
+
+  /** For `colorRamp` and `sizeRamp` in `RenderUniforms`. */
+  writeRamps(floats: Float32Array, words: Uint32Array, at: number): void {
+    for (const [index, name] of (['colors', 'forms'] as const).entries()) {
+      const lookup = this.sources[name]?.lookup;
+      if (lookup?.style.op !== 'ramp') continue;
+      const { base, ramp, ramp: { to } } = lookup.style;
+      const first = at + index * 12;
+      floats.set(lookup.numbers!.getPlace(ramp), first);
+      if ('colors' in to) words.set(to.colors, first + 4);
+      else floats.set([...to.numbers, to.min, Math.min(to.max, 3e38)], first + 4);
+      words[first + 8] = base;
+    }
   }
 
   /** For `RenderUniforms.style`. */
@@ -236,7 +372,7 @@ export class ScatterPointStyles {
     let isRebound = false;
     if (hasOwnColors(columns)) {
       const isNew = this.colors === null;
-      const hasOwnColor = columns.color !== undefined;
+      const hasOwnColor = hasColumn(columns, 'color');
       const common = isNew ? getCommonColor(columns, hasOwnColor === this.hasOwnColor ? start : 0) : null;
       if (common === null || !isSameColor(common, this.color) || hasOwnColor !== this.hasOwnColor) {
         this.colors ??= this.createBuffer('colors');
@@ -244,7 +380,7 @@ export class ScatterPointStyles {
         this.flags |= HAS_COLORS;
         this.hasOwnColor = hasOwnColor;
         isRebound ||= isNew;
-        bytes += this.writeWords(this.colors, isNew ? 0 : start, end, getColorFill(columns));
+        bytes += this.writeWords(this.colors, isNew ? 0 : start, end, createColorPacker(columns));
       }
     }
     if (hasOwnForms(columns)) {
@@ -254,8 +390,9 @@ export class ScatterPointStyles {
         this.forms ??= this.createBuffer('forms');
         this.flags |= HAS_FORMS;
         isRebound ||= isNew;
+        const pack = createFormPacker(columns);
         bytes += this.writeWords(this.forms, isNew ? 0 : start, end, (words, row, rows) => {
-          this.maxPointSize = Math.max(this.maxPointSize, packForms(words, columns, row, rows));
+          this.maxPointSize = Math.max(this.maxPointSize, pack(words, row, rows));
         });
       }
     }
@@ -263,8 +400,8 @@ export class ScatterPointStyles {
   }
 
   destroy(): void {
-    this.colors?.destroy();
-    this.forms?.destroy();
+    if (this.colors !== this.base?.colors) this.colors?.destroy();
+    if (this.forms !== this.base?.forms) this.forms?.destroy();
   }
 
   private appendPacked(packed: Uint32Array, start: number, maxPointSize?: number): { bytes: number; isRebound: boolean } {
@@ -299,9 +436,8 @@ export class ScatterPointStyles {
     return { bytes, isRebound };
   }
 
-  /** Every row has four bytes. */
-  private createBuffer(label: string, mappedAtCreation = false): GPUBuffer {
-    const size = Math.max(4, this.capacity * 4);
+  /** Every row has four bytes, unless there is another size. */
+  private createBuffer(label: string, mappedAtCreation = false, size = Math.max(4, this.capacity * 4)): GPUBuffer {
     const { maxBufferSize, maxStorageBufferBindingSize } = this.device.limits;
     if (size > Math.min(maxBufferSize, maxStorageBufferBindingSize)) {
       throw new Error(`Styles of ${this.capacity} points require ${size} bytes, exceeding the limits of this device.`);
@@ -313,16 +449,25 @@ export class ScatterPointStyles {
   }
 
   /** Fills a new buffer in parts, so that the page can work in between. */
-  private async createWords(label: string, count: number, fill: Fill): Promise<GPUBuffer> {
-    const buffer = this.createBuffer(label, true);
-    const words: Words = new Uint32Array(buffer.getMappedRange());
-    const pause = createPauses();
-    for (let row = 0; row < count; row += CHUNK_ROWS) {
-      const rows = Math.min(CHUNK_ROWS, count - row);
-      fill(words.subarray(row, row + rows), row, rows);
-      await pause();
+  private async createWords(label: string, count: number, fill: Fill, header?: Words): Promise<GPUBuffer> {
+    const { queue } = this.device;
+    const first = header?.length ?? 0;
+    const buffer = this.createBuffer(label, false, header && (first + count) * 4);
+    try {
+      if (header !== undefined) queue.writeBuffer(buffer, 0, header);
+      const words: Words = new Uint32Array(Math.min(CHUNK_ROWS, count));
+      const pause = createPauses();
+      for (let row = 0; row < count; row += CHUNK_ROWS) {
+        const part = words.subarray(0, count - row);
+        fill(part, row, part.length);
+        queue.writeBuffer(buffer, (first + row) * 4, part);
+        await pause();
+      }
+    } catch (error) {
+      buffer.destroy();
+      throw error;
     }
-    buffer.unmap();
+    this.uploadBytes += buffer.size;
     return buffer;
   }
 
@@ -372,14 +517,16 @@ export class ScatterPointStyles {
   }
 }
 
-function getColorFill(columns: FastScatterPointColumns): Fill {
-  if (isPackedColor(columns)) {
-    const colors = columns.color as Uint8Array;
-    return (words, start, count) => {
-      new Uint8Array(words.buffer, words.byteOffset, count * 4).set(colors.subarray(start * 4, (start + count) * 4));
-    };
-  }
-  return createColorPacker(columns);
+/** Where the codes start, whether they have 16 bits, and the word for each of them. */
+function createPaletteHeader({ palette, values }: Extract<RowStyle, { op: 'codes' }>): Words {
+  const header = new Uint32Array(palette.length + 2);
+  header.set([header.length, Number(values instanceof Uint16Array)]);
+  header.set(palette, 2);
+  return header;
+}
+
+function unpackColor(word: number): readonly number[] {
+  return [0, 8, 16, 24].map((shift) => (word >>> shift & 255) / 255);
 }
 
 /** One bit per style that a client view sets: color, opacity, shape, rotation and size. */

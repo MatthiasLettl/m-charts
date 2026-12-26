@@ -128,6 +128,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
       await run('unfilter', () => view.removeFilter('z'));
       await run('color', () => view.addStyle(rule));
+      await run('colorAgain', () => view.updateStyle('color', { ...rule, channels: { color: { ...rule.channels.color, domain: [0.2, 0.8] } } }));
     } else if (chart === 'histogram') {
       let histogram!: Awaited<ReturnType<typeof createHistogram>>;
       await run('start', async () => { histogram = await createHistogram(); });
