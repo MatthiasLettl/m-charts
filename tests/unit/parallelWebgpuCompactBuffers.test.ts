@@ -81,6 +81,24 @@ assert.strictEqual(prepared.webgpuPackedData, packedData);
 assert.deepEqual(prepared.domainsByAxis.signal, { max: 999, min: -1, span: 1_000 });
 assert.equal(prepared.missingValueCountByAxis?.signal, 7);
 
+// Batches of a stream come with their domains, and in any kind of array.
+const batch = createParallelWebgpuBuffers({
+  axes: [{ key: 'double', kind: 'numeric' }, { key: 'list', kind: 'numeric' }, {
+    categories: [{ value: 'low' }, { value: 'high' }], key: 'level', kind: 'categorical',
+  }],
+  axisOrder: ['double', 'list', 'level'],
+  ids: ['a', 'b', 'c'],
+  valuesByAxis: { double: new Float64Array([0.25, 0.5, Number.NaN]), level: ['high', 'low', 'high'], list: [1, null, 3] },
+}, {
+  preparedDomainsByAxis: {
+    double: { max: 1, min: 0, span: 1 }, level: { max: 1.5, min: -0.5, span: 2 }, list: { max: 4, min: 0, span: 4 },
+  },
+  trustedEncodedTypedColumns: true,
+});
+assert.deepEqual([...batch.rawValuesByAxis.double!], [0.25, 0.5, Number.NaN]);
+assert.deepEqual([...batch.rawValuesByAxis.list!], [1, Number.NaN, 3]);
+assert.deepEqual([...batch.rawValuesByAxis.level!], [1, 0, 1]);
+
 const selected = selectParallelRecordIdsByBrushes(buffers, {
   accepted: { min: 1, max: 1 },
   phase: { min: 2, max: 2 },

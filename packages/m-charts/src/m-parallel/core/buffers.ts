@@ -399,8 +399,9 @@ export function createParallelFastBuffers(
     );
     rawValuesByAxis[parameter] = rawValues;
     // Typed numbers need no conversion, and codes that match their categories change nothing.
-    const range = preparedDomain === undefined && encoder.kind === 'numeric' && isNumericColumn(sourceValues)
-      ? readColumnRange(sourceValues) : null;
+    const isTyped = encoder.kind === 'numeric' && isNumericColumn(sourceValues);
+    const range = preparedDomain === undefined && isTyped ? readColumnRange(sourceValues) : null;
+    if (reusableValues === null && isTyped) (rawValues as Float32Array | Float64Array).set(sourceValues);
     const codesAreKnown = encoder.kind !== 'numeric' && reusableValues !== null && isNumericColumn(sourceValues) &&
       options.trustedEncodedTypedColumns !== true;
 
@@ -410,10 +411,12 @@ export function createParallelFastBuffers(
       domain.span = preparedDomain.span;
       missingValueCountByAxis[parameter] =
         options.preparedMissingValueCountByAxis?.[parameter] ?? 0;
+      if (reusableValues === null && !isTyped) for (let row = 0; row < recordCount; row += 1) {
+        (rawValues as Float32Array | Float64Array)[row] = encodeParallelAxisValue(encoder, sourceValues, parameter, row);
+      }
     } else if (range !== null) {
       Object.assign(domain, { max: range.max, min: range.min });
       missingValueCountByAxis[parameter] = range.missing;
-      if (reusableValues === null) (rawValues as Float32Array | Float64Array).set(sourceValues as ArrayLike<number>);
     } else if (!codesAreKnown) for (let recordIndex = 0; recordIndex < recordCount; recordIndex += 1) {
       const value = encodeParallelAxisValue(
         encoder,
