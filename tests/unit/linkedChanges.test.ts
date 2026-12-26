@@ -8,6 +8,7 @@ import {
   createTypescriptKernel, RowPasses, type NumberColumn, type RowColors,
 } from '../../packages/m-charts/src/m-histogram/core/rowPasses.js';
 import { boundParallelBuffers, KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.js';
+import { createLineCounter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.js';
 import { countActiveRows, CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.js';
 import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.js';
 import { createParallelWebgpuBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.js';
@@ -139,7 +140,7 @@ function* brush(steps: number): Generator<RowMask> {
       return earlier;
     };
     let from = 0.3;
-    let spare: Int32Array | undefined;
+    const lineCounter = createLineCounter();
     for (let step = 0; step < 24; step += 1) {
       from = step % 9 === 8 ? random() * 0.7 : from + (random() - 0.5) * 0.04;
       const activeMask = new Uint32Array(Math.ceil(count / 32));
@@ -154,11 +155,10 @@ function* brush(steps: number): Generator<RowMask> {
         a: steps[step === 20 ? 1 : 0]!, axisA: 'a', axisB: 'b', b: steps[1]!, motion: false,
         layer: { buffers, count: countActiveRows(activeMask, count), styled, version: step },
       };
-      const counter = new CpuLineCount(request, spare, kept);
+      const counter = new CpuLineCount(request, lineCounter, kept);
       // A count that is given up halfway must not leave its counts behind.
       if (step === 12) {
         assert.equal(counter.run(0), false);
-        spare = counter.table;
         continue;
       }
       while (!counter.run(step % 2 === 0 ? 0 : Infinity)) assert.ok(counter.started);
@@ -166,7 +166,6 @@ function* brush(steps: number): Generator<RowMask> {
       assert.ok(expected.run(Infinity));
       assert.deepEqual(counter.table, expected.table, `step ${step}, with colors: ${styled}`);
       assert.deepEqual(counter.heavy, expected.heavy);
-      spare = counter.table;
     }
     assert.ok(followed > 8, `${followed} counts have followed the brush`);
   }

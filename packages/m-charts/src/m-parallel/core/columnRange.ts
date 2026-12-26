@@ -1,3 +1,5 @@
+import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
+
 const CHUNK = 65_536;
 
 export type NumericColumn = Float32Array | Float64Array | Int8Array | Int16Array | Int32Array | Uint8Array | Uint8ClampedArray | Uint16Array | Uint32Array;
@@ -9,6 +11,11 @@ export function isNumericColumn(values: unknown): values is NumericColumn {
 
 /** Smallest and largest value and the number of NaN values, or null if there are infinite ones. */
 export function readColumnRange(values: NumericColumn): { max: number; min: number; missing: number } | null {
+  const found = createRowRunner({ arg: { max: Infinity, min: -Infinity, op: 'range', values }, op: 'measure', values })?.run(0, values.length);
+  if (found !== undefined) {
+    const { finiteCount, max, min } = found.ranges[0]!;
+    return finiteCount === found.markedCount ? { max, min, missing: values.length - finiteCount } : null;
+  }
   const range = { max: -Infinity, min: Infinity, missing: 0 };
   // Engines optimize many short calls much better than one long loop.
   for (let from = 0; from < values.length; from += CHUNK) extendRange(values, from, Math.min(values.length, from + CHUNK), range);
@@ -17,6 +24,9 @@ export function readColumnRange(values: NumericColumn): { max: number; min: numb
 
 /** Whether all codes stand for their category in `labels`. */
 export function hasKnownCodes(values: NumericColumn, isKnown: (code: number) => boolean, codeCount: number): boolean {
+  const members = new Uint32Array(Math.ceil(codeCount / 32));
+  for (let code = 0; code < codeCount; code++) if (isKnown(code)) members[code >>> 5]! |= 1 << (code & 31);
+  if (createRowRunner({ members, op: 'members', values })?.run(0, values.length).markedCount === values.length) return true;
   const known = new Uint8Array(codeCount);
   for (let row = 0; row < values.length; row++) {
     const code = values[row]!;

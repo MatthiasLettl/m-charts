@@ -1,9 +1,13 @@
 import { mixBits } from '../../plot-engine/core/mixBits.js';
+import type { LineCounter, LineCounting } from '../../plot-engine/core/rowKernels.js';
+import { isShared } from '../../plot-engine/core/rowKernelThreads.js';
 import type { ParallelBuffers } from './buffers.js';
+import { isNumericColumn } from './columnRange.js';
 import { createRowMask, getRowMaskIndices, rowMaskLength } from '../../client-data-view/core/rowMask.js';
 import { boundParallelBuffers, type KeptLineCounts } from './keptLineCounts.js';
 import {
   countLines,
+  createLookup,
   createRowPlacer,
   hasFewCells,
   heavyCellLimit,
@@ -22,6 +26,9 @@ import { intersectRows, type MarkedRows } from './markedRows.js';
 
 /** Rows between two looks at the clock, about a fifth of a millisecond. */
 const ROWS_PER_STEP = 65_536;
+/** The same for kernels, about a millisecond, and for kernels on all cores. */
+const KERNEL_STEP = 2 ** 20;
+const SHARED_STEP = 2 ** 23;
 const CELLS_PER_STEP = 262_144;
 /** Fewer marked rows are read one by one from a list. */
 const LISTED_ROWS = 2 ** 17;
@@ -88,16 +95,19 @@ export class CpuLineCount {
   private valuesA: Float64Array | undefined;
   private valuesB: Float64Array | undefined;
   private colors: Uint32Array | undefined;
+  /** The rows as kernels take them, or null for the loops. */
+  private lines: LineCounting | null = null;
   private places: Uint32Array | undefined;
 
-  constructor(private readonly request: LineCountRequest, private readonly reuse?: Int32Array, private readonly kept?: KeptLineCounts<Int32Array>) {
+  /** A `counter` has the memory for one table at a time. */
+  constructor(private readonly request: LineCountRequest, private readonly counter?: LineCounter | null, private readonly kept?: KeptLineCounts<Int32Array>) {
     this.channels = request.layer.styled ? 4 : 1;
     this.colorShift = this.channels === 4 ? lineColorShift(request.layer.buffers.recordCount) : 0;
     this.heavy = { cells: [], threshold: heavyThreshold(request.layer.count, request.motion, this.channels === 4 ? 255 / 2 ** this.colorShift : 1) };
     this.width = lineTableSize(request.a);
     this.height = lineTableSize(request.b);
     const length = this.width * this.height * this.channels;
-    this.table = reuse?.length === length ? reuse : new Int32Array(length);
+    this.table = counter?.clear(length) ?? new Int32Array(length);
   }
 
   get started(): boolean {
@@ -145,14 +155,20 @@ export class CpuLineCount {
         { rows: added, table: counts, total: added.length },
       ];
     }
-    if (table === this.reuse) table.fill(0);
     const rows = listedRows(layer);
+    if (rows === undefined && this.counter) this.lines = createKernelLines(request, mask, this.colorShift);
     return [{ ...(mask ? { mask } : {}), ...(rows ? { rows } : {}), table, total: rows?.length ?? layer.buffers.recordCount }];
   }
 
   private count({ mask, rows, sign = 1, table, total }: RowPass): void {
     const { a, axisA, axisB, b, layer: { buffers } } = this.request;
     const from = this.nextRow;
+    if (this.lines !== null) {
+      const step = isShared(this.lines.a.values) ? SHARED_STEP : KERNEL_STEP;
+      this.nextRow = Math.min(total, from + step);
+      this.counter!.count(this.lines, from, this.nextRow);
+      return;
+    }
     const to = this.nextRow = Math.min(total, from + ROWS_PER_STEP);
     const columnA = buffers.rawValuesByAxis[axisA];
     const columnB = buffers.rawValuesByAxis[axisB];
@@ -191,6 +207,17 @@ export class CpuLineCount {
       a, b, colorShift: this.colorShift, rowNumbers, shiftA: 0, shiftB: 0, sign, table, valuesA, valuesB, ...(colors ? { colors } : {}),
     }, 0, count, places);
   }
+}
+
+function createKernelLines({ a, axisA, axisB, b, layer }: LineCountRequest, mask: Uint32Array | undefined, shift: number): LineCounting | null {
+  const { buffers, styled } = layer;
+  const [valuesA, valuesB] = [buffers.rawValuesByAxis[axisA], buffers.rawValuesByAxis[axisB]];
+  const colors = styled ? getPackedColors(buffers) : undefined;
+  if (!isNumericColumn(valuesA) || !isNumericColumn(valuesB) || colors === null) return null;
+  return {
+    a: { ...createLookup(a), values: valuesA }, b: { ...createLookup(b), values: valuesB },
+    ...(colors ? { colors: { shift, values: colors } } : {}), rows: mask ? { mask, op: 'mask' } : { op: 'all' }, width: lineTableSize(a),
+  };
 }
 
 /** Number of rows that `gatherLines` looks through. */

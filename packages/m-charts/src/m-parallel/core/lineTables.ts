@@ -272,7 +272,8 @@ export function countLines(input: LineCountInput, from: number, to: number, rows
   else countAllLines(input, from, to);
 }
 
-function createLookup({ count, high, low, offset: start, origin, scale }: AxisSteps) {
+/** How a value becomes the entry of a table: `(value - origin) * scale + offset`, if that is between `low` and `high`. */
+export function createLookup({ count, high, low, offset: start, origin, scale }: AxisSteps) {
   // Values have to lose their origin first: a time in microseconds has no digits left for the pixels.
   const offset = start + FIRST_STEP;
   return {
