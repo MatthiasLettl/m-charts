@@ -91,11 +91,16 @@ export class GpuCounter implements CountElsewhere {
     }
   }
 
+  forget(): void {
+    for (const column of this.columns.values()) release(column);
+    this.columns.clear();
+    for (const mask of this.masks) if (mask !== undefined) mask.rows = new Uint32Array(0);
+  }
+
   dispose(): void {
     this.isDisposed = true;
     clearTimeout(this.settleTimer);
-    for (const column of this.columns.values()) release(column);
-    this.columns.clear();
+    this.forget();
     for (const { buffer } of this.masks.splice(0)) buffer.destroy();
     if (this.classes !== null) release(this.classes.column);
     this.classes = null;
@@ -131,7 +136,7 @@ export class GpuCounter implements CountElsewhere {
     };
     const steps = codes === null ? ['count'] as const : format.bits === 64 ? ['count', 'low', 'row'] as const : ['count', 'row'] as const;
     const pipelines = await Promise.all(steps.map((step) => this.getPipeline({ ...variant, step })));
-    if (this.isDisposed) return null;
+    if (this.isDisposed || column.rows === null) return null;
 
     const [shown, marked] = [mask, marks].map((bits, slot) => bits && this.uploadMask(slot, bits, values.length));
     const temporary: GPUBuffer[] = [];

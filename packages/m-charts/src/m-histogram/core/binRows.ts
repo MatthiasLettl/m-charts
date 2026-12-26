@@ -2,7 +2,7 @@ import { getCombinedRowMask, rowMaskToIndices, type RowMask } from '../../client
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { getNext } from '../../plot-engine/core/numberSteps.js';
 import { createRowGrouper } from '../../plot-engine/core/rowGroups.js';
-import { createRowRunner, type RowGroups, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { createRowRunner, MIN_KERNEL_ROWS, type RowGroups, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import {
@@ -55,6 +55,8 @@ const MIN_COLORED_ROWS_TO_WAIT = 1 << 19;
 export interface CountElsewhere {
   /** The columns that a chart shows from now on. */
   prepare(columns: readonly NumberColumn[]): void;
+  /** The same arrays can have other values from now on. */
+  forget(): void;
   /** Null when it cannot, or not yet. */
   count(values: NumberColumn, grid: BinGrid, rows: CountedRows): Promise<BinCounts | null>;
 }
@@ -413,7 +415,7 @@ export class BinRows {
 
   private createGrouper({ painting }: ManyColors, mask: RowMask | null) {
     const { grid, means: { usesKernels }, values } = this;
-    const cells = usesKernels && painting !== null ? createBinCells(grid, values) : null;
+    const cells = usesKernels && painting !== null && values.length >= MIN_KERNEL_ROWS ? createBinCells(grid, values) : null;
     if (painting === null || cells === null) return null;
     const lists = Array.from({ length: grid.binCount }, (): number[] => []);
     cells.bins.forEach((bin, cell) => { if (bin >= 0) lists[bin]!.push(cell); });

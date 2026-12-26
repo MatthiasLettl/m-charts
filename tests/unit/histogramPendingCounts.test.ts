@@ -115,8 +115,10 @@ const elsewhere: CountElsewhere = {
     if (answer === 'error') throw new Error('The device is lost.');
     return answer === 'counts' ? runNow(countBins(column, grid, rows, false)) : null;
   },
+  forget() { forgotten += 1; },
   prepare(next) { shown = next; },
 };
+let forgotten = 0;
 const provider = new AutoHistogramAggregationProvider();
 await getPendingCounts(provider.build(columns, zoom({ max: 100, min: 0 })))!.wait(() => true);
 provider.countElsewhere(elsewhere);
@@ -130,3 +132,15 @@ assert.deepEqual(asked, answers);
 provider.countElsewhere(undefined);
 assert.equal(await getPendingCounts(provider.build(columns, zoom({ max: 53, min: 1 })))!.wait(() => true), true);
 assert.equal(asked.length, 3);
+
+// An application can write other rows into the same arrays. Whoever has a copy of them learns about it.
+provider.countElsewhere(elsewhere);
+assert.equal(forgotten, 0);
+const activeMask = createRowMask(Array.from({ length: rowCount }, (_, row) => row), rowCount);
+const first = { ...columns, activeMask };
+assert.equal(readBins(provider.build(first, zoom({ max: 100, min: 0 }))).reduce((sum, { totalCount }) => sum + totalCount, 0), rowCount - 4);
+values.fill(7, 0, 1000);
+activeMask.fill(0, 32);
+const refilled = { ...first };
+assert.deepEqual(readBins(provider.build(refilled, zoom({ max: 100, min: 0 }))), buildPlain(refilled, zoom({ max: 100, min: 0 })));
+assert.equal(forgotten, 2);

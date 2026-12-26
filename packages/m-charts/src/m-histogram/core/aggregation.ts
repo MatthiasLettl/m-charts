@@ -1,4 +1,4 @@
-import { countMaskedRows, showsAllRows, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { countMaskedRows, type RowMask } from '../../client-data-view/core/rowMask.js';
 import {
   clipToDomain, getPreparedNumbers, isCategoryParameter, measureHistogramDomain, normalizeRange,
   type HistogramAggregationPreparedState, type HistogramCalculatedDomain,
@@ -218,8 +218,7 @@ export function buildHistogramBins(
   const filter: SubplotFilter = {
     colors: rows.getColors(columns),
     hovered: rows.getHoveredRows(normalizeOptionalSourceIndex(request.hoverSourceIndex), columns.sourceIndex),
-    // The counts of all rows are often there.
-    mask: columns.activeMask === undefined || showsAllRows(columns.activeMask, rows.rowCount) ? null : columns.activeMask,
+    mask: rows.getActiveMask(columns),
     marks: rows.getSelectedRows(request.selectedRows ?? request.selectedSourceIndices, columns),
     sourceIndex: columns.sourceIndex,
   };

@@ -1,5 +1,5 @@
 import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
-import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, countMaskedRows, showsAllRows, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
 import type { RowPainting } from '../../plot-engine/core/rowKernels.js';
@@ -184,6 +184,7 @@ const rowsByIndexKey = new WeakMap<object, HistogramRows>();
 
 /** Everything about the rows of a dataset that stays the same for all views, masks and colors. */
 export class HistogramRows {
+  private activeMask: { readonly result: RowMask | null; readonly source: RowMask } | null = null;
   private readonly categories = new Map<string, CategoryColumnRows>();
   private classified: { readonly result: RowColors; readonly source: RowColors } | null = null;
   private colors: KnownColors | null = null;
@@ -292,6 +293,18 @@ export class HistogramRows {
     if (known && isMany(known)) markAppended(result, known);
     this.colors = { format: colorFormat, result, source: color };
     return result;
+  }
+
+  /** Null when all rows are visible. */
+  getActiveMask(columns: HistogramColumns): RowMask | null {
+    const { activeMask } = columns;
+    if (activeMask === undefined) return null;
+    // The masks of a view never change, and it has often counted their rows.
+    if (projectionKeys.has(columns)) return showsAllRows(activeMask, this.rowCount) ? null : activeMask;
+    if (this.activeMask?.source !== activeMask) {
+      this.activeMask = { result: countMaskedRows(activeMask, this.rowCount) === this.rowCount ? null : activeMask, source: activeMask };
+    }
+    return this.activeMask.result;
   }
 
   /** The visible rows of the selection, or null without a selection. */

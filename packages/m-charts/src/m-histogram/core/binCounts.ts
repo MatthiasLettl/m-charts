@@ -54,7 +54,7 @@ export function hasRow(mask: RowMask | null, row: number): boolean {
 
 /** Covers the values from `min` to `max`. */
 export function* measureNumbers(values: NumberColumn, min: number, max: number, usesKernels: boolean): RowWork<ColumnExtent> {
-  const all = usesKernels ? yield* measureRows(values, { op: 'all' }) : null;
+  const all = usesKernels && values.length >= MIN_KERNEL_ROWS ? yield* measureRows(values, { op: 'all' }) : null;
   if (all !== null) {
     const isInside = !(all.min < min || all.max > max);
     const inside = isInside ? all : (yield* measureRows(values, { max, min, op: 'range', values }))!;
@@ -125,6 +125,8 @@ export function* countBins(
   values: NumberColumn, grid: BinGrid, rows: CountedRows, usesKernels: boolean, parts: readonly RowPart[] = [[0, values.length]],
 ): RowWork<BinCounts> {
   const classCount = rows.colors?.classes ? rows.colors.palette.length : 0;
+  // For a few rows, nobody has to compile them.
+  usesKernels &&= values.length >= MIN_KERNEL_ROWS;
   const numbers = usesKernels ? createNumberCounters(values, grid, rows) : null;
   const steps = splitRows(parts, hasThreads([values]) ? ROWS_PER_JOB : numbers === null ? ROWS_PER_COUNT : ROWS_PER_NUMBER_COUNT);
   if (numbers !== null) {
@@ -378,7 +380,7 @@ export function assignBins(
   const found = new Uint32Array(block.buffer);
   const cells = createBinCells(grid, values);
   if (cells === null) block.fill(-1);
-  const painter = usesKernels && cells ? createRowPainter({ base: 0, paints: [{ cells, first: 0, op: 'cells', rows: { op: 'all' } }] }) : null;
+  const painter = usesKernels && cells && values.length >= MIN_KERNEL_ROWS ? createRowPainter({ base: 0, paints: [{ cells, first: 0, op: 'cells', rows: { op: 'all' } }] }) : null;
   const bins = cells?.bins.map((bin) => Math.max(-1, bin));
   for (let start = 0; start < values.length; start += block.length) {
     const count = Math.min(block.length, values.length - start);
