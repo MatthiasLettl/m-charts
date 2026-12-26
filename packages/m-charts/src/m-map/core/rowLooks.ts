@@ -27,6 +27,7 @@ export const packUnitColor = ([red, green, blue, alpha]: readonly [number, numbe
 
 /** Resolves the looks of the rows in one layer: row, series, layer, theme. */
 export class RowLooks {
+  readonly canHavePins: boolean;
   readonly hasDashes: boolean;
   /** All rows look the same. */
   readonly isUniform: boolean;
@@ -94,6 +95,7 @@ export class RowLooks {
         this.rotations ??= createRowStyles(columns, 'rotation');
       }
     }
+    this.canHavePins = this.shapes !== undefined || this.shape === MAP_SHAPES.indexOf('pin');
     const columnCount = [this.angles, this.channels, this.ownColors, this.rotations, this.rowOpacity, this.series, this.shapes, this.sizes]
       .filter((column) => column !== undefined).length;
     this.isUniform = columnCount === 0;
