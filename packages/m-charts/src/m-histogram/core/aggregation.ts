@@ -122,12 +122,16 @@ export function buildHistogramAggregation(
   columns: HistogramColumns,
   request: HistogramAggregationRequest,
 ): HistogramAggregationSet {
+  const rows = getPreparedRows(request.preparedState, columns) ?? new HistogramRows(columns.valuesByParameter, columns.ids.length);
+  // Callers may write to their arrays between two calls.
+  rows.forgetRequest();
+  const { activeMask } = columns;
   // Preserve the parameter-wide defaults of the original WebGL2 helper.
-  return buildHistogramBins(columns, request, {
+  return buildHistogramBins(activeMask === undefined ? columns : { ...columns, activeMask: activeMask.slice() }, request, {
     binSizes: createBinSizeLookup(request.binSizes, true),
     cache: new Map(),
     isWasm: false,
-    rows: getPreparedRows(request.preparedState, columns) ?? new HistogramRows(columns.valuesByParameter, columns.ids.length),
+    rows,
   });
 }
 

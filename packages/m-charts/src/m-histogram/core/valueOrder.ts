@@ -251,7 +251,10 @@ export class ValueOrder {
     else for (let index = 0; index < count; index += 1) stepValues[index] = this.values[source[start + index]!]!;
     const { min, scale } = cells;
     if (scale === 0) {
-      for (let index = 0; index < count; index += 1) stepCells[index] = getCell(cells, stepValues[index]!);
+      for (let index = 0; index < count; index += 1) {
+        const value = stepValues[index]!;
+        stepCells[index] = value - value === 0 ? getCell(cells, value) : -1;
+      }
     } else {
       for (let index = 0; index < count; index += 1) {
         const value = stepValues[index]!;

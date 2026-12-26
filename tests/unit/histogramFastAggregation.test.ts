@@ -4,6 +4,7 @@ import { performance } from 'node:perf_hooks';
 import {
   buildHistogramAggregation,
   materializeHistogramBinSourceIndices,
+  prepareHistogramAggregationState,
   resolveHistogramContinuousBinSize,
   type HistogramAggregationRequest,
   type HistogramColumns,
@@ -340,6 +341,29 @@ assert.deepEqual(
   sharedAggregation.subplots[0]?.bins.map((bin) => bin.totalCount),
   [2, 2],
 );
+
+// The arrays of a request can get other values between two calls.
+{
+  const columns = { ...numericColumns, activeMask: new Uint32Array([0b1111_1111]) };
+  const plotSpec = numericSpec;
+  const preparedState = prepareHistogramAggregationState(columns, plotSpec);
+  const selectedSourceIndices = Uint32Array.of(0, 1);
+  const build = () => {
+    const known = buildHistogramAggregation(columns, { plotSpec, preparedState, selectedSourceIndices });
+    const fresh = buildHistogramAggregation({ ...columns }, { plotSpec, selectedSourceIndices: selectedSourceIndices.slice() });
+    const read = ({ subplots: [subplot] }: typeof known) => ({
+      counts: subplot!.bins.map(({ totalCount }) => totalCount), selected: subplot!.bins.map(({ selectedCount }) => selectedCount),
+    });
+    assert.deepEqual(read(known), read(fresh));
+    return read(known);
+  };
+  const first = build();
+  selectedSourceIndices.set([4, 5]);
+  const second = build();
+  assert.notDeepEqual(second.selected, first.selected);
+  columns.activeMask[0] = 0b1100_1100;
+  assert.notDeepEqual(build().counts, second.counts);
+}
 
 const timingRequest = createTimingRequest();
 const timingStartedAt = performance.now();

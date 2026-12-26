@@ -27,6 +27,8 @@ const columnsByShape: Record<string, NumberColumn> = {
   // Nearly all values share a cell of the first split, and many also one of the next.
   crowded: Float64Array.from(createRows(() => random() < 0.99 ? 50 + Math.floor(random() * 400) * 1e-12 : random() * 1e6)),
   gaps: Float32Array.from(createRows(() => random() < 0.1 ? [NaN, Infinity, -Infinity][Math.floor(random() * 3)]! : gaussian())),
+  // The range is larger than the largest number.
+  huge: Float64Array.from(createRows(() => random() < 0.1 ? [NaN, Infinity, -Infinity][Math.floor(random() * 3)]! : (random() * 2 - 1) * 1.7e308)),
   skewed: Float64Array.from(createRows(() => Math.exp(random() * 200 - 180))),
   tenths: Float64Array.from(createRows(() => Math.round(gaussian() * 10) / 10)),
   zeros: Float64Array.from(createRows(() => random() < 0.5 ? random() < 0.5 ? 0 : -0 : random() - 0.5)),

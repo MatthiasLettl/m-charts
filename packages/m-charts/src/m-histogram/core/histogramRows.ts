@@ -128,6 +128,14 @@ export class HistogramRows {
     return result;
   }
 
+  /** What the last request passed in counts as new from now on, even if it is the same array. */
+  forgetRequest(): void {
+    this.colors = null;
+    this.hovered = null;
+    this.selection = null;
+    this.visibleSelection = null;
+  }
+
   /** The visible rows of the selection, or null without a selection. */
   getSelectedRows(ids: SelectedIds | undefined, { activeMask, sourceIndex }: HistogramColumns): RowMask | null {
     const selected = this.findSelectedRows(ids, sourceIndex);
