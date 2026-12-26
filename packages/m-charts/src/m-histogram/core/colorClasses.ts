@@ -1,6 +1,6 @@
+import { findStart, roundUp } from '../../plot-engine/core/numberSteps.js';
 import type { CellPaint, KernelNumbers, RowPaint, RowPainting } from '../../plot-engine/core/rowKernels.js';
 import { createRowPainter } from '../../plot-engine/core/rowKernels.js';
-import { findStart, roundUp } from './binGrid.js';
 
 /**
  * The colors of a chart. Rules only have a few of them: one for a rule, for a

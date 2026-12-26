@@ -58,7 +58,7 @@ import {
   type ScatterGpuSelectionRequest, type ScatterGpuSelectionResult,
 } from '../../m-scatter/core/asyncSelection.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
-import { getStreamPreviewMs, ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
+import { getStreamPreviewMs, ScatterAggregationProvider, type ScatterAggregationHelp } from '../../m-scatter/core/aggregationProvider.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
 import { defineRows, extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner } from '../../plot-engine/core/rowKernels.js';
@@ -75,6 +75,8 @@ import {
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-scatter/core/bubbles.js';
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
 import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } from './pointLayer.js';
+import { countHeatmapWithGpu } from './heatmapCounter.js';
+import { findRepeatedRowsWithGpu } from './repeatedRows.js';
 import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { ScatterPointStyles } from './pointStyles.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
@@ -874,6 +876,42 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
   }
 
+  /** Null while the buffers wait for these rows. */
+  #getCountColumns(yKey: string, xValues: ArrayLike<number>, yValues: ArrayLike<number>) {
+    const { context, gpu } = this;
+    const plot = gpu?.plots.find((candidate) => candidate.yKey === yKey);
+    if (context === null || gpu === null || plot === undefined || this.builtVersion !== this.rebuildVersion) return null;
+    const { x, xIndexedMode } = gpu;
+    const { y } = plot;
+    if (xIndexedMode === 2 || (xIndexedMode === 0 && x.values !== xValues) || y.values !== yValues) return null;
+    return {
+      device: context.device, gpu, isCurrent: () => !this.disposed && this.gpu === gpu && gpu.x === x && plot.y === y,
+      // Some buffer has to be bound for row numbers too.
+      x: xIndexedMode === 0 ? x : { buffer: y.buffer, encoding: { offset: 0, scale: 1 }, storageMode: 3 as const }, y,
+    };
+  }
+
+  readonly #aggregationHelp: ScatterAggregationHelp = {
+    // The selection can come later than the counts.
+    countHeatmap: (yKey, { columns, end, grid, start, yValues }) => {
+      const known = this.#getCountColumns(yKey, columns.x, yValues);
+      if (known === null || known.gpu.clientViewAppliedEvaluation !== this.clientViewEvaluation) return null;
+      const { device, gpu, isCurrent, x, y } = known;
+      const { selectedBuffer, visibleBuffer: visible } = gpu;
+      const isSelectionKnown = !this.selectionRun.busy;
+      return countHeatmapWithGpu(
+        device, grid, { end, selected: isSelectionKnown && gpu.selectedCount > 0 ? selectedBuffer : null, start, visible, x, y },
+        () => isCurrent() && gpu.selectedBuffer === selectedBuffer && gpu.visibleBuffer === visible,
+      ).then((found) => found && (isSelectionKnown ? found : { ...found, selectedCounts: undefined }))
+        // Without the device, for example after it was lost, the processor counts.
+        .catch(() => null);
+    },
+    findRepeatedRows: (yKey, xValues, yValues) => {
+      const known = this.#getCountColumns(yKey, xValues, yValues);
+      return known && findRepeatedRowsWithGpu(known.device, { rowCount: xValues.length, x: known.x, y: known.y }, known.isCurrent).catch(() => null);
+    },
+  };
+
   getDiagnostics(): FastScatterWebgpuDiagnostics {
     const aggregateBytes = calculateAggregateGpuResidentBytes(this.aggregatePlots);
     const residentBytes = (this.gpu === null
@@ -1251,7 +1289,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
       this.clientViewUploadBytes = viewUploadBytes;
       gpu.uploadBytes += viewUploadBytes;
-      if (!keepsCoordinates || !sameMask) this.aggregationProvider.reset();
+      if (!keepsCoordinates) this.aggregationProvider.reset();
+      else if (!sameMask) this.aggregationProvider.forgetFilter();
       this.aggregationRun.cancel();
       this.aggregateDirty = true;
       if (!followsBrush) {
@@ -2060,7 +2099,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       const request = defineRows(mode === 'bubble' ? { ...common, mode } : {
         ...common, mode, heatBinPx: normalizeHeatmapBinSize(this.options.heatmapBinSizePx),
       }, 'selectedSourceIndices', getRows(this.options, 'selectedSourceIndices') ?? new Uint32Array(0));
-      const work = this.aggregationProvider.start(this.options.columns, request);
+      const work = this.aggregationProvider.start(this.options.columns, request, complete ? undefined : this.#aggregationHelp);
       const aggregation = complete ? this.aggregationRun.complete(work) : this.aggregationRun.start(work, (result) => {
         if (this.disposed || this.gpu !== gpu) return;
         this.showAggregation(device, gpu, mode, plotRects, result);

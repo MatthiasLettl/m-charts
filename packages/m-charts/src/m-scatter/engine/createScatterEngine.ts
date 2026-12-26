@@ -214,8 +214,7 @@ function selectHeatmapCells(shape: XyChartShape, context: ScatterContext): XyCha
   const isSelected = new Uint8Array(subplot.cellCount);
   let candidateCount = 0;
   for (let cellIndex = 0; cellIndex < subplot.cellCount; cellIndex += 1) {
-    if ((subplot.counts[cellIndex] ?? 0) === 0) continue;
-    candidateCount += 1;
+    if ((subplot.counts[cellIndex] ?? 0) > 0) candidateCount += 1;
     const center = {
       x: subplot.xRange.min + (cellIndex % subplot.xBinCount + 0.5) * subplot.xBinSize,
       y: subplot.yRange.min + (Math.floor(cellIndex / subplot.xBinCount) + 0.5) * subplot.yBinSize,

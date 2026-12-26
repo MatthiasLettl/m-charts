@@ -521,7 +521,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
     if (reuseCoordinates && (columnsChanged || themeChanged)) {
       if (rowsChanged) {
-        this.aggregationProvider.reset();
+        this.aggregationProvider.forgetFilter();
         this.rowsDirty = true;
         this.selectionDirty = this.selectionDirty || getRowsCount(this.selectedRows) > 0;
         this.followBrush(followsBrush);

@@ -219,7 +219,7 @@ export function createPlaceCounter(counting: PlaceCounting): PlaceCounter | null
   return run && {
     add(sums, from, to) {
       for (const { buffer, byteOffset } of run(from, to).tallies) {
-        addPlaces(sums, {
+        addPlaceCounts(sums, {
           counts: new Uint32Array(buffer, byteOffset, count), firstRows: new Uint32Array(buffer, byteOffset + firstRows, count * PLACE_ROWS),
           lastRows: new Uint32Array(buffer, byteOffset + lastRows, count),
         });
@@ -228,7 +228,8 @@ export function createPlaceCounter(counting: PlaceCounting): PlaceCounter | null
   };
 }
 
-function addPlaces({ counts, firstRows, lastRows }: PlaceCounts, part: PlaceCounts): void {
+/** Adds the rows of the same places, which are other ones. */
+export function addPlaceCounts({ counts, firstRows, lastRows }: PlaceCounts, part: PlaceCounts): void {
   for (let place = 0; place < counts.length; place += 1) {
     const count = part.counts[place]!;
     if (count === 0) continue;

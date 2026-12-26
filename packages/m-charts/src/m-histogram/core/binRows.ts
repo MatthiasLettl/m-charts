@@ -1,11 +1,12 @@
 import { getCombinedRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { getNext } from '../../plot-engine/core/numberSteps.js';
 import { createRowRunner, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import {
   assignBins, countBins, followCounts, followMarks, hasRow, type BinCounts, type CountedRows, type NumberColumn,
 } from './binCounts.js';
-import { classifyValue, createBinCells, getNext, type BinGrid } from './binGrid.js';
+import { classifyValue, createBinCells, type BinGrid } from './binGrid.js';
 import type { RowColors } from './colorClasses.js';
 import { SelectedRows } from './selectedRows.js';
 import type { HistogramColorStackSegment } from './types.js';

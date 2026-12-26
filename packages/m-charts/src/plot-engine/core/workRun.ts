@@ -8,6 +8,8 @@ const MAX_BACKGROUND_WORK_MS = 5;
 /** Works on one thing at a time, in parts that are too short to be noticed. */
 export class WorkRun<T extends object> {
   private work: RowWork<T> | null = null;
+  /** Set while the work has nothing to do. */
+  private signal: Promise<void> | null = null;
 
   get busy(): boolean {
     return this.work !== null;
@@ -45,6 +47,7 @@ export class WorkRun<T extends object> {
     const letFramesPass = createFramePace();
     let result: T | null = null;
     while (result === null) {
+      await this.signal;
       await letFramesPass();
       if (this.work !== work) return;
       result = this.continue(work, MAX_BACKGROUND_WORK_MS);
@@ -55,11 +58,13 @@ export class WorkRun<T extends object> {
   private continue(work: RowWork<T>, maxMs: number): T | null {
     const startedAt = performance.now();
     let isWaiting = false;
+    this.signal = null;
     try {
       do {
         const step = work.next();
         if (step.done === true) return step.value;
-      } while (performance.now() - startedAt < maxMs);
+        if (maxMs < Number.POSITIVE_INFINITY) this.signal = step.value ?? null;
+      } while (this.signal === null && performance.now() - startedAt < maxMs);
       isWaiting = true;
       return null;
     } finally {
