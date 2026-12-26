@@ -1,11 +1,12 @@
-import { markAppended } from '../../plot-engine/core/appendedRows.js';
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { BLOCK_ROWS, createAllTest, runBlocks } from './columnScan.js';
+import { shareColumnCache } from './encoding.js';
 import { createEvaluation } from './evaluation.js';
 import { compileDataExpression, datetimeBigInt } from './expressions.js';
 import { createColumnCache, followColumn, type ColumnCache } from './fieldAccess.js';
 import { getFieldLength } from './fieldDecoding.js';
-import { getFormula } from './formulaColumn.js';
+import { isFormulaField } from './formulaColumn.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
 import { countRowMask, createFullRowMask, getRowMaskCount, rowMaskLength, setRowMaskCount, type RowMask } from './rowMask.js';
 import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
@@ -38,6 +39,7 @@ interface EvaluationCache {
 /** Internal controller evaluator: retain only the last successfully evaluated stages. */
 export function createCachedClientDataViewEvaluator(source: ClientDataSet) {
   const columnCache = createColumnCache();
+  shareColumnCache(Object.values(source.fields), columnCache);
   let dataset = source;
   let previous: EvaluationCache | undefined;
   return {
@@ -49,6 +51,8 @@ export function createCachedClientDataViewEvaluator(source: ClientDataSet) {
     append(next: ClientDataSet, state: ClientDataViewState): ClientDataViewEvaluation {
       const { fields } = dataset;
       dataset = next;
+      shareColumnCache(Object.values(next.fields), columnCache);
+      columnCache.derived.length = 0;
       for (const [key, field] of Object.entries(next.fields)) if (fields[key]) followColumn(field, fields[key], columnCache);
       previous = evaluateStages(dataset, state, columnCache, previous, true);
       return previous.evaluation;
@@ -133,8 +137,8 @@ function evaluateStages(
       outputs[index] = fields[transformation.output] = field;
       if (known === undefined) continue;
       // A new row can change the difference of an earlier one, and with it all that follows from it.
-      if (transformation.op === 'difference') keepsFirstRows = false;
-      else if ((getFormula(field) === undefined) === (getFormula(known) === undefined)) followColumn(field, known, columnCache);
+      if (transformation.op === 'difference' && !continues(field.values, known.values)) keepsFirstRows = false;
+      else if (isFormulaField(field) === isFormulaField(known)) followColumn(field, known, columnCache);
     }
   }
   const transformationMs = reuseTransformations ? 0 : performance.now() - transformationStartedAt;

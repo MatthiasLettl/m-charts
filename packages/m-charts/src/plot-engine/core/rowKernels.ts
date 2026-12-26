@@ -1,11 +1,11 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
-  checkZones, compile, getOutputLength, KERNEL_ROWS, LINE_TABLE_AT, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
+  checkZones, compile, getKnownParts, getOutputLength, KERNEL_ROWS, LINE_TABLE_AT, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
   type BlockKernel, type BlockOutput, type FormPainting, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting, type PlaceCounting, type RowCounting, type RowKernel,
-  type RowPainting, type RowWriting,
+  type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
-import { prepareThreads, runOnThreads } from './rowKernelThreads.js';
+import { createSharedArray, prepareThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
   BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelRamp,
@@ -206,6 +206,44 @@ export function createRowPainter(painting: FormPainting | RowPainting): RowPaint
     },
     paintRows: (rows, out) => { run(0, rows.length, { output: { at: 0, out, place: 'painted' }, rows }); },
   };
+}
+
+/** More parts than this need more memory than they save time, unless their rows are grouped. */
+export const MAX_KERNEL_PARTS = 2048;
+
+/**
+ * Writes a difference for each row, see `RowSubtraction`. With `order`, the rows follow each other as in this list. False when this browser or this
+ * calculation needs the slower way.
+ */
+export function writeDifferences(subtraction: Omit<RowSubtraction, 'known'>, rowCount: number, out: Float64Array, order?: Uint32Array): boolean {
+  const { isForward, parts } = subtraction;
+  const count = getKnownParts(parts);
+  const findEnds = count > MAX_KERNEL_PARTS ? null : prepare(subtraction);
+  if (findEnds === null) return false;
+  const size = count * 2;
+  const blockCount = Math.ceil(rowCount / KERNEL_ROWS);
+  const ends = createSharedArray(Float64Array, blockCount * size, rowCount);
+  findEnds(0, rowCount, { output: { at: 0, blockLength: size, out: ends, place: 'numbers' }, rows: order });
+  // What each block finds is what the next ones start with. The values can have the bits of integers, which only words keep.
+  const known = createSharedArray(Float64Array, blockCount * size, rowCount);
+  const [from, to] = [new Uint32Array(ends.buffer), new Uint32Array(known.buffer)];
+  const last = new Uint32Array(size * 2);
+  for (let step = 0; step < blockCount; step += 1) {
+    const at = (isForward ? blockCount - 1 - step : step) * size * 2;
+    to.set(last, at);
+    for (let part = 0; part < count; part += 1) {
+      const flag = (count + part) * 2 + 1;
+      if (from[at + flag] === 0) continue;
+      last[flag] = from[at + flag]!;
+      last[flag - 1] = from[at + flag - 1]!;
+      last[part * 2] = from[at + part * 2]!;
+      last[part * 2 + 1] = from[at + part * 2 + 1]!;
+    }
+  }
+  const subtract = prepare({ ...subtraction, known });
+  if (subtract === null) return false;
+  subtract(0, rowCount, { output: { at: 0, isScattered: order !== undefined, out, place: 'numbers' }, rows: order });
+  return true;
 }
 
 export interface RowPacker {
@@ -427,7 +465,7 @@ function prepare(
   return (from, to, places) => {
     const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
     const job: BlockJob = { ...places, from, program, results: new Float64Array(blockCount * stride), stride, tallies: [], to };
-    if (job.rows !== undefined || runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) === null) {
+    if (runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) === null) {
       createBlockLoop(engine, job)(0, blockCount);
     }
     const { tally } = program;
@@ -464,8 +502,11 @@ function createBlockLoop(
   let start = from;
   let end = from;
   engine.load = (slot) => {
-    const { shift, values } = program.columns[slot]!;
-    if (rows !== undefined) gatherRows(values as Float64Array, shift, rows.subarray(start, end), slots[slot]!);
+    const { blockLength, shift, values } = program.columns[slot]!;
+    if (blockLength !== undefined) {
+      const first = (start - from) / KERNEL_ROWS * blockLength;
+      slots[slot]!.set((values as Float64Array).subarray(first, first + blockLength));
+    } else if (rows !== undefined) gatherRows(values as Float64Array, shift, rows.subarray(start, end), slots[slot]!);
     else slots[slot]!.set((values as Float64Array).subarray(start >>> shift, Math.ceil(end / 2 ** shift)));
   };
   return (firstBlock, endBlock) => {
@@ -478,6 +519,10 @@ function createBlockLoop(
       results[block * stride] = engine.run(base, program.opCount, end - start);
       results.set(found, block * stride + 1);
       if (output === undefined) continue;
+      if (output.isScattered && rows !== undefined) {
+        for (let index = start; index < end; index += 1) output.out[output.at + rows[index]!] = written![index - start]!;
+        continue;
+      }
       output.out.set(written!.subarray(0, getOutputLength(output, end - start)), output.at + getOutputLength(output, block * KERNEL_ROWS));
     }
   };

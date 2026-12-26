@@ -107,7 +107,7 @@ pub fn step(code: u32, numbers: &mut Numbers, other: &[f64], is_same: bool, rows
         CEIL => one!(f64x2_ceil),
         FLOOR => one!(f64x2_floor),
         NEGATE => one!(f64x2_neg),
-                ROUND => one!(round),
+        ROUND => one!(round),
         SQRT => one!(f64x2_sqrt),
         ADD => two!(f64x2_add),
         SUBTRACT => two!(f64x2_sub),
@@ -162,6 +162,17 @@ pub fn keep(numbers: &mut Numbers, mask: &Mask, rows: usize) {
                 v128_bitselect(value, missing, is_marked(mask, two)),
             );
         }
+    }
+}
+
+/// Takes each number as a place in a table. All that is no place of it gets no value.
+pub fn look_up(numbers: &mut Numbers, table: &[f64], rows: usize) {
+    for number in numbers[..rows].iter_mut() {
+        let place = *number as u32;
+        *number = match table.get(place as usize) {
+            Some(value) if f64::from(place) == *number => *value,
+            _ => f64::NAN,
+        };
     }
 }
 

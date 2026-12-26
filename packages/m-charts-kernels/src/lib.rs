@@ -9,6 +9,7 @@
 #![allow(static_mut_refs)]
 
 mod count;
+mod differences;
 mod lines;
 mod measure;
 mod numbers;
@@ -81,6 +82,17 @@ pub struct Op {
     max: f64,
 }
 
+/// What `differences` needs next to its columns.
+#[repr(C)]
+struct Differences {
+    missing: f64,
+    part_count: u32,
+    code_width: u32,
+    is_forward: u32,
+    is_whole: u32,
+    is_grouped: u32,
+}
+
 const FILL: u32 = 0;
 const RANGE: u32 = 1;
 const CODES: u32 = 2;
@@ -119,9 +131,12 @@ const HOLD: u32 = 34;
 const FADE: u32 = 35;
 const PACK_FORMS: u32 = 36;
 const PAINT_NUMBERS: u32 = 37;
+const LOOK_UP: u32 = 38;
+const FIND_ENDS: u32 = 39;
 const BITS_OF: u32 = 42;
 const TO_EPOCHS: u32 = 43;
 const ELAPSE: u32 = 44;
+const SUBTRACT_ROWS: u32 = 45;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
 
@@ -428,6 +443,10 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     numbers[number_depth][..rows].copy_from_slice(bits);
                     number_depth += 1;
                 }
+                LOOK_UP => {
+                    let table = core::slice::from_raw_parts(op.c as *const f64, op.a as usize);
+                    numbers::look_up(&mut numbers[number_depth - 1], table, rows);
+                }
                 TO_EPOCHS => {
                     let origin = op.min.to_bits() as i64;
                     numbers::to_epochs(&mut numbers[number_depth - 1], origin, rows);
@@ -437,6 +456,31 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     let (first, rest) = numbers.split_at_mut(number_depth);
                     let (is_whole, shift) = ([op.a == 1, op.b == 1], op.min.to_bits() as i64);
                     numbers::elapse(&mut first[number_depth - 1], &rest[0], is_whole, shift, rows);
+                }
+                // Both work on the only number and the rows of the last mask.
+                FIND_ENDS | SUBTRACT_ROWS => {
+                    let steps = &*(op.c as *const Differences);
+                    let parts = differences::Parts {
+                        codes: if steps.code_width == 0 { core::ptr::null() } else { column(op.a) },
+                        count: steps.part_count as usize,
+                        is_grouped: steps.is_grouped == 1,
+                        width: steps.code_width,
+                    };
+                    let (first, rest) = numbers.split_at_mut(1);
+                    let (values, ends, mask) = (&mut first[0], &mut rest[0], &masks[depth - 1]);
+                    let is_forward = steps.is_forward == 1;
+                    if op.code == FIND_ENDS {
+                        differences::find_ends(values, ends, parts, is_forward, mask, rows);
+                    } else {
+                        let known = core::slice::from_raw_parts(column(op.b).cast(), parts.places() * 2);
+                        ends[..known.len()].copy_from_slice(known);
+                        let how = differences::Subtraction {
+                            is_forward,
+                            is_whole: steps.is_whole == 1,
+                            missing: steps.missing,
+                        };
+                        differences::subtract(values, ends, parts, &how, mask, rows);
+                    }
                 }
                 NUMBER => {
                     numbers[number_depth][..rows].fill(op.min);

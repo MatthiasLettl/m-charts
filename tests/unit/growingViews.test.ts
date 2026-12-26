@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 
 import { appendClientViewRows, createClientDataView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
+import { projectClientField, type ClientProjection } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
 import { evaluateClientDataView } from '../../packages/m-charts/src/client-data-view/core/evaluator.ts';
+import { isRowMarked } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import type {
   ClientDataSet, ClientDataTransformation, ClientDataView, ClientDataViewEvaluation, ClientDataViewState,
 } from '../../packages/m-charts/src/client-data-view/core/types.ts';
@@ -18,8 +21,9 @@ const list = <T>(create: (row: number) => T) => Array.from({ length: ROWS }, (_,
 
 // Reading an old row of these again would cost more with every batch.
 let firstReadable = 0;
+let oldReads = 0;
 const watch = <T>(values: readonly T[], length: number) => createReadonlyArrayView(length, (row) => {
-  assert.ok(row >= firstReadable, `row ${row} was read again, new rows start behind ${firstReadable}`);
+  if (row < firstReadable) oldReads += 1;
   return values[row];
 });
 
@@ -101,13 +105,39 @@ const states: Record<string, State> = {
     ],
     transformations: [],
   },
+  // Each new row follows the last one of its part.
+  differences: {
+    filters: [{ id: 'some', predicate: { field: 'double', op: 'lt', value: 4 } }],
+    styles: [{ channels: { size: { domain: [-9, 9], field: 'change', op: 'continuous', range: [1, 9] } }, id: 'size' }],
+    transformations: [
+      { direction: 'backward', id: 'step', input: 'epoch', op: 'difference', orderBy: 'epoch', output: 'step' },
+      { direction: 'backward', id: 'by kind', input: 'double', missingValue: 'zero', op: 'difference', output: 'change', partitionBy: ['kind', 'flag'] },
+      { direction: 'backward', id: 'text', input: 'time', op: 'difference', output: 'pause', partitionBy: ['level'] },
+      { factor: 3, id: 'scaled', input: 'change', offset: 1, op: 'affine', output: 'scaled' },
+      { direction: 'backward', id: 'again', input: 'scaled', op: 'difference', output: 'again' },
+    ],
+  },
+  texts: {
+    filters: [
+      { id: 'some', predicate: { field: 'double', op: 'lt', value: 4 } },
+      { id: 'size', predicate: { field: 'size', op: 'ne', value: 'small' }, stage: 'transformed' },
+    ],
+    styles: [{ channels: { color: { field: 'size', op: 'hashedColor' } }, id: 'size color' }],
+    transformations: [
+      { expression: { branches: [
+        { value: { op: 'literal', value: 'large' }, when: { field: 'number', op: 'gt', value: 100 } }, { value: field('kind'), when: { field: 'flag', op: 'eq', value: true } },
+      ], fallback: { op: 'literal', value: 'small' }, op: 'case' }, id: 'case', op: 'calculate', output: 'size' },
+      { expression: { args: [field('size'), { op: 'literal', value: '-' }, field('byte')], op: 'concat' }, id: 'both', op: 'calculate', output: 'both' },
+      { expression: { input: field('name'), op: 'upper' }, id: 'upper', op: 'calculate', output: 'upper' },
+    ],
+  },
   plain: { filters: [], styles: [{ channels: { color: { op: 'constant', value: '#123456' } }, id: 'color' }], transformations: [] },
 };
 
 /** `assert.deepEqual` would list all rows of long arrays. */
-function assertSame(actual: ArrayLike<unknown>, expected: ArrayLike<unknown>, name: string): void {
+function assertSame(actual: ArrayLike<unknown>, expected: ArrayLike<unknown>, name: string, mask?: Uint32Array): void {
   assert.equal(actual.length, expected.length, name);
-  for (let row = 0; row < expected.length; row += 1) if (!Object.is(actual[row], expected[row])) assert.fail(`${name} differs at ${row}: ${String(actual[row])} instead of ${String(expected[row])}`);
+  for (let row = 0; row < expected.length; row += 1) if ((mask === undefined || isRowMarked(mask, row)) && !Object.is(actual[row], expected[row])) assert.fail(`${name} differs at ${row}: ${String(actual[row])} instead of ${String(expected[row])}`);
 }
 
 function assertComplete(evaluation: ClientDataViewEvaluation, count: number, state: State, name: string): void {
@@ -129,27 +159,58 @@ function assertComplete(evaluation: ClientDataViewEvaluation, count: number, sta
 const append = (view: ClientDataView, count: number, readsAll = false) => {
   // Work starts at a whole block of rows.
   firstReadable = readsAll ? 0 : view.dataset.rowCount - view.dataset.rowCount % 2048;
+  oldReads = 0;
   const evaluation = appendClientViewRows(view, read(count, true).fields, count);
   firstReadable = 0;
+  // A difference looks at the last row of each part.
+  const isDifference = view.getState().transformations.some(({ op }) => op === 'difference');
+  assert.ok(oldReads <= (isDifference ? 1_000 : 0), `${oldReads} rows were read again, new rows start behind ${view.dataset.rowCount}`);
   return evaluation;
 };
+
+/** What a chart draws of each field, from the numbers of the rows before. */
+function assertProjections(evaluation: ClientDataViewEvaluation, count: number, state: State, known: Map<string, ClientProjection>, name: string): void {
+  const complete = evaluateClientDataView(read(count), { ...state, revision: 0, version: 2 });
+  for (const [key, field] of Object.entries(evaluation.fields)) {
+    const projection = projectClientField(field, [], undefined, known.get(key));
+    const expected = projectClientField(complete.fields[key]!, []);
+    known.set(key, projection);
+    const { epochNsValues, ...encoding } = projection.encoding;
+    const { epochNsValues: times, ...expectedEncoding } = expected.encoding;
+    assert.ok(isDeepStrictEqual(encoding, expectedEncoding), `${name}: encoding of ${key}`);
+    if (times !== undefined) assertSame(epochNsValues!, times, `${name}: times of ${key}`);
+    // Some projections are read after each step, and others only at the end. Hidden rows can have any number.
+    if (count % 2 === 0 && count !== ROWS) continue;
+    assertSame(projection.values, expected.values, `${name}: numbers of ${key}`, evaluation.activeMask);
+    if (expected.getCodes) assertSame(projection.getCodes!(), expected.getCodes(), `${name}: codes of ${key}`, evaluation.activeMask);
+  }
+}
+
+const HAS_ALL_ROWS = { formulas: 40_000, 'own styles': 77_777, texts: 40_000 };
+
+const HAS_PROJECTIONS: ReadonlySet<string> = new Set(['formulas', 'plain', 'texts']);
 
 // A view that grows says the same as one of all rows, and reads only the new ones.
 for (const [name, state] of Object.entries(states)) {
   let count = 1_000;
   const view = createClientDataView({ dataset: read(count, true), state });
   let previous = view.evaluate();
+  const projections = new Map<string, ClientProjection>();
   // Later results of the formulas have to be right also when nobody has read the earlier ones.
   for (const next of [1_001, 5_000, 40_000, 40_020, 77_777, 125_000, ROWS]) {
     count = next;
-    // The table of the names is full in this step, and only then are all rows written once.
-    const evaluation = append(view, count, name === 'own styles' && count === 77_777);
+    // Once each, a larger table turns to a kernel, and there are too many names for codes.
+    const evaluation = append(view, count, count === (HAS_ALL_ROWS as Record<string, number>)[name]);
     assert.ok(continues(evaluation, previous), name);
     assert.ok(continues(evaluation.activeMask, previous.activeMask), name);
     assert.equal(view.evaluate(), evaluation);
     if (count !== 40_020) assertComplete(evaluation, count, state, `${name} with ${count} rows`);
+    if (HAS_PROJECTIONS.has(name)) assertProjections(evaluation, count, state, projections, `${name} with ${count} rows`);
     previous = evaluation;
   }
+  if (!HAS_PROJECTIONS.has(name)) continue;
+  for (const { id } of state.filters) view.removeFilter(id);
+  assertProjections(view.evaluate(), count, { ...state, filters: [] }, new Map(), `${name} without filters`);
 }
 
 // The first new row changes the last difference before it, and what a formula makes of that.
@@ -176,7 +237,7 @@ for (const [name, state] of Object.entries(states)) {
   let events = 0;
   view.on('change', () => { events += 1; });
   view.evaluate();
-  append(view, 50_000);
+  append(view, 50_000, true);
   assert.equal(events, 0);
   view.updateFilter('source', { id: 'source', predicate: { field: 'byte', op: 'ne', value: 1 } });
   const { filters, styles, transformations } = view.getState();

@@ -1,9 +1,12 @@
 import { createReadonlyArrayView, extendColumn } from '../../plot-engine/core/growingColumn.js';
-import type { NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import { createPlaceCounter, createPlaceCounts, createRowPainter, PLACE_ROWS, writeRows, type NumberKernel, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { BLOCK_ROWS, createBlockReader, createRowReader, isNumberArray, measureColumn, withNumber } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
+import { getColumnCodes, getKernelTimes, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
-import { getFormula } from './formulaColumn.js';
+import { getFormula, getValueFormula } from './formulaColumn.js';
+import { isRowMarked } from './rowMask.js';
 import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
 
 export interface ClientAxisEncoding {
@@ -110,88 +113,261 @@ export interface ClientProjection {
   readonly values: ArrayLike<number>;
   readonly encoding: ClientAxisEncoding;
   readonly changed: boolean;
+  /** The values as integers for a column of categories. Rows without one have `0xffff_ffff`. */
+  getCodes?(): Uint32Array;
 }
+
+type NumberRange = NonNullable<ReturnType<typeof measureColumn>>;
 
 /** What a projection of more rows goes on with. */
 interface KnownProjection {
-  readonly codeByKey: Map<string, number>;
-  /** Null as long as no row has a time. */
-  readonly origin: bigint | null;
-  /** Null as long as no row has a finite number. */
-  readonly range: { readonly max: number; readonly min: number } | null;
+  readonly length: number;
+  /** Of the finite numbers. */
+  readonly range?: NumberRange;
+  readonly categories?: CategoryNumbers;
+  readonly projected?: ProjectedValues;
+  /** Undefined as long as no row has a time. */
+  readonly origin?: bigint;
 }
 
 const knownProjections = new WeakMap<ClientProjection, KnownProjection>();
 
-/** The numbers of a field for a chart. `known` is the result for the first rows, which have not changed. */
+/** The numbers of a field for a chart. `first` is the result for the first rows, which have not changed. */
 export function projectClientField(
-  field: ClientDataField, source: ArrayLike<ClientDataValue>, encoding?: ClientAxisEncoding, known?: ClientProjection,
+  field: ClientDataField, source: ArrayLike<ClientDataValue>, encoding?: ClientAxisEncoding, first?: ClientProjection,
 ): ClientProjection {
   if (isClientSource(field, source)) {
     return { values: source as ArrayLike<number>, encoding: encoding ?? { kind: field.kind }, changed: false };
   }
-  const before = known && knownProjections.get(known);
-  let { max, min } = before?.range ?? { max: -Infinity, min: Infinity };
-  const finish = (
-    values: ArrayLike<number>, codeByKey: KnownProjection['codeByKey'] = new Map(), origin: bigint | null = null, properties?: object,
-  ): ClientProjection => {
-    const range = min <= max ? { max, min } : null;
-    const projection = { changed: true, encoding: { domain: range ?? { max: 1, min: 0 }, kind: field.kind, ...properties }, values };
-    knownProjections.set(projection, { codeByKey, origin, range });
-    return projection;
-  };
+  const known = first && knownProjections.get(first);
   if (field.kind === 'numeric') {
     // The values of hidden rows do not matter for the range, but they are there, so that a chart keeps the column after a filter.
     const formula = getFormula(field);
     const values = formula?.column.getValues() ?? field.values;
     if (values instanceof Float64Array || values instanceof Float32Array || values instanceof Uint32Array || values instanceof Uint16Array || values instanceof Uint8Array) {
-      const from = before === undefined ? 0 : known!.values.length - known!.values.length % BLOCK_ROWS;
-      const range = measureColumn(values.length, createBlockReader(values), formula?.activeMask, undefined, from);
-      if (range !== undefined) [max, min] = [Math.max(max, range.max), Math.min(min, range.min)];
-      return finish(values);
+      const range = measureMore(values, formula?.activeMask, known);
+      return remember({ changed: true, encoding: { domain: range ?? { max: 1, min: 0 }, kind: 'numeric' }, values }, { length: values.length, range });
     }
   }
-  const read = createFieldReader(field);
-  const length = getFieldLength(field);
-  const from = before === undefined ? 0 : known!.values.length;
-  if (before !== undefined) ({ encoding } = known!);
-  const categories = field.kind === 'boolean'
-    ? [{ encoded: 0, label: 'False', value: false }, { encoded: 1, label: 'True', value: true }]
-    : field.kind === 'categorical' ? [...(encoding?.kind === 'categorical' ? encoding.categories ?? [] : [])] : undefined;
-  const codeByKey = before?.codeByKey ?? new Map(categories?.map((c) => [`${typeof c.value}:${c.value}`, c.encoded]));
-  const knownCodes = new Map<ClientDataValue, number>();
-  let nextCode = categories?.reduce((max, c) => Math.max(max, c.encoded + 1), 0) ?? 0;
-  const values = before === undefined ? new Float64Array(length) : extendColumn(known!.values as Float64Array, length);
-  let origin: bigint | null = before !== undefined ? before.origin : encoding?.kind === 'datetime-ns' && encoding.datetimeOriginNs !== undefined ? BigInt(encoding.datetimeOriginNs) : null;
-  if (field.kind === 'datetime-ns' && origin === null) for (let row = from; row < length; row++) {
-    origin = datetimeBigInt(read(row)); if (origin !== null) break;
+  return field.kind === 'categorical' || field.kind === 'boolean' ? projectValues(field, encoding, known) : projectTimes(field, encoding, first, known);
+}
+
+function remember(projection: ClientProjection, known: KnownProjection): ClientProjection {
+  knownProjections.set(projection, known);
+  return projection;
+}
+
+/** The range of all values, from the one of the rows before and the new rows. */
+function measureMore(
+  values: ArrayLike<number>, mask: Uint32Array | undefined, known: Pick<KnownProjection, 'length' | 'range'> = { length: 0 },
+): NumberRange | undefined {
+  const range = measureColumn(values.length, createBlockReader(values), mask, undefined, known.length - known.length % BLOCK_ROWS);
+  return joinRanges(known.range, range);
+}
+
+const joinRanges = (left: NumberRange | undefined, right: NumberRange | undefined): NumberRange | undefined =>
+  left === undefined || right === undefined ? left ?? right : { max: Math.max(left.max, right.max), min: Math.min(left.min, right.min) };
+
+/** A number for each different value, in the order in which the rows have them. */
+class CategoryNumbers {
+  list: NonNullable<ClientAxisEncoding['categories']>;
+  range: NumberRange | undefined;
+  private next: number;
+  private numbers: Map<string, number>;
+  /** Another projection has the same list and numbers. */
+  private isShared: boolean;
+
+  constructor(private readonly isBoolean: boolean, encoding: ClientAxisEncoding | undefined, known: CategoryNumbers | undefined) {
+    this.isShared = known !== undefined;
+    this.list = known?.list ?? (isBoolean ? [{ encoded: 0, label: 'False', value: false }, { encoded: 1, label: 'True', value: true }]
+      : [...(encoding?.kind === 'categorical' ? encoding.categories ?? [] : [])]);
+    this.numbers = known?.numbers ?? new Map(this.list.map(({ encoded, value }) => [`${typeof value}:${value}`, encoded]));
+    this.next = known?.next ?? this.list.reduce((max, { encoded }) => Math.max(max, encoded + 1), 0);
+    this.range = known?.range;
   }
-  for (let row = from; row < length; row++) {
-    const value = read(row);
-    let numeric = finiteNumeric(value) ?? NaN;
-    if (field.kind === 'categorical' && value != null) {
-      let code = knownCodes.get(value);
-      if (code === undefined) {
-        const key = `${typeof value}:${value}`;
-        code = codeByKey.get(key);
-        if (code === undefined) { code = nextCode++; codeByKey.set(key, code); categories!.push({ encoded: code, label: String(value), value: value as string | number | boolean }); }
-        if (knownCodes.size < 65_536) knownCodes.set(value, code);
-      }
-      numeric = code;
-    }
-    if (field.kind === 'boolean') numeric = value === true || value === 1 ? 1 : value === false || value === 0 ? 0 : NaN;
-    if (field.kind === 'datetime-ns') {
-      const epoch = datetimeBigInt(value);
-      numeric = epoch === null ? NaN : Number(epoch - (origin ?? 0n)) / 1_000_000;
-    }
-    values[row] = numeric;
-    if (Number.isFinite(numeric)) { min = Math.min(min, numeric); max = Math.max(max, numeric); }
+
+  encode(value: ClientDataValue): number {
+    const number = this.isBoolean
+      ? value === true || value === 1 ? 1 : value === false || value === 0 ? 0 : NaN
+      : value == null ? NaN : this.numbers.get(`${typeof value}:${value}`) ?? this.add(value);
+    if (Number.isFinite(number)) this.range = joinRanges(this.range, { max: number, min: number });
+    return number;
   }
-  return finish(values, codeByKey, origin, {
-    ...(categories && { categories }),
-    ...(field.kind === 'datetime-ns' && {
-      datetimeOriginNs: String(origin ?? 0n),
-      epochNsValues: createReadonlyArrayView(length, (row) => datetimeBigInt(read(row))?.toString() ?? ''),
-    }),
+
+  private add(value: NonNullable<ClientDataValue>): number {
+    if (this.isShared) [this.list, this.numbers, this.isShared] = [[...this.list], new Map(this.numbers), false];
+    const encoded = this.next++;
+    this.numbers.set(`${typeof value}:${value}`, encoded);
+    (this.list as NonNullable<ClientAxisEncoding['categories']>[number][]).push({ encoded, label: String(value), value: value as string | number | boolean });
+    return encoded;
+  }
+}
+
+function projectValues(field: ClientDataField, encoding: ClientAxisEncoding | undefined, known: KnownProjection | undefined): ClientProjection {
+  const { kind } = field;
+  const categories = new CategoryNumbers(kind === 'boolean', encoding, known?.categories);
+  const projected = projectCodes(field, categories, known) ?? projectRows(field, categories, known);
+  const { list, range } = categories;
+  return remember(
+    { changed: true, getCodes: projected.getCodes, get values() { return projected.getValues(); }, encoding: { categories: list, domain: range ?? { max: 1, min: 0 }, kind } },
+    { categories, length: getFieldLength(field), projected },
+  );
+}
+
+/** What the evaluation of a view found out about the fields of its data. */
+const cacheByField = new WeakMap<ClientDataField, ColumnCache>();
+
+/** Lets projections use the codes that filters and styles have. */
+export function shareColumnCache(fields: Iterable<ClientDataField>, cache: ColumnCache): void {
+  for (const field of fields) cacheByField.set(field, cache);
+}
+
+/** Written when something reads them. */
+interface ProjectedValues {
+  /** By code. Codes without a row have no number. */
+  readonly table?: Float64Array;
+  /** Whether hidden rows have the number of their code as well. */
+  readonly isWhole?: boolean;
+  /** What was written so far. */
+  readonly numbers: Float64Array | undefined;
+  readonly words: Uint32Array | undefined;
+  getCodes(): Uint32Array;
+  getValues(): Float64Array;
+}
+
+/** The last numbers of each column of codes. */
+const projectedCodes = new WeakMap<object, ProjectedValues>();
+
+/** Null for a field without codes. */
+function projectCodes(field: ClientDataField, categories: CategoryNumbers, known: KnownProjection | undefined): ProjectedValues | null {
+  const formula = getValueFormula(field);
+  const cache = cacheByField.get(field);
+  const codes = formula?.column.codes ?? (cache && formula === undefined ? getColumnCodes(field, cache) : null);
+  if (codes === null) return null;
+  const { codes: column, values } = codes;
+  const { length } = column;
+  const count = values.length;
+  const all: RowKernel = { op: 'all' };
+  const palette = Uint32Array.from({ length: count }, (_, code) => code);
+  const sums = createPlaceCounts(count);
+  const counter = createPlaceCounter({
+    places: { base: 0, count, paints: [{ op: 'codes', palette, rows: all, values: column }] },
+    rows: formula === undefined ? all : { mask: formula.activeMask, op: 'mask' },
   });
+  if (counter === null) return null;
+  const table = new Float64Array(count).fill(NaN);
+  const first = known?.projected?.table && known.projected;
+  if (first) table.set(first.table!);
+  counter.add(sums, first ? toWholeWord(known!.length) : 0, length);
+  const getFirstRow = (code: number) => sums.firstRows[code * PLACE_ROWS]!;
+  const used = [...palette].filter((code) => sums.counts[code]! > 0).sort((left, right) => getFirstRow(left) - getFirstRow(right));
+  for (const code of used) table[code] = categories.encode(values[code]);
+  const isWhole = first === undefined || (first.isWhole! && first.table!.every((number, code) => Object.is(number, table[code])));
+  // A chart keeps its numbers after a filter that changes none of them.
+  const last = projectedCodes.get(codes);
+  if (last !== undefined && used.every((code) => Object.is(last.table![code], table[code]))) return last;
+  let numbers = first?.numbers;
+  let words = first?.words;
+  const projected: ProjectedValues = {
+    getCodes() {
+      if (words?.length === length) return words;
+      const from = toWholeWord(words?.length ?? 0);
+      words = words === undefined ? createArrayLike(Uint32Array, length, column) : extendColumn(words, length, from);
+      const painter = createRowPainter({ base: NO_CATEGORY, paints: [{ op: 'codes', palette: Uint32Array.from(table, toCategory), rows: all, values: column }] });
+      if (painter === null) writeCategories(projected.getValues(), words, from);
+      else painter.paint(from, length, words);
+      return words;
+    },
+    getValues() {
+      if (numbers?.length === length) return numbers;
+      const from = toWholeWord(numbers?.length ?? 0);
+      numbers = numbers === undefined ? createArrayLike(Float64Array, length, column) : extendColumn(numbers, length, from);
+      if (writeRows({ number: { number: { op: 'column', values: column }, op: 'lookup', table }, rows: all }, length, numbers, from) === null) {
+        for (let row = from; row < length; row += 1) numbers[row] = table[column[row]!]!;
+      }
+      return numbers;
+    },
+    isWhole,
+    get numbers() { return numbers; },
+    table,
+    get words() { return words; },
+  };
+  if (isWhole) projectedCodes.set(codes, projected);
+  return projected;
+}
+
+/** Kernels start at a multiple of 32. */
+const toWholeWord = (row: number) => row - row % 32;
+
+const NO_CATEGORY = 0xffff_ffff;
+const toCategory = (value: number) => value - value === 0 ? value : NO_CATEGORY;
+
+function writeCategories(values: Float64Array, out: Uint32Array, from: number): void {
+  for (let row = from; row < out.length; row += 1) out[row] = toCategory(values[row]!);
+}
+
+function projectRows(field: ClientDataField, categories: CategoryNumbers, known: KnownProjection | undefined): ProjectedValues {
+  const numberByValue = new Map<ClientDataValue, number>();
+  const length = getFieldLength(field);
+  const first = known?.projected?.getValues();
+  const values = first === undefined ? new Float64Array(length) : extendColumn(first, length);
+  const { activeMask } = getValueFormula(field) ?? {};
+  const read = createFieldReader(field);
+  for (let row = first?.length ?? 0; row < length; row += 1) {
+    const value = activeMask === undefined || isRowMarked(activeMask, row) ? read(row) : null;
+    let number = numberByValue.get(value);
+    if (number === undefined) {
+      number = categories.encode(value);
+      if (numberByValue.size < 65_536) numberByValue.set(value, number);
+    }
+    values[row] = number;
+  }
+  let words = known?.projected?.words;
+  return {
+    getCodes() {
+      if (words?.length === length) return words;
+      const from = words?.length ?? 0;
+      words = words === undefined ? new Uint32Array(length) : extendColumn(words, length);
+      writeCategories(values, words, from);
+      return words;
+    },
+    getValues: () => values,
+    numbers: values,
+    get words() { return words; },
+  };
+}
+
+function projectTimes(
+  field: ClientDataField, encoding: ClientAxisEncoding | undefined, first: ClientProjection | undefined, known: KnownProjection | undefined,
+): ClientProjection {
+  const length = getFieldLength(field);
+  const read = createFieldReader(field);
+  const { activeMask } = getValueFormula(field) ?? {};
+  const readTime = (row: number): bigint | null => activeMask === undefined || isRowMarked(activeMask, row) ? datetimeBigInt(read(row)) : null;
+  let origin: bigint | null = known?.origin ?? (encoding?.kind === 'datetime-ns' && encoding.datetimeOriginNs !== undefined ? BigInt(encoding.datetimeOriginNs) : null);
+  for (let row = known?.length ?? 0; origin === null && row < length; row += 1) origin = datetimeBigInt(read(row));
+  const values = writeTimes(field, origin ?? 0n, readTime, first?.values as Float64Array | undefined);
+  const range = measureMore(values, undefined, known);
+  return remember({ changed: true, values, encoding: {
+    datetimeOriginNs: String(origin ?? 0n), domain: range ?? { max: 1, min: 0 },
+    epochNsValues: createReadonlyArrayView(length, (row) => readTime(row)?.toString() ?? ''), kind: 'datetime-ns',
+  } }, { length, range, ...(origin !== null && { origin }) });
+}
+
+/** Milliseconds since `origin`. `first` has the first rows. */
+function writeTimes(field: ClientDataField, origin: bigint, readTime: (row: number) => bigint | null, first: Float64Array | undefined): Float64Array {
+  const length = getFieldLength(field);
+  const from = toWholeWord(first?.length ?? 0);
+  const values = first === undefined ? createSharedArray(Float64Array, length) : extendColumn(first, length, from);
+  const time = getKernelTimes(field);
+  if (time !== undefined) {
+    const elapsed = { op: 'elapsed', times: [{ number: { op: 'number', value: 0 }, origin }, time] } as const;
+    const number = { numbers: [elapsed, { op: 'number', value: 1_000_000 }], op: 'divide' } as const;
+    if (writeRows({ number, rows: { op: 'all' } }, length, values, from) !== null) return values;
+  }
+  for (let row = from; row < length; row += 1) {
+    const own = readTime(row);
+    values[row] = own === null ? NaN : Number(own - origin) / 1_000_000;
+  }
+  return values;
 }

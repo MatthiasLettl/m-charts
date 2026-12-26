@@ -1,10 +1,11 @@
-import { extendColumn } from '../../plot-engine/core/growingColumn.js';
+import { extendColumn, extendList } from '../../plot-engine/core/growingColumn.js';
 import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
 import { writeRows, type NumberKernel, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { BLOCK_ROWS, isBlockEmpty, withNumber, type BlockReader } from './columnScan.js';
 import { setFieldDecoding } from './fieldDecoding.js';
 import { getRowMaskCount, type RowMask } from './rowMask.js';
-import type { ClientDataField, ClientDataValue } from './types.js';
+import type { ColumnCodes } from './fieldAccess.js';
+import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
 
 /**
  * Numbers that follow from other columns. They do not depend on the visible
@@ -21,14 +22,29 @@ export interface FormulaColumn {
   getValues(): Float64Array;
 }
 
-interface Formula {
-  readonly activeMask: RowMask;
-  readonly column: FormulaColumn;
-  /** The values of the active rows, once something has read them. */
-  readonly written: Float64Array | undefined;
+/** The same for texts, conditions and times, which are calculated for the rows that something reads. */
+export interface ValueColumn {
+  /** Has the values of all rows, when there are only a few different ones. */
+  readonly codes: ColumnCodes | null;
+  readonly kind: ClientDataFieldKind;
+  readonly length: number;
+  /** What `getValues` wrote so far, also when only for the first rows. */
+  readonly written: readonly ClientDataValue[] | undefined;
+  read(row: number): ClientDataValue;
+  /** All rows, also hidden ones, from the first call on. */
+  getValues(): readonly ClientDataValue[];
 }
 
-const formulas = new WeakMap<ClientDataField, Formula>();
+/** A formula and the rows that its field has values for. */
+interface Formula<Column extends FormulaColumn | ValueColumn> {
+  readonly activeMask: RowMask;
+  readonly column: Column;
+  /** The values of the active rows, once something has read them. */
+  readonly written: Column['written'];
+}
+
+const formulas = new WeakMap<ClientDataField, Formula<FormulaColumn>>();
+const valueFormulas = new WeakMap<ClientDataField, Formula<ValueColumn>>();
 
 /** Larger formulas become a column, as each formula that uses them would calculate them again. */
 const MAX_STEPS = 64;
@@ -72,14 +88,60 @@ export function createFormulaField(
   return field;
 }
 
-/** The formula behind a field and the rows that it has values for. */
-export function getFormula(field: ClientDataField): Formula | undefined {
+/** Calculates single rows with `calculate` where there are no codes. `known` has the same formula for the first rows. */
+export function createValueColumn(
+  kind: ClientDataFieldKind, length: number, codes: ColumnCodes | null, calculate: (row: number) => ClientDataValue, known?: ValueColumn,
+): ValueColumn {
+  const read = codes === null ? calculate : (row: number) => codes.values[codes.codes[row]!];
+  let written = known?.written;
+  return { codes, getValues: () => written = readRows(length, read, written), kind, length, read, get written() { return written; } };
+}
+
+/** The same for a column of other values. `known` is the field of the first rows. */
+export function createValueField(column: ValueColumn, activeMask: RowMask, known?: ClientDataField): ClientDataField {
+  const { kind, length, read } = column;
+  let written = known && valueFormulas.get(known)?.written;
+  const field: ClientDataField = {
+    kind,
+    get values() {
+      return written = written?.length !== length && getRowMaskCount(activeMask) === length ? column.getValues()
+        : readRows(length, (row) => (activeMask[row >>> 5]! >>> (row & 31) & 1) === 0 ? null : read(row), written);
+    },
+  };
+  setFieldDecoding(field, {
+    decode: (value) => value, hasOwnTimes: false, length, numbers: null, readSource: read, source: { length }, sourceNumbers: undefined,
+  });
+  valueFormulas.set(field, { activeMask, column, get written() { return written; } });
+  return field;
+}
+
+/** `known` has the values of the first rows. */
+function readRows(length: number, read: (row: number) => ClientDataValue, known?: readonly ClientDataValue[]): readonly ClientDataValue[] {
+  if (known?.length === length) return known;
+  const from = known?.length ?? 0;
+  const values = new Array<ClientDataValue>(length - from);
+  for (let row = from; row < length; row += 1) values[row - from] = read(row);
+  return known === undefined ? values : extendList(known, values);
+}
+
+/** The formula behind a field with numbers. */
+export function getFormula(field: ClientDataField): Formula<FormulaColumn> | undefined {
   return formulas.get(field);
+}
+
+/** The formula behind a field with other values. */
+export function getValueFormula(field: ClientDataField): Formula<ValueColumn> | undefined {
+  return valueFormulas.get(field);
+}
+
+/** Whether nothing but a formula has the values of a field. */
+export function isFormulaField(field: ClientDataField): boolean {
+  return formulas.has(field) || valueFormulas.has(field);
 }
 
 /** Stays the same as long as the values of a row do. */
 export function getFieldIdentity(field: ClientDataField): object {
-  return formulas.get(field)?.column ?? field;
+  return formulas.get(field)?.column ?? valueFormulas.get(field)?.column ?? field;
 }
 
 /** The rows of the mask, or all of them. The others get no value. `known` has the first ones, which only get others behind them. */

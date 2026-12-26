@@ -1,0 +1,369 @@
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
+import { KERNEL_ROWS, MAX_KERNEL_PARTS, writeDifferences, writeRows, isAscending as checkOrder, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
+import { sortRows } from '../../plot-engine/core/sortRows.js';
+import { BLOCK_ROWS, isNumberArray, type BlockReader } from './columnScan.js';
+import { datetimeBigInt, finiteNumeric } from './expressions.js';
+import { createNumberReader, derive, getColumnCodes, getTimeNumbers, getUsedValues, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
+import { createFieldReader, getFieldDecoding, isFieldDecoded } from './fieldDecoding.js';
+import { getFormula } from './formulaColumn.js';
+import { canonicalValue, compareValues, toBoolean } from './predicates.js';
+import { isRowMarked, type RowMask } from './rowMask.js';
+import type { ClientDataField, ClientDataValue } from './types.js';
+
+/** The rows that a difference looks at. */
+interface DifferenceFields {
+  readonly direction: 'backward' | 'forward';
+  readonly input: ClientDataField;
+  readonly missingValue?: 'null' | 'zero';
+  /** Rows follow each other in the order of its values. */
+  readonly order: ClientDataField | undefined;
+  /** Rows with other values in one of them do not belong together. */
+  readonly parts: readonly ClientDataField[];
+}
+
+/** The number of the part that each row belongs to, or none for a single part. */
+interface RowParts {
+  readonly codes?: Uint8Array | Uint16Array | Uint32Array;
+  readonly count: number;
+}
+
+/**
+ * The difference between each active row and the active one before or after it.
+ * The order and the parts of all rows stay the same with another filter, so
+ * only the differences are calculated again then. `known` is the result for the
+ * first rows. The new one continues it, unless new rows come before or change some of them.
+ */
+export function calculateDifferences(
+  fields: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number, known?: Float64Array,
+): Float64Array {
+  const appended = known && appendDifferences(fields, activeMask, cache, rowCount, known);
+  if (appended) return appended;
+  const { direction, input, missingValue, order, parts: partFields } = fields;
+  const parts = derive(cache, 'parts', partFields, () => findParts(partFields, cache, rowCount));
+  const { codes, count } = parts;
+  // A kernel needs the rows of many parts one part after the other.
+  const isGrouped = count > MAX_KERNEL_PARTS;
+  const orderFields = order === undefined ? [] : [order];
+  const rows = isGrouped ? derive(cache, 'grouped order', [...partFields, ...orderFields], () => orderRows(order, codes, cache, rowCount))
+    : derive(cache, 'order', orderFields, () => orderRows(order, undefined, cache, rowCount));
+  const isForward = direction === 'forward';
+  const missing = missingValue === 'zero' ? 0 : NaN;
+  const values = createSharedArray(Float64Array, rowCount);
+  const difference = rowCount < KERNEL_ROWS ? undefined : getDifferenceKernel(input);
+  if (difference !== undefined && writeDifferences(
+    { difference, isForward, missing, parts: { ...parts, isGrouped }, rows: { mask: activeMask, op: 'mask' } }, rowCount, values, rows ?? undefined,
+  )) return values;
+
+  const subtract = createSubtraction(input, rowCount);
+  /** The last row of each part, counted from one. */
+  const last = new Uint32Array(count);
+  values.fill(NaN);
+  for (let index = 0; index < rowCount; index += 1) {
+    const row = rows === null ? index : rows[index]!;
+    if ((activeMask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
+    const part = codes === undefined ? 0 : codes[row]!;
+    const previous = last[part]! - 1;
+    last[part] = row + 1;
+    if (isForward) values[row] = missing;
+    const difference = previous < 0 ? NaN : subtract(row, previous);
+    const result = difference - difference === 0 ? difference : missing;
+    if (!isForward) values[row] = result;
+    else if (previous >= 0) values[previous] = result;
+  }
+  return values;
+}
+
+/** The last active row of each part, for the rows that come after it. */
+interface LastRows {
+  readonly last: Map<number, number>;
+  /** By field, the part of each value and of each code. */
+  readonly partsByCode: readonly number[][];
+  readonly partsByKey: readonly Map<ClientDataValue, number>[];
+  /** The part of each pair of parts, where several fields tell it. */
+  readonly partsByPair: Map<number, number>;
+}
+
+const lastRows = new WeakMap<Float64Array, LastRows>();
+
+/** Looks only at the rows behind those of `known`. Null when these do not just come after the ones before. */
+function appendDifferences(
+  { direction, input, missingValue, order, parts }: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number, known: Float64Array,
+): Float64Array | null {
+  const from = known.length;
+  let state = lastRows.get(known);
+  if (direction === 'forward' || (order !== undefined && !isInOrder(order, state === undefined ? 0 : Math.max(0, from - 1)))) return null;
+  const columns = parts.map((field) => getColumnCodes(field, cache));
+  if (columns.includes(null)) return null;
+  const isNew = state === undefined;
+  state ??= { last: new Map(), partsByCode: parts.map(() => []), partsByKey: parts.map(() => new Map()), partsByPair: new Map() };
+  const { last, partsByCode, partsByKey, partsByPair } = state;
+  const findPart = (row: number): number => {
+    let part = 0;
+    for (let index = 0; index < columns.length; index += 1) {
+      const { codes, values } = columns[index] as ColumnCodes;
+      const code = codes[row]!;
+      const own = partsByCode[index]![code] ??= getNumber(partsByKey[index]!, getPartKey(values[code], parts[index]!.kind));
+      part = index === 0 ? own : getNumber(partsByPair, part * MAX_CODES + own);
+    }
+    return part;
+  };
+  if (isNew) for (let row = 0; row < from; row += 1) if (isRowMarked(activeMask, row)) last.set(findPart(row), row);
+  const missing = missingValue === 'zero' ? 0 : NaN;
+  const subtract = createSubtraction(input, rowCount, true);
+  const values = extendColumn(known, rowCount);
+  for (let row = from; row < rowCount; row += 1) {
+    if (!isRowMarked(activeMask, row)) {
+      values[row] = NaN;
+      continue;
+    }
+    const part = findPart(row);
+    const previous = last.get(part);
+    const difference = previous === undefined ? NaN : subtract(row, previous);
+    values[row] = difference - difference === 0 ? difference : missing;
+    last.set(part, row);
+  }
+  lastRows.set(values, state);
+  return values;
+}
+
+/** The number of a key, or the next one for a new key. */
+function getNumber<Key>(numbers: Map<Key, number>, key: Key): number {
+  let number = numbers.get(key);
+  if (number === undefined) numbers.set(key, number = numbers.size);
+  return number;
+}
+
+function getDifferenceKernel(input: ClientDataField): BigInt64Array | NumberKernel | undefined {
+  if (input.kind === 'numeric') return createNumberReader(input).number;
+  if (!isFieldDecoded(input) && input.values instanceof BigInt64Array) return input.values;
+  return getTimeNumbers(input)?.read.number;
+}
+
+const HIGH = 2 ** 32;
+
+/** The lower and the upper half of every time in a column of 64 bit integers. */
+function getEpochHalves(field: ClientDataField): Int32Array | null {
+  if (isFieldDecoded(field) || !(field.values instanceof BigInt64Array)) return null;
+  const { buffer, byteOffset, length } = field.values;
+  return new Int32Array(buffer, byteOffset, length * 2);
+}
+
+/** The value of one row less the value of another, or NaN when one of them has none. `isForFew` does not copy a column for some of its rows. */
+function createSubtraction(input: ClientDataField, rowCount: number, isForFew = false): (row: number, other: number) => number {
+  const read = input.kind === 'numeric' ? createNumberReader(input) : getTimeNumbers(input)?.read;
+  const numbers = findNumbers(input) ?? (read === undefined || isForFew ? undefined : copyNumbers(read, rowCount));
+  if (numbers !== undefined) return (row, other) => numbers[row]! - numbers[other]!;
+  const halves = getEpochHalves(input);
+  if (halves !== null) {
+    return (row, other) => (halves[row * 2 + 1]! - halves[other * 2 + 1]!) * HIGH + ((halves[row * 2]! >>> 0) - (halves[other * 2]! >>> 0));
+  }
+  const readRow = createFieldReader(input);
+  if (input.kind === 'numeric') return (row, other) => (finiteNumeric(readRow(row)) ?? NaN) - (finiteNumeric(readRow(other)) ?? NaN);
+  return (row, other) => {
+    const time = datetimeBigInt(readRow(row));
+    const otherTime = datetimeBigInt(readRow(other));
+    return time === null || otherTime === null ? NaN : Number(time - otherTime);
+  };
+}
+
+/** The numbers of a field, where a column has them. */
+function findNumbers(field: ClientDataField): ArrayLike<number> | undefined {
+  const formula = getFormula(field);
+  if (formula !== undefined) return formula.column.getValues();
+  return field.kind === 'numeric' && !isFieldDecoded(field) && isNumberArray(field.values) ? field.values : undefined;
+}
+
+function copyNumbers(read: BlockReader, rowCount: number): Float64Array {
+  const numbers = new Float64Array(rowCount);
+  for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
+    const end = Math.min(rowCount, start + BLOCK_ROWS);
+    read(start, end - start, numbers.subarray(start, end));
+  }
+  return numbers;
+}
+
+const MAX_CODES = 0x1_0000;
+
+function findParts(fields: readonly ClientDataField[], cache: ColumnCache, rowCount: number): RowParts {
+  if (fields.length === 0) return { count: 1 };
+  const columns = fields.map((field) => findFieldParts(field, cache));
+  const count = columns.reduce((product, column) => product * (column?.count ?? Infinity), 1);
+  if (count > MAX_CODES) return findManyParts(fields, cache, rowCount);
+  const [first, ...others] = columns as readonly CodeParts[];
+  const { codes, table } = first!;
+  if (others.length === 0 && table === undefined) return { codes, count };
+  const Type = count <= 256 ? Uint8Array : Uint16Array;
+  const combined = createSharedArray<Uint8Array | Uint16Array>(Type, rowCount);
+  let step = first!.count;
+  const number = others.reduce<NumberKernel>((sum, column) => {
+    const part = { numbers: [getPart(column), { op: 'number', value: step }], op: 'multiply' } as const;
+    step *= column.count;
+    return { numbers: [sum, part], op: 'add' };
+  }, getPart(first!));
+  if (writeRows({ codes: Type, number, rows: { op: 'all' } }, rowCount, combined) === null) return findManyParts(fields, cache, rowCount);
+  return { codes: combined, count };
+}
+
+/** Codes, and the part that each of them stands for when it is another number. */
+interface CodeParts extends RowParts {
+  readonly codes: Uint8Array | Uint16Array;
+  readonly table?: Float64Array;
+}
+
+const getPart = ({ codes, table }: CodeParts): NumberKernel =>
+  table === undefined ? { op: 'column', values: codes } : { number: { op: 'column', values: codes }, op: 'lookup', table };
+
+/** Several codes can stand for equal values. Null for a column with too many of them. */
+function findFieldParts(field: ClientDataField, cache: ColumnCache): CodeParts | null {
+  const known = getColumnCodes(field, cache);
+  if (known === null) return null;
+  const parts = new Map<ClientDataValue, number>();
+  const table = Float64Array.from(getUsedValues(known), (value) => getNumber(parts, getPartKey(value, field.kind)));
+  return { codes: known.codes, count: parts.size, table: parts.size === table.length ? undefined : table };
+}
+
+/** The same for two values exactly when they compare as equal. */
+function getPartKey(value: ClientDataValue, kind: ClientDataField['kind']): ClientDataValue {
+  const key = kind === 'boolean' ? toBoolean(value) : kind === 'datetime-ns' ? datetimeBigInt(value) : kind === 'numeric' ? finiteNumeric(value) : null;
+  return key ?? canonicalValue(value);
+}
+
+/** Gives rows that belong together the same number, for any number of parts. */
+function findManyParts(fields: readonly ClientDataField[], cache: ColumnCache, rowCount: number): RowParts {
+  const { isSame, rows } = sortByFields(fields, cache, rowCount);
+  const codes = new Uint32Array(rowCount);
+  let part = 0;
+  for (let index = 1; index < rowCount; index += 1) {
+    const row = rows[index]!;
+    if (!isSame(row, rows[index - 1]!)) part += 1;
+    codes[row] = part;
+  }
+  return { codes, count: part + 1 };
+}
+
+/** All rows in the order of these fields, the first one first. */
+function sortByFields(
+  fields: readonly ClientDataField[], cache: ColumnCache, rowCount: number,
+): { readonly rows: Uint32Array; isSame(row: number, other: number): boolean } {
+  const rows = createRowNumbers(rowCount);
+  const keysByField = fields.map((field) => createSortKeys(field, cache, rowCount));
+  const keys = keysByField.reverse().flatMap((own) => own ?? []);
+  if (!keysByField.includes(null)) {
+    // Every sort keeps the order of equal rows, so the last key comes first.
+    for (const key of keys) sortRows(rows, key);
+    return { isSame: (row, other) => keys.every((key) => key[row] === key[other]), rows };
+  }
+  const comparisons = fields.map((field) => {
+    const read = createFieldReader(field);
+    return (row: number, other: number) => compareValues(read(row), read(other), field.kind);
+  });
+  const compare = (row: number, other: number): number => {
+    for (const compareField of comparisons) {
+      const result = compareField(row, other);
+      if (result !== 0) return result;
+    }
+    return 0;
+  };
+  let isSorted = true;
+  for (let row = 1; row < rowCount && isSorted; row += 1) isSorted = compare(row - 1, row) <= 0;
+  if (!isSorted) rows.sort((row, other) => compare(row, other) || row - other);
+  return { isSame: (row, other) => compare(row, other) === 0, rows };
+}
+
+/** All rows in the order of their parts and then of a field, or null when they are in this order already. Equal rows keep their order. */
+function orderRows(field: ClientDataField | undefined, codes: RowParts['codes'], cache: ColumnCache, rowCount: number): Uint32Array | null {
+  const rows = field === undefined || isInOrder(field) ? null : sortByFields([field], cache, rowCount).rows;
+  if (codes === undefined || rows === null && checkOrder(codes) === true) return rows;
+  return sortRows(rows ?? createRowNumbers(rowCount), codes);
+}
+
+function createRowNumbers(rowCount: number): Uint32Array {
+  const rows = createSharedArray(Uint32Array, rowCount);
+  for (let row = 0; row < rowCount; row += 1) rows[row] = row;
+  return rows;
+}
+
+/** Whether a quick look at the column behind a field tells that its values ascend, from a row on. */
+function isInOrder(field: ClientDataField, from = 0): boolean {
+  if (field.kind !== 'numeric' && field.kind !== 'datetime-ns') return false;
+  const halves = getEpochHalves(field);
+  if (halves !== null) {
+    for (let at = 2 * from + 2; at < halves.length; at += 2) {
+      const change = halves[at + 1]! - halves[at - 1]!;
+      if (change < 0 || change === 0 && (halves[at]! >>> 0) < (halves[at - 2]! >>> 0)) return false;
+    }
+    return true;
+  }
+  const decoding = getFieldDecoding(field);
+  if (decoding?.numbers?.isFalling) return false;
+  const values = decoding === undefined ? field.kind === 'numeric' ? createNumberReader(field).values : undefined : decoding.numbers?.read.values;
+  return values !== undefined && checkOrder(from === 0 ? values : values.subarray(from)) === true;
+}
+
+/** Numbers in the order of the values, the least important ones first. Null when only a comparison of the values can tell their order. */
+function createSortKeys(field: ClientDataField, cache: ColumnCache, rowCount: number): readonly ArrayLike<number>[] | null {
+  if (field.kind === 'numeric' || field.kind === 'datetime-ns') {
+    const halves = getEpochHalves(field);
+    if (halves !== null) {
+      const low = new Uint32Array(rowCount);
+      const high = new Int32Array(rowCount);
+      for (let row = 0; row < rowCount; row += 1) {
+        low[row] = halves[row * 2]!;
+        high[row] = halves[row * 2 + 1]!;
+      }
+      return [low, high];
+    }
+    const read = field.kind === 'numeric' ? createNumberReader(field) : getTimeNumbers(field)?.read;
+    const numbers = read && placeMissing(copyNumbers(read, rowCount), field);
+    return numbers ? [numbers] : null;
+  }
+  const codes = getColumnCodes(field, cache);
+  // The order of booleans next to numbers depends on which ones meet.
+  if (codes === null || (field.kind === 'boolean' && codes.values.some((value) => typeof value !== 'boolean' && value != null))) return null;
+  const compare = (code: number, other: number) => compareValues(codes.values[code], codes.values[other], field.kind);
+  const sorted = [...codes.values.keys()].sort(compare);
+  const ranks = new Uint16Array(sorted.length);
+  // Several codes can stand for the same value.
+  for (let index = 1, rank = 0; index < sorted.length; index += 1) {
+    if (compare(sorted[index - 1]!, sorted[index]!) !== 0) rank += 1;
+    ranks[sorted[index]!] = rank;
+  }
+  return [codes.codes.map((code) => ranks[code]!) as Uint16Array];
+}
+
+/**
+ * Replaces everything that is no finite number by one before or after all of
+ * them, where `compareValues` puts it. Null for values without such a place.
+ */
+function placeMissing(numbers: Float64Array, field: ClientDataField): Float64Array | null {
+  let [max, min] = [-Infinity, Infinity];
+  let finiteCount = 0;
+  for (const value of numbers) {
+    if (value - value !== 0) continue;
+    finiteCount += 1;
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  if (finiteCount === numbers.length) return numbers;
+  if (finiteCount === 0) [max, min] = [0, 0];
+  const room = Math.max(1, Math.abs(max), Math.abs(min));
+  if (!Number.isFinite(room * 4)) return null;
+  const read = createFieldReader(field);
+  // Texts of `canonicalValue` decide between a number and anything else, and a decoded time is none.
+  const isDecodedTime = field.kind === 'datetime-ns' && isFieldDecoded(field);
+  for (let row = 0; row < numbers.length; row += 1) {
+    if (Number.isFinite(numbers[row])) continue;
+    const value = read(row);
+    if (isDecodedTime && value === null) numbers[row] = max + room;
+    else if (field.kind === 'datetime-ns') {
+      if (!Number.isNaN(value)) return null;
+      numbers[row] = max + room;
+    } else if (value === null) numbers[row] = min - room;
+    else if (value === Infinity) numbers[row] = max + room;
+    else if (Number.isNaN(value)) numbers[row] = max + room * 1.5;
+    else if (value === undefined) numbers[row] = max + room * 2;
+    else return null;
+  }
+  return numbers;
+}
