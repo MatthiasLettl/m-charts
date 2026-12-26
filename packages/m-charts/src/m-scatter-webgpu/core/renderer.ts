@@ -59,6 +59,7 @@ import {
 } from '../../m-scatter/core/asyncSelection.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
 import { getStreamPreviewMs, ScatterAggregationProvider, type ScatterAggregationHelp } from '../../m-scatter/core/aggregationProvider.js';
+import { createScatterSample } from '../../m-scatter/core/scatterSample.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
 import { defineRows, extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner } from '../../plot-engine/core/rowKernels.js';
@@ -1119,6 +1120,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.destroyResources();
     }
 
+    if (!this.hasPicture) void this.showSample(context, version).catch(() => undefined);
     const next = await createGpuResources(
       context,
       columns,
@@ -1168,6 +1170,53 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       }),
     });
     this.scheduleDraw();
+  }
+
+  /** Draws some of the points while the others are on their way to the GPU. */
+  private async showSample(context: LeasedWebgpuContext, version: number): Promise<void> {
+    const { indexedStyle, packedStyles } = this.rendererOptions;
+    const { options: { spec } } = this;
+    if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points' || indexedStyle === true || packedStyles !== undefined) return;
+    const columns = createScatterSample(this.clientViewEvaluation?.renderColumns ?? this.options.columns, spec.plots.map(({ yKey }) => yKey));
+    if (columns === null) return;
+    const gpu = await createGpuResources(context, columns, spec, false, undefined, undefined, undefined, true, this.lifetime.signal);
+    const { canvasSize: canvas, options } = this;
+    if (!this.disposed && version === this.rebuildVersion && options.spec === spec && !this.hasPicture && canvas.width > 0 && canvas.height > 0) {
+      const theme = options.theme ?? DEFAULT_THEME;
+      const layout = createFastScatterLayout(spec, {
+        focusedPlotId: options.focusedPlotId, heightCssPx: this.heightCssPx, navigatorCssPx: options.navigatorCssPx, widthCssPx: this.widthCssPx,
+      });
+      this.sizeCanvas();
+      const encoder = context.device.createCommandEncoder({ label: 'm-scatter-webgpu/sample' });
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{
+          clearValue: toGpuColor(theme.backgroundColor), loadOp: 'clear', storeOp: 'store', view: context.canvasContext.getCurrentTexture().createView(),
+        }],
+        label: 'm-scatter-webgpu/sample',
+      });
+      for (const [index, plot] of gpu.plots.entries()) {
+        const rect = layout.plotRects[index] && rectToDevicePixels(layout.plotRects[index], this.devicePixelRatio);
+        const yRange = options.viewport.yByPlot[plot.plotId];
+        if (rect === undefined || yRange === undefined) continue;
+        writePlotUniforms(context.device, plot.uniformBuffer, {
+          canvasHeight: canvas.height, canvasWidth: canvas.width, devicePixelRatio: this.devicePixelRatio, indexedPass: false,
+          opacityScale: normalizeFastScatterOpacityScale(options.opacityScale),
+          plotHeight: rect.heightCssPx, plotWidth: rect.widthCssPx, plotX: rect.xCssPx, plotY: rect.yCssPx,
+          pointIndexBase: 0, pointSizeScale: normalizeFastScatterPointSizeScale(options.pointSizeScale), selectedIndexMode: 0, selectedPass: false,
+          styles: gpu.styles, theme, xIndexOrigin: 0, xRange: encodeFastScatterWebgpuRange(options.viewport.x, gpu.x.encoding), xReadMode: getXReadMode(gpu),
+          yRange: encodeFastScatterWebgpuRange(yRange, plot.y.encoding), yStorageMode: plot.y.storageMode,
+        });
+        setScissor(pass, rect, canvas);
+        pass.setBindGroup(0, plot.bindGroup);
+        pass.setPipeline(gpu.backgroundPipeline);
+        pass.draw(3);
+        pass.setPipeline(gpu.pointPipeline);
+        pass.draw(4, columns.x.length);
+      }
+      pass.end();
+      context.device.queue.submit([encoder.finish()]);
+    }
+    destroyGpuResources(gpu);
   }
 
   private applyClientViewResources(): Promise<void> {
