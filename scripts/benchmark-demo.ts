@@ -43,7 +43,7 @@ if (!given) {
 interface Frame { readonly atMs: number; readonly data: string }
 
 /** Opens the page and records it until it rests for `restMs`. */
-async function record(page: Page, target: string, restMs = 1200, limitMs = 60_000) {
+async function record(page: Page, target: string, restMs: number, limitMs = 60_000) {
   const session = await page.context().newCDPSession(page);
   const frames: Frame[] = [];
   let start = 0;
@@ -61,9 +61,13 @@ async function record(page: Page, target: string, restMs = 1200, limitMs = 60_00
   await page.goto(target, { waitUntil: 'commit' });
   while (Date.now() - start < limitMs) {
     await new Promise((resolve) => setTimeout(resolve, 100));
+    const asked = Date.now();
     const loading = await page.evaluate(() => (window as unknown as { loading: { last: number; longest: number } }).loading.last).catch(() => 0);
     // While the page is blocked or a worker counts, the picture rests as well.
-    const busy = await page.evaluate(() => document.querySelector('[role="progressbar"],[aria-busy="true"],.plot-loading-spinner,progress') !== null).catch(() => true);
+    const busy = await page.evaluate(() => document.querySelector('[role="progressbar"],[aria-busy="true"],.plot-loading-spinner,progress') !== null
+      || [...document.querySelectorAll('[role="status"]')].some(({ textContent }) => textContent?.startsWith('Loading '))).catch(() => true);
+    // What a blocked page has to show comes after its answer.
+    if (busy || Date.now() - asked > 200) lastChange = Date.now();
     if (!busy && loading > 0 && Date.now() - lastChange > restMs) break;
   }
   const blocked = await page.evaluate(() => (window as unknown as { loading: { longest: number; total: number } }).loading);
@@ -124,7 +128,7 @@ try {
           const errors: string[] = [];
           page.on('pageerror', (error) => errors.push(error.message));
           const path = pages[name]!;
-          const { blocked, frames } = await record(page, `${url}${path}${path.includes('?') ? '&' : '?'}renderer=${renderer}`);
+          const { blocked, frames } = await record(page, `${url}${path}${path.includes('?') ? '&' : '?'}renderer=${renderer}`, name.endsWith('-100m') ? 3000 : 1200);
           const differences = await compare(browser, frames);
           const most = Math.max(...differences);
           const first = differences.findIndex((difference) => difference < most * 0.35);
