@@ -21,6 +21,8 @@ const SCAN_WORDS = BLOCK_ROWS / 32;
 /** Rows that a kernel looks through at once. */
 const STEP_ROWS = 2 ** 20;
 const FILTER_STEPS = 4;
+/** A loop is done with fewer rows before a kernel is ready. */
+const MIN_KERNEL_ROWS = 2 ** 14;
 
 export type BubbleColumns = Pick<
   FastScatterPointColumns, 'activeMask' | 'color' | 'colorFormat' | 'sourceIndex' | 'x' | 'xOrder' | 'y'
@@ -200,7 +202,7 @@ export function* collectBubbles(
 function createSingleFinder(
   x: ArrayLike<number>, y: ArrayLike<number>, isSingle: Uint32Array, { xMax, xMin, yMax, yMin }: Bounds,
 ): (start: number, end: number) => { readonly count: number | null; readonly marks: Uint32Array } {
-  const runner = isNumberArray(x) && isNumberArray(y) ? createRowRunner({
+  const runner = x.length >= MIN_KERNEL_ROWS && isNumberArray(x) && isNumberArray(y) ? createRowRunner({
     args: [
       { mask: isSingle, op: 'mask' }, { max: xMax, min: xMin, op: 'range', values: x }, { max: yMax, min: yMin, op: 'range', values: y },
     ], op: 'and',
