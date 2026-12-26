@@ -6,6 +6,8 @@ export interface DecodedNumbers {
   /** Never goes down with a larger number, or with `isFalling` never up. */
   convert(value: number): number;
   readonly isFalling: boolean;
+  /** Reads the converted numbers, when a kernel can do it. */
+  readonly result?: BlockReader;
 }
 
 /** How the values of a field follow from the numbers that a chart draws. */
@@ -54,4 +56,9 @@ export function createFieldReader(field: ClientDataField): (row: number) => Clie
     return (row) => values[row];
   }
   return (row) => decoding.decode(decoding.readSource(row), row);
+}
+
+/** The column behind a field, without decoding it. */
+export function getSourceColumn(field: ClientDataField): ArrayLike<ClientDataValue> {
+  return decodings.get(field)?.source ?? field.values;
 }

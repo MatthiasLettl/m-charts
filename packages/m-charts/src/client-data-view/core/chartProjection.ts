@@ -1,5 +1,5 @@
-import { createRowPainter, type RowPaint, type RowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
-import { getStylePaints } from './styles.js';
+import { createRowPainter, type RowKernel, type RowPaint, type RowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
+import { getPaintedRows, getStylePaints } from './styles.js';
 import type { ClientDataViewEvaluation } from './types.js';
 
 /** Shared color/opacity composition for row-based chart adapters. */
@@ -77,20 +77,48 @@ export function createClientRowPainting(
   sourceOpacity?: Float32Array,
   /** Whether red comes first in memory, instead of 0xRRGGBBAA. */
   isRedFirst = false,
-): ClientRowPainting | null {
-  const { color, opacity } = evaluation.styles;
-  const source = preserve ? sourceColor : undefined;
-  if (color === undefined || preserve && sourceOpacity !== undefined && sourceOpacity.length > 0) return null;
-  if (source !== undefined && !(packed && source instanceof Uint32Array && source.length >= evaluation.metrics.rowCount)) return null;
-  if (opacity !== undefined && (opacity.constant === undefined || source !== undefined)) return null;
-  const paints = getStylePaints(color)?.map((paint) => opacity === undefined ? paint : fadePaint(paint, opacity.constant!));
-  if (paints === undefined || paints.includes(null)) return null;
-  const base = packColor(fallback, 0, fallback) >>> 0;
-  return { base: source ?? (opacity === undefined ? base : fadeColor(base, opacity.constant!)), isRedFirst, paints: paints as readonly RowPaint[] };
+): RowPainting | null {
+  const { metrics: { rowCount }, styles: { color, opacity } } = evaluation;
+  if (color === undefined && opacity === undefined) return null;
+  const source = preserve && sourceColor !== undefined ? toWords(sourceColor, packed, rowCount) : undefined;
+  const paints = color === undefined ? [] : getStylePaints(color);
+  const opacities = opacity === undefined ? [] : getStylePaints(opacity);
+  if (source === null || paints === undefined || opacities === undefined) return null;
+  const hasOpacity = preserve && sourceOpacity !== undefined && sourceOpacity.length > 0;
+  if (hasOpacity && sourceOpacity.length < rowCount) return null;
+  const base = source ?? packColor(fallback, 0, fallback) >>> 0;
+  const painting = { base, isBaseRedFirst: source !== undefined && !packed, isRedFirst, paints };
+  if (!hasOpacity) {
+    if (opacity === undefined) return painting;
+    // Few colors only need another palette.
+    const faded = opacity.constant === undefined || typeof base !== 'number' ? undefined : paints.map((paint) => fadePaint(paint, opacity.constant!));
+    return faded === undefined || faded.includes(null)
+      ? { ...painting, fade: { base: ONE, paints: opacities } }
+      : { ...painting, base: fadeColor(base as number, opacity.constant!), paints: faded as readonly RowPaint[] };
+  }
+  // The colors of the source have its opacity already, which an opacity of the view replaces. A color of the view gets it.
+  const keepNumber = { isClamped: false, span: 1, start: 0, to: { max: Infinity, min: -Infinity, numbers: [0, 1] } } as const;
+  const paintSource = (rows: RowKernel): readonly RowPaint[] =>
+    [{ op: 'constant', rows, value: 0 }, { op: 'ramp', ramp: keepNumber, rows, values: sourceOpacity! }];
+  const colored = { args: paints.map(getPaintedRows), op: 'or' } as const;
+  const replaced = { args: [{ args: opacities.map(getPaintedRows), op: 'or' }, { arg: colored, op: 'not' }], op: 'and' } as const;
+  return { ...painting, fade: {
+    base: ONE, paints: [...paintSource(colored), ...opacities],
+    ...(source !== undefined && opacities.length > 0 && { known: { base: ONE, paints: paintSource(replaced) } }),
+  } };
 }
 
-export interface ClientRowPainting extends RowPainting {
-  readonly paints: readonly RowPaint[];
+/** The bits of a 32-bit float. */
+const ONE = 0x3f80_0000;
+
+/** One word for each color, or null when only a loop can read them. */
+function toWords(colors: ArrayLike<number>, packed: boolean, rowCount: number): Uint32Array | null {
+  if (packed) return colors instanceof Uint32Array && colors.length >= rowCount ? colors : null;
+  return colors instanceof Uint8Array && colors.length >= rowCount * 4 ? toBits(colors, rowCount) : null;
+}
+
+function toBits({ buffer, byteLength, byteOffset }: ArrayBufferView, rowCount: number): Uint32Array | null {
+  return byteOffset % 4 === 0 && byteLength >= rowCount * 4 ? new Uint32Array(buffer, byteOffset, rowCount) : null;
 }
 
 function fadeColor(rgba: number, opacity: number): number {

@@ -212,7 +212,8 @@ function applyComputedStyles(
   if (styles.shape !== undefined) {
     const { shape } = styles;
     const source = result.shape;
-    defineStyleColumn(result, ['shape'], () => mergeShapeChannel(source, shape, columns.x.length));
+    const painting = createShapePainting(source, shape, columns.x.length);
+    defineStyleColumn(result, ['shape'], () => mergeShapeChannel(source, shape, columns.x.length, painting), painting, previous);
   }
   return result;
 }
@@ -284,9 +285,26 @@ function mergeFloatChannel(
   return output;
 }
 
+/** The steps that start with the shapes of the source, by the ones of the view. */
+const shapePaints = new WeakMap<object, { readonly paints: RowPainting['paints']; readonly source: Uint8Array }>();
+
+function createShapePainting(source: Uint8Array | undefined, computed: ClientComputedStyleChannel<Uint8Array>, count: number): RowPainting | undefined {
+  const own = getStylePaints(computed);
+  if (own === undefined || (source !== undefined && source.length !== count)) return undefined;
+  if (source === undefined) return { base: 0, paints: own };
+  let known = shapePaints.get(own);
+  if (known?.source !== source) {
+    const ramp = { isClamped: false, span: 1, start: 0, to: { max: 255, min: 0, numbers: [0, 1] } } as const;
+    shapePaints.set(own, known = { paints: [{ op: 'ramp', ramp, rows: { op: 'all' }, values: source }, ...own], source });
+  }
+  return { base: 0, paints: known.paints };
+}
+
 function mergeShapeChannel(
-  source: Uint8Array | undefined, { assigned, values }: ClientComputedStyleChannel<Uint8Array>, count: number,
+  source: Uint8Array | undefined, { assigned, values }: ClientComputedStyleChannel<Uint8Array>, count: number, painting: RowPainting | undefined,
 ): Uint8Array {
+  const painted = writePainting(painting, count);
+  if (painted !== null) return new Uint8Array(new Float32Array(painted.buffer));
   const output = source === undefined ? new Uint8Array(count) : new Uint8Array(source);
   for (let index = 0; index < count; index += 1) {
     if (assigned[index] !== 0) output[index] = values[index] ?? 0;

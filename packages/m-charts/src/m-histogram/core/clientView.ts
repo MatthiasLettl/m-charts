@@ -128,18 +128,25 @@ function createColors(
   }
   const isPacked = sourceColor instanceof Uint32Array || colorFormat === 'rgba32';
   const painting = rowCount < KERNEL_ROWS ? null : createClientRowPainting(evaluation, preserve, sourceColor, isPacked, defaultColor);
-  const classes = painting && classifyColors(painting, () => encodeColors(rowCount, (start, target) =>
-    target.set((painting.base as Uint32Array).subarray(start, start + target.length))));
+  const classes = painting && classifyColors(painting, () => {
+    const painter = createRowPainter({ base: painting.base, isBaseRedFirst: painting.isBaseRedFirst, paints: [] });
+    return painter && encodeColors(rowCount, (start, target) => { painter.paint(start, start + target.length, target, 0); });
+  });
   if (classes !== null) {
     // Rules that color no row leave an uncolored source uncolored, with identical stacks.
     if (isUncolored && !hasOtherColor(painting!, rowCount, packedDefault)) return none;
     return createLazyColors(rowCount, classes, (colors) => createRowPainter(painting!)!.paint(0, rowCount, colors));
   }
-  const rgba = composeClientRowColors(evaluation, preserve, sourceColor, isPacked, defaultColor)!;
-  const colors = Uint32Array.from({ length: rowCount }, (_, row) => {
-    const i = row * 4;
-    return ((rgba[i]! << 24) | (rgba[i + 1]! << 16) | (rgba[i + 2]! << 8) | rgba[i + 3]!) >>> 0;
-  });
+  const painter = painting && createRowPainter(painting);
+  const colors = new Uint32Array(rowCount);
+  if (painter !== null) painter.paint(0, rowCount, colors);
+  else {
+    const rgba = composeClientRowColors(evaluation, preserve, sourceColor, isPacked, defaultColor)!;
+    for (let row = 0; row < rowCount; row += 1) {
+      const at = row * 4;
+      colors[row] = (rgba[at]! << 24) | (rgba[at + 1]! << 16) | (rgba[at + 2]! << 8) | rgba[at + 3]!;
+    }
+  }
   return isUncolored && colors.every((color) => color === packedDefault) ? none : { format: 'rgba32', getColors: () => colors };
 }
 

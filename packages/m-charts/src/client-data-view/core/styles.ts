@@ -1,11 +1,13 @@
-import { createRowPainter, KERNEL_ROWS, type RowKernel, type RowPaint } from '../../plot-engine/core/rowKernels.js';
-import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockTest } from './columnScan.js';
+import { createRowPainter, KERNEL_ROWS, type KernelRamp, type RowKernel, type RowPaint } from '../../plot-engine/core/rowKernels.js';
+import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockReader, type BlockTest } from './columnScan.js';
 import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
+import { getFieldIdentity } from './formulaColumn.js';
 import { canonicalValue, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
 import { getRowMaskCount, type RowMask } from './rowMask.js';
+import { findFields } from './transformations.js';
 import type {
-  ClientComputedStyleChannel, ClientComputedStyles, ClientDataField, ClientDataValue, ClientStyleChannel, ClientStyleExpression, ClientStyleRule, ClientStyleValue,
+  ClientComputedStyleChannel, ClientComputedStyles, ClientDataField, ClientDataValue, ClientDataViewEvaluation, ClientStyleChannel, ClientStyleExpression, ClientStyleRule, ClientStyleValue,
 } from './types.js';
 
 export const STYLE_CHANNELS: readonly ClientStyleChannel[] = ['color', 'opacity', 'rotation', 'shape', 'size'];
@@ -30,8 +32,8 @@ const MAX_CACHED_VALUES = 4096;
 export function evaluateStyles(
   rules: readonly ClientStyleRule[], fields: Readonly<Record<string, ClientDataField>>, activeMask: RowMask, rowCount: number,
   compileNested: RowPredicateCompiler, cache: ColumnCache,
-  /** Styles of the same rules and fields, for other rows. */
-  known?: ClientComputedStyles,
+  /** Results of the same rules, for other rows. */
+  known?: Pick<ClientDataViewEvaluation, 'fields' | 'styles'>,
 ): ClientComputedStyles {
   const enabledRules = rules.filter((rule) => rule.enabled !== false);
   const showsAll = getRowMaskCount(activeMask) === rowCount;
@@ -58,12 +60,18 @@ export function evaluateStyles(
       }
       return { assigned, values, ...(constant === null ? {} : { constant: values[0] ?? constant }) };
     };
+    const isKnown = known?.styles[channel] && findFields(channelRules.map(({ channels, when }) => [channels[channel], when]))
+      .every((name) => isSameField(known.fields[name], fields[name]));
     const paints = rowCount < MIN_PAINTED_ROWS ? null
-      : known?.[channel] && getStylePaints(known[channel]) || createPaints(channelRules, { cache, channel, compileTest, fields });
-    Object.assign(result, { [channel]: paints === null ? write() : createPaintedChannel(paints, write, channelRules, channel, showsAll) });
+      : isKnown && getStylePaints(known.styles[channel]!) || createPaints(channelRules, { cache, channel, compileTest, fields });
+    Object.assign(result, { [channel]: paints === null ? write()
+      : createPaintedChannel(paints, () => writePaints(paints, channel, activeMask, rowCount) ?? write(), channelRules, channel, showsAll) });
   }
   return result;
 }
+
+const isSameField = (left: ClientDataField | undefined, right: ClientDataField | undefined): boolean =>
+  left === right || left !== undefined && right !== undefined && getFieldIdentity(left) === getFieldIdentity(right);
 
 /** With fewer rows, writing all of them at once costs nothing. */
 const MIN_PAINTED_ROWS = KERNEL_ROWS;
@@ -77,6 +85,30 @@ const paintsByChannel = new WeakMap<object, readonly RowPaint[]>();
 /** The steps that give all rows their style, or undefined when only the arrays of the channel have it. */
 export function getStylePaints(channel: ClientComputedStyleChannel<ArrayBufferView>): readonly RowPaint[] | undefined {
   return paintsByChannel.get(channel);
+}
+
+/** The arrays of a channel for the active rows. Null when this browser needs the loops. */
+function writePaints(
+  paints: readonly RowPaint[], channel: ClientStyleChannel, activeMask: RowMask, rowCount: number,
+): ClientComputedStyleChannel<Float32Array | Uint8Array | Uint32Array> | null {
+  const active = paints.map((paint) => ({ ...paint, rows: { args: [{ mask: activeMask, op: 'mask' }, getPaintedRows(paint)], op: 'and' } as const }));
+  const painters = [active.map(({ rows }) => ({ op: 'constant', rows, value: 1 }) as const), active]
+    .map((steps) => createRowPainter({ base: 0, paints: steps }));
+  if (painters.includes(null)) return null;
+  const [assigned, bits] = painters.map((painter) => {
+    const words = new Uint32Array(rowCount);
+    painter!.paint(0, rowCount, words);
+    return words;
+  }) as [Uint32Array<ArrayBuffer>, Uint32Array<ArrayBuffer>];
+  const numbers = new Float32Array(bits.buffer);
+  return { assigned: new Uint8Array(assigned), values: channel === 'color' ? bits : channel === 'shape' ? new Uint8Array(numbers) : numbers };
+}
+
+/** The rows that a paint changes. */
+export function getPaintedRows(paint: RowPaint): RowKernel {
+  const limits = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE };
+  return paint.op === 'ramp' ? { args: [paint.rows, { ...limits, op: 'range', values: paint.values }], op: 'and' }
+    : paint.op === 'formula' ? { args: [paint.rows, { ...limits, number: paint.number, op: 'between' }], op: 'and' } : paint.rows;
 }
 
 /** Writes the arrays only when something reads them. */
@@ -102,7 +134,6 @@ type PaintTarget = Pick<StyleTarget, 'cache' | 'channel' | 'compileTest' | 'fiel
 
 /** Null when a rule needs the arrays. */
 function createPaints(rules: readonly ClientStyleRule[], target: PaintTarget): readonly RowPaint[] | null {
-  if (target.channel === 'shape') return null;
   const paints: RowPaint[] = [];
   for (const { channels, when } of rules) {
     const rows = when === undefined ? { op: 'all' } as const : target.compileTest(when).kernel;
@@ -145,23 +176,22 @@ function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: 
   }
   const field = requireField(fields, expression.field);
   if (expression.op === 'continuous') {
-    const { values } = createNumberReader(field);
+    const read = createNumberReader(field);
     const { clamp, domain: [start, end], range: [first, last] } = expression;
     // Without a span, all values are at the start.
     const span = end - start === 0 ? Infinity : end - start;
-    if (values === undefined || !Number.isFinite(start) || Number.isNaN(span)) return null;
+    if (!Number.isFinite(start) || Number.isNaN(span)) return null;
     const ramp = { isClamped: clamp !== false, span, start };
     if (typeof first !== 'number' || typeof last !== 'number') {
-      return [{ op: 'ramp', ramp: { ...ramp, to: { colors: [parseColor(String(first)), parseColor(String(last))] } }, rows, values }];
+      return paintRamp(read, { ...ramp, to: { colors: [parseColor(String(first)), parseColor(String(last))] } }, rows);
     }
     if (channel === 'color') return null;
-    return [{ op: 'ramp', ramp: { ...ramp, to: { ...getLimits(channel), numbers: [first, last] } }, rows, values }];
+    return paintRamp(read, { ...ramp, to: { ...getLimits(channel), numbers: [first, last] } }, rows);
   }
 
   const isNumbers = isNumberArray(getColumnKey(field)) || (field.kind === 'numeric' && isFieldDecoded(field));
   if (expression.op === 'field' && isNumbers && channel !== 'color') {
-    const { values } = createNumberReader(field);
-    return values ? [{ op: 'ramp', ramp: { isClamped: false, span: 1, start: 0, to: { ...getLimits(channel), numbers: [0, 1] } }, rows, values }] : null;
+    return paintRamp(createNumberReader(field), { isClamped: false, span: 1, start: 0, to: { ...getLimits(channel), numbers: [0, 1] } }, rows);
   }
   const codes = expression.op === 'field' && isNumbers ? null : getColumnCodes(field, cache);
   if (codes === null) return null;
@@ -178,8 +208,14 @@ function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: 
   return fallback && [...paints, ...fallback];
 }
 
+/** Null for values that no kernel can read. */
+function paintRamp({ number, values }: BlockReader, ramp: KernelRamp, rows: RowKernel): readonly RowPaint[] | null {
+  return values !== undefined ? [{ op: 'ramp', ramp, rows, values }] : number !== undefined ? [{ number, op: 'formula', ramp, rows }] : null;
+}
+
 /** The results that a channel can have, as in `encodeStyleValue`. */
-function getLimits(channel: ClientStyleChannel): { readonly max: number; readonly min: number } {
+function getLimits(channel: ClientStyleChannel): { readonly isWhole?: boolean; readonly max: number; readonly min: number } {
+  if (channel === 'shape') return { isWhole: true, max: 4, min: 0 };
   return channel === 'opacity' ? { max: 1, min: 0 } : { max: Infinity, min: channel === 'size' ? 0 : -Infinity };
 }
 
