@@ -58,7 +58,7 @@ import {
   type ScatterGpuSelectionRequest, type ScatterGpuSelectionResult,
 } from '../../m-scatter/core/asyncSelection.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
-import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
+import { getStreamPreviewMs, ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
 import { defineRows, extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner } from '../../plot-engine/core/rowKernels.js';
@@ -638,7 +638,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     );
     gpu.uploadBytes += uploadBytes;
     this.streamingQueuedUploadBytes += uploadBytes;
-    this.aggregationProvider.reset();
+    this.aggregationProvider.append();
     this.aggregateDirty = true;
     // Appending points makes the cached frame incomplete, but it does not make
     // it unsafe to transform. Keep the last completed frame available for
@@ -2459,7 +2459,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         if (this.streamingAppendPending) {
           // Rows came while this frame was drawn. The pause keeps previews of
           // a fast stream from turning into a continuous GPU loop.
-          this.nextStreamingPreviewAt = performance.now() + STREAMING_PREVIEW_INTERVAL_MS;
+          this.nextStreamingPreviewAt = performance.now() + getStreamPreviewMs(this.aggregation, STREAMING_PREVIEW_INTERVAL_MS);
           this.scheduleStreamingPreview();
         } else this.scheduleDraw();
       }
@@ -2479,7 +2479,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const now = performance.now();
     const delayMs = Math.max(0, this.nextStreamingPreviewAt - now);
     if (delayMs === 0) {
-      this.nextStreamingPreviewAt = now + STREAMING_PREVIEW_INTERVAL_MS;
+      this.nextStreamingPreviewAt = now + getStreamPreviewMs(this.aggregation, STREAMING_PREVIEW_INTERVAL_MS);
       this.exactRequested = true;
       this.scheduleDraw();
       return;
@@ -2487,7 +2487,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.streamingPreviewTimer = globalThis.setTimeout(() => {
       this.streamingPreviewTimer = null;
       if (this.disposed || !this.streamingAppendPending) return;
-      this.nextStreamingPreviewAt = performance.now() + STREAMING_PREVIEW_INTERVAL_MS;
+      this.nextStreamingPreviewAt = performance.now() + getStreamPreviewMs(this.aggregation, STREAMING_PREVIEW_INTERVAL_MS);
       this.exactRequested = true;
       this.scheduleDraw();
     }, delayMs);

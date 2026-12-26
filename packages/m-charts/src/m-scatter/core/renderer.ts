@@ -12,7 +12,7 @@ import { isScatterXSorted } from './xOrder.js';
 import { boundScatterColumns } from './columnCache.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
-import { ScatterAggregationProvider } from './aggregationProvider.js';
+import { getStreamPreviewMs, ScatterAggregationProvider } from './aggregationProvider.js';
 import { MAX_LIVE_BUBBLES } from './bubbles.js';
 import type { ScatterWasmAggregationDiagnostics } from './wasmAggregation.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
@@ -694,7 +694,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         }
       }
     }
-    this.aggregationProvider.reset();
+    this.aggregationProvider.append();
     this.aggregateBuffersDirty = true;
     this.isStreaming = true;
     // Gestures can still move images without the new rows, and a frame in work ends, so that a fast stream cannot hold it back.
@@ -713,7 +713,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.scheduleDraw();
     } else if (this.animationFrame === 0 && this.previewTimer === undefined) {
       // A steady producer must not postpone an already scheduled preview.
-      this.previewTimer = window.setTimeout(() => this.scheduleDraw(), 150);
+      this.previewTimer = window.setTimeout(() => this.scheduleDraw(), getStreamPreviewMs(this.lastAggregation, 150));
     }
   }
 

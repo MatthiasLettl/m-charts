@@ -9,7 +9,7 @@ import { SelectedRows } from '../../packages/m-charts/src/m-scatter/core/selecti
 import { createSourceSelectionInSteps } from '../../packages/m-charts/src/client-data-view/core/sourceSelection.js';
 import { ROWS_PER_STEP, runNow as finish } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import type {
-  FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns, FastScatterRange,
+  FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterHeatmapSubplotAggregation, FastScatterPointColumns, FastScatterRange,
 } from '../../packages/m-charts/src/m-scatter/core/types.js';
 import { buildFastScatterWebgpuBubbleAggregation } from '../../packages/m-charts/src/m-scatter-webgpu/core/aggregation.js';
 
@@ -393,5 +393,26 @@ for (const mode of ['bubble', 'heatmap'] as const) {
     }));
     assert.equal(empty.subplots[0]!.counts.length, 0);
     structuredClone(empty, { transfer: collectFastScatterAggregationTransferables(empty) });
+  }
+}
+
+// Rows of a stream only add to the counts of the same view. The result is the one of all rows at once.
+for (const isSorted of [false, true]) {
+  const count = 60_000;
+  const [x, y] = Array.from({ length: 2 }, () => Float64Array.from({ length: count }, (_, row) => (row % 997 === 0 && !isSorted ? Number.NaN : random() * 12 - 1)));
+  if (isSorted) x!.sort();
+  const selectedSourceIndices = Uint32Array.from({ length: 300 }, (_, index) => index * 199);
+  const build = (provider: ScatterAggregationProvider, end: number, max: number) => {
+    const { subplots } = finish(provider.start({ ids: [], x: x!.subarray(0, end), y: { y: y!.subarray(0, end) } }, {
+      heatBinPx: 10, hoverSourceIndex: 5, mode: 'heatmap', selectedSourceIndices, xRange: { max, min: 0 },
+      subplots: [{ plotHeightPx: 90, plotId: 'y', plotWidthPx: 130, yKey: 'y', yRange: { max: 9, min: 0 } }],
+    }));
+    const subplot = subplots[0] as FastScatterHeatmapSubplotAggregation;
+    return { ...subplot, spans: Array.from(subplot.counts, (_, cell) => getFastScatterHeatmapCellMembershipSpan(subplot, cell)) };
+  };
+  const provider = new ScatterAggregationProvider();
+  for (const [end, max] of [[1, 10], [20_000, 10], [20_001, 10], [45_000, 8], [45_000, 8], [count, 8]] as const) {
+    provider.append();
+    assert.deepEqual(build(provider, end, max), build(new ScatterAggregationProvider(), end, max), `${isSorted} ${end}`);
   }
 }
