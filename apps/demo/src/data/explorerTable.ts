@@ -11,6 +11,8 @@ export interface TableColumn {
   readonly decimals?: number;
   /** What the axes show at first. */
   readonly domain: Range;
+  /** The smallest and largest of `values`, where somebody knows them already. */
+  readonly extent?: Range;
   /** Whole numbers only, also the origin. */
   readonly integer?: boolean;
   readonly key: string;
@@ -71,6 +73,17 @@ export function roundDomain({ max, min }: Range): Range {
 }
 /** Without the noise of floating-point multiples such as 0.30000000000000004. */
 const clean = (value: number) => Number(value.toPrecision(14));
+
+/** The smallest and largest value. Reads all of them unless the column knows. */
+export function findExtent({ extent, values }: TableColumn): Range {
+  if (extent !== undefined) return extent;
+  let [min, max] = [Infinity, -Infinity];
+  for (const value of values) {
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  return { max, min };
+}
 
 export function categoryDomain(count: number): Range {
   return { max: count - 0.5, min: -0.5 };
@@ -242,8 +255,10 @@ export function findPlaces(columns: readonly TableColumn[]): PlaceColumns | null
     if (column.kind !== 'number') return [];
     const words = column.label.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     const at = words.findIndex((word) => names.test(word));
-    const { origin = 0, values } = column;
-    if (at < 0 || !values.every((value) => Number.isNaN(value) || Math.abs(value + origin) <= limit)) return [];
+    if (at < 0) return [];
+    const { max, min } = findExtent(column);
+    const { origin = 0 } = column;
+    if (min + origin < -limit || max + origin > limit) return [];
     // A table can have more than one pair, such as a start and an end.
     return [{ key: column.key, rest: words.filter((_, index) => index !== at).join(' ') }];
   });

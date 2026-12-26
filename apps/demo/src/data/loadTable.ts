@@ -1,6 +1,7 @@
 import type { ExplorerTable } from './explorerTable.ts';
 import type { ReadLimits, ReadNotes, TableFileData, TableFileProblem } from './readTableFile.ts';
 import type { SampleId } from './sampleTables.ts';
+import { sendStream, type TableInput } from './tableSource.ts';
 import type { TableFileQuestion, TableFileReply } from './tableFile.worker.ts';
 
 const DAMAGED = 'This file could not be read. It may be damaged or use an unusual format.';
@@ -64,6 +65,13 @@ function findSoftwareRenderer(): boolean {
   return isSoftwareName(unmasked);
 }
 
+/** What the memory of the device has room for next to the charts. Firefox and Safari do not tell its size. */
+function getLimits(): ReadLimits {
+  if (isSmallDevice()) return { rows: 1_000_000, values: 10_000_000 };
+  const { deviceMemory = 8, hardwareConcurrency } = navigator as Navigator & { readonly deviceMemory?: number };
+  return hardwareConcurrency >= 8 && deviceMemory >= 8 ? { rows: 100_000_000, values: 600_000_000 } : { rows: 25_000_000, values: 150_000_000 };
+}
+
 export interface LoadOptions {
   readonly onProgress?: (share: number) => void;
   /** Gets the first rows, and more of them a few times, while the rest is on its way. */
@@ -77,12 +85,12 @@ export interface LoadOptions {
  * response. Rejects with text for the page, or with null for unexpected errors.
  */
 export function loadTableData(
-  input: Blob | ReadableStream<Uint8Array> | URL, signal: AbortSignal, { onProgress, onRows, size }: LoadOptions = {},
+  input: TableInput, signal: AbortSignal, { onProgress, onRows, size }: LoadOptions = {},
 ): Promise<TableFileData> {
-  const limits: ReadLimits = isSmallDevice() ? { rows: 1_000_000, values: 10_000_000 } : { rows: 5_000_000, values: 50_000_000 };
   const worker = new Worker(new URL('./tableFile.worker.ts', import.meta.url), { type: 'module' });
+  const sent = input instanceof ReadableStream ? sendStream(input) : null;
   const question: TableFileQuestion = {
-    input: input instanceof URL ? input.href : input, limits, showsRows: onRows !== undefined, size: size ?? null,
+    input: input instanceof ReadableStream ? sent!.port : input instanceof URL ? input.href : input, limits: getLimits(), showsRows: onRows !== undefined, size: size ?? null,
   };
   return ask(worker, question, signal, (message) => {
     const reply = message as TableFileReply;
@@ -91,7 +99,7 @@ export function loadTableData(
     if (reply.type === 'progress') onProgress?.(reply.share);
     else onRows?.(reply.data);
     return undefined;
-  }, input instanceof ReadableStream ? [input] : []);
+  }, sent === null ? [] : [sent.port]).finally(() => sent?.stop());
 }
 
 export async function loadTableFile(file: File, signal: AbortSignal, onProgress: (share: number) => void): Promise<FileTable> {

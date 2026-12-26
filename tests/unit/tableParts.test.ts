@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { READINGS } from '../../apps/demo/src/data/readings.ts';
 import { CsvRows, findLayout, readTableFile, TableFileError, type ReadLimits, type ReadOptions, type TableFileData } from '../../apps/demo/src/data/readTableFile.ts';
 import { createPartReader } from '../../apps/demo/src/data/tableParts.ts';
-import type { TableInput } from '../../apps/demo/src/data/tableSource.ts';
+import { receiveStream, sendStream, type TableInput } from '../../apps/demo/src/data/tableSource.ts';
 import { writeParquet } from './support/writeParquet.ts';
 
 // The parts of a file, its bytes on their way and several readers must give the same table as reading it in one go.
@@ -181,6 +181,17 @@ assert.ok(checked > 50);
   });
   assert.ok(early > 1000 && early < 60_000);
   assert.equal(table.rowCount, 60_001);
+}
+
+// A worker gets a stream through a port, with its end and its errors.
+{
+  const bytes = Buffer.from('a,b\n1,2\n3,4\n');
+  const { port, stop } = sendStream(cut(bytes, createRandom(3), 4));
+  assert.deepEqual(await read(receiveStream(port), LIMITS), await read(new Blob([bytes]), LIMITS));
+  stop();
+  const broken = sendStream(new ReadableStream({ pull(controller) { controller.error(new Error('The connection is gone.')); } }));
+  await assert.rejects(readTableFile(receiveStream(broken.port), LIMITS), /The connection is gone/u);
+  broken.stop();
 }
 
 // An error of the stream reaches the caller.

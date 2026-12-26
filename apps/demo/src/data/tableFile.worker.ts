@@ -1,9 +1,10 @@
 import { readTableFile, TableFileError, type ReadLimits, type TableFileData, type TableFileProblem } from './readTableFile.ts';
 import { createPartReader, type PartReader } from './tableParts.ts';
-import type { TableInput } from './tableSource.ts';
+import { receiveStream, type TableInput } from './tableSource.ts';
 
 export interface TableFileQuestion {
-  readonly input: Blob | ReadableStream<Uint8Array> | string;
+  /** A file, the address of one, or a port from `sendStream`. */
+  readonly input: Blob | MessagePort | string;
   readonly limits: ReadLimits;
   /** Whether the first rows are wanted while the rest is on its way. */
   readonly showsRows: boolean;
@@ -34,7 +35,8 @@ const MAX_READERS = 16;
 function openReaders(size: number | null): readonly PartReader[] {
   const wanted = Math.ceil((size ?? Infinity) / BYTES_PER_READER);
   const count = Math.min(wanted, MAX_READERS, navigator.hardwareConcurrency - 1);
-  return count < 2 ? [createPartReader()] : Array.from({ length: count }, startReader);
+  // Safari has workers in workers since version 16.4.
+  return count < 2 || typeof Worker === 'undefined' ? [createPartReader()] : Array.from({ length: count }, startReader);
 }
 
 /** This script also runs in the workers that read parts. Terminating this worker ends them. */
@@ -89,7 +91,7 @@ async function read({ input, limits, showsRows, size }: TableFileQuestion): Prom
     scope.postMessage({ data, type }, data.columns.flatMap(({ values }) => (values.buffer instanceof ArrayBuffer ? [values.buffer] : [])));
   let shown = 0;
   try {
-    const source: TableInput = typeof input === 'string' ? new URL(input) : input;
+    const source: TableInput = typeof input === 'string' ? new URL(input) : input instanceof MessagePort ? receiveStream(input) : input;
     send('done', await readTableFile(source, limits, (share) => {
       if (share - shown < 0.01) return;
       shown = share;

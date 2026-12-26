@@ -137,7 +137,8 @@ class TableBuilder {
     // Lets the visitor see the order of the rows, and gives a file with one column a second axis.
     const rows = rowCount <= 2 ** 24 ? new Float32Array(rowCount) : new Float64Array(rowCount);
     for (let row = 0; row < rowCount; row += 1) rows[row] = row + 1;
-    columns.push({ domain: roundDomain({ max: rowCount, min: 1 }), integer: true, key: 'row', kind: 'number', label: 'Row number', values: rows });
+    const extent = { max: rowCount, min: 1 };
+    columns.push({ domain: roundDomain(extent), extent, integer: true, key: 'row', kind: 'number', label: 'Row number', values: rows });
     return { ...notes, ambiguousDates, ambiguousNumbers, columns, leftOut, rowCount, totalRows, unreadable };
   }
 }

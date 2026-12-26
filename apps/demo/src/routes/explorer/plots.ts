@@ -9,7 +9,7 @@ import {
   type DefaultScatterAxesOptions, type DefaultScatterBindingsOptions,
   type HistogramPlotInstance, type LinePlotInstance, type MapPlotInstance, type MapViewport, type ParallelPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu, type TablePlotInstance,
 } from '@matthiaslettl/m-charts';
-import { categoryDomain, formatTick, formatValue, getCategoryColors, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
+import { categoryDomain, findExtent, formatTick, formatValue, getCategoryColors, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
 import type { ExplorerTexts } from '../../intl/texts/explorer.ts';
 import type { DemoRenderer } from '../../state/demoRenderer.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
@@ -371,12 +371,8 @@ const MAX_NAMED_INTEGERS = 13;
 
 /** Bars of whole numbers hold equally many of them. Uneven bars would look like a pattern in the data. */
 function fitIntegers(column: TableColumn, locale: string) {
-  const { origin = 0, values } = column;
-  let [min, max] = [Infinity, -Infinity];
-  for (const value of values) {
-    if (value < min) min = value;
-    if (value > max) max = value;
-  }
+  const { origin = 0 } = column;
+  const { max, min } = findExtent(column);
   // Each of a few numbers gets a label below its bar.
   if (max - min < MAX_NAMED_INTEGERS) {
     const { max: right, min: left } = categoryDomain(max - min + 1);

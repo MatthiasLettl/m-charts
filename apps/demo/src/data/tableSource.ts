@@ -84,3 +84,36 @@ export function streamSource(source: ByteSource): ReadableStream<Uint8Array> {
     },
   });
 }
+
+interface Piece { readonly bytes: Uint8Array | null; readonly error: string | null }
+
+/** Lets a worker read a stream piece by piece. Safari can hand over streams themselves only since version 27. */
+export function sendStream(stream: ReadableStream<Uint8Array>): { readonly port: MessagePort; stop(): void } {
+  const { port1, port2 } = new MessageChannel();
+  const reader = stream.getReader();
+  port1.onmessage = async () => {
+    const piece: Piece = await reader.read().then(({ value }) => ({ bytes: value ?? null, error: null }), (error: unknown) => ({ bytes: null, error: String(error) }));
+    port1.postMessage(piece);
+  };
+  return {
+    port: port2,
+    stop() {
+      port1.close();
+      reader.cancel().catch(() => undefined);
+    },
+  };
+}
+
+export function receiveStream(port: MessagePort): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    pull: (controller) => new Promise<void>((resolve) => {
+      port.onmessage = ({ data: { bytes, error } }: MessageEvent<Piece>) => {
+        if (error !== null) controller.error(new Error(error));
+        else if (bytes === null) controller.close();
+        else controller.enqueue(bytes);
+        resolve();
+      };
+      port.postMessage(null);
+    }),
+  });
+}

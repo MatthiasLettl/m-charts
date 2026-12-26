@@ -141,7 +141,7 @@ export class ColumnMerge {
     const result = { codes: this.parts.map(() => null), isAmbiguous, isOther };
     if (this.content.kind === 'time') {
       const domain = max > min ? coverSingle({ max: max - min, min: 0 }, 0, max - min) : { max: 1000, min: -1000 };
-      return { ...result, column: { ...base, domain, kind: 'time', origin: min }, origin: min, type: 'double' };
+      return { ...result, column: { ...base, domain, extent: { max: max - min, min: 0 }, kind: 'time', origin: min }, origin: min, type: 'double' };
     }
     const size = Math.max(Math.abs(min), Math.abs(max));
     let digits = summary.decimals;
@@ -156,11 +156,15 @@ export class ColumnMerge {
     const fits = integer ? size <= 2 ** 24 : decimals === null ? isSingle : size * 10 ** decimals <= 2 ** 23;
     const domain = roundDomain({ max, min });
     const column = { ...base, ...(decimals === null ? {} : { decimals }), integer, kind: 'number' as const };
-    if (fits) return { ...result, column: { ...column, domain: coverSingle(domain, min, max) }, origin: 0, type: 'single' };
+    if (fits) {
+      const extent = { max: Math.fround(max), min: Math.fround(min) };
+      return { ...result, column: { ...column, domain: coverSingle(domain, min, max), extent }, origin: 0, type: 'single' };
+    }
     // Large values that are close together, such as times in seconds, count from the start of the axis.
     const origin = min < 0 && max > 0 ? 0 : integer ? Math.floor(domain.min) : domain.min;
-    const moved = coverSingle({ max: domain.max - origin, min: domain.min - origin }, min - origin, max - origin);
-    return { ...result, column: { ...column, domain: moved, origin }, origin, type: 'double' };
+    const extent = { max: max - origin, min: min - origin };
+    const moved = coverSingle({ max: domain.max - origin, min: domain.min - origin }, extent.min, extent.max);
+    return { ...result, column: { ...column, domain: moved, extent, origin }, origin, type: 'double' };
   }
 }
 
