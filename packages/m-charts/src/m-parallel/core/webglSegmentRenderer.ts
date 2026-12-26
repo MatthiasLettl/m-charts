@@ -339,7 +339,7 @@ export class ParallelWebgl2SegmentRenderer {
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
     let draws = 0;
     this.rows.forEach((layer, index) => {
-      if (layer === null) return;
+      if (layer === null || layer.count === 0) return;
       const limit = Math.max(this.representativeLimit, resolveParallelDirectRecordCount(
         this.buffers.recordCount, this.buffers.axisCount, this.directSegmentLimit));
       const sample = layer.count <= limit ? layer : sampleRows(layer, limit);

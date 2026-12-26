@@ -86,18 +86,19 @@ export function* countBubbleAggregation(
   const hoverRows = findSourceRows(columns, normalizeOptionalSourceIndex(request.hoverSourceIndex));
   const subplots: FastScatterBubbleSubplotAggregation[] = [];
   for (const subplot of request.subplots) {
-    const yValues = columns.y[subplot.yKey];
+    const { plotHeightPx, plotId, plotWidthPx, yKey, yRange } = subplot;
+    const yValues = columns.y[yKey];
     if (yValues === undefined) {
       subplots.push(createEmptyBubbleAggregation(subplot));
       continue;
     }
     const { all, bubbles: { keys, ...bubbles }, places } = yield* clock.measure(cache.collect(
       columns, yValues, request.selectedSourceIndices,
-      { ...subplot, hoverRows, limit: Math.max(1, Math.floor(limit)), xRange },
+      { hoverRows, limit: Math.max(1, Math.floor(limit)), plotHeightPx, plotId, plotWidthPx, xRange, yKey, yRange },
     ));
     const rows = new BubbleRows(columns, yValues, places, keys, bubbles.counts);
     const aggregation = withLazyColumns<FastScatterBubbleSubplotAggregation>(
-      { ...bubbles, plotId: subplot.plotId, yKey: subplot.yKey },
+      { ...bubbles, plotId, yKey },
       {
         ...createMembership(bubbles.counts, (offsets) => rows.list(offsets)),
         representativeColor: () => rows.getFirstRows().map((row) =>

@@ -292,6 +292,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   updateBrushIntervals(brushIntervals: ParallelBrushIntervals): void {
+    // A selection that is still being computed belongs to earlier brushes.
+    this.selection++;
     this.brushIntervals = brushIntervals;
     this.updateBrushState();
     this.gpu?.loop.refresh();
@@ -299,16 +301,19 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
 
   async selectByBrushes(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals): Promise<ParallelBrushSelectionResult> {
     const request = ++this.selection;
+    const isLatest = () => request === this.selection && !this.disposed;
     await this.clientUpdate;
-    this.brushIntervals = brushIntervals;
-    this.updateBrushState();
+    if (isLatest()) {
+      this.brushIntervals = brushIntervals;
+      this.updateBrushState();
+    }
     let result = this.wasmSelection?.select(brushIntervals, buffers.activeMask);
     if (result === undefined) {
       const selection = new BrushSelection(buffers, brushIntervals);
       while (!selection.run(performance.now() + SELECTION_MS)) await yieldToPage();
       result = selection.result;
     }
-    if (request === this.selection && !this.disposed) {
+    if (isLatest()) {
       this.setMarkedRows(2, result.sourceIndices);
       this.diagnostics = { ...this.diagnostics, selectedCount: result.selectedCount };
     }

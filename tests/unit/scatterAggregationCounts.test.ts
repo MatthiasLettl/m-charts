@@ -218,6 +218,19 @@ for (const length of [0, 1, 40, 20_000]) {
     get x() { return columns.x; }
     get y() { return columns.y; }
   }
+  // So can the subplots of a request.
+  class Subplot {
+    constructor(private readonly key: string) {}
+    get plotHeightPx() { return 100; }
+    get plotId() { return this.key; }
+    get plotWidthPx() { return 100; }
+    get yKey() { return this.key; }
+    get yRange() { return view; }
+  }
+  const apart = buildFastScatterBubbleAggregation({ x: Float64Array.of(0, 0), y: { a: Float64Array.of(0, 0), b: Float64Array.of(0, 1) } }, {
+    mode: 'bubble', subplots: [new Subplot('a'), new Subplot('b')], xRange: view,
+  });
+  assert.deepEqual(apart.subplots.map(({ counts, plotId, yKey }) => [plotId, yKey, ...counts]), [['a', 'a', 2], ['b', 'b', 1, 1]]);
   for (const input of [new Columns(), new Columns(['red'])]) {
     const [subplot] = buildFastScatterWebgpuBubbleAggregation(input as FastScatterPointColumns, {
       mode: 'bubble', subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: view }], xRange: view,

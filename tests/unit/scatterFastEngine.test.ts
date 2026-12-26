@@ -20,6 +20,7 @@ import {
   FAST_SCATTER_SHAPE_CODES,
   axisToPixel,
   buildFastScatterBubbleAggregation,
+  buildFastScatterHeatmapAggregation,
 } from '../../packages/m-charts/src/m-scatter/core/index.ts';
 
 interface ListenerRecord {
@@ -509,6 +510,24 @@ assert.equal(aggregateHoverEvents.length, 3);
 assert.equal(aggregateHoverEvents.at(-1)?.aggregate?.kind, 'bubble');
 assert.equal(aggregateHoverEvents.at(-1)?.aggregate?.count, 2);
 assert.deepEqual(aggregateRenderers[0]!.updates.at(-1), { hoverSourceIndex: 0 });
+
+// A renderer can keep the counts of the last heat map. While points show, a shape selects points and not cells.
+{
+  const unit = { max: 1, min: 0 };
+  const rows = { ids: ['0', '1'], x: Float64Array.of(0.1, 0.4), y: { y: Float64Array.of(0.1, 0.4) } };
+  const heatmap = buildFastScatterHeatmapAggregation(rows, {
+    heatBinPx: 100, mode: 'heatmap', subplots: [{ plotHeightPx: 100, plotId: 'plot-y', plotWidthPx: 100, yKey: 'y', yRange: unit }], xRange: unit,
+  });
+  const modePlot = createFastScatterPlot(aggregateHost as unknown as HTMLElement, {
+    ...aggregateOptions, columns: rows, mode: 'select', visualizationMode: 'heatmap',
+    rendererFactory: () => Object.assign(new MockRenderer(() => {}), { aggregation: heatmap }),
+  });
+  const select = (max: number) => [...modePlot.commands.selectRectangle({ bounds: { x: { max, min: 0 }, y: unit }, plotId: 'plot-y' })!.sourceIndices];
+  assert.deepEqual([select(0.2), select(0.6)], [[], [0, 1]]);
+  modePlot.update({ visualizationMode: 'points' });
+  assert.deepEqual([select(0.2), modePlot.commands.getAggregation(), modePlot.commands.getRenderSnapshot().aggregation], [[0], null, null]);
+  modePlot.dispose();
+}
 
 aggregatePlot.update({ visualizationMode: 'points' });
 const pointModeHover = aggregatePlot.commands.hoverAtPoint({

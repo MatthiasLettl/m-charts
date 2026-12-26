@@ -404,6 +404,8 @@ export function createParallelEngine(
     options: { scheduleVisualUpdate: boolean },
   ): void {
     const requestSequence = ++selectionRequestSequence;
+    // A brush without rows changes the picture too, and some renderers show the rows of a brush on their own.
+    hasAppliedSelectedVisual = true;
     const selectionBrushIntervals = cloneBrushIntervals(nextBrushIntervals);
     const selectionResult = computeSelectionForBrushIntervals(
       selectionBrushIntervals,
@@ -571,8 +573,6 @@ export function createParallelEngine(
     firstReadyReported = false;
     hasAppliedPreselectedVisual = false;
     hasAppliedSelectedVisual = false;
-    hoverState = { dimBackground: false, sourceIndex: null };
-    canvas.style.opacity = '';
 
     setupStartedAt = performance.now();
     const generation = ++rendererGeneration;
@@ -630,6 +630,9 @@ export function createParallelEngine(
     renderer.updateAxisViewports?.(axisViewports);
     renderer.updateBrushIntervals?.(committedBrushIntervals ?? brushIntervals);
     createHoverRenderer();
+    // Hovering goes on after a lost context.
+    canvas.style.opacity = hoverState.dimBackground ? '0.25' : '';
+    if (hoverState.dimBackground && optionsState.rendererFactory) renderer.setHoverFocusActive(true);
 
     const rendererSetupMs = performance.now() - setupStartedAt;
     emitMetrics({
@@ -711,6 +714,9 @@ export function createParallelEngine(
       theme: optionsState.theme,
     }) ?? null;
     hoverRenderer?.updateAxisViewports?.(axisViewports);
+    if (hoverRenderer !== null && (hoverState.sourceIndex !== null || hoverState.sourceIndices !== undefined)) {
+      setHoverRows(hoverRenderer, hoverState);
+    }
   }
 
   function setHoverRows(target: ParallelFastHoverRendererLike, { sourceIndex, sourceIndices }: ParallelFastHoverVisualState) {
@@ -921,7 +927,7 @@ export function createParallelEngine(
   function applyHoverVisualState(
     state: ParallelFastHoverVisualState,
   ): ParallelWebgl2HoverUpdateMetrics | null {
-    if (disposed || renderer === null) {
+    if (disposed) {
       return null;
     }
     const resolvedState = {
@@ -929,6 +935,11 @@ export function createParallelEngine(
       sourceIndex: state.sourceIndex,
       sourceIndices: state.sourceIndices,
     };
+    if (renderer === null) {
+      // The next renderer starts with it.
+      hoverState = resolvedState;
+      return null;
+    }
 
     const previousState = hoverState;
     const sourceChanged = previousState.sourceIndex !== resolvedState.sourceIndex ||
@@ -1105,8 +1116,11 @@ export function createParallelEngine(
         onRestored() {
           lostCanvases.delete(hoverCanvas);
           if (disposed || renderer === null) return;
-          createHoverRenderer();
-          if (hoverRenderer !== null) setHoverRows(hoverRenderer, hoverState);
+          try {
+            createHoverRenderer();
+          } catch (error) {
+            handleSetupError(error, 'Unknown parallel-fast hover renderer setup error.');
+          }
           scheduleRender();
         },
       }),
@@ -1417,6 +1431,8 @@ export function createParallelEngine(
           return;
         }
         cancelScheduledSelectedVisualUpdate();
+        // The hovered row can be another one now.
+        hoverState = { dimBackground: false, sourceIndex: null };
         // A brush that is still being dragged stays a preview.
         const preview = partialOptions.brushIntervals === undefined && committedBrushIntervals !== null
           ? brushIntervals

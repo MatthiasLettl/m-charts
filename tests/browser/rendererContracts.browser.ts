@@ -1795,6 +1795,13 @@ export async function styleDensityParallel(styled: boolean) {
   await settleDensityParallel();
 }
 
+/** Hides every row of a density plot with a client view. */
+export async function hideDensityParallelRows() {
+  const { densityView } = window as unknown as { densityView: ReturnType<typeof createParallelClientDataView> };
+  densityView.addFilter({ id: 'none', predicate: { op: 'lt', field: 'a', value: -1 } });
+  await settleDensityParallel();
+}
+
 /** Reverses the axis order and preselects every fifth row, with the brush cleared. */
 export async function reorderDensityParallel() {
   const plot = (window as unknown as { densityParallel: DensityParallelPlot }).densityParallel;

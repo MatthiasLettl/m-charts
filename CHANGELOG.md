@@ -74,6 +74,7 @@ from 8 to 55. All numbers are in the
   WebGL2 cannot count.
 - On maps with more than 100,000 points, an even sample lies on top, the same at every zoom. Before,
   neighbors covered each other like scales, which hid the shapes and colors of most points.
+- Rows selected in a heatmap are listed in the order of the data, not cell by cell.
 - `aggregationBackend` has no effect in scatter plots anymore, since counting without WebAssembly is as
   fast. Histograms use it as before.
 
@@ -98,6 +99,9 @@ from 8 to 55. All numbers are in the
 - With WebGL2, histograms and parallel coordinates stayed empty after the graphics card had started
   again, for example after a crash of its driver. Now they draw their picture again like all others.
 - Scatter plots with WebGL2 ignored `rotationRadians`. Only `rotation` turned their marks.
+- After a scatter plot with WebGL2 had changed from a heatmap to points, a rectangle or lasso still selected
+  whole cells of the heatmap.
+- With WebGL2, a brush without any rows did not dim the density of parallel coordinates until the next change.
 - Scatter streams that paused while the GPU was busy did not show their last rows until the next change.
 - Streams of parallel coordinates drew all values of an axis as 0 when its batches came as
   `Float64Array`.

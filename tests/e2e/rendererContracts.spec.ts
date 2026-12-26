@@ -615,7 +615,7 @@ test('WebGL2 parallel switches to hybrid density above the direct limit and keep
     };
     getDensityDiagnostics(): { densityVisible: boolean; lastAggregationPairCount: number; renderMode: string };
   };
-  const mount = (options: { rows: number; directSegmentLimit?: number; missingExtension?: string }) => page.evaluate(
+  const mount = (options: { rows: number; clientView?: boolean; directSegmentLimit?: number; missingExtension?: string }) => page.evaluate(
     async ({ fixture, options }) => (await import(fixture)).mountDensityParallel('webgl2', options), { fixture, options });
   const dispose = () => page.evaluate(() => (window as unknown as { densityParallel: { dispose(): void } }).densityParallel.dispose());
   // 4 adjacent pairs: a 40,000-segment limit draws up to 10,000 rows directly.
@@ -627,8 +627,13 @@ test('WebGL2 parallel switches to hybrid density above the direct limit and keep
   expect(phone.density).toMatchObject({ renderMode: 'hybrid', densityVisible: true });
   await dispose();
   // A context without float textures to draw to never fails to render: it draws directly.
-  const fallback = await mount({ rows: 12_000, directSegmentLimit: 40_000, missingExtension: 'EXT_color_buffer_float' });
+  const fallback = await mount({ rows: 12_000, clientView: true, directSegmentLimit: 40_000, missingExtension: 'EXT_color_buffer_float' });
   expect(fallback.density).toMatchObject({ renderMode: 'direct', densityFallbackReason: expect.stringMatching(/EXT_color_buffer_float/) });
+  // Hiding every row leaves an empty picture.
+  await page.evaluate(async (fixture) => (await import(fixture)).hideDensityParallelRows(), fixture);
+  const empty = await page.screenshot({ clip: fallback.box });
+  expect(await page.evaluate(async ({ fixture, png }) => (await import(fixture)).comparePngs(png, png),
+    { fixture, png: empty.toString('base64') })).toMatchObject({ painted: 0 });
   await dispose();
 
   const { box, diagnostics, density } = await mount({ rows: 12_000, directSegmentLimit: 40_000 });
@@ -718,6 +723,28 @@ test('WebGL2 parallel density matches the WebGPU density', async ({ page }) => {
     expect(difference.mean).toBeLessThan(0.5);
     expect(difference.strong).toBeLessThan(0.001);
   }
+});
+
+test('WebGPU parallel shows no rows of a brush that is cleared at once or shortly after', async ({ page }) => {
+  test.skip(!hardware);
+  await page.evaluate(async (fixture) => { await (await import(fixture)).mountDensityParallel('webgpu', { rows: 60_000 }); }, fixture);
+  for (const delayMs of [0, 20]) {
+    const selected = await page.evaluate(async ({ delayMs, fixture }) => {
+      const { densityParallel: plot } = window as unknown as { densityParallel: {
+        commands: { clearBrushes(): void; commitBrushIntervals(intervals: object): void }; getWebgpuDiagnostics(): { selectedCount: number };
+      } };
+      plot.commands.commitBrushIntervals({ c: { min: 19, max: 25 } });
+      if (delayMs > 0) await new Promise((done) => setTimeout(done, delayMs));
+      const during = plot.getWebgpuDiagnostics().selectedCount;
+      plot.commands.clearBrushes();
+      await new Promise((done) => setTimeout(done, 200));
+      await (await import(fixture)).settleDensityParallel();
+      return { during, after: plot.getWebgpuDiagnostics().selectedCount };
+    }, { delayMs, fixture });
+    expect(selected.after).toBe(0);
+    if (delayMs > 0) expect(selected.during).toBeGreaterThan(0);
+  }
+  await page.evaluate(() => (window as unknown as { densityParallel: { dispose(): void } }).densityParallel.dispose());
 });
 
 test('parallel density follows record colors that a client view adds and removes', async ({ page }) => {

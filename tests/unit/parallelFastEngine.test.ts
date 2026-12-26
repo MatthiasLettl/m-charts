@@ -640,6 +640,51 @@ const document = installDomGlobals();
   deferredPlot.dispose();
 }
 
+// A brush without rows still dims all others.
+{
+  const renderer = new MockRenderer();
+  const plot = createParallelEngine(new FakeElement(document) as unknown as HTMLElement, { buffers: createBuffers(), selectedVisualUpdateDelayMs: 0 }, {
+    hoverRendererFactory: () => new MockHoverRenderer(), rendererFactory: () => renderer,
+  });
+  for (const change of [() => plot.commands.commitBrushIntervals({ a: { max: 60, min: 50 } }), () => plot.commands.clearBrushes()]) {
+    const drawn = renderer.draws.length;
+    change();
+    assert.equal(renderer.draws.length, drawn + 1);
+  }
+  plot.dispose();
+}
+
+// Some renderers show the rows of a brush by themselves. Clearing it earlier than the delay of the engine has to reach it too.
+{
+  const renderer = new class extends MockRenderer {
+    shown = new Uint32Array(0);
+
+    async selectByBrushes(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals) {
+      const result = selectParallelRecordIdsByBrushes(buffers, brushIntervals);
+      this.shown = result.sourceIndices;
+      return result;
+    }
+
+    override updateSelectedSourceIndices(buffers: ParallelBuffers, sourceIndices: Uint32Array) {
+      this.shown = sourceIndices;
+      return super.updateSelectedSourceIndices(buffers, sourceIndices);
+    }
+  }();
+  const { requestAnimationFrame } = globalThis;
+  globalThis.requestAnimationFrame = (callback) => { globalThis.setTimeout(callback, 0); return 1; };
+  const plot = createParallelEngine(new FakeElement(document) as unknown as HTMLElement, { buffers: createBuffers(), selectedVisualUpdateDelayMs: 10 }, {
+    hoverRendererFactory: () => new MockHoverRenderer(), rendererFactory: () => renderer,
+  });
+  plot.commands.commitBrushIntervals({ a: { max: 2.5, min: 1.5 } });
+  await Promise.resolve();
+  assert.deepEqual([...renderer.shown], [1]);
+  plot.commands.clearBrushes();
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 60));
+  assert.deepEqual([...renderer.shown], []);
+  plot.dispose();
+  globalThis.requestAnimationFrame = requestAnimationFrame;
+}
+
 {
   class PendingSelectionRenderer extends MockRenderer {
     pending: {
@@ -2458,6 +2503,23 @@ plot.commands.setHoverState({ dimBackground: false, sourceIndex: 0 });
 assert.equal(plot.commands.getCanvas().style.opacity, '');
 plot.commands.getHoverCanvas().dispatchEvent(new Event('webglcontextrestored'));
 assert.deepEqual(hoverRenderers[2]!.hoverUpdates, [0]);
+
+// Losing both canvases keeps the hovered row too, in any order of their return. Other data does not.
+const dimmed = { dimBackground: true, sourceIndex: 1, sourceIndices: Uint32Array.of(1) };
+const both = () => [plot.commands.getCanvas(), plot.commands.getHoverCanvas()];
+const lose = () => both().forEach((target) => target.dispatchEvent(new Event('webglcontextlost', { cancelable: true })));
+const restore = (targets: HTMLCanvasElement[]) => targets.forEach((target) => target.dispatchEvent(new Event('webglcontextrestored')));
+for (const targets of [both(), both().reverse()]) {
+  plot.commands.setHoverState({ dimBackground: false, sourceIndex: null });
+  lose();
+  plot.commands.setHoverState(dimmed);
+  restore(targets);
+  assert.deepEqual([hoverRenderers.at(-1)!.hoverUpdates, plot.commands.getCanvas().style.opacity], [[1], '0.25']);
+}
+lose();
+plot.update({ buffers: createBuffers() });
+restore(both());
+assert.deepEqual([hoverRenderers.at(-1)!.hoverUpdates, plot.commands.getCanvas().style.opacity], [[], '']);
 plot.commands.setHoverState({ dimBackground: false, sourceIndex: null });
 
 // A new renderer neither commits a brush preview nor ends it.
@@ -2535,6 +2597,6 @@ plot.use(() => {
   throw new Error('disposed plot should not attach bindings');
 });
 assert.equal(renderers.at(-1)!.draws.length, restoredRendererDrawCount);
-assert.deepEqual(hoverEvents, [1, -1, 1, -1, 1, -1, 1, 0, -1]);
+assert.deepEqual(hoverEvents, [1, -1, 1, -1, 1, -1, 1, 0, -1, -1]);
 
 console.log('parallel-fast engine lifecycle tests passed');

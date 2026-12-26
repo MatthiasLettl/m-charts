@@ -69,7 +69,7 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
   commands: (context): Pick<
     FastScatterPlotCommands, 'getAggregation' | 'playEasterEgg' | 'requestHeatmapBinSizeAdjust' | 'requestPointSizeAdjust'
   > => ({
-    getAggregation: () => context.getRenderer()?.getAggregation?.() ?? null,
+    getAggregation: () => getCountedAggregation(context),
     playEasterEgg: (request) => !context.isDisposed() && (context.getRenderer()?.playEasterEgg?.(request) ?? false),
     requestHeatmapBinSizeAdjust(request) {
       if (context.isDisposed()) return;
@@ -159,7 +159,7 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
     return plot === undefined || visualizationMode !== 'points' ? null : prepareScatterHover(columns, plot.yKey, hoverIndex);
   },
   overlayClassName: 'scatter-fast-engine-overlay',
-  renderSnapshot: (context) => ({ aggregation: context.getRenderer()?.getAggregation?.() ?? null }),
+  renderSnapshot: (context) => ({ aggregation: getCountedAggregation(context) }),
   selectAggregates: selectHeatmapCells,
   showsAggregates: (context) => getShownAggregation(context)?.kind === 'heatmap',
   stateSnapshot: ({ heatmapBinSizePx, pointSizeScale, visualizationMode = 'points' }) =>
@@ -167,8 +167,15 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
   testId: 'scatter-fast-engine',
 };
 
+/** A renderer can keep the counts of the last heat map while points show. */
+const showsPoints = (context: ScatterContext) => (context.getOptions().visualizationMode ?? 'points') === 'points';
+
+function getCountedAggregation(context: ScatterContext): FastScatterAggregationSet | null {
+  return showsPoints(context) ? null : context.getRenderer()?.getAggregation?.() ?? null;
+}
+
 function getShownAggregation(context: ScatterContext): FastScatterAggregationSet | null {
-  return context.getRenderer()?.getAggregation?.() ?? context.getOptions().aggregation ?? null;
+  return showsPoints(context) ? null : getCountedAggregation(context) ?? context.getOptions().aggregation ?? null;
 }
 
 /** The chart shell of the demo, whose plot can have no size of its own yet. */
