@@ -2,10 +2,12 @@ import { createRowPainter, KERNEL_ROWS, type KernelRamp, type RowKernel, type Ro
 import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockReader, type BlockTest } from './columnScan.js';
 import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
+import { getFieldIdentity } from './formulaColumn.js';
 import { canonicalValue, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
 import { getRowMaskCount, type RowMask } from './rowMask.js';
+import { findFields } from './transformations.js';
 import type {
-  ClientComputedStyleChannel, ClientComputedStyles, ClientDataField, ClientDataValue, ClientStyleChannel, ClientStyleExpression, ClientStyleRule, ClientStyleValue,
+  ClientComputedStyleChannel, ClientComputedStyles, ClientDataField, ClientDataValue, ClientDataViewEvaluation, ClientStyleChannel, ClientStyleExpression, ClientStyleRule, ClientStyleValue,
 } from './types.js';
 
 export const STYLE_CHANNELS: readonly ClientStyleChannel[] = ['color', 'opacity', 'rotation', 'shape', 'size'];
@@ -30,8 +32,8 @@ const MAX_CACHED_VALUES = 4096;
 export function evaluateStyles(
   rules: readonly ClientStyleRule[], fields: Readonly<Record<string, ClientDataField>>, activeMask: RowMask, rowCount: number,
   compileNested: RowPredicateCompiler, cache: ColumnCache,
-  /** Styles of the same rules and fields, for other rows. */
-  known?: ClientComputedStyles,
+  /** Results of the same rules, for other rows. */
+  known?: Pick<ClientDataViewEvaluation, 'fields' | 'styles'>,
 ): ClientComputedStyles {
   const enabledRules = rules.filter((rule) => rule.enabled !== false);
   const showsAll = getRowMaskCount(activeMask) === rowCount;
@@ -58,12 +60,17 @@ export function evaluateStyles(
       }
       return { assigned, values, ...(constant === null ? {} : { constant: values[0] ?? constant }) };
     };
+    const isKnown = known?.styles[channel] && findFields(channelRules.map(({ channels, when }) => [channels[channel], when]))
+      .every((name) => isSameField(known.fields[name], fields[name]));
     const paints = rowCount < MIN_PAINTED_ROWS ? null
-      : known?.[channel] && getStylePaints(known[channel]) || createPaints(channelRules, { cache, channel, compileTest, fields });
+      : isKnown && getStylePaints(known.styles[channel]!) || createPaints(channelRules, { cache, channel, compileTest, fields });
     Object.assign(result, { [channel]: paints === null ? write() : createPaintedChannel(paints, write, channelRules, channel, showsAll) });
   }
   return result;
 }
+
+const isSameField = (left: ClientDataField | undefined, right: ClientDataField | undefined): boolean =>
+  left === right || left !== undefined && right !== undefined && getFieldIdentity(left) === getFieldIdentity(right);
 
 /** With fewer rows, writing all of them at once costs nothing. */
 const MIN_PAINTED_ROWS = KERNEL_ROWS;

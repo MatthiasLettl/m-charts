@@ -6,6 +6,7 @@ import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
 import { createRowRunner, writeRows } from '../../plot-engine/core/rowKernels.js';
 import { datetimeBigInt } from './expressions.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, type DecodedNumbers } from './fieldDecoding.js';
+import { getFieldIdentity, getFormula } from './formulaColumn.js';
 import type { ClientDataField, ClientDataValue } from './types.js';
 
 /**
@@ -35,11 +36,11 @@ export function createNumberReader(field: ClientDataField): BlockReader {
   return createRowReader(createFieldReader(field));
 }
 
-function createDecodedReader({ convert, read }: DecodedNumbers): BlockReader {
-  return (start, count, out) => {
+function createDecodedReader({ convert, read, result }: DecodedNumbers): BlockReader {
+  return result ?? ((start, count, out) => {
     read(start, count, out);
     for (let index = 0; index < count; index += 1) out[index] = convert(out[index]!);
-  };
+  });
 }
 
 /** Numbers that a range of a field can be looked up in. */
@@ -62,6 +63,7 @@ export function createRangeColumn(field: ClientDataField, read: BlockReader, cac
   if (!decoding?.numbers) {
     return { read, toSource: isSame, zones: getColumnZones(field.kind === 'numeric' ? cache.zones : cache.timeZones, getColumnKey(field), getFieldLength(field), read) };
   }
+  if (getFormula(field) !== undefined) return { read, toSource: isSame, zones: undefined };
   const { convert, isFalling, read: readSource } = decoding.numbers;
   return {
     read: readSource,
@@ -105,7 +107,7 @@ function findNumber(passes: (value: number) => boolean): number {
 
 /** What identifies the column of a field, for data kept per column. */
 export function getColumnKey(field: ClientDataField): object {
-  return isFieldDecoded(field) ? field : field.values;
+  return isFieldDecoded(field) ? getFieldIdentity(field) : field.values;
 }
 
 /** The zones of a column, from the second filter on. */
@@ -131,8 +133,10 @@ export function getColumnCodes(field: ClientDataField, { codes }: ColumnCache): 
   let known = codes.get(key);
   if (known === undefined) {
     const decoding = getFieldDecoding(field);
-    const source = decoding?.source ?? field.values;
-    known = decoding?.hasOwnTimes ? null : createColumnCodes(source, decoding?.readSource ?? ((row) => source[row]));
+    const formula = getFormula(field);
+    const source = formula?.column.getValues() ?? decoding?.source ?? field.values;
+    const readSource = formula === undefined ? decoding?.readSource : undefined;
+    known = decoding?.hasOwnTimes ? null : createColumnCodes(source, readSource ?? ((row) => source[row]));
     if (known !== null && decoding !== undefined) {
       known = { codes: known.codes, values: known.values.map((value) => decoding.decode(value, -1)) };
     }

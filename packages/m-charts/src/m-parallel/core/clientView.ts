@@ -1,6 +1,7 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { decodeClientField, projectClientField } from '../../client-data-view/core/encoding.js';
 import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
+import { getFormula } from '../../client-data-view/core/formulaColumn.js';
 import {
   createClientDataView, type ClientDataField, type ClientDataSet,
   type ClientDataView, type ClientDataViewEvaluation, type CreateClientDataViewOptions,
@@ -72,8 +73,7 @@ export function evaluateParallelClientView(
       const field = evaluation.fields[binding.fieldByAxis?.[key] ?? key];
       if (field === undefined) throw new TypeError(`Parallel client-view field for "${key}" is missing.`);
       const metadata = source.axisMetadataByAxis?.[key];
-      const values = field.values;
-      if (values === source.rawValuesByAxis[key] || decodedSources.get(values) === source.rawValuesByAxis[key]) { rawValuesByAxis[key] = source.rawValuesByAxis[key]!; continue; }
+      if (getFormula(field) === undefined && [field.values, decodedSources.get(field.values)].includes(source.rawValuesByAxis[key])) { rawValuesByAxis[key] = source.rawValuesByAxis[key]!; continue; }
       coordinatesChanged = true;
       const projection = projectClientField(field, source.rawValuesByAxis[key]!, metadata);
       const output = projection.values instanceof Float64Array || projection.values instanceof Float32Array ? projection.values : Float64Array.from(projection.values);
