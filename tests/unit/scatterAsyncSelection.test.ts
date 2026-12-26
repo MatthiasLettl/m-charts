@@ -84,7 +84,7 @@ assert.equal(encodeScatterSelectionOutline(outline, { offset: -1e9, scale: 1 }, 
     createBindGroup: ({ entries }: { entries: { resource: { buffer: unknown } }[] }) => { bound = entries[1]!.resource.buffer; },
     createBuffer: ({ label, size }: { label: string; size: number }) =>
       ({ destroy() {}, getMappedRange: () => new ArrayBuffer(size), label, mapAsync: () => Promise.resolve() }),
-    createCommandEncoder: () => ({ beginComputePass: () => pass, copyBufferToBuffer() {}, finish() {} }),
+    createCommandEncoder: () => ({ beginComputePass: () => pass, clearBuffer() {}, copyBufferToBuffer() {}, finish() {} }),
     createComputePipelineAsync() {
       Object.assign(column, { buffer: 'new', encoding: { offset: 0.25, scale: 1 } });
       return Promise.resolve({ getBindGroupLayout() {} });
