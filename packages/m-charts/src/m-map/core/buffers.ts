@@ -27,6 +27,8 @@ export interface MapRowValues {
 export const BLOCK_ROWS = 64;
 /** Rows that share a buffer on the GPU. */
 export const PART_ROWS = 131_072;
+/** With one bit per row. */
+export const PART_FLAG_WORDS = PART_ROWS / 32;
 /** Values of one part on their way to the GPU. */
 export const partWords = new Uint32Array(PART_ROWS * 2);
 
@@ -44,6 +46,9 @@ export function visitParts(runs: readonly number[], visit: (part: number, first:
 }
 
 let nextVersion = 1;
+
+/** A version that no other buffer has. */
+export const nextBufferVersion = (): number => nextVersion++;
 
 export const createMapBuffer = (data: MapBuffer['data'], length = data.length): MapBuffer =>
   ({ data, length, version: nextVersion++ });

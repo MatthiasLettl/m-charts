@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
-import { WIDTH_STEPS_PER_PX, type MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
+import { PART_ROWS, WIDTH_STEPS_PER_PX, type MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { describeMapRow, lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
 import { unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
@@ -10,6 +10,7 @@ import { findOutOfRangeRows } from '../../packages/m-charts/src/m-map/core/outOf
 import { PathDetail } from '../../packages/m-charts/src/m-map/core/pathDetail.ts';
 import { createPathRows, PathLevelBuilder, PathSample, STROKE_START, type PathSource } from '../../packages/m-charts/src/m-map/core/pathRows.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
+import type { RowFlags } from '../../packages/m-charts/src/m-map/core/rowFlags.ts';
 import { MapScene, type MapPointPart, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { selectMapRows, selectMapRowsAsync } from '../../packages/m-charts/src/m-map/core/selection.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
@@ -257,6 +258,8 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, shape))], [1]);
 }
 
+const getFlag = (flags: RowFlags, position: number) => flags.readPart(Math.floor(position / PART_ROWS))[position % PART_ROWS >>> 5]! >>> (position & 31) & 1;
+
 // A sample does not follow patterns of the table: a filter of every second row, and a path that goes back and forth.
 {
   const total = 7_000_000;
@@ -278,7 +281,7 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   const countVisible = (positions: readonly number[]) => {
     let visible = 0;
     for (let index = 0; index < positions.length; index += 2) {
-      for (let at = positions[index]!; at < positions[index]! + positions[index + 1]!; at += 1) visible += flags!.data[at >>> 5]! >>> (at & 31) & 1;
+      for (let at = positions[index]!; at < positions[index]! + positions[index + 1]!; at += 1) visible += getFlag(flags!, at);
     }
     return visible;
   };

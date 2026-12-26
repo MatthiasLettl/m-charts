@@ -74,7 +74,7 @@ export function encodePositions(
 }
 
 /** With a bit for each of the first rows. */
-function createFullMask(capacity: number, count: number): Uint32Array {
+export function createFullMask(capacity: number, count: number): Uint32Array {
   const mask = new Uint32Array(Math.ceil(capacity / 32));
   mask.fill(0xffff_ffff, 0, count >>> 5);
   if ((count & 31) > 0) mask[count >>> 5] = 0xffff_ffff >>> (32 - (count & 31));

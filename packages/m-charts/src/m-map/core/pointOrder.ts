@@ -1,10 +1,11 @@
-import { countBits, countRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
-import { createMapBuffer, createRowValues, touchMapBuffer, type MapBuffer, type MapRowValues } from './buffers.js';
+import { countBits, countRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { createRowValues, touchMapBuffer, type MapRowValues } from './buffers.js';
 import { ColumnHash } from './columnHash.js';
 import { createKernelOrder } from './kernelOrder.js';
 import { canUseKernels, type PositionSource } from './mapKernels.js';
 import type { MapPositions } from './mercator.js';
-import { encodePositions } from './positions.js';
+import { createFullMask, encodePositions } from './positions.js';
+import { RowFlags } from './rowFlags.js';
 import {
   BLOCK_ROWS, createBlocks, createPlaceBlocks, createSampledOrder, fillBlocks, findBlocks, getSampleSteps, hasPosition, pickInGroup, type Blocks, type SampledOrder,
 } from './spatialOrder.js';
@@ -25,6 +26,10 @@ const DRAFT_ROWS = 1_000_000;
 const SPARSE_SHARE = 1 / 16;
 /** Skipping this many hidden rows costs about as much as drawing one. */
 const HIDDEN_ROWS = 8;
+/** Up to this size every row is looked at to count the visible ones. An even sample tells about how many there are of more. */
+const COUNTED_ROWS = 2 ** 20;
+/** Masks of a frame, such as the visible and the selected rows. */
+const MAX_PENDING_MASKS = 2;
 /** Rows of one step, about half a millisecond. */
 const STEP_ROWS = 65_536;
 const HASH_ROWS = STEP_ROWS * 8;
@@ -36,18 +41,10 @@ type Runs = readonly number[];
 interface VisibleBlocks {
   /** The first block and the one after the last, one after the other. */
   readonly blocks: readonly number[];
-  /** Visible rows in these blocks. */
+  /** Visible rows in these blocks, which is an estimate for many of them. */
   readonly count: number;
   /** All rows in these blocks. */
   readonly size: number;
-}
-
-/** The rows that a mask lets through. */
-interface RowFlags {
-  /** Number of them in each block. */
-  readonly active: Uint8Array;
-  /** One bit per position. */
-  readonly buffer: MapBuffer;
 }
 
 /** Rows to draw in some areas. */
@@ -55,7 +52,7 @@ export interface DrawnRows {
   /** By area the runs of all visible rows of a view at rest, when there are too many for one frame. */
   readonly allRuns: readonly Runs[] | null;
   /** One bit per position for visible rows. Null when all of them are visible. */
-  readonly flags: MapBuffer | null;
+  readonly flags: RowFlags | null;
   /** An even sample that shows until the order is ready. */
   readonly isDraft: boolean;
   /** Values of all rows when `values` only has the ones of a sparse mask. A later mask needs them again. */
@@ -99,6 +96,8 @@ export class PointOrder {
   /** By mask, for the visible rows and for selected ones. */
   private flagsByMask = new WeakMap<RowMask, RowFlags>();
   private hash: ColumnHash | null;
+  /** When this order only has some rows of another one. */
+  private origin: { readonly order: PointOrder; readonly rows: Uint32Array } | null = null;
   private isSorted = false;
   /** Positions in the order of the table, as far as something needed them. With `columns` there can be fewer than rows. */
   private known: MapPositions | null;
@@ -111,6 +110,8 @@ export class PointOrder {
   private steps: Generator<undefined, void> | null = null;
   /** Orders of the few rows that a mask lets through, or null when there are too many of them. */
   private sparseOrders = new WeakMap<RowMask, PointOrder | null>();
+  /** The ones that are not ready. */
+  private pending: readonly PointOrder[] = [];
   private readonly values: MapRowValues;
 
   /** With `columns` the order reads the positions on its own. `isHashed` when `matches` has to tell whether they changed. */
@@ -142,13 +143,13 @@ export class PointOrder {
   }
 
   /** One bit per position for visible rows. Null when all of them are visible. */
-  get flags(): MapBuffer | null {
-    return this.getFlags(this.mask)?.buffer ?? null;
+  get flags(): RowFlags | null {
+    return this.getFlags(this.mask);
   }
 
   /** Whether `advance` has nothing to do. */
   get isSettled(): boolean {
-    return this.steps === null;
+    return this.steps === null && this.pending.length === 0;
   }
 
   /** Whether reading the order takes no time. */
@@ -158,8 +159,13 @@ export class PointOrder {
 
   /** Does a small part of the work. True when nothing is left. */
   advance(): boolean {
-    if (this.steps?.next().done === true) this.steps = null;
-    return this.steps === null;
+    if (this.steps === null) {
+      const [first, ...others] = this.pending;
+      if (first?.advance() === true) this.pending = others;
+    } else if (this.steps.next().done === true) {
+      this.steps = null;
+    }
+    return this.isSettled;
   }
 
   /** Does all of the work. */
@@ -212,6 +218,7 @@ export class PointOrder {
     }
     this.mask = mask;
     this.draft = null;
+    this.pending = [];
   }
 
   /** The ends of strokes that use this order. Their blocks belong to its work. */
@@ -266,7 +273,7 @@ export class PointOrder {
     }
     this.draft = null;
     const sparse = mask === undefined || ends !== undefined ? null : this.getSparseOrder(mask);
-    if (sparse !== null) return { ...sparse.getDrawn(areas, originX, originY, budget, { isAtRest, limit }), kept: this.values };
+    if (sparse?.isReady === true) return { ...sparse.getDrawn(areas, originX, originY, budget, { isAtRest, limit }), kept: this.values };
     const visible = areas.map((area) => this.findVisible(area, originX, originY, mask, ends));
     const count = Math.max(...visible.map((blocks) => blocks.count));
     const size = limit === Infinity ? 0 : Math.max(...visible.map((blocks) => blocks.size));
@@ -274,7 +281,7 @@ export class PointOrder {
     const steps = isComplete ? 0 : Math.max(this.getSteps(count, budget), this.getSteps(size, budget * HIDDEN_ROWS));
     return {
       allRuns: isAtRest && !isComplete ? visible.map(({ blocks }) => this.getRuns(blocks, 0)) : null,
-      flags: this.getFlags(mask)?.buffer ?? null,
+      flags: this.getFlags(mask),
       isDraft: false,
       kept: null,
       rows: this.rows,
@@ -286,25 +293,16 @@ export class PointOrder {
 
   private findVisible(area: UnitArea | null, originX: number, originY: number, mask: RowMask | undefined, ends?: MapPositions): VisibleBlocks {
     this.prepare();
-    const active = this.getFlags(mask)?.active;
+    const flags = this.getFlags(mask);
     const blocks = findBlocks(this.getBlocks(ends), area, originX, originY);
-    let count = 0;
-    for (let index = 0; index < blocks.length; index += 2) count += (blocks[index + 1]! - blocks[index]!) * BLOCK_ROWS;
-    if (active === undefined) return { blocks, count, size: count };
-    count = 0;
     let size = 0;
-    const visible: number[] = [];
-    for (let index = 0; index < blocks.length; index += 2) {
-      for (let block = blocks[index]!; block < blocks[index + 1]!; block += 1) {
-        if (active[block] === 0) continue;
-        count += active[block]!;
-        size += BLOCK_ROWS;
-        const last = visible.length - 1;
-        if (last >= 0 && visible[last] === block) visible[last] = block + 1;
-        else visible.push(block, block + 1);
-      }
-    }
-    return { blocks: visible, count, size };
+    for (let index = 0; index < blocks.length; index += 2) size += (blocks[index + 1]! - blocks[index]!) * BLOCK_ROWS;
+    if (flags === null) return { blocks, count: size, size };
+    if (size <= COUNTED_ROWS) return countVisible(flags, blocks);
+    // The coarser samples together are an even sample as well.
+    const end = Math.max(0, ...this.starts.filter((start) => start <= COUNTED_ROWS));
+    const sample = countVisible(flags, blocks, Math.floor(end / BLOCK_ROWS));
+    return { blocks, count: sample.rows === 0 ? size : size * sample.count / sample.rows, size };
   }
 
   /** How often a sample leaves out every second row to stay below a budget. */
@@ -399,6 +397,7 @@ export class PointOrder {
   }
 
   private* run(): Generator<undefined, void> {
+    if (this.origin !== null) yield* this.copyPositions(this.origin);
     if (this.hash !== null) {
       const { x, y } = this.columns!;
       for (let row = 0; row < x.length; row += STEP_ROWS) {
@@ -428,11 +427,29 @@ export class PointOrder {
       this.count = this.values.length = sorted.length;
       this.places = sorted.places;
       this.rows = sorted.order;
+      if (this.origin !== null) {
+        const { rows } = this.origin;
+        this.rows = this.rows.map((row) => rows[row]!);
+      }
       this.starts = sorted.starts;
       touchMapBuffer(this.values);
       this.addRows(count);
       yield;
     } while (this.hasLongTail());
+  }
+
+  private* copyPositions({ order, rows }: NonNullable<PointOrder['origin']>): Generator<undefined, void> {
+    const { count, x, y } = this.known!;
+    let valid: Uint32Array | null = null;
+    for (let start = 0; start < count; start += STEP_ROWS) {
+      const part = order.readPositions(rows.subarray(start, start + STEP_ROWS));
+      x.set(part.x, start);
+      y.set(part.y, start);
+      if (part.valid !== null) (valid ??= createFullMask(count, start)).set(part.valid, start / 32);
+      else valid?.set(createFullMask(part.count, part.count), start / 32);
+      yield;
+    }
+    this.known = { count, valid, x, y };
   }
 
   /** Orders the first `count` rows. */
@@ -454,11 +471,12 @@ export class PointOrder {
 
   /** After rows got another position. */
   private forgetMasks(): void {
+    this.pending = [];
     this.flagsByMask = new WeakMap();
     this.sparseOrders = new WeakMap();
   }
 
-  /** The rows of a mask in the same order, when there are only a few of them. */
+  /** The rows of a mask on their own, when there are only a few of them. Takes some steps for many of them. */
   private getSparseOrder(mask: RowMask): PointOrder | null {
     this.prepare();
     let sparse = this.sparseOrders.get(mask);
@@ -466,28 +484,11 @@ export class PointOrder {
     sparse = null;
     const size = this.count > MAX_DIRECT_ROWS ? countRowMask(mask) : Infinity;
     if (size <= this.count * SPARSE_SHARE) {
-      const { columns, count, known, places, rows, starts } = this;
-      const own = new Uint32Array(size);
-      const ownPlaces = new Uint32Array(size * 2);
-      let length = 0;
-      let position = 0;
-      const ownStarts = [...starts, count].map((end) => {
-        for (; position < end; position += 1) {
-          const row = rows[position]!;
-          if ((mask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
-          ownPlaces[length * 2] = places[position * 2]!;
-          ownPlaces[length * 2 + 1] = places[position * 2 + 1]!;
-          own[length++] = row;
-        }
-        return length;
-      });
-      sparse = new PointOrder(known, columns);
-      sparse.isSorted = true;
-      sparse.places = ownPlaces;
-      sparse.blocks = createPlaceBlocks(ownPlaces, length);
-      sparse.count = sparse.values.length = length;
-      sparse.rows = own;
-      sparse.starts = ownStarts.slice(0, -1);
+      sparse = new PointOrder({ count: size, valid: null, x: new Uint32Array(size), y: new Uint32Array(size) });
+      sparse.origin = { order: this, rows: rowMaskToIndices(mask) };
+      if (size <= MAX_DIRECT_ROWS) sparse.finish();
+      else this.pending = [sparse, ...this.pending].slice(0, MAX_PENDING_MASKS);
+      sparse.start();
     }
     this.sparseOrders.set(mask, sparse);
     return sparse;
@@ -587,26 +588,28 @@ export class PointOrder {
     if (mask === undefined) return null;
     this.prepare();
     let flags = this.flagsByMask.get(mask);
-    if (flags === undefined) this.flagsByMask.set(mask, flags = this.createFlags(mask));
+    if (flags === undefined) this.flagsByMask.set(mask, flags = new RowFlags(mask, this.rows, this.count));
     return flags;
   }
+}
 
-  private createFlags(mask: RowMask): RowFlags {
-    const { count, rows } = this;
-    const active = new Uint8Array(Math.ceil(count / BLOCK_ROWS));
-    const words = new Uint32Array(Math.max(1, active.length * 2));
-    for (let start = 0; start < count; start += 32) {
-      const end = Math.min(count, start + 32);
-      let bits = 0;
-      for (let position = start; position < end; position += 1) {
-        const row = rows[position]!;
-        bits |= (mask[row >>> 5]! >>> (row & 31) & 1) << (position & 31);
-      }
-      words[start >>> 5] = bits;
-      active[start >>> 6]! += countBits(bits);
+/** Counts the visible rows of some blocks before the block `end`, and leaves out the ones without any. */
+function countVisible(flags: RowFlags, blocks: readonly number[], end = Infinity): VisibleBlocks & { readonly rows: number } {
+  const visible: number[] = [];
+  let [count, rows, size] = [0, 0, 0];
+  for (let index = 0; index < blocks.length && blocks[index]! < end; index += 2) {
+    const last = Math.min(end, blocks[index + 1]!);
+    rows += (last - blocks[index]!) * BLOCK_ROWS;
+    for (let block = blocks[index]!; block < last; block += 1) {
+      const own = flags.countBlock(block);
+      if (own === 0) continue;
+      count += own;
+      size += BLOCK_ROWS;
+      if (visible.at(-1) === block) visible[visible.length - 1] = block + 1;
+      else visible.push(block, block + 1);
     }
-    return { active, buffer: createMapBuffer(words) };
   }
+  return { blocks: visible, count, rows, size };
 }
 
 /** The values from a row on. */

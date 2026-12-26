@@ -10,6 +10,7 @@ import { getWorldCopies, toAltitude, WORLD_UNITS, type MapPositions } from './me
 import { PathDetail } from './pathDetail.js';
 import { createNextRow, createPathRows, hidesPaths, PathLevelBuilder, PathSample, STROKE_START, type PathLevel, type PathRows, type PathSource } from './pathRows.js';
 import { PointOrder, type DrawnRows } from './pointOrder.js';
+import type { RowFlags } from './rowFlags.js';
 import { RowLooks } from './rowLooks.js';
 import { BLOCK_ROWS, createBlockTest, createWayTest, hasPosition, isInSample, pickInGroup } from './spatialOrder.js';
 import { countSeries, DEFAULT_MAP_THEME, type ResolvedMapLayer, type ResolvedMapSpec } from './spec.js';
@@ -65,7 +66,7 @@ export interface MapPointPart extends MapPartBase {
   /** The runs of all rows, when `runs` only has a sample until an image of them is ready. */
   readonly allRuns: readonly number[] | null;
   readonly altitudes: MapRowValues | null;
-  readonly flags: MapBuffer | null;
+  readonly flags: RowFlags | null;
   /** Of selected or hovered rows, which change more often than layers. */
   readonly isHighlight: boolean;
   /** Values of more rows that the GPU should keep, since a later frame needs them again. */

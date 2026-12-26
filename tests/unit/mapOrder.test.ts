@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { ColumnHash } from '../../packages/m-charts/src/m-map/core/columnHash.ts';
 import { createKernelOrder } from '../../packages/m-charts/src/m-map/core/kernelOrder.ts';
 import { canUseKernels, type PositionSource } from '../../packages/m-charts/src/m-map/core/mapKernels.ts';
+import { PART_ROWS } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { latToRowUnits, lonToUnits, type MapPositions } from '../../packages/m-charts/src/m-map/core/mercator.ts';
 import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { createPathRows, PathLevelBuilder, STROKE_START } from '../../packages/m-charts/src/m-map/core/pathRows.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
+import type { RowFlags } from '../../packages/m-charts/src/m-map/core/rowFlags.ts';
 import { BLOCK_ROWS, createBlocks, createBlockTest, createSampledOrder, findBlocks, getSampleSteps, pickInGroup } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
 import { calculateMapDomain } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 
@@ -48,6 +50,8 @@ const same = (left: ArrayLike<unknown>, right: ArrayLike<unknown>, message: stri
   same(grown.valid!, whole.valid!, 'mask of rows that follow');
   for (let row = 0; row < latitudes.length; row += 1) if (isValid(whole, row) && (grown.x[row] !== whole.x[row] || grown.y[row] !== whole.y[row])) assert.fail(`row ${row}`);
 }
+
+const getFlag = (flags: RowFlags, position: number) => flags.readPart(Math.floor(position / PART_ROWS))[position % PART_ROWS >>> 5]! >>> (position & 31) & 1;
 
 /** What the order has to be, without any thought about speed. */
 function createReference(positions: MapPositions) {
@@ -194,10 +198,10 @@ for (const [name, place] of Object.entries({
   assert.ok(parts.isReady && parts.version > version);
   same(parts.order, whole.order, 'order');
   same(parts.getBlocks(), whole.getBlocks(), 'blocks');
-  same(parts.flags!.data, whole.flags!.data, 'flags');
-  parts.order.subarray(0, 100_000).forEach((row, position) => {
-    if ((parts.flags!.data[position >>> 5]! >>> (position & 31) & 1) !== Number(isActive(row))) assert.fail(`flag of ${row}`);
-  });
+  for (const { flags, length, order } of [parts, whole]) {
+    // From the end, since the parts do not depend on each other.
+    for (let position = length - 1; position >= 0; position -= 1) if (getFlag(flags!, position) !== Number(isActive(order[position]!))) assert.fail(`flag of ${position}`);
+  }
   const { isDraft, runs: [runs], weight } = parts.getDrawn([null], 0, 0, 200_000);
   const expected = whole.getDrawn([null], 0, 0, 200_000);
   assert.deepEqual({ runs, weight }, { runs: expected.runs[0], weight: expected.weight });
@@ -293,7 +297,7 @@ for (const [name, place] of Object.entries({
     for (const drawn of [order.getDrawn([null], 0, 0, 1e6, { limit: 1e6, mask }), (order.setMask(mask), order.getDrawn([null], 0, 0, 1e6, { limit: 1e6 }))]) {
       const { flags, kept, rows, runs: [runs], values } = drawn;
       assert.equal(kept === null, share > 0.1);
-      const visible = list(runs!).filter((position) => flags === null || (flags.data[position >>> 5]! >>> (position & 31) & 1) === 1);
+      const visible = list(runs!).filter((position) => flags === null || getFlag(flags, position) === 1);
       const words = new Uint32Array(values.length * 2);
       values.write(0, values.length, words);
       assert.ok(visible.every((position) => words[position * 2] === positions.x[rows[position]!] && words[position * 2 + 1] === positions.y[rows[position]!]));
@@ -307,7 +311,7 @@ for (const [name, place] of Object.entries({
   const mask = new Uint32Array(Math.ceil(total / 32)).fill(0x0100_0101);
   const { allRuns, flags, runs, weight } = order.getDrawn([null], 0, 0, 40_000, { isAtRest: true, limit: 70_000, mask });
   const countVisible = (positions: readonly number[]) =>
-    list(positions).filter((position) => (flags!.data[position >>> 5]! >>> (position & 31) & 1) === 1).length;
+    list(positions).filter((position) => getFlag(flags!, position) === 1).length;
   assert.ok(weight === 2 && countVisible(allRuns![0]!) === total / 32 * 3 && countVisible(runs[0]!) < total / 32 * 2);
 
   // The groups of blocks find the same blocks as a look at every block.
@@ -324,6 +328,35 @@ for (const [name, place] of Object.entries({
   }
   assert.equal(blocks.length / 4, Math.ceil(total / BLOCK_ROWS));
   assert.deepEqual([1, 3e6, 25e6, 100e6].map(getSampleSteps), [6, 6, 6, 8]);
+}
+
+// The rows of a mask get an order of their own in steps when it takes long, and the flags show the same rows meanwhile.
+{
+  const total = 4_800_000;
+  const [x, y] = [new Float32Array(total), new Float32Array(total)];
+  for (let row = 0; row < total; row += 1) [x[row], y[row]] = [row % 1000 === 0 ? Number.NaN : random() * 300 - 150, random() * 100 - 50];
+  const order = new PointOrder(null, { x, y });
+  order.finish();
+  const mask = new Uint32Array(total / 32);
+  for (let row = 0; row < total; row += 17) mask[row >>> 5]! |= 1 << (row & 31);
+  order.setMask(mask);
+  const options = { isAtRest: true, limit: 3_000_000 };
+  const first = order.getDrawn([null], 0, 0, 3_000_000, options);
+  assert.ok(first.flags !== null && first.kept === null && !order.isSettled && order.isReady);
+  assert.ok(Math.abs(first.weight - 1) < 1e-9);
+  while (!order.advance());
+  const { flags, kept, rows, runs: [runs], values } = order.getDrawn([null], 0, 0, 3_000_000, options);
+  assert.ok(flags === null && kept === first.values && runs!.reduce((sum, size, index) => sum + (index & 1) * size, 0) === values.length);
+  const expected = Uint32Array.from({ length: Math.ceil(total / 17) }, (_, index) => index * 17).filter((row) => row % 1000 !== 0);
+  same(rows.slice(0, values.length).sort(), expected, 'rows of a mask');
+  const words = new Uint32Array(values.length * 2);
+  values.write(0, values.length, words);
+  const positions = encodePositions(x, y);
+  for (let at = 0; at < values.length; at += 1) if (words[at * 2] !== positions.x[rows[at]!] || words[at * 2 + 1] !== positions.y[rows[at]!]) assert.fail(`position ${at}`);
+  // More visible rows than an exact count looks at.
+  const half = new Uint32Array(total / 32).fill(0x5555_5555);
+  const [all, some] = [order.getDrawn([null], 0, 0, 1_000_000, { mask: half }), order.getDrawn([{ maxX: 0, maxY: 2 ** 31, minX: -(2 ** 31), minY: -(2 ** 31) }], 2 ** 31, 2 ** 31, 500_000, { mask: half })];
+  assert.deepEqual([all.weight, some.weight], [4, 4]);
 }
 
 // The hash sees changes that others miss.
