@@ -3148,13 +3148,18 @@ async function createEncodedColumn(
     : useRequestedRange && requestedMax! > offset
       ? requestedMax! - offset
       : Number.isFinite(max) && max > offset ? max - offset : 1;
+  // Mapping clears the whole buffer on the main thread, so a stream that
+  // begins with a few of its rows sends those instead.
+  const mappedAtCreation = pointCount * 2 >= pointCapacity;
   const buffer = device.createBuffer({
     label,
-    mappedAtCreation: true,
+    mappedAtCreation,
     size: byteLength,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE,
   });
-  const mapped = buffer.getMappedRange();
+  const mapped = mappedAtCreation
+    ? buffer.getMappedRange()
+    : new ArrayBuffer(encodedColumnAllocationBytes(compactUint8 ? 1 : compactUint16 ? 2 : 0, pointCount));
   if (compactUint8) {
     new Uint8Array(mapped).set(values as Uint8Array);
   } else if (compactUint16) {
@@ -3169,7 +3174,8 @@ async function createEncodedColumn(
       if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await pause();
     }
   }
-  buffer.unmap();
+  if (mappedAtCreation) buffer.unmap();
+  else device.queue.writeBuffer(buffer, 0, mapped);
   return {
     buffer,
     byteLength: compactInteger
