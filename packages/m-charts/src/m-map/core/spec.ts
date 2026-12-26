@@ -88,10 +88,10 @@ export function validateMapColumns(columns: MapColumns, { layers }: ResolvedMapS
 }
 
 /** @internal Codes count the paths, so an ID in this column would ask for billions of them. */
-export function countSeries(series: ArrayLike<number> | undefined): number {
+export function countSeries(series: ArrayLike<number> | undefined, known = 1, start = 0): number {
   if (series === undefined) return 1;
-  let count = 1;
-  for (let row = 0; row < series.length; row += 1) if (series[row]! >= count) count = series[row]! + 1;
+  let count = known;
+  for (let row = start; row < series.length; row += 1) if (series[row]! >= count) count = series[row]! + 1;
   if (count > MAX_SERIES) throw new RangeError(`Series codes must be below ${MAX_SERIES}, found ${count - 1}.`);
   return count;
 }

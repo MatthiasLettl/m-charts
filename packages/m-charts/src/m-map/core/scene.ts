@@ -450,7 +450,7 @@ export class MapScene {
   private createLayers(previous: readonly LayerState[] = [], start = 0): LayerState[] {
     const { columns, spec } = this.options;
     const getPaths = () => this.getPaths();
-    this.seriesCount = countSeries(columns.series);
+    this.seriesCount = countSeries(columns.series, start === 0 ? 1 : this.seriesCount, start);
     const palette = this.theme.layerColors;
     const layers = spec.layers.flatMap((layer, index): LayerState[] => {
       if (layer.visible === false) return [];
@@ -481,7 +481,7 @@ export class MapScene {
         levels: [],
         lookBuffer: null,
         lookValues: new WeakMap(),
-        looks: new RowLooks(layer, spec, index, columns, this.seriesCount, palette),
+        looks: new RowLooks(layer, spec, index, columns, this.seriesCount, palette, old && { looks: old.looks, start }),
         order,
         path: layer.type !== 'line' ? undefined : {
           altitude,

@@ -485,7 +485,20 @@ export class PointOrder {
     }
     for (let row = start; row < count; row += 1) if (hasPosition(valid, row)) this.rows[this.count++] = row;
     this.values.length = this.count;
-    this.blocks = createBlocks(this.known, this.rows, this.count, { previous: this.blocks.subarray(0, Math.floor(last / BLOCK_ROWS) * 4) });
+    this.addBlocks(last);
+  }
+
+  /** Measures the blocks from a position on, in memory with room for the ones that follow. */
+  private addBlocks(position: number): void {
+    const length = Math.ceil(this.count / BLOCK_ROWS) * 4;
+    let { buffer } = this.blocks;
+    if (buffer.byteLength < length * 4) {
+      const blocks = new Uint32Array(Math.ceil(this.rows.length / BLOCK_ROWS) * 4);
+      blocks.set(this.blocks);
+      ({ buffer } = blocks);
+    }
+    this.blocks = new Uint32Array(buffer, 0, length);
+    fillBlocks(this.blocks, this.known, this.rows, position - position % BLOCK_ROWS, this.count);
   }
 
   private findEndBlocks(ends: MapPositions) {
