@@ -16,6 +16,8 @@ export {
  */
 
 const SLOT_BYTES = KERNEL_ROWS * 8;
+/** A loop is done with fewer rows before WebAssembly has started. */
+export const MIN_KERNEL_ROWS = 2 ** 12;
 
 export interface KernelModule {
   readonly module: WebAssembly.Module;

@@ -1,5 +1,5 @@
 import {
-  createKernelZones, createRowRunner, type KernelZones, type RowKernel, type RowRunner,
+  createKernelZones, createRowRunner, MIN_KERNEL_ROWS, type KernelZones, type RowKernel, type RowRunner,
 } from '../../plot-engine/core/rowKernels.js';
 import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
 import { countBits } from './rowMask.js';
@@ -473,8 +473,8 @@ export function createRowwiseTest(matches: (row: number) => boolean): BlockTest 
 
 /** Runs a test over rows from `from` to `to`, which starts at a block. */
 export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array): void {
-  const runner: RowRunner | null | undefined = test.kernel && createRowRunner(test.kernel);
-  if (runner) runner.run(from, to, out);
+  const runner: RowRunner | null = test.kernel === undefined || to - from < MIN_KERNEL_ROWS ? null : createRowRunner(test.kernel);
+  if (runner !== null) runner.run(from, to, out);
   else runLoops(test, from, to, out);
 }
 

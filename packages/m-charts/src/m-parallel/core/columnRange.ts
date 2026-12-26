@@ -1,4 +1,4 @@
-import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
+import { createRowRunner, MIN_KERNEL_ROWS, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 
 const CHUNK = 65_536;
 
@@ -11,8 +11,8 @@ export function isNumericColumn(values: unknown): values is NumericColumn {
 
 /** Smallest and largest value and the number of NaN values, or null if there are infinite ones. */
 export function readColumnRange(values: NumericColumn): { max: number; min: number; missing: number } | null {
-  const found = createRowRunner({ arg: { max: Infinity, min: -Infinity, op: 'range', values }, op: 'measure', values })?.run(0, values.length);
-  if (found !== undefined) {
+  const found = findRows({ arg: { max: Infinity, min: -Infinity, op: 'range', values }, op: 'measure', values }, values.length);
+  if (found != null) {
     const { finiteCount, max, min } = found.ranges[0]!;
     return finiteCount === found.markedCount ? { max, min, missing: values.length - finiteCount } : null;
   }
@@ -26,7 +26,7 @@ export function readColumnRange(values: NumericColumn): { max: number; min: numb
 export function hasKnownCodes(values: NumericColumn, isKnown: (code: number) => boolean, codeCount: number): boolean {
   const members = new Uint32Array(Math.ceil(codeCount / 32));
   for (let code = 0; code < codeCount; code++) if (isKnown(code)) members[code >>> 5]! |= 1 << (code & 31);
-  if (createRowRunner({ members, op: 'members', values })?.run(0, values.length).markedCount === values.length) return true;
+  if (findRows({ members, op: 'members', values }, values.length)?.markedCount === values.length) return true;
   const known = new Uint8Array(codeCount);
   for (let row = 0; row < values.length; row++) {
     const code = values[row]!;
@@ -35,6 +35,10 @@ export function hasKnownCodes(values: NumericColumn, isKnown: (code: number) => 
     known[code] = 1;
   }
   return true;
+}
+
+function findRows(kernel: RowKernel, count: number) {
+  return count < MIN_KERNEL_ROWS ? null : createRowRunner(kernel)?.run(0, count);
 }
 
 function extendRange(values: NumericColumn, from: number, to: number, range: { max: number; min: number; missing: number }): void {

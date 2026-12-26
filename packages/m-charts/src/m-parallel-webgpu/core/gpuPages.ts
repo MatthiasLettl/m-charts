@@ -2,7 +2,7 @@ import type { ParallelBuffers, ParallelRawValuesByAxis, ParallelWebgpuPackedPage
 import { readLineColors, readLineValues } from '../../m-parallel/core/lineTables.js';
 import { isNumericColumn } from '../../m-parallel/core/columnRange.js';
 import { PARALLEL_DENSITY_VALUE_STEPS } from '../../m-parallel/core/density.js';
-import { createRowPacker } from '../../plot-engine/core/rowKernels.js';
+import { createRowPacker, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 
 const MISSING = 65_535;
 const MAX_PAGE_ROWS = 2 ** 22;
@@ -311,7 +311,7 @@ function packedSteps({ domainsByAxis }: PackedBuffers, axis: string): { offset: 
 export function createColumnPacker(buffers: PackedBuffers, axis: string): (from: number, to: number, words: Uint32Array) => boolean {
   const values: ParallelRawValuesByAxis[string] | undefined = buffers.rawValuesByAxis[axis];
   const steps = packedSteps(buffers, axis);
-  const packer = isNumericColumn(values) ? createRowPacker({ ...steps, values }) : null;
+  const packer = isNumericColumn(values) && values.length >= MIN_KERNEL_ROWS ? createRowPacker({ ...steps, values }) : null;
   if (packer !== null) return (from, to, words) => packer.pack(from, to, words);
   const scratch = new Float64Array(PACK_ROWS);
   return (from, to, words) => {
