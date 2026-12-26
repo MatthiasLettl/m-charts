@@ -8,8 +8,10 @@ import type {
   HistogramSubplotId,
 } from '../core/index.js';
 import {
-  buildHistogramBins, createBinSizeLookup, type CachedSubplot, type HistogramBuildCounters,
+  buildHistogramBins, createBinSizeLookup, getPendingCounts, withBuildMs,
+  type CachedSubplot, type HistogramBuildCounters, type HistogramBuildRequest, type PendingCounts,
 } from '../core/aggregation.js';
+import type { CountMeans } from '../core/binRows.js';
 import { prepareHistogramRows } from '../core/aggregationPlanner.js';
 import { histogramColorKey, HistogramRows, histogramIndexKey, registerHistogramRows } from '../core/histogramRows.js';
 import type { HistogramAggregationProvider } from './types.js';
@@ -41,6 +43,8 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   private readonly cache = new Map<HistogramSubplotId, CachedSubplot>();
   private counters: HistogramBuildCounters = { countedRows: 0, reusedSubplots: 0 };
   private lastBuildMs = 0;
+  private lastPending: PendingCounts | null = null;
+  private readonly means: { -readonly [Key in keyof CountMeans]: CountMeans[Key] };
   private preparation: Preparation | null = null;
   private setupBytes = 0;
   private setupMs = 0;
@@ -49,8 +53,15 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     private readonly requestedBackend: AggregationBackend = 'auto',
     readonly binSizeScope: 'parameter' | 'subplot' = 'subplot',
     /** WebAssembly gives the same counts. A page whose rules forbid it can ask for plain loops. */
-    private readonly usesKernels = requestedBackend !== 'typescript',
-  ) {}
+    usesKernels = requestedBackend !== 'typescript',
+  ) {
+    this.means = { usesKernels };
+  }
+
+  /** @internal Counts somewhere else from now on, or here again. */
+  setCountElsewhere(countElsewhere: CountMeans['countElsewhere']): void {
+    this.means.countElsewhere = countElsewhere;
+  }
 
   prepare(
     columns: HistogramColumns,
@@ -61,23 +72,22 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
 
   build(
     columns: HistogramColumns,
-    request: HistogramAggregationRequest,
+    request: HistogramAggregationRequest & HistogramBuildRequest,
   ): HistogramAggregationSet {
     const startedAt = performance.now();
     const { rows, state } = this.getPreparation(columns, request.plotSpec.parameters);
     this.counters = { countedRows: 0, reusedSubplots: 0 };
-    const result = buildHistogramBins(columns, { ...request, preparedState: state }, {
+    const result = buildHistogramBins(columns, request, {
       binSizes: createBinSizeLookup(request.binSizes, this.binSizeScope === 'parameter'),
       cache: this.cache,
       isWasm: this.requestedBackend !== 'typescript',
+      preparedState: state,
       rows,
     }, this.counters);
     this.buildCount += 1;
     this.lastBuildMs = performance.now() - startedAt;
-    return {
-      ...result,
-      metrics: { ...result.metrics, aggregateBuildMs: this.lastBuildMs },
-    };
+    this.lastPending = getPendingCounts(result);
+    return withBuildMs(result, this.lastBuildMs);
   }
 
   dispose(): void {
@@ -87,11 +97,11 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
 
   getDiagnostics(): HistogramAggregationDiagnostics {
     return {
-      backend: this.usesKernels && hasRowKernels() ? 'rust-wasm' : 'typescript',
+      backend: this.means.usesKernels && hasRowKernels() ? 'rust-wasm' : 'typescript',
       buildCount: this.buildCount,
-      ...(this.usesKernels && !hasRowKernels() ? { fallbackReason: 'WebAssembly with SIMD is unavailable.' } : {}),
+      ...(this.means.usesKernels && !hasRowKernels() ? { fallbackReason: 'WebAssembly with SIMD is unavailable.' } : {}),
       indexedRowCount: this.preparation?.rows.countPreparedRows() ?? 0,
-      lastBuildMs: this.lastBuildMs,
+      lastBuildMs: this.lastBuildMs + (this.lastPending?.durationMs ?? 0),
       lastReusedSubplotCount: this.counters.reusedSubplots,
       lastVisitedRowCount: this.counters.countedRows,
       setupBytes: this.setupBytes,
@@ -111,7 +121,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   ): Preparation {
     const startedAt = performance.now();
     const isSameData = known !== null && histogramIndexKey(known.columns) === histogramIndexKey(columns);
-    const rows = isSameData ? known.rows : new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.usesKernels);
+    const rows = isSameData ? known.rows : new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.means);
     const schema = JSON.stringify(parameters);
     if (!isSameData) {
       this.cache.clear();

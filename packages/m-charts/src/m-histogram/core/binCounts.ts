@@ -188,30 +188,30 @@ function* countInLoops(
  * The counts after a change of the visible rows, from the last ones. Null when
  * a new count is as fast, or when nobody knows the next row of a color without it.
  */
-export function followCounts(
+export function* followCounts(
   values: NumberColumn, grid: BinGrid, known: BinCounts, before: CountedRows, { colors, mask }: CountedRows,
-): BinCounts | null {
+): RowWork<BinCounts | null> {
   // Finding the class of single rows takes more than a count of all of them.
   if (before.colors?.classes || colors?.classes || before.mask === null || mask === null) return null;
   const change = getRowMaskChange(before.mask, mask);
   if (change === null) return null;
   const counts = known.counts.slice();
-  return { ...known, counts, dropped: known.dropped + addChange(values, grid, counts, change), marked: null };
+  return { ...known, counts, dropped: known.dropped + (yield* addChange(values, grid, counts, change)), marked: null };
 }
 
 /** The same for the marked rows. */
-export function followMarks(
+export function* followMarks(
   values: NumberColumn, grid: BinGrid, known: Uint32Array, before: RowMask, marks: RowMask,
-): Uint32Array | null {
+): RowWork<Uint32Array | null> {
   const change = getRowMaskChange(before, marks);
   if (change === null) return null;
   const counts = known.slice();
-  addChange(values, grid, counts, change);
+  yield* addChange(values, grid, counts, change);
   return counts;
 }
 
 /** Returns how many rows more have no bin. */
-function addChange(values: NumberColumn, grid: BinGrid, counts: Uint32Array, { added, removed }: RowMaskChange): number {
+function* addChange(values: NumberColumn, grid: BinGrid, counts: Uint32Array, { added, removed }: RowMaskChange): RowWork<number> {
   const block = new Float64Array(1024);
   let dropped = 0;
   for (const [rows, step] of [[added, 1], [removed, -1]] as const) {
@@ -224,6 +224,7 @@ function addChange(values: NumberColumn, grid: BinGrid, counts: Uint32Array, { a
         if (bin >= 0) counts[bin]! += step;
         else if (bin !== OUTSIDE) dropped += step;
       }
+      if (start % ROWS_PER_LOOP === 0) yield;
     }
   }
   return dropped;

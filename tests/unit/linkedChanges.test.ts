@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
 import { findRowsInRanges } from '../../packages/m-charts/src/client-data-view/core/columnScan.js';
 import { getRowMaskChange } from '../../packages/m-charts/src/client-data-view/core/rowMaskChange.js';
-import { BinRows, createCategoryGrid } from '../../packages/m-charts/src/m-histogram/core/binRows.js';
+import { BinRows, createCategoryGrid, type CountedBins } from '../../packages/m-charts/src/m-histogram/core/binRows.js';
 import { encodeColors, type RowColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.js';
 import { boundParallelBuffers, KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.js';
 import { countActiveRows, CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.js';
@@ -67,29 +67,29 @@ function* brush(steps: number): Generator<RowMask> {
   const colorings: (RowColors | null)[] = [null, encode(1), encode(4), encode(60)];
   const categories = Uint16Array.from(createRows(() => random() * 9));
   const createBins: Record<string, (usesKernels: boolean) => BinRows> = {
-    categories: (usesKernels) => new BinRows(categories, createCategoryGrid(7), usesKernels),
+    categories: (usesKernels) => new BinRows(categories, createCategoryGrid(7), { usesKernels }),
     numbers: (usesKernels) => new BinRows(values, {
       binCount: 23, firstBin: 4, last: 74.3, max: 74.3, min: 12.7, origin: 0, size: 2.7,
-    }, usesKernels),
+    }, { usesKernels }),
   };
   for (const [name, create] of Object.entries(createBins)) {
     for (const colors of colorings) {
       const followed = create(true);
-      let before: ReturnType<typeof followed.count> | null = null;
+      let before: CountedBins | null = null;
       let copy = '';
       let marks: RowMask | null = null;
       for (const mask of brush(45)) {
         const label = `${name} with ${colors?.palette.length ?? 0} colors`;
         if (marks !== null) marks = combineRowMasks(marks, mask, 'intersect');
-        const counted = followed.count({ colors, marks, mask });
-        assert.deepEqual(counted, create(false).count({ colors, marks, mask }), label);
+        const counted = followed.count({ colors, marks, mask }).read();
+        assert.deepEqual(counted, create(false).count({ colors, marks, mask }).read(), label);
         // Results that somebody has already must not change.
         if (before !== null) assert.equal(JSON.stringify(before), copy);
         before = counted;
         copy = JSON.stringify(counted);
         // The marks can also change on their own.
         marks = random() < 0.2 ? null : random() < 0.5 ? mask : marks;
-        assert.deepEqual(followed.count({ colors, marks, mask }), create(false).count({ colors, marks, mask }), label);
+        assert.deepEqual(followed.count({ colors, marks, mask }).read(), create(false).count({ colors, marks, mask }).read(), label);
       }
     }
   }

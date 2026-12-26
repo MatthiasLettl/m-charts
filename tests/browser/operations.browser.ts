@@ -6,6 +6,8 @@ import { createHost, createIds, frame } from './dataCore.browser';
 
 export type OperationsChart = 'histogram' | 'linked' | 'parallel' | 'scatter';
 
+/** Without a new picture for so long, the last one was final. */
+const QUIET_MS = 700;
 const unit = { max: 1, min: 0 };
 const round = (value: number) => Math.round(value * 10) / 10;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -26,9 +28,10 @@ export function createOperationColumns(rowCount: number) {
   return { x, y, z };
 }
 
-/** Runs an operation and reports when its last picture was there, and how long the page did not answer. */
-function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown> | void) {
-  const results: Record<string, { blockedMs: number; doneMs: number; error?: string }> = {};
+/** Runs an operation and reports when its first and its last picture were there, and how long the page did not answer. */
+function createMeter(pictures: { first: number; last: number }, finishGpu: () => Promise<unknown> | void) {
+  const lastPicture = () => pictures.last;
+  const results: Record<string, { blockedMs: number; doneMs: number; error?: string; firstMs: number }> = {};
   return {
     results,
     async run(name: string, work: () => unknown) {
@@ -46,15 +49,16 @@ function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown
       await sleep(30);
       blocked = 0;
       const start = last = performance.now();
+      pictures.first = 0;
       let error: string | undefined;
       try { await work(); } catch (reason) { error = String(reason).slice(0, 120); }
       await finishGpu();
       const returned = performance.now();
-      // Charts draw in several steps. The last one counts.
-      while (performance.now() - Math.max(lastPicture(), last - 20, start) < 0 || performance.now() - Math.max(lastPicture(), returned) < 250) await sleep(20);
+      // Charts draw in several steps, and can count millions of rows in between. The last one counts.
+      while (performance.now() - Math.max(lastPicture(), last - 20, start) < 0 || performance.now() - Math.max(lastPicture(), returned) < QUIET_MS) await sleep(20);
       running = false;
       port1.close();
-      results[name] = { blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), ...(error && { error }) };
+      results[name] = { blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), firstMs: round(Math.max(0, pictures.first - start)), ...(error && { error }) };
     },
   };
 }
@@ -72,13 +76,16 @@ const lasso = (shift = 0) => ({
 export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: 'bubble' | 'heatmap' | 'points' = 'points') {
   const { x, y, z } = createOperationColumns(rowCount);
   const ids = createIds(rowCount);
-  let picture = 0;
-  const onMetrics = () => { picture = performance.now(); };
+  const pictures = { first: 0, last: 0 };
+  const onMetrics = ({ phase }: { readonly phase?: string }) => {
+    pictures.last = performance.now();
+    if (phase === 'render') pictures.first ||= pictures.last;
+  };
   const plots: { dispose(): void; hostElement: HTMLElement }[] = [];
   const finishGpu = async () => {
     for (const plot of plots) if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
   };
-  const { results, run } = createMeter(() => picture, finishGpu);
+  const { results, run } = createMeter(pictures, finishGpu);
   const size = chart === 'linked' ? [600, 400] as const : [1200, 800] as const;
   const sharedGpu = renderer === 'webgpu' && chart === 'linked' ? createSharedGpu() : undefined;
   const range = { id: 'z', predicate: { field: 'z', max: 0.7, min: 0.3, op: 'between' as const } };

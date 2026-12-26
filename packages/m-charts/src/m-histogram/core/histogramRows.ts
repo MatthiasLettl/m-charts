@@ -2,8 +2,9 @@ import { createSourceSelection } from '../../client-data-view/core/sourceSelecti
 import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { measureNumbers, type ColumnExtent, type NumberColumn } from './binCounts.js';
-import { BinRows, createCategoryGrid, type ReadColor } from './binRows.js';
+import { BinRows, createCategoryGrid, type CountMeans, type ReadColor } from './binRows.js';
 import { encodeColors, reuseClasses, type RowColors } from './colorClasses.js';
+import { SelectedRows } from './selectedRows.js';
 import { getCollectedMask } from './sourceIndices.js';
 import type { HistogramColumns, HistogramRange, HistogramValueColumn } from './types.js';
 
@@ -80,8 +81,7 @@ export class HistogramRows {
   constructor(
     readonly valuesByParameter: HistogramColumns['valuesByParameter'], idCount: number,
     private readonly numbers = new Map<string, NumberColumnRows>(),
-    /** Without them, plain loops do the same. */
-    readonly usesKernels = true,
+    readonly means: CountMeans = { usesKernels: true },
   ) {
     const lengths = [...Object.values(valuesByParameter), ...Array.from(numbers.values(), ({ rows }) => rows.values)];
     this.rowCount = lengths.reduce((count, { length }) => Math.max(count, length), idCount);
@@ -98,7 +98,7 @@ export class HistogramRows {
     let numbers = this.numbers.get(key);
     if (numbers === undefined) {
       const { missingCount, values } = toNumbers(column);
-      numbers = { missingCount, rows: new NumberRows(values, this.usesKernels) };
+      numbers = { missingCount, rows: new NumberRows(values, this.means.usesKernels) };
       this.numbers.set(key, numbers);
     }
     return numbers;
@@ -117,7 +117,7 @@ export class HistogramRows {
       const category = findCategory(value);
       values[row] = category >= 0 ? category : value === null || value === undefined ? count + 1 : count;
     }
-    const rows = new BinRows(values, createCategoryGrid(count), this.usesKernels);
+    const rows = new BinRows(values, createCategoryGrid(count), this.means);
     this.categories.set(key, { key: layoutKey, rows });
     return rows;
   }
@@ -140,7 +140,12 @@ export class HistogramRows {
   }
 
   /** The visible rows of the selection, or null without a selection. */
-  getSelectedRows(ids: SelectedIds | undefined, { activeMask, sourceIndex }: HistogramColumns): RowMask | null {
+  getSelectedRows(ids: SelectedIds | SelectedRows | undefined, { activeMask, sourceIndex }: HistogramColumns): RowMask | SelectedRows | null {
+    if (ids instanceof SelectedRows) {
+      // The rows themselves are only the source rows without another order.
+      if (ids.count > 0 && ids.isMask && sourceIndex === undefined) return ids;
+      ids = ids.getList();
+    }
     const selected = this.findSelectedRows(ids, sourceIndex);
     if (selected === null || activeMask === undefined) return selected;
     const known = this.visibleSelection;

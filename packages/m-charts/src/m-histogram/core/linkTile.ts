@@ -9,6 +9,7 @@ import { isCategoryParameter, measureHistogramDomain, normalizeRange } from './a
 import { getHistogramRows, type HistogramRows } from './histogramRows.js';
 import { assignBins, countBins, hasRow, type NumberColumn } from './binCounts.js';
 import type { BinGrid } from './binGrid.js';
+import { BinRows } from './binRows.js';
 import type { RowColors } from './colorClasses.js';
 import type {
   HistogramAggregationSet, HistogramBin, HistogramColorStackSegment, HistogramColumns, HistogramParameterSpec,
@@ -46,7 +47,7 @@ export function createHistogramRowBins(
   const rows = getHistogramRows(columns);
   const { grid, values } = getBinnedValues(rows, parameter, subplot);
   const bins = subplot.bins.length < 0x7fff ? new Int16Array(values.length) : new Int32Array(values.length);
-  assignBins(values, grid, rows.usesKernels, (block, firstRow) => bins.set(block, firstRow));
+  assignBins(values, grid, rows.means.usesKernels, (block, firstRow) => bins.set(block, firstRow));
   return bins;
 }
 
@@ -61,6 +62,15 @@ function getBinnedValues(
   const domain = parameter.domain ? normalizeRange(parameter.domain) : measureHistogramDomain(rows, parameter).range;
   const plan = createContinuousBinPlan(domain, resolution);
   return { grid: createBinGrid(plan, resolution?.visibleRange ?? plan), values: rows.getNumbers(parameter.key)!.rows.values };
+}
+
+/** All rows of some bins, also hidden ones. */
+export function findHistogramBinRows(
+  columns: HistogramColumns, parameter: HistogramParameterSpec, subplot: HistogramBinLayout, bins: ReadonlySet<number>,
+): RowMask {
+  const rows = getHistogramRows(columns);
+  const { grid, values } = getBinnedValues(rows, parameter, subplot);
+  return runNow(new BinRows(values, grid, rows.means).select(bins, null, 0).findMask())!;
 }
 
 /** Changes with everything that assigns rows to bins, but not with the counts. */
@@ -131,7 +141,7 @@ export function createHistogramTile(
     classes: RowColors, mask: RowMask | null, channel: number, to: number,
   ) => {
     const channels = classes.palette.length / (stepCount + 2);
-    const { counts } = runNow(countBins(values, grid, { colors: classes, marks: null, mask }, rows.usesKernels, countedRows, to));
+    const { counts } = runNow(countBins(values, grid, { colors: classes, marks: null, mask }, rows.means.usesKernels, countedRows, to));
     for (let place = 0; place < counts.length; place += 1) {
       const count = counts[place]!;
       if (count === 0) continue;
