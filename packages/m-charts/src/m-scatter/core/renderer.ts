@@ -11,6 +11,8 @@ import { getVisibleRows } from './visibleRows.js';
 import { isScatterXSorted } from './xOrder.js';
 import { boundScatterColumns } from './columnCache.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
+import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import { getStreamPreviewMs, ScatterAggregationProvider } from './aggregationProvider.js';
 import { MAX_LIVE_BUBBLES } from './bubbles.js';
@@ -670,13 +672,24 @@ export class FastScatterWebglRenderer implements FastScatterController {
     window.clearTimeout(this.nextImageTimer);
   }
 
+  /** @internal New styles of the rows so far have to be there before other rows come. */
+  settle(): Promise<void> | null {
+    return this.styleRun.idle;
+  }
+
   /** @internal Stream columns are contiguous, and packed styles are already decoded. */
-  appendData({ capacity, columns, startPoint }: {
+  appendData({ capacity, clientView, columns, startPoint }: {
     capacity: number;
+    clientView?: object;
     columns: FastScatterPointColumns;
     startPoint: number;
   }): void {
     if (this.disposed) return;
+    // The rows so far can have other positions, for example after the difference to a row that is new.
+    if (clientView !== undefined && !continues(columns, this.options.columns)) {
+      this.update({ columns });
+      return;
+    }
     const count = columns.x.length;
     if (startPoint !== this.options.columns.x.length || count < startPoint) {
       throw new Error(`Streamed scatter append starts at ${startPoint}; expected ${this.options.columns.x.length}.`);
@@ -697,7 +710,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         this.updateSelection();
       } else {
         for (let row = startPoint; row < count; row++) {
-          if (((this.selectedBits[row >>> 5] ?? 0) & (1 << (row & 31))) !== 0) this.selectedPointCount++;
+          if (((this.selectedBits[row >>> 5] ?? 0) & (1 << (row & 31))) !== 0 && clientRowIsActive(columns.activeMask, row)) this.selectedPointCount++;
         }
       }
     }

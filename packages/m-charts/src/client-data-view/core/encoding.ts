@@ -1,7 +1,8 @@
+import { createReadonlyArrayView, extendColumn } from '../../plot-engine/core/growingColumn.js';
 import type { NumberKernel } from '../../plot-engine/core/rowKernels.js';
-import { createBlockReader, createRowReader, isNumberArray, measureColumn, withNumber } from './columnScan.js';
+import { BLOCK_ROWS, createBlockReader, createRowReader, isNumberArray, measureColumn, withNumber } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
-import { getFieldDecoding, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
+import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
 import { getFormula } from './formulaColumn.js';
 import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
 
@@ -99,66 +100,98 @@ export function originalClientValues(field: ClientDataField): ArrayLike<number> 
   return getFieldDecoding(field)?.sourceNumbers;
 }
 
-/** Whether a field shows a column as it is. Reads its own values last, as that can decode all of them. */
+/** Whether a field shows a column as it is. */
 export function isClientSource(field: ClientDataField, source: ArrayLike<ClientDataValue>): boolean {
-  if (getFormula(field) !== undefined) return false;
-  return originalClientValues(field) === source || field.values === source;
+  // Reading the values of a decoded field would decode all of them.
+  return originalClientValues(field) === source || (!isFieldDecoded(field) && field.values === source);
 }
 
-export function projectClientField(field: ClientDataField, source: ArrayLike<ClientDataValue>, encoding?: ClientAxisEncoding): {
-  values: ArrayLike<number>;
-  encoding: ClientAxisEncoding;
-  changed: boolean;
-} {
+export interface ClientProjection {
+  readonly values: ArrayLike<number>;
+  readonly encoding: ClientAxisEncoding;
+  readonly changed: boolean;
+}
+
+/** What a projection of more rows goes on with. */
+interface KnownProjection {
+  readonly codeByKey: Map<string, number>;
+  /** Null as long as no row has a time. */
+  readonly origin: bigint | null;
+  /** Null as long as no row has a finite number. */
+  readonly range: { readonly max: number; readonly min: number } | null;
+}
+
+const knownProjections = new WeakMap<ClientProjection, KnownProjection>();
+
+/** The numbers of a field for a chart. `known` is the result for the first rows, which have not changed. */
+export function projectClientField(
+  field: ClientDataField, source: ArrayLike<ClientDataValue>, encoding?: ClientAxisEncoding, known?: ClientProjection,
+): ClientProjection {
   if (isClientSource(field, source)) {
     return { values: source as ArrayLike<number>, encoding: encoding ?? { kind: field.kind }, changed: false };
   }
+  const before = known && knownProjections.get(known);
+  let { max, min } = before?.range ?? { max: -Infinity, min: Infinity };
+  const finish = (
+    values: ArrayLike<number>, codeByKey: KnownProjection['codeByKey'] = new Map(), origin: bigint | null = null, properties?: object,
+  ): ClientProjection => {
+    const range = min <= max ? { max, min } : null;
+    const projection = { changed: true, encoding: { domain: range ?? { max: 1, min: 0 }, kind: field.kind, ...properties }, values };
+    knownProjections.set(projection, { codeByKey, origin, range });
+    return projection;
+  };
   if (field.kind === 'numeric') {
     // The values of hidden rows do not matter for the range, but they are there, so that a chart keeps the column after a filter.
     const formula = getFormula(field);
     const values = formula?.column.getValues() ?? field.values;
     if (values instanceof Float64Array || values instanceof Float32Array || values instanceof Uint32Array || values instanceof Uint16Array || values instanceof Uint8Array) {
-      const domain = measureColumn(values.length, createBlockReader(values), formula?.activeMask) ?? { max: 1, min: 0 };
-      return { changed: true, encoding: { domain, kind: 'numeric' }, values };
+      const from = before === undefined ? 0 : known!.values.length - known!.values.length % BLOCK_ROWS;
+      const range = measureColumn(values.length, createBlockReader(values), formula?.activeMask, undefined, from);
+      if (range !== undefined) [max, min] = [Math.max(max, range.max), Math.min(min, range.min)];
+      return finish(values);
     }
   }
+  const read = createFieldReader(field);
+  const length = getFieldLength(field);
+  const from = before === undefined ? 0 : known!.values.length;
+  if (before !== undefined) ({ encoding } = known!);
   const categories = field.kind === 'boolean'
     ? [{ encoded: 0, label: 'False', value: false }, { encoded: 1, label: 'True', value: true }]
     : field.kind === 'categorical' ? [...(encoding?.kind === 'categorical' ? encoding.categories ?? [] : [])] : undefined;
-  const categoryCodes = new Map(categories?.map((c) => [`${typeof c.value}:${c.value}`, c.encoded]));
+  const codeByKey = before?.codeByKey ?? new Map(categories?.map((c) => [`${typeof c.value}:${c.value}`, c.encoded]));
   const knownCodes = new Map<ClientDataValue, number>();
   let nextCode = categories?.reduce((max, c) => Math.max(max, c.encoded + 1), 0) ?? 0;
-  const values = new Float64Array(field.values.length);
-  let min = Infinity; let max = -Infinity;
-  let origin: bigint | null = encoding?.kind === 'datetime-ns' && encoding.datetimeOriginNs !== undefined ? BigInt(encoding.datetimeOriginNs) : null;
-  if (field.kind === 'datetime-ns' && origin === null) for (let row = 0; row < values.length; row++) {
-    origin = datetimeBigInt(field.values[row]); if (origin !== null) break;
+  const values = before === undefined ? new Float64Array(length) : extendColumn(known!.values as Float64Array, length);
+  let origin: bigint | null = before !== undefined ? before.origin : encoding?.kind === 'datetime-ns' && encoding.datetimeOriginNs !== undefined ? BigInt(encoding.datetimeOriginNs) : null;
+  if (field.kind === 'datetime-ns' && origin === null) for (let row = from; row < length; row++) {
+    origin = datetimeBigInt(read(row)); if (origin !== null) break;
   }
-  const epochs: string[] | undefined = field.kind === 'datetime-ns' ? [] : undefined;
-  for (let row = 0; row < values.length; row++) {
-    const value = field.values[row];
+  for (let row = from; row < length; row++) {
+    const value = read(row);
     let numeric = finiteNumeric(value) ?? NaN;
     if (field.kind === 'categorical' && value != null) {
       let code = knownCodes.get(value);
       if (code === undefined) {
         const key = `${typeof value}:${value}`;
-        code = categoryCodes.get(key);
-        if (code === undefined) { code = nextCode++; categoryCodes.set(key, code); categories!.push({ encoded: code, label: String(value), value: value as string | number | boolean }); }
+        code = codeByKey.get(key);
+        if (code === undefined) { code = nextCode++; codeByKey.set(key, code); categories!.push({ encoded: code, label: String(value), value: value as string | number | boolean }); }
         if (knownCodes.size < 65_536) knownCodes.set(value, code);
       }
       numeric = code;
     }
     if (field.kind === 'boolean') numeric = value === true || value === 1 ? 1 : value === false || value === 0 ? 0 : NaN;
     if (field.kind === 'datetime-ns') {
-      const epoch = datetimeBigInt(value); epochs!.push(epoch?.toString() ?? '');
+      const epoch = datetimeBigInt(value);
       numeric = epoch === null ? NaN : Number(epoch - (origin ?? 0n)) / 1_000_000;
     }
     values[row] = numeric;
     if (Number.isFinite(numeric)) { min = Math.min(min, numeric); max = Math.max(max, numeric); }
   }
-  return { changed: true, values, encoding: {
-    kind: field.kind, domain: { min: Number.isFinite(min) ? min : 0, max: Number.isFinite(max) ? max : 1 },
-    ...(categories === undefined ? {} : { categories }),
-    ...(epochs === undefined ? {} : { datetimeOriginNs: String(origin ?? 0n), epochNsValues: epochs }),
-  } };
+  return finish(values, codeByKey, origin, {
+    ...(categories && { categories }),
+    ...(field.kind === 'datetime-ns' && {
+      datetimeOriginNs: String(origin ?? 0n),
+      epochNsValues: createReadonlyArrayView(length, (row) => datetimeBigInt(read(row))?.toString() ?? ''),
+    }),
+  });
 }

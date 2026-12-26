@@ -49,7 +49,7 @@ export function appendFastScatterEngineData(
   plot: FastScatterPlotInstance,
   options: FastScatterRendererAppendOptions & { dataDomain: FastScatterDataDomain },
 ): Promise<void> {
-  return appendXyEngineData(plot, options);
+  return appendXyEngineData(plot, () => options);
 }
 
 /** @internal Streaming adapter handoff; not part of the public plot contract. */

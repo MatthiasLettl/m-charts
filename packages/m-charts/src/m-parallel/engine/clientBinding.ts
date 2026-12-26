@@ -27,7 +27,7 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
       ...evaluation.metrics, revision: evaluation.revision, sourceStyleMode: evaluation.sourceStyleMode,
     }),
     attach(plot: ParallelFastPlotInstance) {
-      plot.use(() => validateBinding(clientView.view, buffers.recordCount, fields));
+      plot.use(() => validateBinding(clientView.view, () => buffers.recordCount, fields));
       const { getSelectedRows, update } = getParallelInternals(plot);
       plot.on('brushpreview', () => { previewsBrushes = true; });
       plot.on('brushcommit', () => { previewsBrushes = false; });

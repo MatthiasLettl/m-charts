@@ -39,7 +39,7 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
       ...evaluation.metrics, revision: evaluation.revision, sourceStyleMode: evaluation.sourceStyleMode,
     }),
     attach(plot: HistogramPlotInstance) {
-      plot.use(() => validateBinding(clientView.view, columns.ids.length, fields));
+      plot.use(() => validateBinding(clientView.view, () => columns.ids.length, fields));
       const update = plot.update.bind(plot);
       plot.update = ({ columns: nextColumns, spec: nextSpec, aggregation, ...mutable }) => {
         if (nextColumns !== undefined && nextColumns !== columns) {

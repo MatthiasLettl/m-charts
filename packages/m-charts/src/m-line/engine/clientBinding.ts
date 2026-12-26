@@ -20,10 +20,11 @@ export function prepareLineBinding(options: LinePlotOptions): {
   resetColumnIndexes(source, true);
   const binding = bindClientView<XyEngineOptions, XyPlotInstance>({
     clientView,
-    evaluate: () => evaluateLineClientView(clientView, source),
+    evaluate: (_, columns) => evaluateLineClientView(clientView, columns),
     name: 'Line',
     needsEvaluation: () => false,
     options: options as unknown as XyEngineOptions,
+    readSource: (columns) => createLineViewSource(columns as LineColumns),
     source,
   });
   return {

@@ -77,6 +77,7 @@ export class ScatterPointStyles {
   private flags = 0;
   private floats?: ReadonlyMap<unknown, GPUBuffer>;
   hasOwnColor = false;
+  private isGrowing = false;
   private rowCount = 0;
   private sources: { colors?: Source; forms?: Source } = {};
 
@@ -95,18 +96,20 @@ export class ScatterPointStyles {
   /**
    * `isIndexed` gives rows without own styles a look that follows from their
    * number. What is on the GPU for `base` is used again. Call `takeOver` then.
-   * `floats` has the columns that are on the GPU as they are.
+   * `floats` has the columns that are on the GPU as they are. With `isGrowing` each row gets its words, as tables of
+   * colors and numbers cannot take more rows.
    */
   static async fromColumns(
     device: GPUDevice, columns: FastScatterPointColumns, capacity: number,
-    { base = null, floats, isIndexed = false }: {
-      base?: ScatterPointStyles | null; floats?: ReadonlyMap<unknown, GPUBuffer>; isIndexed?: boolean;
+    { base = null, floats, isGrowing = false, isIndexed = false }: {
+      base?: ScatterPointStyles | null; floats?: ReadonlyMap<unknown, GPUBuffer>; isGrowing?: boolean; isIndexed?: boolean;
     } = {},
   ): Promise<ScatterPointStyles> {
     const styles = new ScatterPointStyles(device, capacity);
     styles.base = base;
     styles.floats = floats;
     styles.rowCount = columns.x.length;
+    styles.isGrowing = isGrowing;
     const hasForms = hasOwnForms(columns);
     if (isIndexed && !hasForms && !hasOwnColors(columns)) {
       styles.flags = IS_INDEXED;
@@ -132,12 +135,12 @@ export class ScatterPointStyles {
     const keys = getColorKeys(columns);
     this.hasOwnColor = hasColumn(columns, 'color');
     const style = getColorStyle(columns);
-    const common = style === null ? hasPainting(columns, COLOR_COLUMNS) ? null : getCommonColor(columns) : style.op === 'constant' ? unpackColor(style.value) : null;
+    const common = findCommonColor(columns, style);
     if (common !== null) {
       this.color = common;
       return;
     }
-    if (style === null || style.op === 'constant') {
+    if (style === null || style.op === 'constant' || this.isGrowing) {
       this.flags |= HAS_COLORS;
       const count = columns.x.length;
       const plan = isPackedColor(columns) ? null : planColors(columns);
@@ -153,8 +156,8 @@ export class ScatterPointStyles {
   private async setForms(columns: FastScatterPointColumns): Promise<void> {
     const keys = getFormKeys(columns);
     const style = getFormStyle(columns);
-    if (style === null || style.op === 'constant') {
-      const common = style !== null ? { form: style.value, size: getLargestSize(style) } : hasPainting(columns, FORM_COLUMNS) ? null : getCommonForm(columns);
+    if (style === null || style.op === 'constant' || this.isGrowing) {
+      const common = findCommonForm(columns, style);
       if (common !== null) {
         this.form = common.form;
         this.maxPointSize = common.size;
@@ -432,12 +435,15 @@ export class ScatterPointStyles {
       return this.appendPacked(packed, start, maxPointSize);
     }
     if (this.flags & IS_COMPACT) return this.appendPacked(packCompact(columns, start, count), start);
+    // They lack the new rows.
+    for (const { buffer } of this.columns) buffer.destroy();
+    this.columns = [];
     let bytes = 0;
     let isRebound = false;
     if (hasOwnColors(columns)) {
       const isNew = this.colors === null;
       const hasOwnColor = hasColumn(columns, 'color');
-      const common = isNew ? getCommonColor(columns, hasOwnColor === this.hasOwnColor ? start : 0) : null;
+      const common = isNew ? findCommonColor(columns, getColorStyle(columns), hasOwnColor === this.hasOwnColor ? start : 0) : null;
       if (common === null || !isSameColor(common, this.color) || hasOwnColor !== this.hasOwnColor) {
         this.colors ??= this.createBuffer('colors');
         this.color = [1, 1, 1, 1];
@@ -448,7 +454,7 @@ export class ScatterPointStyles {
       }
     }
     if (hasOwnForms(columns)) {
-      const isCommon = this.forms === null && getCommonForm(columns, start)?.form === this.form;
+      const isCommon = this.forms === null && findCommonForm(columns, getFormStyle(columns), start)?.form === this.form;
       if (!isCommon) {
         const isNew = this.forms === null;
         this.forms ??= this.createBuffer('forms');
@@ -600,6 +606,16 @@ function createPaletteHeader({ palette, values }: Extract<RowStyle, { op: 'codes
   header.set([header.length, Number(values instanceof Uint16Array)]);
   header.set(palette, 2);
   return header;
+}
+
+/** The color of all rows from `start` on, or null. Reads no column that a client view has not written yet. */
+function findCommonColor(columns: FastScatterPointColumns, style: RowStyle | null, start = 0): readonly number[] | null {
+  return style?.op === 'constant' ? unpackColor(style.value) : style !== null || hasPainting(columns, COLOR_COLUMNS) ? null : getCommonColor(columns, start);
+}
+
+function findCommonForm(columns: FastScatterPointColumns, style: RowStyle | null, start = 0): { readonly form: number; readonly size: number } | null {
+  return style?.op === 'constant' ? { form: style.value, size: getLargestSize(style) }
+    : style !== null || hasPainting(columns, FORM_COLUMNS) ? null : getCommonForm(columns, start);
 }
 
 function unpackColor(word: number): readonly number[] {

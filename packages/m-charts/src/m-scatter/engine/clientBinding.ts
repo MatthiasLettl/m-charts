@@ -12,7 +12,7 @@ export function prepareScatterBinding(options: FastScatterPlotOptions, source = 
   if (!clientView) return;
   return bindClientView<FastScatterPlotOptions, FastScatterPlotInstance>({
     clientView,
-    evaluate: ({ theme }) => evaluateFastScatterClientView(clientView, source, theme?.defaultPointColor),
+    evaluate: ({ theme }, columns) => evaluateFastScatterClientView(clientView, columns, theme?.defaultPointColor),
     getDerivedOptions: ({ transformedX, transformedYKeys }, { hoverIndex }) => ({
       hoverIndex: transformedX || transformedYKeys.size > 0 ? undefined : hoverIndex,
     }),

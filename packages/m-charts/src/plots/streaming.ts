@@ -26,7 +26,7 @@ type Stream<Instance, Adapter extends { streaming: unknown; update: unknown }> =
   Omit<Instance, 'update'> & Pick<Adapter, 'streaming' | 'update'>;
 
 export type ScatterStreamingPlotOptions = PlotOptions<Omit<FastScatterWebgpuStreamingPlotOptions,
-  'clientView' | 'packedStyles' | 'indexedStyle'>>;
+  'packedStyles' | 'indexedStyle'>>;
 export type LineStreamingPlotOptions = PlotOptions<LineWebgpuStreamingPlotOptions>;
 export type MapStreamingPlotOptions = PlotOptions<MapWebgpuStreamingPlotOptions>;
 export type HistogramStreamingPlotOptions = PlotOptions<Omit<HistogramWebgpuStreamingPlotOptions, 'clientView'>>;
@@ -47,7 +47,7 @@ function checkStream(options: RendererOptions) {
 export async function createScatterStreamingPlot(
   host: HTMLElement, options: ScatterStreamingPlotOptions,
 ): Promise<ScatterStreamingPlotInstance> {
-  checkStream(options);
+  validateRenderer(options.renderer);
   const { renderer, ...stream } = options;
   return mountScatterStream(host, stream, (element, settings, webglColumns) =>
     mountPlot<ScatterInstance>({ renderer, signal: options.signal }, settings.columns,
@@ -62,7 +62,7 @@ export async function createScatterStreamingPlot(
 export async function createLineStreamingPlot(
   host: HTMLElement, options: LineStreamingPlotOptions,
 ): Promise<LineStreamingPlotInstance> {
-  checkStream(options);
+  validateRenderer(options.renderer);
   const { renderer, ...stream } = options;
   return mountLineStream(host, stream, (element, settings) =>
     createLinePlot(element, { ...settings, renderer, signal: options.signal }));

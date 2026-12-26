@@ -48,7 +48,11 @@ export function followColumn(next: ClientDataField, previous: ClientDataField, {
 /** Reads a field as numbers. Everything else is not a finite number. */
 export function createNumberReader(field: ClientDataField): BlockReader {
   const decoding = getFieldDecoding(field);
-  if (decoding === undefined) return createBlockReader(field.values);
+  if (decoding === undefined) {
+    const { kind, values } = field;
+    // Times can also be texts.
+    return kind !== 'datetime-ns' || ArrayBuffer.isView(values) ? createBlockReader(values) : createRowReader((row) => datetimeBigInt(values[row]));
+  }
   if (field.kind === 'numeric' && decoding.numbers !== null) return decoding.numbers.result;
   const number = getKernelTimes(field);
   const isExact = decoding.numbers !== null && decoding.origin !== undefined && BigInt(Number(decoding.origin)) === decoding.origin;

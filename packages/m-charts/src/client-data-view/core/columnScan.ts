@@ -299,14 +299,17 @@ function measureBlock(values: Float64Array, count: number, found: Float64Array):
 /** Turns the values of unmarked rows into no numbers. */
 const FACTORS = Float64Array.of(NaN, 1);
 
-/** The smallest and largest finite value of the marked rows, or undefined. Rows without a finite value in `other` do not count. */
+/**
+ * The smallest and largest finite value of the marked rows, or undefined. Rows without a finite value in `other` do not
+ * count, and neither do those before `from`, a multiple of `BLOCK_ROWS`.
+ */
 export function measureColumn(
-  length: number, read: BlockReader, mask?: Uint32Array, other?: BlockReader,
+  length: number, read: BlockReader, mask?: Uint32Array, other?: BlockReader, from = 0,
 ): { readonly max: number; readonly min: number } | undefined {
   if (length >= MIN_KERNEL_ROWS && read.values !== undefined && (other === undefined || other.values !== undefined)) {
     const rows: RowKernel[] = mask === undefined ? [] : [{ mask, op: 'mask' }];
     if (other !== undefined) rows.push({ max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: other.values! });
-    const range = createRowRunner({ arg: { args: rows, op: 'and' }, op: 'measure', values: read.values })?.run(0, length).ranges[0];
+    const range = createRowRunner({ arg: { args: rows, op: 'and' }, op: 'measure', values: read.values })?.run(from, length).ranges[0];
     if (range !== undefined) return range.min <= range.max ? { max: range.max, min: range.min } : undefined;
   }
   const values = new Float64Array(BLOCK_ROWS);
@@ -314,7 +317,7 @@ export function measureColumn(
   const found = new Float64Array(2);
   let min = Infinity;
   let max = -Infinity;
-  for (let start = 0; start < length; start += BLOCK_ROWS) {
+  for (let start = from; start < length; start += BLOCK_ROWS) {
     const count = Math.min(BLOCK_ROWS, length - start);
     if (mask !== undefined && isBlockEmpty(count, mask, start >>> 5)) continue;
     read(start, count, values);

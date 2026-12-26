@@ -61,7 +61,7 @@ export class RowStyles {
     for (const paint of paints) {
       if (paint.op === 'constant') add(toNumber(paint.value));
       else if (paint.op === 'codes') for (const bits of paint.palette) add(toNumber(bits));
-      else if (paint.op === 'ramp') for (const value of findRampEnds(paint)) add(value);
+      else if (paint.op === 'ramp') for (const value of findRampEnds(paint, start)) add(value);
       else return this.measure(start);
     }
     return [min, max];
@@ -115,14 +115,15 @@ function findRange(values: ArrayLike<number>, start: number): readonly [min: num
   return [min, max];
 }
 
-/** Numbers that all others of a ramp are between. */
-function findRampEnds({ ramp: { isClamped, span, start, to }, values }: Extract<RowPaint, { op: 'ramp' }>): readonly number[] {
+/** Numbers that all others of a ramp are between, from a row on. */
+function findRampEnds({ ramp: { isClamped, span, start, to }, values }: Extract<RowPaint, { op: 'ramp' }>, firstRow: number): readonly number[] {
   if (!('numbers' in to)) return [];
   const { max, min, numbers: [first, last] } = to;
   // The smallest number above zero can be anywhere on a ramp that starts there.
   const lowest = (ends: readonly number[]) => ends.some((end) => !(end > 0)) ? [Number.MIN_VALUE, ...ends] : ends;
   if (isClamped) return lowest([first, last]);
-  const range = createRowRunner({ arg: { op: 'all' }, op: 'measure', values })?.run(0, values.length).ranges[0];
+  const rows = values.subarray(firstRow);
+  const range = createRowRunner({ arg: { op: 'all' }, op: 'measure', values: rows })?.run(0, rows.length).ranges[0];
   if (range === undefined || range.min > range.max) return [];
   // A bit more on both sides, as the kernel rounds each step.
   const ends = [range.min, range.max].map((value) => first + (value - start) / span * (last - first));

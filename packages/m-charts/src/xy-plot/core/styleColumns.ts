@@ -5,18 +5,26 @@ export type XyStyleColumn = 'color' | 'opacity' | 'rotation' | 'rotationRadians'
 /** The columns of any chart with styles for its rows. */
 export type StyledColumns = { readonly [Key in XyStyleColumn]?: ArrayLike<number> };
 
+type StyleValues = Float32Array | Uint8Array | Uint32Array;
+
 const paintings = new WeakMap<() => unknown, RowPainting>();
+/** What the columns have written so far. */
+const writtenValues = new WeakMap<() => unknown, () => StyleValues | undefined>();
 
 /**
  * Columns that are written when something reads them. A copy has to keep them
  * that way, see `extendEvaluation`. `painting` gives the same values a block at
- * a time. The column of `previous` stays when it has the same painting.
+ * a time. The column of `previous` stays when it has the same painting. `first`
+ * has the first rows of the same columns, so that `write` only has to add the others.
  */
-export function defineStyleColumn(
-  columns: XyColumns, keys: readonly XyStyleColumn[], write: () => ArrayBufferView, painting?: RowPainting, previous?: XyColumns,
+export function defineStyleColumn<T extends StyleValues>(
+  columns: XyColumns, keys: readonly XyStyleColumn[], write: (first?: T) => T, painting?: RowPainting, previous?: XyColumns, first?: XyColumns,
 ): void {
-  let written: ArrayBufferView | undefined;
-  let get = () => written ??= write();
+  const { length } = columns.x;
+  const known = first && Object.getOwnPropertyDescriptor(first, keys[0]!)?.get;
+  let written = known && writtenValues.get(known)?.() as T | undefined;
+  let get = () => written?.length === length ? written : written = write(written);
+  writtenValues.set(get, () => written);
   if (painting !== undefined) {
     const known = previous && getStylePainting(previous, keys[0]!);
     if (known?.paints === painting.paints && isSameBase(known.base, painting.base)) {

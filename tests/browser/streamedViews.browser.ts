@@ -1,0 +1,122 @@
+import {
+  createLineClientDataView, createLinePlot, createLineStreamingPlot, createScatterClientDataView, createScatterPlot, createScatterStreamingPlot,
+} from '@matthiaslettl/m-charts/plots';
+
+export type Chart = 'line' | 'scatter';
+type State = NonNullable<Parameters<typeof createScatterClientDataView>[0]['state']>;
+
+const host = document.querySelector<HTMLElement>('#host')!;
+const wait = (ms: number) => new Promise<void>((done) => { setTimeout(done, ms); });
+
+function createData(rows: number, isSorted: boolean) {
+  let seed = 7;
+  const random = () => ((seed = Math.imul(seed, 48_271) >>> 0) / 2 ** 32);
+  const x = new Float32Array(rows);
+  const y = new Float32Array(rows);
+  const amount = new Float32Array(rows);
+  const kind = new Uint8Array(rows);
+  const name: string[] = [];
+  for (let row = 0; row < rows; row += 1) {
+    x[row] = isSorted ? row / rows * 100 : random() * 100;
+    y[row] = 50 + 30 * Math.sin(x[row]! / 9) + random() * 15;
+    amount[row] = random() * 100;
+    kind[row] = random() * 8;
+    name.push(`n${kind[row]! % 3}`);
+  }
+  const fields = { amount: { kind: 'numeric', values: amount }, kind: { kind: 'categorical', values: kind }, name: { kind: 'categorical', values: name } };
+  return { fields, x, y };
+}
+
+const between = (field: string, min: number, max: number) => ({ field, max, min, op: 'between' as const });
+/** Three filters, formulas, and a look for every single row. */
+const createState = (shift: number, position: 'difference' | 'formula' | 'source'): State => ({
+  filters: [
+    { id: 'range', predicate: between('amount', 10 + shift, 90) },
+    { id: 'names', predicate: { field: 'name', op: 'in', values: ['n0', 'n2'] } },
+    { id: 'formula', predicate: { comparison: 'gt', left: { left: { field: 'x', op: 'field' }, op: 'add', right: { field: 'amount', op: 'field' } }, op: 'compare', right: { op: 'literal', value: 40 } } },
+  ],
+  styles: [
+    { channels: {
+      color: { domain: [20 + shift, 200], field: 'double', op: 'continuous', range: ['#3b82f6', '#e11d48'] },
+      opacity: { domain: [0, 100], field: 'amount', op: 'continuous', range: [0.4, 1] },
+      shape: { field: 'kind', op: 'categorical', values: { 0: 0, 1: 1, 2: 2, 3: 3 } },
+      size: { domain: [0, 200], field: 'double', op: 'continuous', range: [2, 7] },
+    }, id: 'all' },
+    { channels: { color: { op: 'constant', value: '#16a34a' } }, id: 'some', when: between('kind', 3, 4) },
+  ],
+  transformations: [
+    { factor: 2, id: 'double', input: 'amount', offset: 3, op: 'affine', output: 'double' },
+    ...position === 'formula' ? [{ factor: 0.5, id: 'place', input: 'y', offset: 20, op: 'affine', output: 'place' }] : [],
+    ...position === 'difference' ? [{ direction: 'backward', id: 'place', input: 'y', op: 'difference', order: 'x', output: 'place' }] : [],
+  ],
+}) as State;
+
+async function readScreen() {
+  const { capture } = window as unknown as { capture(): Promise<string> };
+  const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${await capture()}`)).blob());
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  return new Uint32Array(context.getImageData(0, 0, bitmap.width, bitmap.height).data.buffer);
+}
+
+/** Share of the pixels that differ. Points that are drawn on top of others in two steps can be rounded twice. */
+function compare(left: Uint32Array, right: Uint32Array) {
+  const isOther = (one: number, other: number) => [0, 8, 16].some((shift) => Math.abs((one >>> shift & 255) - (other >>> shift & 255)) > 4);
+  return left.reduce((count, value, index) => count + Number(value !== right[index] && isOther(value, right[index]!)), 0) / left.length;
+}
+
+/** Streams rows into a client view, changes it on the way, and compares each result with a complete chart. */
+export async function streamView({ batch, chart, isSorted = false, mode, position = 'source', renderer, rows, selected = 0 }: {
+  batch: number; chart: Chart; isSorted?: boolean; mode?: string; position?: 'difference' | 'formula' | 'source'; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
+}) {
+  const { fields, x, y } = createData(rows, isSorted || chart === 'line');
+  const spec = chart === 'line' ? { plots: [{ id: 'a', label: 'A', lines: [{ yKey: 'y' }] }], xLabel: 'X' } : { plots: [{ id: 'a', label: 'A', yKey: 'y' }], xLabel: 'X' };
+  const range = { max: 105, min: -5 };
+  const options = {
+    axisMode: 'xy', mode: 'pan', renderer, viewport: { x: range, yByPlot: { a: position === 'difference' ? { max: 20, min: -20 } : range } }, visualizationMode: mode,
+    ...selected > 0 && { selectedSourceIndices: Uint32Array.from({ length: selected }, (_, index) => index * Math.floor(rows / selected)) },
+  };
+  const yFieldByKey = position === 'source' ? undefined : { y: 'place' };
+  const ids = (start: number, end: number) => Array.from({ length: end - start }, (_, row) => String(start + row));
+  let open: Uint32Array | undefined;
+  let change = () => {};
+  async function* batches() {
+    for (let start = 0; start < rows; start += batch) {
+      const end = Math.min(rows, start + batch);
+      if (start >= batch * 4) change();
+      yield {
+        columns: { ids: ids(start, end), x: x.slice(start, end), y: { y: y.slice(start, end) } },
+        fields: Object.fromEntries(Object.entries(fields).map(([key, { kind, values }]) => [key, { kind, values: values.slice(start, end) }])),
+      };
+      await wait(start === 0 ? 500 : 40);
+    }
+    await wait(700);
+    open = await readScreen();
+  }
+  const errors: string[] = [];
+  const streamOptions = { ...options, clientView: { onListenerError: (error: unknown) => errors.push(String(error)), state: createState(5, position), yFieldByKey }, dataSource: { batches: batches(), spec }, viewportPolicy: 'preserve' };
+  const plot = await (chart === 'line' ? createLineStreamingPlot : createScatterStreamingPlot)(host, streamOptions as never);
+  const { view } = plot.streaming;
+  change = () => {
+    change = () => {};
+    const { filters, styles } = createState(0, position);
+    view!.updateFilter('range', filters![0]!);
+    view!.updateStyle('all', styles![0]!);
+  };
+  await plot.streaming.done;
+  await wait(500);
+  const finished = await readScreen();
+  const { activeRowCount, rowCount } = view!.evaluate().metrics;
+  plot.dispose();
+
+  const columns = { ids: ids(0, rows), x, y: { y } };
+  const complete = (chart === 'line' ? createLineClientDataView : createScatterClientDataView)({ columns, fields, state: createState(0, position) } as never);
+  const expected = await (chart === 'line' ? createLinePlot : createScatterPlot)(host, { ...options, clientView: { view: complete, yFieldByKey }, columns, spec } as never);
+  await wait(700);
+  const pixels = await readScreen();
+  const expectedCount = complete.evaluate().metrics.activeRowCount;
+  expected.dispose();
+  return {
+    active: activeRowCount - expectedCount, colorCount: new Set(pixels).size, errors, finished: compare(finished, pixels), open: compare(open!, pixels), rowCount,
+  };
+}
