@@ -937,7 +937,7 @@ function createBinRef(
     count: bin.totalCount,
     membership: bin.membership,
     get sampleIds() { return getSampleIds(); },
-    stack: bin.stack,
+    get stack() { return bin.stack; },
   };
 }
 

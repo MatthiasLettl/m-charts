@@ -1041,7 +1041,7 @@ export function createHistogramEngine(
       if (bin && bin.totalCount === activeHover.candidateCount &&
         createBinDescriptorKey(bin.descriptor) === createBinDescriptorKey(activeHover.bin.bin)) {
         if (before !== after) {
-          activeHover = { ...activeHover, bin: copyFields(activeHover.bin, { stack: bin.stack }) };
+          activeHover = { ...activeHover, bin: copyFields(activeHover.bin, { get stack() { return bin.stack; } }) };
         }
         return;
       }
@@ -1522,7 +1522,8 @@ export function createHistogramEngine(
     const rows = describeRows(selectedRows ?? SelectedRows.none, columns);
     return copyFields({
       binDescriptors: selectedBins.map((match) => match.bin.descriptor),
-      candidateBinCount: state.aggregation.metrics.binCount,
+      // Those of the estimate are the same bins, without waiting for their counts.
+      candidateBinCount: (getPendingCounts(state.aggregation)?.estimate ?? state.aggregation).metrics.binCount,
       kind: 'replace' as const,
       selectedBinCount: selectedBins.length,
       selectedRows,

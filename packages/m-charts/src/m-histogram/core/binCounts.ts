@@ -216,7 +216,7 @@ export function* addRows(
   return sums;
 }
 
-function toKernel(mask: RowMask | null, rowCount: number): RowKernel {
+export function toKernel(mask: RowMask | null, rowCount: number): RowKernel {
   return mask === null ? { op: 'all' } : { mask: fillMask(mask, rowCount), op: 'mask' };
 }
 

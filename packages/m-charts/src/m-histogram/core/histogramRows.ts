@@ -2,6 +2,7 @@ import { createSourceSelection } from '../../client-data-view/core/sourceSelecti
 import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
+import type { RowPainting } from '../../plot-engine/core/rowKernels.js';
 import { mayHaveThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
@@ -9,8 +10,8 @@ import {
   countBinsLater, measureCounts, measureNumbers, measureNumbersLater, type BinCounts, type ColumnExtent, type NumberColumn,
 } from './binCounts.js';
 import { createNumberGrid } from './binGrid.js';
-import { BinRows, createCategoryGrid, createNumberBins, type CountMeans, type ReadColor } from './binRows.js';
-import { encodeColors, reuseClasses, type EncodedColors, type RowColors } from './colorClasses.js';
+import { BinRows, createCategoryGrid, createNumberBins, type CountMeans } from './binRows.js';
+import { encodeColors, isMany, reuseClasses, type EncodedColors, type ManyColors, type RowColors } from './colorClasses.js';
 import { SelectedRows } from './selectedRows.js';
 import { getCollectedMask } from './sourceIndices.js';
 import type { HistogramColumns, HistogramPlotSpec, HistogramRange, HistogramValueColumn } from './types.js';
@@ -27,10 +28,10 @@ export function histogramIndexKey(columns: HistogramColumns): object {
   return projectionKeys.get(columns) ?? columns;
 }
 
-const colorsByColumns = new WeakMap<HistogramColumns, RowColors>();
+const colorsByColumns = new WeakMap<HistogramColumns, ManyColors | RowColors>();
 
 /** For columns whose array of colors is only written when something reads it. */
-export function registerHistogramColors(columns: HistogramColumns, colors: RowColors): void {
+export function registerHistogramColors(columns: HistogramColumns, colors: ManyColors | RowColors): void {
   colorsByColumns.set(columns, colors);
 }
 
@@ -157,7 +158,7 @@ export type SelectedIds = Uint32Array | ReadonlySet<number> | readonly number[];
 
 interface KnownColors {
   readonly format: unknown;
-  readonly result: EncodedColors | ReadColor;
+  readonly result: EncodedColors | ManyColors;
   readonly source: unknown;
 }
 
@@ -270,9 +271,10 @@ export class HistogramRows {
     return rows;
   }
 
-  getColors(columns: HistogramColumns): ReadColor | RowColors | null {
+  getColors(columns: HistogramColumns): ManyColors | RowColors | null {
     const classified = colorsByColumns.get(columns);
     if (classified !== undefined) {
+      if (isMany(classified)) return classified;
       if (this.classified?.source !== classified) {
         this.classified = { result: reuseClasses(this.classified?.result ?? null, classified), source: classified };
       }
@@ -284,9 +286,10 @@ export class HistogramRows {
     const earlier = this.earlier?.colors;
     const known = earlier?.format === colorFormat ? earlier?.result : undefined;
     // More rows never have fewer colors.
-    const encoded = typeof known === 'function' ? null
+    const encoded = known && isMany(known) ? null
       : encodeColors(this.rowCount, (start, target) => readPackedColors(color, colorFormat, start, target), known);
-    const result = encoded ?? ((row: number) => readPackedColorAtRow(color, colorFormat, row));
+    const result: EncodedColors | ManyColors = encoded ?? { painting: paintPackedColors(color, colorFormat, this.rowCount), read: (row: number) => readPackedColorAtRow(color, colorFormat, row) };
+    if (known && isMany(known)) markAppended(result, known);
     this.colors = { format: colorFormat, result, source: color };
     return result;
   }
@@ -414,6 +417,16 @@ function equalMasks(left: RowMask, right: RowMask): boolean {
 }
 
 const DEFAULT_PACKED_COLOR = 0xffff_ffff;
+
+/** Null for arrays that a kernel cannot read. */
+function paintPackedColors(
+  color: NonNullable<HistogramColumns['color']>, format: HistogramColumns['colorFormat'], rowCount: number,
+): RowPainting | null {
+  const isPacked = color instanceof Uint32Array || format === 'rgba32';
+  if (isPacked) return color instanceof Uint32Array && color.length >= rowCount ? { base: color, paints: [] } : null;
+  if (color.byteOffset % 4 !== 0 || color.length < rowCount * 4) return null;
+  return { base: new Uint32Array(color.buffer, color.byteOffset, rowCount), isBaseRedFirst: true, paints: [] };
+}
 
 function readPackedColors(
   color: NonNullable<HistogramColumns['color']>, format: HistogramColumns['colorFormat'], start: number, target: Uint32Array,

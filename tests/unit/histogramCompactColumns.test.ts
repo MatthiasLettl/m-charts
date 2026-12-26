@@ -62,7 +62,7 @@ for (const [name, [values, low, high]] of Object.entries(columns)) {
         if (request.marks !== null) assert.deepEqual(counted.marked, expected.marked, label);
         else assert.equal(counted.marked, null, label);
         if (request.colors === null) continue;
-        assert.deepEqual(counted.stacks!.map((stack) => stack.map(({ color, count }) => [color, count])), expected.stacks.map((stack, bin) => {
+        assert.deepEqual(counted.stacks!.map(({ segments }) => segments.map(({ color, count }) => [color, count])), expected.stacks.map((stack, bin) => {
           const rowOf = (color: number) => firsts[bin]!.get(color)!;
           return [...stack].sort(([left], [right]) => values[rowOf(left)]! - values[rowOf(right)]! || rowOf(left) - rowOf(right));
         }), label);

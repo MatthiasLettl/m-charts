@@ -10,7 +10,7 @@ import { getHistogramRows, type HistogramRows } from './histogramRows.js';
 import { assignBins, countBins, hasRow, type NumberColumn } from './binCounts.js';
 import type { BinGrid } from './binGrid.js';
 import { BinRows } from './binRows.js';
-import type { RowColors } from './colorClasses.js';
+import { isMany, type RowColors } from './colorClasses.js';
 import type {
   HistogramAggregationSet, HistogramBin, HistogramColorStackSegment, HistogramColumns, HistogramParameterSpec,
   HistogramSubplotBins,
@@ -101,7 +101,7 @@ export function createHistogramTile(
   const { aggregation, columns, selected } = input;
   const rows = getHistogramRows(columns);
   const colors = rows.getColors(columns) ?? { classes: null, palette: new Uint32Array(1) };
-  if (typeof colors === 'function' || colors.palette.length > MAX_COLOR_COUNT) return null;
+  if (isMany(colors) || colors.palette.length > MAX_COLOR_COUNT) return null;
   const colorCount = colors.palette.length;
   // The last channel counts selected rows.
   const channelCount = colorCount + (selected === null ? 0 : 1);
