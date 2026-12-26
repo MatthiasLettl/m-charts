@@ -6,9 +6,10 @@ should remain unchanged.
 
 ## Unreleased
 
-Charts now show every row instead of a sample, start several times faster, and stay fluid with many
-more rows, also on laptops without a separate graphics card. Updating from 1.4.0 needs no code changes,
-since nothing was removed or renamed.
+Scatter plots with WebGPU and maps with points now show every row instead of a sample. Most charts
+start faster, and they stay fluid with many more rows, also on laptops without a separate graphics
+card. Maps still show an even sample of more than 4 million visible rows of paths, or 500,000
+directions. Updating from 1.4.0 needs no code changes, since nothing was removed or renamed.
 
 | Pictures per second with 25 million rows | 1.4.0 | Now |
 | --- | ---: | ---: |
