@@ -3,6 +3,8 @@ import {
   createScatterClientDataView, createScatterPlot, type MapBasemap, type MapBasemapHandlers, type MapGesturePreset, type MapMarker, type MapPlotOptions, type MapPlotSpec,
   type MapProjection, type MapViewport, type ResolvedPlotRenderer,
 } from '@matthiaslettl/m-charts/plots';
+import { MapWebglRenderer } from '../../packages/m-charts/src/m-map/core/webglRenderer.js';
+import { MapWebgpuRenderer } from '../../packages/m-charts/src/m-map-webgpu/core/renderer.js';
 
 const host = document.querySelector<HTMLElement>('#host')!;
 const settle = (ms = 60) => new Promise<void>((done) => setTimeout(done, ms));
@@ -280,6 +282,69 @@ export async function openFull(renderer: ResolvedPlotRenderer, isColorful: boole
 }
 
 /** Marks near both poles in a small chart, which only a zoom below 0 shows together. */
+/** A gesture on a GPU that seems to need long for every frame, next to one that draws each frame anew. */
+export async function moveSlowly(renderer: ResolvedPlotRenderer) {
+  const [width, height] = [480, 320];
+  // Where both ships start.
+  const viewport: MapViewport = { center: { x: 2.4, y: 54 }, zoom: 7 };
+  const mount = async (delayMs: number) => {
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = `width:${width}px;height:${height}px`;
+    host.replaceChildren(canvas);
+    let isCoarse = false;
+    const options = {
+      camera: { viewport }, canvas, columns: createColumns(),
+      onMetrics: ({ detail, phase }: { detail?: unknown; phase: string }) => {
+        if (phase === 'render') ({ coarse: isCoarse } = JSON.parse(String(detail)) as { coarse: boolean });
+      },
+      spec,
+    };
+    const own = renderer === 'webgpu' ? new MapWebgpuRenderer(options) : new MapWebglRenderer(options);
+    const wait = own.waitForGpu.bind(own);
+    own.waitForGpu = () => wait().then(() => settle(delayMs));
+    own.resize(width, height, 1);
+    if ('ready' in own) await own.ready;
+    const show = (next: MapViewport, isPreview = true) => {
+      own.setCamera({ viewport: next }, { isImmediate: true, isPreview });
+      return { isCoarse, picture: readCanvas() };
+    };
+    return { own, show };
+  };
+  /** Without the edges, where a moved image can end. */
+  const compareMiddle = (left: ArrayLike<number>, right: ArrayLike<number>) => {
+    const middle = (data: ArrayLike<number>) => Uint8Array.from({ length: (width - 160) * (height - 160) * 4 }, (_, index) => {
+      const row = Math.floor(index / 4 / (width - 160)) + 80;
+      return data[(row * width + Math.floor(index / 4) % (width - 160) + 80) * 4 + index % 4]!;
+    });
+    return compare(middle(left), middle(right));
+  };
+  const slow = await mount(70);
+  // The view at rest tells that the GPU is slow, and becomes the first image.
+  await settle(1500);
+  const { camera } = slow.own.scene;
+  const panned = { ...viewport, center: camera.unprojectPosition(width / 2 + 31, height / 2 - 17)! };
+  const turned = { ...panned, bearing: 20, pitch: 45, zoom: 7.3 };
+  const moved = slow.show(panned);
+  slow.show(turned);
+  // The gesture goes on without a change until the next images are there.
+  for (let step = 0; step < 20; step += 1) {
+    await settle(80);
+    slow.show(turned);
+  }
+  const followed = slow.show(turned);
+  const rest = slow.show(turned, false);
+  slow.own.dispose();
+  const fast = await mount(0);
+  const [pan, turn] = [fast.show(panned), fast.show(turned)];
+  fast.own.dispose();
+  host.replaceChildren();
+  return {
+    coarse: [moved.isCoarse, followed.isCoarse, rest.isCoarse, pan.isCoarse],
+    followed: compareMiddle(followed.picture, turn.picture), moved: compareMiddle(moved.picture, pan.picture),
+    other: compareMiddle(pan.picture, turn.picture), rest: compare(rest.picture, turn.picture),
+  };
+}
+
 export async function openFarAway(renderer: ResolvedPlotRenderer) {
   const { cssText } = host.style;
   host.style.width = '390px';

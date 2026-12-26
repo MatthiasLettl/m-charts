@@ -171,6 +171,15 @@ for (const renderer of RENDERERS) {
     await call(page, 'close');
   });
 
+  test(`${renderer} moves an image while the GPU is too slow for every frame of a gesture`, async ({ page }) => {
+    const { coarse, followed, moved, other, rest } = await call(page, 'moveSlowly', renderer);
+    expect(coarse).toEqual([true, true, false, false]);
+    // Whole pixels, and a tilted view once its own image is there.
+    for (const { largest } of [moved, followed]) expect(largest).toBeLessThanOrEqual(3);
+    expect(other.different).toBeGreaterThan(0.02);
+    expect(rest.largest).toBeLessThanOrEqual(1);
+  });
+
   test(`${renderer} goes as far away as the application allows`, async ({ page }) => {
     const { heights, zoom } = await call(page, 'openFarAway', renderer);
     expect(zoom).toBeLessThan(0);

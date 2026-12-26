@@ -2,7 +2,8 @@ import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import type { XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
 import { visitParts, type MapRowValues } from './buffers.js';
 import type { MapCameraState } from './camera.js';
-import { PointImages, type PointImageBackend, type PointImageStep } from './pointImages.js';
+import { MovingImages, type MovingImageBackend, type MovingImageStep } from './movingImages.js';
+import { PointImages, type PointImageBackend, type PointImageStep, type SceneFrame } from './pointImages.js';
 import { MapScene, type MapFrame, type MapImage, type MapPart, type MapSceneOptions } from './scene.js';
 import { resolveMapSpec } from './spec.js';
 import type { MapColumns, MapLooks, MapMetricsEvent, MapPlotSpec } from './types.js';
@@ -41,18 +42,23 @@ export interface MapDrawMetrics {
 }
 
 /** What both renderers do around a draw call: options, size, scheduling and metrics. */
-export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererLike, 'dispose' | 'render' | 'resize'> {
+export abstract class MapRenderer implements MovingImageBackend, PointImageBackend, Pick<XyRendererLike, 'dispose' | 'render' | 'resize'> {
   /** @internal */
   readonly scene: MapScene;
   protected readonly canvas: HTMLCanvasElement;
   protected isDisposed = false;
   private animationFrame = 0;
   private gestureTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Whether images of all points are still on their way. */
+  private hasSamples = false;
   private hasSize = false;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly images = new PointImages(this, () => this.scheduleDraw());
   private isGesture = false;
+  /** Whether the last frame moved an image. */
+  private isMoved = false;
   private isOrdering = false;
+  private readonly moving = new MovingImages(this, () => this.prepareLater());
   private onMetrics: MapRendererOptions['onMetrics'];
   private onRender: MapRendererOptions['onRender'];
   private streamTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,6 +85,14 @@ export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererL
   abstract endImage(): MapImage;
   /** @internal */
   abstract releaseImageWork(): void;
+  /** @internal See `MovingImageBackend`. */
+  abstract beginMovingImage(frame: MapFrame): boolean;
+  /** @internal */
+  abstract drawMovingImageStep(frame: MapFrame, step: MovingImageStep): void;
+  /** @internal */
+  abstract endMovingImage(): MapImage;
+  /** @internal */
+  abstract releaseMovingImageWork(): void;
   /** @internal */
   abstract waitForGpu(): Promise<unknown>;
   /** Whether the GPU still has frames to draw. Another one would only show up later. */
@@ -89,6 +103,8 @@ export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererL
   update(options: Partial<Omit<MapSceneOptions, 'spec'>> & Pick<Partial<MapRendererOptions>, 'spec'>): void {
     if (this.isDisposed) return;
     const { spec, ...changes } = options as Partial<MapRendererOptions>;
+    // The hovered row is drawn above an image.
+    if (Object.keys(options).some((name) => name !== 'hoverSourceIndex')) this.moving.reset();
     this.scene.update({ ...changes, ...(spec && { spec: resolveMapSpec(spec) }) } as Partial<MapSceneOptions>);
     this.scheduleDraw();
   }
@@ -105,14 +121,14 @@ export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererL
     if (isPreview) {
       this.gestureTimer = setTimeout(() => {
         this.isGesture = false;
-        if (this.scene.isCoarse) this.scheduleDraw();
+        if (this.scene.isCoarse || this.isMoved) this.scheduleDraw();
       }, GESTURE_END_MS);
     }
     if (!isImmediate) {
       this.scheduleDraw();
       return;
     }
-    if (this.isGpuBehind()) this.scene.reducePreview();
+    if (this.isGpuBehind()) this.reducePreview();
     this.draw(isPreview);
   }
 
@@ -125,6 +141,7 @@ export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererL
     const isChanged = this.canvas.width !== width || this.canvas.height !== height;
     if (this.canvas.width !== width) this.canvas.width = width;
     if (this.canvas.height !== height) this.canvas.height = height;
+    if (isChanged || ratio !== this.scene.getSize().pixelRatio) this.moving.reset();
     this.scene.resize(widthCssPx, heightCssPx, ratio);
     // A new size clears the canvas. Waiting for the next frame would show it empty.
     if (isChanged) this.draw(this.isGesture);
@@ -137,6 +154,7 @@ export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererL
     if (startPoint !== this.scene.rowCount || columns.x.length < startPoint) {
       throw new Error(`Streamed map append starts at ${startPoint}; expected ${this.scene.rowCount}.`);
     }
+    this.moving.reset();
     this.scene.append(columns);
     // Preparing a frame for every batch would slow down a fast stream.
     this.streamTimer ??= setTimeout(() => {
@@ -165,6 +183,7 @@ export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererL
     clearTimeout(this.streamTimer);
     clearTimeout(this.idleTimer);
     this.images.dispose();
+    this.moving.dispose();
     this.release();
     this.emitMetrics({ phase: 'dispose' });
   }
@@ -178,7 +197,7 @@ export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererL
     this.animationFrame = requestAnimationFrame(() => {
       this.animationFrame = 0;
       if (this.isGpuBehind()) {
-        this.scene.reducePreview();
+        this.reducePreview();
         this.scheduleDraw();
         return;
       }
@@ -189,6 +208,12 @@ export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererL
   /** After the GPU was lost with everything on it. */
   protected resetImages(): void {
     this.images.reset();
+    this.moving.reset();
+  }
+
+  private reducePreview(): void {
+    // The steps of the next image never hold up a frame for long.
+    if (!this.isMoved) this.scene.reducePreview();
   }
 
   protected draw(isPreview: boolean, isComplete = false): void {
@@ -198,16 +223,19 @@ export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererL
       this.animationFrame = 0;
     }
     const startedAt = performance.now();
-    const sceneFrame = this.scene.getFrame(isPreview);
+    const moved = isPreview && this.canDraw() && this.streamTimer === undefined ? this.moving.getFrame(this.scene) : null;
+    this.isMoved = moved !== null;
+    const sceneFrame = moved ?? this.scene.getFrame(isPreview);
     void this.prepareOrders();
     const prepareMs = performance.now() - startedAt;
-    const { frame, hasSamples } = this.canDraw() ? this.images.apply(sceneFrame, { isComplete, isPreview }) : { frame: sceneFrame, hasSamples: false };
+    const { frame, hasSamples } = moved === null && this.canDraw() ? this.images.apply(sceneFrame as SceneFrame, { isComplete, isPreview })
+      : { frame: sceneFrame, hasSamples: false };
     const metrics = this.drawFrame(frame);
     if (metrics === null) return;
     this.emitMetrics({
       ...metrics,
       detail: JSON.stringify({
-        coarse: hasSamples || this.scene.isCoarse,
+        coarse: hasSamples || this.isMoved || this.scene.isCoarse,
         drawnPoints: frame.parts.flatMap((part): readonly MapPart[] => part.kind === 'image' ? part.parts : [part])
           .reduce((sum, part) => sum + (part.kind === 'point' ? countRows(part.runs) : part.count), 0),
         prepareMs,
@@ -216,8 +244,10 @@ export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererL
       phase: 'render',
       pointCount: this.scene.rowCount,
     });
-    clearTimeout(this.idleTimer);
-    if (!isPreview && this.streamTimer === undefined) this.prepareLater();
+    this.hasSamples = hasSamples;
+    if (moved === null) this.moving.measure(isPreview);
+    if (isPreview || this.streamTimer !== undefined) clearTimeout(this.idleTimer);
+    else this.prepareLater();
     this.onRender?.();
   }
 
@@ -252,8 +282,13 @@ export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererL
   }
 
   private prepareLater(delayMs = IDLE_MS): void {
+    clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
-      if (this.isDisposed || this.isGesture || this.streamTimer !== undefined || !this.scene.prepareLevel(PREPARE_MS)) return;
+      if (this.isDisposed || this.isGesture || this.streamTimer !== undefined) return;
+      if (!this.scene.prepareLevel(PREPARE_MS)) {
+        if (!this.hasSamples) this.moving.prepare(this.scene);
+        return;
+      }
       // The frame waited for this scale, and the one that follows goes on with the next scale.
       if (this.scene.isCoarse && this.scene.isScaleReady()) this.scheduleDraw();
       else this.prepareLater(0);

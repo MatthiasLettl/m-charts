@@ -66,7 +66,7 @@ interface Work {
   readonly group: Group;
 }
 
-type SceneFrame = MapFrame & { readonly parts: readonly MapPart[] };
+export type SceneFrame = MapFrame & { readonly parts: readonly MapPart[] };
 
 /**
  * Images of point layers with more rows than one frame can draw. A frame shows

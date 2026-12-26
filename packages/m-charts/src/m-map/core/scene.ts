@@ -99,10 +99,14 @@ export interface MapImage {
 }
 
 export interface MapImagePart {
+  /** Where to find the ground of the view in the image, see `getImageMatrix`. By default the image shows the same view. */
+  readonly ground?: Float32Array;
   readonly image: MapImage;
+  /** More parts that the GPU should keep, since the next image needs them. */
+  readonly kept?: readonly MapPart[];
   readonly kind: 'image';
   /** What the image shows. */
-  readonly parts: readonly MapPointPart[];
+  readonly parts: readonly MapPart[];
 }
 
 export interface MapFrame {
@@ -299,8 +303,46 @@ export class MapScene {
     this.previewPoints = Math.max(MIN_PREVIEW_POINTS, this.previewPoints * 0.7);
   }
 
-  getFrame(isPreview: boolean): MapFrame & { readonly parts: readonly MapPart[] } {
+  /** With `room` the view has more space on every side, in CSS pixels, and no hovered row. */
+  getFrame(isPreview: boolean, room = 0): MapFrame & { readonly parts: readonly MapPart[] } {
+    if (room > 0) {
+      const { camera } = this;
+      this.camera = camera.withRoom(room);
+      try {
+        return this.createFrame(isPreview, false);
+      } finally {
+        this.camera = camera;
+      }
+    }
+    return this.createFrame(isPreview, true);
+  }
+
+  /** @internal In device pixels. */
+  getSize(): Omit<MapFrame, 'camera' | 'parts'> {
     const { camera, pixelRatio, sizeScale } = this;
+    return { heightPx: Math.round(camera.height * pixelRatio), pixelRatio, sizeScale, widthPx: Math.round(camera.width * pixelRatio) };
+  }
+
+  /** @internal Whether no row has a height. */
+  isOnGround(): boolean {
+    return this.getLayers().every(({ altitudeRange: [min, max] }) => min === 0 && max === 0);
+  }
+
+  /** @internal */
+  getHoverParts(): readonly MapPart[] {
+    // Strokes follow the surface of a globe.
+    const hoverScale = this.getScaleKey(false);
+    if (hoverScale !== this.hoverScale) this.hover = null;
+    this.hoverScale = hoverScale;
+    return this.withOpacity(this.addCopies((this.hover ??= this.createHover()).parts));
+  }
+
+  private withOpacity(parts: readonly MapPart[]): readonly MapPart[] {
+    const { opacityScale: opacity = 1 } = this.options;
+    return parts.map((part) => (part.haloColor === null ? { ...part, opacity } : part));
+  }
+
+  private createFrame(isPreview: boolean, hasHover: boolean): MapFrame & { readonly parts: readonly MapPart[] } {
     this.isCoarse = false;
     const parts: MapPart[] = [];
     if (isPreview) {
@@ -311,21 +353,8 @@ export class MapScene {
       if (state.layer.type === 'point') parts.push(...this.createPointParts(state, isPreview));
       else parts.push(...this.addCopies(this.createStrokeParts(state, isPreview)));
     }
-    const { opacityScale: opacity = 1 } = this.options;
-    // Strokes follow the surface of a globe.
-    const hoverScale = this.getScaleKey(false);
-    if (hoverScale !== this.hoverScale) this.hover = null;
-    this.hoverScale = hoverScale;
-    parts.push(...[...this.getSelectionParts(isPreview), ...this.addCopies((this.hover ??= this.createHover()).parts)]
-      .map((part) => (part.haloColor === null ? { ...part, opacity } : part)));
-    return {
-      camera,
-      heightPx: Math.round(camera.height * pixelRatio),
-      parts,
-      pixelRatio,
-      sizeScale,
-      widthPx: Math.round(camera.width * pixelRatio),
-    };
+    parts.push(...this.withOpacity(this.getSelectionParts(isPreview)), ...(hasHover ? this.getHoverParts() : []));
+    return { ...this.getSize(), camera: this.camera, parts };
   }
 
   /** @internal Layers with what they need to find rows, from back to front. */

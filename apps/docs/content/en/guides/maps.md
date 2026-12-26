@@ -189,10 +189,12 @@ Mountains and buildings never hide your data, since the plot lies above the map.
 - **Directions and direct routes.** Up to 500,000 per layer are drawn one by one,
   and fewer when they are long curves or cross a globe. Above that, the plot draws
   an even sample, also at rest. Hover and selection use all rows here too.
-- **While the view moves,** it draws fewer points if the computer needs that.
+- **While the view moves,** a slow graphics card gets fewer points. When that is not enough on a flat
+  map without heights, the plot moves its last picture and draws the next one in short steps. At the
+  edges, new places then follow a moment later.
 
 The [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#maps)
-have measurements up to 25 million rows.
+have measurements up to 100 million rows.
 
 ## Gestures
 

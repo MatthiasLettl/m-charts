@@ -342,6 +342,7 @@ there, in its `core` folder. The comments in the files name the papers behind th
 | Density overview | Adds up all points per block of pixels on the GPU | `m-scatter/core/densityOverview.ts` |
 | Lines | Prepared peaks per pixel column, in pictures that the GPU moves | `m-line/core/lineLevels.ts`, `linePicture.ts`, `lineCover.ts` |
 | Map paths | Prepared levels without details below a pixel | `m-map/core/pathDetail.ts` |
+| Maps on a slow GPU | Move the last picture on its ground, and draw the next one in steps | `m-map/core/movingImages.ts` |
 | Histograms | Order the values once, then look up each bin | `m-histogram/core/valueOrder.ts`, `orderedRanks.ts` |
 | Parallel coordinates | Count the rows between two axes per pair of pixels, on the GPU | `m-parallel/core/lineField.ts`, `lineCounting.ts` |
 | Linked plots | Look only at the rows that a brush adds or removes | `plot-link/previewFrames.ts` and the client views |

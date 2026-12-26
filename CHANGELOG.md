@@ -25,7 +25,8 @@ since nothing was removed or renamed.
 - **Lines** draw from front to back and leave out what others hide. A plot with thousands of lines is
   as fluid as one with a single line, new rows only change their own line, and hovering is instant.
 - **Maps** show every point and every selected point once the view rests. Before, more than 3 million
-  points were an even sample. This takes 8 to 16 bytes of graphics memory per row.
+  points were an even sample. This takes 8 to 16 bytes of graphics memory per row. On a slow graphics
+  card, a gesture moves the last picture while the next one is drawn in steps.
 - **Histograms** count all rows once, then put them in order in the background. After that, zooming
   and selecting need no pass over the rows.
 - **Parallel coordinates** count on the graphics card how many rows go from each pixel to each other
