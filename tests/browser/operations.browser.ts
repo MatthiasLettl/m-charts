@@ -62,8 +62,8 @@ function createMeter(pictures: { first: number; last: number }, finishGpu: () =>
       }
       await finishGpu();
       const returned = performance.now();
-      // Charts count and draw in several steps. The last picture counts.
-      while (performance.now() - Math.max(pictures.last, busy, returned) < 250) await sleep(20);
+      // Charts count and draw in several steps. The last picture counts. Some browsers pause again and again without a reason.
+      for (let quiet = 0; quiet < 250 || quiet < 1000 && performance.now() - busy < 250; quiet = performance.now() - Math.max(pictures.last, returned)) await sleep(20);
       running = false;
       port1.close();
       results[name] = {
