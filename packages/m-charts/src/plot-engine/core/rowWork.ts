@@ -70,7 +70,7 @@ export function createFramePace(): () => Promise<void> {
     askedAt = performance.now();
     requestAnimationFrame((time) => {
       const gap = time - lastFrame;
-      if (gap > 3) frameMs = Math.min(gap, frameMs * 1.05);
+      if (lastFrame > 0 && gap > 3) frameMs = Math.min(gap, frameMs * 1.05, MAX_FRAME_MS);
       lastFrame = time;
       askedAt = null;
       onFrame?.();

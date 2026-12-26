@@ -37,6 +37,19 @@ try {
     assert.equal(await isDone(late), true);
   }
 
+  // Work that ends after a single frame says nothing about the time between two.
+  for (let run = 0; run < 200; run += 1) {
+    await createFramePace()();
+    time += 16;
+    nextFrame();
+  }
+  await letFramesPass();
+  time += 20;
+  const afterRuns = letFramesPass();
+  assert.equal(await isDone(afterRuns), false);
+  nextFrame();
+  await afterRuns;
+
   // A hidden page has no frames, which holds up the work only once.
   await letFramesPass();
   time += 50;
