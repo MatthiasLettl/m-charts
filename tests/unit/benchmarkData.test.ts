@@ -10,7 +10,7 @@ import {
 import { loadRows, makeRowChunks } from '../../apps/demo/src/data/loadRows.ts';
 import { getParallelAxes, loadParallelData, openParallelStream } from '../../apps/demo/src/data/parallelData.ts';
 import { CHUNK_ROWS, makeRows } from '../../apps/demo/src/data/rowMaker.ts';
-import { loadScatterColumns, openScatterStream } from '../../apps/demo/src/data/scatterData.ts';
+import { loadLargeScatterColumns, loadScatterColumns, openScatterStream } from '../../apps/demo/src/data/scatterData.ts';
 import { WEBGPU_SERVER_STREAM_COUNT, WEBGPU_SERVER_STREAM_ENDPOINT } from '../../apps/demo/src/data/webgpuServerStreamProtocol.ts';
 
 // The code of the worker runs on this thread, for each worker in a scope of its own.
@@ -47,13 +47,26 @@ const whole = makeRows(benchmarkRowMaker, { columns: COLUMNS, rows: ROWS });
 // Shared memory and copied chunks give the same rows, with room for others at the end.
 for (const isIsolated of [true, false]) {
   setIsolated(isIsolated);
-  const loaded = await loadRows(benchmarkRowMaker, { columns: COLUMNS, rows: ROWS }, signal, 3);
+  const loaded = await loadRows(benchmarkRowMaker, { columns: COLUMNS, rows: ROWS }, signal, { extraRows: 3 });
   for (const key of COLUMNS) {
     assert.equal(loaded[key]!.buffer instanceof SharedArrayBuffer, isIsolated);
     assert.equal(loaded[key]!.length, ROWS + 3);
     assert.deepEqual(loaded[key]!.slice(0, ROWS), whole[key]);
     assert.deepEqual([...loaded[key]!.slice(ROWS)], [0, 0, 0]);
   }
+}
+
+// Compact columns tell the same rows. Here one step of the coarse time holds three of them.
+{
+  const exact = makeRows(benchmarkRowMaker, { columns: ['accepted', 'phase', 'signalSteps', 'timeSteps'], rows: ROWS });
+  const { byteLength, columns, look, spec } = await loadLargeScatterColumns(ROWS, signal, () => undefined);
+  assert.equal(byteLength, ROWS * 5);
+  assert.deepEqual(spec.plots.map(({ yKey }) => yKey), ['signalValue']);
+  assert.deepEqual(columns.y.signalValue, exact.signalSteps);
+  assert.deepEqual(columns.x, Uint16Array.from(exact.timeSteps!, (step) => step / 3));
+  assert.deepEqual(look, Uint8Array.from(exact.phase!, (phase, row) => phase * 2 + exact.accepted![row]!));
+  const { timestampNs } = columns.axisByColumn!;
+  assert.deepEqual([timestampNs!.encodedScaleMs, timestampNs!.domain], [750, { max: Math.floor(exact.timeSteps![ROWS - 1]! / 3), min: 0 }]);
 }
 
 // The chunks of a stream come in order, and somebody may stop reading them.

@@ -35,7 +35,9 @@ const getTimeMs = ({ timestampNs }: BenchmarkRecord, originNs = TIME_ORIGIN_NS) 
 const RECORD_VALUES: Record<BenchmarkColumn, (record: BenchmarkRecord, row: number, originNs: bigint) => number> = {
   accepted: ({ accepted }) => (accepted ? 1 : 0),
   barColor: (record) => (getColor(record) << 8 | 0xff) >>> 0,
+  coarseTime: () => Number.NaN,
   lineColor: (record) => toLineColor(getStyle(record)),
+  look: ({ accepted, phase }) => PHASES.indexOf(phase) * 2 + (accepted ? 1 : 0),
   phase: ({ phase }) => PHASES.indexOf(phase),
   secondaryDrift: ({ secondaryDrift }) => secondaryDrift ?? Number.NaN,
   secondarySignal: ({ secondarySignal }) => secondarySignal ?? Number.NaN,

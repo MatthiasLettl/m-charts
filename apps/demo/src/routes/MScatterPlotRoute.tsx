@@ -24,8 +24,9 @@ import {
   resolveScatterFastSchemaUrls,
   type ScatterFastSchemaUrls,
 } from '../data/fastPlotTableSources.ts';
+import { getCoarseTimeMs } from '../data/benchmarkRows.ts';
 import { describeTables, loadSecondaryRows } from '../data/benchmarkTables.ts';
-import { getScatterSpec, loadScatterColumns, openScatterStream } from '../data/scatterData.ts';
+import { createLargeScatterView, getScatterSpec, loadLargeScatterColumns, loadScatterColumns, openScatterStream } from '../data/scatterData.ts';
 import {
   SCATTER_Y_ATTRIBUTES,
 } from '../data/types.ts';
@@ -64,8 +65,9 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { parseDemoRows, ROWS_PARAM, useRowCheck } from '../state/demoRows.ts';
+import { getLargeSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useRowCheck } from '../state/demoRows.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
+import { LargeScatterFilters } from '../components/LargeScatterFilters.tsx';
 import { describeRouteVariant } from '../state/demoRouteMeta.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type DemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
@@ -225,7 +227,7 @@ declare global {
 }
 
 type DatasetLoadState =
-  | { status: 'loading' }
+  | { status: 'loading'; share?: number }
   | { status: 'error'; message: string }
   | {
       status: 'loaded';
@@ -233,6 +235,8 @@ type DatasetLoadState =
       bufferBuildMetrics: FastScatterBufferBuildMetrics;
       /** Values that only the filters use. */
       clientFields?: DemoClientFields;
+      /** Tells the colors of datasets with compact columns. Those have no other fields. */
+      look?: Uint8Array;
       fetchMs: number;
       loadTimeMs: number;
       parseMs: number;
@@ -534,12 +538,6 @@ export function MScatterPlotRoute() {
     () => parseWebgpuStreamKind(searchParams),
     [searchParams],
   );
-  const xMode = useMemo(
-    () => webgpuStreamKind === null
-      ? parseFastScatterXMode(searchParams)
-      : DEFAULT_FAST_SCATTER_X_MODE,
-    [searchParams, webgpuStreamKind],
-  );
   const fastScatterTheme = useMemo(
     () => getFastScatterTheme(themeMode),
     [themeMode],
@@ -556,23 +554,49 @@ export function MScatterPlotRoute() {
   const mixedTableFixtureUrl = useMemo(() => resolveFastPlotFixtureUrl(searchParams), [searchParams]);
   const schemaFixture = useMemo(() => resolveScatterFastSchemaUrls(searchParams), [searchParams]);
   const hasRowsParam = searchParams.has(ROWS_PARAM);
-  const webgpuPointCount = useMemo(() => parseDemoRows(searchParams), [searchParams]);
+  // Compact columns are for one table on WebGPU, in memory that the page shares with its workers.
+  const largeSizes = useMemo(
+    () => (webgpuStreamKind === null && tableMode === 'single' && requestedRenderer !== 'webgl2' && globalThis.crossOriginIsolated ? getLargeSizes() : []),
+    [requestedRenderer, tableMode, webgpuStreamKind],
+  );
+  const webgpuPointCount = useMemo(() => parseDemoRows(searchParams, undefined, largeSizes), [largeSizes, searchParams]);
+  const isLarge = isLargeSize(webgpuPointCount);
+  const xMode = useMemo(
+    () => webgpuStreamKind === null && !isLarge
+      ? parseFastScatterXMode(searchParams)
+      : DEFAULT_FAST_SCATTER_X_MODE,
+    [isLarge, searchParams, webgpuStreamKind],
+  );
   // How many rows fit depends on the renderer. This is checked apart from
   // loading, so a renderer switch keeps the loaded rows and their client view.
   const capacityRenderer = requestedRenderer === 'auto' ? autoResolvedRenderer ?? expectedRenderer : requestedRenderer;
-  const capacityError = useRowCheck(webgpuStreamKind === null || webgpuStreamKind === 'local' ? webgpuPointCount : null, capacityRenderer);
+  const capacityError = useRowCheck((webgpuStreamKind === null || webgpuStreamKind === 'local') && !isLarge ? webgpuPointCount : null, capacityRenderer);
   // Lives here, not in the chart shell, which unmounts during a capacity check.
   const pointMarkerSourceIndicesRef = useRef<readonly number[]>([]);
   const webgpuDatasetMode = webgpuStreamKind === null ? tableMode : 'stream';
+  const [selectedSourceIndices, setSelectedSourceIndices] = useState<Uint32Array>(() =>
+    createInitialSelectedSourceIndices(searchParams),
+  );
+  const [latestSelectionEvent, setLatestSelectionEvent] =
+    useState<FastScatterSelectionEvent | null>(null);
   useEffect(() => {
     let isActive = true;
     const abortController = new AbortController();
+    /** Large rows and the ones before or after them do not fit into the memory together. */
+    const makeRoom = () => {
+      setDatasetState({ status: 'loading' });
+      setSelectedSourceIndices(EMPTY_SELECTED_SOURCE_INDICES);
+      setLatestSelectionEvent(null);
+    };
     const startedAt = performance.now();
 
     async function loadDataset() {
       try {
         const { signal } = abortController;
-        const loadResult = webgpuStreamKind !== null
+        if (isLarge) makeRoom();
+        const loadResult = isLarge
+          ? await loadLargeScatterDataset(startedAt, webgpuPointCount, signal, (share) => { if (isActive) setDatasetState({ share, status: 'loading' }); })
+          : webgpuStreamKind !== null
           ? await loadWebgpuStreamingDataset(
               startedAt, webgpuPointCount, webgpuStreamKind, signal, tableMode === 'multi', mixedTableFixtureUrl,
             )
@@ -608,8 +632,9 @@ export function MScatterPlotRoute() {
     return () => {
       isActive = false;
       abortController.abort();
+      if (isLarge) makeRoom();
     };
-  }, [hasRowsParam, mixedTableFixtureUrl, schemaFixture, tableMode, webgpuStreamKind, webgpuPointCount]);
+  }, [hasRowsParam, isLarge, mixedTableFixtureUrl, schemaFixture, tableMode, webgpuStreamKind, webgpuPointCount]);
 
   const handleWebgpuStreamProgress = useCallback((
     progress: FastScatterWebgpuLiveStreamProgress | null,
@@ -678,6 +703,12 @@ export function MScatterPlotRoute() {
     });
   }, [clientViewColumns, datasetClientFields]);
   useDisposeClientView(clientView);
+  const look = datasetState.status === 'loaded' ? datasetState.look : undefined;
+  const largeView = useMemo<ClientDataView | null>(
+    () => (look === undefined || clientViewColumns === null ? null : createLargeScatterView(clientViewColumns, look)),
+    [clientViewColumns, look],
+  );
+  useDisposeClientView(largeView);
   const [clientMutationError, setClientMutationError] = useState('');
   const [clientPending, setClientPending] = useState(false);
   const [clientTextQuery, setClientTextQuery] = useState('');
@@ -738,10 +769,10 @@ export function MScatterPlotRoute() {
     () => clientView === null || clientViewState === null ? null : clientView.evaluate(),
     [clientView, clientViewState],
   );
-  const scatterClientViewBinding = useMemo<FastScatterClientViewBinding | undefined>(
-    () => clientView === null ? undefined : { view: clientView },
-    [clientView],
-  );
+  const scatterClientViewBinding = useMemo<FastScatterClientViewBinding | undefined>(() => {
+    const view = clientView ?? largeView;
+    return view === null ? undefined : { view };
+  }, [clientView, largeView]);
   const referenceLineAxisContext = useMemo<ScatterReferenceLineAxisContext>(() => {
     const columns = plottedDataset?.columns;
     const plottedXKey = columns?.xKey ?? null;
@@ -939,11 +970,6 @@ export function MScatterPlotRoute() {
   const renderMetricDetail = useMemo(() => parseRenderMetricDetail(renderMetrics), [
     renderMetrics,
   ]);
-  const [selectedSourceIndices, setSelectedSourceIndices] = useState<Uint32Array>(() =>
-    createInitialSelectedSourceIndices(searchParams),
-  );
-  const [latestSelectionEvent, setLatestSelectionEvent] =
-    useState<FastScatterSelectionEvent | null>(null);
   const [hoverSourceIndex, setHoverSourceIndex] = useState<number | null>(() =>
     createInitialHoverSourceIndex(searchParams),
   );
@@ -998,9 +1024,13 @@ export function MScatterPlotRoute() {
   const xModeRef = useRef<FastScatterXMode>(xMode);
   const viewportHistoryRef = useRef<FastScatterViewport[]>([]);
   const suppressViewportHistoryRef = useRef(false);
-  const selectedState = useMemo<FastScatterSelectionState | null>(() => {
+  const selectedState = useMemo<Pick<FastScatterSelectionState, 'sampleIds' | 'selectedCount'> | null>(() => {
     if (plottedDataset === null) {
       return null;
+    }
+    // A list of the rows could take 4 GB. The event only makes it for those who ask.
+    if (look !== undefined) {
+      return { sampleIds: latestSelectionEvent?.sampleIds?.slice(0, SELECTION_SAMPLE_SIZE) ?? [], selectedCount: latestSelectionEvent?.selectedCount ?? 0 };
     }
 
     return createFastScatterSelectionState(
@@ -1008,10 +1038,10 @@ export function MScatterPlotRoute() {
       selectedSourceIndices,
       { sampleSize: SELECTION_SAMPLE_SIZE },
     );
-  }, [plottedDataset, selectedSourceIndices, streamedDisplayColumns]);
+  }, [latestSelectionEvent, look, plottedDataset, selectedSourceIndices, streamedDisplayColumns]);
   const selectionCallbackPreview = useMemo(
-    () => serializeFastScatterSelectionCallbackPreview(latestSelectionEvent),
-    [latestSelectionEvent],
+    () => serializeFastScatterSelectionCallbackPreview(latestSelectionEvent, look === undefined),
+    [latestSelectionEvent, look],
   );
 
   const writeSearchState = useCallback(
@@ -1371,7 +1401,7 @@ export function MScatterPlotRoute() {
 
   const handleFastSelectionChange = useCallback(
     (selection: FastScatterSelectionEvent) => {
-      setSelectedSourceIndices(selection.sourceIndices);
+      if (!isLarge) setSelectedSourceIndices(selection.sourceIndices);
       setLatestSelectionEvent(selection);
       setSelectionMenu(selection.selectedCount > 0 && selectionAnchor.current !== null
         ? { ...selectionAnchor.current, selection } : null);
@@ -1409,18 +1439,18 @@ export function MScatterPlotRoute() {
             : previous.lassoSelection,
       }));
     },
-    [],
+    [isLarge],
   );
 
   const clearSelectedSourceIndices = useCallback(() => {
     const selection = fastScatterPlotRef.current?.commands.clearSelection();
-    setSelectedSourceIndices(selection?.sourceIndices ?? EMPTY_SELECTED_SOURCE_INDICES);
+    if (!isLarge) setSelectedSourceIndices(selection?.sourceIndices ?? EMPTY_SELECTED_SOURCE_INDICES);
     setLatestSelectionEvent(selection ?? null);
     setRendererMetrics((previous) => ({
       ...previous,
       selectedRecordExport: null,
     }));
-  }, []);
+  }, [isLarge]);
 
   const resetClientView = useCallback(async () => {
     if (clientView === null) return;
@@ -2281,7 +2311,7 @@ export function MScatterPlotRoute() {
                 getChartData={() => ({
                   datasetState,
                   plottedDataset,
-                  selectedSourceIndices: selectedState?.sourceIndices,
+                  selectedSourceIndices: selectedState === null || look !== undefined ? undefined : selectedSourceIndices,
                   clientViewColumns: clientViewColumns ?? undefined,
                   webgpuStreamingDisplayColumns: streamedDisplayColumns,
                 })}
@@ -2750,6 +2780,7 @@ export function MScatterPlotRoute() {
               <div className="scatter-webgpu-dataset-controls">
                 <DatasetControls
                   chart="scatter"
+                  largeSizes={largeSizes}
                   onChange={clearStreamSearchParams}
                   pointCount={webgpuPointCount}
                   renderer={rendererBackend}
@@ -2763,7 +2794,9 @@ export function MScatterPlotRoute() {
                   <summary>{t('Dataset details')}</summary>
                   <div className="control-disclosure-body">
                     <p className="compact-note">
-                      {webgpuStreamKind === null
+                      {isLarge
+                        ? t('One chart with compact columns: two bytes for the time, two for the value and one for the color. Times are rounded to {$minutes :number} minutes.', { minutes: Math.round(getCoarseTimeMs(webgpuPointCount) / 60_000) })
+                        : webgpuStreamKind === null
                         ? t('Primary table size. The multiple-table demo adds a fixed 1,000-record secondary table with shared and secondary-only columns.')
                         : webgpuStreamKind === 'function'
                           ? t('A small Vercel Function sends one genuinely chunked JSON response. The browser decodes records incrementally into typed batches without calling response.json().')
@@ -2821,6 +2854,7 @@ export function MScatterPlotRoute() {
                 </div>
               </dl>
             </section>
+            {largeView !== null && <LargeScatterFilters view={largeView} />}
             <section className="control-section scatter-fast-display-controls">
               <h2>{t('Display')}</h2>
               <div className="scatter-fast-control-stack">
@@ -2945,7 +2979,7 @@ export function MScatterPlotRoute() {
                     <button
                       aria-label={option === 'value' ? t('X values') : t('X index')}
                       className={xMode === option ? 'is-active' : ''}
-                      disabled={plottedDataset === null || webgpuStreamKind !== null}
+                      disabled={plottedDataset === null || webgpuStreamKind !== null || isLarge}
                       key={option}
                       onClick={() => updateXMode(option)}
                       type="button"
@@ -3112,12 +3146,16 @@ export function MScatterPlotRoute() {
                   <button onClick={clearSelectedSourceIndices} type="button">
                     {t('Clear selection')}
                   </button>
-                  <button onClick={handleCopySelectedIds} type="button">
-                    {t('Copy selected IDs')}
-                  </button>
-                  <button onClick={handleDownloadSelectedRecords} type="button">
-                    {t('Download selected records')}
-                  </button>
+                  {look === undefined && (
+                    <>
+                      <button onClick={handleCopySelectedIds} type="button">
+                        {t('Copy selected IDs')}
+                      </button>
+                      <button onClick={handleDownloadSelectedRecords} type="button">
+                        {t('Download selected records')}
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </section>
@@ -3962,6 +4000,24 @@ export function MScatterPlotRoute() {
   );
 }
 
+async function loadLargeScatterDataset(
+  startedAt: number, rows: number, signal: AbortSignal, onProgress: (share: number) => void,
+): Promise<Omit<LoadedDatasetState, 'status'>> {
+  const { byteLength, columns, look, spec } = await loadLargeRows(rows, () => loadLargeScatterColumns(rows, signal, onProgress));
+  const loadTimeMs = performance.now() - startedAt;
+  return {
+    adaptedDataset: { columns, hoverIndex: null, spec },
+    bufferBuildMetrics: { buildMs: 0, byteLength, recordCount: rows, yKeyCount: spec.plots.length },
+    fetchMs: loadTimeMs,
+    loadTimeMs,
+    look,
+    parseMs: 0,
+    sourceFormat: 'generated',
+    sourceUrl: 'generated',
+    tableMetadata: { tableCount: 1, ...describeTables(rows, []) },
+  };
+}
+
 async function loadGeneratedScatterDataset(
   startedAt: number,
   rows: number,
@@ -4679,6 +4735,9 @@ function createFastScatterXAxisOptions(
     });
   }
 
+  // The order by another column takes four more bytes per row.
+  if (isLargeSize(dataset.columns.x.length)) return options;
+
   for (const plot of dataset.spec.plots) {
     if (options.some((option) => option.key === plot.yKey)) {
       continue;
@@ -5152,13 +5211,14 @@ function getChangedScatterStartupOptions(
 }
 
 /** One option set for both renderers. Rows without style columns get the
- * indexed demo palette on WebGPU and WebGL2 alike. */
+ * indexed demo palette on WebGPU and WebGL2 alike. Large tables bring colors of their own. */
 function toRendererPlotOptions(
   options: ScatterPlotOptions,
   packedStyles?: FastScatterWebgpuPackedStyles,
 ): ScatterWebgpuPlotOptions {
   const indexedStyle =
     packedStyles === undefined &&
+    !isLargeSize(options.columns.x.length) &&
     options.columns.color === undefined &&
     options.columns.opacity === undefined &&
     options.columns.rotation === undefined &&
@@ -6228,6 +6288,9 @@ function PlaceholderChartShell({
         <p>
           {t('Preparing the scatter renderer…')}
         </p>
+        {datasetState.status === 'loading' && datasetState.share !== undefined && (
+          <progress aria-label={t('Rows made so far')} className="scatter-fast-placeholder-progress" max={1} value={datasetState.share} />
+        )}
       </div>
     </div>
   );
@@ -7342,6 +7405,7 @@ function formatSelectionPath(
 
 function serializeFastScatterSelectionCallbackPreview(
   selection: FastScatterSelectionEvent | null,
+  listsRows: boolean,
 ): string {
   if (selection === null) {
     return JSON.stringify(
@@ -7382,11 +7446,11 @@ function serializeFastScatterSelectionCallbackPreview(
       })),
       kind: selection.kind,
       selectedCount: selection.selectedCount,
-      sourceIndices: {
+      ...(listsRows ? { sourceIndices: {
         count: selection.sourceIndices.length,
         sample: Array.from(selection.sourceIndices.slice(0, 8)),
         type: 'Uint32Array',
-      },
+      } } : {}),
       tool: selection.tool,
     },
     null,
