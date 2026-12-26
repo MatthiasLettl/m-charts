@@ -8,7 +8,8 @@ import { latToRowUnits, lonToUnits, unitsToLat, unitsToLon } from '../../package
 import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { findOutOfRangeRows } from '../../packages/m-charts/src/m-map/core/outOfRange.ts';
 import { PathDetail } from '../../packages/m-charts/src/m-map/core/pathDetail.ts';
-import { createPathRows, PathLevelBuilder, PathSample, STROKE_START, type PathSource } from '../../packages/m-charts/src/m-map/core/pathRows.ts';
+import { PathLevels, STROKE_START } from '../../packages/m-charts/src/m-map/core/pathLevels.ts';
+import { PathTable } from '../../packages/m-charts/src/m-map/core/pathTable.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
 import type { RowFlags } from '../../packages/m-charts/src/m-map/core/rowFlags.ts';
 import { MapScene, type MapPointPart, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
@@ -268,6 +269,7 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   };
   const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, zoom: 9 } }, data);
   scene.setCamera({ viewport: { center: { x: 10, y: 0 }, zoom: 5 } });
+  scene.finishOrders();
   const part = scene.getFrame(false).parts[0] as MapStrokePart;
   assert.ok(part.count > 1_000_000 && part.count <= 4_000_000, `${part.count}`);
   assert.ok(unitsToLon(part.points.data[(part.count - 1) * 6]!) > 19.99);
@@ -323,6 +325,7 @@ for (const pitch of [0, 80]) {
     ids: [], x: Float64Array.from({ length: total }, (_, row) => row % 2 * 2 - 1), y: { lat: new Float64Array(total).fill(0.5) },
   };
   const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, pitch, zoom: 6 } }, data);
+  scene.finishOrders();
   const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
   let ways = 0;
   for (let index = 1; index < count; index += 1) ways += Number(words[index * 6] !== words[index * 6 - 6]);
@@ -338,6 +341,7 @@ for (const pitch of [0, 80]) {
   };
   const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, pitch, zoom: 6 } }, data);
   scene.update({ selectedRows: Uint32Array.from({ length: total }, (_, row) => row) });
+  scene.finishOrders();
   const { parts } = scene.getFrame(false);
   assert.equal(parts.length % 3, 0);
   // The renderer repeats the same parts for other copies of the world.
@@ -373,8 +377,7 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
     }
     return ways;
   };
-  countWays(false);
-  while (scene.prepareLevel(1000));
+  scene.finishOrders();
   assert.equal(countWays(false), close);
   scene.setCamera(look(13));
   const moving = countWays(true);
@@ -408,6 +411,7 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
     expected += Number(Math.abs(x[row]!) < 4 && Math.abs(lat[row]!) < 4);
   }
   const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, zoom: 6 } }, { ids: [], x, y: { lat } });
+  scene.finishOrders();
   const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
   let ways = 0;
   for (let index = 0; index < count; index += 1) {
@@ -585,7 +589,13 @@ for (const type of ['point', 'line'] as const) {
   assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, shape))], [0]);
 }
 
-// A scale of the paths has the same rows, whether it is prepared at once or in parts.
+function createPathTable(x: Uint32Array, y: Uint32Array, series?: Uint8Array, seriesCount = 1, altitude?: Float64Array): PathTable {
+  const table = new PathTable({ altitude, points: new PointOrder({ count: x.length, valid: null, x, y }), series, seriesCount });
+  table.finish();
+  return table;
+}
+
+// A scale of the paths has the rows that a plain loop finds.
 {
   const rowCount = 40_000;
   const paths = 37;
@@ -600,10 +610,9 @@ for (const type of ['point', 'line'] as const) {
   }
   const hidden = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, () => ~(1 << Math.floor(random() * 32)));
   for (const mask of [undefined, hidden]) for (const connectGaps of [false, true]) {
-    const source: PathSource = {
-      connectGaps, mask, paths: createPathRows(series, paths, rowCount), positions: { count: rowCount, valid: null, x, y } as PathSource['positions'], series,
-    };
-    const sizes = new PathSample(source).countRows(null, 0, 0);
+    const table = createPathTable(x, y, series, paths);
+    const levels = new PathLevels(table, mask, connectGaps);
+    const sizes = levels.getSizes();
     for (const shift of [0, 20, 22, 24]) {
       const expected: number[] = [];
       for (let path = 0; path < paths; path += 1) {
@@ -627,14 +636,13 @@ for (const type of ['point', 'line'] as const) {
           last = row;
         }
       }
-      const whole = new PathLevelBuilder(source, shift).run()!;
+      const whole = new PathLevels(table, mask, connectGaps).get(shift);
       assert.deepEqual([...whole.rows], expected);
-      const builder = new PathLevelBuilder(source, shift);
-      let level = builder.run(4096);
-      for (; level === null; level = builder.run(4096));
-      assert.deepEqual(level, whole);
+      // A coarser scale can come from a finer one.
+      assert.deepEqual(levels.get(shift), whole);
       for (let index = 0; index < whole.count; index += 1) {
         const row = whole.rows[index]! % STROKE_START;
+        assert.ok(whole.x[index] === x[row] && whole.y[index] === y[row]);
         const at = (index >>> 6) * 4;
         assert.ok(whole.blocks[at]! <= x[row]! && whole.blocks[at + 1]! >= x[row]! && whole.blocks[at + 2]! <= y[row]! && whole.blocks[at + 3]! >= y[row]!);
       }
@@ -654,15 +662,12 @@ for (const type of ['point', 'line'] as const) {
     x[row] = px += random2() * 2 ** 18 + 2 ** 13;
     y[row] = py += random2() * 2 ** 18 - 2 ** 13;
   }
-  const source: PathSource = {
-    connectGaps: false, mask: undefined, paths: createPathRows(undefined, 1, rowCount),
-    positions: { count: rowCount, valid: null, x, y } as PathSource['positions'], series: undefined,
-  };
-  const levels = [24, 22, 20, 18, 16, 0].map((shift) => new PathLevelBuilder(source, shift).run()!);
+  const table = createPathTable(x, y);
+  const levels = [24, 22, 20, 18, 16, 0].map((shift) => new PathLevels(table, undefined, false).get(shift));
   const camera = new MapCamera({ viewport: { bearing: 45, center: { x: unitsToLon(x[0]!), y: unitsToLat(y[0]!) }, pitch: 80, zoom: 11 } }, 800, 600);
   const detail = new PathDetail(camera, 1, 1);
   const drawn: number[] = [];
-  assert.ok(detail.visit(levels, source.positions, undefined, { depth: 0, size: 1 }, (row) => drawn.push(row) > 0));
+  assert.ok(detail.visit(levels, undefined, { depth: 0, size: 1 }, (row) => drawn.push(row) > 0));
   assert.deepEqual(drawn, [...new Set(drawn)].sort((left, right) => left - right));
   assert.deepEqual(drawn.slice(0, 50), Array.from({ length: 50 }, (_, row) => row));
   // The last rows are in the same large square.
@@ -671,11 +676,11 @@ for (const type of ['point', 'line'] as const) {
   assert.ok(detail.suits(camera, 1));
   // A sample of a filtered path has only its own rows.
   const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, () => Math.floor(random() * 2 ** 32));
-  const filtered = [26, 24, 22, 20, 18, 0].map((shift) => new PathLevelBuilder({ ...source, mask }, shift).run()!);
+  const filtered = [26, 24, 22, 20, 18, 0].map((shift) => new PathLevels(table, mask, false).get(shift));
   const wide = new PathDetail(camera, 1, 8);
   for (const size of [1, 2, 3, 7]) {
     let last = false;
-    assert.ok(wide.visit(filtered, source.positions, mask, { depth: 0, size }, (row, hasNext) => {
+    assert.ok(wide.visit(filtered, mask, { depth: 0, size }, (row, _x, _y, hasNext) => {
       assert.ok(isActive(row, mask), `row ${row} in a sample of ${size}`);
       last = hasNext;
       return true;

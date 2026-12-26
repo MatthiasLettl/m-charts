@@ -9,9 +9,9 @@ import { isPointInPolygon } from '../../xy-plot/core/selection.js';
 import type { MapCamera } from './camera.js';
 import { hasEnd } from './lookup.js';
 import { getWorldCopies, latToRowUnits, lonToUnits, toAltitude, unitsToLat, unitsToLon, WORLD_UNITS } from './mercator.js';
-import { STROKE_START } from './pathRows.js';
+import { STROKE_START, type PathLevels } from './pathLevels.js';
 import type { LayerData, MapScene } from './scene.js';
-import { BLOCK_ROWS, findBlocks, type Blocks } from './spatialOrder.js';
+import { BLOCK_ROWS, findBlocks, hasPosition, type Blocks } from './spatialOrder.js';
 import { StrokeProjection } from './strokeGeometry.js';
 import { StrokeTrace } from './strokeTrace.js';
 import type { MapColumns, MapPosition, MapRayLayer } from './types.js';
@@ -20,6 +20,10 @@ import { getUnitsInRectangle, type UnitArea } from './viewport.js';
 const GRID_SIZE = 512;
 /** Points per side of an outline that follows the curves of a globe. */
 const CURVE_POINTS = 8;
+/** Blocks of a path that are tested at once. */
+const BATCH_BLOCKS = 128;
+/** Points of a block, with the first one of the next block. */
+const BLOCK_POINTS = BLOCK_ROWS + 1;
 /** An asynchronous selection lets the page work after this time. */
 const SLICE_MS = 8;
 
@@ -44,7 +48,9 @@ interface ShapeTest {
   classify(minX: number, minY: number, maxX: number, maxY: number): number;
   /** Adds the places where the shape can contain a point to the ones to test. */
   addPoint(points: PointBatch, row: number, x: number, y: number, altitude: number): void;
-  hasStroke(state: LayerData, row: number, next: number): boolean;
+  hasStroke(state: LayerData, row: number): boolean;
+  /** The same for the way between two rows of a path. */
+  hasWay(x: number, y: number, altitude: number, endX: number, endY: number, endAltitude: number): boolean;
 }
 
 /** The outline on the ground in degrees. X is above 180 for a shape that crosses the antimeridian. */
@@ -97,16 +103,14 @@ function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionSha
     const test = shape.kind === 'ground' ? createGroundTest(shape.points, columns)
       : (isFlat ? createFlatTest(shape.points, camera, columns) : null) ?? createScreenTest(shape.points, camera, columns, state.altitudeRange);
     if (state.path === undefined) yield* visitMarks(state, test, rows);
-    else yield* visitPath(scene, state, test, rows);
+    else yield* visitPath(state, state.path, test, rows);
   }
   return rows;
 }
 
-function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, only?: (row: number) => boolean): Generator<undefined, void> {
+function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask): Generator<undefined, void> {
   for (state.order.start(); !state.order.isReady; state.order.advance()) yield;
-  const { altitude, order: { length, order, places } } = state;
-  // The rows that a filter hides in a path have no way to another row.
-  const ends = only === undefined ? state.ends : undefined;
+  const { altitude, ends, order: { length, order, places } } = state;
   const points = new PointBatch(test.outline, rows, length);
   const touched = findTouchedBlocks(state.order.getBlocks(ends), test);
   for (let index = 0; index < touched.length; index += 2) {
@@ -116,8 +120,8 @@ function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, only?: (r
     const end = Math.min(length, (block + 1) * BLOCK_ROWS);
     for (let position = block * BLOCK_ROWS; position < end; position += 1) {
       const row = order[position]!;
-      if ((only !== undefined && !only(row)) || (ends !== undefined && !hasEnd(state, row))) continue;
-      if (isInside || (ends !== undefined && test.hasStroke(state, row, -1))) mark(rows, row);
+      if (ends !== undefined && !hasEnd(state, row)) continue;
+      if (isInside || (ends !== undefined && test.hasStroke(state, row))) mark(rows, row);
       else if (ends === undefined) {
         test.addPoint(points, row, (places[position * 2]! - test.originX) | 0, places[position * 2 + 1]! - test.originY, toAltitude(altitude, row));
       }
@@ -126,22 +130,81 @@ function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, only?: (r
   points.test();
 }
 
-function* visitPath(scene: MapScene, state: LayerData, test: ShapeTest, rows: RowMask): Generator<undefined, void> {
-  let level = scene.prepareFullLevel(state);
-  for (; level === null; level = scene.prepareFullLevel(state)) yield;
+/** Every row belongs to the way to the next one. A row that a filter hides has none. */
+function* visitPath({ altitude }: LayerData, path: PathLevels, test: ShapeTest, rows: RowMask): Generator<undefined, void> {
+  const { mask, table } = path;
+  while (!table.advance()) yield;
+  const { blocks, places: { valid, x, y }, rowCount } = table;
+  const points = new PointBatch(test.outline, new Uint32Array(Math.ceil(BATCH_BLOCKS * BLOCK_POINTS / 32)), BATCH_BLOCKS * BLOCK_POINTS);
+  const isInside = (index: number) => (points.rows[index >>> 5]! >>> (index & 31) & 1) === 1;
+  let batch: number[] = [];
+  const testBatch = () => {
+    points.rows.fill(0);
+    batch.forEach((block, at) => {
+      const first = block * BLOCK_ROWS;
+      const count = Math.min(BLOCK_POINTS, rowCount - first);
+      for (let index = 0; index < count; index += 1) {
+        const place = first + index;
+        if (!hasPosition(valid, place)) continue;
+        test.addPoint(
+          points, at * BLOCK_POINTS + index, (x[place]! - test.originX) | 0, y[place]! - test.originY, toAltitude(altitude, table.getRow(place)),
+        );
+      }
+    });
+    points.test();
+    batch.forEach((block, at) => {
+      const first = block * BLOCK_ROWS;
+      const count = Math.min(BLOCK_ROWS, rowCount - first);
+      for (let index = 0; index < count; index += 1) {
+        const [place, next] = [first + index, first + index + 1];
+        if (!hasPosition(valid, place)) continue;
+        const row = table.getRow(place);
+        if (isInside(at * BLOCK_POINTS + index)) mark(rows, row);
+        else if (next < rowCount && !path.hasBridges && !table.isStart(next) && table.isActive(place, mask) && table.isActive(next, mask) &&
+            (isInside(at * BLOCK_POINTS + index + 1) || test.hasWay(
+              x[place]!, y[place]!, toAltitude(altitude, row), x[next]!, y[next]!, toAltitude(altitude, table.getRow(next)),
+            ))) mark(rows, row);
+      }
+    });
+    batch = [];
+  };
+  const touched = findTouchedBlocks(blocks, test);
+  for (let index = 0; index < touched.length; index += 2) {
+    const block = touched[index]!;
+    if (touched[index + 1] !== POLYGON_CELL_INSIDE) {
+      batch.push(block);
+      if (batch.length < BATCH_BLOCKS) continue;
+      testBatch();
+      yield;
+      continue;
+    }
+    if (index % 8192 === 0) yield;
+    const [first, end] = [block * BLOCK_ROWS, Math.min(rowCount, (block + 1) * BLOCK_ROWS)];
+    if (table.order === null && end - first === BLOCK_ROWS) {
+      for (let word = first / 32; word < end / 32; word += 1) rows[word]! |= valid === null ? 0xffff_ffff : valid[word]!;
+    } else for (let place = first; place < end; place += 1) if (hasPosition(valid, place)) mark(rows, table.getRow(place));
+  }
+  testBatch();
+  if (path.hasBridges) yield* visitBridges(altitude, path, test, rows);
+}
+
+/** Ways that go past rows without a position or behind a filter. */
+function* visitBridges(altitude: ArrayLike<number> | undefined, path: PathLevels, test: ShapeTest, rows: RowMask): Generator<undefined, void> {
+  let level = path.advanceTo(0);
+  for (; level === null; level = path.advanceTo(0)) yield;
+  const { count, x, y } = level;
   const touched = findTouchedBlocks(level.blocks, test);
   for (let index = 0; index < touched.length; index += 2) {
-    if (index % 32 === 30) yield;
+    if (index % 256 === 0) yield;
     const block = touched[index]!;
-    const isInside = touched[index + 1] === POLYGON_CELL_INSIDE;
-    const end = Math.min(level.count, (block + 1) * BLOCK_ROWS);
-    for (let position = block * BLOCK_ROWS; position < end; position += 1) {
-      const row = level.rows[position]! & ~STROKE_START;
-      const next = position + 1 < level.count ? level.rows[position + 1]! : STROKE_START;
-      if (isInside || test.hasStroke(state, row, next < STROKE_START ? next : row)) mark(rows, row);
+    const end = Math.min(count - 1, (block + 1) * BLOCK_ROWS);
+    for (let at = block * BLOCK_ROWS; at < end; at += 1) {
+      const next = level.rows[at + 1]!;
+      if (next >= STROKE_START) continue;
+      const row = level.rows[at]! & ~STROKE_START;
+      if (test.hasWay(x[at]!, y[at]!, toAltitude(altitude, row), x[at + 1]!, y[at + 1]!, toAltitude(altitude, next))) mark(rows, row);
     }
   }
-  if (state.path!.mask !== undefined) yield* visitMarks(state, test, rows, (row) => !scene.isRowActive(row));
 }
 
 /** The blocks that the shape touches, each with its class. */
@@ -169,7 +232,7 @@ class PointBatch {
   private readonly x: Float64Array;
   private readonly y: Float64Array;
 
-  constructor(private readonly outline: Outline, private readonly rows: RowMask, maxCount: number) {
+  constructor(private readonly outline: Outline, readonly rows: RowMask, maxCount: number) {
     const size = Math.min(KERNEL_ROWS, maxCount);
     this.found = new Uint32Array(Math.ceil(size / 32));
     this.places = new Uint32Array(size);
@@ -252,19 +315,27 @@ function createUnitTest(outline: readonly Point[], originX: number, originY: num
       }
       return found;
     },
-    hasStroke({ ends, layer, order: { positions } }, row, next) {
+    hasStroke({ ends, layer, order: { positions } }, row) {
       const ax = (positions.x[row]! - originX) | 0;
       const ay = positions.y[row]! - originY;
-      if (ends?.isCurved === true) {
-        trace.setRay(layer as MapRayLayer, columns, row, positions, ends, Infinity);
+      if (ends!.isCurved === true) {
+        trace.setRay(layer as MapRayLayer, columns, row, positions, ends!, Infinity);
         for (let index = 1; index < trace.count; index += 1) {
           if (touches(ax + trace.x[index - 1]!, ay + trace.y[index - 1]!, ax + trace.x[index]!, ay + trace.y[index]!)) return true;
         }
         return false;
       }
-      const bx = ax + (((ends === undefined ? positions.x[next]! : ends.x[row]!) - positions.x[row]!) | 0);
-      const by = (ends === undefined ? positions.y[next]! : ends.y[row]!) - originY;
-      return touches(ax, ay, bx, by);
+      return touches(ax, ay, ax + ((ends!.x[row]! - positions.x[row]!) | 0), ends!.y[row]! - originY);
+    },
+    hasWay(x, y, _altitude, endX, endY) {
+      const ax = (x - originX) | 0;
+      const bx = ax + ((endX - x) | 0);
+      const [ay, by] = [y - originY, endY - originY];
+      for (const shift of strokeShifts) {
+        const place = classifyBox(grid, outline, Math.min(ax, bx) + shift, Math.min(ay, by), Math.max(ax, bx) + shift, Math.max(ay, by));
+        if (place === POLYGON_CELL_INSIDE || (place === POLYGON_CELL_EDGE && touchesOutline(ax + shift, ay, bx + shift, by))) return true;
+      }
+      return false;
     },
     originX,
     originY,
@@ -288,6 +359,12 @@ function createScreenTest(
   const projections = (isGlobe ? [0] : getWorldCopies(minX, maxX, 1)).map((copy) => ({
     projection: new StrokeProjection(camera, columns, copy), shift: copy * WORLD_UNITS,
   }));
+  /** Copies that are far away need no projection. */
+  const isNear = (x: number, endX: number, shift: number): boolean => {
+    const ax = (x - camera.originX) | 0;
+    const bx = ax + ((endX - x) | 0);
+    return isGlobe || (Math.max(ax, bx) + shift >= minX && Math.min(ax, bx) + shift <= maxX);
+  };
   const clip = new Float64Array(4);
   return {
     addPoint(points, row, x, y, altitude) {
@@ -302,14 +379,14 @@ function createScreenTest(
     area,
     // Heights and the curves of a globe can bring everything in the area out of the shape.
     classify: () => POLYGON_CELL_EDGE,
-    hasStroke(state, row, next) {
+    hasStroke(state, row) {
       const { ends, order: { positions } } = state;
-      const ax = (positions.x[row]! - camera.originX) | 0;
-      const bx = ax + (((ends === undefined ? positions.x[next]! : ends.x[row]!) - positions.x[row]!) | 0);
-      return projections.some(({ projection, shift }) =>
-        // Copies that are far away need no projection.
-        (isGlobe || ends?.isCurved === true || (Math.max(ax, bx) + shift >= minX && Math.min(ax, bx) + shift <= maxX)) &&
-        projection.visitPieces(state, row, next, () => touches(projection.ax, projection.ay, projection.bx, projection.by)));
+      return projections.some(({ projection, shift }) => (ends!.isCurved === true || isNear(positions.x[row]!, ends!.x[row]!, shift)) &&
+        projection.visitStroke(state, row, () => touches(projection.ax, projection.ay, projection.bx, projection.by)));
+    },
+    hasWay(x, y, altitude, endX, endY, endAltitude) {
+      return projections.some(({ projection, shift }) => isNear(x, endX, shift) &&
+        projection.visitWay(x, y, altitude, endX, endY, endAltitude, () => touches(projection.ax, projection.ay, projection.bx, projection.by)));
     },
     originX: camera.originX,
     originY: camera.originY,

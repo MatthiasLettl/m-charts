@@ -1,6 +1,6 @@
 import { createRowStyles, type RowStyles } from '../../xy-plot/core/rowStyles.js';
 import { getStylePainting } from '../../xy-plot/core/styleColumns.js';
-import { packPointStyle, packStrokeStyle, PART_ROWS } from './buffers.js';
+import { packPointStyle, packStrokeStyle, PART_ROWS, STROKE_WORDS, type StrokePoints } from './buffers.js';
 import {
   DEFAULT_MAP_POINT_SIZE_CSS_PX, getLayerLook, MAP_SHAPES, type ResolvedMapLayer, type ResolvedMapSpec,
 } from './spec.js';
@@ -119,16 +119,36 @@ export class RowLooks {
     this.writePointStyles(rows, out);
   }
 
-  private writeColors(rows: Uint32Array, out: Uint32Array): void {
+  /** Color and style of the points of strokes. With `isRanked` strokes of later series are in front. */
+  paintStrokes({ count, rows, words }: StrokePoints, isRanked: boolean): void {
+    const { dashes, series, sizes, widths } = this;
+    const styles = Uint32Array.from(widths, (width, path) => packStrokeStyle(width, dashes[path]!, isRanked && series !== undefined ? path : 0));
+    for (let start = 0; start < count; start += PART_ROWS) {
+      const part = rows.subarray(start, Math.min(count, start + PART_ROWS));
+      const out = words.subarray(start * STROKE_WORDS, (start + part.length) * STROKE_WORDS);
+      this.writeColors(part, out, STROKE_WORDS, 2);
+      sizes?.readNumbers(part, partNumbers.subarray(0, part.length));
+      for (let index = 0; index < part.length; index += 1) {
+        const at = index * STROKE_WORDS + 3;
+        // The end of a stroke.
+        if (out[at] === 0) continue;
+        const path = series === undefined ? 0 : series[part[index]!]!;
+        const own = sizes === undefined ? 0 : partNumbers[index]!;
+        out[at] = own > 0 ? packStrokeStyle(own, dashes[path]!, isRanked ? path : 0) : styles[path]!;
+      }
+    }
+  }
+
+  private writeColors(rows: Uint32Array, out: Uint32Array, size = 2, first = 0): void {
     const { channels, colors, ownColors, rowOpacity, series } = this;
     if (channels === undefined && ownColors === undefined && rowOpacity === undefined) {
-      for (let index = 0; index < rows.length; index += 1) out[index * 2] = colors[series === undefined ? 0 : series[rows[index]!]!]!;
+      for (let index = 0; index < rows.length; index += 1) out[index * size + first] = colors[series === undefined ? 0 : series[rows[index]!]!]!;
       return;
     }
     ownColors?.readColors(rows, partColors);
     rowOpacity?.readNumbers(rows, partNumbers.subarray(0, rows.length));
     for (let index = 0; index < rows.length; index += 1) {
-      out[index * 2] = this.mixColor(
+      out[index * size + first] = this.mixColor(
         rows[index]!, ownColors === undefined ? 0 : partColors[index]!, rowOpacity === undefined ? undefined : partNumbers[index]!,
       );
     }
@@ -174,9 +194,5 @@ export class RowLooks {
   getWidth(row: number): number {
     const own = this.sizes?.getNumber(row) ?? 0;
     return own > 0 ? own : this.widths[this.getSeries(row)]!;
-  }
-
-  getStrokeStyle(row: number, rank: number, extraWidth = 0): number {
-    return packStrokeStyle(this.getWidth(row) + extraWidth, extraWidth > 0 ? 0 : this.dashes[this.getSeries(row)]!, rank);
   }
 }
