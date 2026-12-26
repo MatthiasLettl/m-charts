@@ -921,7 +921,7 @@ export function createParallelEngine(
   function applyHoverVisualState(
     state: ParallelFastHoverVisualState,
   ): ParallelWebgl2HoverUpdateMetrics | null {
-    if (disposed || renderer === null || hoverRenderer === null) {
+    if (disposed || renderer === null) {
       return null;
     }
     const resolvedState = {
@@ -952,7 +952,8 @@ export function createParallelEngine(
     hoverState = { ...resolvedState };
     // Both built-in renderers can dim the base canvas without redrawing any rows.
     canvas.style.opacity = resolvedState.dimBackground ? '0.25' : '';
-    const hoverMetrics = sourceChanged
+    // Without its canvas, the lines follow when the graphics card gives it back.
+    const hoverMetrics = sourceChanged && hoverRenderer !== null
       ? setHoverRows(hoverRenderer, resolvedState)
       : {
           baseRedrawMs: null,
@@ -979,7 +980,7 @@ export function createParallelEngine(
         rendererState: 'ready',
       });
     }
-    const hoverDrawMetrics = hoverMetrics.changed ? hoverRenderer.draw() : null;
+    const hoverDrawMetrics = hoverMetrics.changed ? hoverRenderer?.draw() ?? null : null;
     const result = {
       ...hoverMetrics,
       baseRedrawMs,

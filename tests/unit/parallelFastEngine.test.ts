@@ -2449,6 +2449,17 @@ assert.equal(renderers.length, 2);
 assert.deepEqual(renderers[1]!.axisViewports.b, { min: 1.25, max: 2.5 });
 assert.equal(hoverRenderers.length, 2);
 
+// The canvas of the hovered lines can be lost on its own. What happens until it is back still counts.
+plot.commands.setHoverState({ dimBackground: true, sourceIndex: 1, sourceIndices: Uint32Array.of(1) });
+assert.equal(plot.commands.getCanvas().style.opacity, '0.25');
+plot.commands.getHoverCanvas().dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+assert.deepEqual([renderers[1]!.disposed, hoverRenderers[1]!.disposed], [false, true]);
+plot.commands.setHoverState({ dimBackground: false, sourceIndex: 0 });
+assert.equal(plot.commands.getCanvas().style.opacity, '');
+plot.commands.getHoverCanvas().dispatchEvent(new Event('webglcontextrestored'));
+assert.deepEqual(hoverRenderers[2]!.hoverUpdates, [0]);
+plot.commands.setHoverState({ dimBackground: false, sourceIndex: null });
+
 // A new renderer neither commits a brush preview nor ends it.
 plot.commands.commitBrushIntervals({ a: [{ max: 2, min: 1 }] });
 const committedBrush = plot.commands.getStateSnapshot();
@@ -2524,6 +2535,6 @@ plot.use(() => {
   throw new Error('disposed plot should not attach bindings');
 });
 assert.equal(renderers.at(-1)!.draws.length, restoredRendererDrawCount);
-assert.deepEqual(hoverEvents, [1, -1, 1, -1, 1, -1]);
+assert.deepEqual(hoverEvents, [1, -1, 1, -1, 1, -1, 1, 0, -1]);
 
 console.log('parallel-fast engine lifecycle tests passed');
