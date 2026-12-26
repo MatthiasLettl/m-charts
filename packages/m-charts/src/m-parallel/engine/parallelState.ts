@@ -13,6 +13,7 @@ import type {
 export type ParallelFastRenderState = 'idle' | 'rendering' | 'ready' | 'error';
 
 export interface ParallelFastRenderSnapshot {
+  /** `width` and `height` are the pixels of the canvas. When the plot gets another size, they follow with its next picture. */
   canvas: {
     cssHeight: number;
     cssWidth: number;

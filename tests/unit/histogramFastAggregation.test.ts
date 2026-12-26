@@ -432,6 +432,23 @@ assert.deepEqual(
   assert.deepEqual(read(columns, {
     parameterPlanByKey: new Map([...preparedState.parameterPlanByKey].map(([key, plan]) => [key, { ...plan }])),
   }), expected);
+
+  // A copy of a `Buffer` is one, too, and columns can hide from loops over their keys.
+  const bytes = Buffer.from([0, 0, 1, 1]);
+  const hidden: HistogramColumns = { ...columns, valuesByParameter: Object.defineProperty({ category }, 'value', { value: bytes }) };
+  const hiddenState = prepareHistogramAggregationState(hidden, plotSpec);
+  bytes.fill(1);
+  assert.deepEqual(read(hidden, hiddenState), expected.with(0, [[2, 2], [2, 3]]));
+  // Columns can also be getters of a class.
+  class Columns {
+    get activeMask() { return Uint32Array.of(0b0111); }
+    get ids() { return columns.ids; }
+    get valuesByParameter() { return columns.valuesByParameter; }
+  }
+  const { activeMask, ids, valuesByParameter } = new Columns();
+  const plain = { activeMask, ids, valuesByParameter };
+  assert.deepEqual(read(new Columns(), prepareHistogramAggregationState(new Columns(), plotSpec)), read(plain, prepareHistogramAggregationState(plain, plotSpec)));
+  assert.deepEqual(read(new Columns())[1], [[0, 3], [0, 1, 2]]);
 }
 
 // Callers may write to their arrays, also to the ones that a selection returned.

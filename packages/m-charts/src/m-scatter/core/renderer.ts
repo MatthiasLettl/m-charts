@@ -15,7 +15,7 @@ import type { ScatterWasmAggregationDiagnostics } from './wasmAggregation.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { createBubblePreview } from './bubblePreview.js';
 import {
-  BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
+  BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
 } from './bubbleLayer.js';
 import {
   createFastScatterLayout,
@@ -1679,8 +1679,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         return {
           plotId: subplot.plotId,
           radii: getBubbleRadii(maxCount, widthCssPx, heightCssPx, pointSizeScale),
-          // Counts from the app are drawn as they are.
-          source: this.aggregationBackend === 'external' ? subplot
+          source: this.aggregationBackend === 'external' ? getAppBubbles(subplot)
             : getBubbleSource(subplot, viewport.x, viewport.yByPlot[subplot.plotId] ?? viewport.x),
           yKey: subplot.yKey,
         };

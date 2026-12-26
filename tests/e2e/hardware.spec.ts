@@ -128,8 +128,14 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   });
   test(`${renderer} draws the bubbles that an app counted as they are`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
-    const [, share] = await page.evaluate(async ({ images, renderer }) => (await import(images)).drawOwnBubbles(renderer), { images, renderer });
+    const { moved, shares: [, share] } = await page.evaluate(async ({ images, renderer }) => (await import(images)).drawOwnBubbles(renderer), { images, renderer });
     expect(share).toBeGreaterThan(0.0001);
+    expect(moved).toBeGreaterThan(0.0001);
+  });
+  test(`${renderer} draws bubbles that lie exactly on the edge of the view`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    expect(await page.evaluate(async ({ images, renderer }) => (await import(images)).drawEdgeBubble(renderer), { images, renderer }))
+      .toBeGreaterThan(0.0001);
   });
   test(`${renderer} finds selected rows of a heatmap in short steps, and at once for points`, async ({ page }) => {
     test.skip(!hardware);
@@ -139,11 +145,21 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   });
 }
 
-for (const renderer of ['webgl2', 'webgpu'] as const) for (const chart of ['scatter', 'line', 'map', 'histogram', 'parallel'] as const) {
+for (const renderer of ['webgl2', 'webgpu'] as const) for (const chart of ['scatter', 'heatmap', 'line', 'map', 'histogram', 'parallel'] as const) {
   test(`${renderer} ${chart} keeps its picture while its size changes`, async ({ page }) => {
     test.skip(!hardware);
     const result = await page.evaluate(async ({ chart, contracts, renderer }) => (await import(contracts)).resizePlot(chart, renderer), { chart, contracts, renderer });
     expect(result).toEqual({ empty: 0, expected: result.expected, width: result.expected });
+  });
+}
+
+for (const [chart, onlyHover, count] of [
+  ['scatter', false, 1], ['line', false, 1], ['map', false, 1], ['histogram', false, 1], ['parallel', false, 2], ['parallel', true, 1],
+] as const) {
+  test(`${chart} looks the same after it lost its ${onlyHover ? 'hovered lines' : 'contexts'}`, async ({ page }) => {
+    const result = await page.evaluate(async ({ chart, contracts, onlyHover }) =>
+      (await import(contracts)).loseContexts(chart, onlyHover), { chart, contracts, onlyHover });
+    expect(result).toEqual({ count, hovered: onlyHover, isEmpty: false, isSame: true });
   });
 }
 

@@ -56,8 +56,11 @@ export function prepareHistogramAggregationState(
   // A plan stays as it is when the caller writes to the columns afterwards, so it has its own numbers and reads everything now.
   const values = { ...columns.valuesByParameter };
   for (const parameter of plotSpec.parameters) {
-    const column = values[parameter.key];
-    if (!isCategoryParameter(parameter) && ArrayBuffer.isView(column)) values[parameter.key] = column.slice();
+    const column = columns.valuesByParameter[parameter.key];
+    if (column === undefined) continue;
+    // A `Buffer` of Node.js shares its memory with its own `slice`.
+    const isCopied = !isCategoryParameter(parameter) && ArrayBuffer.isView(column);
+    values[parameter.key] = isCopied ? Uint8Array.prototype.slice.call(column) : column;
   }
   const rows = new HistogramRows(values, columns.ids.length);
   const state = prepareHistogramRows(rows, plotSpec);

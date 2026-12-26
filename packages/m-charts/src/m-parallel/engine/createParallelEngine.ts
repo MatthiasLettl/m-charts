@@ -2,6 +2,7 @@ import {
   DisposableStack,
   createEmitter,
   createResizeLifecycle,
+  createWebGlContextLifecycle,
   normalizeBrushNumericRange,
   snapshotBrushModifiers,
   toDisposable,
@@ -123,7 +124,8 @@ export function createParallelEngine(
   }
 
   let disposed = false;
-  let webglContextLost = false;
+  /** The canvases that wait for the graphics card. It gives each one back on its own. */
+  const lostCanvases = new Set<HTMLCanvasElement>();
   let optionsState = normalizeOptions(options);
   let renderer: ParallelFastRendererLike | null = null;
   let hoverRenderer: ParallelFastHoverRendererLike | null = null;
@@ -562,7 +564,7 @@ export function createParallelEngine(
   function createRenderers(): void {
     // Streams can still update buffers and selection during a context loss.
     // Rebuild once with the latest state when WebGL2 is available again.
-    if (disposed || webglContextLost || renderer !== null) {
+    if (disposed || lostCanvases.has(canvas) || renderer !== null) {
       return;
     }
     emitRenderState('rendering');
@@ -578,9 +580,7 @@ export function createParallelEngine(
       !disposed && generation === rendererGeneration;
     const rendererFactory =
       optionsState.rendererFactory ?? dependencies.rendererFactory;
-    const hoverRendererFactory =
-      optionsState.hoverRendererFactory ?? dependencies.hoverRendererFactory;
-    if (rendererFactory === undefined || hoverRendererFactory === undefined) {
+    if (rendererFactory === undefined || getHoverRendererFactory() === undefined) {
       throw new Error('Parallel engine renderer dependencies are missing.');
     }
     renderer = rendererFactory(
@@ -629,11 +629,7 @@ export function createParallelEngine(
     );
     renderer.updateAxisViewports?.(axisViewports);
     renderer.updateBrushIntervals?.(committedBrushIntervals ?? brushIntervals);
-    hoverRenderer = hoverRendererFactory(hoverCanvas, optionsState.buffers, {
-      preserveDrawingBuffer: optionsState.preserveDrawingBuffer,
-      theme: optionsState.theme,
-    });
-    hoverRenderer.updateAxisViewports?.(axisViewports);
+    createHoverRenderer();
 
     const rendererSetupMs = performance.now() - setupStartedAt;
     emitMetrics({
@@ -702,6 +698,25 @@ export function createParallelEngine(
         scheduleVisualUpdate: true,
       });
     }
+  }
+
+  function getHoverRendererFactory() {
+    return optionsState.hoverRendererFactory ?? dependencies.hoverRendererFactory;
+  }
+
+  function createHoverRenderer(): void {
+    if (lostCanvases.has(hoverCanvas)) return;
+    hoverRenderer = getHoverRendererFactory()?.(hoverCanvas, optionsState.buffers, {
+      preserveDrawingBuffer: optionsState.preserveDrawingBuffer,
+      theme: optionsState.theme,
+    }) ?? null;
+    hoverRenderer?.updateAxisViewports?.(axisViewports);
+  }
+
+  function setHoverRows(target: ParallelFastHoverRendererLike, { sourceIndex, sourceIndices }: ParallelFastHoverVisualState) {
+    return sourceIndices !== undefined && target.setHoverSourceIndices !== undefined
+      ? target.setHoverSourceIndices(optionsState.buffers, sourceIndices)
+      : target.setHoverSourceIndex(optionsState.buffers, sourceIndex);
   }
 
   function destroyRenderers(): void {
@@ -938,9 +953,7 @@ export function createParallelEngine(
     // Both built-in renderers can dim the base canvas without redrawing any rows.
     canvas.style.opacity = resolvedState.dimBackground ? '0.25' : '';
     const hoverMetrics = sourceChanged
-      ? resolvedState.sourceIndices !== undefined && hoverRenderer.setHoverSourceIndices !== undefined
-        ? hoverRenderer.setHoverSourceIndices(optionsState.buffers, resolvedState.sourceIndices)
-        : hoverRenderer.setHoverSourceIndex(optionsState.buffers, resolvedState.sourceIndex)
+      ? setHoverRows(hoverRenderer, resolvedState)
       : {
           baseRedrawMs: null,
           changed: false,
@@ -1065,24 +1078,36 @@ export function createParallelEngine(
   ) {
     disposables.add(
       dependencies.attachContextLifecycle(canvas, {
-      onLost(event) {
-        if (disposed) {
-          return;
-        }
-        webglContextLost = true;
-        emitMetrics({ rendererKind: optionsState.rendererKind, rendererState: 'rendering' });
-        emitter.emit('contextlost', { originalEvent: event });
-        emitRenderState('rendering', 'WebGL2 context lost; waiting for restore.');
-        destroyRenderers();
-      },
-      onRestored(event) {
-        if (disposed) {
-          return;
-        }
-        emitter.emit('contextrestored', { originalEvent: event });
-        webglContextLost = false;
-        recreateRenderers();
-      },
+        onLost(event) {
+          if (disposed) return;
+          lostCanvases.add(canvas);
+          emitMetrics({ rendererKind: optionsState.rendererKind, rendererState: 'rendering' });
+          emitter.emit('contextlost', { originalEvent: event });
+          emitRenderState('rendering', 'WebGL2 context lost; waiting for restore.');
+          destroyRenderers();
+        },
+        onRestored(event) {
+          if (disposed) return;
+          lostCanvases.delete(canvas);
+          emitter.emit('contextrestored', { originalEvent: event });
+          recreateRenderers();
+        },
+      }),
+    );
+    disposables.add(
+      createWebGlContextLifecycle(hoverCanvas, {
+        onLost() {
+          lostCanvases.add(hoverCanvas);
+          hoverRenderer?.dispose();
+          hoverRenderer = null;
+        },
+        onRestored() {
+          lostCanvases.delete(hoverCanvas);
+          if (disposed || renderer === null) return;
+          createHoverRenderer();
+          if (hoverRenderer !== null) setHoverRows(hoverRenderer, hoverState);
+          scheduleRender();
+        },
       }),
     );
   }

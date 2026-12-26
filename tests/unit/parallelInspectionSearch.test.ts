@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/brushSelection.ts';
 import { createParallelFastBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import {
   inspectParallelColumns,
@@ -67,5 +68,17 @@ assert.ok(found > 200, `most places have rows (${found})`);
   const near = await read(0);
   assert.ok(near.filter(({ length }) => length > 5).length > 8);
   assert.deepEqual(await read(9_000_000_000_000_000), near);
+}
+
+// An axis with a single value that a 32-bit float does not have.
+{
+  const time = 1_750_000_000_000;
+  const buffers = createParallelFastBuffers({
+    axisOrder: ['time', 'x'], ids: ['a', 'b'], valuesByAxis: { time: Float64Array.of(time, time), x: Float64Array.of(0, 1) },
+  }, { rawStorage: 'float32' });
+  assert.equal(buffers.rawValuesByAxis.time![0], time);
+  assert.ok(buffers.rawValuesByAxis.x instanceof Float32Array);
+  assert.equal(selectParallelRecordIdsByBrushes(buffers, { time: { max: time + 1, min: time - 1 } }).selectedCount, 2);
+  assert.ok(await inspectParallelColumns(buffers, { ...size, axisPosition: 0, normalizedValue: 0.5 }, {}, () => true));
 }
 console.log('parallel inspection search tests passed');

@@ -519,11 +519,15 @@ export async function drawOwnBubbles(renderer: 'webgl2' | 'webgpu') {
   const columns = { ids: ['', ''], x: Float64Array.of(0.5, 1.01), y: { a: Float64Array.of(0.5, 0.5) } };
   const shares: number[] = [];
   let empty: Uint8Array | null = null;
+  let moved = 0;
   for (const max of [0.9, 2]) {
+    const aggregation = buildFastScatterBubbleAggregation(columns, {
+      mode: 'bubble', subplots: [{ plotHeightPx: 100, plotId: 'a', plotWidthPx: 100, yKey: 'a', yRange: range(0, 1) }], xRange: range(0, max),
+    });
+    // Apps can keep more in their bubbles than the library knows.
+    Object.assign(aggregation.subplots[0]!, { xSpan: 1 });
     const plot = await createScatterPlot(host, {
-      aggregation: buildFastScatterBubbleAggregation(columns, {
-        mode: 'bubble', subplots: [{ plotHeightPx: 100, plotId: 'a', plotWidthPx: 100, yKey: 'a', yRange: range(0, 1) }], xRange: range(0, max),
-      }),
+      aggregation,
       axisMode: 'xy', columns, mode: 'pan', pointSizeScale: 4, renderer, visualizationMode: 'bubble',
       spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport: { x: range(0, 1), yByPlot: { a: range(0, 1) } },
     } as unknown as Parameters<typeof createScatterPlot>[1]);
@@ -532,9 +536,30 @@ export async function drawOwnBubbles(renderer: 'webgl2' | 'webgpu') {
     const picture = await readScreen();
     empty ??= picture;
     shares.push(compare(empty, picture).share);
+    // The same arrays with other bubbles, passed again.
+    aggregation.subplots[0]!.centerX.fill(0.25);
+    plot.update({ aggregation: { ...aggregation } } as Parameters<typeof plot.update>[0]);
+    await wait(300);
+    moved = compare(picture, await readScreen()).share;
     plot.dispose();
   }
-  return shares;
+  return { moved, shares };
+}
+
+/** A bubble at the right edge of a view whose middle and width do not add up to that edge again. How much of the picture it is. */
+export async function drawEdgeBubble(renderer: 'webgl2' | 'webgpu') {
+  const pictures: Uint8Array[] = [];
+  for (const x of [Float64Array.of(1, 1.3, 1.6), Float64Array.of(1, 1.35, 1.6)]) {
+    const plot = await createScatterPlot(host, {
+      axisMode: 'xy', columns: { ids: ['', '', ''], x, y: { a: Float64Array.of(0.5, 0.2, 0.8) } }, mode: 'pan', pointSizeScale: 4, renderer, visualizationMode: 'bubble',
+      spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport: { x: { max: 1.3, min: 1 }, yByPlot: { a: range(0, 1) } },
+    } as Parameters<typeof createScatterPlot>[1]);
+    await (plot as { ready?: Promise<void> }).ready;
+    await wait(300);
+    pictures.push(await readScreen());
+    plot.dispose();
+  }
+  return compare(pictures[0]!, pictures[1]!).share;
 }
 
 /** Selects by IDs of the app in a heatmap, which must not look for all rows at once, and shows the points right away. */

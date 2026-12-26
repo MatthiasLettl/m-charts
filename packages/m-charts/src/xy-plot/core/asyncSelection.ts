@@ -76,7 +76,7 @@ export async function selectRows(
     const result = await selectOnGpu!(request);
     if (!isCurrent()) return null;
     if (result !== null) {
-      const test = createRowTest({ ...columns, activeMask: undefined }, y, shape, false);
+      const test = createRowTest({ x: columns.x, xOrder: columns.xOrder }, y, shape, false);
       const rows = result.inside;
       const uncertain = rowMaskToIndices(result.uncertain);
       const finished = await runInSlices(0, uncertain.length, SLICE_MS, isCurrent, (from, to) => {

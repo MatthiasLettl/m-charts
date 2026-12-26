@@ -95,6 +95,8 @@ from 8 to 55. All numbers are in the
 - Charts were empty while their size changed, such as when someone drags the edge of a window or a
   panel. Scatter plots, lines and parallel coordinates now keep their canvas as it is until they draw
   the next picture, which is one frame later.
+- With WebGL2, histograms and parallel coordinates stayed empty after the graphics card had started
+  again, for example after a crash of its driver. Now they draw their picture again like all others.
 - Scatter plots with WebGL2 ignored `rotationRadians`. Only `rotation` turned their marks.
 - Scatter streams that paused while the GPU was busy did not show their last rows until the next change.
 - Streams of parallel coordinates drew all values of an axis as 0 when its batches came as

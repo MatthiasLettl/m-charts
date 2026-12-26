@@ -122,16 +122,17 @@ export function buildHistogramAggregation(
   columns: HistogramColumns,
   request: HistogramAggregationRequest,
 ): HistogramAggregationSet {
+  const { activeMask, color, colorFormat, ids, sourceIndex, valuesByParameter } = columns;
+  const { binSizes, hoverSourceIndex, includeMembership, plotSpec, preparedState, selectedSourceIndices: selected, viewport } = request;
   // Callers may write to their arrays between two calls, so only the numbers of a prepared state are known already.
-  const rows = new HistogramRows(columns.valuesByParameter, columns.ids.length, getPreparedNumbers(request.preparedState));
-  const selected = request.selectedSourceIndices;
+  const rows = new HistogramRows(valuesByParameter, ids.length, getPreparedNumbers(preparedState));
   // New arrays, as the rows of a mask or a selection are known by their array.
-  const result = buildHistogramBins({ ...columns, activeMask: columns.activeMask?.slice() }, {
-    ...request,
-    ...(selected instanceof Uint32Array && { selectedSourceIndices: selected.slice() }),
+  const result = buildHistogramBins({ activeMask: activeMask?.slice(), color, colorFormat, ids, sourceIndex, valuesByParameter }, {
+    hoverSourceIndex, includeMembership, plotSpec, preparedState,
+    selectedSourceIndices: selected instanceof Uint32Array ? selected.slice() : selected, viewport,
   }, {
     // Preserve the parameter-wide defaults of the original WebGL2 helper.
-    binSizes: createBinSizeLookup(request.binSizes, true),
+    binSizes: createBinSizeLookup(binSizes, true),
     cache: new Map(),
     isWasm: false,
     rows,

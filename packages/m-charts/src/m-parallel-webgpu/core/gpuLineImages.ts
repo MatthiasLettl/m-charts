@@ -265,7 +265,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     // The canvas can be smaller than these pictures until the next draw. A rectangle outside of it would also
     // throw away the counts that are submitted together with this pass.
     const visible = pictures.filter(({ area, images }) =>
-      area.right > area.left && area.right <= target.width && images.some((image) => image !== null));
+      area.right > area.left && area.left < target.width && images.some((image) => image !== null));
     this.reserve(visible.length * 256);
     const uniforms = visible.map(({ area, images }) => {
       const data = new ArrayBuffer(144);
@@ -291,7 +291,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       const pipeline = this.pipelines.render('composite', 1, this.format);
       pass.setPipeline(pipeline);
       visible.forEach(({ area, images }, index) => {
-        pass.setScissorRect(area.left, 0, area.right - area.left, height);
+        pass.setScissorRect(area.left, 0, Math.min(area.right, target.width) - area.left, height);
         pass.setBindGroup(0, this.bind(pipeline, [
           { buffer: this.arena, offset: uniforms[index]!, size: 144 },
           ...Array.from({ length: LINE_LAYERS }, (_, layer) => images[layer]?.view ?? this.empty.createView()),

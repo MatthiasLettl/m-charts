@@ -148,7 +148,7 @@ interface RowTest {
  * reads all X values once, unless their order is known, for a shorter range.
  */
 export function createRowTest(
-  columns: SelectionColumns,
+  columns: Pick<SelectionColumns, 'activeMask' | 'x' | 'xOrder'>,
   y: XyColumns['x'],
   shape: RowShape,
   checkOrder = true,
@@ -215,7 +215,7 @@ export function createRowSearch(
   // The display order of such a column leaves out single rows.
   const isIndirect = (x as { generatedOverlapIndex?: boolean }).generatedOverlapIndex === true;
   if (isIndirect || (order !== undefined && endIndex - startIndex < x.length * MIN_SCAN_SHARE)) {
-    const test = createRowTest({ ...columns, activeMask: undefined }, y, shape, checkOrder);
+    const test = createRowTest({ x: columns.x, xOrder: columns.xOrder }, y, shape, checkOrder);
     return {
       end: endIndex,
       getCandidateCount: () => test.candidateCount,

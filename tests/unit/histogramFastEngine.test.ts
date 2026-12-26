@@ -703,6 +703,8 @@ assert.equal(renderers[0]?.disposed, true);
 plot.canvas.dispatchEvent(new Event('webglcontextrestored'));
 assert.equal(renderers.length, 2);
 assert.deepEqual(contextEvents, ['lost', 'restored']);
+// The restored canvas is empty and needs a picture.
+assert.equal(renderers[1]?.renders.length, 1);
 
 const overlayEventsBeforeDispose = overlayEvents.length;
 const requestEventsBeforeDispose = requestEvents.length;
@@ -732,8 +734,8 @@ plot.commands.requestViewportUndo();
 plot.use(() => {
   throw new Error('disposed plot should not attach bindings');
 });
-assert.equal(renderers[1]?.renders.length, 0);
-assert.equal(renderers[1]?.updates.length, 0);
+assert.equal(renderers[1]?.renders.length, 1);
+assert.equal(renderers[1]?.updates.length, 1);
 assert.equal(overlayEvents.length, overlayEventsBeforeDispose);
 assert.equal(requestEvents.length, requestEventsBeforeDispose);
 assert.equal(cursorEvents.length, 1);

@@ -16,8 +16,8 @@ export function buildFastScatterWebgpuBubbleAggregation(
 
 /** Places and counts do not need the colors, so others than those of a chart are no error here. */
 function withReadableColors(columns: BubbleColumns): BubbleColumns {
-  const { color, colorFormat } = columns;
-  const isReadable = color instanceof Uint32Array ? colorFormat === 'rgba32'
-    : ArrayBuffer.isView(color) && (colorFormat === undefined || colorFormat === 'rgba8');
-  return isReadable ? columns : { ...columns, color: undefined };
+  const { activeMask, color, colorFormat, sourceIndex, x, xOrder, y } = columns;
+  const isReadable = color === undefined || (color instanceof Uint32Array ? colorFormat === 'rgba32'
+    : color instanceof Uint8Array && (colorFormat === undefined || colorFormat === 'rgba8'));
+  return isReadable ? columns : { activeMask, sourceIndex, x, xOrder, y };
 }

@@ -67,6 +67,16 @@ export function* canCullOnGpu(
 }
 
 /**
+ * Bubbles that the app has counted, drawn as they are. A new object every time,
+ * as the app can write other bubbles into the same arrays and pass them again.
+ */
+export function getAppBubbles(
+  { aggregateCount, centerX, centerY, counts, hovered, selectedCounts }: FastScatterBubbleSubplotAggregation,
+): BubbleSource {
+  return { aggregateCount, centerX, centerY, counts, hovered, selectedCounts };
+}
+
+/**
  * The bubbles to draw for a view. As long as possible the same ones for every
  * view, so that they stay on the GPU and zooming only changes where they are.
  */

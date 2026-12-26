@@ -205,9 +205,24 @@ for (const length of [0, 1, 40, 20_000]) {
   for (const [color, colorFormat, expected] of [
     [Uint32Array.of(5, 6), undefined, 0xffff_ffff], [Uint32Array.of(5, 6), 'rgba32', 5], [Uint32Array.of(5, 6), 'hex', 0xffff_ffff],
     [Uint8Array.of(0, 0, 0, 7), 'hex', 0xffff_ffff], [Uint8Array.of(0, 0, 0, 7), undefined, 7], [['red'], undefined, 0xffff_ffff], [null, undefined, 0xffff_ffff],
+    [BigUint64Array.of(1n, 2n), undefined, 0xffff_ffff],
   ] as const) {
     const subplot = count({ color, colorFormat });
     assert.deepEqual([...subplot.representativeColor, ...subplot.counts], [expected, 2]);
+  }
+  // Columns can also be getters of a class.
+  class Columns {
+    constructor(readonly color?: unknown) {}
+    get activeMask() { return Uint32Array.of(0b10); }
+    get ids() { return []; }
+    get x() { return columns.x; }
+    get y() { return columns.y; }
+  }
+  for (const input of [new Columns(), new Columns(['red'])]) {
+    const [subplot] = buildFastScatterWebgpuBubbleAggregation(input as FastScatterPointColumns, {
+      mode: 'bubble', subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: view }], xRange: view,
+    }).subplots;
+    assert.deepEqual([...subplot!.counts], [1]);
   }
 }
 

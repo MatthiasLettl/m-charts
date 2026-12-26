@@ -85,10 +85,17 @@ export async function startup(chart: keyof typeof plots, renderer?: PlotRenderer
 }
 
 /** Whether a canvas loses its picture in a frame that does not draw it again, while the size of the plot changes. */
-export async function resizePlot(chart: keyof typeof plots, renderer: ResolvedPlotRenderer) {
-  const plot = await plots[chart]({ renderer });
+export async function resizePlot(chart: keyof typeof plots | 'heatmap', renderer: ResolvedPlotRenderer) {
+  const isHeatmap = chart === 'heatmap';
+  const createHeatmap = (rows: number) => {
+    const values = Float32Array.from({ length: rows }, (_, row) => row * 0.618 % 1);
+    return { ...scatter, columns: { ids: { length: rows } as unknown as string[], x: values, y: { y: values } }, visualizationMode: 'heatmap' as const };
+  };
+  const plot = isHeatmap ? await createScatterPlot(host, { renderer, ...createHeatmap(1_000) }) : await plots[chart]({ renderer });
   await plot.ready;
   await new Promise((resolve) => setTimeout(resolve, 300));
+  // Counting this many rows takes several frames.
+  if (isHeatmap) (plot as { update(options: object): void }).update(createHeatmap(8_000_000));
   const canvas = host.querySelector('canvas')!;
   let draws = 0;
   const methods = renderer === 'webgpu' ? [[GPUQueue.prototype, 'submit']] as const
@@ -117,6 +124,29 @@ export async function resizePlot(chart: keyof typeof plots, renderer: ResolvedPl
   plot.dispose();
   host.style.cssText = cssText;
   return result;
+}
+
+/** Loses the WebGL2 contexts of a plot, like when the graphics card starts again. Whether it looks the same afterwards. */
+export async function loseContexts(chart: keyof typeof plots, onlyHover = false) {
+  const { capture } = window as unknown as { capture(): Promise<string> };
+  const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+  const empty = await capture();
+  const plot = await plots[chart]({ renderer: 'webgl2' });
+  await plot.ready;
+  await wait(300);
+  const idle = await capture();
+  if (onlyHover) (plot as Awaited<ReturnType<typeof plots.parallel>>).commands.setHoverState({ dimBackground: false, sourceIndex: 1 });
+  await wait(100);
+  const before = await capture();
+  const contexts = Array.from(host.querySelectorAll('canvas')).slice(onlyHover ? 1 : 0).flatMap((canvas) => canvas.getContext('webgl2') ?? []);
+  const extensions = contexts.map((context) => context.getExtension('WEBGL_lose_context')!);
+  extensions.forEach((extension) => extension.loseContext());
+  await wait(100);
+  extensions.forEach((extension) => extension.restoreContext());
+  await wait(500);
+  const after = await capture();
+  plot.dispose();
+  return { count: contexts.length, hovered: idle !== before, isEmpty: before === empty, isSame: after === before };
 }
 
 export async function exerciseParallel(

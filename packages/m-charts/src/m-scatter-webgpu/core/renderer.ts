@@ -68,7 +68,7 @@ import { getVisibleRows } from '../../m-scatter/core/visibleRows.js';
 import { createSelectionBits, createSelectionBitsInSteps, type SelectionBits } from '../../m-scatter/core/selectionBits.js';
 import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
 import {
-  BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
+  BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
 } from '../../m-scatter/core/bubbleLayer.js';
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-scatter/core/bubbles.js';
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
@@ -376,6 +376,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private widthCssPx = 0;
   /** The size that the canvas gets with the next picture. */
   private canvasSize = { height: 0, width: 0 };
+  private hasPicture = false;
   private clientViewEvaluation: FastScatterClientViewEvaluation | null;
   private clientViewUploadBytes = 0;
   private totalSourceUploadBytes = 0;
@@ -777,7 +778,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       : 0;
     this.canvasSize = { height, width };
     // A canvas that changes its size is empty, so it keeps its picture until the next one.
-    if (width === 0 || height === 0 || this.cacheSnapshot === null) this.sizeCanvas();
+    if (width === 0 || height === 0 || !this.hasPicture) this.sizeCanvas();
     this.cancelExactFrame();
     this.cacheReady = false;
     this.aggregateDirty = true;
@@ -1276,7 +1277,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         ? createSelectionBitsInSteps(sourceIndices, x.length, undefined, undefined, gpu.pointCapacity)
         : this.aggregationProvider.findSelectedRows(sourceIndices, columns);
       selection = this.selectionRun.start(work, (found) => {
-        if (this.gpu === gpu) this.showSelection(found, startedAt);
+        if (this.gpu !== gpu) return;
+        this.showSelection(found, startedAt);
+        this.exactRequested = true;
+        this.scheduleDraw();
       });
     }
     if (selection !== null) this.showSelection(selection, startedAt);
@@ -2075,8 +2079,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.aggregatePlots = aggregation.subplots.map((subplot, index) => {
         const rect = plotRects[index];
         const radii = getBubbleRadii(maxCount, rect?.widthCssPx ?? 1, rect?.heightCssPx ?? 1, scale);
-        // Counts from the app are drawn as they are.
-        const source: BubbleSource = this.aggregationBackend === 'external' ? subplot
+        const source: BubbleSource = this.aggregationBackend === 'external' ? getAppBubbles(subplot)
           : getBubbleSource(subplot, viewport.x, viewport.yByPlot[subplot.plotId] ?? viewport.x);
         let instances = previous.find((plot) => plot.instances.source === source)?.instances;
         if (instances === undefined) {
@@ -2292,6 +2295,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   ): number {
     const canvas = this.canvasSize;
     this.sizeCanvas();
+    this.hasPicture = true;
     const pass = encoder.beginRenderPass({
       colorAttachments: [{
         clearValue: toGpuColor(theme.backgroundColor),
@@ -3754,9 +3758,9 @@ function getImageShare(range: FastScatterRange, image: FastScatterRange, imageSi
 }
 
 function expandRange(range: FastScatterRange, scale: number): FastScatterRange {
-  const center = (range.min + range.max) / 2;
-  const halfSpan = ((range.max - range.min) * Math.max(1, scale)) / 2;
-  return { max: center + halfSpan, min: center - halfSpan };
+  // From the ends and not from the middle, so that the same range stays exactly the same.
+  const margin = (range.max - range.min) * Math.max(0, scale - 1) / 2;
+  return { max: range.max + margin, min: range.min - margin };
 }
 
 function areViewportsEqual(

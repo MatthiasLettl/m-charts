@@ -300,6 +300,8 @@ export function createHistogramEngine(
           emitter.emit('contextrestored', { originalEvent: event });
           try {
             createRenderer();
+            // The new canvas is empty.
+            resizeRenderer();
           } catch (error) {
             handleSetupError(
               error,
