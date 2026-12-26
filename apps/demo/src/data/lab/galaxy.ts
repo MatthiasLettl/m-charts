@@ -53,13 +53,17 @@ function createPalette(isDark: boolean): Uint32Array {
 /** Clouds of dust: smooth values from 0 to 1 that change over the given distance. */
 function createClouds(random: () => number): (x: number, y: number) => number {
   const grid = Float32Array.from({ length: 128 * 128 }, random);
-  const read = (x: number, y: number) => grid[(y & 127) << 7 | x & 127]!;
+  // This runs a few times for each of millions of stars, so it makes no arrays.
   const layer = (x: number, y: number) => {
     const [left, top] = [Math.floor(x), Math.floor(y)];
-    const [u, v] = [x - left, y - top].map((share) => share * share * (3 - 2 * share)) as [number, number];
-    const above = read(left, top) * (1 - u) + read(left + 1, top) * u;
-    const below = read(left, top + 1) * (1 - u) + read(left + 1, top + 1) * u;
-    return above * (1 - v) + below * v;
+    const u = x - left;
+    const v = y - top;
+    const right = u * u * (3 - 2 * u);
+    const lower = v * v * (3 - 2 * v);
+    const [column, next, row, below] = [left & 127, left + 1 & 127, (top & 127) << 7, (top + 1 & 127) << 7];
+    const high = grid[row | column]! * (1 - right) + grid[row | next]! * right;
+    const low = grid[below | column]! * (1 - right) + grid[below | next]! * right;
+    return high * (1 - lower) + low * lower;
   };
   return (x, y) => 0.5 * layer(x * 9, y * 9) + 0.3 * layer(x * 23 + 40, y * 23) + 0.2 * layer(x * 61, y * 61 + 70);
 }
