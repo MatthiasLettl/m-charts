@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { createScatterClientDataView } from '@matthiaslettl/m-charts';
 
 import { earthMaker, travel } from '../../apps/demo/src/data/lab/earth.ts';
-import { createFlock, FLIGHTS } from '../../apps/demo/src/data/lab/flock.ts';
+import { brakeTurn, FLIGHTS, type Flock, flyMaker, isResting, launchMaker, pointMaker, startTurn } from '../../apps/demo/src/data/lab/flock.ts';
 import { createStarPalette, KELVIN, SECRET, SECRET_STARS, starColorMaker, starMaker } from '../../apps/demo/src/data/lab/galaxy.ts';
 import { FIRST_STRANGE, getHabit, homeMaker, KILOWATTS } from '../../apps/demo/src/data/lab/homes.ts';
 import { LAND_COLUMNS, readLand } from '../../apps/demo/src/data/lab/land.ts';
-import { breakLines, placeLetters } from '../../apps/demo/src/data/lab/letters.ts';
+import { breakLines, letterMaker } from '../../apps/demo/src/data/lab/letters.ts';
 import { createRandom } from '../../apps/demo/src/data/lab/random.ts';
 import { createRangeMask, findRow, RIDE_DOMAINS, wallRideMaker } from '../../apps/demo/src/data/lab/rides.ts';
 import { createStarCounter, describeRule, kelvinCounter, type Rule, TRIANGLE } from '../../apps/demo/src/data/lab/rules.ts';
@@ -104,14 +104,12 @@ for (const [start, end] of [[0, 0], [0, 100], [3, 4], [31, 33], [32, 64], [5, 99
 }
 
 // Letters: two bars of ink. Points stay in them, from left to right, and touch both ends.
-const alpha = new Uint8Array(40 * 10);
-for (let row = 2; row < 8; row += 1) for (const column of [4, 5, 34, 35]) alpha[row * 40 + column] = 255;
-const places = placeLetters({ alpha, height: 10, width: 40 }, 4000, { height: 1, width: 4 })!;
+const cells = Uint32Array.from([4, 5, 34, 35].flatMap((column) => [2, 3, 4, 5, 6, 7].map((row) => column * 10 + row)));
+const places = makeRows(letterMaker, { count: 4000, ink: { cells, height: 10 }, size: { height: 1, width: 4 } });
 const clean = Array.from(places.x).filter((_, point) => Math.abs(places.y[point]!) <= 0.5);
 const [left, right] = range(clean);
 assert.ok(left > -2.4 && left < -1.9 && right > 1.9 && right < 2.4, `${left} to ${right}`);
 assert.ok(clean.filter((x) => Math.abs(x) < 1.5).length < 0.01 * clean.length);
-assert.equal(placeLetters({ alpha: new Uint8Array(400), height: 10, width: 40 }, 10, { height: 1, width: 4 }), null);
 assert.deepEqual(breakLines('  one   two ', 1), ['one two']);
 assert.deepEqual(breakLines('Millionen Punkte', 2), ['Millionen', 'Punkte']);
 assert.deepEqual(breakLines('one', 3), ['one']);
@@ -122,17 +120,28 @@ assert.equal(breakLines('a bb ccc dddd eeeee', 3).join(' '), 'a bb ccc dddd eeee
 const random = createRandom(1);
 const from = { x: Float32Array.from({ length: 200 }, () => random()), y: Float32Array.from({ length: 200 }, () => random()) };
 const to = { x: from.x.map((x) => 1 - x), y: from.y.map((y) => -y) };
+const { color: pointColors, pace } = makeRows(pointMaker, { count: 200, stops: [[255, 0, 0], [0, 0, 255]] });
+assert.equal(pointColors[0], 0xff00_00d7);
+assert.ok(pointColors[199]! >>> 24 < 5);
 for (const flight of FLIGHTS) {
-  const flock = createFlock(from);
-  flock.send(to, flight);
+  let flock: Flock = makeRows(launchMaker, { flight: null, from: null, seed: 1, to: from });
+  assert.deepEqual([flock.x, flock.y], [from.x, from.y]);
+  assert.ok(isResting(flock));
+  if (flight !== 'swirl') flock = makeRows(launchMaker, { flight, from: flock, seed: 1, to });
+  let turn = startTurn(flight);
   let steps = 0;
-  while (flock.step(null)) assert.ok((steps += 1) < 1500, `${flight} never rests`);
-  const now = flock.getPlaces();
-  assert.ok(now.x.every((x, point) => Math.hypot(x - to.x[point]!, now.y[point]! - to.y[point]!) < 0.05), flight);
+  let spare: Flock | undefined;
+  do {
+    assert.ok((steps += 3) < 1500, `${flight} never rests`);
+    // Three steps at once, into the memory of the step before.
+    [flock, spare] = [makeRows(flyMaker, { from: flock, pace, pointer: null, steps: 3, to, turn }, spare), flock];
+    turn = brakeTurn(turn, 3);
+  } while (!isResting(flock));
+  assert.ok(flock.x.every((x, point) => Math.hypot(x - to.x[point]!, flock.y[point]! - to.y[point]!) < 0.05), flight);
   // The pointer pushes its neighbors away.
   const pointer = { x: to.x[0]! + 0.01, y: to.y[0]! };
-  for (let step = 0; step < 60; step += 1) flock.step(pointer);
-  assert.ok(Math.hypot(flock.getPlaces().x[0]! - pointer.x, flock.getPlaces().y[0]! - pointer.y) > 0.03);
+  for (let step = 0; step < 60; step += 1) flock = makeRows(flyMaker, { from: flock, pace, pointer, steps: 1, to, turn: 0 });
+  assert.ok(Math.hypot(flock.x[0]! - pointer.x, flock.y[0]! - pointer.y) > 0.03);
 }
 
 // Even the strongest quakes stay on the chart, for as long as it runs.

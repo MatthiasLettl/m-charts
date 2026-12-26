@@ -144,4 +144,4 @@ export async function loadRows<Request, Columns>(
 /** Rows that follow from columns that the page already has. Without shared memory the page makes them itself, as copies would take longer. */
 export const deriveRows = async <Request, Columns>(
   maker: RowMaker<Request, Columns>, request: Request, signal: AbortSignal, spare?: Columns,
-): Promise<Columns> => (globalThis.crossOriginIsolated ? loadRows(maker, request, signal, { spare }) : makeRows(maker, request));
+): Promise<Columns> => (globalThis.crossOriginIsolated ? loadRows(maker, request, signal, { spare }) : makeRows(maker, request, spare));

@@ -1,4 +1,5 @@
 import { breakLines, type Ink } from '../../data/lab/letters.ts';
+import { allocate } from '../../data/loadRows.ts';
 
 const FONT_PX = 320;
 const LINE_PX = FONT_PX * 0.98;
@@ -22,7 +23,14 @@ export function drawWord(text: string, fontFamily: string, aspect: number): Ink 
   Object.assign(context, { fillStyle: '#000', font, textAlign: 'center', textBaseline: 'alphabetic' });
   lines.forEach((line, index) => context.fillText(line, canvas.width / 2, FONT_PX * 1.1 + index * LINE_PX));
   const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-  const alpha = new Uint8Array(canvas.width * canvas.height);
-  for (let pixel = 0; pixel < alpha.length; pixel += 1) alpha[pixel] = data[pixel * 4 + 3]!;
-  return { alpha, height: canvas.height, width: canvas.width };
+  // Every pixel has four bytes, and the last one tells how much ink it has.
+  const hasInk = (column: number, row: number) => data[(row * canvas.width + column) * 4 + 3]! >= 128;
+  let count = 0;
+  for (let pixel = 3; pixel < data.length; pixel += 4) count += Number(data[pixel]! >= 128);
+  const cells = new Uint32Array(allocate(count * 4));
+  let cell = 0;
+  for (let column = 0; column < canvas.width; column += 1) {
+    for (let row = 0; row < canvas.height; row += 1) if (hasInk(column, row)) cells[cell++] = column * canvas.height + row;
+  }
+  return { cells, height: canvas.height };
 }

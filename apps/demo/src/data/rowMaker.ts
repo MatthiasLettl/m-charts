@@ -37,12 +37,13 @@ export function createColumns(types: Readonly<Record<string, ColumnType>>, rows:
   }));
 }
 
-/** All rows at once on this thread. */
-export function makeRows<Request, Columns>(maker: RowMaker<Request, Columns>, request: Request): Columns {
+/** All rows at once on this thread. The memory of `spare` takes them when it has the right size. */
+export function makeRows<Request, Columns>(maker: RowMaker<Request, Columns>, request: Request, spare?: Columns): Columns {
   const rows = maker.countRows(request);
   const types = maker.getColumns(request);
   const allocate = (bytes: number) => new ArrayBuffer(bytes);
-  const columns = createColumns(types, rows, allocate);
+  const isSpare = spare !== undefined && Object.values(spare as RowColumns).every(({ length }) => length === rows);
+  const columns = isSpare ? spare as RowColumns : createColumns(types, rows, allocate);
   if (rows === 0) return columns as Columns;
   const { order } = maker;
   const { fill, starts } = maker.start(request);
