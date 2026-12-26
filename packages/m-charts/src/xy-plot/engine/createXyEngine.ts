@@ -52,7 +52,7 @@ import {
 } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { gpuSelections, selectRows, type SelectionShape, type SelectRowsOnGpu } from '../core/asyncSelection.js';
-import { createRowSearch, getVisibleRows, materializeXySelectedIdSample, mergeRows } from '../core/selection.js';
+import { createRowSearch, findVisibleRows, materializeXySelectedIdSample, mergeRows } from '../core/selection.js';
 import type {
   XyBinding,
   XyChart,
@@ -1126,7 +1126,7 @@ export function createXyEngine<
       shapeRows = shapeRows === undefined ? search.rows : combineRowMasks(shapeRows, search.rows, 'union');
     }
     shapeRows ??= new Uint32Array(rowMaskLength(columns.x.length));
-    return { candidateCount, mode: 'source-indices', rows: getVisibleRows(shapeRows, columns), shapeRows };
+    return { candidateCount, mode: 'source-indices', rows: runNow(findVisibleRows(shapeRows, columns)), shapeRows };
   }
 
   async function selectAsync(
@@ -1171,6 +1171,9 @@ export function createXyEngine<
         boundColumns.has(columns) && boundColumns.has(current) &&
         current.x === columns.x && yKeys.every((yKey) => current.y[yKey] === columns.y[yKey])
       )) continue;
+      const visibleRows = await runInSlices(findVisibleRows(rows!, current), isCurrent);
+      if (visibleRows === null) return null;
+      if (optionsState.columns !== current) continue;
       const computeMs = performance.now() - startedAt;
       return commitSelection({
         durationMs: computeMs,
@@ -1178,7 +1181,7 @@ export function createXyEngine<
         metricDetail: { backend: backendName, computeMs, mode: 'asynchronous' },
         operation: `${tool}-selection`,
         plotId,
-        rows: getVisibleRows(rows!, current),
+        rows: visibleRows,
         selectionFilter: request.selectionFilter(yKeys),
         shapeRows: rows!,
         tool,

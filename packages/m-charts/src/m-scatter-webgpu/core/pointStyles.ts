@@ -7,6 +7,7 @@ import {
 import { RampValues } from '../../m-scatter/core/rampValues.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
+import { paceUploads } from '../../plot-engine-webgpu/core/upload.js';
 import { FAST_SCATTER_WEBGPU_STYLE_COMPOSE_SHADER } from './shaders.js';
 import type { FastScatterWebgpuPackedStyles } from './types.js';
 
@@ -461,6 +462,7 @@ export class ScatterPointStyles {
         const part = words.subarray(0, count - row);
         fill(part, row, part.length);
         queue.writeBuffer(buffer, (first + row) * 4, part);
+        await paceUploads(queue, part.byteLength);
         await pause();
       }
     } catch (error) {

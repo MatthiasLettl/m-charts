@@ -1,6 +1,7 @@
 import { getBubbleRadii, getMaxBubbleCount } from '../core/bubbleLayer.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import { getVisibleRows } from '../../xy-plot/core/selection.js';
+import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { findVisibleRows } from '../../xy-plot/core/selection.js';
 import { findHeatmapRows, findHeatmapRowsAsync, heatmapRowFinders, listMarkedHeatmapRows } from '../core/heatmap.js';
 import { continueHoverGrids } from '../core/hoverGrid.js';
 import { getHoverBox, prepareScatterHover } from '../core/hoverLookup.js';
@@ -212,7 +213,7 @@ function getFallbackRect(hostElement: HTMLElement): DOMRect | undefined {
 /** A heat map selects the whole cells whose center is inside the shape. */
 function selectHeatmapCells(shape: XyChartShape, context: ScatterContext): XyChartSelection | null {
   const marked = markHeatmapCells(shape, context);
-  return marked && describeSelection(marked, context, marked.subplot && findHeatmapRows(marked.subplot, marked.isMarked));
+  return marked && runNow(describeSelection(marked, context, marked.subplot && findHeatmapRows(marked.subplot, marked.isMarked)));
 }
 
 async function selectHeatmapCellsAsync(
@@ -223,7 +224,7 @@ async function selectHeatmapCellsAsync(
   const renderer = context.getRenderer();
   const rows = marked.subplot &&
     await findHeatmapRowsAsync(marked.subplot, marked.isMarked, isCurrent, renderer === null ? undefined : heatmapRowFinders.get(renderer));
-  return rows === undefined ? null : describeSelection(marked, context, rows);
+  return rows === undefined ? null : runInSlices(describeSelection(marked, context, rows), isCurrent);
 }
 
 interface MarkedCells {
@@ -233,9 +234,13 @@ interface MarkedCells {
   readonly subplot: FastScatterHeatmapSubplotAggregation | null;
 }
 
-function describeSelection({ candidateCount, isMarked, subplot }: MarkedCells, context: ScatterContext, shapeRows: RowMask | null): XyChartSelection {
+function* describeSelection(
+  { candidateCount, isMarked, subplot }: MarkedCells, context: ScatterContext, shapeRows: RowMask | null,
+): RowWork<XyChartSelection> {
   const mode = 'aggregate-heatmap';
-  if (shapeRows !== null) return { candidateCount, mode, rows: getVisibleRows(shapeRows, context.getOptions().columns), shapeRows };
+  if (shapeRows !== null) {
+    return { candidateCount, mode, rows: yield* findVisibleRows(shapeRows, context.getOptions().columns), shapeRows };
+  }
   return { candidateCount, mode, rows: subplot === null ? new Uint32Array(0) : listMarkedHeatmapRows(subplot, isMarked) };
 }
 
