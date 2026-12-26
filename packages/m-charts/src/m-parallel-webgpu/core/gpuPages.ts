@@ -10,6 +10,8 @@ const MAX_PAGE_ROWS = 2 ** 22;
 const UPLOAD_BYTES = 2 ** 20;
 /** Time for loading between two looks at what else is to do. */
 const LOAD_MS = 8;
+/** Rows that get their colors at once, enough for all cores to help. */
+const COLOR_ROWS = 2 ** 20;
 const MAX_STREAM_PAGE_ROWS = 2 ** 18;
 const MAX_STREAM_PAGE_BYTES = 2 ** 24;
 /** Room of the first page that a stream adds. Later ones get as much as all rows before them. */
@@ -224,6 +226,8 @@ export class ParallelGpuPages {
 
   private async loadColors(current: () => boolean): Promise<void> {
     let paused = performance.now();
+    let words: Uint32Array | undefined;
+    const scratch = () => (words ??= new Uint32Array(COLOR_ROWS + 32));
     for (const page of [...this.pages]) {
       if (this.buffers.styleBuffers === undefined) {
         page.colors?.destroy();
@@ -231,8 +235,8 @@ export class ParallelGpuPages {
         continue;
       }
       const { count } = page;
-      for (let from = 0; from < count; from += UPLOAD_BYTES / 4) {
-        this.writeColors(page, from, Math.min(count, from + UPLOAD_BYTES / 4));
+      for (let from = 0; from < count; from += COLOR_ROWS) {
+        this.writeColors(page, from, Math.min(count, from + COLOR_ROWS), scratch);
         if (performance.now() - paused < LOAD_MS) continue;
         await this.pause();
         if (!current()) return;
@@ -241,14 +245,16 @@ export class ParallelGpuPages {
     }
   }
 
-  private writeColors(page: ParallelGpuPage, from = 0, to = page.count): void {
+  private writeColors(page: ParallelGpuPage, from = 0, to = page.count, scratch: () => Uint32Array = () => new Uint32Array(to - from + 32)): void {
     const count = to - from;
     const start = page.start + from;
     page.colors ??= this.device.createBuffer({
       label: 'parallel row colors', size: Math.max(16, page.capacity * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
     });
-    const colors = readLineColors(this.buffers, start, start + count, () => new Uint32Array(count))!;
-    this.write(page.colors, colors.colors.subarray(start - colors.shift, start - colors.shift + count), from * 4);
+    const { colors, shift } = readLineColors(this.buffers, start, start + count, scratch)!;
+    for (let row = 0; row < count; row += UPLOAD_BYTES / 4) {
+      this.write(page.colors, colors.subarray(start - shift + row, start - shift + Math.min(count, row + UPLOAD_BYTES / 4)), (from + row) * 4);
+    }
   }
 
   private write(buffer: GPUBuffer, data: Uint32Array, offset = 0): void {

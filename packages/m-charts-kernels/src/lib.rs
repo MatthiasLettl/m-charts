@@ -308,10 +308,10 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     if !is_empty(&masks[depth], rows) {
                         let lines = &*(op.c as *const lines::Lines);
                         let (a, b) = (column(op.a), column(op.b));
-                        let colors = if lines.has_colors == 0 {
-                            a
-                        } else {
-                            column(lines.colors)
+                        let colors = match lines.has_colors {
+                            0 => a,
+                            1 => column(lines.colors),
+                            _ => (&raw const PAINTED.0).cast(),
                         };
                         let mask = &masks[depth];
                         lines::count(a, b, colors.cast(), lines, FIRST_ROW, rows, mask);

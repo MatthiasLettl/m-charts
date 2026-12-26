@@ -23,6 +23,7 @@ import {
   type RowGrid,
 } from './lineTables.js';
 import { intersectRows, type MarkedRows } from './markedRows.js';
+import { getPaintedRows, paintListedRows } from './paintedStyles.js';
 
 /** Rows between two looks at the clock, about a fifth of a millisecond. */
 const ROWS_PER_STEP = 65_536;
@@ -104,8 +105,9 @@ export class CpuLineCount {
   private valuesA: Float64Array | undefined;
   private valuesB: Float64Array | undefined;
   private colors: Uint32Array | undefined;
-  /** The rows as kernels take them, or null for the loops. */
-  private lines: LineCounting | null = null;
+  /** Counts rows with a kernel, or null for the loops. */
+  private countRows: ((from: number, to: number) => void) | null = null;
+  private step = ROWS_PER_STEP;
   private places: Uint32Array | undefined;
   private readonly sample: { from: number; total: number }[] | undefined;
 
@@ -171,20 +173,20 @@ export class CpuLineCount {
       ];
     }
     const rows = listedRows(layer);
-    if (rows === undefined && this.counter) this.lines = createKernelLines(request, mask, this.colorShift);
+    const lines = rows === undefined && this.counter ? createKernelLines(request, mask, this.colorShift) : null;
+    this.countRows = lines && this.counter!.prepare(lines);
+    if (this.countRows !== null) this.step = isShared(lines!.a.values) ? SHARED_STEP : KERNEL_STEP;
     return (this.sample ?? [{ total: lineRowTotal(layer) }]).map((run) => ({ ...run, ...(mask ? { mask } : {}), ...(rows ? { rows } : {}), table }));
   }
 
   private count({ mask, rows, sign = 1, table, total }: RowPass): void {
     const { a, axisA, axisB, b, layer: { buffers } } = this.request;
     const from = this.nextRow;
-    if (this.lines !== null) {
-      const step = isShared(this.lines.a.values) ? SHARED_STEP : KERNEL_STEP;
-      this.nextRow = Math.min(total, from + step);
-      this.counter!.count(this.lines, from, this.nextRow);
+    const to = this.nextRow = Math.min(total, from + this.step);
+    if (this.countRows !== null) {
+      this.countRows(from, to);
       return;
     }
-    const to = this.nextRow = Math.min(total, from + ROWS_PER_STEP);
     const columnA = buffers.rawValuesByAxis[axisA];
     const columnB = buffers.rawValuesByAxis[axisB];
     if (rows !== undefined && !(ArrayBuffer.isView(columnA) && ArrayBuffer.isView(columnB) && (this.channels === 1 || getPackedColors(buffers)))) {
@@ -193,7 +195,7 @@ export class CpuLineCount {
     }
     const valuesA = readLineValues(columnA, from, to, () => (this.valuesA ??= new Float64Array(ROWS_PER_STEP)));
     const valuesB = readLineValues(columnB, from, to, () => (this.valuesB ??= new Float64Array(ROWS_PER_STEP)));
-    const style = this.channels === 1 ? null : readLineColors(buffers, from, to, () => (this.colors ??= new Uint32Array(ROWS_PER_STEP)));
+    const style = this.channels === 1 ? null : readLineColors(buffers, from, to, () => (this.colors ??= new Uint32Array(ROWS_PER_STEP + 32)));
     countLines({
       a, b, mask, sign, table,
       shiftA: valuesA.shift, shiftB: valuesB.shift, valuesA: valuesA.values, valuesB: valuesB.values,
@@ -212,12 +214,7 @@ export class CpuLineCount {
     const places = this.places ??= Uint32Array.from({ length: ROWS_PER_STEP }, (_, index) => index);
     for (let index = 0; index < count; index++) valuesA[index] = readA(rowNumbers[index]!);
     for (let index = 0; index < count; index++) valuesB[index] = readB(rowNumbers[index]!);
-    let colors: Uint32Array | undefined;
-    if (this.channels === 4) {
-      const readColor = createColorReader(buffers);
-      colors = this.colors ??= new Uint32Array(ROWS_PER_STEP);
-      for (let index = 0; index < count; index++) colors[index] = readColor(rowNumbers[index]!);
-    }
+    const colors = this.channels === 4 ? readListedColors(buffers, rowNumbers) : undefined;
     countLines({
       a, b, colorShift: this.colorShift, rowNumbers, shiftA: 0, shiftB: 0, sign, table, valuesA, valuesB, ...(colors ? { colors } : {}),
     }, 0, count, places);
@@ -237,7 +234,7 @@ function sampleRuns(total: number, share: number): { from: number; total: number
 function createKernelLines({ a, axisA, axisB, b, layer }: LineCountRequest, mask: Uint32Array | undefined, shift: number): LineCounting | null {
   const { buffers, styled } = layer;
   const [valuesA, valuesB] = [buffers.rawValuesByAxis[axisA], buffers.rawValuesByAxis[axisB]];
-  const colors = styled ? getPackedColors(buffers) : undefined;
+  const colors = styled ? getPaintedRows(buffers.styleBuffers)?.painting ?? getPackedColors(buffers) : undefined;
   if (!isNumericColumn(valuesA) || !isNumericColumn(valuesB) || colors === null) return null;
   return {
     a: { ...createLookup(a), values: valuesA }, b: { ...createLookup(b), values: valuesB },
@@ -264,25 +261,30 @@ export function gatherLines(
   const readB = createValueReader(buffers, axisB);
   const placeA = createRowPlacer(rangeA, grid);
   const placeB = createRowPlacer(rangeB, grid);
-  const style = colors === null ? null : createColorReader(buffers);
   const mask = lineMask(layer, axisA);
+  const found = new Uint32Array(Math.min(ROWS_PER_STEP, capacity));
   let count = 0;
   let index = from;
-  for (; index < total && count < capacity; index++) {
-    const row = rows === undefined ? index : rows[index]!;
-    if (mask !== undefined && (mask[row >>> 5]! & (1 << (row & 31))) === 0) {
+  while (index < total && count < capacity) {
+    const room = Math.min(found.length, capacity - count);
+    let foundCount = 0;
+    for (; index < total && foundCount < room; index++) {
+      const row = rows === undefined ? index : rows[index]!;
+      if (mask === undefined || (mask[row >>> 5]! & (1 << (row & 31))) !== 0) found[foundCount++] = row;
       // A brush can leave long runs of rows without lines.
-      if (rows === undefined && mask[row >>> 5] === 0) index = Math.min(total - 1, row | 31);
-      continue;
+      else if (rows === undefined && mask[row >>> 5] === 0) index = Math.min(total - 1, row | 31);
     }
-    if (style !== null) {
-      const color = style(row);
-      if (color >>> 24 === 0) continue;
-      colors![count * 2] = colors![count * 2 + 1] = color;
+    const listed = found.subarray(0, foundCount);
+    const style = colors === null ? null : readListedColors(buffers, listed);
+    for (let at = 0; at < foundCount; at++) {
+      if (style !== null) {
+        if (style[at]! >>> 24 === 0) continue;
+        colors![count * 2] = colors![count * 2 + 1] = style[at]!;
+      }
+      positions[count * 2] = placeA(readA(listed[at]!));
+      positions[count * 2 + 1] = placeB(readB(listed[at]!));
+      count++;
     }
-    positions[count * 2] = placeA(readA(row));
-    positions[count * 2 + 1] = placeB(readB(row));
-    count++;
   }
   return { colors, count, next: index, positions };
 }
@@ -292,15 +294,19 @@ function createValueReader(buffers: ParallelBuffers, axis: string): (row: number
   return values?.__parallelCompactGetValue ?? ((row) => values?.[row] ?? Number.NaN);
 }
 
-function createColorReader(buffers: ParallelBuffers): (row: number) => number {
-  const colors = getPackedColors(buffers);
-  if (colors !== null) return (row) => colors[row]!;
+/** The colors of rows from all over the data. */
+function readListedColors(buffers: ParallelBuffers, rows: Uint32Array): Uint32Array {
+  const painted = getPaintedRows(buffers.styleBuffers);
+  if (painted !== undefined) return paintListedRows(painted.painting, rows);
+  const packed = getPackedColors(buffers);
+  if (packed !== null) return rows.map((row) => packed[row]!);
   const scratch = new Uint32Array(1);
-  return (row) => readLineColors(buffers, row, row + 1, () => scratch)!.colors[0]!;
+  return rows.map((row) => readLineColors(buffers, row, row + 1, () => scratch)!.colors[0]!);
 }
 
 /** All colors as they are in memory, or null if they have to be put together. */
 function getPackedColors(buffers: ParallelBuffers): Uint32Array | null {
+  if (getPaintedRows(buffers.styleBuffers) !== undefined) return null;
   const scratch = new Uint32Array(0);
   const colors = readLineColors(buffers, 0, 0, () => scratch)?.colors;
   return colors === undefined || colors === scratch ? null : colors;

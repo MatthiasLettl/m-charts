@@ -71,7 +71,7 @@ pub struct Lines {
     /// Entries of the first column, which is the length of a line of the table.
     width: u32,
     table: *mut u32,
-    /// Zero for tables with one count per cell. The others have four sums.
+    /// Zero for tables with one count per cell. The others have four sums, of a column or with two of painted colors.
     pub has_colors: u32,
     /// The column with a color for each row.
     pub colors: u32,

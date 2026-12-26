@@ -153,8 +153,8 @@ export function createRowPacker(steps: KernelSteps): RowPacker | null {
 export interface LineCounter {
   /** A table without lines. The one before is gone. */
   clear(length: number): Int32Array;
-  /** Adds the rows from `from`, a multiple of 32, to `to`. */
-  count(lines: LineCounting, from: number, to: number): void;
+  /** Adds the rows from `from`, a multiple of 32, to `to`. Null for colors with too many rules. */
+  prepare(lines: LineCounting): ((from: number, to: number) => void) | null;
 }
 
 /** Null when this browser needs the slower way. */
@@ -170,7 +170,10 @@ export function createLineCounter(): LineCounter | null {
       table = new Int32Array(engine.memory.buffer, at, length);
       return table.fill(0);
     },
-    count(lines, from, to) { prepare(lines, engine)!(from, to, undefined, table); },
+    prepare(lines) {
+      const run = prepare(lines, engine);
+      return run && ((from, to) => { run(from, to, undefined, table); });
+    },
   };
 }
 

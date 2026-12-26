@@ -79,16 +79,17 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   };
   const [oneCounter, allCounter] = [createLineCounter()!, createLineCounter()!];
   const side = 700;
-  for (const name of ['lines', 'coloredLines'] as const) {
-    const lines = ({ colors, x, y }: typeof plain): LineCounting => ({
-      a: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 4e-5, values: x },
-      b: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 2e-5, values: y },
-      ...(name === 'lines' ? {} : { colors: { shift: 0, values: colors } }), rows: { mask, op: 'mask' }, width: side,
+  for (const name of ['lines', 'coloredLines', 'paintedLines'] as const) {
+    const lines = (columns: typeof plain): LineCounting => ({
+      a: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 4e-5, values: columns.x },
+      b: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 2e-5, values: columns.y },
+      ...(name === 'lines' ? {} : { colors: { shift: 0, values: name === 'coloredLines' ? columns.colors : { base: 1, paints: paints(columns) } } }), rows: { mask, op: 'mask' }, width: side,
     });
     const count = (counter: LineCounter, columns: typeof plain) => {
       const table = counter.clear(side * side * (name === 'lines' ? 1 : 4))!;
-      counter.count(lines(columns), 0, KERNEL_ROWS);
-      counter.count(lines(columns), KERNEL_ROWS, rowCount);
+      const add = counter.prepare(lines(columns))!;
+      add(0, KERNEL_ROWS);
+      add(KERNEL_ROWS, rowCount);
       return table;
     };
     result[name] = {

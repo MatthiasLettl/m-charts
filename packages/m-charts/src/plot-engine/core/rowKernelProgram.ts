@@ -112,7 +112,7 @@ export interface LineCounting {
   readonly a: KernelEntries;
   readonly b: KernelEntries;
   /** Adds the parts of a color instead of one. Each part loses `shift` bits beyond the 16 of its weight. */
-  readonly colors?: { readonly shift: number; readonly values: Uint32Array };
+  readonly colors?: { readonly shift: number; readonly values: RowPainting | Uint32Array };
   readonly rows: RowKernel;
   /** Length of one line of the table. */
   readonly width: number;
@@ -145,7 +145,7 @@ const SWAP_PAINT = 18;
 const PACK = 40;
 const COUNT_LINES = 41;
 /** Where a table of lines is, counted from the start of its program. */
-export const LINE_TABLE_AT = 4096;
+export const LINE_TABLE_AT = 2 ** 20;
 const STEPS_BYTES = 48;
 export const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array] as const;
 const POLYGON_BYTES = 88;
@@ -264,10 +264,13 @@ export function compile(kernel: LineCounting | RowKernel | RowPacking | RowPaint
     const table = new Uint8Array(STEPS_BYTES * 2 + 24);
     writeSteps(table, 0, a);
     writeSteps(table, STEPS_BYTES, b);
+    const marks = write(rows);
+    const { shift = 0, values = null } = colors ?? {};
+    const paints = values === null || values instanceof Uint32Array ? [] : paintAll(values);
     new Uint32Array(table.buffer, STEPS_BYTES * 2).set([
-      width, base + LINE_TABLE_AT, colors === undefined ? 0 : 1, colors === undefined ? 0 : slot(colors.values), colors?.shift ?? 0,
+      width, base + LINE_TABLE_AT, ...(values === null ? [0, 0] : values instanceof Uint32Array ? [1, slot(values)] : [2, 0]), shift,
     ]);
-    return [...write(rows), { a: slot(a.values), b: slot(b.values), code: COUNT_LINES, table }];
+    return [...marks, { a: paints.length, code: SKIP_NONE }, ...paints, { a: slot(a.values), b: slot(b.values), code: COUNT_LINES, table }];
   };
   const pack = ({ steps }: RowPacking): Step[] => {
     const table = new Uint8Array(STEPS_BYTES);
@@ -284,6 +287,7 @@ export function compile(kernel: LineCounting | RowKernel | RowPacking | RowPaint
     size += Math.ceil((table?.byteLength ?? 0) / 16) * 16;
     return at;
   });
+  if ('width' in kernel && size > LINE_TABLE_AT) return null;
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
   const zoned: KernelProgram['zoned'][number][] = [];

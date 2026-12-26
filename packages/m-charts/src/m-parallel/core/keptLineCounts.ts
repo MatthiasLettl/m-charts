@@ -19,12 +19,12 @@ interface KeptCounts<T> {
   a: AxisSteps;
   b: AxisSteps;
   bytes: number;
-  color: unknown;
   colorShift: number;
   counts: T;
   mask: RowMask | undefined;
   rowCount: number;
   series: object | undefined;
+  styles: unknown;
   valuesA: unknown;
   valuesB: unknown;
 }
@@ -46,8 +46,7 @@ export class KeptLineCounts<T> {
     if (series !== undefined) return !motion && (rows?.length ?? buffers.recordCount) >= MIN_KEPT_ROWS;
     return !motion && rows === undefined && masks === undefined && buffers.activeMask !== undefined &&
       buffers.recordCount >= MIN_KEPT_ROWS && boundParallelBuffers.has(buffers) &&
-      [buffers.rawValuesByAxis[axisA], buffers.rawValuesByAxis[axisB], buffers.styleBuffers?.color]
-        .every((column) => column === undefined || (ArrayBuffer.isView(column) && column.byteOffset % 4 === 0));
+      [buffers.rawValuesByAxis[axisA], buffers.rawValuesByAxis[axisB]].every((column) => column === undefined || ArrayBuffer.isView(column));
   }
 
   /** Whether there are earlier counts with only a few rows to change. */
@@ -77,8 +76,8 @@ export class KeptLineCounts<T> {
     const key = pairKey(request);
     this.remove(key);
     this.kept.set(key, {
-      a, b, bytes, color: buffers.styleBuffers?.color, colorShift: colorShiftOf(request), counts, mask: buffers.activeMask,
-      rowCount: rows?.length ?? buffers.recordCount, series, valuesA: buffers.rawValuesByAxis[axisA], valuesB: buffers.rawValuesByAxis[axisB],
+      a, b, bytes, colorShift: colorShiftOf(request), counts, mask: buffers.activeMask,
+      rowCount: rows?.length ?? buffers.recordCount, series, styles: buffers.styleBuffers, valuesA: buffers.rawValuesByAxis[axisA], valuesB: buffers.rawValuesByAxis[axisB],
     });
     // Pairs that are no longer next to each other go first.
     const known = [...this.kept.keys()].filter((other) => other.startsWith(key.slice(0, key.indexOf('\n') + 1)));
@@ -108,7 +107,7 @@ export class KeptLineCounts<T> {
       if (from > (rows?.length ?? buffers.recordCount) || entry.colorShift !== colorShiftOf(request)) return null;
       return rows === undefined ? { from } : { change: { added: rows.subarray(from), count: rows.length - from, removed: new Uint32Array(0) } };
     }
-    if (entry.color !== buffers.styleBuffers?.color || entry.valuesA !== buffers.rawValuesByAxis[axisA] ||
+    if (entry.styles !== buffers.styleBuffers || entry.valuesA !== buffers.rawValuesByAxis[axisA] ||
       entry.valuesB !== buffers.rawValuesByAxis[axisB]) return null;
     const change = getRowMaskChange(entry.mask!, buffers.activeMask!);
     return change !== null && change.count / CHANGED_ROWS_PER_MS < this.countMs(request) ? { change } : null;
