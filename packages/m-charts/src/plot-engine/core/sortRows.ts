@@ -1,3 +1,5 @@
+import { runNow, type RowWork } from './rowWork.js';
+
 /** Shorter parts are sorted by insertion. */
 const SMALL = 48;
 const DIGIT = 11;
@@ -12,12 +14,13 @@ const MANY = 1 << 20;
  * share such a number by their exact values.
  */
 export function sortRows(rows: Uint32Array, values: ArrayLike<number>): Uint32Array {
-  sortPart(rows, values);
+  if (rows.length <= SMALL) insertRows(rows, values, 0, rows.length);
+  else runNow(sortRowsInSteps(rows, values));
   return rows;
 }
 
-function sortPart(rows: Uint32Array, values: ArrayLike<number>): void {
-  if (rows.length <= SMALL) return insertRows(rows, values, 0, rows.length);
+/** The same with pauses in between. */
+export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): RowWork<void> {
   let isSorted = true;
   let min = Infinity;
   let max = -Infinity;
@@ -29,6 +32,7 @@ function sortPart(rows: Uint32Array, values: ArrayLike<number>): void {
     previous = value;
   }
   if (isSorted) return;
+  yield;
 
   const passes = rows.length < MANY ? 2 : 3;
   // Keeps the distance between the largest and between the smallest numbers there are within the range of a number.
@@ -41,6 +45,7 @@ function sortPart(rows: Uint32Array, values: ArrayLike<number>): void {
     keys[index] = key;
     for (let pass = 0; pass < passes; pass += 1) counts[pass * DIGITS + (key >>> pass * DIGIT & DIGITS - 1)]! += 1;
   }
+  yield;
   let source = rows;
   let target: Uint32Array = new Uint32Array(rows.length);
   let nextKeys: Uint32Array = new Uint32Array(rows.length);
@@ -48,12 +53,13 @@ function sortPart(rows: Uint32Array, values: ArrayLike<number>): void {
     moveRows(source, keys, target, nextKeys, counts.subarray(pass * DIGITS, (pass + 1) * DIGITS), pass * DIGIT);
     [source, target] = [target, source];
     [keys, nextKeys] = [nextKeys, keys];
+    yield;
   }
   if (source !== rows) rows.set(source);
 
   for (let start = 0, end = 1; end <= rows.length; end += 1) {
     if (end < rows.length && keys[end] === keys[start]) continue;
-    if (end - start > SMALL) sortPart(rows.subarray(start, end), values);
+    if (end - start > SMALL) yield* sortRowsInSteps(rows.subarray(start, end), values);
     else if (end - start > 1) insertRows(rows, values, start, end);
     start = end;
   }

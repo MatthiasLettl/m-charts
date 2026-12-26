@@ -67,9 +67,9 @@ import { getVisibleRows } from '../../m-scatter/core/visibleRows.js';
 import { createSelectionBits } from '../../m-scatter/core/selectionBits.js';
 import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
 import {
-  BUBBLE_INSTANCE_BYTES, createBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, type BubbleSource,
+  BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, type BubbleSource,
 } from '../../m-scatter/core/bubbleLayer.js';
-import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT } from '../../m-scatter/core/bubbles.js';
+import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-scatter/core/bubbles.js';
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
 import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } from './pointLayer.js';
 import { selectScatterRowsWithGpu } from './gpuSelection.js';
@@ -219,8 +219,6 @@ const GESTURE_SLICE_MS = 5;
 const MAX_PARTS_IN_WORK = 2;
 /** Slower frames wait for the end of a gesture. */
 const MAX_GESTURE_FRAME_MS = 250;
-/** Up to this many bubbles are drawn again in every frame of a gesture. */
-const MAX_LIVE_BUBBLES = 200_000;
 /** Images that only drawing needs are freed after this time without a new frame. */
 const RELEASE_DELAY_MS = 2_000;
 /** After this many canceled frames in a row, the next one ends in any case. */
@@ -1997,7 +1995,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         const source = getBubbleSource(subplot, viewport.x, viewport.yByPlot[subplot.plotId] ?? viewport.x);
         let instances = previous.find((plot) => plot.instances.source === source)?.instances;
         if (instances === undefined) {
-          const { data, origin } = createBubbleInstances(source);
+          const { data, origin } = takeBubbleInstances(source);
           instances = createAggregateInstances(device, data, source.aggregateCount, origin, source);
           uploadBytes += data.byteLength;
         }

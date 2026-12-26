@@ -1,6 +1,7 @@
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { countBubbleAggregation, countHeatmapAggregation } from './aggregation.js';
 import { BubbleCache } from './bubbleCache.js';
+import { getBubbleSource, prepareBubbleInstances } from './bubbleLayer.js';
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT } from './bubbles.js';
 import type { FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns } from './types.js';
 
@@ -15,6 +16,17 @@ export class ScatterAggregationProvider {
   start(columns: FastScatterPointColumns, request: FastScatterAggregationRequest): RowWork<FastScatterAggregationSet> {
     return request.mode === 'heatmap'
       ? countHeatmapAggregation(columns, request)
-      : countBubbleAggregation(columns, request, MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, this.bubbles);
+      : countBubbles(columns, request, this.bubbles);
   }
+}
+
+function* countBubbles(
+  columns: FastScatterPointColumns, request: Extract<FastScatterAggregationRequest, { mode: 'bubble' }>, cache: BubbleCache,
+): RowWork<FastScatterAggregationSet> {
+  const aggregation = yield* countBubbleAggregation(columns, request, MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, cache);
+  for (const [index, subplot] of aggregation.subplots.entries()) {
+    const { yRange } = request.subplots[index] ?? { yRange: request.xRange };
+    yield* prepareBubbleInstances(getBubbleSource(subplot, request.xRange, yRange));
+  }
+  return aggregation;
 }

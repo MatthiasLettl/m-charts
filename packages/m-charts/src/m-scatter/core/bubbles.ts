@@ -1,4 +1,5 @@
-import { sortRows } from '../../plot-engine/core/sortRows.js';
+import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { sortRows, sortRowsInSteps } from '../../plot-engine/core/sortRows.js';
 import type { BubblePlaces } from './bubblePlaces.js';
 import { BLOCK_ROWS, createRowBlock, isAscending, type RowBlock } from './rowBlocks.js';
 import { getVisibleRows } from './visibleRows.js';
@@ -9,6 +10,8 @@ import type {
 
 /** @internal More bubbles than this are drawn only if they are not at the same pixel. */
 export const MAX_BUBBLE_AGGREGATES_PER_SUBPLOT = 1_000_000;
+/** @internal Up to this many bubbles are drawn again in every frame of a gesture. */
+export const MAX_LIVE_BUBBLES = 200_000;
 /** Four bubbles on top of each other hide what is below them. */
 const MAX_PER_CELL = 4;
 const SCAN_WORDS = BLOCK_ROWS / 32;
@@ -79,6 +82,7 @@ export function* collectBubbles(
     const x = places.x[place]!;
     const y = places.y[place]!;
     if (x >= xMin && x <= xMax && y >= yMin && y <= yMax) visible[placeCount++] = place;
+    if (place % ROWS_PER_STEP === 0) yield;
   }
   yield;
   const bounds = { xMax, xMin, yMax, yMin };
@@ -88,7 +92,10 @@ export function* collectBubbles(
     isPlaceLimited ? Math.ceil(view.limit / 2) : placeCount, isPlaceLimited, selection !== null, view, bounds, placeCount,
   );
   const candidates = visible.subarray(0, placeCount);
-  if (isPlaceLimited) sortRows(candidates, places.counts).reverse();
+  if (isPlaceLimited) {
+    yield* sortRowsInSteps(candidates, places.counts);
+    candidates.reverse();
+  }
   shown.addPlaces(candidates, places, selection);
   const shownPlaces = shown.finish();
   yield;
@@ -111,25 +118,29 @@ export function* collectBubbles(
   const count = placeTotal + shownRows.length;
   const x = new Float64Array(count);
   const y = new Float64Array(count);
-  for (let index = 0; index < placeTotal; index += 1) {
-    x[index] = places.x[shownPlaces[index]!]!;
-    y[index] = places.y[shownPlaces[index]!]!;
+  const order = new Uint32Array(count);
+  for (let index = 0; index < count; index += 1) {
+    order[index] = index;
+    if (index < placeTotal) {
+      x[index] = places.x[shownPlaces[index]!]!;
+      y[index] = places.y[shownPlaces[index]!]!;
+    } else {
+      const row = shownRows[index - placeTotal]!;
+      x[index] = xValues[row]!;
+      y[index] = yValues[row]!;
+    }
+    if (index % ROWS_PER_STEP === 0) yield;
   }
-  for (let index = placeTotal; index < count; index += 1) {
-    const row = shownRows[index - placeTotal]!;
-    x[index] = xValues[row]!;
-    y[index] = yValues[row]!;
-  }
-  yield;
-  const order = sortRows(Uint32Array.from({ length: count }, (_, index) => index), x);
-  yield;
-  for (let start = 0; start < count;) {
+  yield* sortRowsInSteps(order, x);
+  for (let start = 0, next = ROWS_PER_STEP; start < count;) {
     let end = start + 1;
     while (end < count && x[order[end]!] === x[order[start]!]) end += 1;
     if (end - start > 1) sortRows(order.subarray(start, end), y);
     start = end;
+    if (start < next) continue;
+    next = start + ROWS_PER_STEP;
+    yield;
   }
-  yield;
   const result = {
     aggregateCount: count,
     centerX: new Float64Array(count),
@@ -159,23 +170,26 @@ export function* collectBubbles(
       if (selection !== null) result.selectedCounts[index] = (selection.bits[row >>> 5]! >>> (row & 31)) & 1;
       if (hoverRows.length > 0 && hoverRows.includes(row)) result.hovered[index] = 1;
     }
+    if (index % ROWS_PER_STEP === 0) yield;
   }
   return result;
 }
 
 /** The same bubbles with another selection. */
-export function selectBubbles(all: BubbleCounts, { bits, counts }: BubbleSelection): BubbleCounts {
-  return {
-    ...all,
-    selectedCounts: all.keys.map((key, index) =>
-      all.counts[index] === 1 ? (bits[key >>> 5]! >>> (key & 31)) & 1 : counts[key]!),
-  };
+export function* selectBubbles(all: BubbleCounts, { bits, counts }: BubbleSelection): RowWork<BubbleCounts> {
+  const selectedCounts = new Uint32Array(all.keys.length);
+  for (let index = 0; index < selectedCounts.length; index += 1) {
+    const key = all.keys[index]!;
+    selectedCounts[index] = all.counts[index] === 1 ? (bits[key >>> 5]! >>> (key & 31)) & 1 : counts[key]!;
+    if (index % ROWS_PER_STEP === 0) yield;
+  }
+  return { ...all, selectedCounts };
 }
 
 /** The bubbles of a view, from all bubbles in the order of X. */
-export function filterBubbles(
+export function* filterBubbles(
   all: BubbleCounts, columns: BubbleColumns, yValues: ArrayLike<number>, { hoverRows, xRange, yRange }: BubbleView,
-): BubbleCounts {
+): RowWork<BubbleCounts> {
   const start = findIndex(all.centerX, (x) => x >= xRange.min);
   const end = findIndex(all.centerX, (x) => x > xRange.max);
   const yMin = Math.min(yRange.min, yRange.max);
@@ -185,25 +199,29 @@ export function filterBubbles(
   let count = 0;
   let singletonCount = 0;
   for (let index = start; index < end; index += 1) {
+    if (index % ROWS_PER_STEP === 0) yield;
     if (!(centerY[index]! >= yMin && centerY[index]! <= yMax)) continue;
     shown[count++] = index;
     if (counts[index] === 1) singletonCount += 1;
   }
   const isComplete = count === end - start;
-  const pick = <T extends Float64Array | Uint32Array | Uint8Array>(column: T): T => {
+  function* pick<T extends Float64Array | Uint32Array>(column: T): RowWork<T> {
     if (isComplete) return column.subarray(start, end) as T;
     const picked = new (column.constructor as new (length: number) => T)(count);
-    for (let index = 0; index < count; index += 1) picked[index] = column[shown[index]!]!;
+    for (let index = 0; index < count; index += 1) {
+      picked[index] = column[shown[index]!]!;
+      if (index % ROWS_PER_STEP === 0) yield;
+    }
     return picked;
-  };
+  }
   const result = {
     aggregateCount: count,
-    centerX: pick(all.centerX),
-    centerY: pick(centerY),
-    counts: pick(counts),
+    centerX: yield* pick(all.centerX),
+    centerY: yield* pick(centerY),
+    counts: yield* pick(counts),
     hovered: new Uint8Array(count),
-    keys: pick(all.keys),
-    selectedCounts: pick(all.selectedCounts),
+    keys: yield* pick(all.keys),
+    selectedCounts: yield* pick(all.selectedCounts),
     singletonCount,
     totalAggregateCount: count,
   };

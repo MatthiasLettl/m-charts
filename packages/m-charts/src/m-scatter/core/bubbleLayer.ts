@@ -1,3 +1,4 @@
+import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import type { FastScatterBubbleSubplotAggregation, FastScatterRange } from './types.js';
 
 /** What a renderer needs to draw bubbles. */
@@ -43,9 +44,25 @@ export function getBubbleSource(
 }
 
 /** Four floats per bubble: X and Y from an origin, the rows past the first, and the selected share, plus 2 when hovered. */
-export function createBubbleInstances(
+interface BubbleInstances { readonly data: Float32Array<ArrayBuffer>; readonly origin: { readonly x: number; readonly y: number } }
+
+/** Null once a renderer has taken them, as they only have to get to the GPU once. */
+const prepared = new WeakMap<BubbleSource, BubbleInstances | null>();
+
+/** Writes the instances of these bubbles before a renderer needs them, with pauses in between. */
+export function* prepareBubbleInstances(source: BubbleSource): RowWork<void> {
+  if (!prepared.has(source)) prepared.set(source, yield* writeBubbleInstances(source));
+}
+
+export function takeBubbleInstances(source: BubbleSource): BubbleInstances {
+  const instances = prepared.get(source) ?? runNow(writeBubbleInstances(source));
+  prepared.set(source, null);
+  return instances;
+}
+
+function* writeBubbleInstances(
   { aggregateCount, centerX, centerY, counts, hovered, selectedCounts }: BubbleSource,
-): { data: Float32Array<ArrayBuffer>; origin: { x: number; y: number } } {
+): RowWork<BubbleInstances> {
   const data = new Float32Array(aggregateCount * FLOATS);
   const origin = { x: getMiddle(centerX), y: getMiddle(centerY) };
   for (let index = 0; index < aggregateCount; index += 1) {
@@ -55,6 +72,7 @@ export function createBubbleInstances(
     data[offset + 1] = centerY[index]! - origin.y;
     data[offset + 2] = Math.max(0, count - 1);
     data[offset + 3] = selectedCounts[index]! / Math.max(1, count) + (hovered[index] === 0 ? 0 : 2);
+    if (index % ROWS_PER_STEP === 0) yield;
   }
   return { data, origin };
 }

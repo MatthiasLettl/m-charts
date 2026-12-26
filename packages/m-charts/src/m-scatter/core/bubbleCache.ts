@@ -48,10 +48,10 @@ export class BubbleCache {
     }
     let { all } = entry;
     if (entry.selected !== undefined) {
-      entry.selected.all ??= { ...all, ...selectBubbles(all, entry.selected.selection) };
+      entry.selected.all ??= { ...all, ...yield* selectBubbles(all, entry.selected.selection) };
       all = entry.selected.all;
     }
-    return { all, bubbles: filterBubbles(all, columns, yValues, view), places };
+    return { all, bubbles: yield* filterBubbles(all, columns, yValues, view), places };
   }
 }
 

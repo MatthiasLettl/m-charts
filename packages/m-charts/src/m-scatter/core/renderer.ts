@@ -10,9 +10,10 @@ import { boundScatterColumns } from './columnCache.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import { ScatterAggregationProvider } from './aggregationProvider.js';
+import { MAX_LIVE_BUBBLES } from './bubbles.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import {
-  BUBBLE_INSTANCE_BYTES, createBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, type BubbleSource,
+  BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, type BubbleSource,
 } from './bubbleLayer.js';
 import {
   createFastScatterLayout,
@@ -322,6 +323,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private images?: ScatterInteractionImages | null;
   private imageShown = false;
   private lastCompleteFrame = { at: 0, durationMs: 0 };
+  /** How long the GPU took for the last bubbles. */
+  private bubblesMs = 0;
+  /** Whether no image shows the last bubbles yet. */
+  private hasNewBubbles = false;
   /** The image that is in work or was drawn last. */
   private imageStart: { readonly at: number; readonly rows: number; readonly viewport: FastScatterViewport } | null = null;
   private imageTimer?: number;
@@ -916,7 +921,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     // Past the image only the background shows, unless one frame may draw everything.
     if (!images.overlaps(items) && (this.isMovedByCommits || !(displayMode === 'points' && this.exceedsFrameBudget))) return false;
     const { at, durationMs } = this.lastCompleteFrame;
-    if (displayMode !== 'points' && startedAt - at > Math.max(AGGREGATE_GESTURE_INTERVAL_MS, 3 * durationMs)) {
+    if (displayMode === 'heatmap' && startedAt - at > Math.max(AGGREGATE_GESTURE_INTERVAL_MS, 3 * durationMs)) {
       return false;
     }
     const isNew = this.hasNewImage;
@@ -927,7 +932,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.gl.disable(this.gl.SCISSOR_TEST);
       this.imageShown = true;
     }
-    if (displayMode === 'points') this.startNextImage(renderPlan);
+    if (displayMode !== 'heatmap') this.startNextImage(renderPlan);
     this.gl.flush();
     if (this.shownViewport === this.options.viewport && !isNew) return true;
     this.shownViewport = this.options.viewport;
@@ -948,6 +953,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private startNextImage(renderPlan: FastScatterSubplotRenderPlan): void {
     const { images } = this;
     if (!images || images.building) return;
+    if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'bubble') {
+      this.startNextBubbleImage(renderPlan, images);
+      return;
+    }
     const isFollowing = this.isMovedByCommits || this.getExpectedFrameMs(renderPlan) <= MAX_FOLLOWING_FRAME_MS;
     const isOutdated = () => this.isMovedByCommits
       ? this.imageStart?.viewport !== this.options.viewport
@@ -955,6 +964,19 @@ export class FastScatterWebglRenderer implements FastScatterController {
       : isFollowing ? images.isOutdated(renderPlan.items, 1.001, MOVING_MARGIN) : images.isOutdated(renderPlan.items);
     if (!images.isStale && !this.rowsDirty && !this.selectionDirty && !(this.gestureActive && isOutdated())) return;
     this.startImage(renderPlan, !this.gestureActive ? 0 : isFollowing ? MOVING_MARGIN : undefined);
+    this.continueImage();
+  }
+
+  /** Counts the bubbles for the view, then draws an image of them, and so on while the view moves. */
+  private startNextBubbleImage(renderPlan: FastScatterSubplotRenderPlan, images: ScatterInteractionImages): void {
+    if (!this.hasNewBubbles) {
+      this.prepareAggregate(renderPlan, 'bubble', false);
+      if (!this.hasNewBubbles) return;
+    }
+    this.hasNewBubbles = false;
+    this.imageStart = null;
+    images.start(renderPlan.items, this.canvas.width, this.canvas.height,
+      (items, target) => this.drawBubblesInSteps(items, target, { getMaxRows: () => images.rowsPerPart }), MOVING_MARGIN);
     this.continueImage();
   }
 
@@ -1025,16 +1047,21 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** Keeps a complete frame for the next gesture if drawing it again would be slow. */
   private keepCompleteFrame(
-    renderPlan: FastScatterSubplotRenderPlan, viewport: FastScatterViewport, points: boolean, durationMs: number,
+    renderPlan: FastScatterSubplotRenderPlan, viewport: FastScatterViewport, displayMode: 'bubble' | 'heatmap' | 'points', cpuMs: number,
   ): void {
     const { items } = renderPlan;
+    const points = displayMode === 'points';
+    const isBubble = displayMode === 'bubble';
+    const durationMs = isBubble ? Math.max(cpuMs, this.bubblesMs) : cpuMs;
+    const isLive = points ? !this.exceedsFrameBudget : durationMs <= SLOW_FRAME_MS &&
+      (!isBubble || this.bubbleBuffers.reduce((sum, { instanceCount }) => sum + instanceCount, 0) <= MAX_LIVE_BUBBLES);
     const { height, width } = this.canvas;
     this.imageShown = false;
     this.shownViewport = viewport;
     this.lastCompleteFrame = { at: performance.now(), durationMs };
     window.clearTimeout(this.nextImageTimer);
     if (this.easterEggPlayback !== null || !ScatterInteractionImages.fits(width, height, this.textureLimit)) return;
-    if (points ? !this.exceedsFrameBudget : durationMs <= SLOW_FRAME_MS) {
+    if (isLive) {
       // An older image would show counts of another view.
       this.images?.invalidate();
       return;
@@ -1053,8 +1080,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
   }
 
-  /** Learns how long the GPU takes for a complete frame. */
-  private startFrameProbe(rows: number): void {
+  /** Tells `learn` how long the GPU takes for the frame that was just drawn. */
+  private startFrameProbe(learn: (durationMs: number) => void): void {
     const { gl } = this;
     const sync = this.frameProbe ? null : gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (sync === null) return;
@@ -1071,7 +1098,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         return;
       }
       // The GPU finished at some time since the last look. A busy GPU can hold up this one as well.
-      this.learnRowDuration((busyMs + now) / 2, rows);
+      learn((busyMs + now) / 2);
       this.stopFrameProbe();
     };
     this.frameProbe = { sync, timer: window.setTimeout(check, GPU_POLL_MS) };
@@ -1192,15 +1219,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
       }
     } else {
       if (aggregateMode === 'bubble') {
-        clearSubplotBackgrounds(this.gl, this.canvas.height, renderPlan, theme);
-        aggregateDrawCalls = this.drawBubbleAggregates({
-          clearBackground: false,
-          pixelRatio,
-          renderPlan,
-          skipPlotId: easterEggPlotId,
-          theme,
-          userOpacityScale,
+        this.images?.cancelBuild();
+        const steps = this.drawBubblesInSteps(renderPlan.items, { framebuffer: null, height: this.canvas.height }, {
+          getMaxRows: () => Number.POSITIVE_INFINITY, skipPlotId: easterEggPlotId,
         });
+        while (steps.next().done !== true) aggregateDrawCalls += 1;
         drawCalls += aggregateDrawCalls;
         if (easterEggFrame !== null) {
           drawCalls += this.drawEasterEgg(easterEggFrame, pixelRatio, theme);
@@ -1226,9 +1249,12 @@ export class FastScatterWebglRenderer implements FastScatterController {
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     gl.disable(gl.SCISSOR_TEST);
     this.gpuTimer.end();
-    this.keepCompleteFrame(renderPlan, viewport, aggregateMode === null, performance.now() - startedAt);
-    if (aggregateMode === null && partialFrame === null && (this.gestureActive || this.followsBrush || this.exceedsFrameBudget)) {
-      this.startFrameProbe(this.countRowsToDraw(renderPlan));
+    this.keepCompleteFrame(renderPlan, viewport, visualizationMode, performance.now() - startedAt);
+    if (aggregateMode === 'bubble') {
+      this.startFrameProbe((durationMs) => { this.bubblesMs = durationMs; });
+    } else if (aggregateMode === null && partialFrame === null && (this.gestureActive || this.followsBrush || this.exceedsFrameBudget)) {
+      const rows = this.countRowsToDraw(renderPlan);
+      this.startFrameProbe((durationMs) => this.learnRowDuration(durationMs, rows));
     }
     gl.flush();
     this.options.onViewportRender?.(viewport);
@@ -1590,7 +1616,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
     renderPlan: FastScatterSubplotRenderPlan, displayMode: 'bubble' | 'heatmap', aggregation: FastScatterAggregationSet | null,
   ): void {
     this.deleteHeatmapBuffers();
-    if (aggregation?.kind !== 'bubble') this.showBubbles([]);
+    this.hasNewBubbles = aggregation?.kind === 'bubble';
+    // An image in work uses the last ones.
+    if (this.hasNewBubbles) this.images?.cancelBuild();
+    if (!this.hasNewBubbles) this.showBubbles([]);
     this.aggregateColorsDirty = false;
     this.lastAggregation = aggregation;
     if (aggregation === null || renderPlan.items.length === 0) {
@@ -1651,100 +1680,58 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
   }
 
-  private drawBubbleAggregates({
-    clearBackground,
-    pixelRatio,
-    renderPlan,
-    skipPlotId,
-    theme,
-    userOpacityScale,
-  }: {
-    clearBackground: boolean;
-    pixelRatio: number;
-    renderPlan: FastScatterSubplotRenderPlan;
-    skipPlotId?: string | null;
-    theme: FastScatterTheme;
-    userOpacityScale: number;
-  }): number {
-    const gl = this.gl;
-    const hoverOverlayColor = getHoverOverlayColor(theme);
-    let drawCalls = 0;
+  /** Draws all bubbles and pauses after every part of them. */
+  private *drawBubblesInSteps(
+    items: readonly FastScatterSubplotRenderPlanItem[],
+    target: PointTarget,
+    { getMaxRows, skipPlotId = null }: { getMaxRows(): number; skipPlotId?: string | null },
+  ): Generator<number, void> {
+    const { gl } = this;
+    const theme = this.options.theme ?? DEFAULT_THEME;
+    for (const item of items) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+      applyDeviceViewport(gl, target.height, item.deviceRect);
+      gl.clearColor(...theme.subplotBackgroundColor);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const plot = this.bubblePlots.find(({ plotId, yKey }) => plotId === item.plotId && yKey === item.yKey);
+      if (plot === undefined || item.plotId === skipPlotId) continue;
+      for (let first = 0; first < plot.buffers.instanceCount;) {
+        const count = Math.min(getMaxRows(), plot.buffers.instanceCount - first);
+        this.drawBubbles(item, target, plot, first, count);
+        first += count;
+        yield count;
+      }
+    }
+  }
 
-    gl.useProgram(this.bubbleProgram.program);
+  private drawBubbles(
+    { deviceRect, sharedXRange, yRange }: FastScatterSubplotRenderPlanItem, target: PointTarget,
+    { buffers, radii }: BubblePlot, first: number, count: number,
+  ): void {
+    const { bubbleProgram: { attributes, program, uniforms }, gl, pixelRatio } = this;
+    const theme = this.options.theme ?? DEFAULT_THEME;
     const [red, green, blue, alpha] = theme.bubbleColor ?? BUBBLE_UNIFORM_COLOR_RGBA8;
-    gl.uniform4f(this.bubbleProgram.uniforms.color, red / 255, green / 255, blue / 255, alpha / 255);
-    gl.uniform4f(this.bubbleProgram.uniforms.hoverOverlayColor, ...hoverOverlayColor);
-    gl.uniform1f(this.bubbleProgram.uniforms.opacityScale, userOpacityScale);
-    gl.uniform4f(
-      this.bubbleProgram.uniforms.selectedOverlayColor,
-      ...theme.selectedOverlayColor,
-    );
-    gl.uniform1f(
-      this.bubbleProgram.uniforms.themeAlphaScaleMultiplier,
-      theme.alphaScaleMultiplier ?? 1,
-    );
-    gl.uniform1f(
-      this.bubbleProgram.uniforms.themeColorMixAmount,
-      theme.colorMixAmount ?? 0,
-    );
-    gl.uniform3f(
-      this.bubbleProgram.uniforms.themeColorMixColor,
-      (theme.colorMixColor?.[0] ?? 255) / 255,
-      (theme.colorMixColor?.[1] ?? 255) / 255,
-      (theme.colorMixColor?.[2] ?? 255) / 255,
-    );
+    const mix = theme.colorMixColor ?? [255, 255, 255];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    applyDeviceViewport(gl, target.height, deviceRect);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-
-    for (const item of renderPlan.items) {
-      if (item.plotId === skipPlotId) {
-        continue;
-      }
-      const plot = this.bubblePlots.find(({ plotId, yKey }) => plotId === item.plotId && yKey === item.yKey);
-      if (plot === undefined) {
-        continue;
-      }
-      const { buffers, radii } = plot;
-
-      applyDeviceViewport(gl, this.canvas.height, item.deviceRect);
-      if (clearBackground) {
-        gl.clearColor(...theme.subplotBackgroundColor);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-      }
-      gl.uniform2f(
-        this.bubbleProgram.uniforms.xRange,
-        this.options.viewport.x.min - buffers.origin.x,
-        this.options.viewport.x.max - buffers.origin.x,
-      );
-      gl.uniform2f(this.bubbleProgram.uniforms.radii, radii.single * pixelRatio, radii.perRow * pixelRatio);
-      gl.uniform2f(
-        this.bubbleProgram.uniforms.yRange,
-        item.yRange.min - buffers.origin.y,
-        item.yRange.max - buffers.origin.y,
-      );
-      gl.uniform2f(
-        this.bubbleProgram.uniforms.viewportSizePx,
-        item.deviceRect.widthCssPx,
-        item.deviceRect.heightCssPx,
-      );
-      gl.bindVertexArray(buffers.vao);
-      gl.drawArraysInstanced(
-        gl.TRIANGLES,
-        0,
-        UNIT_QUAD_TRIANGLES.length / 2,
-        buffers.instanceCount,
-      );
-      drawCalls += 1;
-    }
-
-    if (this.lastAggregateUploadMetrics !== null) {
-      this.lastAggregateUploadMetrics = {
-        ...this.lastAggregateUploadMetrics,
-        aggregateDrawCalls: drawCalls,
-      };
-    }
-
-    return drawCalls;
+    gl.useProgram(program);
+    gl.uniform4f(uniforms.color, red / 255, green / 255, blue / 255, alpha / 255);
+    gl.uniform4f(uniforms.hoverOverlayColor, ...getHoverOverlayColor(theme));
+    gl.uniform1f(uniforms.opacityScale, normalizeFastScatterOpacityScale(this.options.opacityScale));
+    gl.uniform4f(uniforms.selectedOverlayColor, ...theme.selectedOverlayColor);
+    gl.uniform1f(uniforms.themeAlphaScaleMultiplier, theme.alphaScaleMultiplier ?? 1);
+    gl.uniform1f(uniforms.themeColorMixAmount, theme.colorMixAmount ?? 0);
+    gl.uniform3f(uniforms.themeColorMixColor, mix[0] / 255, mix[1] / 255, mix[2] / 255);
+    gl.uniform2f(uniforms.xRange, sharedXRange.min - buffers.origin.x, sharedXRange.max - buffers.origin.x);
+    gl.uniform2f(uniforms.yRange, yRange.min - buffers.origin.y, yRange.max - buffers.origin.y);
+    gl.uniform2f(uniforms.radii, radii.single * pixelRatio, radii.perRow * pixelRatio);
+    gl.uniform2f(uniforms.viewportSizePx, deviceRect.widthCssPx, deviceRect.heightCssPx);
+    gl.bindVertexArray(buffers.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.buffer);
+    gl.vertexAttribPointer(attributes.bubble, 4, gl.FLOAT, false, 0, first * BUBBLE_INSTANCE_BYTES);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, UNIT_QUAD_TRIANGLES.length / 2, count);
   }
 
   private drawHeatmapAggregates({
@@ -1845,7 +1832,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private createBubbleBuffers(source: BubbleSource): BubbleBuffers {
     const { gl } = this;
     const { attributes } = this.bubbleProgram;
-    const { data, origin } = createBubbleInstances(source);
+    const { data, origin } = takeBubbleInstances(source);
     const buffer = createRequiredBuffer(gl, 'bubbles');
     const vao = gl.createVertexArray();
     if (vao === null) throw new Error('Fast scatter WebGL2 bubble vertex array could not be allocated.');
@@ -2282,19 +2269,6 @@ export function createFastScatterAggregationRequest({
   };
 }
 
-function clearSubplotBackgrounds(
-  gl: WebGL2RenderingContext,
-  canvasHeight: number,
-  renderPlan: FastScatterSubplotRenderPlan,
-  theme: FastScatterTheme,
-): void {
-  gl.clearColor(...theme.subplotBackgroundColor);
-  for (const item of renderPlan.items) {
-    applyDeviceViewport(gl, canvasHeight, item.deviceRect);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-  }
-}
-
 function normalizeEasterEggColor(
   color: readonly [number, number, number, number] | undefined,
   theme?: FastScatterTheme,
@@ -2571,9 +2545,7 @@ function sumBubbleVisiblePointCount(
 ): number {
   let total = 0;
   for (const subplot of subplots) {
-    for (const count of subplot.counts) {
-      total += count;
-    }
+    for (let index = 0; index < subplot.counts.length; index += 1) total += subplot.counts[index]!;
   }
 
   return total;
@@ -2584,9 +2556,7 @@ function sumHeatmapVisiblePointCount(
 ): number {
   let total = 0;
   for (const subplot of subplots) {
-    for (const count of subplot.counts) {
-      total += count;
-    }
+    for (let index = 0; index < subplot.counts.length; index += 1) total += subplot.counts[index]!;
   }
 
   return total;
