@@ -4,14 +4,14 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 1.5.0
 
 Scatter plots with WebGPU and maps with points now show every row instead of a sample. Most charts
 start faster, and they stay fluid with many more rows, also on laptops without a separate graphics
 card. Maps still show an even sample of more than 4 million visible rows of paths, or 500,000
 directions. Updating from 1.4.0 needs no code changes, since nothing was removed or renamed.
 
-| Pictures per second with 25 million rows | 1.4.0 | Now |
+| Pictures per second with 25 million rows | 1.4.0 | 1.5.0 |
 | --- | ---: | ---: |
 | 1,000 lines | 65 to 69 | 120 |
 | 10,000 lines | 8 to 12 | 120 |
