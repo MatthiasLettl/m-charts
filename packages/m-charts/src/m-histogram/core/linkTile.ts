@@ -1,10 +1,15 @@
 import { objectKey, type LinkTile, type LinkTileRequest } from '../../client-data-view/core/linkAdapter.js';
+import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
+import type { RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { runNow } from '../../plot-engine/core/rowWork.js';
 import {
   copyHistogramSubplot, createBinGrid, createCategoryBinRows, createContinuousBinPlan,
 } from './aggregation.js';
 import { isCategoryParameter, measureHistogramDomain, normalizeRange } from './aggregationPlanner.js';
 import { getHistogramRows, type HistogramRows } from './histogramRows.js';
-import { BLOCK_ROWS, type BinGrid, type NumberColumn } from './rowPasses.js';
+import { assignBins, countBins, hasRow, type NumberColumn } from './binCounts.js';
+import type { BinGrid } from './binGrid.js';
+import type { RowColors } from './colorClasses.js';
 import type {
   HistogramAggregationSet, HistogramBin, HistogramColorStackSegment, HistogramColumns, HistogramParameterSpec,
   HistogramSubplotBins,
@@ -41,14 +46,17 @@ export function createHistogramRowBins(
   const rows = getHistogramRows(columns);
   const { grid, values } = getBinnedValues(rows, parameter, subplot);
   const bins = subplot.bins.length < 0x7fff ? new Int16Array(values.length) : new Int32Array(values.length);
-  rows.getPasses().assign(values, grid, (block, firstRow) => bins.set(block, firstRow));
+  assignBins(values, grid, rows.usesKernels, (block, firstRow) => bins.set(block, firstRow));
   return bins;
 }
 
 function getBinnedValues(
   rows: HistogramRows, parameter: HistogramParameterSpec, subplot: HistogramBinLayout,
 ): { readonly grid: BinGrid; readonly values: NumberColumn } {
-  if (isCategoryParameter(parameter)) return createCategoryBinRows(rows, parameter);
+  if (isCategoryParameter(parameter)) {
+    const { grid, values } = createCategoryBinRows(rows, parameter);
+    return { grid, values };
+  }
   const resolution = subplot.continuousBinResolution;
   const domain = parameter.domain ? normalizeRange(parameter.domain) : measureHistogramDomain(rows, parameter).range;
   const plan = createContinuousBinPlan(domain, resolution);
@@ -82,42 +90,72 @@ export function createHistogramTile(
 ): LinkTile | null {
   const { aggregation, columns, selected } = input;
   const rows = getHistogramRows(columns);
-  const colors = rows.getColors(columns) ?? { codes: null, palette: new Uint32Array(1) };
+  const colors = rows.getColors(columns) ?? { classes: null, palette: new Uint32Array(1) };
   if (typeof colors === 'function' || colors.palette.length > MAX_COLOR_COUNT) return null;
+  const colorCount = colors.palette.length;
   // The last channel counts selected rows.
-  const channelCount = colors.palette.length + (selected === null ? 0 : 1);
+  const channelCount = colorCount + (selected === null ? 0 : 1);
   const offsets: number[] = [];
   let width = 0;
   for (const subplot of aggregation.subplots) {
     offsets.push(width);
     width += subplot.bins.length * channelCount;
   }
-  const cellCount = width * (dimension.stepCount + 1);
+  const { stepCount } = dimension;
+  const cellCount = width * (stepCount + 1);
   if (cellCount > maxCellCount) return null;
 
   const rowCount = columns.ids.length;
-  const createInput = () => ({
-    always, base, channelCount, codes: colors.codes, selected,
-    grids: aggregation.subplots.flatMap((subplot, index) => {
-      const parameter = input.parameters.find((candidate) => candidate.key === subplot.parameterKey);
-      if (parameter === undefined || columns.valuesByParameter[parameter.key] === undefined) return [];
-      return { ...getBinnedValues(rows, parameter, subplot), offset: offsets[index]! };
-    }),
-    stepCount: dimension.stepCount, steps: dimension.createSteps(), width,
-  });
+  const createInput = () => {
+    const steps = dimension.createSteps();
+    const mask = always === null || base === null ? base : combineRowMasks(always, base, 'union');
+    return {
+      classes: createStepClasses(steps, stepCount, always, colors), mask,
+      grids: aggregation.subplots.flatMap((subplot, index) => {
+        const parameter = input.parameters.find((candidate) => candidate.key === subplot.parameterKey);
+        if (parameter === undefined || columns.valuesByParameter[parameter.key] === undefined) return [];
+        return { ...getBinnedValues(rows, parameter, subplot), offset: offsets[index]! };
+      }),
+      selected: selected && {
+        classes: createStepClasses(steps, stepCount, always, { classes: null, palette: new Uint32Array(1) }),
+        mask: mask === null ? selected : combineRowMasks(mask, selected, 'intersect'),
+      },
+    };
+  };
   let countInput: ReturnType<typeof createInput> | null = null;
   let countedRows = 0;
-  let sums: Uint32Array = new Uint32Array(0);
+  /** The first `width` cells are for the rows that always count, and those after them for the steps, each with the steps before it. */
+  const sums = new Uint32Array(cellCount);
+  const add = (
+    { grid, offset, values }: { readonly grid: BinGrid; readonly offset: number; readonly values: NumberColumn },
+    classes: RowColors, mask: RowMask | null, channel: number, to: number,
+  ) => {
+    const channels = classes.palette.length / (stepCount + 2);
+    const { counts } = runNow(countBins(values, grid, { colors: classes, marks: null, mask }, rows.usesKernels, countedRows, to));
+    for (let place = 0; place < counts.length; place += 1) {
+      const count = counts[place]!;
+      if (count === 0) continue;
+      const step = Math.floor(place / channels) % (stepCount + 2);
+      // Rows without a step only count when they always do.
+      if (step === 0) continue;
+      const bin = Math.floor(place / classes.palette.length);
+      sums[(step > stepCount ? 0 : step) * width + offset + bin * channelCount + channel + place % channels]! += count;
+    }
+  };
   const work = () => {
     countInput ??= createInput();
     // Each step also adds all cells, so more of them need larger steps.
-    const end = countedRows + (rowCount <= MAX_ROWS_AT_ONCE ? rowCount : Math.max(ROWS_PER_STEP, Math.ceil(cellCount / BLOCK_ROWS) * BLOCK_ROWS));
-    const part = rows.getPasses().countTile(countInput, countedRows, end);
-    if (countedRows === 0) sums = part;
-    else for (let cell = 0; cell < sums.length; cell += 1) sums[cell]! += part[cell]!;
+    const end = countedRows + (rowCount <= MAX_ROWS_AT_ONCE ? rowCount : Math.max(ROWS_PER_STEP, Math.ceil(cellCount / 32) * 32));
+    for (const grid of countInput.grids) {
+      const to = Math.min(end, grid.values.length);
+      add(grid, countInput.classes, countInput.mask, 0, to);
+      if (countInput.selected !== null) add(grid, countInput.selected.classes, countInput.selected.mask, colorCount, to);
+    }
     countedRows = end;
-    if (end >= rowCount) countInput = null;
-    return end >= rowCount;
+    if (end < rowCount) return false;
+    countInput = null;
+    for (let cell = width * 2; cell < sums.length; cell += 1) sums[cell]! += sums[cell - width]!;
+    return true;
   };
   const isReady = rowCount <= MAX_ROWS_AT_ONCE && work();
 
@@ -144,7 +182,7 @@ export function createHistogramTile(
             ...bin,
             membership: { count, offset: 0, sourceIndicesAvailable: false },
             selectedCount: selected === null ? 0 : counts[cell + channelCount - 1]!,
-            stack: columns.color === undefined ? [] : createStack(bin, palette, counts, cell),
+            stack: rows.getColors(columns) === null ? [] : createStack(bin, palette, counts, cell),
             totalCount: count,
           };
         }),
@@ -158,6 +196,41 @@ export function createHistogramTile(
         subplots,
       });
     },
+  };
+}
+
+/**
+ * A class for every color of each step. Class zero of the steps is for rows
+ * without one, and the last one for rows that always count.
+ */
+function createStepClasses(
+  steps: Int16Array | Int32Array, stepCount: number, always: RowMask | null, { classes, palette }: RowColors,
+): RowColors {
+  const factor = palette.length;
+  const [first, isAdded, op] = [0, true, 'cells'] as const;
+  const cells = { starts: Float64Array.from({ length: stepCount + 1 }, (_, step) => step), values: steps };
+  const alwaysRows: RowKernel = always === null ? { op: 'none' } : { mask: always, op: 'mask' };
+  return {
+    classes: {
+      painting: {
+        base: 0,
+        paints: [
+          ...classes?.painting.paints ?? [],
+          { cells, factor, first, isAdded, op, rows: { arg: alwaysRows, op: 'not' } },
+          { cells, factor: 0, first: (stepCount + 1) * factor, isAdded, op, rows: alwaysRows },
+        ],
+      },
+      read(start, target) {
+        if (classes === null) target.fill(0);
+        else classes.read(start, target);
+        for (let index = 0; index < target.length; index += 1) {
+          const row = start + index;
+          const step = steps[row]!;
+          target[index]! += (always !== null && hasRow(always, row) ? stepCount + 1 : step >= 0 && step < stepCount ? step + 1 : 0) * factor;
+        }
+      },
+    },
+    palette: new Uint32Array(factor * (stepCount + 2)),
   };
 }
 

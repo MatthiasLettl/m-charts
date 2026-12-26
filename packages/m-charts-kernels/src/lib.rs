@@ -89,6 +89,7 @@ const PAINT_RAMP: u32 = 17;
 const SWAP_PAINT: u32 = 18;
 const PAINT_CELLS: u32 = 19;
 const TALLY: u32 = 20;
+const ADD_CELLS: u32 = 21;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -277,7 +278,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     }
                 }
                 // These take the rows from the stack.
-                PAINT | PAINT_CODES | PAINT_RAMP | PAINT_CELLS => {
+                PAINT | PAINT_CODES | PAINT_RAMP | PAINT_CELLS | ADD_CELLS => {
                     depth -= 1;
                     let mask = &masks[depth];
                     if op.code == PAINT {
@@ -286,18 +287,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         let values = column(op.a);
                         if op.code == PAINT_CODES {
                             paint::codes(values, op.b, op.c as _, rows, mask, &mut PAINTED.0);
-                        } else if op.code == PAINT_CELLS {
-                            let cells = &*(op.c as *const count::Cells);
-                            count::paint(
-                                values,
-                                op.b,
-                                cells,
-                                op.min as u32,
-                                rows,
-                                mask,
-                                &mut PAINTED.0,
-                            );
-                        } else {
+                        } else if op.code == PAINT_RAMP {
                             paint::ramp(
                                 values,
                                 op.b,
@@ -306,6 +296,11 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                                 mask,
                                 &mut PAINTED.0,
                             );
+                        } else {
+                            let cells = &*(op.c as *const count::Cells);
+                            let is_added = op.code == ADD_CELLS;
+                            let change = (op.max as u32, op.min as u32, is_added);
+                            count::paint(values, op.b, cells, change, rows, mask, &mut PAINTED.0);
                         }
                     }
                 }

@@ -1,0 +1,252 @@
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { getRowMaskChange, type RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
+import { createRowCounter, createRowPainter, createRowRunner, type KernelNumbers, type RowCounts, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
+import { classifyValue, createBinCells, OUTSIDE, type BinCells, type BinGrid } from './binGrid.js';
+import type { RowColors } from './colorClasses.js';
+
+export type NumberColumn = KernelNumbers;
+
+/** Rows of one step, a multiple of those of a kernel. They take about a millisecond. */
+const ROWS_PER_COUNT = 1 << 20;
+/** The same for the loops without a kernel. */
+const ROWS_PER_LOOP = 1 << 16;
+
+/** Which rows to count. */
+export interface CountedRows {
+  readonly colors: RowColors | null;
+  /** Rows to count once more. The others that `mask` hides do not count here either. */
+  readonly marks: RowMask | null;
+  readonly mask: RowMask | null;
+}
+
+export interface BinCounts {
+  /** All classes of colors of a bin, one bin after the other. One number for each bin without colors. */
+  readonly counts: Uint32Array;
+  /** Visible rows without a bin. */
+  readonly dropped: number;
+  /** First row with the smallest value of each class in each bin. Empty without colors. */
+  readonly firstRows: Uint32Array;
+  readonly firstValues: Float64Array;
+  /** Null without marks. */
+  readonly marked: Uint32Array | null;
+}
+
+export interface ColumnExtent {
+  /** Rows without a finite number. */
+  readonly invalidCount: number;
+  readonly max: number;
+  readonly min: number;
+  readonly outsideCount: number;
+}
+
+export function hasRow(mask: RowMask | null, row: number): boolean {
+  return mask === null || (mask[row >>> 5]! & (1 << (row & 31))) !== 0;
+}
+
+/** Covers the values from `min` to `max`. */
+export function measureNumbers(values: NumberColumn, min: number, max: number, usesKernels: boolean): ColumnExtent {
+  const measure = (rows: RowKernel) => usesKernels ? createRowRunner({ arg: rows, op: 'measure', values })?.run(0, values.length).ranges[0] : undefined;
+  const all = measure({ op: 'all' });
+  if (all !== undefined) {
+    const isInside = !(all.min < min || all.max > max);
+    const inside = isInside ? all : measure({ max, min, op: 'range', values })!;
+    return {
+      invalidCount: values.length - all.count, max: inside.max, min: inside.min, outsideCount: all.count - inside.count,
+    };
+  }
+  let [invalidCount, high, low, outsideCount] = [0, -Infinity, Infinity, 0];
+  for (let row = 0; row < values.length; row += 1) {
+    const value = values[row]!;
+    if (value >= min && value <= max) {
+      if (value < low) low = value;
+      if (value > high) high = value;
+    } else if (Number.isFinite(value)) outsideCount += 1;
+    else invalidCount += 1;
+  }
+  return { invalidCount, max: high, min: low, outsideCount };
+}
+
+/** Counts the rows of all bins, or only those from `from`, a multiple of 32, to `to`. */
+export function* countBins(
+  values: NumberColumn, grid: BinGrid, rows: CountedRows, usesKernels: boolean, from = 0, to = values.length,
+): RowWork<BinCounts> {
+  const classCount = rows.colors?.classes ? rows.colors.palette.length : 0;
+  const cells = createBinCells(grid, values);
+  if (cells === null) return createCounts(grid, classCount, rows.marks !== null);
+  const counter = usesKernels ? createRowCounter({
+    cells,
+    classes: rows.colors?.classes ? { ...rows.colors.classes.painting, count: classCount } : undefined,
+    marked: rows.marks === null ? undefined : toKernel(rows.marks, values.length),
+    rows: toKernel(rows.mask, values.length),
+  }) : null;
+  if (counter === null) return yield* countInLoops(values, grid, rows, classCount, from, to);
+  let sums: RowCounts | null = null;
+  for (let start = from; start < to; start += ROWS_PER_COUNT) {
+    const part = counter.count(start, Math.min(to, start + ROWS_PER_COUNT));
+    if (sums === null) sums = part;
+    else addCounts(sums, part);
+    yield;
+  }
+  return sums === null ? createCounts(grid, classCount, rows.marks !== null) : collectCells(sums, cells, grid, classCount);
+}
+
+/** Rows past a short mask are hidden. */
+function toKernel(mask: RowMask | null, rowCount: number): RowKernel {
+  if (mask === null) return { op: 'all' };
+  const length = Math.ceil(rowCount / 32);
+  if (mask.length >= length) return { mask, op: 'mask' };
+  const whole = new Uint32Array(length);
+  whole.set(mask);
+  return { mask: whole, op: 'mask' };
+}
+
+function addCounts(sums: RowCounts, part: RowCounts): void {
+  for (let cell = 0; cell < sums.marked.length; cell += 1) sums.marked[cell]! += part.marked[cell]!;
+  for (let place = 0; place < sums.counts.length; place += 1) sums.counts[place]! += part.counts[place]!;
+  for (let place = 0; place < sums.firstRows.length; place += 1) {
+    // Later rows only win with a smaller value.
+    if (part.firstValues[place]! < sums.firstValues[place]!) {
+      sums.firstValues[place] = part.firstValues[place]!;
+      sums.firstRows[place] = part.firstRows[place]!;
+    }
+  }
+}
+
+type WritableCounts = { -readonly [Key in keyof BinCounts]: BinCounts[Key] };
+
+function createCounts({ binCount }: BinGrid, classCount: number, hasMarks: boolean): WritableCounts {
+  return {
+    counts: new Uint32Array(binCount * (classCount || 1)), dropped: 0,
+    firstRows: new Uint32Array(binCount * classCount), firstValues: new Float64Array(binCount * classCount).fill(Infinity),
+    marked: hasMarks ? new Uint32Array(binCount) : null,
+  };
+}
+
+function collectCells({ counts, firstRows, firstValues, marked }: RowCounts, { bins }: BinCells, grid: BinGrid, classCount: number): BinCounts {
+  const result = createCounts(grid, classCount, marked.length > 0);
+  const size = classCount || 1;
+  for (let cell = 1; cell < bins.length; cell += 1) {
+    const bin = bins[cell]!;
+    if (result.marked !== null && bin >= 0) result.marked[bin]! += marked[cell]!;
+    for (let index = 0; index < size; index += 1) {
+      const from = cell * size + index;
+      const count = counts[from]!;
+      if (count === 0 || bin === OUTSIDE) continue;
+      if (bin < 0) {
+        result.dropped += count;
+        continue;
+      }
+      const to = bin * size + index;
+      result.counts[to]! += count;
+      if (classCount > 0) setFirst(result, to, firstValues[from]!, firstRows[from]!);
+    }
+  }
+  return result;
+}
+
+/** Colors stack in the order of their first value. */
+function setFirst({ firstRows, firstValues }: BinCounts, place: number, value: number, row: number): void {
+  const first = firstValues[place]!;
+  if (value < first || (value === first && row < firstRows[place]!)) {
+    firstValues[place] = value;
+    firstRows[place] = row;
+  }
+}
+
+function* countInLoops(
+  values: NumberColumn, grid: BinGrid, { colors, marks, mask }: CountedRows, classCount: number, from: number, to: number,
+): RowWork<BinCounts> {
+  const result = createCounts(grid, classCount, marks !== null);
+  const classes = new Uint32Array(classCount > 0 ? ROWS_PER_LOOP : 0);
+  for (let start = from; start < to; start += ROWS_PER_LOOP) {
+    const end = Math.min(to, start + ROWS_PER_LOOP);
+    if (classCount > 0) colors!.classes!.read(start, classes.subarray(0, end - start));
+    for (let row = start; row < end; row += 1) {
+      if (!hasRow(mask, row)) continue;
+      const value = values[row]!;
+      const bin = classifyValue(grid, value);
+      if (bin < 0) {
+        if (bin !== OUTSIDE) result.dropped += 1;
+        continue;
+      }
+      if (marks !== null && hasRow(marks, row)) result.marked![bin]! += 1;
+      if (classCount === 0) {
+        result.counts[bin]! += 1;
+        continue;
+      }
+      const place = bin * classCount + classes[row - start]!;
+      result.counts[place]! += 1;
+      setFirst(result, place, value, row);
+    }
+    yield;
+  }
+  return result;
+}
+
+/**
+ * The counts after a change of the visible rows, from the last ones. Null when
+ * a new count is as fast, or when nobody knows the next row of a color without it.
+ */
+export function followCounts(
+  values: NumberColumn, grid: BinGrid, known: BinCounts, before: CountedRows, { colors, mask }: CountedRows,
+): BinCounts | null {
+  // Finding the class of single rows takes more than a count of all of them.
+  if (before.colors?.classes || colors?.classes || before.mask === null || mask === null) return null;
+  const change = getRowMaskChange(before.mask, mask);
+  if (change === null) return null;
+  const counts = known.counts.slice();
+  return { ...known, counts, dropped: known.dropped + addChange(values, grid, counts, change), marked: null };
+}
+
+/** The same for the marked rows. */
+export function followMarks(
+  values: NumberColumn, grid: BinGrid, known: Uint32Array, before: RowMask, marks: RowMask,
+): Uint32Array | null {
+  const change = getRowMaskChange(before, marks);
+  if (change === null) return null;
+  const counts = known.slice();
+  addChange(values, grid, counts, change);
+  return counts;
+}
+
+/** Returns how many rows more have no bin. */
+function addChange(values: NumberColumn, grid: BinGrid, counts: Uint32Array, { added, removed }: RowMaskChange): number {
+  const block = new Float64Array(1024);
+  let dropped = 0;
+  for (const [rows, step] of [[added, 1], [removed, -1]] as const) {
+    // First all reads from all over the column, so that they overlap.
+    for (let start = 0; start < rows.length; start += block.length) {
+      const count = Math.min(block.length, rows.length - start);
+      for (let index = 0; index < count; index += 1) block[index] = values[rows[start + index]!]!;
+      for (let index = 0; index < count; index += 1) {
+        const bin = classifyValue(grid, block[index]!);
+        if (bin >= 0) counts[bin]! += step;
+        else if (bin !== OUTSIDE) dropped += step;
+      }
+    }
+  }
+  return dropped;
+}
+
+/** Reports the bins of one block of rows after the other, or -1 for a row without one. The array is reused. */
+export function assignBins(
+  values: NumberColumn, grid: BinGrid, usesKernels: boolean, onBins: (bins: Int32Array, firstRow: number) => void,
+): void {
+  const block = new Int32Array(Math.min(values.length, ROWS_PER_LOOP));
+  const found = new Uint32Array(block.buffer);
+  const cells = createBinCells(grid, values);
+  if (cells === null) block.fill(-1);
+  const painter = usesKernels && cells ? createRowPainter({ base: 0, paints: [{ cells, first: 0, op: 'cells', rows: { op: 'all' } }] }) : null;
+  const bins = cells?.bins.map((bin) => Math.max(-1, bin));
+  for (let start = 0; start < values.length; start += block.length) {
+    const count = Math.min(block.length, values.length - start);
+    if (painter !== null) {
+      painter.paint(start, start + count, found, 0);
+      for (let index = 0; index < count; index += 1) block[index] = bins![block[index]!]!;
+    } else if (cells !== null) {
+      for (let index = 0; index < count; index += 1) block[index] = Math.max(-1, classifyValue(grid, values[start + index]!));
+    }
+    onBins(count === block.length ? block : block.subarray(0, count), start);
+  }
+}

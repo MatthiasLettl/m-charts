@@ -5,8 +5,6 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-mod histogram;
-
 const COLUMN_F32: u32 = 1;
 const COLUMN_F64: u32 = 2;
 const COLUMN_U8: u32 = 3;

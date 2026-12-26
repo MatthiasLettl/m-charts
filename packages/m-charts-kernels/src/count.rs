@@ -227,12 +227,12 @@ unsafe fn find(
     out
 }
 
-/// Writes the cell of each marked row, counted from `first`.
+/// Writes the cell of each marked row times a factor and counted from `first`, or adds that.
 pub unsafe fn paint(
     values: *const u8,
     kind: u32,
     cells: &Cells,
-    first: u32,
+    (factor, first, is_added): (u32, u32, bool),
     rows: usize,
     mask: &Mask,
     out: &mut Painted,
@@ -241,12 +241,16 @@ pub unsafe fn paint(
         .as_ptr()
         .cast::<v128>();
     let out = out.as_mut_ptr().cast::<v128>();
-    let first = u32x4_splat(first);
+    let (factor, first) = (u32x4_splat(factor), u32x4_splat(first));
+    let kept = u32x4_splat(if is_added { u32::MAX } else { 0 });
     for (at, &bits) in mask[..rows.div_ceil(32)].iter().enumerate() {
         for four in 0..8 {
             unsafe {
-                let cell = i32x4_add(v128_load(found.add(at * 8 + four)), first);
-                write4(out.add(at * 8 + four), bits >> (four * 4), cell);
+                let out = out.add(at * 8 + four);
+                let cell = i32x4_mul(v128_load(found.add(at * 8 + four)), factor);
+                let change = i32x4_add(cell, first);
+                let value = i32x4_add(change, v128_and(v128_load(out), kept));
+                write4(out, bits >> (four * 4), value);
             }
         }
     }

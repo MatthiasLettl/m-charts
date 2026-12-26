@@ -75,7 +75,11 @@ export type RowPaint =
 export interface CellPaint {
   readonly op: 'cells';
   readonly cells: KernelCells;
+  /** Multiplies the number of the cell. */
+  readonly factor?: number;
   readonly first: number;
+  /** Adds the result to what the row has already. */
+  readonly isAdded?: boolean;
   readonly rows: RowKernel;
 }
 
@@ -104,8 +108,8 @@ export interface KernelResult {
   /** Rows of `count`. */
   readonly count: number;
   readonly markedCount: number;
-  /** For each `measure`, from the first to the last. Without a finite value, `min` is larger than `max`. */
-  readonly ranges: readonly { readonly max: number; readonly min: number }[];
+  /** For each `measure`, from the first to the last, with the number of finite values. Without one, `min` is larger than `max`. */
+  readonly ranges: readonly { readonly count: number; readonly max: number; readonly min: number }[];
 }
 
 const OP_BYTES = 32;
@@ -135,6 +139,7 @@ const PAINT_RAMP = 17;
 const SWAP_PAINT = 18;
 const PAINT_CELLS = 19;
 const TALLY = 20;
+const ADD_CELLS = 21;
 const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array] as const;
 const F32 = 6;
 const POLYGON_BYTES = 88;
@@ -305,7 +310,10 @@ function compile(kernel: RowCounting | RowKernel | RowPainting, base: number): K
       const { values } = node.cells;
       const table = createCellsTable(node.cells);
       isPossible &&= table !== null;
-      return [...rows, { a: slot(values), b: typeOf(values), code: PAINT_CELLS, min: node.first, pointers: CELLS_POINTERS, table: table ?? undefined }];
+      return [...rows, {
+        a: slot(values), b: typeOf(values), code: node.isAdded ? ADD_CELLS : PAINT_CELLS, max: node.factor ?? 1, min: node.first,
+        pointers: CELLS_POINTERS, table: table ?? undefined,
+      }];
     }
     const values = { a: slot(node.values), b: typeOf(node.values) };
     return [...rows, node.op === 'codes'
@@ -528,13 +536,14 @@ export function createRowRunner(kernel: RowKernel): RowRunner | null {
       }));
       let count = 0;
       let markedCount = 0;
-      const ranges = Array.from({ length: (stride - 2) / 3 }, () => ({ max: -Infinity, min: Infinity }));
+      const ranges = Array.from({ length: (stride - 2) / 3 }, () => ({ count: 0, max: -Infinity, min: Infinity }));
       for (let at = 0; at < results.length; at += stride) {
         markedCount += results[at]!;
         count += results[at + 1]!;
         ranges.forEach((range, index) => {
           range.min = Math.min(range.min, results[at + 2 + index * 3]!);
           range.max = Math.max(range.max, results[at + 3 + index * 3]!);
+          range.count += results[at + 4 + index * 3]!;
         });
       }
       return { count, markedCount, ranges };

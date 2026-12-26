@@ -3,10 +3,11 @@ import {
   clipToDomain, getPreparedNumbers, isCategoryParameter, measureHistogramDomain, normalizeRange,
   type HistogramAggregationPreparedState, type HistogramCalculatedDomain,
 } from './aggregationPlanner.js';
-import { CategoryBinRows, NumberBinRows, hasRow, type BinRows, type CountedBins, type ReadColor, type ReadOptions } from './binRows.js';
+import { hasRow } from './binCounts.js';
+import type { BinGrid } from './binGrid.js';
+import { BinRows, createCategoryGrid, type BinRequest, type CountedBins, type ReadOptions } from './binRows.js';
 import { resolveHistogramContinuousBinSize } from './binSizePolicy.js';
 import { HistogramRows } from './histogramRows.js';
-import type { BinGrid, RowColors } from './rowPasses.js';
 import type {
   HistogramAggregationBuildMetrics,
   HistogramAggregationSet,
@@ -81,11 +82,8 @@ interface SubplotExtent {
 }
 
 /** Which rows count, and how. */
-interface SubplotFilter {
-  readonly colors: ReadColor | RowColors | null;
+interface SubplotFilter extends BinRequest {
   readonly hovered: readonly number[];
-  readonly mask: RowMask | null;
-  readonly selected: RowMask | null;
   readonly sourceIndex: Uint32Array | undefined;
 }
 
@@ -99,7 +97,6 @@ export interface CachedSubplot extends SubplotResult {
   readonly counted: CountedBins;
   readonly filter: SubplotFilter;
   readonly plan: SubplotPlan;
-  readonly selectedCounts: Uint32Array | null;
 }
 
 /** @internal */
@@ -154,7 +151,7 @@ export function buildHistogramBins(
     colors: rows.getColors(columns),
     hovered: rows.getHoveredRows(normalizeOptionalSourceIndex(request.hoverSourceIndex), columns.sourceIndex),
     mask: columns.activeMask ?? null,
-    selected: rows.getSelectedRows(request.selectedSourceIndices, columns),
+    marks: rows.getSelectedRows(request.selectedSourceIndices, columns),
     sourceIndex: columns.sourceIndex,
   };
   const results = request.plotSpec.subplots.map((subplot): SubplotResult => {
@@ -189,33 +186,31 @@ function updateSubplot(
   counters: HistogramBuildCounters,
 ): CachedSubplot {
   const isSamePlan = known !== undefined && known.plan.key === plan.key && known.plan.parameter === plan.parameter;
-  const isSameCount = isSamePlan && known.filter.mask === filter.mask && known.filter.colors === filter.colors;
-  const isSameSelection = isSameCount && known.filter.selected === filter.selected;
-  if (isSameSelection && known.filter.sourceIndex === filter.sourceIndex && equalLists(known.filter.hovered, filter.hovered) &&
+  const isSameCount = isSamePlan && known.filter.mask === filter.mask && known.filter.colors === filter.colors &&
+    known.filter.marks === filter.marks;
+  if (isSameCount && known.filter.sourceIndex === filter.sourceIndex && equalLists(known.filter.hovered, filter.hovered) &&
     (!isAvailable || known.subplot.sourceIndicesAvailable)) {
     counters.reusedSubplots += 1;
     return known;
   }
   // Bins of before may already know their rows.
   const current = isSamePlan ? known.plan : plan;
-  const counted = isSameCount ? known.counted : current.bins.count(filter.mask, filter.colors);
-  const selectedCounts = isSameSelection ? known.selectedCounts
-    : filter.selected === null ? null : current.bins.countMarked(filter.selected);
+  const counted = isSameCount ? known.counted : current.bins.count(filter);
   const totalCount = counted.counts.reduce((sum, count) => sum + count, 0);
   const extent = current.measure(counted, totalCount, filter.mask);
-  if (!isSameSelection) counters.countedRows += totalCount + extent.rest;
-  const draft = { counted, filter, plan: current, selectedCounts };
+  if (!isSameCount) counters.countedRows += totalCount + extent.rest;
+  const draft = { counted, filter, plan: current };
   return { ...draft, ...createSubplotResult(draft, subplot, totalCount, extent, isAvailable) };
 }
 
 function createSubplotResult(
-  { counted, filter, plan, selectedCounts }: Pick<CachedSubplot, 'counted' | 'filter' | 'plan' | 'selectedCounts'>,
+  { counted, filter, plan }: Pick<CachedSubplot, 'counted' | 'filter' | 'plan'>,
   { id: subplotId, parameterKey }: HistogramSubplotSpec,
   totalCount: number,
   { invalid, missing, outside, populated }: SubplotExtent,
   isAvailable: boolean,
 ): SubplotResult {
-  const { counts, stacks } = counted;
+  const { counts, marked, stacks } = counted;
   const hovered = new Set(filter.hovered.filter((row) => hasRow(filter.mask, row)).map((row) => plan.bins.findBin(row)));
   let offset = 0;
   let colorSegmentCount = 0;
@@ -228,7 +223,7 @@ function createSubplotResult(
       descriptor: plan.describe(bin),
       hovered: hovered.has(bin),
       membership: { count, offset: offset - count, sourceIndicesAvailable: isAvailable },
-      selectedCount: selectedCounts?.[bin] ?? 0,
+      selectedCount: marked?.[bin] ?? 0,
       stack,
       totalCount: count,
     };
@@ -293,7 +288,7 @@ function planNumbers(
     min: Math.max(domain.range.min, resolution.visibleRange.min),
   });
   return {
-    bins: new NumberBinRows(numbers, grid),
+    bins: new BinRows(numbers.values, grid, rows.usesKernels),
     describe: (bin) => createContinuousBinDescriptor(subplot.id, parameter.key, bin, plan),
     key: [...Object.values(grid), ...Object.values(resolution.visibleRange), plan.min, plan.domain.max].join(),
     measure({ dropped }) {
@@ -339,12 +334,12 @@ function planCategories(parameter: HistogramParameterSpec, subplot: HistogramSub
 /** @internal */
 export function createCategoryBinRows(
   rows: HistogramRows, parameter: HistogramParameterSpec, plan = createCategoryBinPlan(parameter),
-): CategoryBinRows {
+): BinRows {
   const column = rows.valuesByParameter[parameter.key]!;
   const { categories } = plan;
   const isIndex = (column instanceof Uint8Array || column instanceof Uint16Array || column instanceof Uint32Array) &&
     categories.every(({ encoded }, index) => encoded === index);
-  if (isIndex) return new CategoryBinRows(column, categories.length, rows.getPasses);
+  if (isIndex) return new BinRows(column, createCategoryGrid(categories.length), rows.usesKernels);
   return rows.getCategories(
     parameter.key, JSON.stringify(categories.map(({ encoded, value }) => [encoded, value])),
     (value) => getCategoryBinIndex(value, plan), categories.length,

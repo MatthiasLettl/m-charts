@@ -1,16 +1,11 @@
 import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
-import type { RowWork } from '../../plot-engine/core/rowWork.js';
-import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
-import { CategoryBinRows, NumberRows, type ReadColor } from './binRows.js';
-import {
-  createTypescriptKernel, RowPasses, type NumberColumn, type RowColors,
-} from './rowPasses.js';
+import { sortRows } from '../../plot-engine/core/sortRows.js';
+import { measureNumbers, type ColumnExtent, type NumberColumn } from './binCounts.js';
+import { BinRows, createCategoryGrid, type ReadColor } from './binRows.js';
+import { encodeColors, reuseClasses, type RowColors } from './colorClasses.js';
 import { getCollectedMask } from './sourceIndices.js';
-import type { HistogramColumns, HistogramValueColumn } from './types.js';
-import { createWasmKernel } from './wasmRowKernel.js';
-
-type RowBackend = Exclude<AggregationBackend, 'auto'>;
+import type { HistogramColumns, HistogramRange, HistogramValueColumn } from './types.js';
 
 // Only projections of an immutable client view can share a sorted index
 // across column objects. A fresh raw object may wrap refilled buffers.
@@ -24,16 +19,43 @@ export function histogramIndexKey(columns: HistogramColumns): object {
   return projectionKeys.get(columns) ?? columns;
 }
 
-const passesByBackend = new Map<RowBackend, RowPasses>();
+const colorsByColumns = new WeakMap<HistogramColumns, RowColors>();
 
-/** Passes keep nothing between two calls, so all charts share them. Throws without WebAssembly. */
-function getRowPasses(backend: RowBackend): RowPasses {
-  let passes = passesByBackend.get(backend);
-  if (passes === undefined) {
-    passes = new RowPasses(backend === 'rust-wasm' ? createWasmKernel() : createTypescriptKernel());
-    passesByBackend.set(backend, passes);
+/** For columns whose array of colors is only written when something reads it. */
+export function registerHistogramColors(columns: HistogramColumns, colors: RowColors): void {
+  colorsByColumns.set(columns, colors);
+}
+
+/** The array of colors, or what replaces it. Changes with the colors. */
+export function histogramColorKey(columns: HistogramColumns): object | undefined {
+  return colorsByColumns.get(columns) ?? columns.color;
+}
+
+/** A column of numbers. */
+export class NumberRows {
+  private extent: { readonly domain: HistogramRange; readonly result: ColumnExtent } | null = null;
+
+  constructor(readonly values: NumberColumn, private readonly usesKernels: boolean) {}
+
+  /** Covers the values from `min` to `max`. */
+  measure(domain: HistogramRange): ColumnExtent {
+    const last = this.extent;
+    if (last !== null && (last.result.outsideCount === 0
+      ? domain.min <= last.result.min && domain.max >= last.result.max
+      : domain.min === last.domain.min && domain.max === last.domain.max)) return last.result;
+    const result = measureNumbers(this.values, domain.min, domain.max, this.usesKernels);
+    this.extent = { domain, result };
+    return result;
   }
-  return passes;
+
+  /** All rows with a value in the range, by value. */
+  readInOrder({ max, min }: HistogramRange): Uint32Array {
+    const { values } = this;
+    const rows = new Uint32Array(values.length);
+    let count = 0;
+    for (let row = 0; row < values.length; row += 1) if (values[row]! >= min && values[row]! <= max) rows[count++] = row;
+    return sortRows(rows.slice(0, count), values);
+  }
 }
 
 export interface NumberColumnRows {
@@ -47,10 +69,10 @@ const rowsByIndexKey = new WeakMap<object, HistogramRows>();
 
 /** Everything about the rows of a dataset that stays the same for all views, masks and colors. */
 export class HistogramRows {
-  private readonly categories = new Map<string, { readonly key: string; readonly rows: CategoryBinRows }>();
+  private readonly categories = new Map<string, { readonly key: string; readonly rows: BinRows }>();
+  private classified: { readonly result: RowColors; readonly source: RowColors } | null = null;
   private colors: { readonly format: unknown; readonly result: ReadColor | RowColors | null; readonly source: unknown } | null = null;
   private hovered: { readonly id: number; readonly rows: readonly number[]; readonly sourceIndex: unknown } | null = null;
-  private passes = getRowPasses('typescript');
   private selection: { readonly ids: unknown; readonly rows: RowMask | null; readonly sourceIndex: unknown } | null = null;
   private visibleSelection: { readonly mask: unknown; readonly rows: RowMask; readonly selected: unknown } | null = null;
   readonly rowCount: number;
@@ -58,38 +80,16 @@ export class HistogramRows {
   constructor(
     readonly valuesByParameter: HistogramColumns['valuesByParameter'], idCount: number,
     private readonly numbers = new Map<string, NumberColumnRows>(),
+    /** Without them, plain loops do the same. */
+    readonly usesKernels = true,
   ) {
     const lengths = [...Object.values(valuesByParameter), ...Array.from(numbers.values(), ({ rows }) => rows.values)];
     this.rowCount = lengths.reduce((count, { length }) => Math.max(count, length), idCount);
   }
 
-  readonly getPasses = (): RowPasses => this.passes;
-
-  setBackend(backend: RowBackend): void {
-    this.passes = getRowPasses(backend);
-  }
-
-  /** Whether later views can be counted without a pass over all rows. */
-  isInOrder(): boolean {
-    return [...this.numbers.values()].every(({ rows }) => rows.isInOrder());
-  }
-
-  /** The same, or whether the rest has to wait until the visible rows stay as they are. */
-  isDone(): boolean {
-    return [...this.numbers.values()].every(({ rows }) => rows.isDone());
-  }
-
-  /** Puts the rows of the columns that were needed so far in order. */
-  *work(): RowWork<void> {
-    while (!this.isDone()) {
-      for (const { rows } of this.numbers.values()) yield* rows.prepare();
-      [...this.numbers.values()].find(({ rows }) => !rows.isDone())?.rows.sortSome();
-      yield;
-    }
-  }
-
-  countOrderedRows(): number {
-    return [...this.numbers.values()].reduce((count, { rows }) => count + rows.countOrderedRows(), 0);
+  /** Rows of the columns of numbers that were needed so far. */
+  countPreparedRows(): number {
+    return [...this.numbers.values()].reduce((count, { rows }) => count + rows.values.length, 0);
   }
 
   getNumbers(key: string): NumberColumnRows | null {
@@ -98,7 +98,7 @@ export class HistogramRows {
     let numbers = this.numbers.get(key);
     if (numbers === undefined) {
       const { missingCount, values } = toNumbers(column);
-      numbers = { missingCount, rows: new NumberRows(values, this.getPasses) };
+      numbers = { missingCount, rows: new NumberRows(values, this.usesKernels) };
       this.numbers.set(key, numbers);
     }
     return numbers;
@@ -107,7 +107,7 @@ export class HistogramRows {
   /** Rows by category. Two more numbers stand for rows with another value and without one. */
   getCategories(
     key: string, layoutKey: string, findCategory: (value: HistogramValueColumn[number]) => number, count: number,
-  ): CategoryBinRows {
+  ): BinRows {
     const known = this.categories.get(key);
     if (known?.key === layoutKey) return known.rows;
     const column = this.valuesByParameter[key]!;
@@ -117,15 +117,23 @@ export class HistogramRows {
       const category = findCategory(value);
       values[row] = category >= 0 ? category : value === null || value === undefined ? count + 1 : count;
     }
-    const rows = new CategoryBinRows(values, count, this.getPasses);
+    const rows = new BinRows(values, createCategoryGrid(count), this.usesKernels);
     this.categories.set(key, { key: layoutKey, rows });
     return rows;
   }
 
-  getColors({ color, colorFormat }: HistogramColumns): ReadColor | RowColors | null {
+  getColors(columns: HistogramColumns): ReadColor | RowColors | null {
+    const classified = colorsByColumns.get(columns);
+    if (classified !== undefined) {
+      if (this.classified?.source !== classified) {
+        this.classified = { result: reuseClasses(this.classified?.result ?? null, classified), source: classified };
+      }
+      return this.classified.result;
+    }
+    const { color, colorFormat } = columns;
     if (this.colors !== null && this.colors.source === color && this.colors.format === colorFormat) return this.colors.result;
     const result = color === undefined ? null
-      : this.passes.encodeColors(this.rowCount, (start, target) => readPackedColors(color, colorFormat, start, target)) ??
+      : encodeColors(this.rowCount, (start, target) => readPackedColors(color, colorFormat, start, target)) ??
         ((row: number) => readPackedColorAtRow(color, colorFormat, row));
     this.colors = { format: colorFormat, result, source: color };
     return result;
@@ -178,7 +186,7 @@ export function getHistogramRows(columns: HistogramColumns): HistogramRows {
 export function createPreparedNumbers(rowIndices: Uint32Array, sortedValues: Float64Array): NumberColumnRows {
   const values = new Float64Array(rowIndices.reduce((count, row) => Math.max(count, row + 1), 0)).fill(Number.NaN);
   for (let index = 0; index < rowIndices.length; index += 1) values[rowIndices[index]!] = sortedValues[index]!;
-  return { missingCount: 0, rows: new NumberRows(values, () => getRowPasses('typescript')) };
+  return { missingCount: 0, rows: new NumberRows(values, true) };
 }
 
 /** Values that are no numbers become NaN. */
