@@ -11,6 +11,7 @@ const wait = (at: number, isFrame: boolean, run: (time: number) => void) => {
   return nextId++;
 };
 const FRAME_MS = 1000 / 60;
+const { cancelAnimationFrame, clearTimeout, requestAnimationFrame, setTimeout } = globalThis;
 performance.now = () => now;
 Object.assign(globalThis, {
   cancelAnimationFrame: (id: number) => waiting.delete(id),
@@ -100,5 +101,9 @@ for (const isHeldBack of [false, true]) {
     renderer.dispose();
   }
 }
+
+// Other tests can follow in this process.
+Object.assign(globalThis, { cancelAnimationFrame, clearTimeout, requestAnimationFrame, setTimeout });
+Reflect.deleteProperty(performance, 'now');
 
 console.log('line renderer tests passed');
