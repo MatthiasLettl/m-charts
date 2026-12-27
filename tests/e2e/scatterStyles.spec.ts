@@ -22,17 +22,22 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(results['rules 1'].bytesPerRow).toBeLessThan(0.5);
   });
 
-  test(`${renderer} shows points with the styles that changed while it showed something else`, async ({ page }) => {
-    test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
-    await page.setViewportSize({ height: 400, width: 800 });
-    await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
-    await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
-    const result = await page.evaluate(
-      async ({ fixture, renderer }) => (await import(fixture)).compareModeChanges(renderer, 300_000), { fixture, renderer },
-    );
-    for (const [mode, { colors, different }] of Object.entries<{ colors: number; different: number }>(result)) {
-      expect(different, mode).toBe(0);
-      expect(colors, mode).toBeGreaterThan(300);
-    }
-  });
+  for (const [title, run, rows, largestStep] of [
+    ['shows points with the styles that changed while it showed something else', 'compareModeChanges', 300_000, 0],
+    // Enough rows that some of them are shown first. How many are drawn at once depends on the time,
+    // and points that show through by less than half a step are left out.
+    ['shows all rows after changes while they were on their way', 'compareEarlyChanges', 4_200_000, 1],
+  ] as const) {
+    test(`${renderer} ${title}`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+      await page.setViewportSize({ height: 400, width: 800 });
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
+      const result = await page.evaluate(async ({ fixture, renderer, rows, run }) => (await import(fixture))[run](renderer, rows), { fixture, renderer, rows, run });
+      for (const [name, { colors, largestStep: step }] of Object.entries<{ colors: number; largestStep: number }>(result)) {
+        expect(step, name).toBeLessThanOrEqual(largestStep);
+        expect(colors, name).toBeGreaterThan(run === 'compareModeChanges' ? 300 : 1);
+      }
+    });
+  }
 }

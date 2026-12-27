@@ -175,25 +175,59 @@ export async function comparePaintedStyles(renderer: 'webgl2' | 'webgpu', rows: 
   return { errors: painter.errors, results };
 }
 
-/** Changes styles while a heat map or bubbles are shown, and compares the points after that with those of a new chart. Returns how many pixels differ, and how many colors there are. */
-export async function compareModeChanges(renderer: 'webgl2' | 'webgpu', rows: number) {
+const UNIT = { max: 1, min: 0 };
+const WHOLE = { x: UNIT, yByPlot: { y: UNIT } };
+type View = ReturnType<typeof createScatterClientDataView>;
+interface PictureComparison { colors: number; largestStep: number }
+
+/** Charts of the same rows, side by side. */
+function createCharts(renderer: 'webgl2' | 'webgpu', rows: number) {
   const x = Float32Array.from({ length: rows }, (_, row) => row * 0.754_877 % 1);
-  const y = Float32Array.from({ length: rows }, (_, row) => row * 0.569_840 % 1);
+  // Dense below, and so few above that each point shows.
+  const y = Float32Array.from({ length: rows }, (_, row) => {
+    const value = row * 0.569_840 % 1;
+    return value < 0.999 ? value * 0.6 : (value - 0.999) * 1_000;
+  });
   const columns = { ids: [], x, y: { y } };
-  const createView = () => createScatterClientDataView({ columns, fields: { x: { kind: 'numeric', values: x }, y: { kind: 'numeric', values: y } } });
-  const createStyle = (color: string): ClientStyleRule => ({ channels: { color: ramp('x', [0, 1], ['#000000', color]), opacity: ramp('y', [0, 1], [0.2, 1]), size: ramp('y', [0, 1], [2, 8]) }, id: 'all' });
-  const unit = { max: 1, min: 0 };
-  const createChart = (place: number, view: ReturnType<typeof createView>, visualizationMode: 'bubble' | 'heatmap' | 'points') => {
-    const host = document.createElement('div');
-    Object.assign(host.style, { height: '400px', left: `${place * 400}px`, position: 'absolute', top: '0', width: '400px' });
-    document.querySelector('#host')!.append(host);
-    return createScatterPlot(host, {
-      axisMode: 'xy', clientView: { view }, columns, mode: 'select', renderer, spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
-      viewport: { x: unit, yByPlot: { y: unit } }, visualizationMode,
-    });
+  return {
+    columns,
+    createChart(place: number, view: View | null, visualizationMode: 'bubble' | 'heatmap' | 'points', shown = columns) {
+      const host = document.createElement('div');
+      Object.assign(host.style, { height: '400px', left: `${place * 400}px`, position: 'absolute', top: '0', width: '400px' });
+      document.querySelector('#host')!.append(host);
+      return createScatterPlot(host, {
+        axisMode: 'xy', columns: shown, mode: 'select', renderer, spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
+        viewport: WHOLE, visualizationMode, ...(view && { clientView: { view } }),
+      });
+    },
+    createView: () => createScatterClientDataView({ columns, fields: { x: { kind: 'numeric', values: x }, y: { kind: 'numeric', values: y } } }),
   };
-  const settle = () => new Promise<void>((done) => { setTimeout(done, 700); });
-  const result: Record<string, { colors: number; different: number }> = {};
+}
+
+const createStyle = (color: string): ClientStyleRule => ({ channels: { color: ramp('x', [0, 1], ['#000000', color]), opacity: ramp('y', [0, 1], [0.2, 1]), size: ramp('y', [0, 1], [2, 8]) }, id: 'all' });
+const settle = () => new Promise<void>((done) => { setTimeout(done, 700); });
+
+function removeChart(chart: { dispose(): void; readonly hostElement: HTMLElement }): void {
+  chart.dispose();
+  chart.hostElement.remove();
+}
+
+/** By how many steps of a color the charts differ at most, and how many colors there are. */
+async function comparePictures(): Promise<PictureComparison> {
+  const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${await window.takePicture()}`)).blob());
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  const [left, right] = [0, 400].map((start) => context.getImageData(start, 0, 400, 400).data) as [Uint8ClampedArray, Uint8ClampedArray];
+  return {
+    colors: new Set(new Uint32Array(right.buffer)).size,
+    largestStep: left.reduce((largest, value, index) => Math.max(largest, Math.abs(value - right[index]!)), 0),
+  };
+}
+
+/** Changes styles while a heat map or bubbles are shown, and compares the points after that with those of a new chart. */
+export async function compareModeChanges(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const { createChart, createView } = createCharts(renderer, rows);
+  const result: Record<string, PictureComparison> = {};
   const [changedView, newView] = [createView(), createView()];
   const changed = await createChart(0, changedView, 'heatmap');
   for (const [mode, color] of [['heatmap', '#ff4020'], ['bubble', '#20ff40'], ['points', '#4020ff']] as const) {
@@ -204,15 +238,60 @@ export async function compareModeChanges(renderer: 'webgl2' | 'webgpu', rows: nu
     changed.update({ visualizationMode: 'points' });
     const like = await createChart(1, newView, 'points');
     await settle();
-    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${await window.takePicture()}`)).blob());
-    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
-    context.drawImage(bitmap, 0, 0);
-    const [left, right] = [0, 400].map((start) => new Uint32Array(context.getImageData(start, 0, 400, 400).data.buffer)) as [Uint32Array, Uint32Array];
-    result[mode] = { colors: new Set(right).size, different: left.reduce((count, pixel, index) => count + Number(pixel !== right[index]), 0) };
-    like.dispose();
-    like.hostElement.remove();
+    result[mode] = await comparePictures();
+    removeChart(like);
   }
-  changed.dispose();
-  changed.hostElement.remove();
+  removeChart(changed);
+  return result;
+}
+
+/** Changes a chart while its rows are still on their way to the graphics card, and compares it with one that was ready before. */
+export async function compareEarlyChanges(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const { columns, createChart, createView } = createCharts(renderer, rows);
+  type Chart = Awaited<ReturnType<typeof createChart>>;
+  const near = { x: { max: 0.62, min: 0.5 }, yByPlot: { y: { max: 0.31, min: 0.2 } } };
+  const zoom = (chart: Chart) => { chart.commands.setViewport(near); };
+  const select = (chart: Chart) => { chart.commands.selectRectangle({ bounds: { x: { max: 0.58, min: 0.52 }, y: { max: 0.28, min: 0.22 }, yKey: 'y' }, plotId: 'y' }); };
+  const filter = (view: View) => { view.addFilter({ id: 'low', predicate: { field: 'y', op: 'lt', value: 0.28 } }); };
+  const style = (view: View) => { view.addStyle(createStyle('#ff4020')); };
+  const getFrame = () => new Promise((done) => { requestAnimationFrame(done); });
+  const result: Record<string, PictureComparison> = {};
+  /** Compares with a chart that shows another part before, so that nothing is left of its first picture. */
+  const compare = async (name: string, early: Chart, view: View | null, change: (chart: Chart) => void) => {
+    const late = await createChart(1, view, 'points');
+    await settle();
+    zoom(late);
+    await settle();
+    late.commands.setViewport(WHOLE);
+    change(late);
+    await settle();
+    result[name] = await comparePictures();
+    removeChart(early);
+    removeChart(late);
+  };
+
+  // Goes from some of the rows to all of them.
+  await compare('rows', await createChart(0, createView(), 'points'), createView(), () => {});
+
+  const [earlyView, lateView] = [createView(), createView()];
+  const start = createChart(0, earlyView, 'points');
+  style(earlyView);
+  await getFrame();
+  filter(earlyView);
+  await compare('view', await start, lateView, () => {
+    style(lateView);
+    filter(lateView);
+  });
+
+  const early = await createChart(0, null, 'points', { ...columns, x: columns.y.y, y: { y: columns.x } });
+  await settle();
+  early.update({ columns });
+  zoom(early);
+  await getFrame();
+  select(early);
+  await compare('chart', early, null, (late) => {
+    zoom(late);
+    select(late);
+  });
   return result;
 }
