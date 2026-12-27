@@ -1,4 +1,6 @@
-import { countBits, countRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { countBits, countRowMask, isKnownFullRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { countMaskBlocks, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { keepOnWorkers } from '../../plot-engine/core/sortThreads.js';
@@ -70,16 +72,26 @@ export function createListedOrder(rows: Uint32Array): TableRowOrder {
 /** Words whose rows are counted together. */
 const COUNTED_WORDS = KERNEL_ROWS / 32;
 
+interface MaskedOrder extends TableRowOrder {
+  readonly masked: { readonly mask: RowMask; readonly starts: Uint32Array };
+}
+
 /**
  * The marked rows in ascending order, without a list of them. It counts the
  * rows before every block of words, and finds a row by its place among them (Jacobson,
  * "Space-efficient static trees and graphs", FOCS 1989, https://doi.org/10.1109/SFCS.1989.63533).
+ * `known` can have the first rows already.
  */
-export function createMaskedOrder(mask: RowMask): TableRowOrder {
+export function createMaskedOrder(mask: RowMask, known?: TableRowOrder): TableRowOrder {
   const starts = new Uint32Array(Math.ceil(mask.length / COUNTED_WORDS) + 1);
-  const counts = countMaskBlocks(mask) ?? Uint32Array.from({ length: starts.length - 1 }, (_, group) =>
-    countRowMask(mask.subarray(group * COUNTED_WORDS, (group + 1) * COUNTED_WORDS)));
-  for (let group = 1; group < starts.length; group += 1) starts[group] = starts[group - 1]! + counts[group - 1]!;
+  const { masked } = (known ?? {}) as Partial<MaskedOrder>;
+  // The last group can have got more rows.
+  const first = masked !== undefined && continues(mask, masked.mask) ? Math.max(0, masked.starts.length - 2) : 0;
+  if (first > 0) starts.set(masked!.starts.subarray(0, first + 1));
+  const added = mask.subarray(first * COUNTED_WORDS);
+  const counts = countMaskBlocks(added) ?? Uint32Array.from({ length: starts.length - 1 - first }, (_, group) =>
+    countRowMask(added.subarray(group * COUNTED_WORDS, (group + 1) * COUNTED_WORDS)));
+  for (let group = first + 1; group < starts.length; group += 1) starts[group] = starts[group - 1]! + counts[group - 1 - first]!;
   const count = starts.at(-1)!;
   let list = new Uint32Array(0);
   // Where the last search ended. The next position is often close to it.
@@ -117,7 +129,7 @@ export function createMaskedOrder(mask: RowMask): TableRowOrder {
     }
     return list.subarray(0, to - from);
   };
-  return {
+  const order: MaskedOrder = {
     count,
     getPosition(row) {
       if (row < 0 || row >= mask.length * 32 || !hasRow(mask, row)) return -1;
@@ -137,8 +149,25 @@ export function createMaskedOrder(mask: RowMask): TableRowOrder {
       for (let index = first >>> 5; index <= last >>> 5; index += 1) rows[index]! &= mask[index]!;
       return rows;
     },
+    masked: { mask, starts },
     read,
   };
+  return order;
+}
+
+/** Rows in their own order. Nobody may change the mask later. `known` can have the first rows already. */
+export function createOwnOrder(mask: RowMask | null, rowCount: number, known?: TableRowOrder): TableRowOrder {
+  if (mask === null || isKnownFullRowMask(mask, rowCount)) return createPlainOrder(rowCount);
+  const order = createMaskedOrder(mask, known);
+  return order.count === rowCount ? createPlainOrder(rowCount) : order;
+}
+
+/** Whether all rows of `order` are at the same positions in `next`, for rows in their own order. */
+export function keepsPlaces(next: TableRowOrder, order: TableRowOrder): boolean {
+  const [{ masked }, { masked: before }] = [next, order] as Partial<MaskedOrder>[] as [Partial<MaskedOrder>, Partial<MaskedOrder>];
+  if (masked !== undefined && before !== undefined) return continues(masked.mask, before.mask);
+  return Boolean(order.isPlain) && (next.isPlain || masked !== undefined) && next.count >= order.count
+    && (order.count === 0 || next.getPosition(order.count - 1) === order.count - 1);
 }
 
 /** Leaves out the rows that are not in the mask. `sorted` is null for rows in their own order. */
@@ -147,8 +176,7 @@ export function* filterOrder(sorted: Uint32Array | null, mask: RowMask | null, r
   if (sorted === null) {
     // An application can write into its mask later.
     const own = resizeRowMask(mask, rowCount);
-    const order = createMaskedOrder(own === mask ? mask.slice() : own);
-    return order.count === rowCount ? createPlainOrder(rowCount) : order;
+    return createOwnOrder(own === mask ? mask.slice() : own, rowCount);
   }
   const kept = yield* keepOnWorkers(sorted, mask);
   if (kept !== undefined) return createListedOrder(kept);
@@ -176,34 +204,38 @@ export function clipOrder(order: TableRowOrder, rowCount: number): TableRowOrder
   return order.isPlain ? createPlainOrder(Math.min(order.count, rowCount)) : createListedOrder(order.read(0, order.count).filter((row) => row < rowCount));
 }
 
-/** New rows wait at the end. */
-export function appendRows(order: TableRowOrder, from: number, to: number): TableRowOrder {
-  if (order.isPlain && order.count === from) return createPlainOrder(to);
-  const { added = { from, order } } = order as AppendedOrder;
+/** New rows wait at the end. `all` has them behind the same rows as `order`, all in their own order. */
+export function appendRows(order: TableRowOrder, all: TableRowOrder): TableRowOrder {
+  if (keepsPlaces(all, order)) return all;
   // Many batches still are a single step.
-  const { from: first, order: before } = added.from + order.count - added.order.count === from ? added : { from, order };
+  const { before = order } = order as Partial<AppendedOrder>;
   const { count: start } = before;
-  const count = start + to - first;
-  return {
-    added: { from: first, order: before }, count,
-    getPosition: (row) => row >= first && row < to ? start + row - first : before.getPosition(row),
-    getRow: (position) => position < start ? before.getRow(position) : first + position - start,
-    mark(low, high, rowCount) {
-      const mask = before.mark(low, Math.min(high, start), rowCount);
-      markRange(mask, first + Math.max(0, low - start), first + Math.min(count, high) - start);
+  const appended: AppendedOrder = {
+    before, count: all.count,
+    getPosition(row) {
+      const position = all.getPosition(row);
+      return position < 0 || position >= start ? position : before.getPosition(row);
+    },
+    getRow: (position) => position < start ? before.getRow(position) : all.getRow(position),
+    mark(from, to, rowCount) {
+      if (from >= start) return all.mark(from, to, rowCount);
+      const mask = before.mark(from, Math.min(to, start), rowCount);
+      if (to > start) all.mark(start, to, rowCount).forEach((word, index) => { mask[index]! |= word; });
       return mask;
     },
-    read(low, high) {
-      const rows = new Uint32Array(high - low);
-      if (low < start) rows.set(before.read(low, Math.min(high, start)));
-      for (let position = Math.max(low, start); position < high; position += 1) rows[position - low] = first + position - start;
+    read(from, to) {
+      if (from >= start) return all.read(from, to);
+      const rows = new Uint32Array(to - from);
+      rows.set(before.read(from, Math.min(to, start)));
+      if (to > start) rows.set(all.read(start, to), start - from);
       return rows;
     },
-  } as AppendedOrder;
+  };
+  return appended;
 }
 
 interface AppendedOrder extends TableRowOrder {
-  readonly added: { readonly from: number; readonly order: TableRowOrder };
+  readonly before: TableRowOrder;
 }
 
 export function intersectMasks(left: RowMask | null | undefined, right: RowMask | null | undefined): RowMask | null {
@@ -213,6 +245,10 @@ export function intersectMasks(left: RowMask | null | undefined, right: RowMask 
   for (let index = 0; index < mask.length; index += 1) mask[index]! &= right[index] ?? 0;
   return mask;
 }
+
+/** Adds rows behind those of a mask that nobody changes. They are not marked. */
+export const growRowMask = (mask: RowMask, rowCount: number): RowMask =>
+  mask.length === rowMaskLength(rowCount) ? mask : extendColumn(mask, rowMaskLength(rowCount));
 
 /** Fits a mask to another number of rows. New rows are not marked. */
 export function resizeRowMask(mask: RowMask, rowCount: number): RowMask {

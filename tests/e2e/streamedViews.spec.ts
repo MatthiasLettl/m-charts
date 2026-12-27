@@ -37,11 +37,20 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     'scatter with differences between rows': { batch: 20_000, chart: 'scatter', position: 'difference', rows: 200_000 },
     'scatter with few rows': { batch: 30, chart: 'scatter', isSorted: true, rows: 400 },
     'scatter with selected rows': { batch: 20_000, chart: 'scatter', rows: 200_000, selected: 400 },
+    'table': { batch: 20_000, chart: 'table', position: 'formula', rows: 200_000 },
+    'table by name': { batch: 20_000, chart: 'table', position: 'formula', rows: 200_000, sort: 'name', viewport: { rowHeight: 0 } },
+    'table by number': { batch: 20_000, chart: 'table', position: 'formula', rows: 200_000, sort: 'double' },
+    'table overview': { batch: 20_000, chart: 'table', hasFewColors: true, position: 'formula', rows: 200_000, selected: 400, viewport: { rowHeight: 0 } },
+    'table with differences between rows': { batch: 20_000, chart: 'table', position: 'difference', rows: 200_000, sort: 'place', viewport: { rowHeight: 0 } },
+    'table with few rows': { batch: 30, chart: 'table', position: 'formula', rows: 400 },
     'heatmap': { batch: 20_000, chart: 'scatter', mode: 'heatmap', rows: 200_000 },
     'bubble': { batch: 20_000, chart: 'scatter', mode: 'bubble', rows: 200_000 },
   })) {
-    test(`${renderer} streams a filtered and styled ${name}`, async ({ page }) => {
-      test.skip(!hardware);
+    const isTable = options.chart === 'table';
+    // A table has a renderer of its own.
+    if (isTable && renderer === 'webgpu') continue;
+    test(`${isTable ? 'canvas2d' : renderer} streams a filtered and styled ${name}`, async ({ page }) => {
+      test.skip(!hardware && !isTable);
       const messages: string[] = [];
       page.on('console', (message) => { if (message.type() === 'error' || message.type() === 'warning') messages.push(message.text()); });
       const result = await page.evaluate(async ({ options, renderer, views }) => (await import(views)).streamView({ ...options, renderer }), { options, renderer, views });
@@ -50,7 +59,8 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(result.colorCount).toBeGreaterThan(12);
       // Points of a map that are almost at the same place can change their order.
       const tolerance = options.chart === 'map' ? 1e-3 : 1e-4;
-      expect(result.open).toBeLessThan(tolerance);
+      // The most frequent names of an overview get their colors when all rows are there.
+      if (name !== 'table overview') expect(result.open).toBeLessThan(tolerance);
       expect(result.finished).toBeLessThan(tolerance);
       expect(result.points).toBeLessThan(tolerance);
     });

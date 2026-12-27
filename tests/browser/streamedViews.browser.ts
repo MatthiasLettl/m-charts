@@ -1,6 +1,7 @@
 import {
   createHistogramClientDataView, createHistogramPlot, createHistogramStreamingPlot, createLineClientDataView, createLinePlot, createLineStreamingPlot, createMapClientDataView, createMapPlot, createMapStreamingPlot,
   createParallelClientDataView, createParallelPlot, createParallelPlotBuffers, createParallelStreamingPlot, createScatterClientDataView, createScatterPlot, createScatterStreamingPlot,
+  createTableClientDataView, createTablePlot, createTableStreamingPlot,
 } from '@matthiaslettl/m-charts/plots';
 
 const factories = {
@@ -10,6 +11,7 @@ const factories = {
   parallel: [createParallelClientDataView, createParallelPlot, createParallelStreamingPlot],
   paths: [createMapClientDataView, createMapPlot, createMapStreamingPlot],
   scatter: [createScatterClientDataView, createScatterPlot, createScatterStreamingPlot],
+  table: [createTableClientDataView, createTablePlot, createTableStreamingPlot],
 };
 export type Chart = keyof typeof factories;
 type State = NonNullable<Parameters<typeof createScatterClientDataView>[0]['state']>;
@@ -35,6 +37,9 @@ function createData(rows: number, isSorted: boolean) {
   const fields = { amount: { kind: 'numeric', values: amount }, kind: { kind: 'categorical', values: kind }, name: { kind: 'categorical', values: name } };
   return { fields, x, y };
 }
+
+/** Columns with every kind of value, also one that the stream calculates. */
+const TABLE_SPEC = { columns: ['x', 'y', 'name', 'kind', 'double', 'place'].map((key) => ({ key })) };
 
 const between = (field: string, min: number, max: number) => ({ field, max, min, op: 'between' as const });
 type Position = 'difference' | 'formula' | 'source';
@@ -76,7 +81,8 @@ function compare(left: Uint32Array, right: Uint32Array) {
 }
 
 /** Streams rows into a client view, changes it on the way, and compares each result with a complete chart. */
-export async function streamView({ batch, brush, chart, hasFewColors = false, isSorted = false, mode, position = 'source', renderer, rows, selected = 0 }: {
+export async function streamView({ batch, brush, chart, hasFewColors = false, isSorted = false, mode, position = 'source', renderer, rows, selected = 0, sort, viewport }: {
+  sort?: string; viewport?: object;
   batch: number; brush?: { max: number; min: number }; chart: Chart; hasFewColors?: boolean; isSorted?: boolean; mode?: string; position?: Position; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
 }) {
   const [createView, createPlot, createStream] = factories[chart] as unknown as [
@@ -84,19 +90,24 @@ export async function streamView({ batch, brush, chart, hasFewColors = false, is
   ];
   const isMap = chart === 'map' || chart === 'paths';
   const { fields, x, y } = createData(rows, isSorted || chart === 'line' || chart === 'paths');
+  // The others are columns of the table.
+  const shownFields = chart === 'table' ? { amount: fields.amount } : fields;
   const isHistogram = chart === 'histogram';
   const isParallel = chart === 'parallel';
-  const spec = isHistogram ? { mode: 'histogram', parameters: ['x', 'y'].map((key) => ({ key, label: key })), subplots: ['x', 'y'].map((key) => ({ id: key, label: key, parameterKey: key })) } : isMap ? { layers: [{ id: 'a', label: 'A', type: chart === 'map' ? 'point' : 'line', yKey: 'y' }] } : chart === 'line' ? { plots: [{ id: 'a', label: 'A', lines: [{ yKey: 'y' }] }], xLabel: 'X' } : { plots: [{ id: 'a', label: 'A', yKey: 'y' }], xLabel: 'X' };
+  const isTable = chart === 'table';
+  const spec = isTable ? TABLE_SPEC : isHistogram ? { mode: 'histogram', parameters: ['x', 'y'].map((key) => ({ key, label: key })), subplots: ['x', 'y'].map((key) => ({ id: key, label: key, parameterKey: key })) } : isMap ? { layers: [{ id: 'a', label: 'A', type: chart === 'map' ? 'point' : 'line', yKey: 'y' }] } : chart === 'line' ? { plots: [{ id: 'a', label: 'A', lines: [{ yKey: 'y' }] }], xLabel: 'X' } : { plots: [{ id: 'a', label: 'A', yKey: 'y' }], xLabel: 'X' };
   const range = { max: 105, min: -5 };
   const options = {
-    ...!isMap && !isHistogram && !isParallel && { axisMode: 'xy', visualizationMode: mode }, mode: 'pan', renderer, viewport: isHistogram || isParallel ? undefined : isMap ? { center: { x: 50, y: 50 }, zoom: 1.2 } : { x: range, yByPlot: { a: position === 'difference' ? { max: 20, min: -20 } : range } },
+    ...sort !== undefined && { sort: [{ columnId: sort, direction: 'descending' }] },
+    ...!isMap && !isHistogram && !isParallel && !isTable && { axisMode: 'xy', visualizationMode: mode }, mode: 'pan', renderer, viewport: isTable ? viewport : isHistogram || isParallel ? undefined : isMap ? { center: { x: 50, y: 50 }, zoom: 1.2 } : { x: range, yByPlot: { a: position === 'difference' ? { max: 20, min: -20 } : range } },
     ...brush && { brushIntervals: { x: brush } },
     ...selected > 0 && { selectedSourceIndices: Uint32Array.from({ length: selected }, (_, index) => index * Math.floor(rows / selected)) },
   };
-  const mapping = position === 'source' ? {} : { [isHistogram ? 'fieldByParameter' : isParallel ? 'fieldByAxis' : 'yFieldByKey']: { y: 'place' } };
+  const mapping = position === 'source' || isTable ? {} : { [isHistogram ? 'fieldByParameter' : isParallel ? 'fieldByAxis' : 'yFieldByKey']: { y: 'place' } };
   const createColumns = (start: number, end: number) => {
     const [ids, ...values] = [Array.from({ length: end - start }, (_, row) => String(start + row)), x.slice(start, end), y.slice(start, end)] as const;
     if (isParallel) return { axisOrder: ['x', 'y', 'kind'], ids, valuesByAxis: { kind: fields.kind!.values.slice(start, end), x: values[0], y: values[1] } };
+    if (isTable) return { ids, values: { kind: fields.kind!.values.slice(start, end), name: fields.name!.values.slice(start, end), x: values[0], y: values[1] } };
     return isHistogram ? { ids, valuesByParameter: { x: values[0], y: values[1] } } : { ids, x: values[0], y: { y: values[1] } };
   };
   const domainsByAxis = { kind: { max: 7, min: 0, span: 7 }, x: { ...range, span: 110 }, y: { ...range, span: 110 } };
@@ -108,7 +119,7 @@ export async function streamView({ batch, brush, chart, hasFewColors = false, is
       if (start >= batch * 4) change();
       yield {
         columns: createColumns(start, end),
-        fields: Object.fromEntries(Object.entries(fields).map(([key, { kind, values }]) => [key, { kind, values: values.slice(start, end) }])),
+        fields: Object.fromEntries(Object.entries(shownFields).map(([key, { kind, values }]) => [key, { kind, values: values.slice(start, end) }])),
       };
       await wait(start === 0 ? 500 : 40);
     }
@@ -142,7 +153,7 @@ export async function streamView({ batch, brush, chart, hasFewColors = false, is
 
   const columns = createColumns(0, rows);
   const source = isParallel ? { buffers: createParallelPlotBuffers(columns as never, { preparedDomainsByAxis: domainsByAxis }) } : { columns, spec };
-  const complete = createView({ ...source, fields, state: last } as never);
+  const complete = createView({ ...source, fields: shownFields, state: last } as never);
   const expected = await createPlot(host, { ...options, clientView: { view: complete, ...mapping }, ...source } as never);
   await wait(700);
   const pixels = await readScreen();

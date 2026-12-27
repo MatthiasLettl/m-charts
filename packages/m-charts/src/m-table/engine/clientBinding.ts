@@ -3,13 +3,21 @@ import {
 } from '../../client-data-view/core/linkAdapter.js';
 import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import type { ClientDataView } from '../../client-data-view/index.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import { getSelectionInput, hasOwnSelection, setLinkedSelection } from '../../xy-plot/engine/selectionState.js';
-import { createTableViewReader } from '../core/clientView.js';
+import { createTableViewReader, type TableClientViewBinding } from '../core/clientView.js';
 import { createDefaultTableSpec, getTableRowCount } from '../core/columns.js';
 import type { TableColumns, TablePlotSpec } from '../core/types.js';
 import { getTableInternals } from './createTableEngine.js';
 import type { TablePlotInstance, TablePlotOptions, TablePlotUpdateOptions } from './types.js';
+
+const streamedRows = new WeakMap<TableClientViewBinding, (columns: TableColumns) => void>();
+
+/** @internal Shows the rows of `columns`, which the view of a stream has already. */
+export function appendToTableBinding(clientView: TableClientViewBinding, columns: TableColumns): void {
+  streamedRows.get(clientView)!(columns);
+}
 
 /** @internal Connects the client view of a table, or does nothing without one. */
 export function prepareTableBinding(options: TablePlotOptions): {
@@ -17,11 +25,11 @@ export function prepareTableBinding(options: TablePlotOptions): {
   readonly spec?: TablePlotSpec;
   attach(plot: TablePlotInstance): void;
 } {
-  const { clientView, columns } = options;
+  const { clientView } = options;
+  let { columns } = options;
   if (clientView === undefined) return { attach() {}, columns, spec: options.spec };
   const { fieldByKey, view } = clientView;
   const read = createTableViewReader(clientView, columns);
-  const rowCount = getTableRowCount(columns);
   let spec: TablePlotSpec = options.spec ?? createDefaultTableSpec(columns);
   let evaluation = read(spec);
   // Set by a plot link.
@@ -31,11 +39,17 @@ export function prepareTableBinding(options: TablePlotOptions): {
       // The fields of the spec can change, so the check reads them each time.
       plot.use(() => view.validateWith((next) => {
         const fields = spec.columns.flatMap(({ key }) => key === undefined ? [] : [fieldByKey?.[key] ?? key]);
-        validateFields(next, rowCount, fields);
+        validateFields(next, getTableRowCount(columns), fields);
       }));
+      streamedRows.set(clientView, (added) => {
+        const before = evaluation;
+        columns = added;
+        evaluation = read(spec, columns);
+        getTableInternals(plot).append(evaluation.columns, continues(evaluation.source, before.source));
+      });
       const update = plot.update.bind(plot);
       const refresh = (changes: TablePlotUpdateOptions = {}) => {
-        evaluation = read(spec);
+        evaluation = read(spec, columns);
         update({
           ...(highlight !== null && { selectedSourceIndices: getVisibleLinkedRows(highlight, evaluation.activeMask) }),
           ...changes, columns: evaluation.columns, spec,
@@ -59,7 +73,7 @@ export function prepareTableBinding(options: TablePlotOptions): {
         }
       };
       plot.use(() => view.on('change', () => refresh()));
-      registerTableLink(plot, columns, view, rowCount, (rows) => {
+      registerTableLink(plot, columns, view, getTableRowCount(columns), (rows) => {
         highlight = rows;
         if (rows !== null) getTableInternals(plot).setLinkedRows(rows);
         setLinkedSelection(plot, rows !== null);

@@ -11,7 +11,8 @@ import { createTableColumns } from '../../packages/m-charts/src/m-table/core/poi
 import { createRowLooks, toCssColor } from '../../packages/m-charts/src/m-table/core/looks.ts';
 import { getBarDomain } from '../../packages/m-charts/src/m-table/core/renderer.ts';
 import {
-  appendRows, clipOrder, createListedOrder, createMaskedOrder, createPlainOrder, filterOrder, hasRow, intersectMasks, resizeRowMask, type TableRowOrder,
+  appendRows, clipOrder, createListedOrder, createMaskedOrder, createOwnOrder, createPlainOrder, filterOrder, growRowMask, hasRow, intersectMasks, keepsPlaces,
+  resizeRowMask, type TableRowOrder,
 } from '../../packages/m-charts/src/m-table/core/rows.ts';
 import { canInsertRows, insertRows } from '../../packages/m-charts/src/m-table/core/insertRows.ts';
 import { sortRows, type TableSortKey } from '../../packages/m-charts/src/m-table/core/sort.ts';
@@ -110,17 +111,36 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   const some = createRowMask(Array.from({ length: count }, (_, row) => row).filter((row) => (row >>> 9) % 2 === 1 || row % 97 === 0), count);
   const backwards = Uint32Array.from({ length: count }, (_, position) => count - 1 - position);
   const filtered = runNow(filterOrder(backwards, even, count));
+  // The rows of a stream go through the same filter. Some batches end inside a word.
+  const shows = (row: number) => row < count ? row % 2 === 0 : row % 3 === 0;
+  const readStream = (length: number, known: Uint32Array) => {
+    const mask = growRowMask(known, length);
+    for (let row = known.length * 32 - 40; row < length; row += 1) if (shows(row)) mask[row >>> 5]! |= 1 << (row & 31);
+    return mask;
+  };
+  const streamed = [count + 3, count + 40, count + 90_000].reduce<{ mask: Uint32Array; order: TableRowOrder; own: TableRowOrder }>(({ mask, order, own }, length) => {
+    const next = readStream(length, mask);
+    const all = createOwnOrder(next, length, own);
+    assert.ok((length === count + 3 || keepsPlaces(all, own)) && !keepsPlaces(createOwnOrder(next.slice(), length), own));
+    return { mask: next, order: appendRows(order, all), own: all };
+  }, { mask: even.slice(), order: filtered, own: createOwnOrder(even.slice(), count) });
+  const added = Array.from({ length: 90_000 }, (_, index) => count + index).filter(shows);
   const orders: Record<string, TableRowOrder> = {
-    appended: appendRows(appendRows(filtered, count, count + 3), count + 3, count + 40), empty: createMaskedOrder(new Uint32Array(200)), filtered,
-    listed: createListedOrder(backwards), longer: appendRows(createPlainOrder(count), count, count + 100), masked: createMaskedOrder(some),
-    plain: createPlainOrder(count), shorter: clipOrder(filtered, 100),
+    appended: appendRows(appendRows(createListedOrder(backwards), createPlainOrder(count + 3)), createPlainOrder(count + 40)), empty: createMaskedOrder(new Uint32Array(200)), filtered,
+    listed: createListedOrder(backwards), longer: appendRows(createPlainOrder(count), createPlainOrder(count + 100)), masked: createMaskedOrder(some),
+    plain: createPlainOrder(count), shorter: clipOrder(filtered, 100), streamed: streamed.order, streamedInPlace: streamed.own,
   };
   const lists: Record<string, number[]> = {
-    appended: [...Array.from({ length: count / 2 }, (_, index) => count - 2 - index * 2), ...Array.from({ length: 40 }, (_, index) => count + index)],
+    appended: [...backwards, ...Array.from({ length: 40 }, (_, index) => count + index)],
     empty: [], filtered: Array.from({ length: count / 2 }, (_, index) => count - 2 - index * 2), listed: [...backwards],
     longer: Array.from({ length: count + 100 }, (_, row) => row), masked: Array.from({ length: count }, (_, row) => row).filter((row) => hasRow(some, row)),
     plain: Array.from({ length: count }, (_, row) => row), shorter: Array.from({ length: 50 }, (_, index) => 98 - index * 2),
+    streamed: [...Array.from({ length: count / 2 }, (_, index) => count - 2 - index * 2), ...added],
+    streamedInPlace: [...Array.from({ length: count / 2 }, (_, index) => index * 2), ...added],
   };
+  assert.equal(orders.longer!.isPlain, true);
+  // A filter that hides the first row only now, or one that already hid some.
+  assert.ok(keepsPlaces(createMaskedOrder(createRowMask([0, 1, 2, 9], 40)), createPlainOrder(3)) && !keepsPlaces(createMaskedOrder(createRowMask([0, 2, 3, 9], 40)), createPlainOrder(3)));
   for (const [name, order] of Object.entries(orders)) {
     const list = lists[name]!;
     assert.equal(order.count, list.length, name);
@@ -130,11 +150,11 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
       const to = Math.min(list.length, from + Math.floor(random() ** 3 * list.length));
       assert.deepEqual([...order.read(from, to)], list.slice(from, to), `${name} ${from} to ${to}`);
       if (list.length > 0) assert.deepEqual([order.getRow(from), order.getPosition(list[from]!)], [list[from], from], name);
-      const mask = order.mark(from - 1, to, count + 100);
+      const mask = order.mark(from - 1, to, count + 90_000);
       assert.equal(countRowMask(mask), to - Math.max(0, from - 1), name);
       assert.ok(list.slice(Math.max(0, from - 1), to).every((row) => hasRow(mask, row)), name);
     }
-    assert.equal(countRowMask(order.mark(0, order.count, count + 100)), order.count, name);
+    assert.equal(countRowMask(order.mark(0, order.count, count + 90_000)), order.count, name);
   }
   for (const [order, row] of [[filtered, 97], [orders.masked!, 1], [orders.plain!, count], [orders.masked!, count + 1000], [orders.appended!, count + 40]] as const) assert.equal(order.getPosition(row), -1);
   assert.equal(runNow(filterOrder(null, null, 100)).isPlain, true);

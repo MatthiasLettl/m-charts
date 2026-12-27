@@ -169,6 +169,8 @@ export interface ColumnCodes {
   largest?: number;
   /** The number of every value of the source, where they had to be looked up. */
   readonly codeByValue?: Map<ClientDataValue, number>;
+  /** What the source has for each code, where a field decodes it. */
+  readonly encodedValues?: readonly ClientDataValue[];
   readonly values: readonly ClientDataValue[];
 }
 
@@ -197,10 +199,13 @@ export function getColumnCodes(field: ClientDataField, { codes }: ColumnCache): 
     const source = numbers ?? decoding?.source ?? field.values;
     const readSource = numbers === undefined ? decoding?.readSource : undefined;
     const { codes: first, largest } = known ?? {};
+    if (known?.encodedValues) known = { ...known, values: known.encodedValues };
     known = decoding?.hasOwnTimes ? null : createColumnCodes(source, readSource ?? ((row) => source[row]), known);
     // The rows before have the same codes.
     if (known !== null && largest !== undefined) known.largest = Math.max(largest, measureLargest(known.codes, first!.length - first!.length % 32));
-    if (known !== null && decoding !== undefined) known = { ...known, values: known.values.map((value) => decoding.decode(value, -1)) };
+    if (known !== null && decoding !== undefined) {
+      known = { ...known, encodedValues: known.values, values: known.values.map((value) => decoding.decode(value, -1)) };
+    }
     codes.set(key, known);
   }
   return known;

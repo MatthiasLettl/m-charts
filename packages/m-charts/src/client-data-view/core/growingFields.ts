@@ -1,4 +1,4 @@
-import { GrowingColumn, PartList, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
+import { createReadonlyArrayView, GrowingColumn, PartList, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
 import { isNumberArray } from './columnScan.js';
 import { datetimeBigInt } from './expressions.js';
 import { setFieldDecoding } from './fieldDecoding.js';
@@ -50,18 +50,18 @@ export class GrowingFields {
   /** All rows so far. */
   view(): ClientDataFields {
     return Object.fromEntries([...this.fields].map(([key, { kind, values }]) => [key, values instanceof GrowingColumn
-      ? { kind, values: values.view() } : createListField(kind, values)]));
+      ? { kind, values: values.view() } : createListField(kind, values.length, values.createReader())]));
   }
 }
 
 const isNumberColumn = (values: unknown): values is NumberColumn => isNumberArray(values) || values instanceof BigInt64Array;
 
-/** Views of a list take a detour for every item, so filters read the list itself. */
-function createListField(kind: ClientDataFieldKind, list: PartList<ClientDataValue>): ClientDataField {
-  const field: ClientDataField = { kind, values: list.view() };
+/** The first `length` items of a list. An array of them takes a detour for every item, so filters read the list itself. */
+export function createListField(kind: ClientDataFieldKind, length: number, readSource: (row: number) => ClientDataValue): ClientDataField {
+  const field: ClientDataField = { kind, values: createReadonlyArrayView(length, readSource) };
   setFieldDecoding(field, {
     decode: kind === 'datetime-ns' ? datetimeBigInt : (value) => value,
-    hasOwnTimes: false, length: list.length, numbers: null, readSource: list.createReader(), source: field.values, sourceNumbers: undefined,
+    hasOwnTimes: false, length, numbers: null, readSource, source: field.values, sourceNumbers: undefined,
   });
   return field;
 }

@@ -1,4 +1,5 @@
 import { countBits, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { extendColumn, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
 import { countKinds, gatherMarks, KERNEL_ROWS, summarizeRows, SUMMARY_ROWS, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import type { TableColumnSource } from './columns.js';
 import { hasRow, type TableRowOrder } from './rows.js';
@@ -33,9 +34,12 @@ export type TableColumnLevels =
   | { readonly kind: 'categories'; readonly levels: readonly CategoryLevel[] }
   | { readonly kind: 'numbers'; readonly levels: readonly NumberLevel[] };
 
-const createNumberLevel = (length: number, rows: number): NumberLevel => ({
-  count: new Uint16Array(length), max: new Float64Array(length), mean: new Float64Array(length), min: new Float64Array(length), rows,
-});
+/** `known` has the first `kept` blocks already. */
+function createNumberLevel(length: number, rows: number, known: NumberLevel | undefined, kept: number): NumberLevel {
+  const extend = <T extends NumberColumn>(values: T) => extendColumn(values, length, kept);
+  if (known !== undefined) return { count: extend(known.count), max: extend(known.max), mean: extend(known.mean), min: extend(known.min), rows };
+  return { count: new Uint16Array(length), max: new Float64Array(length), mean: new Float64Array(length), min: new Float64Array(length), rows };
+}
 
 /** Levels of the first `count` positions, whose rows are still the same. */
 export interface KnownLevels {
@@ -51,15 +55,10 @@ export function* createNumberLevels(
   order: TableRowOrder, read: (row: number) => number, known?: KnownLevels, summary: NumberKernel | null = null,
 ): RowWork<TableColumnLevels> {
   const { count: rowCount } = order;
-  const fine = createNumberLevel(Math.ceil(rowCount / BLOCK_ROWS), BLOCK_ROWS);
-  const coarse = createNumberLevel(Math.ceil(fine.count.length / COARSE_BLOCKS), BLOCK_ROWS * COARSE_BLOCKS);
   const first = getFirstBlock(known);
-  if (first > 0) {
-    [fine, coarse].forEach((level, index) => {
-      const before = known!.levels!.levels[index] as NumberLevel;
-      for (const key of ['count', 'max', 'mean', 'min'] as const) level[key].set(before[key].subarray(0, first * (index === 0 ? COARSE_BLOCKS : 1)));
-    });
-  }
+  const [knownFine, knownCoarse] = first === 0 ? [] : known!.levels!.levels as readonly NumberLevel[];
+  const fine = createNumberLevel(Math.ceil(rowCount / BLOCK_ROWS), BLOCK_ROWS, knownFine, first * COARSE_BLOCKS);
+  const coarse = createNumberLevel(Math.ceil(fine.count.length / COARSE_BLOCKS), BLOCK_ROWS * COARSE_BLOCKS, knownCoarse, first);
   for (let start = first * COARSE_BLOCKS * BLOCK_ROWS; summary !== null && start < rowCount; start += KERNEL_STEP) {
     const end = Math.min(rowCount, start + KERNEL_STEP);
     const numbers = order.isPlain ? summarizeRows(summary, start, end) : summarizeRows(summary, 0, end - start, order.read(start, end));
@@ -149,9 +148,10 @@ export function* createCategoryLevels(
   const { count: rowCount } = order;
   const size = MAX_CATEGORIES + 1;
   const blockCount = Math.ceil(rowCount / BLOCK_ROWS);
-  const fine = new Uint8Array(blockCount * size);
   const first = getFirstBlock(known);
-  if (first > 0) fine.set((known!.levels!.levels[0] as CategoryLevel).counts.subarray(0, first * COARSE_BLOCKS * size));
+  const [knownFine, knownCoarse] = first === 0 ? [] : known!.levels!.levels as readonly CategoryLevel[];
+  const extend = <T extends Uint8Array | Uint16Array>(values: T, length: number, kept: number) => extendColumn(values, length * size, kept * size).fill(0, kept * size) as T;
+  const fine = knownFine === undefined ? new Uint8Array(blockCount * size) : extend(knownFine.counts as Uint8Array, blockCount, first * COARSE_BLOCKS);
   let from = first * COARSE_BLOCKS * BLOCK_ROWS;
   for (; codes !== null && from < rowCount; from += KERNEL_STEP) {
     const end = Math.min(rowCount, from + KERNEL_STEP);
@@ -165,8 +165,9 @@ export function* createCategoryLevels(
     countCategories(fine, order.read(start, Math.min(rowCount, start + ROWS_PER_STEP)), getCode, start);
     yield;
   }
-  const coarse = new Uint16Array(Math.ceil(blockCount / COARSE_BLOCKS) * size);
-  for (let block = 0; block < blockCount; block += 1) {
+  const coarseCount = Math.ceil(blockCount / COARSE_BLOCKS);
+  const coarse = knownCoarse === undefined ? new Uint16Array(coarseCount * size) : extend(knownCoarse.counts as Uint16Array, coarseCount, first);
+  for (let block = first * COARSE_BLOCKS; block < blockCount; block += 1) {
     const target = Math.floor(block / COARSE_BLOCKS) * size;
     for (let code = 0; code < size; code += 1) coarse[target + code]! += fine[block * size + code]!;
   }
@@ -244,7 +245,7 @@ export function createSelectionMarks(order: TableRowOrder, mask: RowMask, counts
 }
 
 /** The frequent values of a column, most frequent first. */
-export function findCategories(source: TableColumnSource, rows: readonly number[]): readonly unknown[] | null {
+export function findCategories(source: TableColumnSource, rows: readonly number[], known?: ReadonlyMap<unknown, number> | null): readonly unknown[] | null {
   const counts = new Map<unknown, number>();
   let count = 0;
   for (const row of rows) {
@@ -255,5 +256,8 @@ export function findCategories(source: TableColumnSource, rows: readonly number[
   }
   // Names and other free text have no color of their own.
   if (counts.size > MAX_CATEGORIES && counts.size > count / 3) return null;
-  return [...counts].sort((left, right) => right[1] - left[1]).slice(0, MAX_CATEGORIES).map(([value]) => value);
+  const frequent = [...counts].sort((left, right) => right[1] - left[1]).slice(0, MAX_CATEGORIES).map(([value]) => value);
+  // While rows arrive, a color stays with its value.
+  const countRows = (values: Iterable<unknown>) => [...values].reduce<number>((sum, value) => sum + (counts.get(value) ?? 0), 0);
+  return known && countRows(known.keys()) >= countRows(frequent) * 0.9 ? [...known.keys()] : frequent;
 }
