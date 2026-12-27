@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import { setRowMaskCount } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { boundParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
-import type { LineCountRequest, LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
+import type { AsideCounts, LineCountRequest, LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { LINE_PAUSE_MS, ParallelLineField, type LineBackend, type LineTable } from '../../packages/m-charts/src/m-parallel/core/lineField.ts';
 import { lineTableSize } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
 import { LineFieldLoop } from '../../packages/m-charts/src/m-parallel/core/lineFieldLoop.ts';
@@ -85,6 +85,31 @@ function createField(cells = Infinity) {
   return {
     field, live, sources, take, setDuration: (next: number) => { duration = next; },
     setDrawing: (next: { drawMs?: number; isBehind?: boolean }) => { ({ drawMs = drawMs, isBehind = isBehind } = next); },
+    /** Other threads count, and take `duration` for each table. */
+    setAside: (duration: number) => {
+      const running: { readonly request: LineCountRequest; readonly doneAt: number }[] = [];
+      const { count } = backend;
+      backend.count = (request) => {
+        const taken = find(request);
+        if (taken !== undefined) running.splice(running.indexOf(taken), 1);
+        return count(request);
+      };
+      const keyOf = ({ a, axisA, axisB, b, layer }: LineCountRequest) => JSON.stringify([axisA, axisB, a, b, layer.version]);
+      const find = (request: LineCountRequest) => running.find((entry) => keyOf(entry.request) === keyOf(request));
+      backend.countAside = (requests): AsideCounts => {
+        for (const entry of [...running]) {
+          if (requests.some((request) => find(request) === entry)) continue;
+          running.splice(running.indexOf(entry), 1);
+          log.push(`stop ${entry.request.axisA}${entry.request.axisB}`);
+        }
+        for (const request of requests) if (find(request) === undefined) running.push({ doneAt: time + duration, request });
+        const isReady = (request: LineCountRequest) => find(request)!.doneAt <= time;
+        return {
+          known: running.map(({ request }) => request), news: null,
+          open: new Set(requests.filter((request) => !isReady(request))), ready: requests.find(isReady) ?? null,
+        };
+      };
+    },
     takeDrawn: () => drawn.splice(0),
     setSpeed: (next: { continues?: boolean; countMs: number; hasQuickDraft?: boolean }) => { ({ continues = false, countMs, hasQuickDraft = false } = next); },
   };
@@ -281,6 +306,32 @@ for (const height of [600, 2_160, 9_000]) {
   field.setAxes(buffers, { b: { max: 79.5, min: 39.5 } }, false);
   sources();
   assert.deepEqual([...live].filter(({ motion }) => motion), [], 'tables of a gesture are released after it');
+}
+
+// Other threads finish the tables they count while an axis zooms with every frame, and only start again for the exact ones.
+{
+  const { field, setAside, setSpeed, sources, take } = createField();
+  field.setLayer(0, rows(1));
+  field.work(Infinity);
+  sources();
+  setSpeed({ countMs: 50 });
+  setAside(30);
+  take();
+  for (let step = 0; step < 24; step++) {
+    time += 8;
+    field.setAxes(buffers, { b: { max: 90 - step * 1.6, min: 10 + step * 1.6 } }, true);
+    field.work(time + 4);
+    sources();
+  }
+  const log = take();
+  assert.deepEqual(log.filter((entry) => entry.startsWith('stop')), []);
+  assert.ok(log.filter((entry) => entry === 'motion bc').length >= 2, log.join());
+  time += LINE_PAUSE_MS + 1;
+  field.work(time + 4);
+  time += 31;
+  field.work(time + 4);
+  assert.deepEqual(take().filter((entry) => !entry.startsWith('stop')), ['exact ab', 'exact bc']);
+  assert.equal(sources().exact, true);
 }
 
 // An app that moves an axis step by step names no gesture and gets the same pictures. The end frees them.

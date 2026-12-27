@@ -248,6 +248,8 @@ export class CpuLineCount {
 export interface AsideCounts {
   /** Settles as soon as one more request is ready. */
   readonly news: Promise<void> | null;
+  /** The requests that are open, and those that are ready. */
+  readonly known: readonly LineCountRequest[];
   readonly open: ReadonlySet<LineCountRequest>;
   readonly ready: LineCountRequest | null;
 }
@@ -282,6 +284,7 @@ export class AsideLineCounts {
     }
     const open = new Set(requests.filter((request) => find(request)?.count.state === 'running'));
     return {
+      known: this.running.filter(({ count }) => count.state !== 'failed').map(({ request }) => request),
       news: open.size === 0 ? null : Promise.race(this.running.filter(({ count }) => count.state === 'running').map(({ count }) => count.settled)),
       open, ready: requests.find((request) => find(request)?.count.state === 'done') ?? null,
     };

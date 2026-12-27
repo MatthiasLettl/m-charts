@@ -517,7 +517,10 @@ export class ParallelLineField<T extends LineTable, I> {
         const slot = this.slot(this.slotKey(index, pair), index);
         const needed = this.neededSteps(slot, layer, pair);
         if (needed === null) continue;
-        const request = { a: needed.a, axisA: a.name, axisB: b.name, b: needed.b, layer, motion: needed.motion };
+        // An axis that moves with every frame would never get a table if each step started a new one.
+        const underWay = needed.motion ? this.aside?.known.find((known) =>
+          known.motion && known.layer === layer && known.axisA === a.name && known.axisB === b.name) : undefined;
+        const request = underWay ?? { a: needed.a, axisA: a.name, axisB: b.name, b: needed.b, layer, motion: needed.motion };
         const create = (kind: Task<T, I>['kind'], share?: number): Task<T, I> => ({
           a: a.range, axes: [a.name, b.name], b: b.range, grid: this.grid, isShort: layer.grows === true || this.countsSoon(request),
           kind, layer, slot, task: (kind === 'rest' ? this.takeEarlier(request) : null) ?? this.backend.count({ ...request, share }),
