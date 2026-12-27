@@ -536,14 +536,14 @@ export class ParallelGpuPages {
     const rules = plan.masks.map((kernel) => createRowRunner(kernel)!);
     const rows = new Uint32Array(rules.length === 0 ? 0 : Math.ceil(this.rowCount / 32));
     const painting = new GpuPainting(this.device, plan, Math.max(0, ...this.pages.map(({ count }) => count)));
-    this.uploadBytes += plan.palettes.byteLength + plan.steps.byteLength;
+    this.uploadBytes += plan.palettes.byteLength + plan.numbers.byteLength;
     if (others.length !== this.others.length || others.some(({ values }, index) => values !== this.others[index]!.values)) this.release('others');
     this.others = others;
     const { base } = plan;
     // A view of the same memory can be another one each time.
     if (base?.buffer !== this.base?.buffer || base?.byteOffset !== this.base?.byteOffset) this.release('base');
     this.base = base;
-    const isNew = this.pages.some((page) => page.others === null && others.length > 0 || page.base === null && base !== null);
+    const isNew = !painting.isReady || this.pages.some((page) => page.others === null && others.length > 0 || page.base === null && base !== null);
     const started = performance.now();
     this.isPainting = !isNew;
     try {
