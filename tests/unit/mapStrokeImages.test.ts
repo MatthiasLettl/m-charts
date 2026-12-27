@@ -4,6 +4,7 @@ import type { MovingImageBackend, MovingImageStep } from '../../packages/m-chart
 import { MapScene, type MapFrame, type MapImage, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import { NO_WAY } from '../../packages/m-charts/src/m-map/core/hiddenStrokes.ts';
+import { STROKE_START } from '../../packages/m-charts/src/m-map/core/pathBlock.ts';
 import { StrokeImages } from '../../packages/m-charts/src/m-map/core/strokeImages.ts';
 
 const PATHS = 3_000;
@@ -65,6 +66,31 @@ const strokes = frame.parts.filter(isStroke);
   assert.ok(own.length < all.length);
   const paths = all.map((way) => Number.parseInt(way, 10));
   assert.ok(paths.every((path, index) => index === 0 || path >= paths[index - 1]!));
+}
+
+// While the view moves, some of the strokes in front stand for all of them. They come from every path.
+{
+  const { count, cover, rows, x: placesX, y: placesY } = scene.getDrawnLevel(scene.getLayers()[0]!);
+  const { counts, ranks, sample } = cover!;
+  const describe = (level: { readonly rows: Uint32Array; readonly x: Uint32Array; readonly y: Uint32Array }, at: number, isEnd: boolean) =>
+    `${level.rows[at]! % STROKE_START} ${level.x[at]} ${level.y[at]} ${isEnd ? '' : 'to'}`;
+  const front = new Map<number, string>();
+  for (let at = 0; at + 1 < count; at += 1) {
+    if (ranks[at] !== 0 || rows[at + 1]! >= STROKE_START) continue;
+    front.set(rows[at]! % STROKE_START, describe({ rows, x: placesX, y: placesY }, at, false) + describe({ rows, x: placesX, y: placesY }, at + 1, true) + counts[at]);
+  }
+  const paths = new Set<number>();
+  let ways = 0;
+  for (let at = 0; at < sample!.count; at += 1) {
+    if (sample!.cover!.ranks[at] !== 0) continue;
+    const row = sample!.rows[at]! % STROKE_START;
+    assert.equal(describe(sample!, at, false) + describe(sample!, at + 1, true) + sample!.cover!.counts[at], front.get(row));
+    ways += 1;
+    paths.add(series[row]!);
+  }
+  assert.equal(sample!.cover!.sizes[0], ways);
+  assert.ok(ways > Math.min(front.size / 2, 70_000) && ways <= 150_000 && count > 300_000, `${ways} of ${front.size}`);
+  assert.ok(paths.size > new Set(Array.from(front.keys(), (row) => series[row])).size * 0.9, `${paths.size} paths`);
 }
 
 // Without a GPU a frame has few strokes, also of a selection. The images have all of them.
