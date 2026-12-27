@@ -18,6 +18,9 @@ import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 
 export type PlotState = 'failed' | 'ready';
 
+/** What a plot showed. The zoom and what was selected in it stay as long as `columnsKey` does. */
+export interface KeptView { readonly columnsKey: string; readonly view: unknown }
+
 /** What all plots of one table share. */
 export interface PlotGroup {
   readonly details: DetailsStore;
@@ -26,6 +29,8 @@ export interface PlotGroup {
   readonly queue: (job: () => Promise<void>) => void;
   readonly report: (id: string, state: PlotState | null, plot?: ExplorerPlot) => void;
   readonly setup: Pick<PlotSetup, 'ids' | 'renderer' | 'selection' | 'sharedGpu' | 'table'>;
+  /** What each plot shows now. A new one starts with what is here. */
+  readonly views: Map<string, () => KeptView | null>;
 }
 
 export type CreatePlot<View> = (host: HTMLElement, setup: Omit<PlotSetup, 't'>, view?: View) => Promise<ExplorerPlot<View>>;
@@ -36,7 +41,7 @@ const RESTORE_MS = 1000;
 /** One plot, created again whenever `create` or `colors` change, or when the browser drops it. */
 export function PlotHost<View>({ colors, columnsKey, controls, create, cursor = 'cursor-crosshair', group, id, mode = 'points', onStep, resetSlot, steps }: {
   colors: Uint8Array | null;
-  /** The zoom and what was selected here stay as long as this does. */
+  /** See `KeptView`. */
   columnsKey: string;
   controls: Controls;
   create: CreatePlot<View>;
@@ -55,7 +60,6 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, cursor = 
   const themeRef = useRef(themeMode);
   const hostRef = useRef<HTMLDivElement>(null);
   const latestRef = useRef({ controls, look: { mode, steps }, onStep });
-  const beforeRef = useRef<{ columnsKey: string; view: View | undefined } | null>(null);
   const [plot, setPlot] = useState<ExplorerPlot | null>(null);
   const [failed, setFailed] = useState(false);
   const [zoomed, setZoomed] = useState(false);
@@ -76,8 +80,11 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, cursor = 
 
   useEffect(() => {
     const creation = new AbortController();
-    const { details, link, queue, report, setup } = group;
+    const { details, link, queue, report, setup, views } = group;
     let created: ExplorerPlot<View> | null = null;
+    const shown = views.get(id)?.() ?? null;
+    const before = shown?.columnsKey === columnsKey ? shown : null;
+    views.set(id, () => (created === null ? before : { columnsKey, view: created.getView() }));
     // Safari drops the contexts that rested longest when a page has used more than 16, also those of
     // removed plots, and never restores them.
     let restoring = 0;
@@ -89,7 +96,6 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, cursor = 
     hostRef.current!.addEventListener('webglcontextrestored', () => clearTimeout(restoring), listener);
     queue(async () => {
       if (creation.signal.aborted) return;
-      const before = beforeRef.current?.columnsKey === columnsKey ? beforeRef.current : null;
       // Without its columns a selection would mean something else.
       if (before === null) setup.selection.drop(id);
       try {
@@ -105,7 +111,7 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, cursor = 
           onZoom: setZoomed,
           signal: creation.signal,
           themeMode: themeRef.current,
-        }, before?.view);
+        }, before?.view as View | undefined);
         if (creation.signal.aborted) {
           next.dispose();
           return;
@@ -126,7 +132,8 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, cursor = 
     return () => {
       creation.abort();
       clearTimeout(restoring);
-      if (created !== null) beforeRef.current = { columnsKey, view: created.getView() };
+      const last = views.get(id)?.() ?? null;
+      views.set(id, () => last);
       created?.dispose();
       details.show(id, null);
       report(id, null);

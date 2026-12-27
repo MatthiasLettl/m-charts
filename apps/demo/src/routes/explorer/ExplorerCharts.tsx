@@ -19,14 +19,14 @@ import type { Controls as PlotControls, DragMode } from './gestures.ts';
 import { Filters } from './Filters.tsx';
 import { getXySteps, getStepName, STEPS, type XyMode, type StepRange } from './looks.ts';
 import { ModeSwitch } from './ModeSwitch.tsx';
-import { PlotHost, type CreatePlot, type PlotGroup, type PlotState } from './PlotHost.tsx';
+import { PlotHost, type CreatePlot, type KeptView, type PlotGroup, type PlotState } from './PlotHost.tsx';
 import { createRowFinder, findWindowColumn } from './rowFinder.ts';
-import { createSelection } from './selection.ts';
+import { createSelection, findAreas, type Area } from './selection.ts';
 import { createRowsTable, type RowsView } from './rowsTable.ts';
 import { RowsSwitch, type RowsMode } from './RowsSwitch.tsx';
 import { SelectionBar } from './SelectionBar.tsx';
 import { SizeControl } from './SizeControl.tsx';
-import { TimeWindow } from './TimeWindow.tsx';
+import { TimeWindow, type WindowState } from './TimeWindow.tsx';
 import { usePageScrolls } from './usePageScrolls.ts';
 import { createHistogram, createLines, createMap, createParallel, createScatter, type ExplorerPlot, type MapView } from './plots.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
@@ -47,6 +47,21 @@ const STEP_PAUSE_MS = 45;
 const FILL_PHONE = 'max-sm:w-auto max-sm:min-w-20 max-sm:max-w-none max-sm:flex-1';
 const ALT = /Mac/u.test(navigator.userAgent) ? '⌥' : 'Alt';
 
+/** What somebody did with the charts of a file. The charts of more of its rows go on with it. */
+interface ChartsState {
+  readonly areas: readonly Area[];
+  readonly dragMode: DragMode;
+  readonly hasWindow: boolean;
+  /** What each use of "Show only these" kept. */
+  readonly limits: readonly (readonly Area[])[];
+  readonly rowsMode: RowsMode;
+  readonly steps: Readonly<Record<string, number>>;
+  readonly views: readonly (readonly [string, KeptView | null])[];
+  readonly window: WindowState | null;
+}
+/** Under one key, the function that reads the charts on top. */
+export type ChartsKeeper = Map<'charts', () => ChartsState>;
+
 export interface DrawnBy { readonly gpu: DemoGpu; readonly renderer: ResolvedDemoRenderer }
 
 function createQueue() {
@@ -58,8 +73,11 @@ function createQueue() {
 }
 
 /** All charts of one table. The link keeps their rows in step, the page decides which columns they show. */
-export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onModeChange, onReady, quickFilters, renderer, size, startMode, status, table }: {
+export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChartsChange, onDrawn, onModeChange, onReady, quickFilters, renderer, size, startMode, status, table }: {
   charts: ChartColumns;
+  /** Whether nobody sees the charts yet. */
+  isOnTop?: boolean;
+  keeper?: ChartsKeeper;
   /** Messages above the charts. */
   notice: ReactNode;
   onChartsChange: (charts: ChartColumns) => void;
@@ -79,30 +97,41 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
 }) {
   const t = useTexts(getExplorerTexts);
   const { columns, rowCount, rowsLabel } = table;
-  const [link] = useState(() => createPlotLink({ rowCount }));
-  const [findRows] = useState(() => createRowFinder(columns, rowCount));
-  const [selection] = useState(() => createSelection({ findRows, link, rowCount }));
+  const [before] = useState(() => keeper?.get('charts')?.() ?? null);
+  const limitsRef = useRef(before?.limits ?? []);
+  const windowRef = useRef(before?.window ?? null);
+  const [{ findRows, link, selection }] = useState(() => {
+    const link = createPlotLink({ rowCount });
+    const findRows = createRowFinder(columns, rowCount);
+    const selection = createSelection({ findRows, link, rowCount });
+    if (before !== null) {
+      const limits = before.limits.map((areas) => findAreas(areas, findRows, rowCount));
+      if (limits.length > 0) link.setSelection(LIMIT, { mask: limits.reduce((a, b) => a.map((word, index) => word & b[index]!)) }, { keepEmpty: true });
+      selection.restore(before.areas);
+    }
+    return { findRows, link, selection };
+  });
   const { count: selectedCount } = useSyncExternalStore(selection.subscribe, selection.get);
   const [details] = useState(createDetailsStore);
-  const [dragMode, setDragMode] = useState<DragMode>('zoom');
+  const [dragMode, setDragMode] = useState<DragMode>(before?.dragMode ?? 'zoom');
   const pageScrolls = usePageScrolls();
   const controls = useMemo<PlotControls>(() => ({ drag: dragMode, wheel: !pageScrolls }), [dragMode, pageScrolls]);
   const [chosenMode, setMode] = useState(startMode);
-  const [rowsMode, setRowsMode] = useState<RowsMode>('axes');
+  const [rowsMode, setRowsMode] = useState<RowsMode>(before?.rowsMode ?? 'axes');
   const places = useMemo(() => findPlaces(columns), [columns]);
   const isOnPlaces = places !== null && charts.x === places.x && charts.y === places.y;
   // Other columns have no place on a map.
   const mode = chosenMode === 'map' && !isOnPlaces ? 'points' : chosenMode;
   // By chart and by what the size means there.
-  const [steps, setSteps] = useState<Readonly<Record<string, number>>>({});
+  const [steps, setSteps] = useState<Readonly<Record<string, number>>>(before?.steps ?? {});
   const [ranges, setRanges] = useState<Readonly<Record<string, StepRange>>>({});
   const steppedAt = useRef(0);
   const selectionBarRef = useRef<HTMLDivElement>(null);
   const [resetSlot, setResetSlot] = useState<HTMLElement | null>(null);
   const [states, setStates] = useState<Readonly<Record<string, PlotState | null>>>({});
-  const [matches, setMatches] = useState(rowCount);
-  const [active, setActive] = useState<ReadonlySet<string>>(new Set());
-  const [hasWindow, setHasWindow] = useState(false);
+  const [matches, setMatches] = useState(() => link.getCount());
+  const [active, setActive] = useState<ReadonlySet<string>>(() => new Set(link.getSelection(LIMIT) === null ? [] : [LIMIT]));
+  const [hasWindow, setHasWindow] = useState(before?.hasWindow ?? false);
   const [group] = useState<PlotGroup>(() => ({
     details,
     link,
@@ -115,7 +144,15 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
       if (plot.instance.renderer !== 'canvas2d') onDrawn({ gpu: plot.instance.getDiagnostics() as DemoGpu, renderer: plot.instance.renderer });
     },
     setup: { ids: createLazyIndexedArray(rowCount, String), renderer, selection, sharedGpu: createSharedGpu(), table },
+    views: new Map(before?.views.map(([id, view]) => [id, () => view])),
   }));
+  useEffect(() => {
+    if (!isOnTop || keeper === undefined) return;
+    keeper.set('charts', () => ({
+      areas: selection.get().areas, dragMode, hasWindow, limits: link.getSelection(LIMIT) === null ? [] : limitsRef.current, rowsMode, steps,
+      views: [...group.views].map(([id, read]) => [id, read()]), window: windowRef.current,
+    }));
+  }, [dragMode, group, hasWindow, isOnTop, keeper, link, rowsMode, selection, steps]);
 
   const plotIds = ['scatter', ...charts.histograms.map((_, index) => `histogram-${index}`), 'parallel'];
   useEffect(() => link.on('change', () => {
@@ -164,6 +201,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
   const showOnlySelected = () => {
     const mask = selection.getRows();
     if (mask === null) return;
+    limitsRef.current = [...(active.has(LIMIT) ? limitsRef.current : []), selection.get().areas];
     link.setSelection(LIMIT, { mask }, { keepEmpty: true });
     selection.clear();
   };
@@ -272,7 +310,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
         </div>
       </div>
       {notice}
-      {hasWindow && !isEmpty ? <TimeWindow columns={columns} findRows={findRows} link={link} onClose={() => setHasWindow(false)} /> : null}
+      {hasWindow && !isEmpty ? <TimeWindow columns={columns} findRows={findRows} kept={windowRef} link={link} onClose={() => setHasWindow(false)} /> : null}
       <div
         className="relative grid min-h-0 flex-1 gap-3 max-lg:content-start lg:grid-cols-[3fr_2fr] lg:grid-rows-[3fr_2fr]"
         onPointerDownCapture={(event) => trackPointer(event, details.moveTo)}

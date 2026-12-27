@@ -13,7 +13,7 @@ import { getDemoSizes, getLargeSizes } from '../state/demoRows.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { AddressButton } from './explorer/AddressButton.tsx';
-import { ExplorerCharts, type DrawnBy, type QuickFilter } from './explorer/ExplorerCharts.tsx';
+import { ExplorerCharts, type ChartsKeeper, type DrawnBy, type QuickFilter } from './explorer/ExplorerCharts.tsx';
 import { ExplorerHeader } from './explorer/ExplorerHeader.tsx';
 import type { XyMode } from './explorer/looks.ts';
 import { translateFile, translateSample } from './explorer/translateTable.ts';
@@ -62,6 +62,12 @@ const EMPTY: Readonly<Record<SampleId, ExplorerTable>> = {
   flights: createSampleTable('flights', 0), rides: createSampleTable('rides', 0), wind: createSampleTable('wind', 0),
 };
 
+/** Later rows can move the start of a time or add a name, and then the same number means something else. */
+const hasSameUnits = (before: FileTable, after: FileTable) => before.columns.every(({ categories, key, origin }) => {
+  const column = after.columns.find((candidate) => candidate.key === key);
+  return column !== undefined && column.origin === origin && column.categories?.join('\n') === categories?.join('\n');
+});
+
 /** Charts of many rows take a while. Until they are ready, charts of fewer rows cover them. */
 interface Layer {
   readonly id: number;
@@ -73,6 +79,7 @@ interface Opened {
   /** Null for a file of the visitor. */
   readonly address: string | null;
   readonly charts: ChartColumns;
+  readonly keeper: ChartsKeeper;
   /** The one on top, and the next one, which takes its place when its charts are ready. */
   readonly layers: readonly [Layer] | readonly [Layer, Layer];
   readonly mode: XyMode;
@@ -138,13 +145,14 @@ export function ExplorerPage() {
         const { axes, color, histograms, x, y } = before.charts;
         // Later rows can turn a column into one that no chart can show.
         const charts = [...axes, ...histograms, x, y, ...(color === null ? [] : [color])].every((key) => keys.has(key)) ? before.charts : suggestCharts(table);
-        return { ...before, charts, layers: [before.layers[0], layer], table };
+        const keeper = hasSameUnits(before.table, table) ? before.keeper : new Map();
+        return { ...before, charts, keeper, layers: [before.layers[0], layer], table };
       }
       const charts = suggestCharts(table);
       const [x, y, color] = [charts.x, charts.y, charts.color].map((key) => table.columns.find((column) => column.key === key));
       const sample = sampleRows(table);
       return {
-        address, charts, layers: [sample === null ? layer : { ...layer, isSample: true, table: sample }], mode: suitsLines(x!, y!, color ?? null) ? 'line' : 'points', table,
+        address, charts, keeper: new Map(), layers: [sample === null ? layer : { ...layer, isSample: true, table: sample }], mode: suitsLines(x!, y!, color ?? null) ? 'line' : 'points', table,
       };
     });
     if (!isFirst) return;
@@ -317,6 +325,8 @@ export function ExplorerPage() {
       <FileCharts
         {...shared}
         charts={opened.charts}
+        isOnTop={index === 0}
+        keeper={opened.keeper}
         key={renderer}
         layer={layer}
         onChartsChange={(next) => setOpened({ ...opened, charts: next })}

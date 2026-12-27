@@ -1,5 +1,5 @@
 import { Pause, Play, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { PlotLink } from '@matthiaslettl/m-charts';
 
 import { Button } from '../../components/ui/button.tsx';
@@ -18,20 +18,30 @@ const MAX_STEP_MS = 100;
 const WIDTHS = [0.02, 0.05, 0.1, 0.25] as const;
 const STEPS = 1000;
 
+export interface WindowState {
+  readonly isPlaying: boolean;
+  readonly key: string;
+  /** Share of the way, from 0 to 1. */
+  readonly place: number;
+  readonly width: number;
+}
+
 /** Shows only the rows between two values in all charts, and moves on by itself. */
-export function TimeWindow({ columns, findRows, link, onClose }: {
+export function TimeWindow({ columns, findRows, kept, link, onClose }: {
   columns: readonly TableColumn[];
   findRows: FindRows;
+  /** Where the window was when it closed. */
+  kept: RefObject<WindowState | null>;
   link: PlotLink;
   onClose: () => void;
 }) {
   const t = useTexts(getExplorerTexts);
-  const [key, setKey] = useState(() => findWindowColumn(columns)!.key);
-  const [width, setWidth] = useState<number>(WIDTHS[1]);
-  const [isPlaying, setIsPlaying] = useState(true);
-  /** Share of the way, from 0 to 1. */
-  const [place, setPlace] = useState(0);
-  const placeRef = useRef(0);
+  const [start] = useState<WindowState>(() => kept.current ?? { isPlaying: true, key: findWindowColumn(columns)!.key, place: 0, width: WIDTHS[1] });
+  const [key, setKey] = useState(start.key);
+  const [width, setWidth] = useState(start.width);
+  const [isPlaying, setIsPlaying] = useState(start.isPlaying);
+  const [place, setPlace] = useState(start.place);
+  const placeRef = useRef(start.place);
   const column = columns.find((candidate) => candidate.key === key)!;
   const { max, min } = column.domain;
   const size = (max - min) * width;
@@ -57,6 +67,7 @@ export function TimeWindow({ columns, findRows, link, onClose }: {
     return () => cancelAnimationFrame(frame);
   }, [isPlaying, show]);
   useEffect(() => () => link.clear(WINDOW), [link]);
+  useEffect(() => { kept.current = { isPlaying, key, place, width }; }, [isPlaying, kept, key, place, width]);
 
   const range = { max: from + size, min: from };
   const text = `${formatTick(column, range.min, range, t.locale)} – ${formatTick(column, range.max, range, t.locale)}`;

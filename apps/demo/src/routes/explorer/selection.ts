@@ -46,6 +46,8 @@ export interface Selection {
   get(): SelectionState;
   /** The visible selected rows. */
   getRows(): RowMask | null;
+  /** Selects what somebody selected in charts of the first rows. */
+  restore(areas: readonly Area[]): void;
   preview(area: Area, kind: SelectionKind): void;
   /** Marks the rows in a chart until the result is called. `getAll` also has the selected rows that the filters hide. */
   show(mark: Mark): () => void;
@@ -61,6 +63,16 @@ const MAX_SLOW_PREVIEWS = 5;
 export const NOTHING: SelectionState = { areas: [], count: null, isReplacing: false };
 const NO_ROWS = new Uint32Array(0);
 type Mark = (rows: Uint32Array, getAll: () => Uint32Array) => void;
+
+/** Rows that pass one of the areas. Areas of charts with fewer rows also work here. */
+export function findAreas(areas: readonly Area[], findRows: FindRows, rowCount: number): RowMask {
+  return areas.map(({ rows, ...area }) => {
+    if (rows === undefined) return findRows(describeArea(area));
+    const all = new Uint32Array(Math.ceil(rowCount / 32));
+    all.set(rows);
+    return all;
+  }).reduce(unite);
+}
 
 export function createSelection({ findRows, link, rowCount }: {
   findRows: FindRows;
@@ -89,9 +101,10 @@ export function createSelection({ findRows, link, rowCount }: {
     } else state = next;
     for (const listener of listeners) listener();
   };
-  const find = (area: Area) => area.rows ?? findRows(describeArea(area));
-  const add = (area: Area, kind: SelectionKind) =>
-    (kind === 'append' && selected !== null ? unite(selected, find(area)) : find(area));
+  const add = (area: Area, kind: SelectionKind) => {
+    const found = findAreas([area], findRows, rowCount);
+    return kind === 'append' && selected !== null ? unite(selected, found) : found;
+  };
 
   link.on('change', () => { if (selected !== null) set(state, selected); });
 
@@ -120,15 +133,18 @@ export function createSelection({ findRows, link, rowCount }: {
     drop(id) {
       const areas = state.areas.filter((area) => area.id !== id);
       if (areas.length === state.areas.length) return;
+      selection.restore(areas);
+    },
+    get: () => state,
+    getRows: () => shown?.mask ?? null,
+    restore(areas) {
       if (areas.length === 0) {
         selection.clear();
         return;
       }
-      selected = areas.map(find).reduce(unite);
+      selected = findAreas(areas, findRows, rowCount);
       set({ ...state, areas }, selected);
     },
-    get: () => state,
-    getRows: () => shown?.mask ?? null,
     preview(area, kind) {
       cancelAnimationFrame(frame);
       const isReplacing = kind === 'replace' && state.areas.length > 0;
@@ -168,7 +184,7 @@ const isInRange = ({ isOpen = false, key, max, min }: Side): ClientDataPredicate
   ? { args: [{ field: key, op: 'gte', value: min }, { field: key, op: 'lt', value: max }], op: 'and' }
   : { field: key, max, min, op: 'between' });
 
-function describeArea({ points, x, y }: Area): ClientDataPredicate {
+function describeArea({ points, x, y }: Omit<Area, 'rows'>): ClientDataPredicate {
   const parts = y === undefined ? [] : [isInRange(y)];
   if (x !== undefined) {
     const { turn } = x;

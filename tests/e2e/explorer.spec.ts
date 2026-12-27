@@ -1,9 +1,7 @@
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-
 import { expect, test, type Page } from '@playwright/test';
 
 import { answerMapTiles } from './basemapTiles.ts';
+import { serveHalves } from './halfServer.ts';
 
 const RENDERERS = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1' ? ['webgl2', 'webgpu'] as const : ['webgl2'] as const;
 const PARQUET = new URL('../unit/fixtures/table.parquet', import.meta.url).pathname;
@@ -599,21 +597,7 @@ test('a dropped Parquet file opens, and other files explain the problem', async 
 });
 
 test('a file on a server shows its first rows while the rest is on its way', async ({ page }) => {
-  // The end of the file waits for the test.
-  let sendRest = () => undefined as void;
-  const half = Array.from({ length: 200_000 }, (_, row) => `${row},${row % 97},${['a', 'b'][row % 2]}\n`).join('');
-  const server = createServer(({ url }, response) => {
-    const headers = { 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin' };
-    if (url === '/private.csv') response.writeHead(200).end('a,b\n1,2\n');
-    else if (url !== '/my%20rides.csv') response.writeHead(404, headers).end();
-    else {
-      response.writeHead(200, { ...headers, 'content-length': 13 + 2 * half.length });
-      response.write(`id,tip,place\n${half}`);
-      sendRest = () => void response.end(half);
-    }
-  });
-  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
-  const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const { close, host, sendRest } = await serveHalves();
   try {
     await page.setViewportSize({ height: 900, width: 1280 });
     await open(page);
@@ -654,8 +638,7 @@ test('a file on a server shows its first rows while the rest is on its way', asy
     await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 simulated rides');
     await expect(page.getByTestId('explorer-file')).toHaveCount(0);
   } finally {
-    server.closeAllConnections();
-    server.close();
+    close();
   }
 });
 
