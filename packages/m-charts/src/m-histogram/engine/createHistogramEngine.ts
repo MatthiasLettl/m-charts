@@ -999,6 +999,7 @@ export function createHistogramEngine(
   }
 
   let previewsAggregation = false;
+  let dataAggregation: HistogramAggregationSet | null = null;
   registerHistogramLinkAccess(instance, {
     dropSelection() {
       state = { ...state, lastSelection: null, pendingSelection: undefined, selectionFilters: [] };
@@ -1012,6 +1013,14 @@ export function createHistogramEngine(
       previewsAggregation = aggregation !== null;
       renderer?.update(aggregation === null ? getDrawn() : { aggregation });
       renderer?.render();
+    },
+    readDataViewport(onRead) {
+      const aggregation = state.options.columns === undefined ? state.aggregation : buildAggregation(state, { includeMembership: false });
+      dataAggregation = aggregation;
+      const pending = getPendingCounts(aggregation);
+      const read = () => { if (!disposed) onRead(createDefaultHistogramViewport(aggregation)); };
+      if (pending === null) return void read();
+      return pending.wait(() => !disposed && dataAggregation === aggregation).then(() => { if (pending.isDone) read(); });
     },
     update: applyUpdate,
   });

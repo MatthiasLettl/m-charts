@@ -454,7 +454,7 @@ function planNumbers(
     min: Math.max(range.min, resolution.visibleRange.min),
   });
   return {
-    bins: new BinRows(numbers.values, grid, rows.means, () => numbers.measureInSteps(range), numbers.byNumber),
+    bins: new BinRows(numbers.values, grid, rows.means, () => numbers.measureInSteps(range), numbers.byNumber, (own) => numbers.wide.find(own, range)),
     describe: (bin) => createContinuousBinDescriptor(subplot.id, parameter.key, bin, plan),
     getPopulated() {
       const { max, min } = numbers.measure(range);

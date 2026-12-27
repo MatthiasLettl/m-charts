@@ -7,6 +7,7 @@ import { pumpStream } from '../../plot-engine/core/streamPump.js';
 import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
 import { createHistogramClientDataSet, type HistogramClientViewBinding } from '../../m-histogram/core/clientView.js';
 import { appendToHistogramBinding } from '../../m-histogram/engine/clientBinding.js';
+import { getHistogramLinkAccess } from '../../m-histogram/engine/linkAdapter.js';
 import type { HistogramPlotInstance } from '../../m-histogram/engine/types.js';
 import {
   bindStreamingViewportInteractions,
@@ -211,6 +212,11 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
   };
   let disposed = false;
 
+  /** Settles when the last bounds are there, which can need the counts of many rows. */
+  let bounds: Promise<void> | undefined;
+  const updateBounds = () => {
+    bounds = getHistogramLinkAccess(plot).readDataViewport((viewport) => { if (!disposed) viewportTracking.updateBounds(viewport); });
+  };
   /** The longest time that a view of all rows took lately. */
   let renderMs = 0;
   const done = (async () => {
@@ -230,7 +236,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
             appendToHistogramBinding(binding, columns, { viewport: currentViewport });
           }
           if (disposed) return;
-          viewportTracking.updateBounds(plot.commands.getDataViewport());
+          updateBounds();
           plot.commands.render();
           renderMs = performance.now() - startedAt;
         },
@@ -252,6 +258,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
           return count;
         },
       });
+      await bounds;
       if (dataSource.expectedCount !== undefined && storage.count !== dataSource.expectedCount) {
         throw new Error(
           `Streamed histogram source supplied ${storage.count} records; expected ${dataSource.expectedCount}.`,

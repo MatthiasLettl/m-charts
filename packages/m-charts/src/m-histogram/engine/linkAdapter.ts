@@ -28,6 +28,8 @@ export interface HistogramLinkAccess {
   hasSelection(): boolean;
   /** Draw other counts without changing the plot's state. Null draws the state again. */
   previewAggregation(aggregation: HistogramAggregationSet | null): void;
+  /** Like the command `getDataViewport`, but nobody waits for the counts of many rows. A later call can take the place of one that has to wait. */
+  readDataViewport(onRead: (viewport: HistogramViewport) => void): Promise<void> | undefined;
   /** Like the method of the plot, with rows that nobody has to list. Repeated ones are the visible rows of the last selection. */
   update(options: Partial<HistogramPlotOptions>, given?: { readonly isRepeated: boolean; readonly rows: SelectedRows }): void;
 }

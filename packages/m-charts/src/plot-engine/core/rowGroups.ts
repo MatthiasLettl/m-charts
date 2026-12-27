@@ -46,7 +46,7 @@ export function createRowGrouper(grouping: RowGrouping, lists: readonly (readonl
   const cellCount = grouping.cells.starts.length;
   const pack = (made: readonly GroupList[]): RowGroups => {
     const bounds = new Uint32Array(cellCount * 2);
-    const groups = new Uint8Array(made.reduce((sum, { byteLength }) => sum + byteLength, 0));
+    const groups = new Uint8Array(made.reduce((sum, { byteLength }, index) => sum + (lists[index]!.length > 0 ? byteLength : 0), 0));
     let at = 0;
     made.forEach((list, index) => {
       const [cell] = lists[index]!;
