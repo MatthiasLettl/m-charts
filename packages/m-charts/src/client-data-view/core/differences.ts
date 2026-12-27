@@ -99,6 +99,8 @@ function appendDifferences(
   if (columns.includes(null)) return null;
   const isNew = state === undefined;
   state ??= { last: new Map(), partsByCode: parts.map(() => []), partsByKey: parts.map(() => new Map()), partsByPair: new Map() };
+  // An error behind this step brings back `known`, whose last rows are others then.
+  lastRows.delete(known);
   const { last, partsByCode, partsByKey, partsByPair } = state;
   const findPart = (row: number): number => {
     let part = 0;
