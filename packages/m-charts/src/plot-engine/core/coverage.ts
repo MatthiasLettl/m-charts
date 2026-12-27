@@ -22,8 +22,10 @@ export const MAX_COVERAGE_LEVELS = 9;
 export const COVERAGE_BLOCK_ROWS = 2_048;
 /** The first rows of `any` are at most this far apart. */
 const MAX_STEP = COVERAGE_BLOCK_ROWS;
-/** Of rows that are sorted by X, at most this many come on top in their order. */
+/** Up to so many rows that are sorted by X are all drawn in their order. */
 const MAX_SORTED_ROWS = 1_000_000;
+/** Of more rows, at most this many come on top in their order. */
+const MAX_TOP_ROWS = 262_144;
 /** The first phase puts about so many opaque marks on top of each other in each place. */
 const FIRST_LAYERS = 32;
 const MIN_FIRST_MARKS = 2_048;
@@ -62,6 +64,8 @@ export interface CoveragePhase {
 /** The same for whole words of rows. Each phase takes `run` words after every `stride` ones. */
 export interface CoverageWordPhase extends CoveragePhase {
   readonly run?: number;
+  /** One of the rows that `skippedStep` leaves out, unless it is the first one. */
+  readonly skippedRow?: number;
   readonly stride?: number;
 }
 
@@ -87,7 +91,7 @@ export function getFirstMarks({ areaPx, markAreaPx, opacity }: {
 
 /** Of rows that are sorted by X, every so many come on top. */
 export function getSortedStep(rowCount: number): number {
-  return 2 ** Math.ceil(Math.log2(Math.max(1, rowCount / MAX_SORTED_ROWS)));
+  return rowCount <= MAX_SORTED_ROWS ? 1 : 2 ** Math.ceil(Math.log2(rowCount / MAX_TOP_ROWS));
 }
 
 /**
@@ -184,33 +188,39 @@ export function createScatteredPhases(
 }
 
 /**
- * Phases like `sorted` for shaders. The first one takes words from everywhere, and each
- * other one those in the middle between the words before. How far the first ones are apart
- * depends on all rows, so that each word keeps its place in this order in every view.
+ * Phases like `sorted` for shaders. The rows below the top ones come in words: first some from
+ * everywhere, and then those in the middle between the words before. How far the first ones are apart
+ * depends on all rows, so that each row keeps its place in this order in every view.
  */
 export function createSortedPhases(
-  start: number, end: number, { firstMarks = FIRST_PHASE_MARKS, maxRows, rowCount }: { readonly firstMarks?: number; readonly maxRows: number; readonly rowCount: number },
+  start: number, end: number, { maxRows, maxTopRows = maxRows, rowCount }: { readonly maxRows: number; readonly maxTopRows?: number; readonly rowCount: number },
 ): CoverageWordPhase[] {
-  if (rowCount <= MAX_SORTED_ROWS) return createCoveragePhases(start - start % WORD_ROWS, end, { maxRows, order: 'sorted' });
-  const words = { end: Math.ceil(end / WORD_ROWS), start: Math.floor(start / WORD_ROWS) };
-  const limit = Math.max(1, Math.floor(maxRows / WORD_ROWS));
+  const step = getSortedStep(rowCount);
+  // Rows before the start are out of view.
+  const first = start - start % Math.max(step, WORD_ROWS);
+  const topRows = Math.ceil((end - first) / step);
+  const topLimit = Math.max(COVERAGE_BLOCK_ROWS, Math.floor(maxTopRows));
   const phases: CoverageWordPhase[] = [];
-  let marks = 0;
+  for (let row = 0; row < topRows; row += topLimit) {
+    phases.push({ count: Math.min(topLimit, topRows - row), isAbove: true, isRefreshed: false, start: first + row * step, step });
+  }
+  if (step === 1) return phases;
+  const words = { end: Math.ceil(end / WORD_ROWS), start: Math.floor(first / WORD_ROWS) };
+  const limit = Math.max(1, Math.floor(maxRows / WORD_ROWS));
   const add = (offset: number, stride: number) => {
-    const first = Math.max(0, Math.ceil((words.start - offset) / stride));
-    for (let last = Math.ceil((words.end - offset) / stride); last > first;) {
-      const from = Math.max(first, last - limit);
+    const from = Math.max(0, Math.ceil((words.start - offset) / stride));
+    for (let last = Math.ceil((words.end - offset) / stride); last > from;) {
+      const next = Math.max(from, last - limit);
       // The last word can have fewer rows.
-      const count = Math.min((last - from) * WORD_ROWS, (last - 1 - from) * WORD_ROWS + end - (offset + (last - 1) * stride) * WORD_ROWS);
-      const isRefreshed = marks >= firstMarks / 2;
-      phases.push({ count, isAbove: false, isRefreshed, run: 1, start: (offset + from * stride) * WORD_ROWS, step: 1, stride });
-      marks = isRefreshed ? count : marks + count;
-      last = from;
+      const count = Math.min((last - next) * WORD_ROWS, (last - 1 - next) * WORD_ROWS + end - (offset + (last - 1) * stride) * WORD_ROWS);
+      phases.push({
+        count, isAbove: false, isRefreshed: true, run: 1, skippedRow: 0, skippedStep: step, start: (offset + next * stride) * WORD_ROWS, step: 1, stride,
+      });
+      last = next;
     }
   };
-  let stride = 2 ** Math.floor(Math.log2(Math.max(1, rowCount / firstMarks)));
-  add(0, stride);
-  for (; stride > 1; stride /= 2) add(stride / 2, stride);
+  add(0, step);
+  for (let stride = step; stride > 1; stride /= 2) add(stride / 2, stride);
   return phases;
 }
 

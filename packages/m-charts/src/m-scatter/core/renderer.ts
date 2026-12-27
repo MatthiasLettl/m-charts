@@ -1,7 +1,7 @@
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import {
-  getCoverageLevels, getFirstMarks, getSortedStep, iterateCoveragePhases, MIN_COVERAGE_ROWS, type CoverageOrder,
+  getCoverageLevels, getSortedStep, iterateCoveragePhases, type CoverageOrder,
 } from '../../plot-engine/core/coverage.js';
 import { WebglCoverage } from '../../plot-engine/core/webglCoverage.js';
 import { normalizeHoverSourceIndex } from './sourceSelection.js';
@@ -66,7 +66,7 @@ import {
 import { ScatterWebglPoints, toGlRect, type ScatterPointLook } from './webgl/pointLayer.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from './densityOverview.js';
 import { ScatterWebglDensityLayer, type DensityOptions, type DensityPlot } from './webgl/densityLayer.js';
-import { planMarkCuts, type MarkCuts } from './markCuts.js';
+import { getCutUnits, getMarkUnits, planMarks, SAMPLED_ROW_UNITS, type MarkPlan } from './markPlan.js';
 import { getMarkAreaPx, sampleMarks } from './markSample.js';
 import { ScatterInteractionImages, type ImageStep, type ScatterImageContent, type ScatterPointTarget } from './webgl/interactionImages.js';
 import { WebglMarkCuts } from './webgl/markCuts.js';
@@ -95,21 +95,12 @@ interface PointScene {
 }
 
 /** How the rows of a plot get into the picture. */
-interface MarkPlan {
-  /** Pixels of the square around a mark on average. */
-  readonly areaPx: number;
-  /** Null to draw whole marks. */
-  readonly cuts: MarkCuts | null;
+interface RowPlan extends MarkPlan {
   readonly end: number;
-  readonly firstMarks: number;
   readonly order: CoverageOrder;
-  /** Estimates how many of the rows are visible at all. */
-  readonly share: number;
   readonly start: number;
   /** What this asks of the GPU, see `getMarkUnits`. */
   readonly units: number;
-  /** Whether to leave out marks that others hide. */
-  readonly usesCoverage: boolean;
 }
 
 interface BubbleBuffers {
@@ -216,12 +207,6 @@ const MOVING_MARGIN = 0.125;
 const MAX_GESTURE_ROWS = 1_000_000;
 /** Less work says little about the time for more of it. */
 const MIN_LEARNED_UNITS = 500_000;
-/** Pixels that take a graphics card about as long as reading a row. Both of them are a unit of work. */
-const UNIT_PX = 32;
-/** Marks with more pixels are drawn like many rows. */
-const MIN_COVERAGE_PX = 3e8;
-/** With so many pixels, somewhat larger marks would be cut. See `markCuts.ts`. */
-const MIN_PREPARED_PX = 3e7;
 /** A guess for the first picture, before anything is known about the graphics card. */
 const GPU_UNIT_MS = 2e-6;
 /** A careful guess for computers without a graphics card, so that the first picture of many rows does not stop them for seconds. */
@@ -312,15 +297,8 @@ const HOVER_OVERLAY_COLOR_DARK: readonly [number, number, number, number] = [
 
 /** Even large marks come in parts of so many rows. */
 const MIN_PART_ROWS = 256;
-/** Work for a row in the image of `markCuts.ts`. */
-const SAMPLED_ROW_UNITS = 60;
 /** Work for a pixel when a phase looks for what is covered and gets its own layer. */
 const PHASE_UNITS_PER_PX = 0.1;
-
-/** Work for a mark on average, see `UNIT_PX`. */
-const getMarkUnits = (areaPx: number) => 1 + areaPx / UNIT_PX;
-/** The same for a mark that ends where others hide it. */
-const getCutUnits = ({ bands }: MarkCuts, areaPx: number) => 8 + 10 * bands + areaPx / 1_000;
 
 /** Fewer new rows replace the old ones within about a frame. */
 const MIN_BACKGROUND_ROWS = 2 ** 23;
@@ -396,7 +374,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private shownViewport?: FastScatterViewport;
   /** Slow complete frames in a row during gestures. */
   private frameProbe?: { readonly sync: WebGLSync; timer: number };
-  /** How long the GPU takes for a unit of work, see `UNIT_PX`. A guess before the first frame. */
+  /** How long the GPU takes for a unit of work, see `markPlan.ts`. A guess before the first frame. */
   private msPerUnit: number;
   private hasLearnedSpeed: boolean;
   private readonly isSoftware: boolean;
@@ -1710,41 +1688,25 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private planMarks(
     scene: PointScene, { plotId, sharedXRange, yKey, yRange }: FastScatterSubplotRenderPlanItem, { height, width }: { readonly height: number; readonly width: number },
     { firstRow = 0, rowCount = Infinity } = {},
-  ): MarkPlan {
+  ): RowPlan {
     const { columns } = this.options;
-    const sample = sampleMarks(columns, this.points.maxPointSize);
     const visible = this.getVisibleRows(sharedXRange, scene.userPointSizeScale);
     const start = Math.max(visible.start, firstRow);
     const end = Math.max(start, Math.min(visible.end, rowCount));
-    const count = end - start;
-    const areaPx = getMarkAreaPx(sample, scene.look.pointScale);
     const order: CoverageOrder = this.points.hasOneColor ? 'any' : isScatterXSorted(columns.x) ? 'sorted' : 'last-first';
-    const isLarge = count * areaPx > MIN_COVERAGE_PX;
-    const plan = { areaPx, cuts: null, end, firstMarks: 0, order, share: 1, start, usesCoverage: false };
-    const selectedUnits = this.selectedPointCount === 0 ? 0 : count + Math.min(count, this.selectedPointCount) * areaPx / UNIT_PX;
-    if (scene.densityFullCounts !== null) return { ...plan, units: count };
-    const step = order === 'sorted' ? getSortedStep(columns.x.length) : 1;
-    if (order === 'sorted' && count * areaPx > MIN_PREPARED_PX && this.markCuts === null) this.prepareMarkCuts({ isUrgent: false, plotId, sampleStep: 8 * step, step });
-    if (count <= MIN_COVERAGE_ROWS && !isLarge) return { ...plan, units: count * getMarkUnits(areaPx) + selectedUnits };
-    const shown = Math.min(count, estimateVisibleScatterPoints(columns, yKey, sharedXRange, yRange));
-    const opacity = Math.min(1, sample.opacity * scene.look.alpha * (this.points.hasOwnColor ? 1 : scene.look.defaultColor[3]));
-    const firstMarks = getFirstMarks({ areaPx: width * height, markAreaPx: areaPx, opacity });
-    const wanted = order !== 'sorted' ? null : planMarkCuts({
-      height, markAreaPx: areaPx, maxReachPx: this.points.getMaxRadiusPx(scene.look, false), opacity,
-      radiusPx: this.points.getLargestMarkPx(scene.look), rowCount: shown / step, width,
+    const plan = planMarks({
+      canCut: this.markCuts?.isReady === true, count: end - start, getShown: () => estimateVisibleScatterPoints(columns, yKey, sharedXRange, yRange),
+      height, largestPx: this.points.getLargestMarkPx(scene.look), opacity: scene.look.alpha * (this.points.hasOwnColor ? 1 : scene.look.defaultColor[3]),
+      order, reachPx: this.points.getMaxRadiusPx(scene.look, false), rowCount: columns.x.length, sample: sampleMarks(columns, this.points.maxPointSize),
+      scale: scene.look.pointScale, selectedCount: this.selectedPointCount, width,
     });
-    if (wanted !== null) this.prepareMarkCuts({ isUrgent: true, plotId, sampleStep: wanted.sampleStep * step, step });
-    const cuts = this.markCuts?.isReady ? wanted : null;
-    const top = count / step;
-    const isMixed = top < count || order !== 'sorted';
-    const pixelUnits = areaPx / UNIT_PX;
-    const drawn = order === 'sorted' ? shown / step : Math.min(shown, 3 * firstMarks);
-    return {
-      ...plan, cuts, firstMarks, share: shown / Math.max(1, count),
-      units: (cuts === null ? top + drawn * pixelUnits : top * getCutUnits(cuts, areaPx)) + (isMixed ? count * 1.5 : 0) +
-        (this.selectedPointCount === 0 ? 0 : count * 1.5 + Math.min(this.selectedPointCount, 3 * firstMarks) * pixelUnits),
-      usesCoverage: count > MIN_COVERAGE_ROWS || cuts !== null || order !== 'sorted',
-    };
+    const isDensity = scene.densityFullCounts !== null;
+    if (!isDensity && plan.wantedCuts !== null) {
+      this.prepareMarkCuts({ isUrgent: true, plotId, sampleStep: plan.wantedCuts.sampleStep * plan.sortedStep, step: plan.sortedStep });
+    } else if (!isDensity && plan.mayCut && this.markCuts === null) {
+      this.prepareMarkCuts({ isUrgent: false, plotId, sampleStep: 8 * plan.sortedStep, step: plan.sortedStep });
+    }
+    return { ...plan, end, order, start, units: isDensity ? end - start : plan.drawnUnits + plan.searchedRows * 1.5 };
   }
 
   /** Until the programs are there, large marks are drawn as a whole. That looks the same, but takes longer. */

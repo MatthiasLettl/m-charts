@@ -23,12 +23,21 @@ export function sampleMarks(columns: FastScatterPointColumns, largestSize: numbe
   return sample;
 }
 
+/** Rows for a sample. Not at the same distance from each other, as styles often repeat after some rows. */
+function pickRows(count: number): Uint32Array {
+  if (count <= SAMPLED_ROWS) return Uint32Array.from({ length: count }, (_, row) => row);
+  return Uint32Array.from({ length: SAMPLED_ROWS }, (_, index) => Math.floor((index + index * 0.618034 % 1) * count / SAMPLED_ROWS));
+}
+
+/** The same for marks that are in no columns. */
+export function sampleRows(count: number, read: (row: number) => { readonly opacity: number; readonly size: number }): MarkSample {
+  const marks = [...pickRows(count)].map(read);
+  const getMean = (pick: (mark: (typeof marks)[number]) => number) => marks.reduce((sum, mark) => sum + pick(mark), 0) / Math.max(1, marks.length);
+  return { opacity: getMean(({ opacity }) => opacity), size: getMean(({ size }) => size), squaredSize: getMean(({ size }) => size ** 2) };
+}
+
 function readSample(columns: FastScatterPointColumns, largestSize: number): MarkSample {
-  const { length } = columns.x;
-  const stride = length / SAMPLED_ROWS;
-  // Not at the same distance from each other, as styles often repeat after some rows.
-  const rows = length <= SAMPLED_ROWS ? Uint32Array.from({ length }, (_, row) => row)
-    : Uint32Array.from({ length: SAMPLED_ROWS }, (_, index) => Math.floor((index + index * 0.618034 % 1) * stride));
+  const rows = pickRows(columns.x.length);
   const words = new Uint32Array(rows.length);
   const readWords = (keys: typeof COLOR_COLUMNS | typeof FORM_COLUMNS) => {
     if (hasPainting(columns, keys)) {

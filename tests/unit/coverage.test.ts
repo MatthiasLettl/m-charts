@@ -72,19 +72,27 @@ const isShared = (row: number) => row >= 700_001 && row < 2_000_000;
 const places = getPlaces(0, 2_000_000, 2 ** 30).filter(isShared);
 assert.equal(new Set(places).size, 1_299_999);
 assert.deepEqual(getPlaces(700_001, 2_500_000, 2 ** 18).filter(isShared), places);
-// Up to a million of them come on top in their order.
-assert.deepEqual([1, 1_000_000, 1_000_001, 10_000_000, 100_000_000].map(getSortedStep), [1, 1, 2, 16, 128]);
-assert.ok(places.slice(0, 100_000).every((row, index) => row % 4 === 0 && (index === 0 || row < places[index - 1]!)));
-// The same for phases of words, which begin with rows from everywhere.
+// Some of them come on top in their order.
+assert.deepEqual([1, 1_000_000, 1_000_001, 2_500_000, 10_000_000, 100_000_000].map(getSortedStep), [1, 1, 4, 16, 64, 512]);
+assert.ok(places.slice(0, 80_000).every((row, index) => row % 16 === 0 && (index === 0 || row < places[index - 1]!)));
+// The same for phases of words.
 const rowCount = 3_000_017;
 const getWordPlaces = (start: number, end: number, maxRows: number) => {
   const places: number[] = [];
-  for (const { count, isAbove, run = 1, start: first, stride = 1 } of createSortedPhases(start, end, { firstMarks: 2 ** 16, maxRows, rowCount })) {
-    assert.ok(count > 0 && count <= maxRows && first % 32 === 0 && !isAbove);
-    for (let index = count - 1; index >= 0; index -= 1) places.push(first + (Math.floor((index >>> 5) / run) * stride + (index >>> 5) % run) * 32 + (index & 31));
+  let top: number[] = [];
+  for (const { count, isAbove, isRefreshed, run = 0xffff_ffff, skippedRow = 0, skippedStep = Infinity, start: first, step, stride = 1 } of createSortedPhases(start, end, { maxRows, maxTopRows: maxRows / 4, rowCount })) {
+    assert.ok(count > 0 && count <= maxRows && first % 32 === 0 && isAbove === !isRefreshed);
+    const rows: number[] = [];
+    for (let index = count - 1; index >= 0; index -= 1) {
+      const row = first + (Math.floor((index >>> 5) / run) * stride + (index >>> 5) % run * step) * 32 + (index & 31) * step;
+      if ((row - skippedRow) % skippedStep !== 0 || skippedStep === Infinity) rows.push(row);
+    }
+    if (isAbove) top = rows.concat(top);
+    else for (const row of rows) places.push(row);
   }
-  assert.equal(new Set(places).size, places.length);
-  return places;
+  const all = top.concat(places);
+  assert.equal(new Set(all).size, all.length);
+  return all;
 };
 for (const [start, end] of [[0, rowCount], [700_001, 2_500_000], [2_999_000, rowCount], [96, 97]] as const) {
   const isInside = (row: number) => row >= start && row < end;
@@ -92,8 +100,10 @@ for (const [start, end] of [[0, rowCount], [700_001, 2_500_000], [2_999_000, row
   assert.equal(all.length, end - start);
   assert.deepEqual(all, getWordPlaces(0, rowCount, 2 ** 30).filter(isInside), 'A row has the same rows above it in every view');
 }
-const mixed = createSortedPhases(0, 1_000_000_000, { firstMarks: 2 ** 16, maxRows: 2 ** 24, rowCount: 1_000_000_000 });
-assert.ok(mixed[0]!.count < 2 ** 17 && mixed[0]!.count / 32 * mixed[0]!.stride! * 32 > 900_000_000, 'The first phase already takes rows from everywhere');
+// Both kinds of phases put the same rows on top.
+const [topPhase] = createSortedPhases(0, 1_000_000_000, { maxRows: 2 ** 24, rowCount: 1_000_000_000 });
+const [topRows] = createCoveragePhases(0, 1_000_000_000, { maxRows: 2 ** 24, order: 'sorted' });
+assert.deepEqual([topPhase!.start, topPhase!.step, topPhase!.count], [topRows!.start, topRows!.step, topRows!.count]);
 assert.deepEqual(createSortedPhases(5, 900_000, { maxRows: 2 ** 18, rowCount: 900_000 }).map(({ isAbove }) => isAbove), [true, true, true, true]);
 const growing = createCoveragePhases(0, 25_000_000, { maxRows: 2 ** 30 }).map(({ count }) => count);
 assert.ok(growing.length < 9, 'Phases grow');
