@@ -2,11 +2,12 @@ import type { FastScatterClientViewEvaluation, FastScatterPointColumns } from '.
 import type { RowStyle } from '../../client-data-view/core/rowStyles.js';
 import {
   COLOR_COLUMNS, createColorPacker, createFormPacker, DEFAULT_FORM, FORM_COLUMNS, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
-  getFormStyle, getLargestSize, hasColumn, hasOwnColors, hasOwnForms, hasPainting, isPackedColor, isSameColor, packForm,
+  getFormSize, getFormStyle, getLargestSize, hasColumn, hasOwnColors, hasOwnForms, hasPainting, isPackedColor, isSameColor, packForm,
 } from '../../m-scatter/core/pointStyles.js';
 import {
   copyBytes, describeColumn, findPaintColumn, MAX_KEPT_BYTES, type ColumnLayer, type PaintColumn,
 } from '../../m-scatter/core/paintJob.js';
+import { sampleMarks, sampleRows, type MarkSample } from '../../m-scatter/core/markSample.js';
 import { RampValues, writeInBlocks } from '../../m-scatter/core/rampValues.js';
 import { findLargestSize, planColors, planForms, type StylePlan } from '../../m-scatter/core/stylePlan.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
@@ -22,6 +23,8 @@ const CHUNK_ROWS = 262_144;
 const WORKGROUP_ROWS = 256;
 /** Largest size of the looks that follow from the number of a row. */
 const MAX_INDEXED_SIZE = 5;
+/** The average of `IS_INDEXED` in the shader. */
+const INDEXED_SAMPLE: MarkSample = { opacity: 0.57, size: 3.5, squaredSize: 13.25 };
 
 /** How shaders read a style, see `RenderUniforms.style`. */
 const HAS_COLORS = 1;
@@ -55,6 +58,8 @@ export interface AppendedPointStyles {
   readonly start: number;
 }
 
+const readCompact = (word: number) => ({ opacity: ((word >>> 16) & 0xf) / 15, size: (word >>> 29) + 1 });
+
 /**
  * Colors, sizes, shapes and rotations of the points on the GPU. A row takes 4
  * bytes with own colors and 4 bytes with own forms. Rows that all look the same
@@ -77,6 +82,8 @@ export class ScatterPointStyles {
   private flags = 0;
   private floats?: ReadonlyMap<unknown, GPUBuffer>;
   hasOwnColor = false;
+  /** What the marks look like on average, unless columns tell. */
+  private sample: MarkSample | null = null;
   private isGrowing = false;
   private rowCount = 0;
   private sources: { colors?: Source; forms?: Source } = {};
@@ -86,6 +93,11 @@ export class ScatterPointStyles {
   /** Whether all rows have the same color, so that their order does not change the image. */
   get hasOneColor(): boolean {
     return this.colors === null && (this.flags & IS_INDEXED) === 0;
+  }
+
+  /** What the marks of these columns look like on average. */
+  getSample(columns: FastScatterPointColumns): MarkSample {
+    return this.sample ?? sampleMarks(columns, this.maxPointSize);
   }
 
   /** Size of a point without an own size. */
@@ -114,6 +126,7 @@ export class ScatterPointStyles {
     if (isIndexed && !hasForms && !hasOwnColors(columns)) {
       styles.flags = IS_INDEXED;
       styles.maxPointSize = MAX_INDEXED_SIZE;
+      styles.sample = INDEXED_SAMPLE;
       return styles;
     }
     try {
@@ -336,6 +349,7 @@ export class ScatterPointStyles {
       styles.destroy();
       throw error;
     }
+    styles.sample = sampleRows(pointCount, (row) => forms === null ? readCompact(colors[row]!) : { opacity: (colors[row]! >>> 24) / 255, size: getFormSize(forms[row]!) });
     styles.colors.unmap();
     styles.forms?.unmap();
     return styles;
@@ -359,6 +373,8 @@ export class ScatterPointStyles {
     styles.forms = await styles.createWords('forms', count, (words, start, rows) => {
       maxPointSize = Math.max(maxPointSize, packForms(words, start, rows));
     });
+    const [before, after] = [source.getSample(renderColumns), sampleMarks(renderColumns, maxPointSize)];
+    styles.sample = { ...(computed.size === undefined ? before : after), opacity: (computed.opacity === undefined ? before : after).opacity };
     styles.maxPointSize = computed.size === undefined ? source.maxPointSize : Math.max(source.maxPointSize, maxPointSize);
     source.encodeComposition(styles, masks, count);
     masks.destroy();
@@ -466,6 +482,7 @@ export class ScatterPointStyles {
   }
 
   private appendPacked(packed: Uint32Array, start: number, maxPointSize?: number): { bytes: number; isRebound: boolean } {
+    this.sample = sampleRows(packed.length, (row) => readCompact(packed[row]!));
     if (maxPointSize === undefined) {
       for (const word of packed) this.maxPointSize = Math.max(this.maxPointSize, (word >>> 29) + 1);
     } else {

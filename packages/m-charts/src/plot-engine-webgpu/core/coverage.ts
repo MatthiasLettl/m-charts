@@ -1,7 +1,10 @@
 import { COVERAGE_BLOCK_ROWS, COVERED_ALPHA, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
 
+const DEPTH_FORMAT = 'depth16unorm';
 const LAYER_FORMAT = 'rgba16float';
 const PHASE_BYTES = 256;
+/** What shaders read of them. */
+const PHASE_SIZE = 48;
 const WORDS_PER_BLOCK = COVERAGE_BLOCK_ROWS / 32;
 const PHASE_WGSL = /* wgsl */ `
 struct CoveragePhase {
@@ -15,6 +18,9 @@ struct CoveragePhase {
   // How far the largest mark reaches from its center.
   reach: f32,
   tileLayer: u32,
+  // Leaves out every so many rows, a power of two, or none for 0, beginning with this one.
+  skippedStep: u32,
+  skippedRow: u32,
 };
 `;
 
@@ -84,6 +90,13 @@ fn isInCoveredTile(row: u32) -> bool {
   return (textureLoad(coveredLevels, vec2u(tile.x >> 5u, tile.y), phase.tileLayer, 0).r & (1u << (tile.x & 31u))) != 0u;
 }
 
+// The next 32 rows without those that are there already.
+fn getOtherRows(row: u32) -> u32 {
+  let first = (phase.skippedRow - row) & (phase.skippedStep - 1u);
+  if (phase.skippedStep < 32u) { return ~((0xffffffffu / ((1u << phase.skippedStep) - 1u)) << first); }
+  return select(0xffffffffu, ~(1u << (first & 31u)), first < 32u);
+}
+
 @compute @workgroup_size(${WORDS_PER_BLOCK})
 fn cullMarks(
   @builtin(global_invocation_id) invocation: vec3u,
@@ -97,6 +110,7 @@ fn cullMarks(
   if (first < phase.count) {
     rest = 0xffffffffu >> (32u - min(32u, phase.count - first));
     if (hasWords) { rest &= getMarkedRows(start >> 5u); }
+    if (phase.step == 1u && phase.skippedStep != 0u) { rest &= getOtherRows(start); }
   }
   if (phase.levelCount != 0u) {
     firstRows[local] = start;
@@ -243,6 +257,11 @@ struct Corner {
   return Corner(vec4f(corner * 2.0 - 1.0, 0.0, 1.0), vec2f(corner.x, 1.0 - corner.y));
 }
 
+// Marks lie behind the covered pixels, so the graphics card leaves those out before it shades them.
+@fragment fn hidePixels(@location(0) place: vec2f) {
+  if (textureLoad(source, vec2i(place * vec2f(textureDimensions(source))), 0).a < ${COVERED_ALPHA}) { discard; }
+}
+
 @fragment fn copyImage(@location(0) place: vec2f) -> @location(0) vec4f {
   return textureLoad(source, vec2i(place * vec2f(textureDimensions(source))), 0);
 }
@@ -262,6 +281,8 @@ export interface WebgpuCoverageTarget {
 }
 
 interface Images {
+  /** 0 where pixels are covered, else 1. */
+  depth: GPUTexture | null;
   readonly height: number;
   readonly layer: WebgpuCoverageImage;
   /** One for each level after the first one, which reads the result instead. */
@@ -289,12 +310,15 @@ const createLevelView = (levels: GPUTexture, baseArrayLayer: number): GPUTexture
 /** See `plot-engine/core/coverage.ts`. Holds the images and the list of visible rows of one plot at a time. */
 export class WebgpuCoverage {
   static readonly format: GPUTextureFormat = LAYER_FORMAT;
+  /** For pipelines of `encodePhase` that leave out covered pixels. */
+  static readonly depthStencil: GPUDepthStencilState = { depthCompare: 'less', depthWriteEnabled: false, format: DEPTH_FORMAT };
   /** Group 1 of a pipeline with `COVERAGE_CULL_WGSL`. */
   readonly cullLayout: GPUBindGroupLayout;
   /** Bindings of a vertex shader with `createCoverageTest` and the levels at binding 0. */
   readonly vertexLayout: GPUBindGroupLayout;
   private readonly copyPipelines = new Map<string, GPURenderPipeline>();
   private cullGroup: GPUBindGroup | null = null;
+  private depthPipeline: GPURenderPipeline | null = null;
   private images: Images | null = null;
   private readonly imageLayout: GPUBindGroupLayout;
   private readonly imageModule: GPUShaderModule;
@@ -364,7 +388,7 @@ export class WebgpuCoverage {
 
   get byteLength(): number {
     const { images, lists } = this;
-    return (images === null ? 0 : images.width * images.height * 16 + images.levels.width * images.levels.height * images.levels.depthOrArrayLayers * 4) +
+    return (images === null ? 0 : images.width * images.height * (images.depth === null ? 16 : 18) + images.levels.width * images.levels.height * images.levels.depthOrArrayLayers * 4) +
       (lists === null ? 0 : lists.rows.size + lists.visibleBits.size + lists.blockCounts.size);
   }
 
@@ -396,10 +420,10 @@ export class WebgpuCoverage {
     const reaches = new Float32Array(words.buffer);
     const tileLayer = this.images!.levels.depthOrArrayLayers - 1;
     let hasLevels = false;
-    phases.forEach(({ count, isRefreshed, run = 0xffff_ffff, start, step, stride = 0 }, index) => {
+    phases.forEach(({ count, isRefreshed, run = 0xffff_ffff, skippedStep = 0, start, skippedRow = start, step, stride = 0 }, index) => {
       hasLevels ||= isRefreshed;
       const at = index * PHASE_BYTES / 4;
-      words.set([start, count, hasLevels ? levelCount : 0, step, run, stride * 32, 0, tileLayer], at);
+      words.set([start, count, hasLevels ? levelCount : 0, step, run, stride * 32, 0, tileLayer, skippedStep, skippedRow], at);
       reaches[at + 6] = reachPx;
     });
     device.queue.writeBuffer(this.phases, 0, words);
@@ -426,12 +450,14 @@ export class WebgpuCoverage {
   /** Draws the visible marks of a phase. */
   encodePhase(
     encoder: GPUCommandEncoder, index: number, { count, isAbove, isRefreshed }: CoverageWordPhase,
-    { cull, cullPipeline, draw, levelCount }: {
+    { cull, cullPipeline, draw, hidesPixels = false, levelCount }: {
       /** Group 0 of `cullPipeline`. */
       readonly cull: GPUBindGroup;
       readonly cullPipeline: GPUComputePipeline;
       /** Sets the pipeline and the groups to draw the marks of `rows`. */
       readonly draw: (pass: GPURenderPassEncoder) => void;
+      /** Whether to leave out covered pixels of marks that show in others. The pipeline needs `depthStencil` for it. */
+      readonly hidesPixels?: boolean;
       readonly levelCount: number;
     },
   ): void {
@@ -455,10 +481,36 @@ export class WebgpuCoverage {
     compute.setPipeline(this.listPipeline);
     compute.dispatchWorkgroups(blocks);
     compute.end();
-    this.encodeMarks(encoder, { isAbove, isFirst: index === 0 }, (pass) => {
+    if (hidesPixels && (isRefreshed || index === 0)) this.encodeDepth(encoder, isRefreshed);
+    this.encodeMarks(encoder, { hidesPixels, isAbove, isFirst: index === 0 }, (pass) => {
       draw(pass);
       pass.drawIndirect(this.lists!.drawArguments, 0);
     });
+  }
+
+  /** Tells the graphics card which pixels are covered. A mark that shows in a few pixels then only costs those. */
+  private encodeDepth(encoder: GPUCommandEncoder, hasCovered: boolean): void {
+    const images = this.images!;
+    images.depth ??= this.device.createTexture({
+      format: DEPTH_FORMAT, label: 'coverage depth', size: [images.width, images.height], usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: { depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store', view: images.depth.createView() },
+      label: 'coverage depth',
+    });
+    if (hasCovered) {
+      this.depthPipeline ??= this.device.createRenderPipeline({
+        depthStencil: { depthCompare: 'always', depthWriteEnabled: true, format: DEPTH_FORMAT },
+        fragment: { entryPoint: 'hidePixels', module: this.imageModule, targets: [] },
+        label: 'coverage depth', layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.imageLayout] }),
+        vertex: { module: this.imageModule },
+      });
+      pass.setPipeline(this.depthPipeline);
+      pass.setBindGroup(0, images.result!.group);
+      pass.draw(3);
+    }
+    pass.end();
   }
 
   /**
@@ -467,7 +519,9 @@ export class WebgpuCoverage {
    */
   encodeMarks(
     encoder: GPUCommandEncoder,
-    { isAbove = false, isFirst, isLast = true, isNext = false }: { readonly isAbove?: boolean; readonly isFirst: boolean; readonly isLast?: boolean; readonly isNext?: boolean },
+    { hidesPixels = false, isAbove = false, isFirst, isLast = true, isNext = false }: {
+      readonly hidesPixels?: boolean; readonly isAbove?: boolean; readonly isFirst: boolean; readonly isLast?: boolean; readonly isNext?: boolean;
+    },
     draw: (pass: GPURenderPassEncoder) => void,
   ): void {
     const images = this.images!;
@@ -477,6 +531,7 @@ export class WebgpuCoverage {
       colorAttachments: [{
         clearValue: [0, 0, 0, 0], loadOp: !isNext && (isFirst || isLayer) ? 'clear' : 'load', storeOp: 'store', view: target.texture.createView(),
       }],
+      ...(hidesPixels && { depthStencilAttachment: { depthReadOnly: true, view: images.depth!.createView() } }),
       label: 'coverage marks',
     });
     draw(pass);
@@ -598,7 +653,7 @@ export class WebgpuCoverage {
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
     });
     return {
-      height, layer: this.createImage('coverage layer', width, height),
+      depth: null, height, layer: this.createImage('coverage layer', width, height),
       levelGroups: Array.from({ length: levelCount - 1 }, (_, index) =>
         this.createLevelGroup(levels, index + 1, createLevelView(levels, index))),
       levels, result: null, width,
@@ -631,7 +686,7 @@ export class WebgpuCoverage {
     const { blockCounts, visibleBits } = this.lists!;
     return this.cullGroup ??= this.device.createBindGroup({
       entries: [
-        { binding: 0, resource: { buffer: this.phases!, size: 32 } },
+        { binding: 0, resource: { buffer: this.phases!, size: PHASE_SIZE } },
         { binding: 1, resource: this.images!.levels.createView({ dimension: '2d-array' }) },
         { binding: 2, resource: { buffer: visibleBits } },
         { binding: 3, resource: { buffer: blockCounts } },
@@ -645,7 +700,7 @@ export class WebgpuCoverage {
     const tileLayer = levels.depthOrArrayLayers - 1;
     return this.tileGroup ??= this.device.createBindGroup({
       entries: [
-        { binding: 0, resource: { buffer: this.phases!, size: 32 } },
+        { binding: 0, resource: { buffer: this.phases!, size: PHASE_SIZE } },
         { binding: 1, resource: createLevelView(levels, tileLayer) },
         { binding: 2, resource: levels.createView({ arrayLayerCount: tileLayer, dimension: '2d-array' }) },
       ],
@@ -657,7 +712,7 @@ export class WebgpuCoverage {
     const { blockCounts, drawArguments, rows, visibleBits } = this.lists!;
     return this.listGroup ??= this.device.createBindGroup({
       entries: [
-        { binding: 0, resource: { buffer: this.phases!, size: 32 } },
+        { binding: 0, resource: { buffer: this.phases!, size: PHASE_SIZE } },
         ...[visibleBits, blockCounts, rows, drawArguments].map((buffer, index) => ({ binding: index + 2, resource: { buffer } })),
       ],
       layout: this.listLayout,
@@ -667,7 +722,7 @@ export class WebgpuCoverage {
   private destroyImages(): void {
     const { images } = this;
     if (images === null) return;
-    for (const texture of [images.layer.texture, images.levels, images.result?.texture]) texture?.destroy();
+    for (const texture of [images.depth, images.layer.texture, images.levels, images.result?.texture]) texture?.destroy();
     this.images = null;
     this.cullGroup = null;
     this.firstLevelGroup = null;

@@ -1,5 +1,7 @@
 import { getCoverageLevels, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
 import { WebgpuCoverage } from '../../plot-engine-webgpu/core/coverage.js';
+import type { MarkCuts } from '../../m-scatter/core/markCuts.js';
+import { WebgpuMarkCuts } from './markCuts.js';
 import type { ScatterPointStyles } from './pointStyles.js';
 import { FAST_SCATTER_WEBGPU_CULL_SHADER } from './shaders.js';
 
@@ -16,11 +18,27 @@ export interface ScatterPointBuffers {
 /** The points of one plot, or its selected points. */
 export interface ScatterPointPass {
   readonly buffers: ScatterPointBuffers;
+  /** Cuts the marks of the phases that go above each other. */
+  readonly cuts?: {
+    readonly end: number;
+    readonly marks: MarkCuts;
+    /** Rows of the image that a step can have. */
+    readonly maxSampledRows: number;
+    readonly sortedStep: number;
+    readonly start: number;
+  };
   readonly height: number;
   readonly maxRadiusPx: number;
   readonly phases: readonly CoverageWordPhase[];
   readonly uniforms: GPUBuffer;
   readonly width: number;
+}
+
+export interface ScatterPointStep {
+  readonly encode: (encoder: GPUCommandEncoder) => void;
+  /** Null for what cuts need before the first phase. */
+  readonly phase: CoverageWordPhase | null;
+  readonly sampledRows?: number;
 }
 
 /** Buffers of the points that compute shaders read. */
@@ -83,10 +101,12 @@ export class ScatterPointLayer {
   private readonly coverage: WebgpuCoverage;
   private readonly cullLayout: GPUBindGroupLayout;
   private readonly cullPipelines: ScatterRowPipelines;
+  private readonly cuts: WebgpuMarkCuts;
   private readonly drawPipeline: GPURenderPipeline;
 
   constructor(private readonly device: GPUDevice, private readonly pointLayout: GPUBindGroupLayout, module: GPUShaderModule) {
     this.coverage = new WebgpuCoverage(device);
+    this.cuts = new WebgpuMarkCuts(device, pointLayout);
     this.cullLayout = device.createBindGroupLayout({
       entries: [
         { binding: 0, buffer: {}, visibility: GPUShaderStage.COMPUTE },
@@ -96,6 +116,7 @@ export class ScatterPointLayer {
     });
     this.cullPipelines = new ScatterRowPipelines(device, FAST_SCATTER_WEBGPU_CULL_SHADER, 'cullMarks', [this.cullLayout, this.coverage.cullLayout]);
     this.drawPipeline = device.createRenderPipeline({
+      depthStencil: WebgpuCoverage.depthStencil,
       fragment: {
         entryPoint: 'pointFragment', module,
         targets: [{
@@ -114,11 +135,16 @@ export class ScatterPointLayer {
   }
 
   get byteLength(): number {
-    return this.coverage.byteLength;
+    return this.coverage.byteLength + this.cuts.byteLength;
   }
 
-  /** Returns one function per phase that adds its commands. All of them have to run before the next `prepare`. */
-  prepare({ buffers, height, maxRadiusPx, phases, uniforms, width }: ScatterPointPass): ((encoder: GPUCommandEncoder) => void)[] {
+  /** See `WebgpuMarkCuts.isReady`. */
+  get canCut(): boolean {
+    return this.cuts.isReady;
+  }
+
+  /** Returns the steps that add the commands. All of them have to run before the next `prepare`. */
+  prepare({ buffers, cuts, height, maxRadiusPx, phases, uniforms, width }: ScatterPointPass): ScatterPointStep[] {
     const { coverage, device } = this;
     const cullPipeline = this.cullPipelines.get(getPointConstants(buffers));
     // Turned marks reach further than their size.
@@ -132,7 +158,26 @@ export class ScatterPointLayer {
       pass.setPipeline(this.drawPipeline);
       pass.setBindGroup(0, marks);
     };
-    return phases.map((phase, index) => (encoder) => coverage.encodePhase(encoder, index, phase, { cull, cullPipeline, draw, levelCount }));
+    const cut = cuts && this.cuts.prepare(marks, cuts.marks, cuts.start, cuts.end, cuts.sortedStep, phases);
+    const steps: ScatterPointStep[] = [];
+    for (let first = 0; cut && first < cut.sampledRows; first += cuts.maxSampledRows) {
+      const sampledRows = Math.min(cuts.maxSampledRows, cut.sampledRows - first);
+      steps.push({
+        encode: (encoder) => {
+          cut.encodeSample(encoder, first, sampledRows);
+          if (first + sampledRows === cut.sampledRows) cut.encodeTable(encoder);
+        },
+        phase: null, sampledRows,
+      });
+    }
+    steps.push(...phases.map((phase, index): ScatterPointStep => ({
+      encode: (encoder) => {
+        if (cut && phase.isAbove) coverage.encodeMarks(encoder, { isAbove: true, isFirst: index === 0 }, (pass) => cut.draw(pass, index));
+        else coverage.encodePhase(encoder, index, phase, { cull, cullPipeline, draw, hidesPixels: true, levelCount });
+      },
+      phase,
+    })));
+    return steps;
   }
 
   draw(pass: GPURenderPassEncoder, format: GPUTextureFormat, x: number, y: number): void {
@@ -141,9 +186,11 @@ export class ScatterPointLayer {
 
   release(): void {
     this.coverage.release();
+    this.cuts.release();
   }
 
   destroy(): void {
+    this.cuts.release();
     this.coverage.destroy();
   }
 }

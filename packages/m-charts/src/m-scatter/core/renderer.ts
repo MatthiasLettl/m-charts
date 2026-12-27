@@ -1,6 +1,8 @@
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
-import { iterateCoveragePhases, getCoverageLevels, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
+import {
+  getCoverageLevels, getSortedStep, iterateCoveragePhases, type CoverageOrder,
+} from '../../plot-engine/core/coverage.js';
 import { WebglCoverage } from '../../plot-engine/core/webglCoverage.js';
 import { normalizeHoverSourceIndex } from './sourceSelection.js';
 import {
@@ -64,7 +66,10 @@ import {
 import { ScatterWebglPoints, toGlRect, type ScatterPointLook } from './webgl/pointLayer.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from './densityOverview.js';
 import { ScatterWebglDensityLayer, type DensityOptions, type DensityPlot } from './webgl/densityLayer.js';
-import { ScatterInteractionImages, type ScatterImageContent, type ScatterPointTarget } from './webgl/interactionImages.js';
+import { getCutUnits, getMarkUnits, planMarks, SAMPLED_ROW_UNITS, type MarkPlan } from './markPlan.js';
+import { getMarkAreaPx, sampleMarks } from './markSample.js';
+import { ScatterInteractionImages, type ImageStep, type ScatterImageContent, type ScatterPointTarget } from './webgl/interactionImages.js';
+import { WebglMarkCuts } from './webgl/markCuts.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 
 export interface FastScatterWebglRendererOptions
@@ -87,6 +92,15 @@ interface PointScene {
   theme: FastScatterTheme;
   userOpacityScale: number;
   userPointSizeScale: number;
+}
+
+/** How the rows of a plot get into the picture. */
+interface RowPlan extends MarkPlan {
+  readonly end: number;
+  readonly order: CoverageOrder;
+  readonly start: number;
+  /** What this asks of the GPU, see `getMarkUnits`. */
+  readonly units: number;
 }
 
 interface BubbleBuffers {
@@ -158,9 +172,21 @@ export interface FastScatterSelectedMaskBuildResult {
   selectedPointCount: number;
 }
 
+/** A frame, or the last part of an image, that the GPU got. */
+interface FrameInWork {
+  readonly at: number;
+  readonly expectedMs: number;
+  readonly learn: (durationMs: number) => void;
+  readonly sync: WebGLSync;
+}
+
+const getExpectedMs = (frames: readonly FrameInWork[]) => frames.reduce((sum, { expectedMs }) => sum + expectedMs, 0);
+
 interface PartialFrame {
   readonly at: number;
   readonly columns: FastScatterPointColumns;
+  /** The points look different by now. */
+  isOldLook?: boolean;
   /** Something changed since it started. */
   isOutdated?: boolean;
   readonly renderPlan: FastScatterSubplotRenderPlan;
@@ -189,22 +215,24 @@ const MAX_FOLLOWING_FRAME_MS = 150;
 const MOVING_MARGIN = 0.125;
 /** With more rows, gestures move an image instead of drawing every frame. */
 const MAX_GESTURE_ROWS = 1_000_000;
-/** Fewer rows say little about the time for more of them. */
-const MIN_LEARNED_ROWS = 100_000;
+/** Less work says little about the time for more of it. */
+const MIN_LEARNED_UNITS = 500_000;
+/** A guess for the first picture, before anything is known about the graphics card. */
+const GPU_UNIT_MS = 5e-6;
 /** A careful guess for computers without a graphics card, so that the first picture of many rows does not stop them for seconds. */
-const SOFTWARE_ROW_MS = 9e-5;
+const SOFTWARE_UNIT_MS = 2e-5;
 const SOFTWARE_BUBBLE_MS = 5e-4;
 /** Wait after a complete frame before drawing an image with margins for the next gesture. */
 const NEXT_IMAGE_DELAY_MS = 150;
 /** A complete frame that keeps the GPU or the CPU busy for longer is slow. */
 const SLOW_FRAME_MS = 20;
-/** Fewer new rows of a stream are drawn at once. */
-const MIN_GROWN_ROWS = 1_000_000;
+/** Less work for new rows of a stream is done at once. */
+const MIN_GROWN_UNITS = 5_000_000;
 /** Time between two looks at work of the GPU. */
 const GPU_POLL_MS = 4;
-const MAX_GPU_POLLS = 500;
-/** After this many canceled frames in a row, the next one is drawn at once. */
-const MAX_CANCELED_FRAMES = 3;
+const MAX_GPU_WAIT_MS = 2_000;
+/** After this many canceled frames in a row, the next one is drawn to its end, and shows up although it is outdated. */
+const MAX_CANCELED_FRAMES = 1;
 /** Bubbles and heat maps are counted again this often while the viewport moves. */
 const AGGREGATE_GESTURE_INTERVAL_MS = 100;
 /** Images that only drawing needs are freed after this time without a new frame. */
@@ -277,6 +305,11 @@ const HOVER_OVERLAY_COLOR_DARK: readonly [number, number, number, number] = [
   0.96,
 ];
 
+/** Even large marks come in parts of so many rows. */
+const MIN_PART_ROWS = 256;
+/** Work for a pixel when a phase looks for what is covered and gets its own layer. */
+const PHASE_UNITS_PER_PX = 0.1;
+
 /** Fewer new rows replace the old ones within about a frame. */
 const MIN_BACKGROUND_ROWS = 2 ** 23;
 
@@ -290,6 +323,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private readonly gpuTimer: WebglGpuTimer;
   /** Null when this browser cannot draw into floats. */
   private coverage?: WebglCoverage | null;
+  private markCuts: WebglMarkCuts | null = null;
   private readonly points: ScatterWebglPoints;
   private releaseTimer?: number;
   private aggregateBuffersDirty = true;
@@ -301,6 +335,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private readonly styleRun = new WorkRun<object>();
   /** Heat maps and bubbles do not show the styles of the rows, so these wait for the points. */
   private stylesMissing = false;
+  /** New styles wait until the image in work is finished. */
+  private stylesDirty = false;
   /** Puts the rows of a new chart on the GPU. Until then it shows some of them. */
   private readonly uploadRun = new WorkRun<{ readonly bytes: number }>();
   private uploadStartedAt = 0;
@@ -336,20 +372,25 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private images?: ScatterInteractionImages | null;
   private imageShown = false;
   private lastCompleteFrame = { at: 0, durationMs: 0 };
-  /** How long the GPU took for the last bubbles. */
-  private bubblesMs = 0;
+  /** How long the GPU took for each unit of work of the last bubbles. */
+  private bubbleUnitMs = 0;
   /** Whether no image shows the last bubbles yet. */
   private hasNewBubbles = false;
   /** The image that is in work or was drawn last. */
-  private imageStart: { readonly at: number; readonly rows: number; readonly viewport: FastScatterViewport } | null = null;
+  private imageStart: { readonly at: number; readonly units: number; readonly viewport: FastScatterViewport } | null = null;
   private imageTimer?: number;
   private hasNewImage = false;
   private nextImageTimer?: number;
   private shownViewport?: FastScatterViewport;
-  /** Slow complete frames in a row during gestures. */
-  private frameProbe?: { readonly sync: WebGLSync; timer: number };
-  /** How long the GPU takes for a row of a complete frame. Unknown before the first one, unless the CPU draws. */
-  private msPerRow: number;
+  /** What the GPU may still work on, besides images. */
+  private readonly framesInWork: FrameInWork[] = [];
+  private framesTimer?: number;
+  /** When the GPU was seen at work for the last time, and when it was done with the last frame. */
+  private gpuBusyAt = 0;
+  private gpuDoneAt = 0;
+  /** How long the GPU takes for a unit of work, see `markPlan.ts`. A guess before the first frame. */
+  private msPerUnit: number;
+  private learnedFrames: number;
   private readonly isSoftware: boolean;
   /** A slow complete frame that the GPU draws in parts beside the canvas. */
   private partialFrame: PartialFrame | null = null;
@@ -393,7 +434,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.gl = gl;
     this.textureLimit = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
     this.isSoftware = this.getGpuInfo().software === true;
-    this.msPerRow = this.isSoftware ? SOFTWARE_ROW_MS : 0;
+    this.msPerUnit = this.isSoftware ? SOFTWARE_UNIT_MS : GPU_UNIT_MS;
+    this.learnedFrames = this.isSoftware ? 2 : 0;
     const setupStartedAt = performance.now();
     this.points = new ScatterWebglPoints(gl, this.isSoftware);
     const pointsMs = performance.now() - setupStartedAt;
@@ -529,7 +571,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       }
       if (stylesChanged) this.updateStyles(nextColumns);
       // The canvas can keep its picture until the new styles are there.
-      if (stylesChanged && !rowsChanged && (this.styleRun.busy || this.stylesMissing)) columnsChanged = false;
+      if (stylesChanged && !rowsChanged && (this.styleRun.busy || this.stylesMissing || this.stylesDirty)) columnsChanged = false;
     }
     if (visualizationModeChanged) this.addMissingStyles();
 
@@ -543,7 +585,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const needsSelection = visualizationModeChanged && this.selectionRun.busy;
     if (needsSelection) this.selectionDirty = true;
 
-    if ((rowsChanged || selectionChanged || needsSelection) && !followsBrush) this.updateRows();
+    if ((rowsChanged || selectionChanged || needsSelection) && !followsBrush && !this.keepsPartialFrame) this.updateRows();
 
     if (hoverChanged) {
       this.updateHoverSourceIndex(options.hoverSourceIndex ?? null);
@@ -586,23 +628,18 @@ export class FastScatterWebglRenderer implements FastScatterController {
       }
       if (heatmapPaletteChanged || pointSizeScaleChanged || themeChanged) this.aggregateColorsDirty = true;
       if (columnsChanged || specChanged || visualizationModeChanged || aggregationChanged) this.aggregationRun.cancel();
+      const isOtherPicture = (columnsChanged && !reuseCoordinates) || specChanged || focusedPlotChanged || navigatorChanged ||
+        renderingModeChanged || overviewModeChanged || visualizationModeChanged || heatmapBinSizeChanged || aggregationChanged;
       if (
-        (columnsChanged && !followsBrush) ||
-        specChanged ||
-        focusedPlotChanged ||
-        navigatorChanged ||
-        (selectionChanged && !followsBrush) ||
-        renderingModeChanged ||
-        overviewModeChanged ||
-        visualizationModeChanged ||
-        heatmapBinSizeChanged ||
-        heatmapPaletteChanged ||
-        aggregationChanged ||
-        pointSizeScaleChanged ||
-        opacityScaleChanged ||
-        themeChanged
+        isOtherPicture || (columnsChanged && !followsBrush) || (selectionChanged && !followsBrush) || heatmapPaletteChanged ||
+        pointSizeScaleChanged || opacityScaleChanged || themeChanged
       ) {
-        this.dropImages();
+        if (!isOtherPicture && this.keepsPartialFrame) {
+          this.partialFrame!.isOldLook = true;
+          this.images!.invalidate(true);
+        } else {
+          this.dropImages();
+        }
       }
       this.scheduleDraw();
     }
@@ -646,8 +683,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }, GESTURE_END_MS);
   }
 
-  /** An image in work must not change its rows halfway, so new ones wait for the next draw. */
+  /** An image in work must not change halfway, so new rows and styles wait for the next draw. */
   private updateRows(): void {
+    if (this.stylesDirty && this.canceledFrames < MAX_CANCELED_FRAMES) this.updateStyles(this.options.columns);
     if (this.rowsDirty) this.points.setActive(this.options.columns.activeMask);
     if (this.selectionDirty) this.updateSelection();
     this.rowsDirty = false;
@@ -655,9 +693,14 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** Many rows take several frames. Until then the points keep their look. */
   private updateStyles(columns: FastScatterPointColumns): void {
+    this.stylesDirty = false;
     if (!this.showsPoints) {
       this.styleRun.cancel();
       this.stylesMissing = true;
+      return;
+    }
+    if (this.keepsPartialFrame) {
+      this.stylesDirty = true;
       return;
     }
     this.completeUpload();
@@ -676,6 +719,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   private get showsPoints(): boolean {
     return normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
+  }
+
+  /** Whether the image in work has to be finished. Otherwise many changes in a row would never get to the canvas. */
+  private get keepsPartialFrame(): boolean {
+    return this.partialFrame !== null && this.images?.building === true && this.canceledFrames >= MAX_CANCELED_FRAMES;
   }
 
   /** The finished images no longer match the options. */
@@ -784,7 +832,6 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (width === 0 || height === 0 || this.shownViewport === undefined) this.sizeCanvas();
     // Observers also report the size a new plot already has.
     if (canvasChanged || this.widthCssPx !== previousWidthCssPx || this.heightCssPx !== previousHeightCssPx) {
-      this.msPerRow = this.isSoftware ? SOFTWARE_ROW_MS : 0;
       this.dropImages();
     }
 
@@ -858,7 +905,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       window.cancelAnimationFrame(this.animationFrame);
       this.animationFrame = 0;
     }
-    this.stopFrameProbe();
+    this.forgetFrames();
     this.partialFrame = null;
     this.images?.dispose();
 
@@ -867,6 +914,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     window.clearTimeout(this.releaseTimer);
     this.points.dispose();
     this.coverage?.dispose();
+    this.markCuts?.dispose();
     this.deleteAggregateBuffers();
     this.deleteEasterEgg();
     this.aggregationProvider.reset();
@@ -883,7 +931,6 @@ export class FastScatterWebglRenderer implements FastScatterController {
     isFirst = false,
   ): void {
     this.uploadStartedAt = performance.now();
-    this.msPerRow = this.isSoftware ? SOFTWARE_ROW_MS : 0;
     this.streamCapacity = 0;
     this.isStreaming = false;
     this.originRun.cancel();
@@ -1119,8 +1166,12 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private startBubbleImage(renderPlan: FastScatterSubplotRenderPlan, images: ScatterInteractionImages, margin: number): void {
     this.imageStart = null;
     images.start(renderPlan.items, this.widthPx, this.heightPx,
-      (items, target) => this.drawBubblesInSteps(items, target, { getMaxRows: () => images.rowsPerPart }),
+      (items, target) => this.drawBubblesInSteps(items, target, { getUnits: () => images.getUnits('bubbles') }),
       { rowCount: this.options.columns.x.length }, margin);
+  }
+
+  private get bubbleUnits(): number {
+    return this.bubblePlots.reduce((sum, plot) => sum + plot.buffers.count * this.getBubbleUnits(plot), 0);
   }
 
   private get bubbleCount(): number {
@@ -1129,17 +1180,26 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** How long the GPU probably needs for the bubbles. */
   private getBubblesMs(): number {
-    return Math.max(this.bubblesMs, this.isSoftware ? this.bubbleCount * SOFTWARE_BUBBLE_MS : 0);
+    return Math.max(Math.max(MIN_LEARNED_UNITS, this.bubbleUnits) * this.bubbleUnitMs, this.isSoftware ? this.bubbleCount * SOFTWARE_BUBBLE_MS : 0);
+  }
+
+  private learnBubbleSpeed(durationMs: number): void {
+    this.bubbleUnitMs = durationMs / Math.max(MIN_LEARNED_UNITS, this.bubbleUnits);
+  }
+
+  /** Work for a bubble of a single row. Larger ones grow at the same rate. */
+  private getBubbleUnits({ radii }: BubblePlot): number {
+    return getMarkUnits((2 * radii.single * this.pixelRatio) ** 2);
   }
 
   /** Infinite as long as nothing is known about more rows than a gesture may draw. */
   private getExpectedFrameMs(renderPlan: FastScatterSubplotRenderPlan): number {
-    return this.msPerRow === 0 && this.exceedsFrameBudget ? Infinity : this.getRowsMs(this.countRowsToDraw(renderPlan));
+    return !this.hasLearnedSpeed && this.exceedsFrameBudget ? Infinity : this.getUnitsMs(this.getUnitsToDraw(renderPlan));
   }
 
-  /** How long the GPU probably needs for so many rows. */
-  private getRowsMs(rows: number): number {
-    return Math.max(MIN_LEARNED_ROWS, rows) * this.msPerRow;
+  /** How long the GPU probably needs for so much work. */
+  private getUnitsMs(units: number): number {
+    return Math.max(MIN_LEARNED_UNITS, units) * this.msPerUnit;
   }
 
   private composeImage({ items }: FastScatterSubplotRenderPlan): void {
@@ -1151,11 +1211,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private startImage(renderPlan: FastScatterSubplotRenderPlan, margin?: number): void {
     this.updateRows();
     const scene = this.resolvePointScene(renderPlan);
-    this.imageStart = { at: performance.now(), rows: this.countRowsToDraw(renderPlan), viewport: this.options.viewport };
+    this.imageStart = { at: performance.now(), units: this.getUnitsToDraw(renderPlan), viewport: this.options.viewport };
     const rowCount = this.options.columns.x.length;
     const content = { canGrow: scene.densityFullCounts === null, isLayered: this.isStreaming && this.selectedPointCount > 0, rowCount };
     this.withImages((images) => images.start(renderPlan.items, this.widthPx, this.heightPx,
-      (items, target) => this.drawPointsInSteps(scene, items, target, { getMaxRows: () => images.rowsPerPart, rowCount }), content, margin));
+      (items, target) => this.drawPointsInSteps(scene, items, target, { getUnits: (kind) => images.getUnits(kind), rowCount }), content, margin));
   }
 
   /** Whether the new rows of a stream can go on top of the last image. */
@@ -1175,10 +1235,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (firstRow === count || images.building) return true;
     const scene = this.resolvePointScene(renderPlan);
     if (scene.densityFullCounts !== null) return false;
-    const maxRows = Math.max(MIN_GROWN_ROWS, this.msPerRow === 0 ? 0 : Math.floor(QUICK_FRAME_MS / this.msPerRow));
+    const unitsPerRow = getMarkUnits(this.getMarkArea(scene));
+    const maxRows = Math.max(Math.ceil(MIN_GROWN_UNITS / unitsPerRow), this.hasLearnedSpeed ? Math.floor(QUICK_FRAME_MS / this.msPerUnit / unitsPerRow) : 0);
     const rowCount = Math.min(count, firstRow + maxRows);
     images.grow(renderPlan.items, rowCount, (items, target) =>
-      this.drawPointsInSteps(scene, items, target, { firstRow, getMaxRows: () => Number.POSITIVE_INFINITY, rowCount }));
+      this.drawPointsInSteps(scene, items, target, { firstRow, getUnits: () => Number.POSITIVE_INFINITY, rowCount }));
     if (rowCount < count) this.scheduleDraw();
     return true;
   }
@@ -1223,30 +1284,44 @@ export class FastScatterWebglRenderer implements FastScatterController {
       return;
     }
     this.partialFrame = null;
-    if (this.imageStart !== null) this.learnRowDuration(performance.now() - this.imageStart.at, this.imageStart.rows);
-    else if (partialFrame !== null) this.bubblesMs = performance.now() - partialFrame.at;
+    // Its last part can still be in work.
+    if (this.imageStart !== null) {
+      const { at, units } = this.imageStart;
+      this.watchFrame(QUICK_FRAME_MS, (durationMs) => this.learnSpeed(durationMs, units), at);
+    } else if (partialFrame !== null) this.watchFrame(QUICK_FRAME_MS, (durationMs) => this.learnBubbleSpeed(durationMs), partialFrame.at);
     if (this.gestureActive || this.followsBrush) {
       this.hasNewImage = true;
       this.scheduleDraw();
       if (this.gestureActive) this.startNextImage(this.createRenderPlan());
     } else if (partialFrame !== null) {
+      if (partialFrame.isOldLook) images.expire();
       this.draw(false, partialFrame);
       const { columns, viewport } = this.options;
-      if (partialFrame.isOutdated || viewport !== partialFrame.viewport || columns !== partialFrame.columns) this.scheduleDraw();
+      if (partialFrame.isOldLook || partialFrame.isOutdated || viewport !== partialFrame.viewport || columns !== partialFrame.columns) this.scheduleDraw();
     }
   }
 
-  /** Whether a complete frame may take longer than a gesture can wait. Selected points take a second pass. */
+  /** Whether a complete frame of all rows may take longer than a gesture can wait. */
   private get exceedsFrameBudget(): boolean {
-    const rows = this.options.columns.x.length * (this.selectedPointCount > 0 ? 2 : 1);
-    return rows > MAX_GESTURE_ROWS || this.getRowsMs(rows) > QUICK_FRAME_MS;
+    return this.drawnRows > MAX_GESTURE_ROWS || this.getUnitsMs(this.mostUnits) > QUICK_FRAME_MS;
+  }
+
+  /** Selected points take a second pass. */
+  private get drawnRows(): number {
+    return this.options.columns.x.length * (this.selectedPointCount > 0 ? 2 : 1);
+  }
+
+  /** Work for a complete frame of all rows if nothing hides them. */
+  private get mostUnits(): number {
+    const areaPx = this.getMarkArea({ look: { pointScale: normalizeFastScatterPointSizeScale(this.options.pointSizeScale) * this.pixelRatio } });
+    return this.drawnRows * this.options.spec.plots.length * getMarkUnits(areaPx);
   }
 
   /** Without memory for images every frame is complete, as with few points. */
   private withImages(action: (images: ScatterInteractionImages) => void): void {
     if (this.images === null) return;
     try {
-      action(this.images ??= new ScatterInteractionImages(this.gl, this.isSoftware));
+      action(this.images ??= new ScatterInteractionImages(this.gl, this.isSoftware, this.msPerUnit));
     } catch {
       this.images?.dispose();
       this.images = null;
@@ -1289,45 +1364,63 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
   }
 
-  /** Tells `learn` how long the GPU takes for the frame that was just drawn. */
-  private startFrameProbe(learn: (durationMs: number) => void): void {
+  /** Tells `learn` how long the GPU takes for the frame that was just drawn, or for all that it got since `at`. */
+  private watchFrame(expectedMs: number, learn: (durationMs: number) => void, at = performance.now()): void {
     const { gl } = this;
-    const sync = this.frameProbe ? null : gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (sync === null) return;
     gl.flush();
-    const startedAt = performance.now();
-    let busyMs = 0;
-    let polls = 0;
-    const check = () => {
-      const now = performance.now() - startedAt;
-      if (gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.UNSIGNALED && polls < MAX_GPU_POLLS) {
-        polls += 1;
-        busyMs = now;
-        this.frameProbe!.timer = window.setTimeout(check, GPU_POLL_MS);
-        return;
+    this.framesInWork.push({ at, expectedMs: Math.max(1, expectedMs), learn, sync });
+    this.framesTimer ??= window.setTimeout(() => this.checkFrames(), GPU_POLL_MS);
+  }
+
+  private checkFrames(): void {
+    const { framesInWork, gl } = this;
+    const now = performance.now();
+    const isDone = ({ at, sync }: FrameInWork) =>
+      gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.UNSIGNALED || now - at > MAX_GPU_WAIT_MS;
+    const firstInWork = framesInWork.findIndex((frame) => !isDone(frame));
+    const done = framesInWork.splice(0, firstInWork === -1 ? framesInWork.length : firstInWork);
+    if (done.length > 0) {
+      const startedAt = Math.max(done[0]!.at, this.gpuDoneAt);
+      // The GPU finished at some time since the last look. A busy page can hold up this one as well.
+      this.gpuDoneAt = (Math.max(startedAt, this.gpuBusyAt) + now) / 2;
+      const expectedMs = getExpectedMs(done);
+      for (const frame of done) {
+        gl.deleteSync(frame.sync);
+        frame.learn((this.gpuDoneAt - startedAt) * frame.expectedMs / expectedMs);
       }
-      // The GPU finished at some time since the last look. A busy GPU can hold up this one as well.
-      learn((busyMs + now) / 2);
-      this.stopFrameProbe();
-    };
-    this.frameProbe = { sync, timer: window.setTimeout(check, GPU_POLL_MS) };
+    }
+    this.gpuBusyAt = now;
+    this.framesTimer = framesInWork.length === 0 ? undefined : window.setTimeout(() => this.checkFrames(), GPU_POLL_MS);
   }
 
-  private stopFrameProbe(): void {
-    if (this.frameProbe === undefined) return;
-    window.clearTimeout(this.frameProbe.timer);
-    this.gl.deleteSync(this.frameProbe.sync);
-    this.frameProbe = undefined;
+  private forgetFrames(): void {
+    window.clearTimeout(this.framesTimer);
+    this.framesTimer = undefined;
+    for (const { sync } of this.framesInWork.splice(0)) this.gl.deleteSync(sync);
   }
 
-  private learnRowDuration(durationMs: number, rows: number): void {
-    const measured = durationMs / Math.max(MIN_LEARNED_ROWS, rows);
-    this.msPerRow = this.msPerRow === 0 ? measured : (this.msPerRow + measured) / 2;
+  private learnSpeed(durationMs: number, units: number): void {
+    // Less work says more about the time to notice its end.
+    if (units < MIN_LEARNED_UNITS) return;
+    const measured = durationMs / units;
+    // The first frame also waits for programs and rows, so the second one replaces it.
+    this.msPerUnit = this.learnedFrames > 1 ? (this.msPerUnit + measured) / 2 : measured;
+    this.learnedFrames += 1;
   }
 
-  private countRowsToDraw(renderPlan: FastScatterSubplotRenderPlan): number {
-    const { end, start } = this.getVisibleRows();
-    return (end - start) * renderPlan.subplotCount * (this.selectedPointCount > 0 ? 2 : 1);
+  private get hasLearnedSpeed(): boolean {
+    return this.learnedFrames > 0;
+  }
+
+  private getUnitsToDraw(renderPlan: FastScatterSubplotRenderPlan): number {
+    const scene = this.resolvePointScene(renderPlan);
+    return renderPlan.items.reduce((sum, item) => sum + this.planMarks(scene, item, toGlRect(item.deviceRect, this.heightPx)).units, 0);
+  }
+
+  private getMarkArea({ look }: { readonly look: Pick<ScatterPointLook, 'pointScale'> }): number {
+    return getMarkAreaPx(sampleMarks(this.options.columns, this.points.maxPointSize), look.pointScale);
   }
 
   /**
@@ -1340,20 +1433,21 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (this.partialFrame !== null && this.images?.building === true) {
       // The rows that a stream added in the meantime come with the next frame.
       if (this.isStreaming) return true;
-      // A gesture has nothing to move before the first image is there, and a processor must not draw all rows at once.
-      if ((this.gestureActive && !hasImage) || (this.isSoftware && this.canceledFrames >= MAX_CANCELED_FRAMES)) {
+      // A gesture has nothing to move before the first image is there.
+      if (this.gestureActive && !hasImage) {
         this.partialFrame.isOutdated = true;
         return true;
       }
     }
     this.cancelPartialFrame();
     const isBubble = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'bubble';
-    const isSlow = isBubble ? this.getBubblesMs() > SLOW_FRAME_MS
-      : this.exceedsFrameBudget && this.getRowsMs(this.countRowsToDraw(renderPlan)) > SLOW_FRAME_MS;
+    // Browsers show nothing new until the GPU is done, and may tell too late that it is not. So frames must not pile up.
+    const waitMs = this.gestureActive ? 0 : getExpectedMs(this.framesInWork);
+    const isSlow = isBubble ? waitMs + this.getBubblesMs() > SLOW_FRAME_MS
+      : (waitMs > QUICK_FRAME_MS || this.exceedsFrameBudget) && waitMs + this.getUnitsMs(this.getUnitsToDraw(renderPlan)) > SLOW_FRAME_MS;
     // Only images have a layer for the selection of a stream.
     if (
-      !(isSlow || (!isBubble && this.isStreaming && this.selectedPointCount > 0)) || (this.canceledFrames >= MAX_CANCELED_FRAMES && !this.isSoftware) ||
-      (this.gestureActive && hasImage) || this.easterEggPlayback !== null
+      !(isSlow || (!isBubble && this.isStreaming && this.selectedPointCount > 0)) || (this.gestureActive && hasImage) || this.easterEggPlayback !== null
     ) return false;
     const margin = this.gestureActive ? MOVING_MARGIN : 0;
     if (isBubble) this.withImages((images) => this.startBubbleImage(renderPlan, images, margin));
@@ -1419,6 +1513,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
       const isGrown = this.growImage(renderPlan);
       if (this.drawImageFrame(renderPlan, startedAt) || (isGrown && this.drawGrownImage(renderPlan, startedAt))) return;
     }
+    if (partialFrame === null && !complete && this.keepsPartialFrame) {
+      this.partialFrame!.isOutdated = true;
+      return;
+    }
     const visualizationMode = normalizeFastScatterVisualizationMode(
       this.options.visualizationMode,
     );
@@ -1428,6 +1526,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (aggregateMode !== null && !this.prepareAggregate(renderPlan, aggregateMode, complete)) return;
     if (aggregateMode !== 'heatmap' && partialFrame === null) {
       if (aggregateMode === null) {
+        if (complete && this.stylesDirty) {
+          this.cancelPartialFrame();
+          this.updateStyles(this.options.columns);
+        }
         if (complete) this.styleRun.complete();
         this.sharpenPositions(complete);
       }
@@ -1460,7 +1562,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       if (aggregateMode === 'bubble') {
         this.images?.cancelBuild();
         const steps = this.drawBubblesInSteps(renderPlan.items, { framebuffer: null, height: this.heightPx }, {
-          getMaxRows: () => Number.POSITIVE_INFINITY, skipPlotId: easterEggPlotId,
+          getUnits: () => Number.POSITIVE_INFINITY, skipPlotId: easterEggPlotId,
         });
         while (steps.next().done !== true) aggregateDrawCalls += 1;
         drawCalls += aggregateDrawCalls;
@@ -1492,10 +1594,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
       canGrow: aggregateMode === null && densityFullCounts === null && this.selectedPointCount === 0, rowCount: pointCount,
     });
     if (aggregateMode === 'bubble' && partialFrame === null) {
-      this.startFrameProbe((durationMs) => { this.bubblesMs = durationMs; });
-    } else if (aggregateMode === null && partialFrame === null && (this.gestureActive || this.followsBrush || this.exceedsFrameBudget)) {
-      const rows = this.countRowsToDraw(renderPlan);
-      this.startFrameProbe((durationMs) => this.learnRowDuration(durationMs, rows));
+      this.watchFrame(this.getBubblesMs(), (durationMs) => this.learnBubbleSpeed(durationMs));
+    } else if (aggregateMode === null && partialFrame === null && this.mostUnits >= MIN_LEARNED_UNITS) {
+      const units = this.getUnitsToDraw(renderPlan);
+      if (units >= MIN_LEARNED_UNITS) this.watchFrame(this.getUnitsMs(units), (durationMs) => this.learnSpeed(durationMs, units));
     }
     gl.flush();
     this.options.onViewportRender?.(viewport);
@@ -1618,16 +1720,16 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.updateRows();
     const target = { framebuffer: null, height: this.heightPx };
     let drawCalls = 0;
-    const steps = this.drawPointsInSteps(scene, items, target, { getMaxRows: () => Number.POSITIVE_INFINITY, skipPlotId });
+    const steps = this.drawPointsInSteps(scene, items, target, { getUnits: () => Number.POSITIVE_INFINITY, skipPlotId });
     while (steps.next().done !== true) drawCalls += 1;
     return drawCalls;
   }
 
   /** The rows that can be in view. Marks reach into the plot from outside. */
-  private getVisibleRows(range = this.options.viewport.x): { end: number; start: number } {
+  private getVisibleRows(range = this.options.viewport.x, pointSizeScale = normalizeFastScatterPointSizeScale(this.options.pointSizeScale)): { end: number; start: number } {
     const { columns } = this.options;
     const widthCssPx = Math.max(1, ...this.plotRects.map((rect) => rect.widthCssPx));
-    const reachCssPx = 2 * this.points.maxPointSize * normalizeFastScatterPointSizeScale(this.options.pointSizeScale) + 4;
+    const reachCssPx = 2 * this.points.maxPointSize * pointSizeScale + 4;
     const padding = Math.abs(range.max - range.min) * reachCssPx / widthCssPx;
     return getVisibleRows(
       columns.x, { max: Math.max(range.min, range.max) + padding, min: Math.min(range.min, range.max) - padding },
@@ -1635,19 +1737,50 @@ export class FastScatterWebglRenderer implements FastScatterController {
     );
   }
 
+  /** Decides how to draw the rows of a plot, and tells how much work that is. */
+  private planMarks(
+    scene: PointScene, { plotId, sharedXRange, yKey, yRange }: FastScatterSubplotRenderPlanItem, { height, width }: { readonly height: number; readonly width: number },
+    { firstRow = 0, rowCount = Infinity } = {},
+  ): RowPlan {
+    const { columns } = this.options;
+    const visible = this.getVisibleRows(sharedXRange, scene.userPointSizeScale);
+    const start = Math.max(visible.start, firstRow);
+    const end = Math.max(start, Math.min(visible.end, rowCount));
+    const order: CoverageOrder = this.points.hasOneColor ? 'any' : isScatterXSorted(columns.x) ? 'sorted' : 'last-first';
+    const plan = planMarks({
+      canCut: () => this.markCuts?.isReady === true, count: end - start, getShown: () => estimateVisibleScatterPoints(columns, yKey, sharedXRange, yRange),
+      height, largestPx: this.points.getLargestMarkPx(scene.look), opacity: scene.look.alpha * (this.points.hasOwnColor ? 1 : scene.look.defaultColor[3]),
+      order, reachPx: this.points.getMaxRadiusPx(scene.look, false), rowCount: columns.x.length, sample: sampleMarks(columns, this.points.maxPointSize),
+      scale: scene.look.pointScale, selectedCount: this.selectedPointCount, width,
+    });
+    const isDensity = scene.densityFullCounts !== null;
+    if (!isDensity && plan.wantedCuts !== null) {
+      this.prepareMarkCuts({ isUrgent: true, plotId, sampleStep: plan.wantedCuts.sampleStep * plan.sortedStep, step: plan.sortedStep });
+    } else if (!isDensity && plan.mayCut && this.markCuts === null) {
+      this.prepareMarkCuts({ isUrgent: false, plotId, sampleStep: 8 * plan.sortedStep, step: plan.sortedStep });
+    }
+    return { ...plan, end, order, start, units: isDensity ? end - start : plan.drawnUnits + plan.searchedRows * 1.5 };
+  }
+
+  /** Until the programs are there, large marks are drawn as a whole. That looks the same, but takes longer. */
+  private prepareMarkCuts(options: Parameters<WebglMarkCuts['prepare']>[0]): void {
+    // Without a graphics card, marks with corners of their own take much longer than whole ones.
+    if (!this.isSoftware && this.getCoverage() !== null) (this.markCuts ??= new WebglMarkCuts(this.gl, this.points)).prepare(options);
+  }
+
   /** Draws all points and pauses after every part of the rows. */
   private *drawPointsInSteps(
     scene: PointScene,
     items: readonly FastScatterSubplotRenderPlanItem[],
     target: ScatterPointTarget,
-    { firstRow = 0, getMaxRows, rowCount = Infinity, skipPlotId = null }: {
+    { firstRow = 0, getUnits, rowCount = Infinity, skipPlotId = null }: {
       /** The rows before it are in the target. */
       firstRow?: number;
-      getMaxRows(): number;
+      getUnits(kind: ImageStep['kind']): number;
       rowCount?: number;
       skipPlotId?: string | null;
     },
-  ): Generator<number, void> {
+  ): Generator<ImageStep, void> {
     const { gl } = this;
     const bindPlot = ({ deviceRect }: FastScatterSubplotRenderPlanItem, isSelected = false) => {
       gl.bindFramebuffer(gl.FRAMEBUFFER, isSelected && target.selected ? target.selected : target.framebuffer);
@@ -1655,17 +1788,16 @@ export class FastScatterWebglRenderer implements FastScatterController {
     };
     // The plots share textures, so they take turns.
     for (const [index, item] of items.entries()) {
-      const { deviceRect, plotId, sharedXRange, yKey, yRange } = item;
-      const visible = this.getVisibleRows(sharedXRange);
-      const start = Math.max(visible.start, firstRow);
-      const end = Math.min(visible.end, rowCount);
+      const { deviceRect, plotId, sharedXRange, yRange } = item;
+      const rect = toGlRect(deviceRect, target.height);
+      const { areaPx, cuts, end, firstMarks, order, share, start, usesCoverage } = this.planMarks(scene, item, rect, { firstRow, rowCount });
       const isSkipped = plotId === skipPlotId;
       if (scene.densityFullCounts !== null && !isSkipped) {
         for (let row = start; row < end;) {
-          const count = Math.min(getMaxRows(), end - row);
+          const count = Math.min(getUnits('density'), end - row);
           this.accumulateDensityRows(scene, item, index, row, count, row === start);
           row += count;
-          yield count;
+          yield { kind: 'density', units: count };
         }
         this.toneDensity(scene, item, index, target);
         continue;
@@ -1681,39 +1813,62 @@ export class FastScatterWebglRenderer implements FastScatterController {
         gl.clear(gl.COLOR_BUFFER_BIT);
       }
       if (isSkipped || end <= start || deviceRect.widthCssPx <= 0 || deviceRect.heightCssPx <= 0) continue;
-      const rect = toGlRect(deviceRect, target.height);
-      const coverage = end - start > MIN_COVERAGE_ROWS ? this.getCoverage() : null;
-      const share = coverage === null
-        ? 1
-        : estimateVisibleScatterPoints(this.options.columns, yKey, sharedXRange, yRange) / (end - start);
+      const coverage = usesCoverage ? this.getCoverage() : null;
+      const unitsPerRow = getMarkUnits(areaPx);
+      const totalRows = this.options.columns.x.length;
       for (const isSelected of this.selectedPointCount > 0 ? [false, true] : [false]) {
         const plot = { isSelected, plotId, xRange: sharedXRange, yRange };
         if (coverage === null) {
           for (let row = start; row < end;) {
-            const next = Math.min(end, row + getMaxRows());
+            const next = Math.min(end, row + Math.max(MIN_PART_ROWS, Math.floor(getUnits('marks') / unitsPerRow)));
             bindPlot(item, isSelected);
             const count = next - row;
             this.points.draw({ ...plot, count, rect, start: row }, scene.look);
             row = next;
-            yield count;
+            yield { kind: 'marks', units: count * unitsPerRow };
           }
           continue;
         }
         const levelCount = getCoverageLevels(this.points.getMaxRadiusPx(scene.look, isSelected) * 2 + 2);
         coverage.begin(rect.width, rect.height, levelCount);
+        const ownRect = { ...rect, x: 0, y: 0 };
+        const usesCuts = cuts !== null && !isSelected;
+        const shownShare = isSelected ? share * this.selectedPointCount / totalRows : share;
+        const topUnits = usesCuts ? getCutUnits(cuts, areaPx) : getMarkUnits(areaPx * shownShare);
+        if (usesCuts) {
+          this.markCuts!.begin(cuts);
+          const step = getSortedStep(totalRows) * cuts.sampleStep;
+          const first = start - start % step;
+          const sampledRows = Math.ceil((end - first) / step);
+          for (let row = 0; row < sampledRows;) {
+            const count = Math.min(sampledRows - row, Math.max(MIN_PART_ROWS, Math.floor(getUnits('marks') / SAMPLED_ROW_UNITS)));
+            this.markCuts!.bindImage(cuts);
+            this.points.draw({ ...plot, count, cuts: { ...cuts, isImage: true }, rect: ownRect, start: first + row * step, step }, scene.look);
+            row += count;
+            if (row === sampledRows) this.markCuts!.finish(cuts);
+            yield { kind: 'marks', units: count * SAMPLED_ROW_UNITS };
+          }
+        }
         const phases = iterateCoveragePhases(start, end, {
-          getMaxRows,
-          order: isSelected || this.points.hasOneColor ? 'any' : isScatterXSorted(this.options.columns.x) ? 'sorted' : 'last-first',
-          share: isSelected ? share * this.selectedPointCount / this.options.columns.x.length : share,
+          firstMarks,
+          getMaxRows: (isCovered) => isCovered ? getUnits('covered') : getUnits(usesCuts ? 'cut' : 'marks') / topUnits,
+          order: isSelected ? 'any' : order,
+          rowCount: totalRows,
+          share: shownShare,
         });
+        let hasLevels = false;
         for (const phase of phases) {
-          const { levelCount: coveredLevelCount } = coverage.beginPhase(phase, this.points.coverageUnit);
+          const { levelCount: coveredLevelCount } = coverage.beginPhase({ ...phase, hidesPixels: true }, this.points.coverageUnit);
+          hasLevels ||= phase.isRefreshed;
+          const isCut = usesCuts && phase.isAbove;
+          if (isCut) this.markCuts!.bind();
           this.points.draw({
-            ...plot, count: phase.count, coveredLevelCount, rect: { ...rect, x: 0, y: 0 },
+            ...plot, count: phase.count, coveredLevelCount, ...(isCut && { cuts: { ...cuts, isImage: false } }), rect: ownRect,
             skippedStep: phase.skippedStep, start: phase.start, step: phase.step,
           }, scene.look);
           coverage.endPhase();
-          yield phase.count;
+          yield hasLevels ? { kind: 'covered', units: phase.count + rect.width * rect.height * PHASE_UNITS_PER_PX }
+            : { kind: isCut ? 'cut' : 'marks', units: phase.count * topUnits };
         }
         bindPlot(item, isSelected);
         coverage.draw(rect.x, rect.y);
@@ -1731,7 +1886,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
     window.clearTimeout(this.releaseTimer);
     this.releaseTimer = window.setTimeout(() => {
       if (this.images?.building === true) this.releaseCoverageLater();
-      else this.coverage?.release();
+      else {
+        this.coverage?.release();
+        this.markCuts?.release();
+      }
     }, RELEASE_DELAY_MS);
   }
 
@@ -1950,8 +2108,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private *drawBubblesInSteps(
     items: readonly FastScatterSubplotRenderPlanItem[],
     target: ScatterPointTarget,
-    { getMaxRows, skipPlotId = null }: { getMaxRows(): number; skipPlotId?: string | null },
-  ): Generator<number, void> {
+    { getUnits, skipPlotId = null }: { getUnits(): number; skipPlotId?: string | null },
+  ): Generator<ImageStep, void> {
     const { gl } = this;
     const theme = this.options.theme ?? DEFAULT_THEME;
     for (const item of items) {
@@ -1961,11 +2119,12 @@ export class FastScatterWebglRenderer implements FastScatterController {
       gl.clear(gl.COLOR_BUFFER_BIT);
       const plot = this.bubblePlots.find(({ plotId, yKey }) => plotId === item.plotId && yKey === item.yKey);
       if (plot === undefined || item.plotId === skipPlotId) continue;
+      const unitsPerBubble = this.getBubbleUnits(plot);
       for (let first = 0; first < plot.buffers.count;) {
-        const count = Math.min(getMaxRows(), plot.buffers.count - first);
+        const count = Math.min(Math.max(MIN_PART_ROWS, Math.floor(getUnits() / unitsPerBubble)), plot.buffers.count - first);
         this.drawBubbles(item, target, plot, first, count);
         first += count;
-        yield count;
+        yield { kind: 'bubbles', units: count * unitsPerBubble };
       }
     }
   }
