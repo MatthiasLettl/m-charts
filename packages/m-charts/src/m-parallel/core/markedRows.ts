@@ -3,6 +3,9 @@ import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js
 import { createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelBrushIntervals } from './buffers.js';
 
+/** Fewer marked rows are read one by one from a list. */
+export const LISTED_ROWS = 2 ** 17;
+
 /** Rows that a plot marks. They are only listed once something reads the list, which takes four bytes per row. */
 export class MarkedRows {
   private end: number | undefined;

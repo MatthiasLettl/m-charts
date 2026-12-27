@@ -417,7 +417,7 @@ export function createShapeSearch(x: ShapeColumn, y: ShapeColumn, polygon?: Shap
   }
   const search: ShapeSearch = {
     candidateCount: 0,
-    run(from, to, out) { runLoops(test, from, to, out); },
+    run(from, to, out) { runLoops(test, from, to, out, from >>> 5); },
   };
   const test = createShapeLoop(x, y, polygon, (count) => { search.candidateCount += count; });
   return search;
@@ -536,11 +536,11 @@ export function createRowwiseTest(matches: (row: number) => boolean): BlockTest 
 const createRunner = ({ kernel }: BlockTest, rowCount: number): RowRunner | null =>
   kernel === undefined || rowCount < MIN_KERNEL_ROWS ? null : createRowRunner(kernel);
 
-/** Runs a test over rows from `from` to `to`, which starts at a block. Returns how many of them it marks. */
-export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array, runner = createRunner(test, to - from)): number {
-  if (runner !== null) return runner.run(from, to, out).markedCount;
-  runLoops(test, from, to, out);
-  return countRowMask(out.subarray(from >>> 5, Math.ceil(to / 32)));
+/** Runs a test over rows from `from` to `to`, which starts at a block. Their marks start at the word `at`. Returns how many of them it marks. */
+export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array, runner = createRunner(test, to - from), at = from >>> 5): number {
+  if (runner !== null) return runner.run(from, to, out, at).markedCount;
+  runLoops(test, from, to, out, at);
+  return countRowMask(out.subarray(at, at + Math.ceil((to - from) / 32)));
 }
 
 /** The rows that pass a test as a mask, which must not change any more. */
@@ -550,6 +550,6 @@ export function findRows(test: BlockTest, rowCount: number): RowMask {
   return setRowMaskCount(mask, runBlocks(test, 0, rowCount, mask, runner));
 }
 
-function runLoops(test: BlockTest, from: number, to: number, out: Uint32Array): void {
-  for (let start = from; start < to; start += BLOCK_ROWS) test(start, Math.min(BLOCK_ROWS, to - start), out, start >>> 5);
+function runLoops(test: BlockTest, from: number, to: number, out: Uint32Array, at: number): void {
+  for (let start = from; start < to; start += BLOCK_ROWS) test(start, Math.min(BLOCK_ROWS, to - start), out, at + (start - from) / 32);
 }
