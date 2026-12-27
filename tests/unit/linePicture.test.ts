@@ -253,6 +253,8 @@ for (const [name, columns, options, limits] of [
     for (let frame = 0; frame === 0 || scene.isCoarse; frame += 1) {
       scene.getFrame(performance.now() + 0.5, true);
       assert.ok(frame < 10_000, 'A picture gets ready.');
+      // The rows of a large table are put in order between two frames.
+      await new Promise((resolve) => setImmediate(resolve));
     }
     while (!scene.prepareMargins(performance.now() + 0.5));
     assertSamePixels(scene, reference, name, limits);

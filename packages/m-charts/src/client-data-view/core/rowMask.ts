@@ -114,13 +114,13 @@ export function equalRowMasks(left: RowMask, right: RowMask): boolean {
   return left.length === right.length;
 }
 
-/** Marked rows in ascending order. */
-export function rowMaskToIndices(mask: RowMask): Uint32Array {
+/** Marked rows in ascending order. `firstWord` is where a part of a mask begins. */
+export function rowMaskToIndices(mask: RowMask, firstWord = 0): Uint32Array {
   const rows = new Uint32Array(countRowMask(mask));
   let count = 0;
   for (let index = 0; index < mask.length; index += 1) {
     let word = mask[index]!;
-    const first = index * 32;
+    const first = (firstWord + index) * 32;
     if (word === 0xffff_ffff) {
       for (let row = first; row < first + 32; row += 1) rows[count++] = row;
       continue;

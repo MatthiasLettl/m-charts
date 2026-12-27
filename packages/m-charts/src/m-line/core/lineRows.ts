@@ -521,6 +521,35 @@ export function findNearPosition(x: ArrayLike<number>, target: number, start: nu
   return findPosition(x, target, Math.max(start, high - step) + 1, high, step);
 }
 
+/** Positions that are searched in a few milliseconds. */
+const MAX_SEARCHED_ROWS = 2 ** 13;
+
+/** Positions of the rows of a list in ascending order, without those that belong to no line. Null when finding them takes too long. */
+export function findRowPositions(rows: LineRows, columns: LineColumns, list: Uint32Array): Uint32Array | null {
+  const { order, size, starts } = rows;
+  const { series } = columns;
+  if (order === null) return list.subarray(0, findNearPosition(list, size, 0, list.length));
+  const positions = new Uint32Array(list.length);
+  /** Rows that follow each other in the table often do so in their line. */
+  const next = starts.slice();
+  let count = 0;
+  let searchCount = 0;
+  for (let index = 0; index < list.length; index += 1) {
+    const row = list[index]!;
+    const code = series?.[row] ?? 0;
+    let position = next[code]!;
+    if (order[position] !== row) {
+      searchCount += 1;
+      if (searchCount > MAX_SEARCHED_ROWS) return null;
+      position = findRowPosition(rows, columns, row);
+      if (position === NO_POSITION) continue;
+    }
+    positions[count++] = position;
+    next[code] = position + 1;
+  }
+  return positions.subarray(0, count);
+}
+
 /** Position of a row, or `NO_POSITION` when it belongs to no line. */
 export function findRowPosition({ ends, order, starts, x: sorted }: LineRows, { series, x }: LineColumns, row: number): number {
   const value = x[row];

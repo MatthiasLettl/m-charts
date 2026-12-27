@@ -43,6 +43,8 @@ const MAX_HOVER_DOTS = 64;
 /** A line that ends further away has no value at the hovered position. */
 const MAX_VALUE_DISTANCE_CSS_PX = 24;
 
+/** Nobody sees that a line shows the rows of the filter before for so long. */
+const MAX_OUTDATED_MS = 50;
 /** Larger tables may take longer than a frame. */
 const MAX_WAITED_ROWS = 2 ** 17;
 /** They still get this time before their first picture shows only some of the rows. */
@@ -140,14 +142,18 @@ export class LineScene {
   private hoveredLine: { readonly lineId: string; readonly plotId: string; readonly sourceIndex: number } | null = null;
   private readonly hoverPoints = new LinePoints();
   private isIncomplete = false;
-  /** Stays until a line without a picture can show other rows. */
+  /** Of lines without pictures. */
   private lastFrame: LineFrame | null = null;
+  /** Since when the frames show other rows than they should. */
+  private outdatedSince: number | null = null;
   /** Contents that only miss new rows, and the X where these begin. */
   private readonly outdated = new Map<string, { readonly content: LineContent; readonly x: number }>();
   /** Lines and backgrounds of the last frame, without those of the pictures. */
   private readonly points = new LinePoints();
   private readonly pictures = new Map<string, LinePictures>();
   private readonly rowStyles = new Map<'color' | 'opacity' | 'width', RowStyles | undefined>();
+  /** Draws only some of the rows. */
+  private sample: LineScene | null = null;
   private readonly selectedLevels = new Map<string, LineLevels>();
   private seriesCount: number | null = null;
   /** By the index of the line. */
@@ -239,6 +245,7 @@ export class LineScene {
       const added = this.getRowStyles('width')?.getPositiveRange(previous.x.length) ?? [Infinity, 0];
       this.widthRange = [Math.min(this.widthRange[0], added[0]), Math.max(this.widthRange[1], added[1])];
     }
+    this.sample = null;
     if (columns.xOrder !== undefined) this.resetRows();
     // While others are put in order, the new rows wait.
     if (this.table === null || this.work !== null) return;
@@ -284,6 +291,7 @@ export class LineScene {
   releasePictures(): void {
     for (const key of [...this.pictures.keys()]) this.releasePicture(key);
     this.frame = this.lastFrame = null;
+    this.sample?.releasePictures();
   }
 
   dispose(): void {
@@ -531,13 +539,17 @@ export class LineScene {
     const areas = this.getAreas();
     const draws: LineDraw[] = [];
     const isPrepared = this.countPoints(areas) > MAX_FRAME_POINTS;
-    const { lastFrame } = this;
-    if (!isPrepared && !this.readLevels(areas, lastFrame === null ? Infinity : deadline)) {
-      this.frame = lastFrame;
-      this.isIncomplete = true;
+    if (!isPrepared && !this.readLevels(areas, deadline)) {
+      const { lastFrame } = this;
+      const now = performance.now();
+      this.outdatedSince ??= now;
+      // A filter can change faster than all rows are read.
+      this.frame = lastFrame !== null && now - this.outdatedSince < MAX_OUTDATED_MS ? lastFrame : this.getSampleFrame();
+      this.hoverDirty = this.isIncomplete = true;
       return;
     }
     this.isIncomplete = false;
+    this.outdatedSince = null;
     points.reset();
     for (const { area, id } of areas) {
       if (area === null) continue;
@@ -568,6 +580,17 @@ export class LineScene {
     this.hoverDirty = true;
     this.frame = { draws, hoverDraws: this.hoverDraws };
     this.lastFrame = isPrepared ? null : this.frame;
+  }
+
+  /** The view with only some of the rows. */
+  private getSampleFrame(): LineFrame {
+    const { options } = this;
+    if (this.sample === null) {
+      this.sample = new LineScene(options);
+      this.sample.table = LineTable.createSample(options.columns, this.getSeriesCount());
+    } else this.sample.update(options);
+    this.sample.resize(this.widthCssPx, this.heightCssPx, this.widthPx);
+    return this.sample.getFrame();
   }
 
   /** Finds the peaks of the lines that are drawn without pictures. Returns false when time is up. */
@@ -1031,7 +1054,8 @@ export class LineScene {
     const yKeys = new Set(spec.plots.flatMap(({ lines }) => lines.map(({ yKey }) => yKey)));
     if (this.work === null) {
       const { table } = this;
-      if (table !== null && [...yKeys].every((yKey) => table.has(yKey))) return;
+      // Without work, some of the rows are all that this scene ever shows.
+      if (table !== null && (table.isSample || [...yKeys].every((yKey) => table.has(yKey)))) return;
       this.work = { changedKeys: new Set(), columns, steps: createLineTable(columns, this.getSeriesCount(), yKeys, table) };
     }
     const { work } = this;
@@ -1124,6 +1148,7 @@ export class LineScene {
   }
 
   private resetRows(): void {
+    this.sample = null;
     this.seriesCount = null;
     this.table = null;
     this.work = null;

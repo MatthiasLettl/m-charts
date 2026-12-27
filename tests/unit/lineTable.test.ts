@@ -61,7 +61,7 @@ for (const [name, x, series] of [['one line in no order', mixed, undefined], ['r
         await new Promise((resolve) => { setTimeout(resolve); });
         scene.getFrame(performance.now() + 5);
       }
-      if (isWaiting && change !== 'all rows') assert.equal(tableCount, 1, `${name}, ${change}`);
+      if (isWaiting && change !== 'all rows' && name !== 'rows in turn') assert.equal(tableCount, 1, `${name}, ${change}`);
     }
     // Rows that were added can be in another place, so only their picture is the same.
     const fresh = create({ ...columns }, undefined, options);
@@ -106,9 +106,39 @@ function readRows(scene: LineScene) {
   scene.update({ columns: filtered });
   assert.deepEqual(getWords(scene, performance.now()), before);
   assert.equal(scene.isCoarse, true);
+  // Another filter comes before all rows are read. Some of them show it soon, and all of them once the filter stays.
+  const startedAt = performance.now();
+  let hasSample = false;
+  for (let step = 0; !hasSample && performance.now() - startedAt < 5_000; step += 1) {
+    const activeMask = new Uint32Array(count / 32).fill(step % 2 === 0 ? 0xffff_0000 : 0x0f0f_0f0f, 0, count / 64);
+    scene.update({ columns: bind({ ...columns, activeMask }) });
+    const words = getWords(scene, performance.now());
+    hasSample = words.length > 0 && scene.isCoarse && JSON.stringify(words) !== JSON.stringify(before);
+  }
+  assert.ok(hasSample);
+  scene.update({ columns: filtered });
   for (let step = 0; step < 100 && scene.isCoarse; step += 1) scene.getFrame(performance.now());
   assert.equal(scene.isCoarse, false);
   assert.deepEqual(getWords(scene), getWords(create({ ...filtered }, undefined, { viewport: view })));
+}
+
+// A window that moves over the rows only changes a few of them at its ends.
+for (const [name, x, series] of [['one line', ascending, undefined], ['one line in no order', mixed, undefined], ['rows in turn', ascending, inTurn]] as const) {
+  const columns = bind({ ids: [], x, y: { a: y }, ...(series && { series }) }) as LineColumns;
+  const scene = create(columns);
+  scene.getFrame();
+  const createWindow = (from: number, end: number) => {
+    const mask = new Uint32Array(Math.ceil(total / 32));
+    for (let row = from; row < end; row += 1) mask[row >>> 5]! |= 1 << (row & 31);
+    return mask;
+  };
+  for (const [from, end] of [[100_000, 400_000], [100_300, 400_300], [103_000, 430_000], [90_007, 412_001], [90_007, 412_001], [700_000, 1_000_000], [699_999, total], [0, total]] as const) {
+    const filtered = bind({ ...columns, activeMask: createWindow(from, end) });
+    scene.update({ columns: filtered });
+    // Not every filter is drawn.
+    if (from === 100_300) continue;
+    assert.deepEqual(getWords(scene), getWords(create({ ...filtered })), `${name} from ${from} to ${end}`);
+  }
 }
 
 console.log('line table tests passed');

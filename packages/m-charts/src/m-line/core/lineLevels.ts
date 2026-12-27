@@ -27,6 +27,12 @@ export interface ActiveReader {
   readonly isShared?: boolean;
 }
 
+/** Positions of the rows that a filter shows now, and of those that it hides. */
+export interface ActiveChange {
+  readonly added: Uint32Array;
+  readonly removed: Uint32Array;
+}
+
 /**
  * Finds the smallest and largest value between two positions without reading
  * every row. Groups of 128 rows know their peaks, and four groups make one of
@@ -109,6 +115,24 @@ export class LineLevels {
 
   private needBits(block: number): void {
     if (this.outdated !== null && this.outdated[block] === 1) this.readBits(block, block + 1);
+  }
+
+  /** Few positions have got a value or lost it. */
+  changeActive({ added, removed }: ActiveChange, readActive: ActiveReader): void {
+    const { active, counts, outdated, unread, values } = this;
+    if (active === null) return this.replaceActive(readActive);
+    this.readActive = readActive;
+    this.finder = undefined;
+    for (const positions of [added, removed]) {
+      for (let index = 0; index < positions.length; index += 1) {
+        const position = positions[index]!;
+        const block = Math.floor(position / KERNEL_ROWS);
+        if (outdated?.[block] === 1 || !Number.isFinite(values[position])) continue;
+        active[position >>> 5]! ^= 1 << (position & 31);
+        counts[block]! += positions === added ? 1 : -1;
+        unread[block] = 1;
+      }
+    }
   }
 
   /** Reads the bits of some blocks unless they are there. */

@@ -1,12 +1,16 @@
 import { isKnownFullRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { getRowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
 import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
-import { LineLevels, type ActiveReader } from './lineLevels.js';
+import { LineLevels, type ActiveChange, type ActiveReader } from './lineLevels.js';
 import {
-  appendLineRows, appendLineValues, createActiveBits, createLineValues, createStreamedRows, findLineRows, findLineValues, moveLineValues,
-  sampleLineRows, type LineRowChanges, type LineRows, type LineValues,
+  appendLineRows, appendLineValues, createActiveBits, createLineValues, createStreamedRows, findLineRows, findLineValues,
+  findRowPositions, moveLineValues, sampleLineRows, type LineRowChanges, type LineRows, type LineValues,
 } from './lineRows.js';
 import type { LineColumns } from './types.js';
+
+/** With more changes, all cores read all bits faster. */
+const MAX_CHANGED_SHARE = 1 / 32;
 
 /** The rows of all lines in the order that they are drawn in, with the columns that the lines show. */
 export class LineTable {
@@ -52,12 +56,28 @@ export class LineTable {
 
   /** Other values, or another filter. The rows are the same. */
   update(columns: LineColumns, changedKeys: Iterable<string>, isFiltered: boolean): void {
+    const { activeMask } = this.columns;
     this.columns = columns;
     for (const yKey of changedKeys) {
       this.levels.delete(yKey);
       this.values.delete(yKey);
     }
-    if (isFiltered) for (const [yKey, levels] of this.levels) levels.replaceActive(this.createReader(yKey, columns.activeMask));
+    if (!isFiltered) return;
+    const change = activeMask === columns.activeMask ? null : this.findChange(activeMask, columns.activeMask);
+    for (const [yKey, levels] of this.levels) {
+      const reader = this.createReader(yKey, columns.activeMask);
+      if (change === null || reader === null) levels.replaceActive(reader);
+      else levels.changeActive(change, reader);
+    }
+  }
+
+  /** Null when reading the bits of all rows is as fast. */
+  private findChange(before: RowMask | undefined, after: RowMask | undefined): ActiveChange | null {
+    const change = before === undefined || after === undefined ? null : getRowMaskChange(before, after);
+    if (change === null || change.count > this.rows.size * MAX_CHANGED_SHARE) return null;
+    const added = findRowPositions(this.rows, this.columns, change.added);
+    const removed = added && findRowPositions(this.rows, this.columns, change.removed);
+    return removed && { added: added!, removed };
   }
 
   /** Rows were added at the end. Everything before stays as it was. */
