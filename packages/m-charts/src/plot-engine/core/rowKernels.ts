@@ -99,8 +99,18 @@ export interface KernelMemory {
 /** Gives a caller `bytes` of memory until something else runs a kernel. Null when this browser needs the slower way. */
 export function openKernelMemory(bytes: number): KernelMemory | null {
   const engine = getKernels();
-  if (engine === null || !reserve(engine, engine.base + bytes)) return null;
-  engine.program = undefined;
+  if (engine !== null) engine.program = undefined;
+  return engine && getMemory(engine, bytes);
+}
+
+/** The same in a module of its own, so that nothing else writes to the memory. */
+export function createKernelMemory(bytes: number): KernelMemory | null {
+  const known = getKernels();
+  return known && getMemory(createKernels(known.module), bytes);
+}
+
+function getMemory(engine: Kernels, bytes: number): KernelMemory | null {
+  if (!reserve(engine, engine.base + bytes)) return null;
   const { base, columns, exports, mask, memory: { buffer }, numbers, painted } = engine;
   return { base, buffer, columns, exports, mask, numbers, painted };
 }

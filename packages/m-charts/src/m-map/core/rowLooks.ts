@@ -1,4 +1,4 @@
-import { createRowStyles, type RowStyles } from '../../xy-plot/core/rowStyles.js';
+import { createRowStyles, RowStyles } from '../../xy-plot/core/rowStyles.js';
 import { getStylePainting } from '../../xy-plot/core/styleColumns.js';
 import { packPointStyle, packStrokeStyle, PART_ROWS, STROKE_WORDS, type StrokePoints } from './buffers.js';
 import {
@@ -7,9 +7,13 @@ import {
 import type { MapColor, MapColumns } from './types.js';
 
 const DEGREES = Math.PI / 180;
-/** Colors, or opacities and sizes, of the rows of one part. */
+/** What a column costs for each row, in milliseconds. */
+const COLUMN_MS = 2e-5;
+/** Values of the rows of one part. */
 const partColors = new Uint32Array(PART_ROWS);
 const partNumbers = new Float32Array(PART_ROWS);
+const partShapes = new Float32Array(PART_ROWS);
+const partTurns = new Float32Array(PART_ROWS);
 
 /** RGBA bytes in the order of the GPU. */
 export function packMapColor([red, green, blue, alpha]: MapColor, opacity = 1): number {
@@ -23,11 +27,17 @@ export const packUnitColor = ([red, green, blue, alpha]: readonly [number, numbe
 
 /** Resolves the looks of the rows in one layer: row, series, layer, theme. */
 export class RowLooks {
+  /** Of all points, or null when they can differ. */
+  readonly commonShape: number | null;
   readonly hasDashes: boolean;
   /** All rows look the same. */
   readonly isUniform: boolean;
   /** Radius of the largest point or half the width of the widest stroke in CSS pixels. */
   readonly maxRadius: number;
+  /** About how long the color and the style of a row take. */
+  readonly rowMs: number;
+  /** Of the most transparent series, without the opacities of single rows. */
+  readonly opacity: number;
   private readonly largestSize: number;
   private readonly angles: ArrayLike<number> | undefined;
   private readonly colors: Uint32Array;
@@ -39,11 +49,11 @@ export class RowLooks {
   /** The same for all points, unless rows have a style of their own. */
   private readonly pointStyle: number | undefined;
   private readonly rowOpacity: RowStyles | undefined;
-  private readonly rotation: ArrayLike<number> | undefined;
-  private readonly rotationScale: number;
+  private readonly rotations: RowStyles | undefined;
+  private readonly rotationScale: number = 1;
   private readonly series: ArrayLike<number> | undefined;
   private readonly shape: number;
-  private readonly shapes: ArrayLike<number> | undefined;
+  private readonly shapes: RowStyles | undefined;
   private readonly size: number;
   private readonly sizes: RowStyles | undefined;
   private readonly widths: Float32Array;
@@ -58,6 +68,7 @@ export class RowLooks {
       getLayerLook(spec, layerIndex, columns.series === undefined ? undefined : series, palette));
     this.colors = Uint32Array.from(looks, ({ color, opacity }) => packMapColor(color, opacity));
     this.opacities = Float32Array.from(looks, ({ opacity }) => opacity);
+    this.opacity = this.colors.reduce((least, color) => Math.min(least, (color >>> 24) / 255), 1);
     this.widths = Float32Array.from(looks, ({ width }) => width);
     this.dashes = Uint8Array.from(looks, ({ dash }) => dash);
     this.hasDashes = this.dashes.some((dash) => dash !== 0);
@@ -66,7 +77,6 @@ export class RowLooks {
     this.shape = isPoint ? Math.max(0, MAP_SHAPES.indexOf(layer.shape ?? 'circle')) : 0;
     this.size = isPoint ? layer.size ?? DEFAULT_MAP_POINT_SIZE_CSS_PX : 0;
     this.angles = isPoint && layer.angleKey !== undefined ? columns.y[layer.angleKey] : undefined;
-    this.rotationScale = 1;
     if (layer.rowStyles !== false) {
       if (getStylePainting(columns, 'color') === undefined && columns.color instanceof Uint8Array) this.channels = columns.color;
       else {
@@ -76,16 +86,24 @@ export class RowLooks {
       this.rowOpacity = createRowStyles(columns, 'opacity');
       this.sizes = createRowStyles(columns, isPoint ? 'size' : 'width');
       if (isPoint) {
-        const { rotation, rotationDegrees, rotationRadians, shape } = columns;
-        this.shapes = shape;
-        this.rotation = rotationRadians ?? rotationDegrees ?? rotation;
-        if (rotationRadians === undefined && rotationDegrees !== undefined) this.rotationScale = DEGREES;
+        const { rotationDegrees } = columns;
+        this.shapes = createRowStyles(columns, 'shape');
+        this.rotations = createRowStyles(columns, 'rotationRadians');
+        if (this.rotations === undefined && rotationDegrees !== undefined) {
+          this.rotations = new RowStyles(null, rotationDegrees, rotationDegrees.length);
+          this.rotationScale = DEGREES;
+        }
+        this.rotations ??= createRowStyles(columns, 'rotation');
       }
     }
-    this.isUniform = this.series === undefined && [
-      this.angles, this.channels, this.ownColors, this.rotation, this.rowOpacity, this.shapes, this.sizes,
-    ].every((column) => column === undefined);
-    if ([this.angles, this.rotation, this.shapes, this.sizes].every((column) => column === undefined)) this.pointStyle = this.getPointStyle(0);
+    this.commonShape = this.shapes === undefined ? this.shape : null;
+    const columnCount = [this.angles, this.channels, this.ownColors, this.rotations, this.rowOpacity, this.series, this.shapes, this.sizes]
+      .filter((column) => column !== undefined).length;
+    this.isUniform = columnCount === 0;
+    this.rowMs = columnCount * COLUMN_MS;
+    if ([this.angles, this.rotations, this.shapes, this.sizes].every((column) => column === undefined)) {
+      this.pointStyle = packPointStyle(this.size, this.shape, 0, false);
+    }
     const largest = Math.max(previous.looks?.largestSize ?? 0, this.sizes?.getLargestNumber(previous.start) ?? 0);
     this.largestSize = largest;
     this.maxRadius = isPoint ? Math.max(this.size, largest) : Math.max(...this.widths, largest) / 2;
@@ -93,10 +111,6 @@ export class RowLooks {
 
   getSeries(row: number): number {
     return this.series === undefined ? 0 : this.series[row]!;
-  }
-
-  getColor(row: number): number {
-    return this.mixColor(row, this.ownColors?.getColor(row) ?? 0, this.rowOpacity?.getNumber(row));
   }
 
   private mixColor(row: number, own: number, opacity: number | undefined): number {
@@ -117,20 +131,28 @@ export class RowLooks {
   }
 
   /** Color and style of points for the GPU, one after the other. */
-  writePoints(allRows: Uint32Array, start: number, count: number, out: Uint32Array): void {
-    const rows = allRows.subarray(start, start + count);
-    this.writeColors(rows, out);
-    this.writePointStyles(rows, out);
-  }
+  readonly writePoints = (rows: Uint32Array, out: Uint32Array): void => {
+    for (let start = 0; start < rows.length; start += PART_ROWS) {
+      const part = rows.subarray(start, start + PART_ROWS);
+      const own = out.subarray(start * 2, (start + part.length) * 2);
+      this.writeColors(part, own);
+      this.writePointStyles(part, own);
+    }
+  };
 
-  /** Color and style of the points of strokes. With `isRanked` strokes of later series are in front. */
-  paintStrokes({ count, rows, words }: StrokePoints, isRanked: boolean): void {
+  /**
+   * Color and style of the points of strokes. With `isRanked` strokes of later
+   * series are in front. A stroke that stands for others behind it is as
+   * opaque as all of them, which depends on the `opacity` of the layer.
+   */
+  paintStrokes({ count, rows, weights, words }: StrokePoints, isRanked: boolean, opacity = 1): void {
     const { dashes, series, sizes, widths } = this;
     const styles = Uint32Array.from(widths, (width, path) => packStrokeStyle(width, dashes[path]!, isRanked && series !== undefined ? path : 0));
     for (let start = 0; start < count; start += PART_ROWS) {
       const part = rows.subarray(start, Math.min(count, start + PART_ROWS));
       const out = words.subarray(start * STROKE_WORDS, (start + part.length) * STROKE_WORDS);
       this.writeColors(part, out, STROKE_WORDS, 2);
+      if (weights !== null) stackOpacities(out, weights.subarray(start, start + part.length), opacity);
       sizes?.readNumbers(part, partNumbers.subarray(0, part.length));
       for (let index = 0; index < part.length; index += 1) {
         const at = index * STROKE_WORDS + 3;
@@ -159,44 +181,57 @@ export class RowLooks {
   }
 
   private writePointStyles(rows: Uint32Array, out: Uint32Array): void {
-    const { angles, pointStyle, rotation, shape, shapes, size, sizes } = this;
+    const { angles, pointStyle, rotationScale, rotations } = this;
+    const { length } = rows;
     if (pointStyle !== undefined) {
-      for (let index = 0; index < rows.length; index += 1) out[index * 2 + 1] = pointStyle;
-    } else if (sizes !== undefined && angles === undefined && rotation === undefined && shapes === undefined) {
-      sizes.readNumbers(rows, partNumbers.subarray(0, rows.length));
-      for (let index = 0; index < rows.length; index += 1) {
-        const own = partNumbers[index]!;
-        out[index * 2 + 1] = packPointStyle(own > 0 ? own : size, shape, 0, false);
-      }
-    } else {
-      for (let index = 0; index < rows.length; index += 1) out[index * 2 + 1] = this.getPointStyle(rows[index]!);
+      for (let index = 0; index < length; index += 1) out[index * 2 + 1] = pointStyle;
+      return;
+    }
+    const [radii, shapes, turns] = [partNumbers, partShapes, partTurns].map((numbers) => numbers.subarray(0, length)) as [Float32Array, Float32Array, Float32Array];
+    this.readForms(rows, radii, shapes);
+    if (rotations === undefined) turns.fill(0);
+    else rotations.readNumbers(rows, turns);
+    for (let index = 0; index < length; index += 1) {
+      const angle = angles === undefined ? NaN : angles[rows[index]!]!;
+      const follows = Number.isFinite(angle);
+      // The angle of a map runs clockwise, the rotation of a point against it.
+      out[index * 2 + 1] = packPointStyle(radii[index]!, shapes[index]!, follows ? -angle * DEGREES : turns[index]! * rotationScale, follows);
     }
   }
 
-  /** Radius of a point in CSS pixels. */
-  getRadius(row: number): number {
-    const own = this.sizes?.getNumber(row) ?? 0;
-    return own > 0 ? own : this.size;
-  }
-
-  getShape(row: number): number {
-    return this.shapes?.[row] ?? this.shape;
-  }
-
-  getPointStyle(row: number): number {
-    if (this.pointStyle !== undefined) return this.pointStyle;
-    const angle = this.angles?.[row];
-    const follows = angle !== undefined && Number.isFinite(angle);
-    return packPointStyle(
-      this.getRadius(row), this.getShape(row),
-      // The angle of a map runs clockwise, the rotation of a point against it.
-      follows ? -angle * DEGREES : (this.rotation?.[row] ?? 0) * this.rotationScale, follows,
-    );
+  /** Radii in CSS pixels and shapes of some points. One by one they would take long in an order that has nothing to do with the table. */
+  readForms(rows: Uint32Array, radii: Float32Array, shapes: Float32Array): void {
+    const { shape, size } = this;
+    if (this.sizes === undefined) radii.fill(size);
+    else {
+      this.sizes.readNumbers(rows, radii);
+      for (let index = 0; index < radii.length; index += 1) if (!(radii[index]! > 0)) radii[index] = size;
+    }
+    if (this.shapes === undefined) shapes.fill(shape);
+    else this.shapes.readNumbers(rows, shapes);
   }
 
   /** Width of a stroke in CSS pixels. */
   getWidth(row: number): number {
     const own = this.sizes?.getNumber(row) ?? 0;
     return own > 0 ? own : this.widths[this.getSeries(row)]!;
+  }
+}
+
+/** Opacity bytes of up to 64 strokes with one on top of the other, by the opacity byte of one of them. */
+const stacked = new Uint8Array(256 * 65);
+let stackedOpacity = -1;
+
+function stackOpacities(words: Uint32Array, weights: Uint8Array, opacity: number): void {
+  if (opacity !== stackedOpacity) {
+    stackedOpacity = opacity;
+    for (let index = 0; index < stacked.length; index += 1) {
+      stacked[index] = Math.round(255 * (1 - (1 - Math.min(1, index % 256 / 255 * opacity)) ** Math.max(1, Math.floor(index / 256))));
+    }
+  }
+  for (let index = 0; index < weights.length; index += 1) {
+    const at = index * STROKE_WORDS + 2;
+    const color = words[at]!;
+    words[at] = (color & 0xff_ffff | stacked[weights[index]! * 256 + (color >>> 24)]! << 24) >>> 0;
   }
 }
