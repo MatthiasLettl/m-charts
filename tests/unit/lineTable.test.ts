@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 
+import { RowList } from '../../packages/m-charts/src/client-data-view/core/rowList.ts';
+import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { LineScene, type LineSceneOptions } from '../../packages/m-charts/src/m-line/core/lineScene.ts';
 import { resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
 import type { LineColumns } from '../../packages/m-charts/src/m-line/core/types.ts';
@@ -120,7 +122,18 @@ function readRows(scene: LineScene) {
   scene.update({ columns: filtered });
   for (let step = 0; step < 100 && scene.isCoarse; step += 1) scene.getFrame(performance.now());
   assert.equal(scene.isCoarse, false);
-  assert.deepEqual(getWords(scene), getWords(create({ ...filtered }, undefined, { viewport: view })));
+  const lines = getWords(scene);
+  assert.deepEqual(lines, getWords(create({ ...filtered }, undefined, { viewport: view })));
+  // The lines do not wait for the selected rows either.
+  const mask = new Uint32Array(count / 32).fill(0x3c3c_3c3c, count / 128, count / 40);
+  scene.update({ selectedSourceIndices: new RowList(mask, count) });
+  assert.deepEqual(getWords(scene, performance.now()), lines);
+  assert.equal(scene.isCoarse, true);
+  for (let step = 0; step < 100 && scene.isCoarse; step += 1) scene.getFrame(performance.now());
+  assert.equal(scene.isCoarse, false);
+  const words = getWords(scene);
+  assert.notDeepEqual(words, lines);
+  assert.deepEqual(words, getWords(create({ ...filtered }, undefined, { selectedSourceIndices: rowMaskToIndices(mask), viewport: view })));
 }
 
 // A window that moves over the rows only changes a few of them at its ends.

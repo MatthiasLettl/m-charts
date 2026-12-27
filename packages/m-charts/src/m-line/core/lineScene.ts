@@ -540,17 +540,23 @@ export class LineScene {
     const areas = this.getAreas();
     const draws: LineDraw[] = [];
     const isPrepared = this.countPoints(areas) > MAX_FRAME_POINTS;
-    if (!isPrepared && !this.readLevels(areas, deadline)) {
+    let parts = this.getParts();
+    const isReady = isPrepared || this.readLevels(areas, 'lines', deadline);
+    const hasSelection = isPrepared || !parts.includes('selection') || (isReady && this.readLevels(areas, 'selection', deadline));
+    this.isIncomplete = !isReady || !hasSelection;
+    if (this.isIncomplete) {
       const { lastFrame } = this;
       const now = performance.now();
       this.outdatedSince ??= now;
-      // A filter can change faster than all rows are read.
-      this.frame = lastFrame !== null && now - this.outdatedSince < MAX_OUTDATED_MS ? lastFrame : this.getSampleFrame();
-      this.hoverDirty = this.isIncomplete = true;
-      return;
-    }
-    this.isIncomplete = false;
-    this.outdatedSince = null;
+      const isRecent = now - this.outdatedSince < MAX_OUTDATED_MS;
+      if (!isReady || (lastFrame !== null && isRecent)) {
+        // A filter can change faster than all rows are read.
+        this.frame = lastFrame !== null && isRecent ? lastFrame : this.getSampleFrame();
+        this.hoverDirty = true;
+        return;
+      }
+      parts = ['lines'];
+    } else this.outdatedSince = null;
     points.reset();
     for (const { area, id } of areas) {
       if (area === null) continue;
@@ -561,7 +567,7 @@ export class LineScene {
       };
       add(points.count - 2, points.count, 'area', area.bottom);
       const firstLine = points.count;
-      for (const part of this.getParts()) {
+      for (const part of parts) {
         const baselinePx = getBaseline(area, this.options.areaBaseline ?? 0);
         if (isPrepared) {
           const pictures = this.getPictures(part, id);
@@ -595,7 +601,7 @@ export class LineScene {
   }
 
   /** Finds the peaks of the lines that are drawn without pictures. Returns false when time is up. */
-  private readLevels(areas: ReturnType<LineScene['getAreas']>, deadline: number): boolean {
+  private readLevels(areas: ReturnType<LineScene['getAreas']>, part: LinePart, deadline: number): boolean {
     const { ends, starts } = this.getTable().rows;
     const sizes = new Map(areas.map(({ area, id }) => [id, area]));
     return this.getEntries().every(({ plotId, series, yKey }) => {
@@ -603,7 +609,8 @@ export class LineScene {
       const [start, end] = [starts[series]!, ends[series]!];
       if (area == null || !isDense({ end, start }, area)) return true;
       const visible = this.getVisibleRows(start, end);
-      return !isDense(visible, area) || this.getLevels(yKey).prepare(visible.start, visible.end, deadline);
+      const levels = isDense(visible, area) && (part === 'lines' ? this.getLevels(yKey) : this.getSelectedLevels(yKey));
+      return !levels || levels.prepare(visible.start, visible.end, deadline);
     });
   }
 
