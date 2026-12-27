@@ -81,9 +81,9 @@ function compare(left: Uint32Array, right: Uint32Array) {
 }
 
 /** Streams rows into a client view, changes it on the way, and compares each result with a complete chart. */
-export async function streamView({ batch, brush, chart, hasFewColors = false, isSorted = false, mode, position = 'source', renderer, rows, selected = 0, sort, viewport }: {
+export async function streamView({ batch, brush, chart, hasFewColors = false, isSorted = false, keepsStyles = false, mode, position = 'source', renderer, rows, selected = 0, sort, viewport }: {
   sort?: string; viewport?: object;
-  batch: number; brush?: { max: number; min: number }; chart: Chart; hasFewColors?: boolean; isSorted?: boolean; mode?: string; position?: Position; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
+  batch: number; brush?: { max: number; min: number }; chart: Chart; hasFewColors?: boolean; isSorted?: boolean; keepsStyles?: boolean; mode?: string; position?: Position; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
 }) {
   const [createView, createPlot, createStream] = factories[chart] as unknown as [
     typeof createScatterClientDataView, typeof createScatterPlot, typeof createScatterStreamingPlot,
@@ -129,7 +129,7 @@ export async function streamView({ batch, brush, chart, hasFewColors = false, is
   const errors: string[] = [];
   const last = createState(0, position, hasFewColors);
   // A histogram drops its selection when a filter of the view changes.
-  const state = { ...createState(5, position, hasFewColors), ...isHistogram && selected > 0 && { filters: last.filters } };
+  const state = { ...createState(5, position, hasFewColors), ...isHistogram && selected > 0 && { filters: last.filters }, ...keepsStyles && { styles: last.styles } };
   const streamOptions = { ...options, clientView: { onListenerError: (error: unknown) => errors.push(String(error)), state, ...mapping }, dataSource: { batches: batches(), ...isParallel ? { domainsByAxis } : { spec } }, viewportPolicy: isHistogram ? 'expand' : 'preserve' };
   const plot = await createStream(host, streamOptions as never);
   const { view } = plot.streaming;
