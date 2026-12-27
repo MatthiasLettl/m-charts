@@ -275,6 +275,30 @@ function getShare({ front, most }: StrokeRoom, share: number): StrokeRoom {
   return { front: getRoom(front), most: getRoom(most) };
 }
 
+/** As many points as fit into a frame. */
+class PointBudget {
+  min = MIN_PREVIEW_POINTS;
+  points = START_PREVIEW_POINTS;
+  /** Points that were too many for the GPU. */
+  private limit = Infinity;
+  /** Frames since the last one that was too slow. */
+  private steadyFrames = 0;
+
+  /** Slow just below the limit, since every frame that exceeds it is late. After some time without one, there is room for more. */
+  grow(max: number): void {
+    this.steadyFrames += 1;
+    const growth = this.points < this.limit * 0.75 ? 1.1 : Math.min(1.1, 1.0005 + this.steadyFrames ** 2 * 5e-8);
+    this.points = Math.min(max, this.points * growth);
+  }
+
+  reduce(share: number): void {
+    const points = this.points * Math.min(REDUCED_SHARE, Math.max(0.2, share));
+    this.limit = points / REDUCED_SHARE;
+    this.steadyFrames = 0;
+    this.points = Math.max(this.min, points);
+  }
+}
+
 /** Prepares what the renderers draw, and keeps it as long as nothing changes. */
 export class MapScene {
   /** Whether the last frame left something out that a frame without a gesture shows. */
@@ -289,11 +313,11 @@ export class MapScene {
   private lastLayers: readonly LayerState[] = [];
   private readonly orders = new Map<string, CachedOrder>();
   private pixelRatio = 1;
-  /** Points that were too many for the GPU. */
-  private previewLimit = Infinity;
-  private previewPoints = START_PREVIEW_POINTS;
-  /** Previews since the last one that was too slow. */
-  private steadyFrames = 0;
+  /** Of the last frame. */
+  private budget = new PointBudget();
+  /** Grows with the images of gestures, which can have more points than one frame has time for. */
+  private readonly previewBudget = this.budget;
+  private readonly restBudget = new PointBudget();
   /** Of the strokes that fit into a frame. */
   private strokeShare = 1;
   /** What a point of them took lately. */
@@ -301,7 +325,6 @@ export class MapScene {
   private maxHighlights = MAX_HIGHLIGHTS;
   private maxDirectPoints = MAX_DIRECT_POINTS;
   private maxPoints = MAX_POINTS;
-  private minPreviewPoints = MIN_PREVIEW_POINTS;
   private selectedMask: RowMask | null = null;
   /** The one before a stream added rows. */
   private lastSelectedMask: RowMask | null = null;
@@ -394,29 +417,31 @@ export class MapScene {
   useSoftware(): void {
     this.strokeShare = SOFTWARE_SHARE;
     this.maxHighlights = MAX_HIGHLIGHTS * SOFTWARE_SHARE;
-    this.maxPoints = this.previewPoints = this.minPreviewPoints = MIN_PREVIEW_POINTS / 8;
+    this.maxPoints = MIN_PREVIEW_POINTS / 8;
+    for (const budget of [this.previewBudget, this.restBudget]) budget.min = budget.points = this.maxPoints;
   }
 
-  /** Draws fewer rows in the next preview, since the GPU is still busy with the last one, or since it only has time for a `share` of them. */
+  /** Draws fewer rows in the next frame like the last one, since the GPU is still busy with it, or since it only has time for a `share` of them. */
   reducePreview(share = REDUCED_SHARE): void {
-    const points = this.previewPoints * Math.min(REDUCED_SHARE, Math.max(0.2, share));
-    this.previewLimit = points / REDUCED_SHARE;
-    this.steadyFrames = 0;
-    this.previewPoints = Math.max(this.minPreviewPoints, points);
+    const { budget, previewBudget, restBudget } = this;
+    budget.reduce(share);
+    // Both draw their points directly, as long as a gesture has no image.
+    for (const own of [previewBudget, restBudget]) own.points = Math.min(own.points, budget.points);
   }
 
   getFrame(isPreview: boolean): MapFrame & { readonly parts: readonly MapPart[] } {
+    this.budget = isPreview ? this.previewBudget : this.restBudget;
     return this.createFrame(isPreview, true);
   }
 
   /** The marks of an image that is drawn in steps, with more space on every side in CSS pixels, and without the hovered row. */
   getImageFrame(isPreview: boolean, room: number): MapFrame & { readonly parts: readonly MapPart[] } {
-    const { camera } = this;
-    [this.camera, this.maxDirectPoints] = [camera.withRoom(room), this.maxPoints];
+    const { budget, camera } = this;
+    [this.budget, this.camera, this.maxDirectPoints] = [this.previewBudget, camera.withRoom(room), this.maxPoints];
     try {
       return this.createFrame(isPreview, false);
     } finally {
-      [this.camera, this.maxDirectPoints] = [camera, MAX_DIRECT_POINTS];
+      [this.budget, this.camera, this.maxDirectPoints] = [budget, camera, MAX_DIRECT_POINTS];
     }
   }
 
@@ -448,12 +473,8 @@ export class MapScene {
   private createFrame(isPreview: boolean, hasHover: boolean): MapFrame & { readonly parts: readonly MapPart[] } {
     this.isCoarse = false;
     const parts: MapPart[] = [];
-    if (isPreview) {
-      // Slow just below the limit, since every frame that exceeds it is late. After some time without one, there is room for more.
-      this.steadyFrames += 1;
-      const growth = this.previewPoints < this.previewLimit * 0.75 ? 1.1 : Math.min(1.1, 1.0005 + this.steadyFrames ** 2 * 5e-8);
-      this.previewPoints = Math.min(this.maxPoints, this.previewPoints * growth);
-    }
+    // The sample of a view at rest only shows until all of its points are ready.
+    this.budget.grow(isPreview ? this.maxPoints : Math.min(this.maxPoints, START_PREVIEW_POINTS));
     for (const state of this.getLayers()) {
       if (state.layer.type === 'point') parts.push(...this.createPointParts(state, isPreview));
       else parts.push(...this.addCopies(this.createStrokeParts(state, isPreview)));
@@ -712,7 +733,7 @@ export class MapScene {
   private getDrawn(state: LayerState, options: DrawOptions): DrawnRows {
     const { camera: { originX, originY } } = this;
     const area = this.getArea(this.getMargin(state));
-    const budget = this.previewPoints * this.getCopyShare(area);
+    const budget = this.budget.points * this.getCopyShare(area);
     return state.order.getDrawn(
       this.getCopies().map((copy) => getCopyArea(area, copy)), originX, originY, options.mask === undefined ? budget : budget / 2, options,
     );
@@ -737,11 +758,11 @@ export class MapScene {
   /** So that a frame never waits for the looks of many rows that it is the first one to draw. */
   private getRoom(state: LayerState): DrawOptions {
     const { looks } = state;
-    const { previewPoints } = this;
-    if (looks.isUniform) return { draftRows: previewPoints };
+    const { points } = this.budget;
+    if (looks.isUniform) return { draftRows: points };
     const getMaxRows = (rowMs: number) => Math.max(MIN_NEW_LOOKS, NEW_LOOKS_MS / rowMs);
     return {
-      draftRows: Math.min(getMaxRows(looks.rowMs), previewPoints),
+      draftRows: Math.min(getMaxRows(looks.rowMs), points),
       hasRoom: (values, runs) => {
         const cache = this.getLookCache(state, values);
         return runs.reduce((sum, own) => sum + cache.countMissing(own), 0) <= getMaxRows(cache.rowMs);
@@ -846,7 +867,7 @@ export class MapScene {
 
   private getStrokeRoom({ looks: { pointMs } }: LayerState, visible: UnitArea | null): StrokeRoom {
     // A GPU that is too slow for the points of a preview is so for strokes as well.
-    const share = Math.min(this.strokeShare, this.previewPoints / START_PREVIEW_POINTS) * this.getCopyShare(visible);
+    const share = Math.min(this.strokeShare, this.budget.points / START_PREVIEW_POINTS) * this.getCopyShare(visible);
     const getMost = (budgetMs: number) => Math.max(MIN_STROKE_POINTS, budgetMs / (this.strokePointMs + pointMs));
     return { front: Math.min(MAX_FRONT_POINTS * share, getMost(FRONT_MS)), most: Math.min(MAX_STROKE_POINTS * share, getMost(STROKE_MS)) };
   }

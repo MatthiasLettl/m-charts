@@ -195,6 +195,22 @@ const start = () => {
   images.dispose();
 }
 
+// A frame that was too slow counts for gestures and for views at rest. Only gestures get more points again soon, since they can use images.
+for (const isPreview of [true, false]) {
+  const scene = new MapScene({ columns: slice(total), spec: resolveMapSpec({ layers: [{ id: 'all', type: 'point', yKey: 'lat' }] }) }, { viewport: { center: { x: 0, y: 0 }, zoom: 3 } });
+  scene.resize(800, 600, 1);
+  scene.finishOrders();
+  const countDrawn = (own: boolean) => (scene.getFrame(own).parts as readonly MapPointPart[]).flatMap(({ runs }) => runs.filter((_, index) => index % 2 === 1)).reduce((sum, count) => sum + count, 0);
+  const all = countDrawn(false);
+  countDrawn(isPreview);
+  scene.reducePreview(0.2);
+  const reduced = countDrawn(false);
+  assert.ok(reduced < all / 2 && countDrawn(true) < all / 2);
+  let frames = 0;
+  while (countDrawn(true) < all) assert.ok((frames += 1) < 5_000);
+  assert.ok(countDrawn(false) < reduced * 2);
+}
+
 // An image stays when its rows are only sorted again, and goes as soon as there are other ones.
 {
   const scene = new MapScene({ columns: slice(400_000), spec: resolveMapSpec({ layers: [{ altitudeKey: 'ground', id: 'all', type: 'point', yKey: 'lat' }] }) }, { viewport: { center: { x: 0, y: 0 }, zoom: 3 } });

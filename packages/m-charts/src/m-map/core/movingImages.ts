@@ -85,7 +85,7 @@ export class MovingImages {
   constructor(private readonly backend: MovingImageBackend, private readonly onNeeded: () => void, private readonly onSlow: (share: number) => void) {}
 
   /**
-   * Call it after a frame with marks. Without images for this view, `onSlow` hears which share of them there would
+   * Call it after a frame with marks. Without images for this frame, `onSlow` hears which share of them there would
    * be time for. Some browsers ask for no other frame before the GPU is done, so it is never behind.
    */
   measure(scene: MapScene, isPreview: boolean): void {
@@ -94,16 +94,14 @@ export class MovingImages {
     // Also at the start of a gesture. Some browsers wait for the GPU before the next frame.
     if (startedAt - this.drawnAt > SLOW_FRAME_MS) this.toMeasure = MEASURED_FRAMES;
     this.drawnAt = startedAt;
-    if ((this.isActive && hasImages) || this.toMeasure === 0) return;
+    if (this.toMeasure === 0) return;
     this.toMeasure -= 1;
     void this.backend.waitForGpu().then(() => {
       const at = performance.now();
       const durationMs = at - Math.max(startedAt, this.measuredAt);
       this.measuredAt = at;
-      if (!hasImages) {
-        if (durationMs > SLOW_FRAME_MS) this.onSlow(SLOW_FRAME_MS / durationMs);
-        return;
-      }
+      if ((!hasImages || !isPreview) && durationMs > SLOW_FRAME_MS) this.onSlow(SLOW_FRAME_MS / durationMs);
+      if (!hasImages) return;
       if (isPreview) this.slowFrames = durationMs > SLOW_FRAME_MS ? this.slowFrames + 1 : 0;
       if (this.isActive || (this.slowFrames < SLOW_FRAMES && durationMs <= SLOW_REST_MS)) return;
       this.isActive = true;

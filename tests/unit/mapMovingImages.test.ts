@@ -171,6 +171,11 @@ try {
   await pause(120);
   assert.equal(shares.length, 2);
 
+  // Also on flat ground. Images are only for gestures, so the frame of a new size draws the marks themselves.
+  images.measure(scene, false);
+  await pause(120);
+  assert.equal(shares.length, 3);
+
   // A fast image ends it, such as after zooming in.
   backend.delayMs = 0;
   images.getFrame(scene);
