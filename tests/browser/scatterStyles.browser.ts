@@ -231,7 +231,7 @@ async function comparePictures(): Promise<PictureComparison> {
 
 /** Changes styles while a heat map or bubbles are shown, and compares the points after that with those of a new chart. */
 export async function compareModeChanges(renderer: 'webgl2' | 'webgpu', rows: number) {
-  const { createChart, createView } = createCharts(renderer, rows);
+  const { columns, createChart, createView } = createCharts(renderer, rows);
   const result: Record<string, PictureComparison> = {};
   const [changedView, newView] = [createView(), createView()];
   const changed = await createChart(0, changedView, 'heatmap');
@@ -247,6 +247,19 @@ export async function compareModeChanges(renderer: 'webgl2' | 'webgpu', rows: nu
     removeChart(like);
   }
   removeChart(changed);
+
+  const own = {
+    ...columns, color: Uint32Array.from({ length: rows }, (_, row) => (row * 7 % 0x100_0000) * 256 + 255), colorFormat: 'rgba32' as const,
+    size: Float32Array.from({ length: rows }, (_, row) => 2 + row % 7),
+  };
+  for (const mode of ['heatmap', 'bubble'] as const) {
+    const charts = [await createChart(0, null, mode, own), await createChart(1, null, 'points', own)];
+    await settle();
+    charts[0]!.update({ visualizationMode: 'points' });
+    await settle();
+    result[`own columns after a ${mode}`] = await comparePictures();
+    charts.forEach(removeChart);
+  }
   return result;
 }
 

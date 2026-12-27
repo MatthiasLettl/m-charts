@@ -80,6 +80,7 @@ import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
 import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { ScatterPointStyles } from './pointStyles.js';
+import { hasOwnColors, hasOwnForms } from '../../m-scatter/core/pointStyles.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import type {
   FastScatterWebgpuAggregationBackend,
@@ -146,6 +147,8 @@ interface GpuResources extends ScatterPipelines {
   /** The styles to draw: of the source, or as a client view computes them. */
   styles: ScatterPointStyles;
   sourceStyles: ScatterPointStyles;
+  /** Whether `sourceStyles` are still to come, since heat maps and bubbles do not show them. */
+  lacksStyles: boolean;
   uploadBytes: number;
   workTexture: GPUTexture;
   workView: GPUTextureView;
@@ -536,6 +539,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     packedStyles,
     startPoint,
   }: FastScatterRendererAppendOptions): Promise<void> {
+    if (this.gpu?.lacksStyles === true) await this.addSourceStyles(this.gpu);
     if (this.disposed) return;
     if (this.clientViewEvaluation !== null) {
       throw new TypeError('Streaming append is unavailable while a creation-bound clientView is attached.');
@@ -765,7 +769,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   /** Whether frames are quick enough to draw them all the time while the view moves. */
   private canFollow(): boolean {
     return this.isMoving && performance.now() - this.movedAt < MOVING_INTERVAL_MS && !this.streamingAppendPending &&
-      this.easterEggPlayback === null && normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points' &&
+      this.easterEggPlayback === null && this.showsPoints &&
       this.getExpectedFrameMs() <= MAX_FOLLOWING_FRAME_MS;
   }
 
@@ -776,7 +780,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   /** Renews the cached frame during a gesture that has moved too far away from it. */
   private drawGestureFrame({ overscan, viewport }: CachedFrameSnapshot): void {
-    const isPoints = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
+    const isPoints = this.showsPoints;
     if (
       this.exactFrame !== null || this.inFlightExactFrameCount > 0 || this.streamingAppendPending ||
       (isPoints && this.options.columns.x.length * msPerMark.row * this.options.spec.plots.length > MAX_GESTURE_FRAME_MS) ||
@@ -825,7 +829,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   completeAggregation(): void {
     const { context, gpu } = this;
     if (this.disposed || context === null || gpu === null) return;
-    if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points') return;
+    if (this.showsPoints) return;
     // A hidden chart keeps the cells it showed last.
     if (this.canvasSize.width === 0 || this.canvasSize.height === 0) return;
     const previous = this.aggregation;
@@ -850,7 +854,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       !Number.isInteger(pointIndex) || pointIndex < 0 ||
       pointIndex >= this.options.columns.x.length
     ) return false;
-    if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points') {
+    if (!this.showsPoints) {
       return false;
     }
     if (!clientRowIsActive(this.options.columns.activeMask, pointIndex)) return false;
@@ -1166,6 +1170,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.lifetime.signal,
       // A growing source writes into its buffers, so only complete ones are shared.
       this.rendererOptions.pointCapacity === undefined,
+      this.showsPoints,
     );
     if (this.disposed || version !== this.rebuildVersion) {
       destroyGpuResources(next);
@@ -1176,7 +1181,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.originRun.cancel();
     this.gpu = next;
     this.builtVersion = version;
-    if (this.clientViewEvaluation !== null) {
+    if (this.isViewOutdated) {
       await this.applyClientViewResources();
       if (this.disposed || version !== this.rebuildVersion) return;
     }
@@ -1209,7 +1214,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private async showSample(context: LeasedWebgpuContext, version: number): Promise<void> {
     const { indexedStyle, packedStyles } = this.rendererOptions;
     const { options: { spec } } = this;
-    if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points' || indexedStyle === true || packedStyles !== undefined) return;
+    if (!this.showsPoints || indexedStyle === true || packedStyles !== undefined) return;
     const columns = createScatterSample(this.clientViewEvaluation?.renderColumns ?? this.options.columns, spec.plots.map(({ yKey }) => yKey));
     if (columns === null) return;
     const gpu = await createGpuResources(context, columns, spec, false, undefined, undefined, undefined, true, this.lifetime.signal);
@@ -1252,11 +1257,35 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     destroyGpuResources(gpu);
   }
 
-  /** Whether the GPU still lacks something of the client view that the mode shows. */
+  private get showsPoints(): boolean {
+    return normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
+  }
+
+  /** Whether the GPU still lacks something that the mode shows. */
   private get isViewOutdated(): boolean {
-    const { clientViewEvaluation: evaluation, gpu } = this;
-    return evaluation !== null && gpu !== null && (gpu.clientViewAppliedEvaluation !== evaluation ||
-      (gpu.styledEvaluation !== evaluation && normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points'));
+    const { clientViewEvaluation: evaluation, gpu, showsPoints } = this;
+    return gpu !== null && ((showsPoints && gpu.lacksStyles) || (evaluation !== null &&
+      (gpu.clientViewAppliedEvaluation !== evaluation || (showsPoints && gpu.styledEvaluation !== evaluation))));
+  }
+
+  private async addSourceStyles(gpu: GpuResources): Promise<void> {
+    const { device } = this.context!;
+    const styles = await ScatterPointStyles.fromColumns(
+      device, this.clientViewEvaluation === null ? this.options.columns : this.sourceColumns, gpu.pointCapacity,
+    );
+    if (this.disposed || this.gpu !== gpu || !gpu.lacksStyles) {
+      styles.destroy();
+      return;
+    }
+    if (gpu.styles === gpu.sourceStyles) gpu.styles = styles;
+    gpu.sourceStyles.destroy();
+    gpu.sourceStyles = styles;
+    gpu.lacksStyles = false;
+    gpu.uploadBytes += styles.byteLength;
+    this.totalSourceUploadBytes += styles.byteLength;
+    recreatePlotBindGroups(device, gpu);
+    this.exactRequested = true;
+    this.scheduleDraw();
   }
 
   private applyClientViewResources(): Promise<void> {
@@ -1264,7 +1293,12 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     // Retain only the latest requested projection plus one in-flight upload.
     // Rapid mutations must not queue closures retaining every derived array.
     const task = Promise.resolve().then(async () => {
-      while (!this.disposed && this.clientViewEvaluation !== null && this.isViewOutdated) {
+      while (!this.disposed && this.isViewOutdated) {
+        if (this.showsPoints && this.gpu!.lacksStyles) {
+          await this.addSourceStyles(this.gpu!);
+          continue;
+        }
+        if (this.clientViewEvaluation === null) return;
         // During a brush in a linked chart, each picture is finished before the next one takes the latest rows.
         if (this.exactFrame !== null && this.followsBrush(this.clientViewEvaluation)) {
           await waitForGpuWork(this.context!.device.queue);
@@ -1281,7 +1315,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private followsBrush({ activeMask, renderColumns, sourceStyleMode }: FastScatterClientViewEvaluation): boolean {
     const shown = this.gpu?.clientViewAppliedEvaluation;
     return this.cacheReady && shown != null && isPreviewRowMask(activeMask) &&
-      normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points' &&
+      this.showsPoints &&
       shown.sourceStyleMode === sourceStyleMode && hasSameStyles(shown.renderColumns, renderColumns) &&
       shown.renderColumns.x === renderColumns.x &&
       Object.keys(renderColumns.y).every((key) => shown.renderColumns.y[key] === renderColumns.y[key]);
@@ -1328,7 +1362,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         nextYByKey.set(plot.yKey, await createColumn(values, `y/${plot.yKey}`));
       }
 
-      const showsStyles = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
+      const { showsPoints: showsStyles } = this;
       const styled = gpu.styledEvaluation;
       const reuseStyles = !showsStyles || (styled?.sourceStyleMode === evaluation.sourceStyleMode &&
         hasSameStyles(styled.renderColumns, evaluation.renderColumns));
@@ -1426,7 +1460,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     let selection: SelectionBits | null = getKnownBits(rows, columns, gpu.pointCapacity);
     if (selection !== null) {
       this.selectionRun.cancel();
-    } else if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points') {
+    } else if (this.showsPoints) {
       this.selectionRun.cancel();
       selection = createSelectionBits(
         listRows(rows), x.length, gpu.identitySourceOrder ? undefined : sourceIndex,
@@ -1567,7 +1601,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   /** Moves the origin of columns that are too coarse for this view. Many rows take several frames. */
   private sharpenPositions(device: GPUDevice, gpu: GpuResources): void {
-    if (this.originRun.busy || normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points') return;
+    if (this.originRun.busy || !this.showsPoints) return;
     const canvas = this.canvasSize;
     const { viewport } = this.options;
     const users: ColumnUser[] = [];
@@ -2915,9 +2949,11 @@ async function createGpuResources(
   clientViewEnabled = false,
   signal?: AbortSignal,
   shareColumns = false,
+  showsStyles = true,
 ): Promise<GpuResources> {
   const { device } = context;
   const pointCapacity = normalizePointCapacity(requestedPointCapacity, columns.x.length);
+  const lacksStyles = !showsStyles && !indexedStyle && packedStyles === undefined && (hasOwnColors(columns) || hasOwnForms(columns));
   const yKeys = [...new Set(spec.plots.map((plot) => plot.yKey))];
   const yDomainByKey = new Map<string, FastScatterRange>();
   for (const plot of spec.plots) {
@@ -2949,7 +2985,7 @@ async function createGpuResources(
         ? createIdentityEncodedColumn(device, 'm-scatter-webgpu/x-identity')
         : createColumn(columns.x, 'm-scatter-webgpu/x', dataDomain?.x),
       packedStyles === undefined
-        ? ScatterPointStyles.fromColumns(device, columns, pointCapacity, { isIndexed: indexedStyle })
+        ? ScatterPointStyles.fromColumns(device, lacksStyles ? { ids: [], x: columns.x, y: {} } : columns, pointCapacity, { isIndexed: indexedStyle })
         : ScatterPointStyles.fromPacked(device, packedStyles, columns.x.length, pointCapacity, signal),
       createSourceMapping(columns),
       indexedXMode === 0 ? runInSlices(checkScatterXOrder(columns.x), () => !signal?.aborted) : null,
@@ -3047,6 +3083,7 @@ async function createGpuResources(
     selectedDense: false,
     styles,
     sourceStyles: styles,
+    lacksStyles,
     uploadBytes: columnUploadBytes + styles.byteLength,
     workTexture,
     workView,
