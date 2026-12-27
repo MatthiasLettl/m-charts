@@ -6,6 +6,8 @@ import type { RowWork } from '../../plot-engine/core/rowWork.js';
 
 export type LinkSelectionKind = 'append' | 'replace';
 
+export type LinkSteps = Int16Array | Int32Array;
+
 /** One column cut into steps, so that a dragged range is a run of steps. */
 export interface LinkDimension {
   /** Equal keys mean equal steps for every row. */
@@ -13,7 +15,7 @@ export interface LinkDimension {
   readonly stepCount: number;
   readonly values: ArrayLike<unknown>;
   /** The step of every row, or -1 for a row that no range reaches. */
-  createSteps(): Int16Array | Int32Array;
+  createSteps(): RowWork<LinkSteps>;
 }
 
 export interface LinkGesture {
