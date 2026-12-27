@@ -132,13 +132,16 @@ function* brush(steps: number): Generator<RowMask> {
     axisOrder: ['a', 'b'], color, colorFormat: 'rgba8', ids: { length: count } as unknown as string[], valuesByAxis: { a: column(), b: column() },
   });
   const steps = [createRowGrid(90), createRowGrid(61)].map((grid) => createRowSteps({ max: 80, min: 10 }, grid));
-  for (const styled of [false, true]) {
+  // All cores rather count all rows again than wait for a long list of changed ones.
+  for (const [styled, usesThreads] of [[false, false], [true, false], [true, true]] as const) {
     let followed = 0;
-    const kept = new KeptLineCounts<Int32Array>(() => Infinity);
+    let most = 0;
+    const kept = new KeptLineCounts<Int32Array>(() => usesThreads);
     const take = kept.take.bind(kept);
     kept.take = (request) => {
       const earlier = take(request);
       if (earlier !== null) followed += 1;
+      if (earlier !== null && 'change' in earlier) most = Math.max(most, earlier.change!.count);
       return earlier;
     };
     let from = 0.3;
@@ -170,6 +173,7 @@ function* brush(steps: number): Generator<RowMask> {
       assert.deepEqual(counter.heavy, expected.heavy);
     }
     assert.ok(followed > 8, `${followed} counts have followed the brush`);
+    assert.equal(most * 32 > count, !usesThreads, `${most} rows were listed`);
   }
 }
 
