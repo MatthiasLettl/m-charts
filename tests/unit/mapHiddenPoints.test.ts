@@ -144,3 +144,50 @@ check('two copies of the world', {}, { ...styled, x: places.x.map((x) => (x < 0 
   const frame = scene.getFrame(false);
   assert.deepEqual(cull([createPointView(frame, frame.parts[0] as MapPointPart)!]), [null]);
 }
+
+// Without an order the columns tell which rows show. The longitudes go around the world three times.
+{
+  const total = 2_300_000;
+  const x = new Float32Array(total);
+  const lat = new Float64Array(total);
+  for (let row = 0; row < total; row += 1) {
+    const cluster = row & 7;
+    const spread = row % 1000 === 0 ? 40 : 3;
+    x[row] = (cluster - 3) * 150 + (random() + random() - 1) * spread * 3;
+    lat[row] = row % 5000 === 0 ? (random() < 0.5 ? 90 : -90) : row % 4999 === 0 ? Number.NaN : Math.sin(cluster) * 60 + (random() + random() - 1) * spread;
+  }
+  const activeMask = Uint32Array.from({ length: Math.ceil(total / 32) }, () => Math.floor(random() * 2 ** 32));
+  const checkTable = (name: string, camera: MapCameraState, columns: Partial<MapColumns> = {}, opacity = 0.8): void => {
+    const scene = new MapScene({
+      columns: { ids: [], x, y: { lat }, ...columns }, spec: resolveMapSpec({ layers: [{ id: 'a', opacity, size: 2, type: 'point', yKey: 'lat' }] }),
+    }, camera);
+    scene.resize(width, height, 1);
+    const frame = scene.getFrame(false);
+    const parts = (frame.parts as readonly MapPointPart[]).map((part) => ({ ...part, runs: part.allRuns! }));
+    const views = parts.map((part) => createPointView(frame, part));
+    const all = new Painter(frame, parts[0]!);
+    const { x: placesX, y: placesY } = scene.getLayers()[0]!.order.positions;
+    const look = (parts[0]!.looks as { readonly data: Uint32Array }).data;
+    for (const { copy } of parts) {
+      const painter = Object.assign(new Painter(frame, { ...parts[0]!, copy }), { image: all.image });
+      for (let row = 0; row < total; row += 1) {
+        if (columns.activeMask !== undefined && (columns.activeMask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
+        if (Math.abs(lat[row]!) <= 90) painter.add(placesX[row]!, placesY[row]!, look[0]!, look[1]!);
+      }
+    }
+    for (const hasKernels of [true, false]) {
+      const shown = cull(views, hasKernels);
+      const found = new Float64Array(width * height * 4);
+      shown.forEach((points, index) => {
+        assert.ok(points !== null && points.count < 60_000, `${name}: ${points?.count}`);
+        const painter = Object.assign(new Painter(frame, parts[index]!), { image: found });
+        for (let at = 0; at < points.count * 2; at += 2) painter.add(points.places[at]!, points.places[at + 1]!, points.looks[at]!, points.looks[at + 1]!);
+      });
+      const most = all.image.reduce((max, value, index) => Math.max(max, Math.abs(value - found[index]!)), 0);
+      assert.ok(most <= 0.5 / 255, `${name}: ${most * 255}`);
+    }
+  };
+  checkTable('a table on the world', { viewport: { center: { x: 170, y: 10 }, zoom: 0.2 } });
+  checkTable('a table from the side', { viewport: { bearing: 35, center: { x: 0, y: 5 }, pitch: 60, zoom: 2 } }, { activeMask });
+  checkTable('a cluster of a table', { viewport: { bearing: 80, center: { x: 150, y: 50 }, zoom: 5 } }, {}, 0.3);
+}

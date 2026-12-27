@@ -5,6 +5,7 @@ import { createKernelOrder } from './kernelOrder.js';
 import { canUseKernels, type PositionSource } from './mapKernels.js';
 import type { MapPositions } from './mercator.js';
 import type { PointSource } from './pointCulling.js';
+import type { PointTable } from './tablePoints.js';
 import { createFullMask, encodePositions } from './positions.js';
 import { RowFlags, type RowArea } from './rowFlags.js';
 import {
@@ -73,7 +74,7 @@ export interface DrawnRows {
   readonly rows: Uint32Array;
   /** By area. */
   readonly runs: readonly Runs[];
-  /** Null for a sample. */
+  /** Null for a sample with all rows, and when its rows have no columns. */
   readonly source: PointSource | null;
   /** X and Y by position. */
   readonly values: MapRowValues;
@@ -113,6 +114,8 @@ type RowVisitor = (row: number, x: number, y: number) => void;
  * that needs more than that finishes the order at once.
  */
 export class PointOrder {
+  /** Of the rows that something has looked at. */
+  private longitudes: PointTable['longitudes'] = { max: -Infinity, min: Infinity, rowCount: 0 };
   /** Another object as soon as other rows show. It stays the same when they only get another position. */
   contents: object = {};
   /** Changes when rows get another position in the order, also when it takes the place of a sample. */
@@ -316,7 +319,7 @@ export class PointOrder {
       kept: null,
       rows: this.rows,
       runs,
-      source: { blocks: this.blocks, places: this.places },
+      source: { blocks: this.blocks, places: this.places, table: null },
       values: this.values,
       weight: 2 ** steps,
     };
@@ -675,7 +678,8 @@ export class PointOrder {
     }
     this.version += 1;
     return {
-      allRuns: null, flags: null, isDraft: true, kept: null, rows: picked, runs: [length === 0 ? [] : [0, length]], source: null, weight,
+      allRuns: null, flags: null, isDraft: true, kept: null, rows: picked, runs: [length === 0 ? [] : [0, length]], weight,
+      source: columns === null || weight === 1 ? null : { blocks: this.blocks, places: this.places, table: { ...columns, longitudes: this.longitudes, mask } },
       values: createRowValues(2, length, (start, size, out) => out.set(words32.subarray(start * 2, (start + size) * 2))),
     };
   }

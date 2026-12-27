@@ -125,27 +125,28 @@ export interface KernelResult {
 export interface RowRunner {
   /**
    * Marks the rows from `from` to `to` in `out`, which has a bit for every row
-   * from zero on. `from` has to be a multiple of 32.
+   * from zero on. `from` has to be a multiple of 32. The first one goes to the
+   * word `at`, which is the one of `from` unless given.
    */
-  run(from: number, to: number, out?: Uint32Array): KernelResult;
+  run(from: number, to: number, out?: Uint32Array, at?: number): KernelResult;
 }
 
 /** Null when this browser or this kernel needs the slower way. */
 export function createRowRunner(kernel: RowKernel): RowRunner | null {
   const run = prepare(kernel);
   return run && {
-    run(from, to, out) {
-      const { results, stride } = run(from, to, { output: out && { at: from >>> 5, out, place: 'mask' } });
+    run(from, to, out, at = from >>> 5) {
+      const { results, stride } = run(from, to, { output: out && { at, out, place: 'mask' } });
       let count = 0;
       let markedCount = 0;
       const ranges = Array.from({ length: (stride - 2) / 3 }, () => ({ finiteCount: 0, max: -Infinity, min: Infinity }));
-      for (let at = 0; at < results.length; at += stride) {
-        markedCount += results[at]!;
-        count += results[at + 1]!;
+      for (let block = 0; block < results.length; block += stride) {
+        markedCount += results[block]!;
+        count += results[block + 1]!;
         ranges.forEach((range, index) => {
-          range.min = Math.min(range.min, results[at + 2 + index * 3]!);
-          range.max = Math.max(range.max, results[at + 3 + index * 3]!);
-          range.finiteCount += results[at + 4 + index * 3]!;
+          range.min = Math.min(range.min, results[block + 2 + index * 3]!);
+          range.max = Math.max(range.max, results[block + 3 + index * 3]!);
+          range.finiteCount += results[block + 4 + index * 3]!;
         });
       }
       return { count, markedCount, ranges };

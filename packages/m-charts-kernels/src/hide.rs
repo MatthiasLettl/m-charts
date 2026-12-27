@@ -222,10 +222,11 @@ unsafe fn cover(
     });
 }
 
-/// Whether a mark with a position in these bounds can show.
+/// Whether a mark with a position in these bounds can show. Rows that are far apart come without bounds.
 unsafe fn is_open(view: &View, left: *const u8, bounds: [u32; 4]) -> bool {
-    find_place(view, bounds)
-        .is_some_and(|place| unsafe { is_visible(view, left, place, view.reach) })
+    bounds[2] > bounds[3]
+        || find_place(view, bounds)
+            .is_some_and(|place| unsafe { is_visible(view, left, place, view.reach) })
 }
 
 /// Goes through boxes from the front to the back, and lists the marks that show. `left` has what each pixel needs until

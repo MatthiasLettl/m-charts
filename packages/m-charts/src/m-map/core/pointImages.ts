@@ -1,8 +1,9 @@
 import { COVERAGE_BLOCK_ROWS, getCoverageLevels } from '../../plot-engine/core/coverage.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import { CHUNK_ROWS, createRowValues, RADIUS_STEPS_PER_PX, visitParts, type MapRowValues } from './buffers.js';
-import { cullPoints, type PointView, type ShownPoints } from './pointCulling.js';
+import { cullPoints, type PointView } from './pointCulling.js';
 import type { MapFrame, MapImage, MapPart, MapPointPart } from './scene.js';
+import type { ShownPoints } from './shownPoints.js';
 import { MAP_UNIFORM_BYTES, writeMapUniforms } from './uniforms.js';
 
 /** Marks of the first step. Later ones know which pixels they cover. */
@@ -180,6 +181,11 @@ export class PointImages {
       if (this.work !== work) return;
     }
     const parts = next.value;
+    // Others hide so little of a table that the sample has to stay until there is an order.
+    if (this.found.views.some((view, index) => view !== null && view.table !== null && this.found.points[index] === null)) {
+      this.work = null;
+      return;
+    }
     this.begin(frame, parts);
     const pending: Promise<void>[] = [];
     let endsAt = performance.now() + TASK_MS;

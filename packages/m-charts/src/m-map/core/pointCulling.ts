@@ -1,9 +1,11 @@
 import type { MapCamera } from './camera.js';
 import { BLOCK_ROWS } from './buffers.js';
-import { createHiddenPoints, MAX_BOXES, type HiddenPoints } from './hiddenPoints.js';
+import { createHiddenPoints, MAX_BOXES, type HiddenPoints, type HiddenView } from './hiddenPoints.js';
 import { WORLD_UNITS } from './mercator.js';
 import type { RowFlags } from './rowFlags.js';
+import { FoundPoints, type ShownPoints } from './shownPoints.js';
 import type { Blocks } from './spatialOrder.js';
+import { TablePoints, type PointTable } from './tablePoints.js';
 
 /** Leaving out fewer rows than half of them is not worth it. */
 const MIN_ROWS = 4_000_000;
@@ -19,6 +21,8 @@ export interface PointSource {
   readonly blocks: Blocks;
   /** X and Y by position. */
   readonly places: Uint32Array;
+  /** Instead of the ones above when the rows have no order yet. Then the row is its position. */
+  readonly table: PointTable | null;
 }
 
 /** What to show. Views with the same values show the same points. */
@@ -49,13 +53,6 @@ export interface PointView extends PointSource {
   readonly widthPx: number;
 }
 
-/** The points that show, from the front to the back, with X and Y, and color and style. */
-export interface ShownPoints {
-  readonly count: number;
-  readonly looks: Uint32Array;
-  readonly places: Uint32Array;
-}
-
 /** Pixels that the marks of a view can reach, with smooth edges and sizes that are rounded. */
 const getReach = ({ haloPx, maxRadiusPx, shape, stepPx }: PointView): number =>
   (Math.max(1, maxRadiusPx + stepPx) + haloPx) * (shape === null ? Math.max(...REACHES) : REACHES[shape]!) + 0.5;
@@ -81,7 +78,9 @@ export function* cullPoints(views: readonly (PointView | null)[], budgetMs: numb
   const found = new Map<PointView, ShownPoints | null>();
   let endsAt = performance.now() + budgetMs;
   for (const view of own.reverse()) {
-    const work = new PointCuller(view, hidden, room).run();
+    const hiddenView = createHiddenView(view, room);
+    hidden.setView(hiddenView);
+    const work = (view.table === null ? new PointCuller(view, hidden) : new TablePoints(view, view.table, hidden, hiddenView, hasKernels)).run();
     let next = work.next();
     for (; next.done !== true; next = work.next()) {
       if (performance.now() < endsAt) continue;
@@ -103,22 +102,23 @@ function getMatrix({ camera: { mercator: m, pxPerUnit }, copy, heightPx, widthPx
   ]);
 }
 
+const createHiddenView = (view: PointView, room: number): HiddenView => {
+  const { camera: { near, originX, originY }, haloAlpha, haloPx, opacity, stepPx } = view;
+  return {
+    covers: COVERS, depths: DEPTHS, haloPx, matrix: getMatrix(view, room), near, opacity: haloAlpha ?? opacity, originX, originY, reach: getReach(view), reaches: REACHES, stepPx,
+  };
+};
+
 class PointCuller {
-  private count = 0;
-  private looks = new Uint32Array(1 << 16);
-  private places = new Uint32Array(1 << 16);
+  private readonly found = new FoundPoints();
   private readonly positions = new Uint32Array(BLOCK_ROWS);
 
-  constructor(private readonly view: PointView, private readonly hidden: HiddenPoints, private readonly room: number) {}
+  constructor(private readonly view: PointView, private readonly hidden: HiddenPoints) {}
 
   /** Null when it gave up. */
   * run(): Generator<undefined, ShownPoints | null> {
-    const { hidden, view } = this;
-    const { blocks, camera: { near, originX, originY }, flags, haloAlpha, haloPx, opacity, runs, stepPx } = view;
+    const { found, hidden, view: { blocks, flags, runs } } = this;
     const maxRows = Math.max(MIN_ROWS, runs.reduce((sum, count, index) => sum + (index & 1) * count, 0) * MAX_SHARE);
-    hidden.setView({
-      covers: COVERS, depths: DEPTHS, haloPx, matrix: getMatrix(view, this.room), near, opacity: haloAlpha ?? opacity, originX, originY, reach: getReach(view), reaches: REACHES, stepPx,
-    });
     for (let run = runs.length - 2; run >= 0; run -= 2) {
       const start = runs[run]!;
       const end = start + runs[run + 1]!;
@@ -144,13 +144,13 @@ class PointCuller {
           }
           yield;
         }
-        this.addFound();
-        if (this.count > maxRows) return null;
+        found.add(hidden);
+        if (found.count > maxRows) return null;
         yield;
         to = from;
       }
     }
-    return { count: this.count, looks: this.looks, places: this.places };
+    return found;
   }
 
   /** Reads the rows of a box, and returns how many there are. */
@@ -170,22 +170,6 @@ class PointCuller {
     // An outline has the same color around every mark.
     if (view.haloAlpha !== null) for (let index = 0; index < count; index += 1) looks[index * 2] = 0xffff_ffff;
     return count;
-  }
-
-  private addFound(): void {
-    const { foundCount, foundLooks, foundPlaces } = this.hidden;
-    this.reserve(this.count + foundCount);
-    this.places.set(foundPlaces.subarray(0, foundCount * 2), this.count * 2);
-    this.looks.set(foundLooks.subarray(0, foundCount * 2), this.count * 2);
-    this.count += foundCount;
-  }
-
-  private reserve(count: number): void {
-    if (count * 2 <= this.looks.length) return;
-    const [looks, places] = [new Uint32Array(count * 4), new Uint32Array(count * 4)];
-    looks.set(this.looks);
-    places.set(this.places);
-    [this.looks, this.places] = [looks, places];
   }
 }
 

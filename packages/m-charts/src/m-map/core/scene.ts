@@ -589,19 +589,24 @@ export class MapScene {
     const { layer, order } = state;
     const copies = this.getCopies();
     const drawn = this.getDrawn(state, { ...this.getRoom(state), isAtRest: !isPreview, limit: mask === undefined ? MAX_POINTS : MAX_POINTS / 2, mask });
-    const { allRuns, flags, isDraft, kept, rows, runs, values, weight } = drawn;
+    const { flags, isDraft, kept, rows, runs, values, weight } = drawn;
     if (values.length === 0) return [];
-    if (isDraft || (isPreview && weight > 1)) this.isCoarse = true;
     const [altitudes, looks] = [this.getAltitudes(state, drawn), this.getLooks(state, drawn)];
-    const source = altitudes !== null || drawn.source === null ? null : {
+    const table = drawn.source?.table ?? null;
+    // Styles would change places when the order is ready.
+    const isKnown = drawn.source !== null && altitudes === null && (table === null || state.looks.isUniform);
+    if (isPreview ? isDraft || weight > 1 : isDraft && !isKnown) this.isCoarse = true;
+    const source = !isKnown ? null : {
       ...drawn.source,
       looksKey: 'data' in looks ? `${looks.data[0]! >>> 24} ${looks.data[1]!}` : looks,
       readLooks: (positions: Uint32Array, out: Uint32Array) => {
         if ('data' in looks) for (let index = 0; index < positions.length * 2; index += 1) out[index] = looks.data[index & 1]!;
+        else if (table !== null) state.looks.writePoints(positions, out);
         else this.getLookCache(state, values).read(rows, positions, out, state.looks.writePoints);
       },
       shape: state.looks.commonShape,
     };
+    const allRuns = drawn.allRuns ?? (table !== null && source !== null && !isPreview ? runs : null);
     return copies.flatMap((copy, index) => (runs[index]!.length === 0 && !allRuns?.[index]?.length ? [] : [{
       allRuns: allRuns && allRuns[index]!,
       altitudes,
