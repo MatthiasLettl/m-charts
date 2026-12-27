@@ -12,17 +12,22 @@ export { STROKE_START };
 
 /** Smaller tables need no levels in advance. */
 export const MIN_PREPARED_ROWS = 100_000;
-/** So many rows are done within a frame. */
+/** Work on more rows is never done within a frame. */
 const DIRECT_ROWS = 2_000_000;
 /** The same for the rows next to a view, which do not have to wait for other work. */
 const WINDOW_ROWS = 4_000_000;
-const PREVIEW_WINDOW_ROWS = 1_000_000;
+const MIN_WINDOW_ROWS = 200_000;
 /** To start again takes as long as this many blocks. */
 const WINDOW_GAP = 8;
 /** Time for the strokes of a view before it shows others for now. */
 const DIRECT_MS = 10;
 /** The same when the view moves on before they are ready. */
 const NEXT_MS = 4;
+/** Time to read the rows next to a view, at rest and while it moves. */
+const WINDOW_MS = 10;
+const PREVIEW_WINDOW_MS = 5;
+/** What a row takes there, as far as it is known. */
+let windowRowMs = 1e-5;
 /** The first scale of a view up to the horizon, which finer ones follow near the camera. */
 const HORIZON_POINTS = 300_000;
 /** Rows of one step to find hidden strokes. */
@@ -33,7 +38,7 @@ const HORIZON_ROWS = 1024;
 const MERGED_ROWS = 131_072;
 const MAX_CULLED_ROWS = 12_000_000;
 /** A level with more rows has a sample, since a frame has no time to look at all of them. */
-const MIN_SAMPLED_ROWS = 1_000_000;
+const MIN_SAMPLED_ROWS = 300_000;
 const SAMPLE_WAYS = 150_000;
 /** Strokes for the last views. */
 const MAX_CULLED_LEVELS = 3;
@@ -215,6 +220,8 @@ type LevelSource = PathLevel | readonly PathLevel[] | null;
 export abstract class LevelJob {
   isStarted = false;
   level: PathLevel | null = null;
+  /** How many rows it reads. */
+  abstract readonly rowCount: number;
 
   /** Does a small part of the work. */
   abstract advance(): void;
@@ -235,6 +242,7 @@ export abstract class LevelJob {
 
 /** Reads the whole table at one scale. */
 class ScaleJob extends LevelJob {
+  readonly rowCount: number;
   private readonly last = Uint32Array.of(0, 0, 0, IS_START);
   private place = 0;
   private readonly rows: LevelRows;
@@ -242,14 +250,50 @@ class ScaleJob extends LevelJob {
   constructor(private readonly path: PathLevels, private readonly shift: number, known: PathLevel | null = null) {
     super();
     this.level = known;
+    this.rowCount = path.table.rowCount;
     this.rows = new LevelRows(path.table.order);
   }
 
   advance(): void {
-    const { path, rows, shift } = this;
-    const { rowCount } = path.table;
+    const { path, rowCount, rows, shift } = this;
     this.place = path.trace(rows, this.place, Math.min(rowCount, this.place + KERNEL_ROWS), shift, this.last);
     if (this.place === rowCount) this.level = rows.finish(shift);
+  }
+}
+
+/** The same from a finer level, which has all rows of the coarser ones. */
+class CoarseJob extends LevelJob {
+  readonly rowCount: number;
+  private flags = IS_START;
+  /** Row, X, Y and height. */
+  private last: readonly [number, number, number, number] = [0, 0, 0, 0];
+  private place = 0;
+  private readonly rows = new LevelRows(null);
+
+  constructor(private readonly table: PathTable, private readonly source: PathLevel, private readonly shift: number) {
+    super();
+    this.rowCount = source.count;
+  }
+
+  advance(): void {
+    const { rowCount, rows: out, shift, source: { rows, x, y }, table } = this;
+    const { columns: { altitude, series } } = table;
+    let { flags, last: [lastRow, lastX, lastY, lastZ] } = this;
+    const end = Math.min(rowCount, this.place + KERNEL_ROWS);
+    for (let index = this.place; index < end; index += 1) {
+      const entry = rows[index]!;
+      const isStart = entry >= STROKE_START;
+      const row = isStart ? entry - STROKE_START : entry;
+      const px = x[index]!;
+      const py = y[index]!;
+      const pz = altitude === undefined ? 0 : table.getHeight(row, py);
+      const hasLast = (flags & HAS_ROW) !== 0 && (!isStart || series === undefined || series[row] === series[lastRow]);
+      if (hasLast && (!isStart || (flags & IS_DOT) !== 0) && isSameSquare(px, py, pz, lastX, lastY, lastZ, shift)) continue;
+      out.add(entry, px, py);
+      [lastRow, lastX, lastY, lastZ, flags] = [row, px, py, pz, isStart ? HAS_ROW | IS_DOT : HAS_ROW];
+    }
+    [this.flags, this.last, this.place] = [flags, [lastRow, lastX, lastY, lastZ], end];
+    if (end === rowCount) this.level = out.finish(shift);
   }
 }
 
@@ -275,6 +319,7 @@ interface Kept extends Rows {
  * pixels of the view instead of the number of rows.
  */
 class CullJob extends LevelJob {
+  readonly rowCount: number;
   private count = 0;
   /** Null at the end, since it has a lot of memory. */
   private culler: HiddenStrokes | null;
@@ -303,6 +348,7 @@ class CullJob extends LevelJob {
       // With the row at the end of the last way.
       for (let index = 0; index < runs.length; index += 2) this.runs.push(runs[index]! * BLOCK_ROWS, Math.min(count, runs[index + 1]! * BLOCK_ROWS + 1));
     }
+    this.rowCount = this.runs.reduce((sum, place, index) => sum + (index % 2 === 0 ? -place : place), 0);
   }
 
   advance(): void {
@@ -488,7 +534,7 @@ export class PathLevels {
   private needed: readonly LevelJob[] = [];
   private readonly culled: CullJob[] = [];
   private draft: PathLevel | null = null;
-  private readonly scales = new Map<number, ScaleJob>();
+  private readonly scales = new Map<number, LevelJob>();
   private sizes: readonly number[] | null = null;
   /** The last view at rest, for the one that a zoom needs next. */
   private lastView: PathView | null = null;
@@ -523,7 +569,7 @@ export class PathLevels {
       pixelRatio: lastView.pixelRatio / 4, shift: Math.min(MAX_SHIFT, shift + 4), visible: lastView.area,
     };
     if (roomX >= WORLD_UNITS || this.culled.some((job) => job.level !== null && job.view.only === undefined && coversView(job.view, { ...view, visible: view.area })) ||
-        this.getWindow(view, 0) !== null) {
+        this.findWindow(view, 0) !== null) {
       this.lastView = null;
       return true;
     }
@@ -552,31 +598,31 @@ export class PathLevels {
     if (!table.isReady) return { isReady: false, level: this.getDraft(), view };
     if (table.rowCount < MIN_PREPARED_ROWS) return { isReady: true, level: this.get(shift), view };
     if (!isPreview && only === undefined) this.lastView = view;
+    const known = this.findCulled(view);
+    if (known !== undefined) return this.chooseCulled(view, known);
     const size = this.getSizes()[shift >>> 1]!;
     if (view.detail !== null && size > maxPoints) {
       const levels = this.getHorizon(view);
-      return levels === null ? this.getOther(view) : this.chooseCulled(view, levels, size);
+      return levels === null ? this.getOther(view) : this.chooseCulled(view, this.getCulled(view, levels));
     }
-    let level = this.find(shift) ?? this.getWindow(view, isPreview ? PREVIEW_WINDOW_ROWS : WINDOW_ROWS);
+    let level = this.find(shift) ?? this.getWindow(view, isPreview ? PREVIEW_WINDOW_MS : WINDOW_MS);
     if (level === null && size <= WINDOW_ROWS) {
-      if (!this.run(this.getScale(shift), view, table.rowCount)) return this.getOther(view);
+      if (!this.run(this.getScale(shift), view)) return this.getOther(view);
       level = this.find(shift);
     }
-    if (level === null) return this.chooseCulled(view, null, table.rowCount);
-    const { rowCount } = findRuns(level.blocks, view);
-    return rowCount <= maxPoints ? { isReady: true, level, view } : this.chooseCulled(view, level, rowCount);
+    if (level !== null && findRuns(level.blocks, view).rowCount <= maxPoints) return { isReady: true, level, view };
+    return this.chooseCulled(view, this.getCulled(view, level));
   }
 
-  private chooseCulled(view: PathView, source: LevelSource, rowCount: number): ChosenLevel {
-    const job = this.getCulled(view, source);
-    return this.run(job, view, rowCount) ? { isReady: true, level: job.level!, view: job.view } : this.getOther(view);
+  private chooseCulled(view: PathView, job: CullJob): ChosenLevel {
+    return this.run(job, view) ? { isReady: true, level: job.level!, view: job.view } : this.getOther(view);
   }
 
-  /** Does some work at once. What is left follows in steps, but only for a view at rest. */
-  private run(job: LevelJob, { isPreview }: PathView, rowCount: number): boolean {
-    if (this.isDirect || (isPreview && rowCount <= PREVIEW_WINDOW_ROWS)) job.finish();
-    // Far more rows are never done in time.
-    else if (!isPreview && (rowCount > DIRECT_ROWS || !job.run(job.isStarted ? NEXT_MS : DIRECT_MS))) this.needed = [...this.needed, job];
+  /** Does some work at once. What is left follows in steps when the view is at rest, or in the next frames. */
+  private run(job: LevelJob, { isPreview }: PathView): boolean {
+    if (this.isGrowing) job.finish();
+    else if (job.rowCount <= DIRECT_ROWS) job.run(isPreview || job.isStarted ? NEXT_MS : DIRECT_MS);
+    if (job.level === null && !isPreview) this.needed = [...this.needed, job];
     return job.level !== null;
   }
 
@@ -586,7 +632,7 @@ export class PathLevels {
       .sort((left, right) => Math.abs(left.view.shift - view.shift) - Math.abs(right.view.shift - view.shift));
     if (known.length > 0) return { isReady: false, level: known[0]!.level!, view: known[0]!.view };
     const levels = [...this.scales.values()].flatMap(({ level }) =>
-      (level !== null && level.shift <= view.shift + 2 && findRuns(level.blocks, view).rowCount <= view.maxPoints * 2 ? level : []));
+      (level !== null && level.shift <= view.shift + 2 && findRuns(level.blocks, view).rowCount <= DRAFT_ROWS * 2 ? level : []));
     const level = levels.length === 0 ? this.getDraft() : levels.reduce((left, right) => (left.shift > right.shift ? left : right));
     return { isReady: false, level, view };
   }
@@ -601,23 +647,32 @@ export class PathLevels {
       if (!shifts.includes(own)) shifts.push(own);
     }
     // The coarser ones come from the finest one.
-    const isReady = [...shifts].reverse().every((shift) => this.run(this.getScale(shift), view, this.table.rowCount));
+    const isReady = [...shifts].reverse().every((shift) => this.run(this.getScale(shift), view));
     return isReady ? shifts.map((shift) => this.find(shift)!) : null;
   }
 
   /** The strokes of a view that others do not hide. */
   private getCulled(view: PathView, source: LevelSource): CullJob {
     const { culled } = this;
-    let job = culled.find((known) => (view.only === undefined && known.view.only === undefined && !view.isOnScreen
+    const known = this.findCulled(view);
+    if (known !== undefined) return known;
+    const job = new CullJob(this, view, source);
+    // Work for a view that is gone.
+    const old = culled.findIndex(({ level, view: { only } }) => level === null && (only === undefined) === (view.only === undefined));
+    if (old >= 0) culled.splice(old, 1);
+    if (culled.length === MAX_CULLED_LEVELS) culled.pop();
+    culled.unshift(job);
+    return job;
+  }
+
+  /** The same when the work has started. */
+  private findCulled(view: PathView): CullJob | undefined {
+    const { culled } = this;
+    const job = culled.find((known) => (view.only === undefined && known.view.only === undefined && !view.isOnScreen
       ? known.view.shift === view.shift && known.view.layers === view.layers && known.view.pixelRatio === view.pixelRatio && coversView(known.view, view)
       : isSameView(known.view, view)));
-    if (job === undefined) {
-      job = new CullJob(this, view, source);
-      // Work for a view that is gone.
-      const old = culled.findIndex(({ level, view: { only } }) => level === null && (only === undefined) === (view.only === undefined));
-      if (old >= 0) culled.splice(old, 1);
-      if (culled.length === MAX_CULLED_LEVELS) culled.pop();
-    } else culled.splice(culled.indexOf(job), 1);
+    if (job === undefined) return undefined;
+    culled.splice(culled.indexOf(job), 1);
     culled.unshift(job);
     return job;
   }
@@ -637,7 +692,7 @@ export class PathLevels {
   getScale(shift: number): LevelJob {
     const own = this.getOwnShift(shift);
     let job = this.scales.get(own);
-    if (job === undefined) this.scales.set(own, job = new ScaleJob(this, own, this.derive(own)));
+    if (job === undefined) this.scales.set(own, job = this.derive(own) ?? new ScaleJob(this, own));
     return job;
   }
 
@@ -653,30 +708,9 @@ export class PathLevels {
     return this.sizes ??= estimateSizes(this);
   }
 
-  /** From a finer level, which has all rows of the coarser ones. */
-  private derive(shift: number): PathLevel | null {
+  private derive(shift: number): LevelJob | null {
     const finer = [...this.scales.values()].flatMap(({ level }) => (level !== null && level.shift < shift && level.count <= WINDOW_ROWS ? level : []));
-    return finer.length === 0 ? null : this.coarsen(finer.reduce((left, right) => (left.count < right.count ? left : right)), shift);
-  }
-
-  private coarsen({ count, rows, x, y }: PathLevel, shift: number): PathLevel {
-    const { table } = this;
-    const { columns: { altitude, series } } = table;
-    const out = new LevelRows(null);
-    let [lastX, lastY, lastZ, lastRow, flags] = [0, 0, 0, 0, IS_START];
-    for (let index = 0; index < count; index += 1) {
-      const entry = rows[index]!;
-      const isStart = entry >= STROKE_START;
-      const row = isStart ? entry - STROKE_START : entry;
-      const px = x[index]!;
-      const py = y[index]!;
-      const pz = altitude === undefined ? 0 : table.getHeight(row, py);
-      const hasLast = (flags & HAS_ROW) !== 0 && (!isStart || series === undefined || series[row] === series[lastRow]);
-      if (hasLast && (!isStart || (flags & IS_DOT) !== 0) && isSameSquare(px, py, pz, lastX, lastY, lastZ, shift)) continue;
-      out.add(entry, px, py);
-      [lastX, lastY, lastZ, lastRow, flags] = [px, py, pz, row, isStart ? HAS_ROW | IS_DOT : HAS_ROW];
-    }
-    return out.finish(shift);
+    return finer.length === 0 ? null : new CoarseJob(this.table, finer.reduce((left, right) => (left.count < right.count ? left : right)), shift);
   }
 
   /** Adds the places from `from`, a multiple of 32, to `end`. Returns `end`. */
@@ -691,12 +725,19 @@ export class PathLevels {
     return end;
   }
 
-  /** The rows next to a view. Null when they are too many to read them for one frame. */
-  private getWindow(view: PathView, maxRows: number): PathLevel | null {
-    const { table } = this;
+  /** The rows next to a view in runs. Null when there is no time to read all of them. */
+  private findWindow(view: PathView, budgetMs: number): ReturnType<typeof findRuns> | null {
     if (this.hasBridges) return null;
-    const { rowCount, runs } = findRuns(table.blocks, view);
-    if (rowCount > maxRows) return null;
+    const found = findRuns(this.table.blocks, view);
+    return found.rowCount <= Math.min(WINDOW_ROWS, Math.max(MIN_WINDOW_ROWS, budgetMs / windowRowMs)) ? found : null;
+  }
+
+  private getWindow(view: PathView, budgetMs: number): PathLevel | null {
+    const { table } = this;
+    const found = this.findWindow(view, budgetMs);
+    if (found === null) return null;
+    const { rowCount, runs } = found;
+    const startedAt = performance.now();
     const out = new LevelRows(table.order);
     const block = table.openBlock(rowCount);
     for (let index = 0; index < runs.length; index += 2) {
@@ -705,6 +746,7 @@ export class PathLevels {
       this.trace(out, runs[index]! * BLOCK_ROWS, end, view.shift, Uint32Array.of(0, 0, 0, IS_START), block);
     }
     const level = out.finish(view.shift);
+    if (rowCount >= MIN_WINDOW_ROWS / 4) windowRowMs = (windowRowMs + (performance.now() - startedAt) / rowCount) / 2;
     if (runs.length === 2 && runs[0] === 0 && runs[1]! * BLOCK_ROWS >= table.rowCount) this.scales.set(view.shift, new ScaleJob(this, view.shift, level));
     return level;
   }

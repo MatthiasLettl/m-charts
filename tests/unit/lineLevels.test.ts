@@ -48,6 +48,26 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   }
 }
 
+// The first and the last position of a line are found in steps, and only the bits up to them are read.
+{
+  const count = 1_000_000;
+  const [first, last] = [400_123, 700_456];
+  const bits = new Uint32Array(Math.ceil(count / 32));
+  for (const position of [first, 500_000, last]) bits[position >>> 5]! |= 1 << (position & 31);
+  const reads: (readonly [number, number])[] = [];
+  const levels = new LineLevels(new Float32Array(count), count, null, (start, end) => {
+    reads.push([start, end]);
+    return bits.slice(start / 32, Math.ceil(end / 32));
+  });
+  let steps = 1;
+  for (; !levels.prepareEnds(0, count, -Infinity); steps += 1) assert.ok(reads.length <= steps);
+  assert.ok(steps > 10 && reads.every(([start, end]) => end <= 450_000 || start >= 650_000), `${steps}`);
+  const readCount = reads.length;
+  assert.deepEqual([levels.first(0, count), levels.last(0, count), reads.length], [first, last, readCount]);
+  // A line without any of them.
+  assert.ok(levels.prepareEnds(first + 1, 500_000, Infinity) && levels.first(first + 1, 500_000) === NO_POSITION);
+}
+
 // Rows added at the end give the same index as building it once.
 {
   const y = Float64Array.from({ length: 20_000 }, random);

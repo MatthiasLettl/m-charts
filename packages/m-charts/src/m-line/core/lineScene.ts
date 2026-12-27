@@ -155,6 +155,8 @@ export class LineScene {
   private readonly rowStyles = new Map<'color' | 'opacity' | 'width', RowStyles | undefined>();
   /** Draws only some of the rows. */
   private sample: LineScene | null = null;
+  /** Lines with a known first and last selected row. */
+  private searchedEntries = 0;
   private readonly selectedLevels = new Map<string, LineLevels>();
   private seriesCount: number | null = null;
   /** By the index of the line. */
@@ -666,6 +668,7 @@ export class LineScene {
       if (!current.prepare(area, 0, deadline)) return false;
       if (current === pictures.next) this.showNext(pictures);
     }
+    if (part === 'selection' && !this.contents.has(key) && !this.findSelected(deadline)) return false;
     const content = this.getContent(part, plotId);
     this.extendPictures(key, pictures, content, area);
     for (;;) {
@@ -1118,6 +1121,17 @@ export class LineScene {
     return levels;
   }
 
+  /** Finds the first and the last selected row of every line. Returns false when time is up. */
+  private findSelected(deadline: number): boolean {
+    const { ends, starts } = this.getTable().rows;
+    const entries = this.getEntries();
+    for (; this.searchedEntries < entries.length; this.searchedEntries += 1) {
+      const { series, yKey } = entries[this.searchedEntries]!;
+      if (!this.getSelectedLevels(yKey).prepareEnds(starts[series]!, ends[series]!, deadline)) return false;
+    }
+    return true;
+  }
+
   /** Finds the selected rows that are visible. */
   private createSelectedLevels(yKey: string): LineLevels {
     const { columns, selectedSourceIndices: selected = new Uint32Array(0) } = this.options;
@@ -1168,6 +1182,7 @@ export class LineScene {
   }
 
   private resetSelection(previous?: Rows): void {
+    this.searchedEntries = 0;
     this.selectedLevels.clear();
     const isEmpty = getRowsCount(this.options.selectedSourceIndices) === 0;
     if (isEmpty && getRowsCount(previous) === 0) return;

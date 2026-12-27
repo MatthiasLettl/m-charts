@@ -217,6 +217,7 @@ function paint(scene: MapScene, part: MapStrokePart, series: ArrayLike<number>):
       Reflect.set(scene, 'getPathView', (...parameters: unknown[]) => ({
         ...getPathView.apply(scene, parameters), ...(index === 0 ? { maxPoints: 200_000 } : { detail: null, maxPoints: 1e8 }),
       }));
+      Reflect.set(scene, 'getStrokeRoom', () => ({ front: 200_000, most: 1e8 }));
     });
     const [culled, all] = scenes.map((scene) => {
       scene.finishOrders();
@@ -282,4 +283,32 @@ for (const track of tracks) for (const activeMask of [undefined, mask]) {
     }
   }
   assert.ok(count > 10_000, `${count} rows`);
+}
+
+// A gesture never waits for the strokes of its view. A little work in every frame finds the same ones as a view at rest.
+{
+  const { table } = tracks[0]!;
+  const { x, y } = table.places;
+  const [originX, originY] = [x[1000]!, y[1000]!];
+  const area = { maxX: 3e8, maxY: 3e8, minX: -3e8, minY: -3e8 };
+  const view: PathView = {
+    area, camera: Object.assign(new MapCamera({ viewport: { center: { x: 10, y: 48 }, zoom: 6 } }, 800, 600), { originX, originY }), copies: [0],
+    detail: null, isOnScreen: false, isPreview: true, layers: 4, maxPoints: 20_000, pixelRatio: 1, shift: 0, visible: area,
+  };
+  const now = performance.now.bind(performance);
+  let time = 0;
+  // Every look at the clock takes long, so that a frame has time for one step.
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => (time += 3), writable: true });
+  const moving = new PathLevels(table, undefined, false);
+  let chosen = moving.choose(view);
+  assert.ok(!chosen.isReady && chosen.level.count > 0);
+  let frames = 1;
+  for (; !chosen.isReady && frames < 1000; frames += 1) chosen = moving.choose({ ...view, visible: { ...area, maxX: 3e8 - frames } });
+  assert.ok(chosen.isReady && frames > 5, `${frames} frames`);
+  const resting = new PathLevels(table, undefined, false);
+  while (!resting.choose({ ...view, isPreview: false }).isReady) resting.finish();
+  const { level } = resting.choose({ ...view, isPreview: false });
+  Object.defineProperty(performance, 'now', { configurable: true, value: now, writable: true });
+  assert.ok(level.cover !== null && level.count > 1000, `${level.count}`);
+  assert.deepEqual([chosen.level.rows, chosen.level.x, chosen.level.y, chosen.level.cover!.ranks], [level.rows, level.x, level.y, level.cover.ranks]);
 }

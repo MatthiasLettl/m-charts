@@ -24,6 +24,8 @@ import { getUnitsInRectangle, type UnitArea } from './viewport.js';
 const CURVE_POINTS = 8;
 /** Blocks of a path between two looks at the time. */
 const WORK_BLOCKS = 128;
+/** The same to find the ones that an outline touches. */
+const CLASSIFIED_BLOCKS = 4096;
 /** Cells of a table that are often on the same side of an outline. */
 const CELL_RUN = 32;
 /** An asynchronous selection lets the page work after this time. */
@@ -118,13 +120,13 @@ function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, isAlone: 
   const { table } = state.order;
   if (table !== null && state.ends === undefined && (!state.order.isReady || hasThreads([table.x, table.y]))) {
     yield* visitTable(state, table, test, rows);
-    if (isAlone && state.order.isReady) state.order.setArea({ blocks: findTouchedBlocks(state.order.getBlocks(), test).filter((_, index) => index % 2 === 0), mask: rows });
+    if (isAlone && state.order.isReady) state.order.setArea({ blocks: (yield* findTouchedBlocks(state.order.getBlocks(), test)).filter((_, index) => index % 2 === 0), mask: rows });
     return;
   }
   for (state.order.start(); !state.order.isReady; state.order.advance()) yield;
   const { altitude, ends, order: { length, order, places, version } } = state;
   const points = new PointBatch(test.outline, rows, length);
-  const touched = findTouchedBlocks(state.order.getBlocks(ends), test);
+  const touched = yield* findTouchedBlocks(state.order.getBlocks(ends), test);
   for (let index = 0; index < touched.length; index += 2) {
     if (index % 32 === 30) yield;
     const block = touched[index]!;
@@ -182,7 +184,7 @@ function* visitPath({ altitude }: LayerData, path: PathLevels, test: ShapeTest, 
   while (!table.advance()) yield;
   const { blocks, order, places: { x, y }, rowCount } = table;
   const ways = openTouchedWays(test.grid);
-  yield* visitRuns(findTouchedBlocks(blocks, test), rowCount, (first, end, isInside) => {
+  yield* visitRuns(yield* findTouchedBlocks(blocks, test), rowCount, (first, end, isInside) => {
     const words = Math.ceil((end - first) / 32);
     for (let index = 0; index < words; index += 1) ways.points[index] = table.getActive(first / 32 + index);
     if (!isInside) {
@@ -207,7 +209,7 @@ function* visitBridges(
   for (; job.level === null; job.advance()) yield;
   const { level: { blocks, count, rows: entries, x, y } } = job;
   const getRow = (at: number) => entries[at]! & ~STROKE_START;
-  yield* visitRuns(findTouchedBlocks(blocks, test), count, (first, end) => {
+  yield* visitRuns(yield* findTouchedBlocks(blocks, test), count, (first, end) => {
     const words = Math.ceil((end - first) / 32);
     ways.points.fill(0, 0, words);
     for (let at = first; at < Math.min(end, count - 1); at += 1) if (entries[at + 1]! < STROKE_START) mark(ways.points, at - first);
@@ -260,11 +262,13 @@ function visitBits(words: Uint32Array, count: number, visit: (index: number) => 
 }
 
 /** The blocks that the shape touches, each with its class. */
-function findTouchedBlocks(blocks: Blocks, test: ShapeTest): number[] {
+function* findTouchedBlocks(blocks: Blocks, test: ShapeTest): Generator<undefined, number[]> {
   const found = findBlocks(blocks, test.area, test.originX, test.originY);
   const touched: number[] = [];
+  let work = 0;
   for (let index = 0; index < found.length; index += 2) {
     for (let block = found[index]!; block < found[index + 1]!; block += 1) {
+      if ((work += 1) % CLASSIFIED_BLOCKS === 0) yield;
       const at = block * 4;
       const minX = blocks[at]!;
       const left = (minX - test.originX) | 0;

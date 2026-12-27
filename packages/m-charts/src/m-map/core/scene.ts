@@ -43,9 +43,11 @@ const HIDDEN_OPACITY = 0.02;
 const MAX_FRONT_POINTS = 300_000;
 /** What a frame may spend on them, and on strokes that would leave gaps. */
 const FRONT_MS = 8;
-const STROKE_MS = 24;
-/** About how long a point of a stroke takes without its color. */
+const STROKE_MS = 16;
+/** About how long a point of a stroke takes without its color, until a frame tells. */
 const STROKE_POINT_MS = 1.5e-5;
+/** So many rows that are not in front take as long as a point. */
+const ROWS_PER_POINT = 4;
 const MIN_STROKE_POINTS = 32_768;
 /** Without a GPU a thousand long strokes take about 3 ms, and the page waits for them. The other ones follow in an image. */
 const SOFTWARE_SHARE = 1 / 256;
@@ -261,6 +263,8 @@ export class MapScene {
   private previewPoints = 1_000_000;
   /** Of the strokes that fit into a frame. */
   private strokeShare = 1;
+  /** What a point of them took lately. */
+  private strokePointMs = STROKE_POINT_MS;
   private maxHighlights = MAX_HIGHLIGHTS;
   private maxPoints = MAX_POINTS;
   private minPreviewPoints = MIN_PREVIEW_POINTS;
@@ -760,7 +764,7 @@ export class MapScene {
 
   private getStrokeRoom({ looks: { pointMs } }: LayerState, visible: UnitArea | null): StrokeRoom {
     const share = this.strokeShare * this.getCopyShare(visible);
-    const getMost = (budgetMs: number) => Math.max(MIN_STROKE_POINTS, budgetMs / (STROKE_POINT_MS + pointMs));
+    const getMost = (budgetMs: number) => Math.max(MIN_STROKE_POINTS, budgetMs / (this.strokePointMs + pointMs));
     return { front: Math.min(MAX_FRONT_POINTS * share, getMost(FRONT_MS)), most: Math.min(MAX_STROKE_POINTS * share, getMost(STROKE_MS)) };
   }
 
@@ -810,6 +814,7 @@ export class MapScene {
         chosen.level.count > room.most && containsArea(last.area, last, visible, camera)) {
       return state.image = { ...last, all: getAll(chosen), isReduced: false, level: chosen.level, view: chosen.view };
     }
+    const addsAt = performance.now();
     let all: StrokeImage['all'] = null;
     let isReduced: boolean;
     let weight = 1;
@@ -823,6 +828,7 @@ export class MapScene {
       isReduced = !chosen.isReady || (isPreview && isSample);
       if (!hasAll && chosen.isReady) all = getAll(chosen);
     }
+    if (points.count >= MIN_STROKE_POINTS / 2) this.strokePointMs = (this.strokePointMs + (performance.now() - addsAt) / points.count) / 2;
     looks.paintStrokes(points, path !== undefined, opacity);
     this.isCoarse ||= isReduced;
     const buffer = last?.buffer ?? createMapBuffer(points.words, 0);
@@ -871,7 +877,9 @@ export class MapScene {
     readonly hasAll: boolean; readonly isSample: boolean;
   } {
     const { view: { area, camera: { originX, originY } } } = chosen;
-    const level = chosen.level.cover?.sample ?? chosen.level;
+    const { count: rowCount, cover: whole } = chosen.level;
+    const sample = whole?.sample ?? null;
+    const level = sample !== null && whole!.sizes[0]! + rowCount / ROWS_PER_POINT > most ? sample : chosen.level;
     const { blocks, count, cover } = level;
     const visible = findBlocks(blocks, area, originX, originY);
     let total = 0;
@@ -887,7 +895,7 @@ export class MapScene {
     const thinning = size <= most ? 1 : Math.ceil(size * 2 / most);
     out.clear();
     this.addWays(state, out, level, { layers, mask, pieceUnits, thinning }, visible, { place: 0, run: 0 }, Infinity);
-    const isSample = thinning > 1 || size < (chosen.level.cover?.sizes[0] ?? 0);
+    const isSample = thinning > 1 || size < (whole?.sizes[0] ?? 0);
     return { hasAll: !isSample && size === total && level === chosen.level, isSample };
   }
 
@@ -1004,14 +1012,14 @@ export class MapScene {
 
   /** The same at once, for a frame without a sample of the rows. */
   finishOrders(): void {
-    for (const state of this.getLayers()) {
-      const { order, path } = state;
-      if (path === undefined) order.finish();
-      else {
-        do this.getStrokeImage(state, false);
-        while (!path.isSettled && (path.finish(), true));
-      }
-    }
+    const layers = this.getLayers();
+    for (const { order, path } of layers) if (path === undefined) order.finish();
+    const finishPaths = (choose: () => void) => {
+      for (choose(); !this.areOrdersSettled(); choose()) for (const { path } of layers) path?.finish();
+    };
+    finishPaths(() => { for (const state of layers) if (state.path !== undefined) this.getStrokeImage(state, false); });
+    // Many selected rows of a path have strokes of their own.
+    if (getRowsCount(this.options.selectedRows) > 0) finishPaths(() => { this.getSelection(false); });
   }
 
   /** Prepares the next scale of large paths before a zoom needs it, for a few milliseconds. False when there is nothing left to do. */
