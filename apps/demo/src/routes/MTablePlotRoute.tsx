@@ -8,6 +8,7 @@ import {
 
 import { ClientViewControls, type ClientPipelineAction } from '../components/ClientViewControls.tsx';
 import { FormulaPanel } from '../components/FormulaPanel.tsx';
+import { LastFrameTime } from '../components/LastFrameNumbers.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { MAX_ROWS_WITH_DRIVERS, RIDE_ZONES, type RideRows } from '../data/rideTable.ts';
@@ -21,6 +22,7 @@ import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRendere
 import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, useLargeSizes } from '../state/demoRows.ts';
 import { getRuleId } from '../state/ruleIds.ts';
 import { listRows, narrowRows } from '../state/selectedRows.ts';
+import { createLastFrame } from '../state/lastFrame.ts';
 import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
@@ -83,7 +85,6 @@ const DataPanel = memo(ClientViewControls);
 /** The colors of more rows would need an array that is too large for browsers, for formulas as well. */
 const MAX_COLORED_ROWS = 250_000_000;
 interface Request { readonly isLarge: boolean; readonly isLive: boolean; readonly rows: number }
-interface Drawn { readonly orderMs?: number; readonly renderMs?: number }
 
 const isLiveRequest = (params: URLSearchParams) => readTableDataset(params) === 'live';
 
@@ -140,7 +141,8 @@ export function MTablePlotRoute() {
   const [menu, setMenu] = useState<TableCell | null>(null);
   const [loaded, setLoaded] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
-  const [drawn, setDrawn] = useState<Drawn>({});
+  const [lastFrame] = useState(createLastFrame);
+  const [lastOrder] = useState(createLastFrame);
   const [goTo, setGoTo] = useState('');
   const [isMissing, setIsMissing] = useState(false);
   const [copied, setCopied] = useState<{ count: number; truncated: boolean } | 'failed' | 'hidden' | null>(null);
@@ -250,8 +252,8 @@ export function MTablePlotRoute() {
         const { durationMs, phase } = event;
         noteDrawing(event, 'table');
         if (durationMs === undefined) return;
-        if (phase === 'render') setDrawn((before) => ({ ...before, renderMs: durationMs }));
-        if (phase === 'order') setDrawn((before) => ({ ...before, orderMs: durationMs }));
+        if (phase === 'render') lastFrame.set({ durationMs });
+        if (phase === 'order') lastOrder.set({ durationMs });
       });
       group?.link.connect('table', created, { filters: false });
       setVisibleCount(commands.getLayout().rowCount);
@@ -275,7 +277,7 @@ export function MTablePlotRoute() {
       // Nobody kept the selection of so many rows.
       if (isLarge) setSelectedCount(0);
     };
-  }, [group, isLarge, isLive, rides, rows, t, view]);
+  }, [group, isLarge, isLive, lastFrame, lastOrder, rides, rows, t, view]);
 
   useEffect(() => {
     const bindings = table?.use(createDefaultTableBindings({ gestures: { 'right-click': 'event' }, preset: gestures }));
@@ -577,8 +579,8 @@ export function MTablePlotRoute() {
                       </>
                     )}
                     <div><dt>{t('Row height')}</dt><dd>{`${t.number(rowHeight, { maximumSignificantDigits: 3 })} px`}</dd></div>
-                    <div><dt>{t('Time per frame')}</dt><dd data-testid="table-render-ms">{drawn.renderMs === undefined ? t('pending') : `${t.fixed(drawn.renderMs, 1)} ms`}</dd></div>
-                    <div><dt>{t('Time for the last order')}</dt><dd data-testid="table-order-ms">{drawn.orderMs === undefined ? t('pending') : `${t.fixed(drawn.orderMs, 0)} ms`}</dd></div>
+                    <LastFrameTime frame={lastFrame} label={t('Time per frame')} testId="table-render-ms" />
+                    <LastFrameTime digits={0} frame={lastOrder} label={t('Time for the last order')} testId="table-order-ms" />
                   </dl>
                 </div>
               </details>
