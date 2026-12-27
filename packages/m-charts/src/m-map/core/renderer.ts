@@ -1,4 +1,5 @@
 import type { Rows } from '../../client-data-view/core/rowList.js';
+import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import type { XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
 import type { MapCameraState } from './camera.js';
@@ -78,6 +79,12 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     this.onMetrics = onMetrics;
     this.onRender = onRender;
     this.scene = new MapScene({ ...options, spec: resolveMapSpec(spec) }, camera);
+  }
+
+  /** Without a graphics card frames have fewer marks, and the steps of an image are smaller. */
+  protected useSoftware({ software }: GpuInfo): void {
+    if (software !== true) return;
+    for (const own of [this.scene, this.images, this.moving, this.strokeImages]) own.useSoftware();
   }
 
   /** Whether there is a GPU to draw with. */

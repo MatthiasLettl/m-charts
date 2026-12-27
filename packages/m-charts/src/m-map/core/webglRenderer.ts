@@ -104,6 +104,7 @@ export class MapWebglRenderer extends MapRenderer {
     });
     if (gl === null) throw new Error('WebGL2 is unavailable in this browser.');
     this.gl = gl;
+    this.useSoftware(this.getGpuInfo());
     const startedAt = performance.now();
     this.points = createProgram(gl, ...createPointShaders());
     this.strokes = createProgram(gl, STROKE_VERTEX_SHADER, STROKE_FRAGMENT_SHADER);

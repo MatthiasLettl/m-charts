@@ -39,6 +39,8 @@ const HIDDEN_OPACITY = 0.02;
 /** Rather more points than some strokes that are missing. */
 const ROOM_FOR_ALL = 4;
 const MAX_PREVIEW_STROKE_POINTS = 300_000;
+/** Without a GPU a thousand long strokes take about 10 ms, and the page waits for them. The other ones follow in an image. */
+const SOFTWARE_SHARE = 1 / 512;
 /** Highlights of more rows only cover the visible area, and points then come from the rows of their layer. */
 const MAX_HIGHLIGHTS = 250_000;
 const SELECTION_HALO_CSS_PX = 2;
@@ -241,6 +243,11 @@ export class MapScene {
   /** Points that were too many for the GPU. */
   private previewLimit = Infinity;
   private previewPoints = 1_000_000;
+  /** Of the strokes that fit into a frame. */
+  private strokeShare = 1;
+  private maxHighlights = MAX_HIGHLIGHTS;
+  private maxPoints = MAX_POINTS;
+  private minPreviewPoints = MIN_PREVIEW_POINTS;
   private selectedMask: RowMask | null = null;
   private selection: Highlight | null = null;
   private selectionLevels: readonly (PathLevel | null)[] = [];
@@ -327,10 +334,17 @@ export class MapScene {
     if (start > columns.x.length) throw new RangeError('A stream can only add rows.');
   }
 
+  /** The processor does the work of the GPU. */
+  useSoftware(): void {
+    this.strokeShare = SOFTWARE_SHARE;
+    this.maxHighlights = MAX_HIGHLIGHTS * SOFTWARE_SHARE;
+    this.maxPoints = this.previewPoints = this.minPreviewPoints = MIN_PREVIEW_POINTS / 8;
+  }
+
   /** Draws fewer rows in the next preview, since the GPU is still busy with the last one. */
   reducePreview(): void {
     this.previewLimit = this.previewPoints;
-    this.previewPoints = Math.max(MIN_PREVIEW_POINTS, this.previewPoints * 0.7);
+    this.previewPoints = Math.max(this.minPreviewPoints, this.previewPoints * 0.7);
   }
 
   /** With `room` the view has more space on every side, in CSS pixels, and no hovered row. */
@@ -377,7 +391,7 @@ export class MapScene {
     const parts: MapPart[] = [];
     if (isPreview) {
       // Slow just below the limit, since every frame that exceeds it is late.
-      this.previewPoints = Math.min(MAX_POINTS, this.previewPoints * (this.previewPoints < this.previewLimit * 0.75 ? 1.1 : 1.001));
+      this.previewPoints = Math.min(this.maxPoints, this.previewPoints * (this.previewPoints < this.previewLimit * 0.75 ? 1.1 : 1.001));
     }
     for (const state of this.getLayers()) {
       if (state.layer.type === 'point') parts.push(...this.createPointParts(state, isPreview));
@@ -588,7 +602,7 @@ export class MapScene {
   private createPointParts(state: LayerState, isPreview: boolean, mask?: RowMask): MapPointPart[] {
     const { layer, order } = state;
     const copies = this.getCopies();
-    const drawn = this.getDrawn(state, { ...this.getRoom(state), isAtRest: !isPreview, limit: mask === undefined ? MAX_POINTS : MAX_POINTS / 2, mask });
+    const drawn = this.getDrawn(state, { ...this.getRoom(state), isAtRest: !isPreview, limit: mask === undefined ? this.maxPoints : this.maxPoints / 2, mask });
     const { flags, isDraft, kept, rows, runs, values, weight } = drawn;
     if (values.length === 0) return [];
     const [altitudes, looks] = [this.getAltitudes(state, drawn), this.getLooks(state, drawn)];
@@ -629,11 +643,17 @@ export class MapScene {
     }]));
   }
 
+  /** With the horizon in view, every copy of the world has all marks. Without a GPU they share the ones of a frame. */
+  private getCopyShare(visible: UnitArea | null): number {
+    return visible === null && this.strokeShare < 1 ? 1 / this.getCopies().length : 1;
+  }
+
   private getDrawn(state: LayerState, options: DrawOptions): DrawnRows {
-    const { camera: { originX, originY }, previewPoints } = this;
+    const { camera: { originX, originY } } = this;
     const area = this.getArea(this.getMargin(state));
+    const budget = this.previewPoints * this.getCopyShare(area);
     return state.order.getDrawn(
-      this.getCopies().map((copy) => getCopyArea(area, copy)), originX, originY, options.mask === undefined ? previewPoints : previewPoints / 2, options,
+      this.getCopies().map((copy) => getCopyArea(area, copy)), originX, originY, options.mask === undefined ? budget : budget / 2, options,
     );
   }
 
@@ -656,10 +676,11 @@ export class MapScene {
   /** So that a frame never waits for the looks of many rows that it is the first one to draw. */
   private getRoom(state: LayerState): DrawOptions {
     const { looks } = state;
-    if (looks.isUniform) return {};
+    const { previewPoints } = this;
+    if (looks.isUniform) return { draftRows: previewPoints };
     const getMaxRows = (rowMs: number) => Math.max(MIN_NEW_LOOKS, NEW_LOOKS_MS / rowMs);
     return {
-      draftRows: getMaxRows(looks.rowMs),
+      draftRows: Math.min(getMaxRows(looks.rowMs), previewPoints),
       hasRoom: (values, runs) => {
         const cache = this.getLookCache(state, values);
         return runs.reduce((sum, own) => sum + cache.countMissing(own), 0) <= getMaxRows(cache.rowMs);
@@ -741,7 +762,8 @@ export class MapScene {
     // Room to move around before the next image.
     const area = visible === null ? null : growArea(visible, 0.5);
     const pieceUnits = isGlobe ? getPieceUnits(camera.radiusPx) : Infinity;
-    const limit = isPreview ? MAX_PREVIEW_STROKE_POINTS : MAX_STROKE_POINTS;
+    // Only paths have an image with the rest.
+    const limit = isPreview ? MAX_PREVIEW_STROKE_POINTS * this.strokeShare : MAX_STROKE_POINTS;
     const chosen = path?.choose(view!);
     // Still the same sample.
     if (chosen?.isReady === false && last !== null && last.level === chosen.level && last.key === key && last.looks === looks &&
@@ -792,7 +814,7 @@ export class MapScene {
       isOnScreen: visible === null || low !== 0 || high !== 0,
       isPreview,
       layers: Math.min(MAX_LAYERS, Math.max(MIN_LAYERS, layers)),
-      maxPoints: isPreview ? MAX_PREVIEW_STROKE_POINTS : MAX_STROKE_POINTS,
+      maxPoints: (isPreview ? MAX_PREVIEW_STROKE_POINTS : MAX_STROKE_POINTS) * this.strokeShare * this.getCopyShare(visible),
       ...(only && { only }),
       pixelRatio,
       shift: this.getShift(),
@@ -879,7 +901,7 @@ export class MapScene {
   }
 
   /** All strokes of a level in parts with a number of points, from back to front. The next part uses the same memory. */
-  private* createWays(state: LayerState, chosen: ChosenLevel, pieceUnits: number, getMaxPoints: () => number): Generator<MapStrokePart, void> {
+  private* createWays(state: LayerState, chosen: ChosenLevel, pieceUnits: number, getMaxPoints: () => number, mask?: RowMask): Generator<MapStrokePart, void> {
     const { level: { blocks }, view: { area, camera: { originX, originY } } } = chosen;
     const { opacityScale: opacity = 1 } = this.options;
     const points = new StrokePoints();
@@ -888,7 +910,7 @@ export class MapScene {
     let next: WayPlace | null = { place: 0, run: 0 };
     while (next !== null) {
       points.clear();
-      next = this.addWays(state, points, chosen, { layers: NO_WAY, pieceUnits, thinning: 1 }, visible, next, getMaxPoints());
+      next = this.addWays(state, points, chosen, { layers: NO_WAY, mask, pieceUnits, thinning: 1 }, visible, next, getMaxPoints());
       if (points.count === 0) continue;
       state.looks.paintStrokes(points, true);
       buffer.data = points.words;
@@ -1048,7 +1070,7 @@ export class MapScene {
     const count = getRowsCount(this.options.selectedRows);
     if (count === 0) return [];
     const parts = this.addCopies(this.getSelection(isPreview).parts);
-    if (count <= MAX_HIGHLIGHTS) return parts;
+    if (count <= this.maxHighlights) return parts;
     const mask = this.getSelectedMask();
     return this.getLayers().flatMap((state) => {
       if (state.layer.type !== 'point' || !state.order.isReady) return parts.filter(({ layerId }) => layerId === state.layer.id);
@@ -1060,7 +1082,7 @@ export class MapScene {
   private getSelection(isPreview: boolean): Highlight {
     const { camera } = this;
     const last = this.selection;
-    const isLarge = getRowsCount(this.options.selectedRows) > MAX_HIGHLIGHTS;
+    const isLarge = getRowsCount(this.options.selectedRows) > this.maxHighlights;
     const scaleKey = this.getScaleKey(isLarge);
     // Paths have the same strokes as in the layer.
     const levels = isLarge ? this.getLayers().map(({ image }) => image?.level ?? null) : [];
@@ -1094,8 +1116,9 @@ export class MapScene {
         const points = new StrokePoints();
         const chosen = path.choose(this.getPathView(state, this.getArea(this.getMargin(state)), false, mask));
         if (!chosen.isReady) this.selectionScale = '';
-        this.addPaths(state, points, chosen, pieceUnits, mask);
-        return this.createStrokeHighlight(state, points, halo, SELECTION_HALO_CSS_PX);
+        const { hasAll } = this.addPaths(state, points, chosen, pieceUnits, mask);
+        const all: StrokeImage['all'] = hasAll || !chosen.isReady ? null : (getMaxPoints) => this.createWays(state, chosen, pieceUnits, getMaxPoints, mask);
+        return this.createStrokeHighlight(state, points, halo, SELECTION_HALO_CSS_PX).map((part) => ({ ...part, all }));
       }
       const rows: number[] = [];
       const { isDraft, rows: drawn, runs: [runs = []] } = order.getDrawn([area], camera.originX, camera.originY, Infinity, { ends });
@@ -1202,7 +1225,7 @@ export class MapScene {
     return [{ ...part, haloColor, haloPx, opacity: 1 }, part];
   }
 
-  private createStrokeHighlight(state: LayerState, points: StrokePoints, haloColor: HaloColor, haloPx: number): MapPart[] {
+  private createStrokeHighlight(state: LayerState, points: StrokePoints, haloColor: HaloColor, haloPx: number): MapStrokePart[] {
     if (points.count === 0) return [];
     state.looks.paintStrokes(points, state.path !== undefined);
     const part = this.createStrokePart(state, createMapBuffer(points.words, points.count * STROKE_WORDS), points.count, 1, points.maxWay);

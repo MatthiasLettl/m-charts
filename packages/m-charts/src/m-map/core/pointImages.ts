@@ -13,6 +13,8 @@ const MIN_FIRST_ROWS = 16_384;
 const FIRST_LAYERS = 4;
 const START_STEP_ROWS = 1_048_576;
 const MIN_STEP_ROWS = 65_536;
+/** Without a GPU. The next frame has to wait for the steps before it. */
+const SOFTWARE_STEP_ROWS = 8_192;
 const MAX_STEP_ROWS = 8_388_608;
 /** The GPU works on a step for about this long, so that a gesture never has to wait for long. */
 const STEP_MS = 8;
@@ -97,6 +99,7 @@ export class PointImages {
   /** Steps that the GPU finished at about the same time, and the limit before them. */
   private found: Found = { points: [], views: [] };
   private finished = { at: 0, count: 0, rows: 0, startedAt: 0, stepRows: START_STEP_ROWS };
+  private minStepRows = MIN_STEP_ROWS;
   private stepRows = START_STEP_ROWS;
   private work: Work | null = null;
 
@@ -104,6 +107,11 @@ export class PointImages {
 
   get isWorking(): boolean {
     return this.work !== null;
+  }
+
+  /** The processor does the work of the GPU. */
+  useSoftware(): void {
+    this.minStepRows = this.stepRows = SOFTWARE_STEP_ROWS;
   }
 
   /** Replaces samples with images of all rows, as far as they are ready. `isComplete` draws the missing ones at once. */
@@ -259,7 +267,7 @@ export class PointImages {
     const durationMs = (at - finished.startedAt) / this.finished.count;
     const rowsPerStep = this.finished.rows / this.finished.count;
     if (durationMs > STEP_MS * 1.5) {
-      this.stepRows = Math.max(MIN_STEP_ROWS, Math.min(finished.stepRows, rowsPerStep) * Math.max(0.25, STEP_MS / durationMs));
+      this.stepRows = Math.max(this.minStepRows, Math.min(finished.stepRows, rowsPerStep) * Math.max(0.25, STEP_MS / durationMs));
     } else if (durationMs < STEP_MS && rowsPerStep > finished.stepRows / 2) {
       this.stepRows = Math.min(MAX_STEP_ROWS, finished.stepRows * 2);
     } else {

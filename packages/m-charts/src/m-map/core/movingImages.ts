@@ -124,6 +124,11 @@ export class MovingImages {
     if (this.front === null || !isSameView(this.front.camera, scene.camera)) this.start(scene, false);
   }
 
+  /** The processor does the work of the GPU. */
+  useSoftware(): void {
+    for (const kind of ['point', 'stroke'] as const) this.stepCounts[kind] = STEP_LIMITS[kind].min;
+  }
+
   /** Forgets the images, since the marks changed. */
   reset(): void {
     this.work = null;

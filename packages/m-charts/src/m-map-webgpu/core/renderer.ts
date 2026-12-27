@@ -484,6 +484,7 @@ export class MapWebgpuRenderer extends MapRenderer {
     this.context = context;
     this.gpuTimer = new WebgpuTimestampProfiler(context.device, context.timestampQuerySupported);
     this.gpu = createResources(context.device);
+    this.useSoftware(readWebgpuGpuInfo(context.adapter));
     this.emitMetrics({
       durationMs: performance.now() - startedAt, gpuTimerSupported: context.timestampQuerySupported, phase: 'init',
     });
