@@ -331,6 +331,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private aggregationBackend: 'typescript' | 'external' = 'typescript';
   private readonly aggregationProvider = new ScatterAggregationProvider();
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
+  private readonly previewRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<object>();
   private readonly styleRun = new WorkRun<object>();
   /** Heat maps and bubbles do not show the styles of the rows, so these wait for the points. */
@@ -628,7 +629,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
         this.aggregateBuffersDirty = true;
       }
       if (heatmapPaletteChanged || pointSizeScaleChanged || themeChanged) this.aggregateColorsDirty = true;
-      if (columnsChanged || specChanged || visualizationModeChanged || aggregationChanged) this.aggregationRun.cancel();
+      if (columnsChanged || specChanged || visualizationModeChanged || aggregationChanged) {
+        this.aggregationRun.cancel();
+        this.previewRun.cancel();
+      }
       const isOtherPicture = (columnsChanged && !reuseCoordinates) || specChanged || focusedPlotChanged || navigatorChanged ||
         renderingModeChanged || overviewModeChanged || visualizationModeChanged || heatmapBinSizeChanged || aggregationChanged;
       if (
@@ -895,6 +899,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
     this.disposed = true;
     this.aggregationRun.cancel();
+    this.previewRun.cancel();
     this.originRun.cancel();
     this.styleRun.cancel();
     this.selectionRun.cancel();
@@ -2048,9 +2053,12 @@ export class FastScatterWebglRenderer implements FastScatterController {
       else if (!isShown) {
         const preview = createBubblePreview(this.options.columns, request);
         if (preview !== null) {
-          this.showAggregation(renderPlan, displayMode, preview);
-          // Nothing but the picture knows about the preview.
-          this.lastAggregation = null;
+          this.previewRun.start(preview, (bubbles) => {
+            this.showAggregation(this.createRenderPlan(), displayMode, bubbles);
+            // Nothing but the picture knows about the preview.
+            this.lastAggregation = null;
+            this.scheduleDraw();
+          }, 0);
         }
       }
     } else if (complete && this.aggregationRun.busy) {
@@ -2065,6 +2073,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private showAggregation(
     renderPlan: FastScatterSubplotRenderPlan, displayMode: 'bubble' | 'heatmap', aggregation: FastScatterAggregationSet | null,
   ): void {
+    this.previewRun.cancel();
     if (aggregation?.kind !== 'heatmap') this.showHeatmaps([]);
     this.hasNewBubbles = aggregation?.kind === 'bubble';
     // An image in work uses the last ones.

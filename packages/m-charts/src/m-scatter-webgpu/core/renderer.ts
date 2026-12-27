@@ -367,6 +367,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private readonly aggregationBackendPreference: FastScatterWebgpuAggregationBackend;
   private readonly aggregationProvider = new ScatterAggregationProvider();
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
+  private readonly previewRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<ReadonlyMap<ColumnMove, EncodedColumn>>();
   private readonly selectionRun = new WorkRun<SelectionBits>();
   private animationFrame = 0;
@@ -527,12 +528,16 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           options.visualizationMode ?? previous.visualizationMode,
         ) === 'heatmap');
     this.options = extendWithRows(previous, options);
+    if (this.clientViewEvaluation === null) this.sourceColumns = this.options.columns;
     this.rendererOptions.canvas.dataset.renderer =
       `webgpu-${normalizeFastScatterVisualizationMode(this.options.visualizationMode)}`;
 
     if (selectionChanged) this.aggregationProvider.forgetSelection();
     if (aggregateDataChanged) this.aggregateDirty = true;
-    if (countsObsolete) this.aggregationRun.cancel();
+    if (countsObsolete) {
+      this.aggregationRun.cancel();
+      this.previewRun.cancel();
+    }
     // Counts read the columns as they are.
     if (!this.showsPoints) this.originRun.cancel();
     if (aggregateVisualChanged) this.aggregateVisualDirty = true;
@@ -2374,10 +2379,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       else if (this.shownRects === null) {
         const preview = createBubblePreview(this.options.columns, request);
         if (preview !== null) {
-          this.showAggregation(device, gpu, mode, plotRects, preview);
-          // Nothing but the picture knows about the preview.
-          this.aggregation = null;
-          this.showsPreview = true;
+          this.previewRun.start(preview, (bubbles) => {
+            if (this.disposed || this.gpu !== gpu) return;
+            this.showAggregation(device, gpu, mode, plotRects, bubbles);
+            // Nothing but the picture knows about the preview.
+            this.aggregation = null;
+            this.showsPreview = true;
+            this.exactRequested = true;
+            this.scheduleDraw();
+          }, 0);
         }
       }
     } else if (complete && isBusy) {
@@ -2393,6 +2403,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     plotRects: readonly FastScatterPlotRect[], aggregation: FastScatterAggregationSet | null,
   ): void {
     const rebuildStartedAt = performance.now();
+    this.previewRun.cancel();
     // A frame in work still needs the buffers that go now.
     this.cancelExactFrame();
     const previous = this.aggregatePlots;
@@ -2537,6 +2548,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   private deleteAggregateResources(): void {
     this.aggregationRun.cancel();
+    this.previewRun.cancel();
     this.deleteAggregatePlotResources();
     this.aggregation = null;
     this.aggregatedMode = null;

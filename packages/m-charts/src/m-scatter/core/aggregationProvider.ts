@@ -7,7 +7,9 @@ import { getBubbleSource, prepareBubbleInstances } from './bubbleLayer.js';
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from './bubbles.js';
 import type { CountedHeatmapRows, HeatmapCounter } from './heatmap.js';
 import { SelectedRows, type SelectionBits } from './selectionBits.js';
-import type { FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns } from './types.js';
+import type {
+  FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterBubbleAggregationSet, FastScatterPointColumns,
+} from './types.js';
 
 /** What the graphics card can do for the counts. */
 export interface ScatterAggregationHelp extends BubbleHelp {
@@ -75,9 +77,16 @@ function* countBubbles(
   columns: FastScatterPointColumns, request: Extract<FastScatterAggregationRequest, { mode: 'bubble' }>, cache: BubbleCache, help?: BubbleHelp,
 ): RowWork<FastScatterAggregationSet> {
   const aggregation = yield* countBubbleAggregation(columns, request, MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, cache, help);
-  for (const [index, subplot] of aggregation.subplots.entries()) {
+  yield* prepareBubbles(aggregation, request);
+  return aggregation;
+}
+
+/** Writes what a renderer needs to draw them. */
+export function* prepareBubbles(
+  { subplots }: FastScatterBubbleAggregationSet, request: Extract<FastScatterAggregationRequest, { mode: 'bubble' }>,
+): RowWork<void> {
+  for (const [index, subplot] of subplots.entries()) {
     const { yRange } = request.subplots[index] ?? { yRange: request.xRange };
     yield* prepareBubbleInstances(getBubbleSource(subplot, request.xRange, yRange));
   }
-  return aggregation;
 }
