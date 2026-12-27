@@ -280,14 +280,18 @@ class PointBudget {
   min = MIN_PREVIEW_POINTS;
   points = START_PREVIEW_POINTS;
   /** Points that were too many for the GPU. */
-  private limit = Infinity;
+  limit = Infinity;
   /** Frames since the last one that was too slow. */
   private steadyFrames = 0;
+
+  get isFarFromLimit(): boolean {
+    return this.points < this.limit * 0.75;
+  }
 
   /** Slow just below the limit, since every frame that exceeds it is late. After some time without one, there is room for more. */
   grow(max: number): void {
     this.steadyFrames += 1;
-    const growth = this.points < this.limit * 0.75 ? 1.1 : Math.min(1.1, 1.0005 + this.steadyFrames ** 2 * 5e-8);
+    const growth = this.isFarFromLimit ? 1.1 : Math.min(1.1, 1.0005 + this.steadyFrames ** 2 * 5e-8);
     this.points = Math.min(max, this.points * growth);
   }
 
@@ -429,6 +433,11 @@ export class MapScene {
     for (const own of [previewBudget, restBudget]) own.points = Math.min(own.points, budget.points);
   }
 
+  /** Whether the next frame can have clearly more points than the last one. */
+  get isGrowing(): boolean {
+    return this.budget === this.previewBudget && this.budget.points < this.maxPoints && this.budget.isFarFromLimit;
+  }
+
   getFrame(isPreview: boolean): MapFrame & { readonly parts: readonly MapPart[] } {
     this.budget = isPreview ? this.previewBudget : this.restBudget;
     return this.createFrame(isPreview, true);
@@ -438,6 +447,8 @@ export class MapScene {
   getImageFrame(isPreview: boolean, room: number): MapFrame & { readonly parts: readonly MapPart[] } {
     const { budget, camera } = this;
     [this.budget, this.camera, this.maxDirectPoints] = [this.previewBudget, camera.withRoom(room), this.maxPoints];
+    // It has more time than one frame.
+    this.budget.limit = Infinity;
     try {
       return this.createFrame(isPreview, false);
     } finally {

@@ -7,8 +7,9 @@ const SLOW_FRAME_MS = 20;
 const SLOW_REST_MS = 60;
 /** Below this time a whole image is as good as drawing directly. */
 const FAST_IMAGE_MS = 14;
+/** So many times the duration of `SLOW_FRAME_MS` within a few frames, and images are better. */
 const SLOW_FRAMES = 3;
-/** Frames to measure after a late one. */
+/** Frames to measure after a late one, or after one with more marks than before. */
 const MEASURED_FRAMES = 8;
 /** Space around the view that a gesture can reveal, as a share of its shorter side. */
 const ROOM = 0.15;
@@ -73,6 +74,8 @@ export class MovingImages {
   private front: MovedImage | null = null;
   private isActive = false;
   private measuredAt = 0;
+  /** When `onSlow` was called. */
+  private reducedAt = 0;
   /** How long the page waits to hear about the end of a step, besides the time of the step itself. */
   private reportMs = 0;
   private releaseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -85,14 +88,14 @@ export class MovingImages {
   constructor(private readonly backend: MovingImageBackend, private readonly onNeeded: () => void, private readonly onSlow: (share: number) => void) {}
 
   /**
-   * Call it after a frame with marks. Without images for this frame, `onSlow` hears which share of them there would
-   * be time for. Some browsers ask for no other frame before the GPU is done, so it is never behind.
+   * Call it after a frame that has drawn its marks itself. `onSlow` hears which share of them there would be time for.
+   * Some browsers ask for no other frame before the GPU is done, so it is never behind.
    */
   measure(scene: MapScene, isPreview: boolean): void {
     const hasImages = canMove(scene);
     const startedAt = performance.now();
     // Also at the start of a gesture. Some browsers wait for the GPU before the next frame.
-    if (startedAt - this.drawnAt > SLOW_FRAME_MS) this.toMeasure = MEASURED_FRAMES;
+    if (scene.isGrowing || startedAt - this.drawnAt > SLOW_FRAME_MS) this.toMeasure = MEASURED_FRAMES;
     this.drawnAt = startedAt;
     if (this.toMeasure === 0) return;
     this.toMeasure -= 1;
@@ -100,9 +103,14 @@ export class MovingImages {
       const at = performance.now();
       const durationMs = at - Math.max(startedAt, this.measuredAt);
       this.measuredAt = at;
-      if ((!hasImages || !isPreview) && durationMs > SLOW_FRAME_MS) this.onSlow(SLOW_FRAME_MS / durationMs);
+      const isSlow = durationMs > SLOW_FRAME_MS;
+      // The frames that are already on their way still have as many marks.
+      if (isSlow && startedAt >= this.reducedAt) {
+        this.reducedAt = at;
+        this.onSlow(SLOW_FRAME_MS / durationMs);
+      }
       if (!hasImages) return;
-      if (isPreview) this.slowFrames = durationMs > SLOW_FRAME_MS ? this.slowFrames + 1 : 0;
+      if (isPreview) this.slowFrames = isSlow ? this.slowFrames + durationMs / SLOW_FRAME_MS : Math.max(0, this.slowFrames - 1);
       if (this.isActive || (this.slowFrames < SLOW_FRAMES && durationMs <= SLOW_REST_MS)) return;
       this.isActive = true;
       this.onNeeded();
