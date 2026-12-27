@@ -39,6 +39,9 @@ let numbers = NONE;
 let isMeasuring = false;
 let action: Step | null = null;
 let move: Step | null = null;
+/** The last action, until a histogram has counted for it. Before that, it draws its old bars once more. */
+let counting: Step | null = null;
+let hasCounted = false;
 let isAwaitingFrame = false;
 /** When the page could last react. */
 let lastFree = 0;
@@ -56,7 +59,7 @@ const isOver = ({ at, blockedMs }: Step, now: number) => now - at > MOVE_MS + bl
 
 /** The next picture answers this, for changes that come from no input, such as the steps of an animation. */
 export function beginStep(at = performance.now()) {
-  if (isMeasuring) action = { at, blockedMs: 0 };
+  if (isMeasuring) counting = action = { at, blockedMs: 0 };
 }
 
 /** A chart drew. Several charts on one page need a name each. */
@@ -64,13 +67,18 @@ export function noteDrawing(drawing: Drawing, chart?: string) {
   if (!isMeasuring) return;
   const event = 'phase' in drawing ? drawing : { durationMs: drawing.rendererRedrawMs ?? undefined, phase: drawing.rendererRedrawMs == null ? '' : 'render' };
   meter.metrics(event, chart);
-  if (!isNewPicture(event) || isAwaitingFrame) return;
+  if (event.phase === 'aggregation') hasCounted = true;
+  if (!isNewPicture(event)) return;
   const now = performance.now();
   if (move !== null && isOver(move, now)) move = null;
   if (action !== null && now - action.at > ACTION_MS) action = null;
+  if (counting !== null && now - counting.at > ACTION_MS) counting = null;
+  const counted = hasCounted ? counting : null;
+  if (hasCounted) counting = null;
+  hasCounted = false;
   // The end of a drag starts a step of its own, and the moves before it have led to no picture.
-  const step = action !== null && action.at >= (move?.at ?? 0) ? action : move;
-  if (step === null) return;
+  const step = counted ?? (action !== null && action.at >= (move?.at ?? 0) ? action : move);
+  if (step === null || isAwaitingFrame) return;
   if (step === action) action = null;
   move = null;
   isAwaitingFrame = true;
@@ -87,9 +95,12 @@ export function startLiveNumbers(): () => void {
   const events = new AbortController();
   const options = { capture: true, passive: true, signal: events.signal };
   for (const type of ACTIONS) window.addEventListener(type, ({ timeStamp }) => beginStep(timeStamp), options);
+  // Bars that change during a drag are no answer to the action before.
+  window.addEventListener('pointerdown', () => { counting = null; }, options);
   for (const type of MOVES) {
     window.addEventListener(type, ({ timeStamp }) => {
       if (move === null || isOver(move, timeStamp)) move = { at: timeStamp, blockedMs: 0 };
+      if (type === 'wheel') counting = move;
     }, options);
   }
   // A page that can react answers this chain every few milliseconds.
@@ -98,7 +109,7 @@ export function startLiveNumbers(): () => void {
   let timer = 0;
   port1.onmessage = () => {
     const now = performance.now();
-    for (const step of [action, move]) if (step !== null) step.blockedMs = Math.max(step.blockedMs, now - lastFree);
+    for (const step of [action, move, counting]) if (step !== null) step.blockedMs = Math.max(step.blockedMs, now - lastFree);
     lastFree = now;
     timer = window.setTimeout(() => port2.postMessage(null));
   };
@@ -115,7 +126,7 @@ export function startLiveNumbers(): () => void {
     clearTimeout(timer);
     port1.close();
     meter.reset();
-    [action, move, numbers] = [null, null, NONE];
+    [action, move, counting, numbers] = [null, null, null, NONE];
   };
 }
 
