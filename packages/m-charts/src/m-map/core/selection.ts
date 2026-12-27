@@ -1,7 +1,7 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { createRowRunner, KERNEL_ROWS, type RowRunner } from '../../plot-engine/core/rowKernels.js';
 import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
-import { yieldToPage } from '../../plot-engine/core/rowWork.js';
+import { createFramePace } from '../../plot-engine/core/rowWork.js';
 import {
   classifyPolygonCell, createOutlineTest, createPolygonGrid, createPolygonOutline, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE,
   POLYGON_CELL_OUTSIDE, type PolygonGrid,
@@ -27,7 +27,7 @@ const WORK_BLOCKS = 128;
 /** Cells of a table that are often on the same side of an outline. */
 const CELL_RUN = 32;
 /** An asynchronous selection lets the page work after this time. */
-const SLICE_MS = 8;
+const SLICE_MS = 5;
 
 interface Point {
   readonly x: number;
@@ -87,12 +87,13 @@ export async function selectMapRowsAsync(
   scene: MapScene, columns: MapColumns, shape: MapSelectionShape, isCurrent: () => boolean, camera = scene.camera,
 ): Promise<RowMask | null> {
   const steps = visitRows(scene, columns, shape, camera);
+  const yieldToFrame = createFramePace();
   let deadline = performance.now() + SLICE_MS;
   for (;;) {
     const { done, value } = steps.next();
     if (done === true) return value;
     if (performance.now() < deadline) continue;
-    await yieldToPage();
+    await yieldToFrame();
     if (!isCurrent()) return null;
     deadline = performance.now() + SLICE_MS;
   }

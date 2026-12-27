@@ -5,7 +5,7 @@ import { NO_WAY, SKIPPED, type HiddenStrokes } from './hiddenStrokes.js';
 import { isPolar, WORLD_UNITS } from './mercator.js';
 import { HAS_ROW, IS_DOT, IS_START, isSameSquare, STROKE_START, type PathBlock } from './pathBlock.js';
 import type { PathTable } from './pathTable.js';
-import { findBlocks, hasPosition, pickInGroup, type Blocks } from './spatialOrder.js';
+import { findBlocks, hasPosition, isInSample, pickInGroup, type Blocks } from './spatialOrder.js';
 import { coversView, createCuller, isSameView, type PathView } from './strokeCulling.js';
 
 export { STROKE_START };
@@ -30,8 +30,11 @@ const CULL_ROWS = 8192;
 /** The same for the coarsest level of a view up to the horizon, which finer ones follow. */
 const HORIZON_ROWS = 1024;
 /** The same to put the rows together that stay. */
-const MERGED_ROWS = 262_144;
+const MERGED_ROWS = 131_072;
 const MAX_CULLED_ROWS = 12_000_000;
+/** A level with more rows has a sample, since a frame has no time to look at all of them. */
+const MIN_SAMPLED_ROWS = 1_000_000;
+const SAMPLE_WAYS = 150_000;
 /** Strokes for the last views. */
 const MAX_CULLED_LEVELS = 3;
 /** Rows that stand for a large table until it is ready. */
@@ -49,6 +52,8 @@ export interface PathCover {
   readonly counts: Uint8Array;
   /** How many of them are in front, or `NO_WAY`. */
   readonly ranks: Uint8Array;
+  /** Some of the ways with nothing in front, evenly spread. Null for a small level. */
+  readonly sample: PathLevel | null;
   /** How many ways have each rank. */
   readonly sizes: Uint32Array;
 }
@@ -155,6 +160,41 @@ class LevelRows {
   }
 }
 
+/** Takes some of the ways in front, each of them with its end. */
+class SampleRows {
+  private readonly counts: Uint8Array;
+  private readonly groupSize: number;
+  private isOpen = false;
+  private place = 0;
+  private readonly ranks: Uint8Array;
+  private readonly rows: LevelRows;
+  private readonly sizes = new Uint32Array(NO_WAY + 1);
+
+  constructor(wayCount: number) {
+    this.groupSize = Math.ceil(wayCount / SAMPLE_WAYS);
+    const room = Math.min(wayCount, SAMPLE_WAYS) * 2;
+    this.counts = new Uint8Array(room);
+    this.ranks = new Uint8Array(room).fill(NO_WAY);
+    this.rows = new LevelRows(null, room);
+  }
+
+  add(entry: number, x: number, y: number, isInFront: boolean, count: number): void {
+    const { counts, ranks, rows } = this;
+    if (this.isOpen && entry < STROKE_START) rows.add(entry, x, y);
+    this.isOpen = isInFront && isInSample(this.place++, this.groupSize);
+    if (!this.isOpen) return;
+    [counts[rows.count], ranks[rows.count]] = [count, 0];
+    this.sizes[0]! += 1;
+    rows.add(entry | STROKE_START, x, y);
+  }
+
+  finish(shift: number): PathLevel {
+    const { counts, ranks, rows, sizes } = this;
+    sizes[NO_WAY] = rows.count - sizes[0]!;
+    return { ...rows.finish(shift), cover: { counts, ranks, sample: null, sizes } };
+  }
+}
+
 function grow(values: Uint32Array, size: number, count: number): Uint32Array {
   const grown = new Uint32Array(size);
   grown.set(values.subarray(0, count));
@@ -243,11 +283,12 @@ class CullJob extends LevelJob {
   private readonly kept: Kept[] = [];
   private readonly last = new Uint32Array(4);
   /** The rows that stay, when nothing more is to look at. */
-  private merged: { readonly cover: PathCover; readonly rows: LevelRows } | null = null;
+  private merged: { readonly counts: Uint8Array; readonly ranks: Uint8Array; readonly rows: LevelRows; readonly sample: SampleRows | null } | null = null;
   /** The row before a part. */
   private previous: { readonly entry: number; readonly x: number; readonly y: number } | null = null;
   /** Rows with the first one of a run of blocks, and the place after them. */
   private readonly runs: number[] = [];
+  private readonly sizes = new Uint32Array(NO_WAY + 1);
   private readonly stepRows: number;
 
   constructor(private readonly path: PathLevels, readonly view: PathView, private readonly source: LevelSource) {
@@ -369,31 +410,36 @@ class CullJob extends LevelJob {
     const { pixels, ranks } = ways;
     this.kept.push({ from, pixels: pixels.slice(0, kept), ranks: ranks.slice(0, kept), rows: ways.rows.slice(0, kept), x: ways.x.slice(0, kept), y: ways.y.slice(0, kept) });
     this.count += kept;
+    for (let index = 0; index < kept; index += 1) this.sizes[ranks[index]!]! += 1;
     // Rather fewer layers than no room for the last ones.
     if (this.count > MAX_CULLED_ROWS) this.keptLayers = 1;
   }
 
   /** Puts the rows that stay together, from the first path to the last one. */
   private finishLevel(): void {
-    const { count, culler, kept, view: { shift } } = this;
+    const { count, culler, kept, sizes, view: { shift } } = this;
     if (this.merged === null) {
       kept.sort((left, right) => right.from - left.from);
-      this.merged = { cover: { counts: new Uint8Array(count), ranks: new Uint8Array(count), sizes: new Uint32Array(NO_WAY + 1) }, rows: new LevelRows(null, count) };
+      this.merged = {
+        counts: new Uint8Array(count), ranks: new Uint8Array(count), rows: new LevelRows(null, count),
+        sample: count > MIN_SAMPLED_ROWS ? new SampleRows(sizes[0]!) : null,
+      };
     }
-    const { cover: { counts, ranks, sizes }, rows } = this.merged;
+    const { counts, ranks, rows, sample } = this.merged;
     for (const end = rows.count + MERGED_ROWS; kept.length > 0 && rows.count < end;) {
       const part = kept.pop()!;
       ranks.set(part.ranks, rows.count);
       for (let index = 0; index < part.ranks.length; index += 1) {
         const rank = part.ranks[index]!;
-        sizes[rank]! += 1;
-        counts[rows.count + index] = rank === NO_WAY ? 0 : culler!.getCount(part.pixels[index]!);
+        const pathCount = rank === NO_WAY ? 0 : culler!.getCount(part.pixels[index]!);
+        counts[rows.count + index] = pathCount;
+        sample?.add(part.rows[index]!, part.x[index]!, part.y[index]!, rank === 0, pathCount);
       }
       rows.addAll(part);
     }
     rows.bound();
     if (kept.length > 0) return;
-    this.level = { ...rows.finish(shift), cover: this.merged.cover };
+    this.level = { ...rows.finish(shift), cover: { counts, ranks, sample: sample?.finish(shift) ?? null, sizes } };
     this.culler = null;
   }
 

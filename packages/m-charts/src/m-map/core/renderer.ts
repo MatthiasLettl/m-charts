@@ -1,6 +1,6 @@
 import type { Rows } from '../../client-data-view/core/rowList.js';
 import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
-import { yieldToPage } from '../../plot-engine/core/rowWork.js';
+import { createFramePace } from '../../plot-engine/core/rowWork.js';
 import type { XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
 import type { MapCameraState } from './camera.js';
 import { MovingImages, type MovingImageBackend, type MovingImagePurpose, type MovingImageStep } from './movingImages.js';
@@ -72,6 +72,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   /** Whether a stream adds rows faster than images can follow. */
   private isRushing = false;
   private readonly moving = new MovingImages(this, () => this.prepareLater());
+  private readonly yieldToFrame = createFramePace();
   /** Rows of a stream since its timer started. */
   private newRows = 0;
   /** From when on new rows can show at once. */
@@ -313,7 +314,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     do {
       // Rows of a stream already show without their order.
       isUrgent = !this.isRushing && !this.images.isWorking;
-      await (isUrgent ? yieldToPage() : new Promise((resolve) => { setTimeout(resolve, ORDER_PAUSE_MS); }));
+      await (isUrgent ? this.yieldToFrame() : new Promise((resolve) => { setTimeout(resolve, ORDER_PAUSE_MS); }));
     } while (!this.isDisposed && !this.scene.prepareOrders(isUrgent && !this.isGesture ? ORDER_MS : GESTURE_ORDER_MS));
     if (!this.isDisposed) await this.uploadFrame(this.scene.getFrame(this.isGesture));
     this.isOrdering = false;
@@ -328,7 +329,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
       for (const [index, first, count] of splitRuns(part.runs)) {
         this.uploadRows(part, index, first, count);
         if (performance.now() < endsAt) continue;
-        await yieldToPage();
+        await this.yieldToFrame();
         if (this.isDisposed) return;
         endsAt = performance.now() + GESTURE_ORDER_MS;
       }
