@@ -411,6 +411,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private clientViewResourceTask: Promise<void> | null = null;
   /** Set while a new device takes the place of a lost one. */
   private restoreTask: Promise<void> | null = null;
+  /** Adds the rows of a stream that still wait for the GPU. */
+  private publishWaiting: (() => void) | null = null;
   private readonly rendererOptions: Pick<
     FastScatterWebgpuRendererOptions, 'canvas' | 'dataDomain' | 'indexedStyle' | 'lifecycle' | 'packedStyles' | 'pointCapacity' | 'requestTimestampQuery' | 'sharedGpu'
   >;
@@ -561,7 +563,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     sourceColumns = columns,
     startPoint,
   }: FastScatterRendererAppendOptions): Promise<void> {
-    if (this.gpu?.lacksStyles === true) await this.addSourceStyles(this.gpu);
     if (this.disposed) return;
     const previousCount = this.options.columns.x.length;
     if (startPoint !== previousCount || columns.x.length < startPoint) {
@@ -582,6 +583,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (context === null || gpu === null) {
       publish();
       return;
+    }
+    // When the device is lost meanwhile, the next one gets these rows together with the others.
+    const waitFor = async <T>(work: Promise<T>): Promise<T> => {
+      this.publishWaiting = publish;
+      try { return await work; } finally { this.publishWaiting = null; }
+    };
+    if (gpu.lacksStyles) {
+      await waitFor(this.addSourceStyles(gpu));
+      if (this.disposed || this.gpu !== gpu) return;
     }
     const shown = gpu.clientViewAppliedEvaluation;
     // The rows so far can have other positions, for example after the difference to a row that is new.
@@ -608,13 +618,13 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     );
     let materializedIndexedX = false;
     if (!indexedXRangeCompatible) {
-      const nextX = await createEncodedColumn(
+      const nextX = await waitFor(createEncodedColumn(
         context.device,
         columns.x,
         'm-scatter-webgpu/x-stream-materialized',
         nextPointCapacity,
         this.rendererOptions.dataDomain?.x,
-      );
+      ));
       if (this.disposed || this.gpu !== gpu) {
         nextX.buffer.destroy();
         return;
@@ -2822,6 +2832,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.originRun.cancel();
     this.context = null;
     this.gpu = null;
+    this.publishWaiting?.();
     lifecycle?.onContextLost?.(info);
     if (info.reason !== 'destroyed') {
       const task = this.initialize().then(
