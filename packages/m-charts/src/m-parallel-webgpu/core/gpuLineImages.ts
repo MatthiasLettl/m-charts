@@ -4,6 +4,7 @@ import { createLineCounter, MIN_KERNEL_ROWS, type LineCounter } from '../../plot
 import { BrushSelection } from '../../m-parallel/core/brushSelection.js';
 import { boundParallelBuffers, KeptLineCounts, showsAllRows, type CountedRows } from '../../m-parallel/core/keptLineCounts.js';
 import { countActiveRows, cpuCountMs, CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from '../../m-parallel/core/lineCounting.js';
+import { isNumericColumn } from '../../m-parallel/core/columnRange.js';
 import { LINE_BLOCK_1, LINE_BLOCK_2, lineCrowd, lineSumScale, type LineComposite } from '../../m-parallel/core/lineDrawing.js';
 import {
   LINE_LAYERS, type LineBackend, type LineCountTask, type LinePicture, type LineTable, type LineView,
@@ -38,6 +39,10 @@ const PART_MS = 1;
 const MASK_UPLOAD_WORDS = 2 ** 18;
 /** A stream can bring thousands of small pages, and each takes a place in the arena. */
 const PAGES_PER_PASS = 1024;
+
+/** Groups of 32 rows from all over the data that tell whether neighbors often have the same cells, and how many cells a crowd has there. */
+const CROWD_LOOKS = 64;
+const CROWD_CELLS = 16;
 
 /** Rows of one page to count from `start` on, or words of the masks with the changed rows of it. */
 interface PageRows {
@@ -473,8 +478,9 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     const width = lineTableSize(a);
     const height = lineTableSize(b);
     const size = width * height * channels * 4;
+    const isCrowded = hasCrowds(request);
     // Without a shift, a byte would run over with nearly every row.
-    const isPacked = colorShift > 0 && size / 4 * 5 <= this.device.limits.maxStorageBufferBindingSize;
+    const isPacked = colorShift > 0 && !isCrowded && size / 4 * 5 <= this.device.limits.maxStorageBufferBindingSize;
     let packed: GPUBuffer | null = null;
     let buffer: GPUBuffer | null = null;
     /** Counts of an earlier brush, or a copy of the new ones for the next brush. */
@@ -482,6 +488,8 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     /** The rows that the earlier counts have. */
     let before: CountedRows | null = null;
     let changes = false;
+    /** Whether to look at the rows of a word of the masks together. */
+    let byWords = false;
     let rowsLeft: PageRows[] = [];
     const plan = () => {
       if (this.countsGeneration !== pages.generation) this.gpuCounts.clear();
@@ -489,18 +497,19 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       const earlier = this.gpuCounts.take(request);
       counts = earlier?.counts ?? null;
       if (earlier !== null && 'before' in earlier) ({ before } = earlier);
+      const from = earlier !== null && 'from' in earlier ? earlier.from : 0;
       changes = before !== null || layer.brushes !== undefined;
-      rowsLeft = changes ? pageWords(pages.pages, buffers.recordCount)
-        : pageRows(pages.pages, earlier !== null && 'from' in earlier ? earlier.from : 0, buffers.recordCount, this.rowsPerMs * PART_MS);
+      byWords = changes || isCrowded && from === 0;
+      rowsLeft = byWords ? pageWords(pages.pages, buffers.recordCount) : pageRows(pages.pages, from, buffers.recordCount, this.rowsPerMs * PART_MS);
     };
     /** Counts as many of the rows that are left as fit into a part of a frame. Returns how many. */
     const encodePart = (table: GPUBuffer): number => {
-      const pipeline = this.pipelines.compute(changes ? 'change' : 'count', isPacked ? 5 : channels);
+      const pipeline = this.pipelines.compute(byWords ? 'change' : 'count', isPacked ? 5 : channels, byWords && isCrowded);
       const budget = Math.max(2 ** 20, this.rowsPerMs * GPU_COUNT_MS);
       this.reserve((Math.min(rowsLeft.length, PAGES_PER_PASS) + 2) * 256 + BRUSH_BYTES);
       const source = this.rowMask(layer);
       const beforeMask = before?.mask === undefined || before.showsAll ? null : this.maskBuffer(before.mask);
-      const brushes = changes ? this.pushBrushes(layer, before) : undefined;
+      const brushes = byWords ? this.pushBrushes(layer, before) : undefined;
       const pass = this.commands().beginComputePass({ label: 'parallel line counts' });
       pass.setPipeline(pipeline);
       let rows = 0;
@@ -509,12 +518,12 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
         const { page } = next;
         pass.setBindGroup(0, this.bind(pipeline, [
           this.pushUniforms(layer, next, request, colorShift), { buffer: page.values }, { buffer: source ?? page.values }, { buffer: table },
-          ...pages.colorResources(page), changes ? { buffer: beforeMask ?? page.values } : undefined, brushes,
+          ...pages.colorResources(page), byWords ? { buffer: beforeMask ?? page.values } : undefined, brushes,
         ]));
-        if (changes) pass.dispatchWorkgroups(Math.ceil(next.count / WORKGROUP_WORDS));
+        if (byWords) pass.dispatchWorkgroups(Math.ceil(next.count / WORKGROUP_WORDS));
         else pass.dispatchWorkgroups(Math.ceil(next.count / WORKGROUP_ROWS / LINE_COUNT_LINES), LINE_COUNT_LINES);
         // Most of the time goes into adding lines, and only a few rows change.
-        rows += changes ? next.count * 32 / 4 : next.count;
+        rows += changes ? next.count * 32 / 4 : byWords ? next.count * 32 : next.count;
       }
       pass.end();
       return changes ? 0 : rows;
@@ -844,6 +853,24 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       entries: resources.flatMap((resource, binding) => resource === undefined ? [] : [{ binding, resource }]), layout: pipeline.getBindGroupLayout(0),
     });
   }
+}
+
+/**
+ * Whether rows that follow each other often have the same line, as with a sorted axis next to one of few values. Many threads of a
+ * graphics card would wait for the same cells of a table then.
+ */
+function hasCrowds({ a, axisA, axisB, b, layer: { buffers: { rawValuesByAxis, recordCount } } }: LineCountRequest): boolean {
+  const [left, right] = [rawValuesByAxis[axisA], rawValuesByAxis[axisB]];
+  if (!isNumericColumn(left) || !isNumericColumn(right)) return false;
+  const entry = (value: number, { offset, origin, scale }: AxisSteps) => Math.floor((value - origin) * scale + offset);
+  let cells = 0;
+  for (let look = 0; look < CROWD_LOOKS; look++) {
+    const from = Math.floor(look / CROWD_LOOKS * (recordCount - 32));
+    const seen = new Set<number>();
+    for (let row = from; row < from + 32; row++) seen.add(entry(left[row]!, a) * 2 ** 24 + entry(right[row]!, b));
+    cells += seen.size;
+  }
+  return cells <= CROWD_LOOKS * CROWD_CELLS;
 }
 
 /** The rows from `from` to `to`, page by page and about `limit` at once. A stream can have added more in the meantime. */
