@@ -56,4 +56,17 @@ for (const formula of formulas) {
   }
 }
 
+// The kernels belong to all charts, so they do not keep the last column they have read.
+function readColumn(): WeakRef<object> {
+  const values = x.slice();
+  const view = createClientDataView({ dataset: { fields: { x: { kind: 'numeric', values } }, rowCount: values.length }, state: { filters: [{ id: 'x', predicate: { field: 'x', op: 'gte', value: 9 } }] } });
+  assert.ok(view.evaluate().metrics.activeRowCount < values.length);
+  view.dispose();
+  return new WeakRef(values);
+}
+const column = readColumn();
+await new Promise((resolve) => { setTimeout(resolve); });
+collectGarbage();
+assert.ok(column.deref() === undefined, 'A column goes with its view.');
+
 console.log('View memory passed.');

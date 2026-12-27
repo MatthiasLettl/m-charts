@@ -44,14 +44,15 @@ export interface Kernels extends KernelModule {
   run(ops: number, count: number, rows: number): number;
   /** Is called for each column that a block needs. */
   load: (slot: number) => void;
-  /** The one that is in the memory. */
-  program?: KernelProgram;
+  /** The one that is in the memory. All of it would keep its columns, also when their chart is gone. */
+  program?: Pick<KernelProgram, 'bytes' | 'groups'>;
 }
 
 /** What kernels take from the browser. Its workers get the same ones. */
 const KERNEL_FUNCTIONS = { exp: Math.exp, log: Math.log, log10: Math.log10, pow: Math.pow };
 
 let kernels: Kernels | null | undefined;
+const loadNothing = () => {};
 
 function getKernels(): Kernels | null {
   if (kernels !== undefined) return kernels;
@@ -69,7 +70,7 @@ function createKernels(module: WebAssembly.Module): Kernels {
   const { columns, first, found, mask, memory, numbers, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
     Record<'columns' | 'first' | 'found' | 'mask' | 'numbers' | 'painted' | 'program', () => number>;
   const engine: Kernels = {
-    base: Math.ceil(program() / 16) * 16, columns: columns(), exports: instance.exports, first: first(), found: found(), load: () => {}, mask: mask(), memory, module,
+    base: Math.ceil(program() / 16) * 16, columns: columns(), exports: instance.exports, first: first(), found: found(), load: loadNothing, mask: mask(), memory, module,
     numbers: numbers(), painted: painted(), run,
   };
   return engine;
@@ -701,6 +702,7 @@ export function prepare(kernel: BlockKernel, engine = getKernels()): BlockRunner
     if (runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) === null) {
       createBlockLoop(engine, job)(0, job.results.length / stride);
     }
+    engine.load = loadNothing;
     const { tally } = program;
     if (tally !== undefined) job.tallies.push(new Uint8Array(engine.memory.buffer, engine.base + tally.start, tally.end - tally.start));
     return job;
@@ -733,11 +735,12 @@ function createBlockLoop(
 ): (firstBlock: number, endBlock: number) => void {
   const { base, memory: { buffer } } = engine;
   const bytes = new Uint8Array(buffer);
+  const isNew = engine.program?.bytes !== program.bytes;
   // Counts have to start from zero again.
-  if (engine.program !== program || program.tally !== undefined) bytes.set(program.bytes, base);
+  if (isNew || program.tally !== undefined) bytes.set(program.bytes, base);
   // Those of the last blocks are still in the table.
-  if (engine.program !== program && program.groups !== undefined) bytes.fill(0, base + TABLE_AT, base + program.groups.list);
-  engine.program = program;
+  if (isNew && program.groups !== undefined) bytes.fill(0, base + TABLE_AT, base + program.groups.list);
+  engine.program = { bytes: program.bytes, groups: program.groups };
   const found = new Float64Array(buffer, engine.found, program.foundCount);
   const first = new Uint32Array(buffer, engine.first, 1);
   const written = output && new TYPES[typeOf(output.out)]!(buffer, engine[output.place], KERNEL_ROWS) as Uint32Array;
