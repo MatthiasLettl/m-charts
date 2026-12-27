@@ -213,9 +213,9 @@ fn read(place: vec2u) -> u32 {
 }
 
 fn readPairs(place: vec2u) -> u32 {
-  let next = read(place + vec2u(1u, 0u));
-  if (REACH == 32u) { return read(place) & next; }
   let own = read(place);
+  let next = read(place + vec2u(max(1u, REACH / 32u), 0u));
+  if (REACH >= 32u) { return own & next; }
   // The constant 32 is no valid shift, even where the code does not run.
   return own & ((own >> (REACH & 31u)) | (next << ((32u - REACH) & 31u)));
 }

@@ -118,18 +118,25 @@ fn unpackShorts(left: u32, right: u32) -> vec4u {
   return vec4u(left & 0xffffu, left >> 16u, right & 0xffffu, right >> 16u);
 }
 
+// Four rows, of which the last one repeats where the buffer can end.
+fn getNextRows(row: u32) -> vec4u {
+  return min(row + vec4u(0u, 1u, 2u, 3u), vec4u(params.endRow - 1u));
+}
+
 // The codes of four rows.
 fn getXs(row: u32) -> vec4u {
+  let rows = getNextRows(row);
   if (xMode == 3u) { return row + vec4u(0u, 1u, 2u, 3u); }
   if (xMode == 1u) { return unpackBytes(xValues[row >> 2u]); }
-  if (xMode == 2u) { return unpackShorts(xValues[row >> 1u], xValues[(row >> 1u) + 1u]); }
-  return toCodes(vec4u(xValues[row], xValues[row + 1u], xValues[row + 2u], xValues[row + 3u]));
+  if (xMode == 2u) { return unpackShorts(xValues[row >> 1u], xValues[rows.z >> 1u]); }
+  return toCodes(vec4u(xValues[row], xValues[rows.y], xValues[rows.z], xValues[rows.w]));
 }
 
 fn getYs(row: u32) -> vec4u {
+  let rows = getNextRows(row);
   if (yMode == 1u) { return unpackBytes(yValues[row >> 2u]); }
-  if (yMode == 2u) { return unpackShorts(yValues[row >> 1u], yValues[(row >> 1u) + 1u]); }
-  return toCodes(vec4u(yValues[row], yValues[row + 1u], yValues[row + 2u], yValues[row + 3u]));
+  if (yMode == 2u) { return unpackShorts(yValues[row >> 1u], yValues[rows.z >> 1u]); }
+  return toCodes(vec4u(yValues[row], yValues[rows.y], yValues[rows.z], yValues[rows.w]));
 }
 
 // Negative infinity, positive infinity, and what is not a number lie outside of these.

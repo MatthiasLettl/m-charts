@@ -39,6 +39,11 @@ function upload(device: GPUDevice, values: Column): HeatmapGpuRows['x'] {
   return { buffer: createBuffer(device, Float32Array.from(values, (value) => (value - offset) / 1000)), encoding: { offset, scale: 1000 }, storageMode: 0, values };
 }
 
+const numberRows = (rowCount: number) => Float64Array.from({ length: rowCount }, (_, row) => row);
+
+/** X without a buffer of its own. The renderer passes the one of Y. */
+const asRowNumbers = (y: HeatmapGpuRows['y'], values: Column): HeatmapGpuRows['x'] => ({ ...y, encoding: { offset: 0, scale: 1 }, storageMode: 3, values });
+
 async function finish<T>(work: RowWork<T>): Promise<T> {
   for (;;) {
     const step = work.next();
@@ -58,7 +63,7 @@ export async function compareHeatmapCounts(rowCount: number) {
     ['float', Float32Array, 0.1, 0.7], ['float until zero', Float32Array, -1, 0], ['float around zero', Float32Array, -1, 1],
     ['double', Float64Array, -3, 1 / 3], ['time', Float64Array, 1.7e12, 1.7e12 + 86_400_000],
     ['uint8', Uint8Array, 3, 201], ['uint16', Uint16Array, 100.5, 50_000.25],
-    ['int8', Int8Array, -100, 99.5], ['int16', Int16Array, -20_000.25, 30_000.75],
+    ['int8', Int8Array, -100, 99.5], ['int16', Int16Array, -20_000.25, 30_000.75], ['row numbers and uint8', Uint8Array, 3, 201],
   ];
   const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, () => random() * 2 ** 32);
   const marks = Uint32Array.from(mask, (_, word) => word % 50 < 10 ? 0 : random() * 2 ** 32);
@@ -76,8 +81,10 @@ export async function compareHeatmapCounts(rowCount: number) {
       }
       return values;
     };
-    const [x, y] = [fill(columns), fill(lines)];
-    const [gpuX, gpuY] = [upload(device, x), upload(device, y)];
+    const [x, y] = [name.startsWith('row numbers') ? numberRows(rowCount) : fill(columns), fill(lines)];
+    const [left, right] = name.startsWith('row numbers') ? [0.5, rowCount - 100.5] : [min, max];
+    const gpuY = upload(device, y);
+    const gpuX = name.startsWith('row numbers') ? asRowNumbers(gpuY, x) : upload(device, x);
     for (const isWhole of [true, false]) {
       let answers = 0;
       const counter: HeatmapCounter = async (_, { end, grid, start }) => {
@@ -89,15 +96,15 @@ export async function compareHeatmapCounts(rowCount: number) {
       };
       const work = countHeatmapAggregation({ ...isWhole ? {} : { activeMask: mask }, x, y: { y } }, defineRows({
         heatBinPx: 10, hoverSourceIndex: null, mode: 'heatmap' as const,
-        subplots: [{ plotHeightPx: lines * 10, plotId: 'y', plotWidthPx: columns * 10, yKey: 'y', yRange: { max, min } }], xRange: { max, min },
+        subplots: [{ plotHeightPx: lines * 10, plotId: 'y', plotWidthPx: columns * 10, yKey: 'y', yRange: { max, min } }], xRange: { max: right, min: left },
       }, 'selectedSourceIndices', isWhole ? new Uint32Array(0) : new RowList(marks, rowCount)), undefined, undefined, counter);
       const subplot = (await finish(work)).subplots[0]!;
       const cells = Array.from({ length: columns * lines }, () => ({ count: 0, first: [] as number[], selected: 0 }));
       for (let row = 0; row < rowCount; row += 1) {
         const isMarked = (words: Uint32Array) => (words[row >>> 5]! >>> (row & 31) & 1) === 1;
         if (!isWhole && !isMarked(mask)) continue;
-        if (!(x[row]! >= min && x[row]! <= max && y[row]! >= min && y[row]! <= max)) continue;
-        const [column, line] = [Math.min(columns - 1, Math.trunc((x[row]! - min) / (max - min) * columns)), Math.min(lines - 1, Math.trunc((y[row]! - min) / (max - min) * lines))];
+        if (!(x[row]! >= left && x[row]! <= right && y[row]! >= min && y[row]! <= max)) continue;
+        const [column, line] = [Math.min(columns - 1, Math.trunc((x[row]! - left) / (right - left) * columns)), Math.min(lines - 1, Math.trunc((y[row]! - min) / (max - min) * lines))];
         const cell = cells[line * columns + column]!;
         cell.count += 1;
         if (cell.first.length < 5) cell.first.push(row);
@@ -120,8 +127,8 @@ export async function compareHeatmapCounts(rowCount: number) {
       const rowsOfCells = [await findHeatmapRowsAsync(subplot, isMarked, () => true, finder), await findHeatmapRowsAsync(subplot, isMarked, () => true)];
       const expected = new Uint32Array(mask.length);
       for (let row = 0; row < rowCount; row += 1) {
-        if (!(x[row]! >= min && x[row]! <= max && y[row]! >= min && y[row]! <= max)) continue;
-        const [column, line] = [Math.min(columns - 1, Math.trunc((x[row]! - min) / (max - min) * columns)), Math.min(lines - 1, Math.trunc((y[row]! - min) / (max - min) * lines))];
+        if (!(x[row]! >= left && x[row]! <= right && y[row]! >= min && y[row]! <= max)) continue;
+        const [column, line] = [Math.min(columns - 1, Math.trunc((x[row]! - left) / (right - left) * columns)), Math.min(lines - 1, Math.trunc((y[row]! - min) / (max - min) * lines))];
         if (isMarked[line * columns + column] === 1) expected[row >>> 5]! |= 1 << (row & 31);
       }
       if (found !== 1) wrong.push(`${name} ${isWhole}: rows not found on the graphics card`);
@@ -146,7 +153,7 @@ export async function compareBubblePlaces(rowCount: number) {
   const cases: readonly (readonly [string, new (length: number) => Column, new (length: number) => Column, number])[] = [
     ['float', Float32Array, Float32Array, 1e6], ['double', Float64Array, Float64Array, 3e3], ['float and double', Float32Array, Float64Array, 700],
     ['uint8 and uint16', Uint8Array, Uint16Array, 5e4], ['uint16 and float', Uint16Array, Float32Array, 100],
-    ['int8 and int16', Int8Array, Int16Array, 5e4],
+    ['int8 and int16', Int8Array, Int16Array, 5e4], ['row numbers and uint8', Float64Array, Uint8Array, 5e4],
   ];
   const wrong: string[] = [];
   const marked: Record<string, number> = {};
@@ -158,8 +165,9 @@ export async function compareBubblePlaces(rowCount: number) {
       }
       return values;
     };
-    const [x, y] = [fill(X), fill(Y)];
-    const [gpuX, gpuY] = [upload(device, x), upload(device, y)];
+    const [x, y] = [name.startsWith('row numbers') ? numberRows(rowCount) : fill(X), fill(Y)];
+    const gpuY = upload(device, y);
+    const gpuX = name.startsWith('row numbers') ? asRowNumbers(gpuY, x) : upload(device, x);
     const repeated = await findRepeatedRowsWithGpu(device, { rowCount, x: gpuX, y: gpuY }, () => true);
     gpuX.buffer.destroy();
     gpuY.buffer.destroy();

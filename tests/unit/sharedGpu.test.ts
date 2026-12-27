@@ -6,7 +6,7 @@ import { createSharedGpu } from '../../packages/m-charts/src/plot-engine-webgpu/
 // A shared device outlives its plots and must not hold on to their callbacks.
 const lost = Promise.withResolvers<GPUDeviceLostInfo>();
 const device = { destroy() {}, features: new Set(), limits: {}, lost: lost.promise } as unknown as GPUDevice;
-const limits = { maxBufferSize: 4e9, maxStorageBufferBindingSize: 2e9 };
+const limits = { maxBufferSize: 4e9, maxStorageBufferBindingSize: 2e9, maxTextureDimension2D: 16_384 };
 const requested: (GPUDeviceDescriptor | undefined)[] = [];
 const adapter = { features: new Set(), limits, requestDevice: async (descriptor?: GPUDeviceDescriptor) => {
   requested.push(descriptor);
