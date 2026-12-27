@@ -91,10 +91,12 @@ link.on('change', () => console.log(`${link.getCount()} rows match`));
 `connect` returns a disposable that unlinks the chart. Disposing a chart unlinks it
 too. Both also remove its selection.
 
+Without `rowCount`, the link takes the number of rows from its charts and grows with
+[live charts](STREAMING.md#link-live-charts).
+
 `connect` throws for charts without a client view, with another number of rows, with a
-`sourceIndex` column that reorders the rows, for live streams and for bars that were
-counted before. It also throws when a `validateWith` check of a view refuses the rows,
-and then changes nothing.
+`sourceIndex` column that reorders the rows and for bars that were counted before. It also throws when
+a `validateWith` check of a view refuses the rows, and then changes nothing.
 
 ## How selections combine
 

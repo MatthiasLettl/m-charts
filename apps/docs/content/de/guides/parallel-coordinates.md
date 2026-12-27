@@ -1,7 +1,7 @@
 ---
 title: Parallele Koordinaten
 description: Vergleiche viele Spalten auf einmal. Jede Zeile ist eine Linie über alle Achsen, und Bereiche auf den Achsen grenzen sie ein.
-source: b47a8681d91f
+source: d40375df8a7a
 ---
 
 `createParallelPlot` zeichnet eine senkrechte Achse pro Spalte und eine Linie pro Zeile. So siehst du,
@@ -22,7 +22,9 @@ Dieses Diagramm nimmt `buffers`. Leg sie einmal aus deinen Spalten an:
 Eine Achse ist `numeric`, `categorical`, `boolean` oder `datetime-ns`. `axisOrder` bestimmt, welche
 Achsen in welcher Reihenfolge erscheinen. Eine Zeile, der ein Wert fehlt, läuft durch eine eigene Spur
 unter den Achsen. Für neue Daten legst du neue `buffers` an und übergibst sie mit
-`plot.update({ buffers })`.
+`plot.update({ buffers })`. Mit einer [Datenansicht](/guides/filter-and-style/) lässt sich so nur die Reihenfolge
+der Achsen ändern: `plot.update({ buffers: { ...buffers, axisOrder } })` verschiebt sie und behält Filter, Farben
+und Bereiche. Für neue Daten legst du dann Datenansicht und Diagramm neu an.
 
 ## Achsen und Bereiche
 
@@ -62,7 +64,8 @@ benachbarte Achsen, wie viele Zeilen von welchem Pixel zu welchem anderen führe
 Anzahlen. Jede Zeile steckt im Bild, und Linien mit einem großen Anteil der Zeilen bleiben scharf.
 
 Während jemand eine Achse zieht oder zoomt, zeichnet das Diagramm aus denselben Anzahlen. Darum bleibt
-es auch mit 25 Millionen Zeilen flüssig.
+es auch mit 100 Millionen Zeilen flüssig. Nach einem Filter oder einer neuen Farbe kann das erste Bild aus einer
+Stichprobe stammen. Das genaue folgt einen Moment später.
 
 Zeilen je Achsenpaar zu zählen und diese Anzahlen zu zeichnen, so zeigen auch
 [Stumpfegger und andere](https://doi.org/10.1016/j.cag.2022.10.008) (2022) Milliarden Zeilen. Sie bauen
