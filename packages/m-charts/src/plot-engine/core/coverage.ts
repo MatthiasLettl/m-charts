@@ -22,6 +22,10 @@ export const MAX_COVERAGE_LEVELS = 9;
 export const COVERAGE_BLOCK_ROWS = 2_048;
 /** The first rows of `any` are at most this far apart. */
 const MAX_STEP = COVERAGE_BLOCK_ROWS;
+/** Graphics cards read rows that are only so far apart about as fast as neighbors. */
+const MAX_NEAR_STEP = 8;
+/** Rows between two looks at what is covered. */
+export const MAX_PHASE_ROWS = 4_194_304;
 /** Up to so many rows that are sorted by X are all drawn in their order. */
 const MAX_SORTED_ROWS = 1_000_000;
 /** Of more rows, at most this many come on top in their order. */
@@ -37,8 +41,8 @@ const WORD_ROWS = 32;
  *
  * `any` is for marks of one color, whose order does not change the image. It
  * takes every nth row first, so it also works when neighboring rows lie next to
- * each other. The others then follow in one go, as graphics cards are slow to
- * read rows that are far apart.
+ * each other. Unless n is small, the others then follow in one go, as graphics
+ * cards are slow to read rows that are far apart.
  *
  * `sorted` is for rows that are sorted by X and have colors of their own. The
  * left edge of each mark shows, as no later row lies there, so nothing could be
@@ -59,6 +63,13 @@ export interface CoveragePhase {
   readonly skippedStep?: number;
   readonly start: number;
   readonly step: number;
+}
+
+/** What is drawn at once of a phase. */
+export interface CoveragePhasePart extends CoveragePhase {
+  readonly isLast: boolean;
+  /** Whether it goes on with the part before it. */
+  readonly isNext: boolean;
 }
 
 /** The same for whole words of rows. Each phase takes `run` words after every `stride` ones. */
@@ -94,6 +105,8 @@ export function getSortedStep(rowCount: number): number {
   return rowCount <= MAX_SORTED_ROWS ? 1 : 2 ** Math.ceil(Math.log2(rowCount / MAX_TOP_ROWS));
 }
 
+const floorToBlocks = (rows: number) => Math.max(1, Math.floor(rows / COVERAGE_BLOCK_ROWS)) * COVERAGE_BLOCK_ROWS;
+
 /**
  * Splits rows into phases. Each phase only draws marks that the phases before it
  * do not cover. The limit can change while the phases are drawn. It can be another
@@ -107,7 +120,7 @@ export function* iterateCoveragePhases(
     readonly rowCount?: number;
   },
 ): Generator<CoveragePhase, void> {
-  const getLimit = (isCovered: boolean) => Math.max(1, Math.floor(getMaxRows(isCovered) / COVERAGE_BLOCK_ROWS)) * COVERAGE_BLOCK_ROWS;
+  const getLimit = (isCovered: boolean) => floorToBlocks(getMaxRows(isCovered));
   const visibleShare = Math.min(1, Math.max(1e-6, share));
   let size = Math.ceil(firstMarks / visibleShare / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS;
   let marks = 0;
@@ -126,7 +139,7 @@ export function* iterateCoveragePhases(
     size = Math.max(size, Math.ceil(topRows / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS);
   }
   const parts: { readonly offset: number; readonly skippedStep?: number; readonly step: number }[] = order === 'sorted' ? [] : [{ offset: 0, step }];
-  if (order === 'any' && step > 1) parts.push({ offset: 0, skippedStep: step, step: 1 });
+  if (order === 'any' && step > MAX_NEAR_STEP) parts.push({ offset: 0, skippedStep: step, step: 1 });
   // Every nth row, then those in the middle between them, and so on.
   else for (; step > 1; step /= 2) parts.push({ offset: step / 2, step });
   let isCovered = false;
@@ -147,6 +160,20 @@ export function* iterateCoveragePhases(
       marks += count * visibleShare;
       if (most === size) size *= 2;
     }
+  }
+}
+
+/**
+ * Splits a phase into parts, in the order of its rows. Colors are rounded where a phase ends,
+ * so only the parts may depend on the speed of the GPU. Then the image is always the same.
+ */
+export function* splitCoveragePhase(phase: CoveragePhase, getMaxRows: () => number): Generator<CoveragePhasePart, void> {
+  for (let row = 0; row < phase.count;) {
+    const count = Math.min(floorToBlocks(getMaxRows()), phase.count - row);
+    yield {
+      ...phase, count, isLast: row + count === phase.count, isNext: row > 0, isRefreshed: phase.isRefreshed && row === 0, start: phase.start + row * phase.step,
+    };
+    row += count;
   }
 }
 

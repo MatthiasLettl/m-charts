@@ -1,7 +1,7 @@
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import {
-  getCoverageLevels, getSortedStep, iterateCoveragePhases, type CoverageOrder,
+  getCoverageLevels, getSortedStep, iterateCoveragePhases, MAX_PHASE_ROWS, splitCoveragePhase, type CoverageOrder,
 } from '../../plot-engine/core/coverage.js';
 import { WebglCoverage } from '../../plot-engine/core/webglCoverage.js';
 import { normalizeHoverSourceIndex } from './sourceSelection.js';
@@ -1850,25 +1850,25 @@ export class FastScatterWebglRenderer implements FastScatterController {
           }
         }
         const phases = iterateCoveragePhases(start, end, {
-          firstMarks,
-          getMaxRows: (isCovered) => isCovered ? getUnits('covered') : getUnits(usesCuts ? 'cut' : 'marks') / topUnits,
-          order: isSelected ? 'any' : order,
-          rowCount: totalRows,
-          share: shownShare,
+          firstMarks, getMaxRows: () => MAX_PHASE_ROWS, order: isSelected ? 'any' : order, rowCount: totalRows, share: shownShare,
         });
         let hasLevels = false;
         for (const phase of phases) {
-          const { levelCount: coveredLevelCount } = coverage.beginPhase({ ...phase, hidesPixels: true }, this.points.coverageUnit);
           hasLevels ||= phase.isRefreshed;
           const isCut = usesCuts && phase.isAbove;
-          if (isCut) this.markCuts!.bind();
-          this.points.draw({
-            ...plot, count: phase.count, coveredLevelCount, ...(isCut && { cuts: { ...cuts, isImage: false } }), rect: ownRect,
-            skippedStep: phase.skippedStep, start: phase.start, step: phase.step,
-          }, scene.look);
-          coverage.endPhase();
-          yield hasLevels ? { kind: 'covered', units: phase.count + rect.width * rect.height * PHASE_UNITS_PER_PX }
-            : { kind: isCut ? 'cut' : 'marks', units: phase.count * topUnits };
+          const kind = hasLevels ? 'covered' : isCut ? 'cut' : 'marks';
+          const unitsPerMark = hasLevels ? 1 : topUnits;
+          for (const { count, isLast, isNext, isRefreshed, start: firstOfPart } of splitCoveragePhase(phase, () => getUnits(kind) / unitsPerMark)) {
+            const { levelCount: coveredLevelCount } = coverage.beginPhase({ hidesPixels: true, isAbove: phase.isAbove, isNext, isRefreshed }, this.points.coverageUnit);
+            if (isCut) this.markCuts!.bind();
+            this.points.draw({
+              ...plot, count, coveredLevelCount, ...(isCut && { cuts: { ...cuts, isImage: false } }), rect: ownRect,
+              skippedStep: phase.skippedStep, start: firstOfPart, step: phase.step,
+            }, scene.look);
+            if (isLast) coverage.endPhase();
+            else gl.disable(gl.DEPTH_TEST);
+            yield { kind, units: count * unitsPerMark + (hasLevels && (isLast || isRefreshed) ? rect.width * rect.height * PHASE_UNITS_PER_PX : 0) };
+          }
         }
         bindPlot(item, isSelected);
         coverage.draw(rect.x, rect.y);
