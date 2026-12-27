@@ -111,6 +111,7 @@ export function WordExperiment() {
     let [frame, last, late] = [0, 0, 0];
     let [hasNewPlaces, isBusy, isMoving] = [false, false, false];
     let current = '';
+    let turns = 0;
     // A slow graphics card skips steps, and never has more to do than one picture.
     let drawing: number | null = null;
     sky.plot.on('metrics', ({ phase }) => { if (phase === 'render') drawing = null; });
@@ -163,9 +164,10 @@ export function WordExperiment() {
       const size = { height: span * 0.5, width: span * aspect * 0.86 };
       const ink = drawWord(text, fontFamily, size.width / size.height);
       if (ink.cells.length === 0) return;
+      const own = turns += 1;
       const places = await deriveRows(letterMaker, { count, ink, size }, signal);
-      // Someone wrote something else in the meantime.
-      if (current !== text) return;
+      // Someone wrote something else in the meantime, or the window changed.
+      if (own !== turns) return;
       const isFirst = target === null;
       target = { flight: prefersReducedMotion() ? null : isFirst && next === 'swirl' ? 'burst' : next, isNew: true, places };
       wake();
