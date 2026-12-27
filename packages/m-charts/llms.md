@@ -2091,6 +2091,7 @@ and how to
 | --- | --- |
 | Measurements | `Float32Array`. It has about seven digits, which is more than a screen shows. |
 | Times in milliseconds, coordinates | `Float64Array`. `Float32Array` would round times to minutes. |
+| Times in nanoseconds | `BigInt64Array`, see [Categories and dates](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#categories-and-dates). |
 | Categories, up to 256 | `Uint8Array` with codes, and the names separately. |
 | Yes or no | `Uint8Array` with 0 and 1. |
 | Missing | `NaN` in the float arrays. |
@@ -3214,10 +3215,30 @@ const { columns, spec } = encodeScatterSchemaRows(
 Times are whole nanoseconds since 1970, as text or as a safe integer. Multiply milliseconds
 by a million: `` `${BigInt(Date.now()) * 1_000_000n}` ``. The axis shows them in UTC.
 
-For columns that you built yourself, there are two ways:
+For columns that you built yourself, there are three ways:
 
 - **Times:** put milliseconds in a `Float64Array` and format them with `formatTick`, as in
   the example above. This also gives you any time zone.
+- **Times to the nanosecond:** a `Float64Array` holds times since 1970 only in steps of about 250
+  nanoseconds. Pass a `BigInt64Array` to a [client data view](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md) instead, and name it
+  with `xKey`:
+
+```ts
+// `times` is a BigInt64Array with nanoseconds since 1970. The view puts it in the place of `x`.
+const timeColumns = { ...columns, x: new Float64Array(times.length), xKey: 'time' };
+const view = createScatterClientDataView({
+  columns: timeColumns, fields: { time: { kind: 'datetime-ns', values: times } },
+});
+const range = { min: 0, max: Number(times.at(-1)! - times[0]!) / 1e6 }; // milliseconds since the first row
+const plot = await createScatterPlot(host, {
+  ...options, clientView: { view }, columns: timeColumns,
+  dataDomain: { ...options.dataDomain!, x: range }, viewport: { ...options.viewport, x: range },
+});
+```
+
+  The axis shows them in UTC with all their digits. The chart itself counts milliseconds since the first
+  row. That is exact to the nanosecond for up to 49 days, and to 2 nanoseconds for a year. The time of a
+  point under the pointer is `times[hover.point.sourceIndex]`. For lines, use `createLineClientDataView`.
 - **Categories:** put codes in the column and pass their names in `axisByColumn`:
 
 ```ts
@@ -3233,7 +3254,8 @@ const categoryColumns = { ...columns, axisByColumn };
 ```
 
 Histograms and parallel coordinates have their own fields for this, `parameters` and
-`axes`.
+`axes`. A histogram counts times in milliseconds since the `datetimeOriginNs` of the parameter, or since
+1970 without it. Parallel coordinates take nanoseconds as `bigint` or text.
 
 ### Tooltip
 
