@@ -62,6 +62,7 @@ import {
 } from '../state/viewSearchParams.ts';
 import { FormulaPanel } from '../components/FormulaPanel.tsx';
 import { noteDrawing } from '../state/liveNumbers.ts';
+import { useCalmState } from '../state/liveValue.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { getFastScatterTheme } from '../theme/plotTheme.ts';
@@ -950,12 +951,8 @@ export function MScatterPlotRoute() {
   }>({ status: 'idle' });
   const [streamingViewport, setStreamingViewport] = useState<ReturnType<typeof getStreamingViewport>>(null);
   const fastScatterPlotRef = useRef<ScatterPlotInstance | null>(null);
-  const [renderMetrics, setRenderMetrics] = useState<FastScatterMetricsEvent | null>(
-    null,
-  );
-  const [rendererMetrics, setRendererMetrics] = useState<RendererMetricsState>(
-    createInitialRendererMetrics,
-  );
+  const [renderMetrics, , setRenderMetrics] = useCalmState<FastScatterMetricsEvent | null>(null);
+  const [rendererMetrics, , setRendererMetrics] = useCalmState<RendererMetricsState>(createInitialRendererMetrics);
   const urlStateRef = useRef<PrototypeSearchState | null>(urlState);
   const pendingInteractionSearchStateRef = useRef<PrototypeSearchState | null>(null);
   const pendingInteractionFastViewportRef = useRef<FastScatterViewport | null>(null);
@@ -971,7 +968,7 @@ export function MScatterPlotRoute() {
   const renderMetricDetail = useMemo(() => parseRenderMetricDetail(renderMetrics), [
     renderMetrics,
   ]);
-  const [hoverSourceIndex, setHoverSourceIndex] = useState<number | null>(() =>
+  const [hoverSourceIndex, setHoverSourceIndex, setHoverSourceIndexCalmly] = useCalmState<number | null>(() =>
     createInitialHoverSourceIndex(searchParams),
   );
   const renderingMode: FastScatterRenderingMode = 'points';
@@ -1004,11 +1001,8 @@ export function MScatterPlotRoute() {
     () => parseFastScatterHeatmapPalette(searchParams),
     [searchParams],
   );
-  const [hoverInspection, setHoverInspection] = useState<FastScatterHoverEvent | null>(
-    null,
-  );
-  const [measurementInspection, setMeasurementInspection] =
-    useState<FastScatterMeasurementEvent | null>(null);
+  const [hoverInspection, setHoverInspection, setHoverInspectionCalmly] = useCalmState<FastScatterHoverEvent | null>(null);
+  const [measurementInspection, , setMeasurementInspection] = useCalmState<FastScatterMeasurementEvent | null>(null);
   const [focusedPlotId, setFocusedPlotId] = useState<string | null>(null);
   const [activePlotId, setActivePlotId] = useState<string | null>(null);
   const [plotInteractionGate, setPlotInteractionGate] = useState<PlotInteractionGateState>(
@@ -1148,7 +1142,7 @@ export function MScatterPlotRoute() {
       fastScatterPlotRef.current?.commands.render();
       setVisualizationModeState(mode);
     },
-    [cancelPendingInteractionSearchState],
+    [cancelPendingInteractionSearchState, setHoverInspection, setHoverSourceIndex],
   );
 
   const updateHeatmapBinSizePx = useCallback(
@@ -1440,7 +1434,7 @@ export function MScatterPlotRoute() {
             : previous.lassoSelection,
       }));
     },
-    [isLarge],
+    [isLarge, setRendererMetrics],
   );
 
   const clearSelectedSourceIndices = useCallback(() => {
@@ -1451,7 +1445,7 @@ export function MScatterPlotRoute() {
       ...previous,
       selectedRecordExport: null,
     }));
-  }, [isLarge]);
+  }, [isLarge, setRendererMetrics]);
 
   const resetClientView = useCallback(async () => {
     if (clientView === null) return;
@@ -1756,7 +1750,7 @@ export function MScatterPlotRoute() {
 
       return text;
     },
-    [datasetState, selectedRows],
+    [datasetState, selectedRows, setRendererMetrics],
   );
 
   const handleCopySelectedIds = useCallback(async () => {
@@ -1780,7 +1774,7 @@ export function MScatterPlotRoute() {
               },
       }));
     }
-  }, [materializeSelectedRecordsForUserExport]);
+  }, [materializeSelectedRecordsForUserExport, setRendererMetrics]);
 
   const handleDownloadSelectedRecords = useCallback(() => {
     const text = materializeSelectedRecordsForUserExport('download');
@@ -1804,8 +1798,8 @@ export function MScatterPlotRoute() {
 
   const handleFastHoverChange = useCallback(
     (hover: FastScatterHoverEvent | null) => {
-      setHoverInspection(hover);
-      setHoverSourceIndex(hover?.point.sourceIndex ?? null);
+      setHoverInspectionCalmly(hover);
+      setHoverSourceIndexCalmly(hover?.point.sourceIndex ?? null);
       if (hover?.source !== 'measure') {
         return;
       }
@@ -1821,7 +1815,7 @@ export function MScatterPlotRoute() {
         },
       }));
     },
-    [measurementInspection, plottedDataset],
+    [measurementInspection, plottedDataset, setHoverInspectionCalmly, setHoverSourceIndexCalmly, setRendererMetrics],
   );
 
   const handleFastMeasurementChange = useCallback(
@@ -1839,7 +1833,7 @@ export function MScatterPlotRoute() {
         },
       }));
     },
-    [plottedDataset],
+    [plottedDataset, setMeasurementInspection, setRendererMetrics],
   );
 
   const measurementFieldCount =
