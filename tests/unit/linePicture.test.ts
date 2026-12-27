@@ -302,6 +302,10 @@ for (const [name, columns, options, limits] of [
   ['transparent', createColumns(300, 100, noise), { opacityScale: 0.4 }, { maxDifference: 2 }],
   // Hidden lines are one step of a color at most, and every line in front of them rounds once.
   ['faint', createColumns(4_000, 60, noise), { opacityScale: 0.06 }, { maxDifference: 2, minShare: 0.1 }],
+  // Every row looks different, so it shows which part of a line is in front of the others.
+  ['own looks', ((columns) => ({
+    ...columns, color: Uint32Array.from(columns.x, () => (Math.floor(random() * 0xffffff) << 8 | 100) >>> 0), width: Float32Array.from(columns.x, () => 1 + random() * 5),
+  }))(createColumns(100, 300, noise)), {}, { maxDifference: 2 }],
   ['selection', createColumns(300, 100, noise), { selectedSourceIndices: Uint32Array.from({ length: 900 }, (_, index) => 12_000 + index * 2) }, { maxDifference: 1 }],
   ['few digits', (({ x, y: { a }, ...columns }) => ({ ...columns, x: x.map(toNow) as Float64Array, y: { a: Float64Array.from(a!, toNow) } }))(
     createColumns(4_000, 100, noise)), {}, {}],
