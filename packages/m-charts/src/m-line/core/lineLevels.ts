@@ -223,6 +223,17 @@ export class LineLevels {
     return position >= start ? position : NO_POSITION;
   }
 
+  /** Reads what `first` and `last` need. Returns false when time is up. */
+  prepareEnds(start: number, end: number, deadline: number): boolean {
+    const last = Math.ceil(end / KERNEL_ROWS) - 1;
+    const hasRows = (block: number) =>
+      this.first(Math.max(start, block * KERNEL_ROWS), Math.min(end, (block + 1) * KERNEL_ROWS)) !== NO_POSITION;
+    let first = Math.floor(start / KERNEL_ROWS);
+    for (; first <= last && !hasRows(first); first += 1) if (performance.now() >= deadline) return false;
+    for (let block = last; block > first && !hasRows(block); block -= 1) if (performance.now() >= deadline) return false;
+    return true;
+  }
+
   /** Whether every row has a value. */
   isComplete(start: number, end: number): boolean {
     return this.active === null || this.firstMissing(start, end) >= end;
