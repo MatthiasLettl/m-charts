@@ -8,12 +8,43 @@ const NO_WAY: u32 = 255;
 const START: u32 = 1 << 31;
 /// Marks rows whose way does not count.
 const SKIPPED: u32 = 1 << 31;
-const BLOCK_SHIFT: usize = 4;
-/// Pixels to skip in a block where nothing more is visible.
-const BLOCK_STEP: f64 = 8.0;
-const VISIT: u16 = 0x4000;
-const MAX_VISITS: u16 = 2 * VISIT;
-const PATH_BITS: u16 = VISIT - 1;
+/// Squares of 16 pixels, and of 128.
+const SMALL: usize = 4;
+const LARGE: usize = 7;
+/// A pixel has the last path in 14 bits, how often it was there in 2 bits, and above them the number of paths.
+const VISIT: u32 = 1 << 14;
+const MAX_VISITS: u32 = 2;
+const PATH_BITS: u32 = VISIT - 1;
+const COUNT_SHIFT: u32 = 16;
+
+/// What a square still has to show: pixels in a small one, and small ones in a large one.
+#[repr(C)]
+struct Square {
+    open: u16,
+    /// The path that came last, and how many of the open ones have nothing more to show of it.
+    path: u16,
+    closed: u16,
+    unused: u16,
+}
+
+impl Square {
+    fn is_closed(&self, path: u32) -> bool {
+        self.open
+            == if u32::from(self.path) == path {
+                self.closed
+            } else {
+                0
+            }
+    }
+
+    fn close_one(&mut self, path: u32) {
+        if u32::from(self.path) != path {
+            self.path = path as u16;
+            self.closed = 0;
+        }
+        self.closed += 1;
+    }
+}
 
 /// The pixels of a view and the paths in them. `hiddenStrokes.ts` has the same layout.
 #[repr(C)]
@@ -25,15 +56,16 @@ pub struct Pixels {
     center_x: u32,
     columns: u32,
     lines: u32,
-    block_columns: u32,
+    /// So many paths hide the ones behind them.
     layers: u32,
-    /// Paths in each pixel.
-    counts: *mut u8,
-    /// The last path in each pixel, and how often it was there.
-    owners: *mut u16,
-    /// Pixels of each block that have room for more paths, and of all of them.
-    open: *mut u16,
-    open_pixels: u32,
+    /// One small square after the other.
+    pixels: *mut u32,
+    small: *mut Square,
+    small_columns: u32,
+    large: *mut Square,
+    large_columns: u32,
+    /// Pixels with room for more paths.
+    open: u32,
     path: u32,
     /// The last pixel, and how many paths are in front of this one there.
     last: u32,
@@ -54,44 +86,59 @@ pub struct Ways {
 
 impl Pixels {
     #[inline(always)]
-    unsafe fn visit(&mut self, column: usize, line: usize) -> (u32, u32) {
-        let pixel = line * self.columns as usize + column;
-        let at = pixel as u32;
-        if at == self.last {
-            return (self.rank, at);
-        }
-        self.last = at;
-        unsafe {
-            let (count, owner) = (&mut *self.counts.add(pixel), &mut *self.owners.add(pixel));
-            let path = self.path as u16;
-            if *owner & PATH_BITS == path {
-                // More visits of one path would be drawn on top of each other.
-                if *owner >= MAX_VISITS {
-                    self.rank = NO_WAY;
-                } else {
-                    *owner += VISIT;
-                    self.rank = u32::from(*count) - 1;
-                }
-            } else if u32::from(*count) == self.layers {
-                self.rank = NO_WAY;
-            } else {
-                self.rank = u32::from(*count);
-                *owner = path + VISIT;
-                *count += 1;
-                if u32::from(*count) == self.layers {
-                    *self.block(column, line) -= 1;
-                    self.open_pixels -= 1;
-                }
-            }
-        }
-        (self.rank, at)
+    fn find(&self, column: usize, line: usize) -> usize {
+        let square = (line >> SMALL) * self.small_columns as usize + (column >> SMALL);
+        (square << (2 * SMALL)) + ((line & 15) << SMALL) + (column & 15)
     }
 
     #[inline(always)]
-    unsafe fn block(&self, column: usize, line: usize) -> *mut u16 {
+    unsafe fn large(&self, column: usize, line: usize) -> *mut Square {
         unsafe {
-            self.open
-                .add((line >> BLOCK_SHIFT) * self.block_columns as usize + (column >> BLOCK_SHIFT))
+            self.large
+                .add((line >> LARGE) * self.large_columns as usize + (column >> LARGE))
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn visit(&mut self, at: usize, column: usize, line: usize) {
+        if at as u32 == self.last {
+            return;
+        }
+        self.last = at as u32;
+        self.rank = NO_WAY;
+        let path = self.path;
+        unsafe {
+            let pixel = &mut *self.pixels.add(at);
+            let count = *pixel >> COUNT_SHIFT;
+            if count == self.layers {
+                return;
+            }
+            let small = &mut *self.small.add(at >> (2 * SMALL));
+            if *pixel & PATH_BITS != path {
+                self.rank = count;
+                *pixel = ((count + 1) << COUNT_SHIFT) + VISIT + path;
+                if count + 1 < self.layers {
+                    return;
+                }
+                small.open -= 1;
+                self.open -= 1;
+            } else {
+                // More visits of one path would be drawn on top of each other.
+                if (*pixel & 0xffff) >= MAX_VISITS * VISIT {
+                    return;
+                }
+                self.rank = count - 1;
+                *pixel += VISIT;
+                small.close_one(path);
+            }
+            if small.is_closed(path) {
+                let large = &mut *self.large(column, line);
+                if small.open == 0 {
+                    large.open -= 1;
+                } else {
+                    large.close_one(path);
+                }
+            }
         }
     }
 
@@ -101,21 +148,17 @@ impl Pixels {
         let (columns, lines) = (f64::from(self.columns), f64::from(self.lines));
         let steps = ceil(way_x.abs().max(way_y.abs()));
         let mut best = (NO_WAY, 0);
-        let mut keep = |own: (u32, u32)| {
-            if own.0 < best.0 {
-                best = own;
-            }
-        };
-        if steps <= (1 << BLOCK_SHIFT) as f64 {
+        if steps <= (1 << SMALL) as f64 {
+            let (step_x, step_y) = (way_x / steps.max(1.0), way_y / steps.max(1.0));
             for step in 0..=steps as u32 {
-                let share = if steps == 0.0 {
-                    0.0
-                } else {
-                    f64::from(step) / steps
-                };
-                let (column, line) = (from_x + way_x * share, from_y + way_y * share);
+                let column = from_x + step_x * f64::from(step);
+                let line = from_y + step_y * f64::from(step);
                 if column >= 0.0 && column < columns && line >= 0.0 && line < lines {
-                    keep(unsafe { self.visit(column as usize, line as usize) });
+                    let (column, line) = (column as usize, line as usize);
+                    unsafe { self.visit(self.find(column, line), column, line) };
+                    if self.rank < best.0 {
+                        best = (self.rank, self.last);
+                    }
                 }
             }
             return best;
@@ -136,17 +179,44 @@ impl Pixels {
         if first > end {
             return best;
         }
+        let (step_x, step_y) = (way_x / steps, way_y / steps);
+        let (back_x, back_y) = (steps / way_x, steps / way_y);
         let last = floor(end * steps);
         let mut step = ceil(first * steps);
+        let mut square = usize::MAX;
         while step <= last {
-            let column = (from_x + way_x * step / steps).max(0.0).min(columns - 1.0) as usize;
-            let line = (from_y + way_y * step / steps).max(0.0).min(lines - 1.0) as usize;
-            if unsafe { *self.block(column, line) } == 0 {
-                self.last = u32::MAX;
-                step += BLOCK_STEP;
-                continue;
+            let column = (from_x + step_x * step).max(0.0).min(columns - 1.0) as usize;
+            let line = (from_y + step_y * step).max(0.0).min(lines - 1.0) as usize;
+            let at = self.find(column, line);
+            if at >> (2 * SMALL) != square && at as u32 != self.last {
+                square = at >> (2 * SMALL);
+                let size = unsafe {
+                    if (*self.large(column, line)).is_closed(self.path) {
+                        LARGE
+                    } else if (*self.small.add(square)).is_closed(self.path) {
+                        SMALL
+                    } else {
+                        0
+                    }
+                };
+                if size > 0 {
+                    // Nothing more of this path is visible in the square.
+                    let leave = |place: usize, from: f64, way: f64, back: f64| {
+                        let edge = ((place >> size) + usize::from(way >= 0.0)) << size;
+                        (edge as f64 - from) * back
+                    };
+                    let next = leave(column, from_x, way_x, back_x)
+                        .min(leave(line, from_y, way_y, back_y));
+                    step = ceil(next).max(step + 1.0);
+                    self.last = u32::MAX;
+                    square = usize::MAX;
+                    continue;
+                }
             }
-            keep(unsafe { self.visit(column, line) });
+            unsafe { self.visit(at, column, line) };
+            if self.rank < best.0 {
+                best = (self.rank, self.last);
+            }
             step += 1.0;
         }
         best
@@ -185,7 +255,7 @@ pub unsafe fn cull(
                 first -= 1;
             }
             if !is_next {
-                pixels.path = own % u32::from(PATH_BITS) + 1;
+                pixels.path = own % PATH_BITS + 1;
                 pixels.last = u32::MAX;
             }
             for index in first..end {

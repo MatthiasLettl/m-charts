@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { createHiddenStrokes, NO_WAY, SKIPPED } from '../../packages/m-charts/src/m-map/core/hiddenStrokes.ts';
+import { createHiddenStrokes, getPixel, NO_WAY, SKIPPED } from '../../packages/m-charts/src/m-map/core/hiddenStrokes.ts';
 import { STROKE_START } from '../../packages/m-charts/src/m-map/core/pathBlock.ts';
 
 let state = 7;
@@ -46,12 +46,6 @@ interface Way {
 function findWays(rows: readonly Row[], grid: Parameters<typeof createHiddenStrokes>[0]): { readonly counts: Uint8Array; readonly ways: readonly Way[] } {
   const { centerX, columns, halfWidth, layers, lines, minY, scale } = grid;
   const counts = new Uint8Array(columns * lines);
-  const isFull = (column: number, line: number) => {
-    for (let y = line - line % 16; y < Math.min(lines, line - line % 16 + 16); y += 1) {
-      for (let x = column - column % 16; x < Math.min(columns, column - column % 16 + 16); x += 1) if (counts[y * columns + x]! < layers) return false;
-    }
-    return true;
-  };
   const ways: Way[] = [];
   const paths = Map.groupBy(rows.keys(), (row) => rows[row]!.path);
   for (const own of [...paths.values()].reverse()) {
@@ -67,19 +61,13 @@ function findWays(rows: readonly Row[], grid: Parameters<typeof createHiddenStro
       const steps = Math.ceil(Math.max(Math.abs(wayX), Math.abs(wayY)));
       let rank = NO_WAY;
       for (let step = 0; step <= steps; step += 1) {
-        const [column, line] = [Math.floor(fromX + wayX * step / (steps || 1)), Math.floor(fromY + wayY * step / (steps || 1))];
+        const [column, line] = [Math.floor(fromX + wayX / (steps || 1) * step), Math.floor(fromY + wayY / (steps || 1) * step)];
         if (column < 0 || column >= columns || line < 0 || line >= lines) continue;
-        // Long ways go faster through squares where nothing more is visible.
-        if (steps > 16 && isFull(column, line)) {
-          last = -1;
-          step += 7;
-          continue;
-        }
         const pixel = line * columns + column;
         if (pixel !== last) {
           const count = visits.get(pixel) ?? 0;
           lastRank = NO_WAY;
-          if (count === 1) lastRank = counts[pixel]! - 1;
+          if (count === 1 && counts[pixel]! < layers) lastRank = counts[pixel]! - 1;
           else if (count === 0 && counts[pixel]! < layers) lastRank = counts[pixel]!++;
           if (lastRank !== NO_WAY) visits.set(pixel, count + 1);
           last = pixel;
@@ -134,7 +122,7 @@ for (const [step, layers, centerX] of [[2e6, 3, 0], [3e7, 6, 2 ** 31], [2e8, 2, 
         }
       }
       assert.deepEqual(ways, expected.ways, `the visible ways ${hasKernels ? 'with' : 'without'} kernels`);
-      assert.deepEqual(Uint8Array.from({ length: grid.columns * grid.lines }, (_, pixel) => strokes.getCount(pixel)), expected.counts);
+      assert.deepEqual(Uint8Array.from({ length: grid.columns * grid.lines }, (_, pixel) => strokes.getCount(getPixel(grid.columns, pixel % grid.columns, Math.floor(pixel / grid.columns)))), expected.counts);
     }
   }
 }

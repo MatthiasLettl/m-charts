@@ -5,12 +5,19 @@ import { STROKE_START } from './pathBlock.js';
 export const NO_WAY = 255;
 /** Marks rows in `paths` whose way does not count. */
 export const SKIPPED = 0x8000_0000;
+const NO_PIXEL = 0xffff_ffff;
 /** Rows of one call. A longer list needs memory without kernels. */
 const MAX_ROWS = 16_384;
-const BLOCK_SHIFT = 4;
-const BLOCK_PIXELS = 2 ** BLOCK_SHIFT;
-/** Pixels to skip in a block where nothing more is visible. */
-const BLOCK_STEP = 8;
+/** Squares of 16 pixels, and of 128. */
+const SMALL = 4;
+const LARGE = 7;
+/** A pixel has the last path in 14 bits, how often it was there in 2 bits, and above them the number of paths. */
+const VISIT = 0x4000;
+const MAX_VISITS = 2;
+const PATH_BITS = VISIT - 1;
+const COUNT_SHIFT = 16;
+/** Words of a square: how many of its parts are open, the path that came last, and how many of the open ones have nothing more to show of it. */
+const SQUARE_WORDS = 4;
 
 /** A flat view, and how to get from steps of the world to its pixels. */
 export interface StrokeGrid {
@@ -61,10 +68,11 @@ type StrokeKernel = (pixels: number, ways: number, count: number, isNext: number
 
 export function createHiddenStrokes(grid: StrokeGrid, hasKernels = true): HiddenStrokes {
   const { centerX, columns, halfWidth, layers, lines, minY, scale } = grid;
-  const [blockColumns, blockLines] = [Math.ceil(columns / BLOCK_PIXELS), Math.ceil(lines / BLOCK_PIXELS)];
-  const pixelCount = columns * lines;
+  const [smallColumns, smallLines] = [getSquares(columns, SMALL), getSquares(lines, SMALL)];
+  const [largeColumns, largeLines] = [getSquares(columns, LARGE), getSquares(lines, LARGE)];
   const sizes = {
-    view: 80, list: 24, open: blockColumns * blockLines * 2, counts: pixelCount, owners: pixelCount * 2,
+    view: 80, list: 24, large: largeColumns * largeLines * SQUARE_WORDS * 2, small: smallColumns * smallLines * SQUARE_WORDS * 2,
+    counts: (smallColumns * smallLines) << (2 * SMALL + 2),
     rows: MAX_ROWS * 4, x: MAX_ROWS * 4, y: MAX_ROWS * 4, paths: MAX_ROWS * 4, pixels: MAX_ROWS * 4, ranks: MAX_ROWS,
   };
   const memory = hasKernels ? createKernelMemory(Object.values(sizes).reduce((sum, size) => sum + Math.ceil(size / 16) * 16, 0)) : null;
@@ -84,10 +92,11 @@ export function createHiddenStrokes(grid: StrokeGrid, hasKernels = true): Hidden
   // See `Pixels` and `Ways` in `strokes.rs`.
   new Float64Array(buffer, at.view, 3).set([halfWidth, minY, scale]);
   const view = new Uint32Array(buffer, at.view, sizes.view / 4);
-  view.set([centerX, columns, lines, blockColumns, layers, at.counts, at.owners, at.open, pixelCount, 0, 0xffff_ffff, 0], 6);
+  view.set([centerX, columns, lines, layers, at.counts, at.small, smallColumns, at.large, largeColumns, columns * lines, 0, NO_PIXEL], 6);
   new Uint32Array(buffer, at.list, 6).set([at.rows, at.x, at.y, at.paths, at.ranks, at.pixels]);
-  fillOpenPixels(new Uint16Array(buffer, at.open, blockColumns * blockLines), columns, lines);
-  const counts = new Uint8Array(buffer, at.counts, pixelCount);
+  openSquares(new Uint16Array(buffer, at.small, sizes.small / 2), columns, lines, SMALL);
+  openSquares(new Uint16Array(buffer, at.large, sizes.large / 2), smallColumns, smallLines, LARGE - SMALL);
+  const counts = new Uint32Array(buffer, at.counts, sizes.counts / 4);
   const words = (name: 'paths' | 'pixels' | 'rows' | 'x' | 'y') => new Uint32Array(buffer, at[name], MAX_ROWS);
   const ways: Ways = {
     paths: words('paths'), pixels: words('pixels'), ranks: new Uint8Array(buffer, at.ranks, MAX_ROWS), rows: words('rows'), x: words('x'), y: words('y'),
@@ -95,8 +104,8 @@ export function createHiddenStrokes(grid: StrokeGrid, hasKernels = true): Hidden
   const kernel = memory.exports.cull as unknown as StrokeKernel;
   return {
     cull: (count, isNext, isComplete, keptLayers) => kernel(at.view, at.list, count, Number(isNext), Number(isComplete), keptLayers),
-    getCount: (pixel) => counts[pixel]!,
-    get isFull() { return view[14] === 0; },
+    getCount: (pixel) => counts[pixel]! >>> COUNT_SHIFT,
+    get isFull() { return view[15] === 0; },
     open: (count) => {
       if (count > MAX_ROWS) throw new RangeError(`${count} rows are too many for one call.`);
       return ways;
@@ -104,13 +113,18 @@ export function createHiddenStrokes(grid: StrokeGrid, hasKernels = true): Hidden
   };
 }
 
-/** How many pixels each block has. */
-function fillOpenPixels(open: Uint16Array, columns: number, lines: number): void {
-  let block = 0;
-  for (let line = 0; line < lines; line += BLOCK_PIXELS) {
-    for (let column = 0; column < columns; column += BLOCK_PIXELS) {
-      open[block++] = Math.min(BLOCK_PIXELS, lines - line) * Math.min(BLOCK_PIXELS, columns - column);
-    }
+const getSquares = (size: number, shift: number) => Math.ceil(size / 2 ** shift);
+
+/** The number of a pixel, which has the ones of its small square next to it. */
+export const getPixel = (columns: number, column: number, line: number): number =>
+  (((line >>> SMALL) * getSquares(columns, SMALL) + (column >>> SMALL)) << (2 * SMALL)) + ((line & 15) << SMALL) + (column & 15);
+
+/** All parts of the squares are open. */
+function openSquares(squares: Uint16Array, columns: number, lines: number, shift: number): void {
+  const size = 2 ** shift;
+  let square = 0;
+  for (let line = 0; line < lines; line += size) {
+    for (let column = 0; column < columns; column += size, square += SQUARE_WORDS) squares[square] = Math.min(size, lines - line) * Math.min(size, columns - column);
   }
 }
 
@@ -175,11 +189,6 @@ export class PlainStrokes implements HiddenStrokes {
   }
 }
 
-/** Visits of one path to a pixel. More of them would be drawn on top of each other. */
-const VISIT = 0x4000;
-const MAX_VISITS = 2 * VISIT;
-const PATH_BITS = VISIT - 1;
-
 /**
  * Counts the paths in each pixel, from the ones in front to the ones behind
  * them. A path covers a pixel only once, with the first way that comes there.
@@ -187,57 +196,58 @@ const PATH_BITS = VISIT - 1;
 export class PixelCounts {
   /** Where the fewest paths are in front of the last way. */
   best = 0;
-  private readonly blockColumns: number;
-  private readonly counts: Uint8Array;
-  /** Pixels of each block that have room for more paths. */
-  private readonly open: Uint16Array;
-  private openPixels: number;
-  /** The last path in each pixel, and how often it was there. */
-  private readonly owners: Uint16Array;
+  /** Pixels with room for more paths. */
+  private open: number;
   private path = 0;
+  private readonly pixels: Uint32Array;
   /** The last pixel, and how many paths are in front of this one there. */
-  private last = -1;
+  private last = NO_PIXEL;
   private rank = 0;
+  private readonly large: Uint16Array;
+  private readonly largeColumns: number;
+  private readonly small: Uint16Array;
 
   constructor(private readonly columns: number, private readonly lines: number, private readonly layers: number) {
-    this.counts = new Uint8Array(columns * lines);
-    this.owners = new Uint16Array(columns * lines);
-    this.blockColumns = Math.ceil(columns / BLOCK_PIXELS);
-    this.open = new Uint16Array(this.blockColumns * Math.ceil(lines / BLOCK_PIXELS));
-    this.openPixels = columns * lines;
-    fillOpenPixels(this.open, columns, lines);
+    const [smallColumns, smallLines] = [getSquares(columns, SMALL), getSquares(lines, SMALL)];
+    this.open = columns * lines;
+    this.pixels = new Uint32Array((smallColumns * smallLines) << (2 * SMALL));
+    this.small = new Uint16Array(smallColumns * smallLines * SQUARE_WORDS);
+    this.largeColumns = getSquares(columns, LARGE);
+    this.large = new Uint16Array(this.largeColumns * getSquares(lines, LARGE) * SQUARE_WORDS);
+    openSquares(this.small, columns, lines, SMALL);
+    openSquares(this.large, smallColumns, smallLines, LARGE - SMALL);
   }
 
   get isFull(): boolean {
-    return this.openPixels === 0;
+    return this.open === 0;
   }
 
   /** The next ways belong to this path. */
   enter(path: number): void {
     this.path = path % PATH_BITS + 1;
-    this.last = -1;
+    this.last = NO_PIXEL;
   }
 
   /** Paths in a pixel, up to the ones that hide everything else. */
   getCount(pixel: number): number {
-    return this.counts[pixel]!;
+    return this.pixels[pixel]! >>> COUNT_SHIFT;
   }
 
   /** How many paths are in front of a way, where the fewest of them are. `NO_WAY` when it is hidden everywhere. */
   add(fromX: number, fromY: number, wayX: number, wayY: number): number {
     const { columns, lines } = this;
     const steps = Math.ceil(Math.max(Math.abs(wayX), Math.abs(wayY)));
+    const [stepX, stepY] = [wayX / Math.max(1, steps), wayY / Math.max(1, steps)];
     let least = NO_WAY;
-    if (steps <= BLOCK_PIXELS) {
+    if (steps <= 2 ** SMALL) {
       for (let step = 0; step <= steps; step += 1) {
-        const share = steps === 0 ? 0 : step / steps;
-        const column = Math.floor(fromX + wayX * share);
-        const line = Math.floor(fromY + wayY * share);
+        const column = Math.floor(fromX + stepX * step);
+        const line = Math.floor(fromY + stepY * step);
         if (column < 0 || column >= columns || line < 0 || line >= lines) continue;
-        const rank = this.visit(line * columns + column, column, line);
+        const rank = this.visit(getPixel(columns, column, line), column, line);
         if (rank >= least) continue;
         least = rank;
-        this.best = line * columns + column;
+        this.best = this.last;
       }
       return least;
     }
@@ -253,44 +263,78 @@ export class PixelCounts {
       end = Math.min(end, Math.max(left, right));
     }
     if (!(first <= end)) return NO_WAY;
-    const { blockColumns, open } = this;
     const last = Math.floor(end * steps);
+    let square = -1;
     for (let step = Math.ceil(first * steps); step <= last;) {
-      const column = Math.min(columns - 1, Math.max(0, Math.floor(fromX + wayX * step / steps)));
-      const line = Math.min(lines - 1, Math.max(0, Math.floor(fromY + wayY * step / steps)));
-      if (open[(line >>> BLOCK_SHIFT) * blockColumns + (column >>> BLOCK_SHIFT)] === 0) {
-        this.last = -1;
-        step += BLOCK_STEP;
-        continue;
+      const column = Math.min(columns - 1, Math.max(0, Math.floor(fromX + stepX * step)));
+      const line = Math.min(lines - 1, Math.max(0, Math.floor(fromY + stepY * step)));
+      const pixel = getPixel(columns, column, line);
+      if (pixel >>> (2 * SMALL) !== square && pixel !== this.last) {
+        square = pixel >>> (2 * SMALL);
+        const size = this.isClosed(this.large, this.getLarge(column, line)) ? LARGE : this.isClosed(this.small, square * SQUARE_WORDS) ? SMALL : 0;
+        if (size > 0) {
+          // Nothing more of this path is visible in the square.
+          const next = Math.min(getExit(column, size, fromX, wayX, steps), getExit(line, size, fromY, wayY, steps));
+          step = Math.max(step + 1, Math.ceil(next));
+          this.last = NO_PIXEL;
+          square = -1;
+          continue;
+        }
       }
-      const rank = this.visit(line * columns + column, column, line);
+      const rank = this.visit(pixel, column, line);
       if (rank < least) {
         least = rank;
-        this.best = line * columns + column;
+        this.best = pixel;
       }
       step += 1;
     }
     return least;
   }
 
-  private visit(pixel: number, column: number, line: number): number {
-    if (pixel === this.last) return this.rank;
-    this.last = pixel;
-    const { counts, layers, owners, path } = this;
-    const count = counts[pixel]!;
-    const owner = owners[pixel]!;
-    if ((owner & PATH_BITS) === path) {
-      if (owner >= MAX_VISITS) return this.rank = NO_WAY;
-      owners[pixel] = owner + VISIT;
-      return this.rank = count - 1;
-    }
-    if (count === layers) return this.rank = NO_WAY;
-    owners[pixel] = path + VISIT;
-    counts[pixel] = count + 1;
-    if (count + 1 === layers) {
-      this.open[(line >>> BLOCK_SHIFT) * this.blockColumns + (column >>> BLOCK_SHIFT)]! -= 1;
-      this.openPixels -= 1;
-    }
-    return this.rank = count;
+  private getLarge(column: number, line: number): number {
+    return ((line >>> LARGE) * this.largeColumns + (column >>> LARGE)) * SQUARE_WORDS;
   }
+
+  private isClosed(squares: Uint16Array, at: number): boolean {
+    return squares[at]! === (squares[at + 1]! === this.path ? squares[at + 2]! : 0);
+  }
+
+  private closeOne(squares: Uint16Array, at: number): void {
+    if (squares[at + 1]! !== this.path) [squares[at + 1], squares[at + 2]] = [this.path, 0];
+    squares[at + 2]! += 1;
+  }
+
+  private visit(at: number, column: number, line: number): number {
+    if (at === this.last) return this.rank;
+    this.last = at;
+    const { large, layers, path, pixels, small } = this;
+    const pixel = pixels[at]!;
+    const count = pixel >>> COUNT_SHIFT;
+    if (count === layers) return this.rank = NO_WAY;
+    const square = (at >>> (2 * SMALL)) * SQUARE_WORDS;
+    if ((pixel & PATH_BITS) !== path) {
+      this.rank = count;
+      pixels[at] = ((count + 1) << COUNT_SHIFT) + VISIT + path;
+      if (count + 1 < layers) return count;
+      small[square]! -= 1;
+      this.open -= 1;
+    } else {
+      // More visits of one path would be drawn on top of each other.
+      if ((pixel & 0xffff) >= MAX_VISITS * VISIT) return this.rank = NO_WAY;
+      this.rank = count - 1;
+      pixels[at] = pixel + VISIT;
+      this.closeOne(small, square);
+    }
+    if (this.isClosed(small, square)) {
+      if (small[square] === 0) large[this.getLarge(column, line)]! -= 1;
+      else this.closeOne(large, this.getLarge(column, line));
+    }
+    return this.rank;
+  }
+}
+
+/** The step of a way that leaves a square. */
+function getExit(place: number, size: number, from: number, way: number, steps: number): number {
+  const edge = ((place >>> size) + (way >= 0 ? 1 : 0)) * 2 ** size;
+  return (edge - from) * (steps / way);
 }

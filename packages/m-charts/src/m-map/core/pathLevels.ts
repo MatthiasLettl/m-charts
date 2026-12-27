@@ -232,7 +232,8 @@ interface Kept extends Rows {
  */
 class CullJob extends LevelJob {
   private count = 0;
-  private readonly culler: HiddenStrokes;
+  /** Null at the end, since it has a lot of memory. */
+  private culler: HiddenStrokes | null;
   /** What is left of a path that is too long for one step. */
   private rest: Part | null = null;
   private readonly kept: Kept[] = [];
@@ -261,7 +262,7 @@ class CullJob extends LevelJob {
 
   advance(): void {
     const { culler, source } = this;
-    if (this.merged !== null || culler.isFull || (this.rest === null && this.runs.length === 0)) {
+    if (this.merged !== null || culler!.isFull || (this.rest === null && this.runs.length === 0)) {
       this.finishLevel();
       return;
     }
@@ -348,7 +349,7 @@ class CullJob extends LevelJob {
     // The row before belongs to these ones when its way goes to the first of them.
     const start = previous === null ? 0 : 1;
     const count = start + length;
-    const ways = culler.open(count);
+    const ways = culler!.open(count);
     if (previous !== null) [ways.rows[0], ways.x[0], ways.y[0]] = [previous.entry, previous.x, previous.y];
     ways.x.set(x, start);
     ways.y.set(y, start);
@@ -359,7 +360,7 @@ class CullJob extends LevelJob {
       ways.paths[index] = table.getPath(row) + (only === undefined || hasPosition(only, row) ? 0 : SKIPPED);
     }
     if (count > 0) this.previous = { entry: ways.rows[count - 1]!, x: ways.x[count - 1]!, y: ways.y[count - 1]! };
-    const kept = culler.cull(count, isNext, this.rest === null, this.keptLayers);
+    const kept = culler!.cull(count, isNext, this.rest === null, this.keptLayers);
     if (kept === 0) return;
     const { pixels, ranks } = ways;
     this.kept.push({ from, pixels: pixels.slice(0, kept), ranks: ranks.slice(0, kept), rows: ways.rows.slice(0, kept), x: ways.x.slice(0, kept), y: ways.y.slice(0, kept) });
@@ -379,11 +380,13 @@ class CullJob extends LevelJob {
     for (const end = rows.count + MERGED_ROWS; kept.length > 0 && rows.count < end;) {
       const part = kept.pop()!;
       ranks.set(part.ranks, rows.count);
-      for (let index = 0; index < part.ranks.length; index += 1) counts[rows.count + index] = part.ranks[index] === NO_WAY ? 0 : culler.getCount(part.pixels[index]!);
+      for (let index = 0; index < part.ranks.length; index += 1) counts[rows.count + index] = part.ranks[index] === NO_WAY ? 0 : culler!.getCount(part.pixels[index]!);
       rows.addAll(part);
     }
     rows.bound();
-    if (kept.length === 0) this.level = { ...rows.finish(shift), cover: this.merged.cover };
+    if (kept.length > 0) return;
+    this.level = { ...rows.finish(shift), cover: this.merged.cover };
+    this.culler = null;
   }
 
   /** Paths of one pixel that stay, one behind the other. The last one stands for the rest. */
