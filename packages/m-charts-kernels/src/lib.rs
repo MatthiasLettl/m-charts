@@ -228,6 +228,46 @@ fn combine(left: &mut Mask, right: &Mask, rows: usize, op: impl Fn(u32, u32) -> 
     }
 }
 
+/// Has to follow the last rows of a table of colored lines, see `small_table`.
+///
+/// # Safety
+/// `table` has room for the sums of `cells` cells and the small ones behind them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn finish_lines(table: *mut u32, cells: usize) {
+    unsafe { lines::widen_table(table, cells) };
+}
+
+/// Whether at most `limit` cells of a table have lines.
+///
+/// # Safety
+/// `table` has `cells` cells with `channels` counts.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn has_few_cells(
+    table: *const u32,
+    cells: usize,
+    channels: usize,
+    limit: usize,
+) -> bool {
+    unsafe { lines::has_few_cells(table, cells, channels, limit) }
+}
+
+/// Adds up the lines `from` to `to` of a table, see `lines::sum`.
+///
+/// # Safety
+/// `table` has at least `to` lines with `width` cells, and `heavy` has room for all that it can hold.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sum_lines(
+    table: *mut u32,
+    width: usize,
+    channels: usize,
+    from: usize,
+    to: usize,
+    threshold: u32,
+    heavy: *mut lines::Heavy,
+) {
+    unsafe { lines::sum(table, width, channels, from..to, threshold, &mut *heavy) };
+}
+
 /// Runs a program over the rows of one block. Returns how many rows the last mask marks.
 ///
 /// # Safety

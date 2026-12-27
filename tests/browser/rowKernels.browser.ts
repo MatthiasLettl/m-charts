@@ -7,7 +7,7 @@ import { getOrderedNumbers, sortRows } from '../../packages/m-charts/src/m-table
 import type { TableColumnKind } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
 import {
-  createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting,
+  countLinesAside, createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting,
   type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { createRowGrouper } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
@@ -68,7 +68,8 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   };
   const plain = create((bytes) => new ArrayBuffer(bytes));
   const shared = create((bytes) => new SharedArrayBuffer(bytes));
-  const mask = Uint32Array.from({ length: words }, (_, word) => Math.imul(word + 1, 0x9e3779b1));
+  // Some blocks have no marked row at all.
+  const mask = Uint32Array.from({ length: words }, (_, word) => word * 32 / KERNEL_ROWS % 5 >= 4 ? 0 : Math.imul(word + 1, 0x9e3779b1));
   if (rowCount % 32 > 0) mask[words - 1]! &= 2 ** (rowCount % 32) - 1;
   const kernels: Record<string, (columns: typeof plain) => RowKernel> = {
     combined: ({ codes, x, y }) => ({ args: [
@@ -123,22 +124,54 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   };
   const [oneCounter, allCounter] = [createLineCounter()!, createLineCounter()!];
   const side = 700;
-  for (const name of ['lines', 'coloredLines', 'paintedLines'] as const) {
-    const lines = (columns: typeof plain): LineCounting => ({
-      a: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 4e-5, values: columns.x },
-      b: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 2e-5, values: columns.y },
-      ...(name === 'lines' ? {} : { colors: { shift: 0, values: name === 'coloredLines' ? columns.colors : { base: 1, paints: paints(columns) } } }), rows: { mask, op: 'mask' }, width: side,
-    });
+  const lineKinds = ['lines', 'coloredLines', 'paintedLines'] as const;
+  const createLines = (name: (typeof lineKinds)[number], columns: typeof plain): LineCounting => ({
+    a: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 4e-5, values: columns.x },
+    b: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 2e-5, values: columns.y },
+    ...(name === 'lines' ? {} : { colors: { shift: 0, values: name === 'coloredLines' ? columns.colors : { base: 1, paints: paints(columns) } } }),
+    rows: { mask, op: 'mask' }, width: side,
+  });
+  const counted = new Map<string, Int32Array>();
+  for (const name of lineKinds) {
     const count = (counter: LineCounter, columns: typeof plain) => {
-      const table = counter.clear(side * side * (name === 'lines' ? 1 : 4))!;
-      const add = counter.prepare(lines(columns))!;
+      const table = counter.clear(side * side, name === 'lines' ? 1 : 4);
+      const add = counter.prepare(createLines(name, columns))!;
       add(0, KERNEL_ROWS);
       add(KERNEL_ROWS, rowCount);
+      counter.finish();
       return table;
     };
     result[name] = {
       isSame: isSame(count(oneCounter, plain), count(allCounter, shared)),
       oneThreadMs: time(() => count(oneCounter, plain)), threadsMs: time(() => count(allCounter, shared)),
+    };
+    counted.set(name, count(oneCounter, plain).slice());
+  }
+
+  // The workers count these alone. The last ones share their colors, for all rows or for a part of them at a time.
+  const painting = { base: 1, paints: paints(shared) };
+  const out = new Uint32Array(new SharedArrayBuffer(rowCount * 4) as unknown as ArrayBuffer);
+  for (const [title, names, paint, stageRows] of [
+    ['aside', lineKinds], ['asideWithColors', ['paintedLines', 'lines', 'paintedLines'], { out, painting }],
+    ['asideInStages', ['paintedLines', 'coloredLines', 'paintedLines'], { painting, rows: { mask, op: 'mask' } }, KERNEL_ROWS * 40],
+  ] as const) {
+    const countAside = () => countLinesAside(names.map((name) => {
+      const lines = createLines(name, shared);
+      return {
+        length: side * side * (name === 'lines' ? 1 : 4),
+        lines: name === 'paintedLines' ? { ...lines, colors: { shift: 0, values: painting } } : lines,
+      };
+    }), rowCount, paint, stageRows)!;
+    // Some that still run when the next ones start.
+    const cancelled = countAside();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    for (const table of cancelled) table.cancel();
+    const startedAt = performance.now();
+    const tables = countAside();
+    await Promise.all(tables.map(({ settled }) => settled));
+    result[title] = {
+      isSame: tables.every(({ state, table }, index) => state === 'done' && isSame(table, counted.get(names[index]!)!)),
+      oneThreadMs: 0, threadsMs: Number((performance.now() - startedAt).toFixed(2)),
     };
   }
 

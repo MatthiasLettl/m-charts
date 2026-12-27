@@ -7,7 +7,7 @@ import { createPalette, getPaintedRows } from '../../m-parallel/core/paintedStyl
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { getOnlyColumn } from '../../plot-engine/core/paintedColumns.js';
 import { createRowPacker, createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
-import { isShared } from '../../plot-engine/core/rowKernelThreads.js';
+import { createSharedArray, isShared } from '../../plot-engine/core/rowKernelThreads.js';
 import { GpuPainting, planPainting, type PaintColumn, type PaintPlan } from './gpuPainting.js';
 
 const MISSING = 65_535;
@@ -18,6 +18,8 @@ const UPLOAD_BYTES = 2 ** 19;
 const LOAD_MS = 8;
 /** Rows that get their colors at once, enough for all cores to help. */
 const COLOR_ROWS = 2 ** 20;
+/** Room for a column of a whole page, as all cores pack it at once. */
+const PACK_WORDS = MAX_PAGE_ROWS / 2;
 const MAX_STREAM_PAGE_ROWS = 2 ** 18;
 const MAX_STREAM_PAGE_BYTES = 2 ** 24;
 /** Room of the first page that a stream adds. Later ones get as much as all rows before them. */
@@ -387,15 +389,16 @@ export class ParallelGpuPages {
   private async writeColumn(
     buffer: GPUBuffer, { columnStep, count, start }: ParallelGpuPage, source: ColumnValues, range: Range, column: StoredColumn, current: () => boolean,
   ): Promise<boolean> {
-    this.words ??= new Uint32Array(COLOR_ROWS + 32);
-    const scratch = this.words.subarray(0, Math.min(UPLOAD_BYTES / 4, columnStep / 2));
+    this.words ??= this.createWords();
+    // Other columns are packed in parts that stay in the cache.
+    const scratch = this.words.subarray(0, Math.min(ArrayBuffer.isView(source) && isShared(source) ? PACK_WORDS : UPLOAD_BYTES / 4, columnStep / 2));
     const read = createColumnReader(source, range, column, scratch);
     const step = scratch.byteLength * 8 / column.bits;
     for (let from = 0; from < count; from += step) {
       const { bytes, clamped } = read(start + from, start + Math.min(count, from + step));
       // Only hidden rows lie outside of a domain that covers the visible ones.
       this.clamped ||= clamped && !partlyShownColumns.has(source as object);
-      this.write(buffer, bytes, (column.before * columnStep + from * column.bits) / 8);
+      this.writeParts(buffer, bytes, (column.before * columnStep + from * column.bits) / 8);
       if (!await this.rest(current)) return false;
     }
     return true;
@@ -459,7 +462,7 @@ export class ParallelGpuPages {
     const plan = colorColumn === null ? this.planColors() : null;
     if (plan !== null) return this.paintColors(plan, current);
     this.releaseOthers();
-    this.words ??= new Uint32Array(COLOR_ROWS + 32);
+    this.words ??= this.createWords();
     const read = colorColumn && createColorReader(colorColumn, this.words);
     for (const page of [...this.pages]) {
       if (styleBuffers === undefined || colorColumn?.axis !== undefined) {
@@ -537,6 +540,10 @@ export class ParallelGpuPages {
     } finally {
       painting.dispose();
     }
+  }
+
+  private createWords(): Uint32Array {
+    return createSharedArray(Uint32Array, PACK_WORDS, this.buffers.recordCount);
   }
 
   private releaseOthers(): void {
