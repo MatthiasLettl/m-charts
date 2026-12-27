@@ -43,6 +43,7 @@ const MAX_EXPORT_ROWS = 5000;
 const NO_ROWS = new Uint32Array();
 /** Between the drags of a zoom, so that the address does not change with every frame. */
 const URL_DELAY_MS = 250;
+const LIST_DELAY_MS = 250;
 
 const SHORTCUT_GROUPS = [
   {
@@ -153,13 +154,12 @@ export function MLinePlotRoute() {
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [focus, setFocus] = useState(() => searchParams.get('subplot'));
   const [selected, setSelected] = useState<Uint32Array>(NO_ROWS);
+  const [selectedCount, setSelectedCount] = useState(0);
   const [isZoomed, setIsZoomed] = useState(false);
   /** The small preview below the charts does not know the formulas of the page. */
   const [isMoved, setIsMoved] = useState(false);
   const [loaded, setLoaded] = useState(0);
   const [share, setShare] = useState<number | null>(null);
-  /** For tables with so many rows that a list of the selected ones would take as long as it is. */
-  const [largeCount, setLargeCount] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
   const [lastFrame] = useState(createLastFrame);
   /** How many rows the visitor copied. */
@@ -206,6 +206,7 @@ export function MLinePlotRoute() {
     const { signal } = creation;
     let plot: LinePlotInstance | null = null;
     let urlTimer = 0;
+    let listTimer = 0;
     const options = () => ({
       axisMode: 'xy' as const,
       focusedPlotId: latest.current.focus,
@@ -266,8 +267,10 @@ export function MLinePlotRoute() {
       });
       created.on('viewportundorequest', () => zoomRef.current?.undo());
       created.on('selectionchange', (event) => {
-        if (isLarge) setLargeCount(event.selectedCount);
-        else setSelected(event.sourceIndices);
+        setSelectedCount(event.selectedCount);
+        // The list of the rows takes as long as it is. So the frame with the selection comes first.
+        window.clearTimeout(listTimer);
+        if (!isLarge) listTimer = window.setTimeout(() => setSelected(event.sourceIndices), LIST_DELAY_MS);
       });
       created.on('linewidthadjustrequest', ({ delta, lineWidthScale }) => {
         setLook((current) => ({ ...current, width: stepLineWidthScale(lineWidthScale, delta) }));
@@ -289,6 +292,7 @@ export function MLinePlotRoute() {
     return () => {
       creation.abort();
       window.clearTimeout(urlTimer);
+      window.clearTimeout(listTimer);
       zoomRef.current = null;
       plot?.dispose();
       setMounted(null);
@@ -350,7 +354,7 @@ export function MLinePlotRoute() {
   const clearSelection = () => {
     plot?.commands.clearSelection();
     setSelected(NO_ROWS);
-    setLargeCount(0);
+    setSelectedCount(0);
     setCopied(null);
   };
   const toggleLine = useCallback((key: string) => setHidden((current) => {
@@ -377,7 +381,6 @@ export function MLinePlotRoute() {
       setCopied('failed');
     }
   };
-  const selectedCount = isLarge ? largeCount : selected.length;
   const rowCount = streamKind === null ? columns?.x.length ?? 0 : loaded;
   const isBusy = state.status === 'loading' && state.message === undefined;
   const plots = createSpec(t, request, themeMode, new Set()).plots;
