@@ -5,13 +5,17 @@ test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'More than 100 million
 /** Just enough rows for compact columns. */
 const ROWS = 101_000_000;
 const SMALL = ['1M', '10M', '25M', '100M'];
+/** With a billion rows, the coordinates of a map and the order of a table take too much memory. */
+const LARGE = (id: string) => (id === 'map' || id === 'table' ? ['250M'] : ['250M', '1B']);
 const TOO_LARGE = 'This device does not have the memory for so many rows. Choose a smaller dataset.';
 
-/** Where a drag selects rows, as parts of an area, and where the page tells how many. */
+/** Where a drag selects rows, as parts of an area, where the page tells how many, and a filter of the panel. */
 const CHARTS = [
-  { area: 'canvas', count: '.selection-grid div:nth-child(2) dd', drag: [0.4, 0.7, 0.7, 0.95], id: 'histogram' },
-  { area: '.parallel-fast-axis-guide:last-child', count: '.selection-grid dd', drag: [0.5, 0.3, 0.5, 0.6], id: 'parallel' },
-  { area: 'canvas', count: '[data-testid="line-selected-count"]', drag: [0.3, 0.1, 0.7, 0.25], id: 'line' },
+  { area: 'canvas', count: '.selection-grid div:nth-child(2) dd', drag: [0.4, 0.7, 0.7, 0.95], filter: 'Accepted only', id: 'histogram' },
+  { area: '.parallel-fast-axis-guide:last-child', count: '.selection-grid dd', drag: [0.5, 0.3, 0.5, 0.6], filter: 'Accepted only', id: 'parallel' },
+  { area: 'canvas', count: '[data-testid="line-selected-count"]', drag: [0.3, 0.1, 0.7, 0.25], filter: null, id: 'line' },
+  { area: 'canvas', count: '[data-testid="map-selected-count"]', drag: [0.4, 0.25, 0.7, 0.55], filter: 'Above 9 km', id: 'map' },
+  { area: '[data-testid="table-histogram-distance"]', count: '[data-testid="table-selected-count"]', drag: [0.5, 0.3, 0.7, 0.5], filter: null, id: 'table' },
 ] as const;
 
 async function open(page: Page, chart: string, search = '', rows = ROWS) {
@@ -22,7 +26,7 @@ async function open(page: Page, chart: string, search = '', rows = ROWS) {
 const isReady = (page: Page, rows: number) => expect(page.locator(`[data-record-count="${rows}"] canvas`).first()).toBeVisible({ timeout: 30_000 });
 const sizes = (page: Page) => page.getByRole('group', { name: /dataset size|^Rows$/u }).getByRole('button');
 
-for (const { area, count, drag, id } of CHARTS) {
+for (const { area, count, drag, filter, id } of CHARTS) {
   test(`${id} shows, filters and selects a table with compact columns`, async ({ page }) => {
     const errors: string[] = [];
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
@@ -30,10 +34,10 @@ for (const { area, count, drag, id } of CHARTS) {
     await page.setViewportSize({ height: 900, width: 1440 });
     await open(page, id);
     await isReady(page, ROWS);
-    await expect(sizes(page)).toHaveText([...SMALL, '250M', '1B']);
+    await expect(sizes(page)).toHaveText([...SMALL, ...LARGE(id)]);
 
     const canvas = page.locator(`[data-record-count="${ROWS}"] canvas`).first();
-    const box = (await page.locator(`[data-record-count="${ROWS}"] ${area}`).first().boundingBox())!;
+    const box = (await page.locator(area).first().boundingBox())!;
     const [left, top, right, bottom] = drag;
     await page.mouse.move(box.x + box.width * left, box.y + box.height * top);
     await page.mouse.down({ button: 'right' });
@@ -41,11 +45,11 @@ for (const { area, count, drag, id } of CHARTS) {
     await page.mouse.up({ button: 'right' });
     await expect(page.locator(count).first()).toHaveText(/^\d{1,2},\d{3},\d{3}$/u);
 
-    if (id !== 'line') {
-      const accepted = page.getByTestId(`${id}-large-filters`).getByRole('button', { name: 'Accepted only' });
+    if (filter !== null) {
+      const button = page.getByTestId(`${id}-large-filters`).getByRole('button', { name: filter });
       const before = await canvas.screenshot();
-      await accepted.click();
-      await expect(accepted).toHaveAttribute('aria-pressed', 'true');
+      await button.click();
+      await expect(button).toHaveAttribute('aria-pressed', 'true');
       await expect.poll(async () => (await canvas.screenshot()).equals(before)).toBe(false);
     }
 

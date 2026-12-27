@@ -40,7 +40,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
   group: HistogramGroup;
   onReady: (plot: HistogramPlotInstance) => void;
   /** Rows between two values, the last one included. */
-  onSelect: (values: Float32Array, range: { readonly max: number; readonly min: number }, isAppended: boolean) => void;
+  onSelect: (field: string, range: { readonly max: number; readonly min: number }, isAppended: boolean) => void;
   selected: Uint32Array;
 }) {
   const t = useTexts(getTableTexts);
@@ -49,7 +49,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
   const hostRef = useRef<HTMLDivElement>(null);
   const [plot, setPlot] = useState<HistogramPlotInstance | null>(null);
   const [isFiltered, setIsFiltered] = useState(false);
-  const [rowCount, setRowCount] = useState(rides[key].length);
+  const [rowCount, setRowCount] = useState(rides.pickup.length);
   const [drag, setDrag] = useState<DragBox | null>(null);
   const latest = useRef({ onReady, onSelect, themeMode });
   useEffect(() => { latest.current = { onReady, onSelect, themeMode }; });
@@ -60,7 +60,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
     let isRight = false;
     host.addEventListener('pointerdown', ({ button }) => { isRight = button === 2; }, { capture: true, signal: creation.signal });
     let created: HistogramPlotInstance | null = null;
-    const values = rides[key];
+    const values = rides[key]!;
     const parameters = [{ domain: { max, min: 0 }, key, kind: 'numeric' as const, label }];
     const columns = { ids: createLazyIndexedArray(values.length, String), parameters, valuesByParameter: { [key]: values } };
     const view = createHistogramClientDataView({ columns });
@@ -87,7 +87,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
         setDrag(null);
         if (cssGeometry?.shape !== 'rectangle' || range?.x === undefined) return;
         const isAppended = modifiers.ctrlKey || modifiers.metaKey;
-        if (isRight) latest.current.onSelect(values, range.x, isAppended);
+        if (isRight) latest.current.onSelect(key, range.x, isAppended);
         else {
           // The link turns what is selected here into a filter.
           const { heightCssPx, widthCssPx, xCssPx, yCssPx } = cssGeometry.rect;

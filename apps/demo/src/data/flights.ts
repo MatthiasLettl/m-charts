@@ -39,7 +39,7 @@ const DEGREES = Math.PI / 180;
 export const FLIGHTS_START_MS = Date.UTC(2026, 9, 1);
 const ROWS_PER_FLIGHT = 500;
 /** What the numbers of the flights have room for. More rows are more positions per flight. */
-const MAX_FLIGHTS = 65_535;
+export const MAX_FLIGHTS = 65_535;
 const SLOW = 0.3;
 const RAMP_HOURS = 1 / 3;
 /** The last part of a flight leaves the direct way and lines up with the runway. */
@@ -90,6 +90,8 @@ interface Plan {
 
 const FLIGHT_COLUMN_TYPES = {
   altitude: 'f32',
+  /** In half the bytes, for tables with compact columns. */
+  altitudeMeters: 'u16',
   /** By the altitude, as `rgba8`. */
   color: 'u32',
   heading: 'f32',
@@ -350,7 +352,7 @@ export const flightRowMaker: RowMaker<FlightRequest, FlightRows> = {
 
     return {
       starts,
-      fill(chunk, { altitude, color, heading, hour, latitude, longitude, phase, raised, series, speed, toLatitude, toLongitude }) {
+      fill(chunk, { altitude, altitudeMeters, color, heading, hour, latitude, longitude, phase, raised, series, speed, toLatitude, toLongitude }) {
         const firstStep = chunkSteps[chunk]!;
         toLatitude?.fill(Number.NaN);
         toLongitude?.fill(Number.NaN);
@@ -375,6 +377,7 @@ export const flightRowMaker: RowMaker<FlightRequest, FlightRows> = {
             if (longitude !== undefined) longitude[index] = x;
             if (latitude !== undefined) latitude[index] = y;
             if (altitude !== undefined) altitude[index] = position.altitude;
+            if (altitudeMeters !== undefined) altitudeMeters[index] = Math.max(0, Math.round(position.altitude));
             if (raised !== undefined) raised[index] = position.altitude * RAISED_FACTOR;
             if (color !== undefined) color[index] = RAMP[Math.min(255, Math.max(0, Math.round(position.altitude / MAX_ALTITUDE_METERS * 255)))]!;
             if (speed !== undefined) speed[index] = position.speed;

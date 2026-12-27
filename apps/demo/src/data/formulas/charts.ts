@@ -1,4 +1,5 @@
 import { SIGNAL_RANGE } from '../benchmarkRows.ts';
+import { MAX_FLIGHTS } from '../flights.ts';
 import { CHANNELS, type Channel, type FormulaField, type Formulas } from './rules.ts';
 
 export type FormulaChart = 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table';
@@ -48,11 +49,14 @@ export const FORMULA_CHARTS: Readonly<Record<FormulaChart, FormulaSetup>> = {
   },
   map: {
     channels: AREAS,
-    getFields: () => [field('altitude', 12_000), field('speed', 950), field('heading', 360), field('hour', 24), field('latitude', 90, -90), field('longitude', 180, -180)],
+    getFields: (_rows, isLarge) => [
+      field('altitude', 12_000), field('latitude', 90, -90), field('longitude', 180, -180), field('flight', MAX_FLIGHTS - 1, 0, 'series'),
+      ...(isLarge ? [] : [field('speed', 950), field('heading', 360), field('hour', 24)]),
+    ],
     preset: {
-      channels: { color: 'wave(height * (1 + 2 * b) + turn / 4)', opacity: '0.15 + 0.85 * c * wave(hour / 6 + a)' },
-      columns: [{ id: 'column-1', name: 'height', text: 'share(altitude)' }, { id: 'column-2', name: 'turn', text: 'share(heading)' }],
-      filters: [{ id: 'filter-1', text: 'altitude > 500' }, { id: 'filter-2', text: 'wave(hour / 24 + a) > 0.05' }],
+      channels: { color: 'wave(height * (1 + 2 * b) + pulse / 4)', opacity: '0.15 + 0.85 * c * pulse' },
+      columns: [{ id: 'column-1', name: 'height', text: 'share(altitude)' }, { id: 'column-2', name: 'pulse', text: 'wave(flight / 7 + a)' }],
+      filters: [{ id: 'filter-1', text: 'altitude > 500' }, { id: 'filter-2', text: 'wave(flight / 24 + a) > 0.05' }],
       palette: 'dusk', sliders: SLIDERS,
     },
   },
@@ -80,11 +84,14 @@ export const FORMULA_CHARTS: Readonly<Record<FormulaChart, FormulaSetup>> = {
   },
   table: {
     channels: AREAS,
-    getFields: (rows) => [field('distance', 40), field('duration', 100), field('fare', 120), field('tip', 30), field('ride', rows, 1), { key: 'driver', name: 'driver' }, { key: 'zone', name: 'zone' }],
+    getFields: (rows, isLarge) => [
+      field('distance', 40), field('fare', 120), { key: 'driver', name: 'driver' }, { key: 'zone', name: 'zone' },
+      ...(isLarge ? [] : [field('duration', 100), field('tip', 30), field('ride', rows, 1)]),
+    ],
     preset: {
-      channels: { color: 'wave(perKm / 6 + a)', opacity: '0.4 + 0.6 * share(fare)' },
-      columns: [{ id: 'column-1', name: 'perKm', text: 'fare / distance' }, { id: 'column-2', name: 'speed', text: '60 * distance / duration' }],
-      filters: [{ id: 'filter-1', text: 'speed > 40 * b' }, { id: 'filter-2', text: 'tip > 0 or distance > 5' }],
+      channels: { color: 'wave(perKm / 6 + a)', opacity: '0.4 + 0.6 * price' },
+      columns: [{ id: 'column-1', name: 'perKm', text: 'fare / distance' }, { id: 'column-2', name: 'price', text: 'share(fare)' }],
+      filters: [{ id: 'filter-1', text: 'perKm > 10 * b' }, { id: 'filter-2', text: 'fare > 8 or distance > 5' }],
       palette: 'sea', sliders: SLIDERS,
     },
   },

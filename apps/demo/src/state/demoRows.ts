@@ -32,7 +32,8 @@ export function getLargeSizes(): readonly number[] {
 }
 
 /** Compact columns are for one table on WebGPU, in memory that the page shares with its workers. */
-export const useLargeSizes = (isPossible: boolean) => useMemo(() => (isPossible && globalThis.crossOriginIsolated ? getLargeSizes() : []), [isPossible]);
+export const useLargeSizes = (isPossible: boolean, limit = Infinity) =>
+  useMemo(() => (isPossible && globalThis.crossOriginIsolated ? getLargeSizes().filter((size) => size <= limit) : []), [isPossible, limit]);
 
 /** Whether so many rows need compact columns. */
 export const isLargeSize = (rows: number) => rows > SIZES.at(-1)!;
