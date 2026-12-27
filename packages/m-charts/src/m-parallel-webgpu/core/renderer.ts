@@ -38,6 +38,7 @@ import { hasSameBrushes, hasSameRows, MarkedRows } from '../../m-parallel/core/m
 import type { ParallelFastRendererLike } from '../../m-parallel/engine/index.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
+import { createDeviceRestart } from '../../plot-engine-webgpu/core/deviceRestart.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { ParallelGpuInspection } from './gpuInspection.js';
 import { GpuLineImages, type GpuLineImage, type GpuLineTable } from './gpuLineImages.js';
@@ -102,6 +103,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   /** Tells that a newer view has come. */
   private interrupt: (() => void) | null = null;
   private requested: { buffers: ParallelBuffers; readonly selected?: MarkedRows } | null = null;
+  private readonly restart: ReturnType<typeof createDeviceRestart>;
   private readonly rows: (LineRows | null)[] = [null, null, null];
   private rowsVersion = 0;
   private selection = 0;
@@ -119,6 +121,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     private buffers: ParallelBuffers,
     private readonly options: ParallelWebgpuRendererOptions = {},
   ) {
+    this.restart = createDeviceRestart(() => this.initialize(), options.lifecycle);
     this.theme = options.theme ?? DEFAULT_THEME;
     this.lineOpacityScale = normalizeOpacityScale(options.lineOpacityScale);
     this.setupMetrics = {
@@ -488,12 +491,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     this.version++;
     this.releaseGpu();
     this.diagnostics = { ...this.diagnostics, initialized: false };
-    this.options.lifecycle?.onContextLost?.(info);
-    if (info.reason === 'destroyed') return;
-    void this.initialize().then(
-      () => { if (!this.disposed) this.options.lifecycle?.onContextRestored?.(); },
-      (error: unknown) => { if (!this.disposed) this.options.lifecycle?.onError?.(error); },
-    );
+    void this.restart(info);
   }
 
   private async applyClientViews(): Promise<void> {

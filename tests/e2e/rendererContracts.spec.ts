@@ -56,6 +56,18 @@ for (const chart of charts) {
     expect(result).toMatchObject({ renderer: 'webgpu', state: 'ready' });
   });
 
+  test(`${chart} draws again after each lost graphics card, and stops when that never works`, async ({ page }) => {
+    test.skip(!hardware);
+    const lose = (when: string) => page.evaluate(async ({ fixture, chart, when }) => (await import(fixture)).loseDevices(chart, when), { fixture, chart, when });
+    expect(await lose('afterPicture')).toEqual({ events: Array.from({ length: 5 }, () => ['lost', 'restored']).flat(), state: 'ready' });
+    const error = 'The graphics card was lost several times before the chart was drawn. Its memory may not be enough.';
+    expect(await lose('atStart')).toEqual({ events: ['lost', 'lost', 'lost', 'lost', error], state: 'error' });
+    // Scatter plots draw soon after they report that the graphics card is back.
+    const { events, state } = await lose('atPicture');
+    expect(events.filter((event: string) => event !== 'restored')).toEqual(['lost', 'lost', 'lost', 'lost', error]);
+    expect(state).toBe('error');
+  });
+
   for (const renderer of ['webgl2', 'webgpu', 'auto'] as const) {
     test(`${chart} ${renderer} consumes one stream exactly once and preserves its first batch`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);
