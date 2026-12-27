@@ -16,6 +16,9 @@ export const getMarkUnits = (areaPx: number): number => 1 + areaPx / UNIT_PX;
 /** The same for one that is cut. */
 export const getCutUnits = ({ bands }: MarkCuts, areaPx: number): number => 8 + 10 * bands + areaPx / 1_000;
 
+/** New rows of a stream lie on top of a mixed order. They get their place in it once no others came for this long. */
+export const getMixingDelayMs = (frameMs: number): number => Math.max(300, 10 * frameMs);
+
 /** How the rows of a plot get into the picture. */
 export interface MarkPlan {
   /** Pixels of the square around a mark on average. */
@@ -75,7 +78,8 @@ export function planMarks({
   const mayCut = order === 'sorted' && px > MIN_PREPARED_PX;
   const isReady = mayCut && canCut();
   const pixelUnits = areaPx / UNIT_PX;
-  if (count <= MIN_COVERAGE_ROWS && px <= MIN_COVERAGE_PX) {
+  // Rows in a mixed order keep it, however few of them are in view.
+  if (count <= MIN_COVERAGE_ROWS && px <= MIN_COVERAGE_PX && sortedStep === 1) {
     return {
       areaPx, cuts: null, drawnUnits: count * getMarkUnits(areaPx) + (selectedCount === 0 ? 0 : count + Math.min(count, selectedCount) * pixelUnits),
       firstMarks: 0, mayCut, searchedRows: 0, share: 1, sortedStep, usesCoverage: false, wantedCuts: null,
@@ -95,6 +99,6 @@ export function planMarks({
       (selectedCount === 0 ? 0 : Math.min(selectedCount, 3 * firstMarks) * pixelUnits),
     searchedRows: (top < count || order !== 'sorted' ? count : 0) + (selectedCount === 0 ? 0 : count),
     share: shown / Math.max(1, count), sortedStep,
-    usesCoverage: count > MIN_COVERAGE_ROWS || cuts !== null || order !== 'sorted', wantedCuts,
+    usesCoverage: count > MIN_COVERAGE_ROWS || cuts !== null || order !== 'sorted' || sortedStep > 1, wantedCuts,
   };
 }

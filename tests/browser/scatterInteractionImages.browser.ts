@@ -215,6 +215,7 @@ export async function jumpScatter(mode: Mode, rows: number) {
 export async function flyScatter(renderer: 'webgl2' | 'webgpu', rows: number, reason: 'commit' | 'preview') {
   const columns = createColumns(rows, 0);
   let pictures = { moved: 0, new: 0 };
+  let shownAt = 0;
   // An odd size, for which no share of the plot is a whole number of pixels.
   host.style.width = '801px';
   const mount = async (viewport: { x: ReturnType<typeof range>; yByPlot: { a: ReturnType<typeof range> } }) => {
@@ -224,32 +225,51 @@ export async function flyScatter(renderer: 'webgl2' | 'webgpu', rows: number, re
         if (phase !== 'render' || detail?.includes('"profileOnly":true')) return;
         if (detail?.includes('"cachedInteractionFrame":true')) pictures.moved += 1;
         else pictures.new += 1;
+        shownAt = performance.now();
       },
       preserveDrawingBuffer: true, renderer, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport,
     } as Parameters<typeof createScatterPlot>[1]);
     await (plot as { ready?: Promise<void> }).ready;
     return plot;
   };
-  const viewAt = (step: number) => ({ x: range(0.1 + step * 0.003, 0.8 - step * 0.004), yByPlot: { a: range(0.1, 0.8 - step * 0.004) } });
+  /** In and out again. */
+  const viewAt = (step: number) => {
+    const place = 90 - Math.abs(90 - step % 180);
+    return { x: range(0.1 + place * 0.003, 0.8 - place * 0.004), yByPlot: { a: range(0.1, 0.8 - place * 0.004) } };
+  };
+
+  let pauseMs = 500;
+  const waitForLastPicture = async () => {
+    for (let count = -1; count !== pictures.new;) {
+      count = pictures.new;
+      await wait(pauseMs);
+    }
+  };
 
   const plot = await mount(viewAt(0));
-  await wait(300);
+  await waitForLastPicture();
   pictures = { moved: 0, new: 0 };
-  for (let step = 1; step <= 90; step += 1) {
-    plot.commands.setViewport(viewAt(step), 'programmatic', reason);
+  let steps = 0;
+  const startedAt = performance.now();
+  // A busy GPU takes longer for each picture.
+  while (steps < 90 || (pictures.new < 3 && steps < 900)) {
+    plot.commands.setViewport(viewAt(++steps), 'programmatic', reason);
     await nextFrame();
   }
-  const shown = pictures;
-  if (reason === 'preview') plot.commands.setViewport(viewAt(90), 'programmatic', 'commit');
-  await wait(800);
+  const shown = { ...pictures };
+  const endedAt = performance.now();
+  pauseMs = Math.max(pauseMs, Math.min(3_000, 3 * (endedAt - startedAt) / pictures.new));
+  if (reason === 'preview') plot.commands.setViewport(viewAt(steps), 'programmatic', 'commit');
+  await waitForLastPicture();
+  const lastPictureMs = shownAt - endedAt;
   const settled = await readScreen();
   plot.dispose();
-  const still = await mount(viewAt(90));
-  await wait(500);
+  const still = await mount(viewAt(steps));
+  await waitForLastPicture();
   const expected = await readScreen();
   still.dispose();
   host.style.width = '';
-  return { ...shown, colorCount: countColors(expected), settled: compare(settled, expected) };
+  return { ...shown, colorCount: countColors(expected), lastPictureMs, steps, settled: compare(settled, expected) };
 }
 
 /** A stream on a slow GPU that stays open and pauses while a frame is in work. How many pixels of a line are drawn where the first rows are, and where the last ones are. */
@@ -320,10 +340,14 @@ export async function pauseStream(renderer: 'webgl2' | 'webgpu', rows: number) {
  * Small batches behind many rows, whose colors show which ones are on top. Compares the open stream with a
  * plot of the same rows, and counts the rows that the pictures after the second batch draw.
  */
-export async function growStream(renderer: 'webgl2' | 'webgpu', { batch = 10_000, hasOneColor = false, isZoomed = false, rows, selected = 0 }: {
-  batch?: number; hasOneColor?: boolean; isZoomed?: boolean; rows: number; selected?: number;
+export async function growStream(renderer: 'webgl2' | 'webgpu', { batch = 10_000, hasOneColor = false, isSorted = false, isZoomed = false, rows, selected = 0 }: {
+  batch?: number; hasOneColor?: boolean; isSorted?: boolean; isZoomed?: boolean; rows: number; selected?: number;
 }) {
   const { ids, x, y, ...styles } = createColumns(rows, 0);
+  if (isSorted) {
+    x.sort();
+    styles.color.forEach((_, row, colors) => { colors[row] = row % 3 === 0 ? 0x206080 : 0xd02080; });
+  }
   // Half of what is below shows through, so that a row that is drawn twice differs.
   const color = styles.color.map((value) => (value & 0xffffff | 0x80000000) >>> 0);
   const look = hasOneColor ? {} : { ...styles, color };
@@ -343,6 +367,15 @@ export async function growStream(renderer: 'webgl2' | 'webgpu', { batch = 10_000
     };
     restore.push(() => { target[name] = draw; });
   };
+  let checkedRows = 0;
+  const arrays = Object.getPrototypeOf(Float32Array.prototype) as Float32Array;
+  const { subarray } = arrays;
+  arrays.subarray = function (...parameters) {
+    const part = subarray.apply(this, parameters);
+    if (drawnRows > 0 && part.length > batch + 1 && new Error().stack!.includes('xOrder.ts')) checkedRows = Math.max(checkedRows, part.length);
+    return part;
+  };
+  restore.push(() => { arrays.subarray = subarray; });
   watch(WebGL2RenderingContext.prototype, 'drawArrays', (parameters) => parameters[2]!);
   watch(WebGL2RenderingContext.prototype, 'drawArraysInstanced', (parameters) => parameters[3]!);
   watch(globalThis.GPURenderPassEncoder?.prototype, 'draw', (parameters) => parameters[1] ?? 1);
@@ -362,7 +395,8 @@ export async function growStream(renderer: 'webgl2' | 'webgpu', { batch = 10_000
       await wait(start <= first ? 700 : 60);
       start = end;
     }
-    await wait(500);
+    // Sorted rows get their place in the order once no others come.
+    await wait(isSorted ? 1_200 : 500);
     const drawn = drawnRows;
     done({ drawn, open: await readScreen() });
     await isFinished;
@@ -386,7 +420,7 @@ export async function growStream(renderer: 'webgl2' | 'webgpu', { batch = 10_000
   await wait(1_000);
   const pixels = await readScreen();
   expected.dispose();
-  return { colorCount: countColors(pixels), drawn, finished: compare(finished, pixels), newRows: rows - first - batch, open: compare(open, pixels) };
+  return { checkedRows, colorCount: countColors(pixels), drawn, finished: compare(finished, pixels), newRows: rows - first - batch, open: compare(open, pixels) };
 }
 
 /** Pans an open stream while the GPU is busy. The X where the last view starts, and the one shown right after the GPU is done. */
@@ -825,4 +859,216 @@ export async function drawBelowHoles(renderer: 'webgl2' | 'webgpu', radius: numb
   let red = 0;
   for (let index = 0; index < pixels.length; index += 4) if (pixels[index]! > 200 && pixels[index + 1]! < 80) red += 1;
   return { marks: marks.length, red };
+}
+
+/**
+ * Pairs of rows that lie at the same place, a red one and a blue one, among many that are sorted by X. For all rows
+ * and for a small part of them, tells per line of the picture whether red or blue lies on top.
+ */
+export async function zoomPairs(renderer: 'webgl2' | 'webgpu') {
+  const rows = 1_400_000;
+  const pairs = 30;
+  const x = Float64Array.from({ length: rows }, (_, row) => row >>> 1);
+  // All others are below the view.
+  const y = new Float32Array(rows).fill(-100);
+  for (let pair = 0; pair < pairs; pair += 1) y.fill(pair, 400_000 + pair * 2_026, 400_000 + pair * 2_026 + 2);
+  const viewAt = (min: number, max: number) => ({ x: { max, min }, yByPlot: { a: { max: pairs, min: -1 } } });
+  const plot = await createScatterPlot(host, {
+    axisMode: 'xy', columns: {
+      color: Uint32Array.from(x, (_, row) => row % 2 === 0 ? 0xff0000ff : 0x0000ffff), colorFormat: 'rgba32',
+      ids: { length: rows, at: String } as unknown as string[], size: new Float32Array(rows).fill(4), x, y: { a: y },
+    }, mode: 'pan', renderer, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport: viewAt(0, rows / 2),
+  } as Parameters<typeof createScatterPlot>[1]);
+  const read = async () => {
+    await wait(1_000);
+    const pixels = await readScreen();
+    const lines = new Array<string>(host.clientHeight).fill('');
+    for (let index = 0; index < pixels.length; index += 4) {
+      const [red, green, blue] = [pixels[index]!, pixels[index + 1]!, pixels[index + 2]!];
+      if (green < 40 && Math.abs(red - blue) > 200) lines[Math.floor(index / 4 / host.clientWidth)] = red > blue ? 'red' : 'blue';
+    }
+    return lines;
+  };
+  const all = await read();
+  plot.commands.setViewport(viewAt(190_000, 250_000), 'programmatic', 'commit');
+  const part = await read();
+  plot.dispose();
+  return { all, part };
+}
+
+/** Lets WebGPU lose its device when `lose` is called, as after a crash of the GPU. The next device is slow to start. */
+function watchDevices() {
+  const { prototype } = GPUAdapter;
+  const { requestDevice } = prototype;
+  let isLost = false;
+  const watched = { errors: [] as string[], lose: () => {}, restore: () => { prototype.requestDevice = requestDevice; } };
+  prototype.requestDevice = async function (this: GPUAdapter, descriptor) {
+    const device = await requestDevice.call(this, descriptor);
+    device.addEventListener('uncapturederror', ({ error }) => { watched.errors.push(error.message); });
+    if (isLost) {
+      const { createRenderPipelineAsync } = device;
+      device.createRenderPipelineAsync = async (pipeline) => {
+        await wait(400);
+        return createRenderPipelineAsync.call(device, pipeline);
+      };
+    }
+    const lost = new Promise<GPUDeviceLostInfo>((resolve) => {
+      watched.lose = () => {
+        isLost = true;
+        device.destroy();
+        resolve({ message: 'crashed', reason: 'unknown' } as GPUDeviceLostInfo);
+      };
+    });
+    Object.defineProperty(device, 'lost', { value: lost });
+    return device;
+  };
+  return watched;
+}
+
+/** A stream that goes on while its lost device comes back, next to a plot that starts with all rows. */
+export async function loseStreamDevice(renderer: 'webgpu') {
+  const [first, batch, batches] = [1_500_000, 2_000, 60];
+  const rows = first + batch * batches;
+  const { ids, x, y } = createColumns(rows, 0);
+  // The new ones lie above the others, from left to right.
+  for (let row = first; row < rows; row += 1) {
+    x[row] = 1.3 * (row - first) / (rows - first);
+    y.a[row] = 0.92 + y.a[row]! * 0.08;
+  }
+  const viewport = { x: range(0, 1.3), yByPlot: { a: range(0, 1) } };
+  const spec = { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' };
+  const devices = watchDevices();
+  async function* read() {
+    for (let start = 0; start < rows;) {
+      const end = start === 0 ? first : start + batch;
+      yield { columns: { ids: Array.from({ length: end - start }, (_, row) => String(start + row)), x: x.slice(start, end), y: { a: y.a.slice(start, end) } } };
+      await wait(start === 0 ? 700 : 15);
+      if (start === first + batch * 5) devices.lose();
+      start = end;
+    }
+  }
+  try {
+    const plot = await createScatterStreamingPlot(host, {
+      axisMode: 'xy', dataSource: { batches: read(), domain: viewport, expectedCount: rows, spec }, mode: 'pan', renderer, viewport, viewportPolicy: 'preserve',
+    } as Parameters<typeof createScatterStreamingPlot>[1]);
+    let restored = 0;
+    plot.on('contextrestored', () => { restored += 1; });
+    await plot.streaming.done;
+    await wait(1_500);
+    const pixels = await readScreen();
+    plot.dispose();
+    const expected = await createScatterPlot(host, {
+      axisMode: 'xy', columns: { ids, x, y: { a: y.a } }, mode: 'pan', renderer, spec, viewport,
+    } as Parameters<typeof createScatterPlot>[1]);
+    await wait(1_500);
+    const { share } = compare(pixels, await readScreen());
+    expected.dispose();
+    return { restored, share };
+  } finally {
+    devices.restore();
+  }
+}
+
+/** Colors rows by a rule on Y while the origins of X and Y move for a small view, next to a plot that starts with both. */
+export async function colorWhileMoving(renderer: 'webgl2' | 'webgpu') {
+  // So many rows and other fields that the move ends while the styles wait for them.
+  const [rows, fieldCount] = renderer === 'webgl2' ? [14_000_000, 1] : [6_000_000, 4];
+  const x = Float32Array.from({ length: rows }, (_, row) => 1_000 + row / rows);
+  const y = Float32Array.from({ length: rows }, (_, row) => 1_000 + (row * 0.618_034) % 1);
+  const fields = Object.fromEntries(Array.from({ length: fieldCount }, (_, index) => [`z${index}`, {
+    kind: 'numeric' as const, values: Float64Array.from({ length: rows }, (_, row) => row / rows - index / 1_000),
+  }]));
+  const columns = { ids: { length: rows, at: String } as unknown as string[], x, y: { a: y } };
+  const ramp = (field: string, domain: [number, number], range: [string, string]) => ({ color: { domain, field, op: 'continuous' as const, range } });
+  const rules = [
+    { channels: ramp('a', [1_000.49, 1_000.51], ['#2060d0', '#e11d48']), id: 'y' },
+    // Their values are not on the GPU yet.
+    ...Object.keys(fields).map((field) => (
+      { channels: ramp(field, [0.5, 0.51], ['#10b981', '#f59e0b']), id: field, when: { field, op: 'gte' as const, value: 0.5 } })),
+  ];
+  const viewport = { x: range(1_000.49, 0.02), yByPlot: { a: range(1_000.49, 0.02) } };
+  const devices = watchDevices();
+  const { createBuffer } = GPUDevice.prototype;
+  const { bufferData } = WebGL2RenderingContext.prototype;
+  const mount = async (view: ReturnType<typeof createScatterClientDataView>, start: object) => {
+    const plot = await createScatterPlot(host, {
+      axisMode: 'xy', clientView: { view }, columns, mode: 'pan', renderer, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport: start,
+    } as unknown as Parameters<typeof createScatterPlot>[1]);
+    await wait(1_000);
+    return plot;
+  };
+  const createView = () => createScatterClientDataView({ columns, fields });
+  try {
+    const view = createView();
+    const plot = await mount(view, { x: range(1_000, 1), yByPlot: { a: range(1_000, 1) } });
+    const isMoving = new Promise<void>((resolve) => {
+      GPUDevice.prototype.createBuffer = function (this: GPUDevice, descriptor) {
+        if (descriptor.label === 'm-scatter-webgpu/x') resolve();
+        return createBuffer.call(this, descriptor);
+      };
+      WebGL2RenderingContext.prototype.bufferData = function (this: WebGL2RenderingContext, ...parameters: unknown[]) {
+        if (parameters[1] === rows * 4) resolve();
+        return (bufferData as (...parameters: unknown[]) => void).apply(this, parameters);
+      };
+    });
+    plot.commands.setViewport(viewport);
+    await isMoving;
+    for (const style of rules) view.addStyle(style);
+    await wait(1_500);
+    const pixels = await readScreen();
+    plot.dispose();
+    const styled = createView();
+    for (const style of rules) styled.addStyle(style);
+    const expected = await mount(styled, viewport);
+    const wanted = await readScreen();
+    expected.dispose();
+    return { colorCount: countColors(wanted), errors: devices.errors, share: compare(pixels, wanted).share };
+  } finally {
+    GPUDevice.prototype.createBuffer = createBuffer;
+    WebGL2RenderingContext.prototype.bufferData = bufferData;
+    devices.restore();
+  }
+}
+
+/** Shows bubbles while the origin of X moves. Tells whether the GPU counts them, which needs the numbers as they are. */
+export async function countWhileMoving() {
+  const rows = 6_000_000;
+  const x = Float32Array.from({ length: rows }, (_, row) => 100.49 + row / rows * 0.02);
+  const y = Float32Array.from({ length: rows }, (_, row) => 100.49 + (row * 0.618_034) % 1 * 0.02);
+  const viewport = { x: range(100.49, 0.02), yByPlot: { a: range(100.49, 0.02) } };
+  const devices = watchDevices();
+  const labels: (string | undefined)[] = [];
+  const { createBuffer } = GPUDevice.prototype;
+  const mount = async (options: object) => {
+    const plot = await createScatterPlot(host, {
+      axisMode: 'xy', columns: { ids: { length: rows, at: String } as unknown as string[], x, y: { a: y } }, mode: 'pan', renderer: 'webgpu',
+      spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport, ...options,
+    } as unknown as Parameters<typeof createScatterPlot>[1]);
+    await wait(1_000);
+    return plot;
+  };
+  try {
+    const plot = await mount({ viewport: { x: range(100, 1), yByPlot: { a: range(100, 1) } } });
+    const isMoving = new Promise<void>((resolve) => {
+      GPUDevice.prototype.createBuffer = function (this: GPUDevice, descriptor) {
+        labels.push(descriptor.label);
+        if (descriptor.label === 'm-scatter-webgpu/x') resolve();
+        return createBuffer.call(this, descriptor);
+      };
+    });
+    plot.commands.setViewport(viewport);
+    await isMoving;
+    plot.update({ visualizationMode: 'bubble' });
+    await wait(2_000);
+    const isCounted = labels.includes('m-scatter-webgpu/bubbles-table');
+    const pixels = await readScreen();
+    plot.dispose();
+    const expected = await mount({ visualizationMode: 'bubble' });
+    const wanted = await readScreen();
+    expected.dispose();
+    return { colorCount: countColors(wanted), errors: devices.errors, isCounted, share: compare(pixels, wanted).share };
+  } finally {
+    GPUDevice.prototype.createBuffer = createBuffer;
+    devices.restore();
+  }
 }

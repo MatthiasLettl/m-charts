@@ -223,7 +223,9 @@ export function createScatteredPhases(
  * depends on all rows, so that each row keeps its place in this order in every view.
  */
 export function createSortedPhases(
-  start: number, end: number, { maxRows, maxTopRows = maxRows, rowCount }: { readonly maxRows: number; readonly maxTopRows?: number; readonly rowCount: number },
+  start: number, end: number, { firstMarks = 0, maxRows, maxTopRows = maxRows, rowCount, share = 1 }: Omit<CoverageOptions, 'order'> & {
+    readonly maxRows: number; readonly maxTopRows?: number; readonly rowCount: number;
+  },
 ): CoverageWordPhase[] {
   const step = getSortedStep(rowCount);
   // Rows before the start are out of view.
@@ -237,15 +239,18 @@ export function createSortedPhases(
   if (step === 1) return phases;
   const words = { end: Math.ceil(end / WORD_ROWS), start: Math.floor(first / WORD_ROWS) };
   const limit = Math.max(1, Math.floor(maxRows / WORD_ROWS));
+  let marks = topRows * share;
   const add = (offset: number, stride: number) => {
     const from = Math.max(0, Math.ceil((words.start - offset) / stride));
     for (let last = Math.ceil((words.end - offset) / stride); last > from;) {
       const next = Math.max(from, last - limit);
       // The last word can have fewer rows.
       const count = Math.min((last - next) * WORD_ROWS, (last - 1 - next) * WORD_ROWS + end - (offset + (last - 1) * stride) * WORD_ROWS);
+      const isRefreshed = marks >= firstMarks / 2;
       phases.push({
-        count, isAbove: false, isRefreshed: true, run: 1, skippedRow: 0, skippedStep: step, start: (offset + next * stride) * WORD_ROWS, step: 1, stride,
+        count, isAbove: false, isRefreshed, run: 1, skippedRow: 0, skippedStep: step, start: (offset + next * stride) * WORD_ROWS, step: 1, stride,
       });
+      marks = (isRefreshed ? 0 : marks) + count * share;
       last = next;
     }
   };

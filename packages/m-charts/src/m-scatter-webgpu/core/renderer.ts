@@ -43,8 +43,8 @@ import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
-import { createScatteredPhases, createSortedPhases, iterateCoveragePhases, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
-import { getCutUnits, getMarkUnits, planMarks, SAMPLED_ROW_UNITS } from '../../m-scatter/core/markPlan.js';
+import { createScatteredPhases, createSortedPhases, getSortedStep, iterateCoveragePhases, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
+import { getCutUnits, getMarkUnits, getMixingDelayMs, planMarks, SAMPLED_ROW_UNITS } from '../../m-scatter/core/markPlan.js';
 import { getScatterPipelines, type ScatterPipelines } from './pipelines.js';
 import {
   encodeFastScatterWebgpuRange,
@@ -434,6 +434,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private totalSourceUploadBytes = 0;
   private sourceBufferBuildCount = 0;
   private clientViewResourceTask: Promise<void> | null = null;
+  /** Set while a new device takes the place of a lost one. */
+  private restoreTask: Promise<void> | null = null;
   private sourceColumns: FastScatterPointColumns;
   private resolveFirstFrame!: () => void;
   private resolveInteractiveFrame!: () => void;
@@ -543,6 +545,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (selectionChanged) this.aggregationProvider.forgetSelection();
     if (aggregateDataChanged) this.aggregateDirty = true;
     if (countsObsolete) this.aggregationRun.cancel();
+    // Counts read the columns as they are.
+    if (!this.showsPoints) this.originRun.cancel();
     if (aggregateVisualChanged) this.aggregateVisualDirty = true;
 
     if (rebuild && this.context !== null) {
@@ -576,9 +580,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
   }
 
-  /** @internal The change of a client view has to be on the GPU before other rows come. */
+  /** @internal The change of a client view or a new device has to be ready before other rows come. */
   settle(): Promise<void> | null {
-    return this.clientViewResourceTask?.catch(() => undefined) ?? null;
+    return this.restoreTask ?? this.clientViewResourceTask?.catch(() => undefined) ?? null;
   }
 
   async appendData({
@@ -1431,6 +1435,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           const composed = await ScatterPointStyles.compose(gpu.sourceStyles, evaluation);
           computedStyles = composed;
         } else {
+          // The columns must stay where they are until the styles are there. No frame moves them meanwhile.
+          this.originRun.cancel();
           const floats = new Map([gpu.sourceX, ...gpu.plots.map(({ sourceY }) => sourceY)]
             .filter(({ encoding: { offset, scale }, values }) => values instanceof Float32Array && offset === 0 && scale === 1).map(({ buffer, values }) => [values as unknown, buffer]));
           computedStyles = await ScatterPointStyles.fromColumns(
@@ -1837,6 +1843,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       : { end: rowsInView.end, start: Math.min(rowsInView.end, Math.max(rowsInView.start, this.cacheSnapshot!.rowCount)) };
     const visibleCount = visibleRange.end - visibleRange.start;
     const rowsInViewCount = rowsInView.end - rowsInView.start;
+    const order = gpu.styles.hasOneColor ? 'any' : gpu.xSorted ? 'sorted' : 'last-first';
     this.lastVisibleRange = rowsInView;
     const timingMetadata = { cpuDurationMs: 0, drawCalls: 0, visibleCount: rowsInViewCount };
     const timingFrame = this.gpuTimer?.beginFrame((gpuDurationMs) => {
@@ -2105,7 +2112,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         continue;
       }
       if (visibleCount === 0) continue;
-      const order = gpu.styles.hasOneColor ? 'any' : gpu.xSorted ? 'sorted' : 'last-first';
       const largestPx = Math.max(1, gpu.styles.maxPointSize * sizeScale);
       const getLayer = () => gpu.pointLayer ??= new ScatterPointLayer(context.device, gpu.bindGroupLayout, gpu.shaderModule);
       const plan = planMarks({
@@ -2165,7 +2171,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
               firstMarks, getMaxRows: (isCovered) => isCovered ? maxRows : maxTopRows, order: passOrder, share: markShare,
             })]
           : passOrder === 'any' ? createScatteredPhases(start, end, { firstMarks, maxRows, share: markShare })
-            : createSortedPhases(start, end, { maxRows, maxTopRows, rowCount: options.columns.x.length });
+            : createSortedPhases(start, end, { firstMarks, maxRows, maxTopRows, rowCount: options.columns.x.length, share: markShare });
         const layer = getLayer();
         const steps = layer.prepare({
           buffers: getPointBuffers(gpu, plot),
@@ -2219,13 +2225,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.scheduleDraw();
     }
     globalThis.clearTimeout(this.restTimer);
-    if (frame.overscan === MOVING_OVERSCAN) {
-      // The next gesture needs larger margins.
+    const isMixed = isGrowing && order === 'sorted' && getSortedStep(rowCount) > 1;
+    if (isMixed || frame.overscan === MOVING_OVERSCAN) {
+      // The next gesture needs larger margins, and new rows their place in the order.
       this.restTimer = globalThis.setTimeout(() => {
         if (this.disposed || this.exactFrame !== null) return;
+        if (isMixed) this.stopGrowing();
         this.exactRequested = true;
         this.scheduleDraw();
-      }, MOVING_INTERVAL_MS * 1.5);
+      }, isMixed ? getMixingDelayMs(getWorkMs({ row: rowsInViewCount * gpu.plots.length })) : MOVING_INTERVAL_MS * 1.5);
     }
     globalThis.clearTimeout(this.releaseTimer);
     this.releaseTimer = globalThis.setTimeout(() => {
@@ -2822,13 +2830,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.gpu = null;
     lifecycle?.onContextLost?.(info);
     if (info.reason !== 'destroyed') {
-      void this.initialize().then(
+      const task = this.initialize().then(
         () => {
           if (lifecycle === undefined) this.emitMetrics({ phase: 'context-restored' });
           lifecycle?.onContextRestored?.();
         },
         (error: unknown) => lifecycle?.onError?.(error),
-      );
+      ).finally(() => { if (this.restoreTask === task) this.restoreTask = null; });
+      this.restoreTask = task;
     }
   }
 
