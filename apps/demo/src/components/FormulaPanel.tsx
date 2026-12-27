@@ -8,6 +8,7 @@ import { FORMULA_PROBLEMS, type FormulaError } from '../data/formulas/parse.ts';
 import {
   hasFormulaRules, PALETTES, replaceFormulaRules, settleFormulas, SLIDERS, type FormulaColumn, type FormulaRules, type Formulas, type Palette,
 } from '../data/formulas/rules.ts';
+import { isSmallDevice } from '../data/loadTable.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getFormulaTexts } from '../intl/texts/formulas.ts';
 import { cn } from '../lib/utils.ts';
@@ -17,7 +18,7 @@ import { beginStep } from '../state/liveNumbers.ts';
 import { Button } from './ui/button.tsx';
 
 const FORMULAS_PARAM = 'formulas';
-/** With fewer rows, nobody would notice how fast a formula is. */
+/** With fewer rows, nobody would notice how fast a formula is. Small devices keep the rows they have. */
 const PRESET_ROWS = 10_000_000;
 /** One turn of the slider that plays. */
 const TURN_MS = 8_000;
@@ -88,7 +89,7 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
   const open = (formulas: Formulas) => {
     const next = new URLSearchParams(window.location.search);
     next.set(FORMULAS_PARAM, '1');
-    if (formulas === preset && rows < PRESET_ROWS && getDemoSizes().includes(PRESET_ROWS)) next.set(ROWS_PARAM, String(PRESET_ROWS));
+    if (formulas === preset && rows < PRESET_ROWS && !isSmallDevice() && getDemoSizes().includes(PRESET_ROWS)) next.set(ROWS_PARAM, String(PRESET_ROWS));
     remembered.set(chart, formulas);
     setState(start(formulas));
     setSearchParams(next, { replace: true });

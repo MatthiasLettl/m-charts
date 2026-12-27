@@ -61,3 +61,13 @@ test('a slider plays until somebody stops it', async ({ page }) => {
   await page.waitForTimeout(300);
   expect(await slider.inputValue()).toBe(value);
 });
+
+for (const cores of [4, 12]) {
+  test(`with ${cores} cores the preset ${cores < 8 ? 'keeps the rows' : 'starts with 10 million rows'}`, async ({ page }) => {
+    test.skip(cores > 4 && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Computers without a GPU keep their rows too.');
+    await page.addInitScript((count) => Object.defineProperty(navigator, 'hardwareConcurrency', { value: count }), cores);
+    await open(page, 'table');
+    await page.getByTestId('formula-everything').click();
+    await expect(page.getByTestId('formula-rows')).toHaveText(cores < 8 ? /of 200,000 rows$/u : /of 10,000,000 rows$/u, { timeout: 25_000 });
+  });
+}
