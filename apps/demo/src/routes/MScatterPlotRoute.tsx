@@ -2294,7 +2294,7 @@ export function MScatterPlotRoute() {
             {typeof capacityError === 'string' || datasetState.status === 'error' ? (
               <div className="workspace-placeholder" role="alert">
                 <h2>{t('Scatter dataset unavailable')}</h2>
-                <p>{t.known(capacityError ?? (datasetState.status === 'error' ? datasetState.message : ''))}</p>
+                <p>{capacityError ?? (datasetState.status === 'error' ? t.known(datasetState.message) : '')}</p>
               </div>
             ) : requestedRenderer !== 'auto' && capacityError === undefined ? (
               // An explicit switch waits for that renderer's size check. Auto skips

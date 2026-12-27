@@ -49,6 +49,17 @@ type Source<Column extends BenchmarkColumn> = Pick<BenchmarkStream<Column>, 'cre
   readonly read: () => AsyncGenerator<BenchmarkRows, void, undefined>;
 };
 
+const NO_ROWS = 'The server did not send the rows. Try again later or choose another source.';
+
+async function fetchRows(url: string, options: RequestInit & { readonly signal: AbortSignal }): Promise<Response> {
+  const response = await fetch(url, options).catch((cause: unknown) => {
+    options.signal.throwIfAborted();
+    throw new Error(NO_ROWS, { cause });
+  });
+  if (!response.ok) throw new Error(NO_ROWS, { cause: response.status });
+  return response;
+}
+
 function openSource<Column extends BenchmarkColumn>(columns: readonly Column[], { kind, rows, signal }: BenchmarkStreamOptions): Source<Column> {
   const isWanted = (key: BenchmarkColumn) => (columns as readonly BenchmarkColumn[]).includes(key);
   const made = { originNs: TIME_ORIGIN_NS, signalRange: SIGNAL_RANGE };
@@ -61,8 +72,7 @@ function openSource<Column extends BenchmarkColumn>(columns: readonly Column[], 
       createId: createRowId(HTTP_STREAM_ROWS),
       async *read() {
         for (let page = 0; page < HTTP_STREAM_PAGES; page += 1) {
-          const response = await fetch(getHttpStreamPath(page), { signal });
-          if (!response.ok) throw new Error(`HTTP streaming page ${page} is unavailable (${response.status}).`);
+          const response = await fetchRows(getHttpStreamPath(page), { signal });
           const stored = readHttpStreamPage(await response.arrayBuffer());
           yield {
             ...stored,
@@ -79,11 +89,10 @@ function openSource<Column extends BenchmarkColumn>(columns: readonly Column[], 
     createId: (row) => `server-${String(row).padStart(6, '0')}`,
     originNs: WEBGPU_SERVER_STREAM_TIMESTAMP_ORIGIN_NS,
     async *read() {
-      const { body, headers, ok, status } = await fetch(WEBGPU_SERVER_STREAM_ENDPOINT, { headers: { Accept: 'application/json' }, signal });
-      if (!ok || body === null) throw new Error(`Server-function stream is unavailable (${status}).`);
-      if (headers.get(WEBGPU_SERVER_STREAM_PROTOCOL_HEADER) !== WEBGPU_SERVER_STREAM_PROTOCOL) {
-        await body.cancel();
-        throw new Error('Server-function stream uses an unsupported protocol version.');
+      const { body, headers } = await fetchRows(WEBGPU_SERVER_STREAM_ENDPOINT, { headers: { Accept: 'application/json' }, signal });
+      if (body === null || headers.get(WEBGPU_SERVER_STREAM_PROTOCOL_HEADER) !== WEBGPU_SERVER_STREAM_PROTOCOL) {
+        await body?.cancel();
+        throw new Error(NO_ROWS);
       }
       for await (const records of streamFastScatterJsonRecordBatches(body, WEBGPU_SERVER_STREAM_BATCH_SIZE)) {
         yield encodeRecords(columns, records as unknown as readonly BenchmarkRecord[], WEBGPU_SERVER_STREAM_TIMESTAMP_ORIGIN_NS);

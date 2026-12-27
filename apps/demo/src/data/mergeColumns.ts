@@ -126,7 +126,7 @@ export class ColumnMerge {
     if (rest > 0) addLabel(`(${rest} others)`);
     return {
       codes: this.partCodes.map((part) => Uint8Array.from(part, (code) => order[code]!)),
-      column: { categories, domain: categoryDomain(categories.length), key, kind: 'category', label: this.label },
+      column: { categories, domain: categoryDomain(categories.length), key, kind: 'category', label: this.label, madeUp: Number(names.includes(null)) + Number(rest > 0) },
       isAmbiguous: false, isOther: false, origin: 0, type: 'byte',
     };
   }

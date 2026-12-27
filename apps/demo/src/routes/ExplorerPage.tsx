@@ -17,7 +17,7 @@ import { AddressButton } from './explorer/AddressButton.tsx';
 import { ExplorerCharts, type ChartsKeeper, type DrawnBy, type QuickFilter } from './explorer/ExplorerCharts.tsx';
 import { ExplorerHeader } from './explorer/ExplorerHeader.tsx';
 import type { XyMode } from './explorer/looks.ts';
-import { translateFile, translateSample } from './explorer/translateTable.ts';
+import { translateFile, translateLabel, translateSample } from './explorer/translateTable.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getExplorerTexts, type ExplorerText, type ExplorerTexts } from '../intl/texts/explorer.ts';
 
@@ -365,14 +365,10 @@ export function ExplorerPage() {
         overviewTo={createThemeAwareTo('/', search, themePreference)}
         renderer={drawn?.renderer ?? null}
         rows={(opened?.table ?? sample).rowCount || null}
-        sentence={opened !== null ? null : (
-          <>
-            <span className="xl:hidden">{t('Charts for millions of points')}</span>
-            <span className="hidden xl:inline">
-              {t('Charts for millions of points in the browser. m-charts draws and selects. Your app decides the rest.')}
-            </span>
-          </>
-        )}
+        sentence={opened !== null ? null : [
+          t('Charts for millions of points'),
+          t('Charts for millions of points in the browser. m-charts draws and selects. Your app decides the rest.'),
+        ]}
       />
       {/* Layers lie on top of each other, so that nothing flickers when more rows take the place of the first ones. */}
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] *:col-start-1 *:row-start-1 *:flex *:min-h-0 *:flex-col">
@@ -469,7 +465,7 @@ function FileNotes({ table }: { table: FileTable }) {
     ambiguousDates, ambiguousNumbers, columns, leftOut, longRows, name, origin, rowCount, shortRows, skippedLines, totalRows, unnamedFirst, unreadable,
   } = table;
   const number = ambiguousNumbers[0];
-  const list = (names: readonly string[]) => listNames(names, t);
+  const list = (names: readonly string[]) => listNames(names.map((label) => translateLabel(label, table, t)), t);
   const notes = [
     totalRows === rowCount ? null
       : totalRows === null ? t('Shows the first {$shown :number} rows.', { shown: rowCount })

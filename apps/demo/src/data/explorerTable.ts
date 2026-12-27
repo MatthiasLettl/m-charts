@@ -7,6 +7,8 @@ export interface Range { readonly max: number; readonly min: number }
 export interface TableColumn {
   /** Names for `category` columns, whose values count from 0. */
   readonly categories?: readonly string[];
+  /** How many of them the page made up for a file, such as the one for empty cells. They come last. */
+  readonly madeUp?: number;
   /** Digits after the point, where all values get by with a few. */
   readonly decimals?: number;
   /** What the axes show at first. */

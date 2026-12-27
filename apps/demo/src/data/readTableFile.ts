@@ -27,6 +27,8 @@ export interface ReadNotes {
   readonly shortRows: number;
   /** Lines before the table, such as a title. */
   readonly skippedLines: number;
+  /** Labels of columns without a name in the file. */
+  readonly unnamed: readonly string[];
   /** Whether the header has no name for the first column, so that its names count from the second one. */
   readonly unnamedFirst: boolean;
   /** Values that do not fit their column, such as "tbd" among numbers, or that no plot can draw. */
@@ -79,8 +81,8 @@ export interface ReadOptions {
   };
 }
 
-type FileNotes = Pick<ReadNotes, 'longRows' | 'shortRows' | 'skippedLines' | 'unnamedFirst'>;
-const NO_NOTES: FileNotes = { longRows: 0, shortRows: 0, skippedLines: 0, unnamedFirst: false };
+type FileNotes = Pick<ReadNotes, 'longRows' | 'shortRows' | 'skippedLines' | 'unnamed' | 'unnamedFirst'>;
+const NO_NOTES: FileNotes = { longRows: 0, shortRows: 0, skippedLines: 0, unnamed: [], unnamedFirst: false };
 
 /** What the readers found so far, and how the caller gets it. */
 class TableBuilder {
@@ -328,6 +330,7 @@ async function readRows(
   const { first: firstBytes, max: maxBytes, overlap } = options.partBytes ?? PART_BYTES;
   const { delimiter, header, skippedLines, start: headerRows, unnamedFirst, width } = layout;
   const labels = nameColumns(header ?? Array.from({ length: width }, () => ''));
+  const unnamed = labels.filter((_, index) => (header?.[index] ?? '').trim() === '');
   const columnCount = Math.min(labels.length, MAX_COLUMNS);
   const maxRows = Math.min(limits.rows, Math.floor(limits.values / columnCount));
   const format = { delimiter, encoding, width };
@@ -348,7 +351,7 @@ async function readRows(
   for (const reader of readers) track(reader.openCsv(format, columnCount).then(() => { idle.push(reader); }));
   const again: RunningPart[] = [];
   let [checked, next, start, skip, longRows, shortRows, isFull] = [0, 0, firstRow, headerRows, 0, 0, false];
-  const getNotes = () => ({ longRows, shortRows, skippedLines, unnamedFirst });
+  const getNotes = () => ({ longRows, shortRows, skippedLines, unnamed, unnamedFirst });
   const readPart = async (part: RunningPart, reader: PartReader) => {
     const { from, id, known, to } = part;
     const offset = known?.start ?? from - 1;
