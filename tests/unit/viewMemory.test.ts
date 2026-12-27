@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { appendClientViewRows, createClientDataView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
 import { projectClientField, type ClientProjection } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
 import type { ClientDataTransformation, ClientDataView } from '../../packages/m-charts/src/client-data-view/core/types.ts';
+import { createRowRunner } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 setFlagsFromString('--expose-gc');
 const collectGarbage = runInNewContext('gc') as () => void;
@@ -54,6 +55,20 @@ for (const formula of formulas) {
     assert.ok(count <= 6, `${count} of ${results.length} results stay in memory: ${formula.op} with another ${name}`);
     assert.equal(view.getFilters().length, 2);
   }
+}
+
+// Kernels do not keep the columns of their last job.
+{
+  const run = () => {
+    const values = Float64Array.from({ length: ROWS }, (_, row) => row % 7);
+    const mask = new Uint32Array(Math.ceil(ROWS / 32));
+    assert.ok(createRowRunner({ max: 3, min: 1, op: 'range', values })!.run(0, ROWS, mask).markedCount > 0);
+    return new WeakRef(values);
+  };
+  const column = run();
+  await new Promise((resolve) => { setTimeout(resolve); });
+  collectGarbage();
+  assert.equal(column.deref(), undefined, 'the column of the last kernel stays in memory');
 }
 
 console.log('View memory passed.');

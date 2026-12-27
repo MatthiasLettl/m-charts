@@ -87,14 +87,17 @@ for (const rowCount of [700, KERNEL_ROWS * 3 + 99]) {
       const transformation: Difference = {
         direction: (index + input.length) % 2 === 0 ? 'backward' : 'forward', id: 'change', input, missingValue: index % 3 === 0 ? 'zero' : 'null', op: 'difference', output: 'change', ...options,
       };
-      const view = createClientDataView({ dataset: { fields, rowCount }, state: { transformations: [transformation] } });
-      // All rows, most of them, and a few.
-      for (const op of [null, 'gt', 'eq'] as const) {
-        if (op !== null) view.addFilter({ id: op, predicate: { field: 'group', op, value: op === 'gt' ? 9 : 12 } });
-        const { activeSourceIndices, fields: { change } } = view.evaluate();
-        const expected = calculate(transformation, fields, Array.from(activeSourceIndices), rowCount);
-        const at = expected.findIndex((value, row) => !Object.is(value + 0, (change!.values[row] as number) + 0));
-        assert.equal(at, -1, `${JSON.stringify(transformation)} ${rowCount} row ${at}: ${String(change!.values[at])} instead of ${expected[at]}`);
+      // All rows, most of them, and a few. And the same with most of them twice, as only the second time orders all rows.
+      const steps = [[null, 'gt', 'eq'], ['gt', 'lt', 'eq']] as const;
+      for (const ops of rowCount > KERNEL_ROWS ? [steps[index % 2]!] : steps) {
+        const view = createClientDataView({ dataset: { fields, rowCount }, state: { transformations: [transformation] } });
+        for (const op of ops) {
+          if (op !== null) view.addFilter({ id: op, predicate: { field: 'group', op, value: { eq: 12, gt: 9, lt: 38 }[op] } });
+          const { activeSourceIndices, fields: { change } } = view.evaluate();
+          const expected = calculate(transformation, fields, Array.from(activeSourceIndices), rowCount);
+          const at = expected.findIndex((value, row) => !Object.is(value + 0, (change!.values[row] as number) + 0));
+          assert.equal(at, -1, `${JSON.stringify(transformation)} ${rowCount} row ${at}: ${String(change!.values[at])} instead of ${expected[at]}`);
+        }
       }
     }
   }
@@ -152,6 +155,13 @@ for (const values of [Float64Array.of(-Infinity, -1, 1), Float64Array.of(-1, 1, 
   const fields = { input: watch('numeric', (row) => row), order: watch('numeric', (row) => row * 7_919 % 1_009), part: watch('categorical', (row) => `part ${row % 3}`) };
   const values = calculateDifferences({ direction: 'backward', input: fields.input, order: fields.order, parts: [fields.part] }, mask, createColumnCache(), rowCount);
   assert.ok(reads < 40 * 100, `${reads} values were read`);
+  const cache = createColumnCache();
+  const half = createRowMask(Uint32Array.from({ length: rowCount / 2 }, (_, index) => index * 2), rowCount);
+  const orders = [1, 2].map(() => {
+    calculateDifferences({ direction: 'backward', input: fields.input, order: fields.order, parts: [fields.part] }, half, cache, rowCount);
+    return cache.derived.some(({ name }) => name.startsWith('order'));
+  });
+  assert.deepEqual(orders, [false, true], 'only the second time orders all rows');
   assert.deepEqual(values, calculate({ direction: 'backward', id: '', input: 'input', op: 'difference', orderBy: 'order', output: '', partitionBy: ['part'] }, fields, [...active], rowCount));
 }
 

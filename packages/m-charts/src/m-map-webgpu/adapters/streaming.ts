@@ -213,7 +213,7 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
           return count;
         },
       });
-      await gate.finish();
+      await gate.finish(abortController.signal);
       progress = getProgress(true);
       onStreamProgress?.(progress);
     } finally {

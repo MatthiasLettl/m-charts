@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 
 import { appendClientViewRows, createClientDataView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
 import { registerLinkAdapter, type LinkGesture, type LinkListener } from '../../packages/m-charts/src/client-data-view/core/linkAdapter.ts';
@@ -69,7 +70,7 @@ function createStream(values: Float32Array, received: number, isOpen = true) {
     },
     cancel: () => listener!.cancel(),
     drag: (range: Range) => listener!.preview(createGesture(range, 'replace')),
-    end: () => gate.finish(),
+    end: (signal = new AbortController().signal) => gate.finish(signal),
     fail(error: Error) { failure = error; },
     get highlight() { return highlight && [...rowMaskToIndices(highlight)]; },
     receive(count: number) {
@@ -138,6 +139,22 @@ const list = (length: number, test: (row: number) => boolean) => Array.from({ le
   await b.end();
   link.dispose();
   assert.deepEqual([a.rows.length, b.rows.length], [300, 750]);
+}
+
+// An abort also ends the wait for the rows of a slower chart.
+{
+  const [a, b] = [createStream(createValues(500), 100), createStream(createValues(500), 100)];
+  const link = createPlotLink();
+  link.connect('a', a.plot);
+  link.connect('b', b.plot);
+  a.receive(100);
+  const controller = new AbortController();
+  const done = a.end(controller.signal);
+  setTimeout(() => { controller.abort(new Error('stop')); });
+  await assert.rejects(Promise.race([done, wait(1_000)]), /stop/u);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  await assert.rejects(a.end(controller.signal), /stop/u, 'an abort before the end');
+  link.dispose();
 }
 
 // The end of a stream waits until its last rows are there, and a chart that cannot show them says so.

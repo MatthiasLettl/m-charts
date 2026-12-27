@@ -248,7 +248,14 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   ];
   // The page can need the other threads in between, and can stop a count that nobody needs any more.
   let isCounting = true;
-  const quiet = group(shared, 'x codes').groupLater(0, rowCount).finally(() => { isCounting = false; });
+  const { signal } = new AbortController();
+  // A signal that lives as long as a chart does not keep the memory of a job.
+  let listeners = 0;
+  const [add, remove] = [signal.addEventListener.bind(signal), signal.removeEventListener.bind(signal)];
+  Object.assign(signal, {
+    addEventListener: (...args: Parameters<typeof add>) => { listeners += 1; add(...args); }, removeEventListener: (...args: Parameters<typeof remove>) => { listeners -= 1; remove(...args); },
+  });
+  const quiet = group(shared, 'x codes').groupLater(0, rowCount, undefined, signal).finally(() => { isCounting = false; });
   const markAll = (columns: typeof plain) => {
     const rows = new Uint32Array(Math.ceil(rowCount / 32));
     createRowRunner(kernels.combined!(columns))!.run(0, rowCount, rows);
@@ -261,6 +268,7 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     await new Promise((resolve) => { setTimeout(resolve); });
   }
   followed.push(readLists((await quiet)!));
+  isMarkedAlike &&= listeners === 0;
   const stop = new AbortController();
   const stopped = group(shared, 'x codes').groupLater(0, rowCount, undefined, stop.signal);
   setTimeout(() => { stop.abort(); }, 2);

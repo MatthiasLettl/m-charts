@@ -51,10 +51,11 @@ export async function pumpStream<Batch>({ flush, getPauseMs, iterator, onStored,
         // The source can fail while the chart is busy. That error counts below.
         next.catch(() => undefined);
         await send();
+        // An abort can have come during the flush. This looks at it first.
         await isReadyBefore(next, Infinity, signal);
       }
       const result = await next;
-      if (result.done) return;
+      if (result.done) break;
       const rows = store(result.value);
       if (rows === 0) continue;
       waiting += rows;
@@ -69,18 +70,21 @@ export async function pumpStream<Batch>({ flush, getPauseMs, iterator, onStored,
     // Also after an error, as the rows until then stay useful.
     if (waiting > 0) await send();
   }
+  signal.throwIfAborted();
 }
 
 /** Whether the work ends by a time. An abort ends the wait for a source that does not answer. */
 function isReadyBefore(work: Promise<unknown>, time: number, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve, reject) => {
-    const abort = () => { reject(signal.reason); };
-    signal.addEventListener('abort', abort, { once: true });
-    const timer = time === Infinity ? undefined : setTimeout(resolve, time - performance.now(), false);
-    const stop = () => {
+    const settle = (answer: () => void) => {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
+      answer();
     };
-    work.then(() => { stop(); resolve(true); }, (error: unknown) => { stop(); reject(error); });
+    const abort = () => { settle(() => { reject(signal.reason); }); };
+    const timer = time === Infinity ? undefined : setTimeout(() => { settle(() => { resolve(false); }); }, time - performance.now());
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort);
+    work.then(() => { settle(() => { resolve(true); }); }, (error: unknown) => { settle(() => { reject(error); }); });
   });
 }

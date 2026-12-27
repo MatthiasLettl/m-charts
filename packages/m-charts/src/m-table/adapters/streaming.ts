@@ -1,4 +1,4 @@
-import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
+import { appendClientViewRows, createStreamedClientView } from '../../client-data-view/core/controller.js';
 import { GrowingFields, type ClientDataFields, type StreamClientView } from '../../client-data-view/core/growingFields.js';
 import { StreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataFieldKind, ClientDataView } from '../../client-data-view/core/types.js';
@@ -125,7 +125,7 @@ export async function mountTableStream<T extends TablePlotInstance>(
       fields = new GrowingFields(first.fields, { capacity: storage.capacity, chart: 'table', isExpected: expectedCount !== undefined });
       fields.check(first.fields, rowCount);
       fields.append(first.fields);
-      binding = { fieldByKey, view: createClientDataView({ dataset: { fields: readFields(columns), rowCount }, onListenerError, state }) };
+      binding = { fieldByKey, view: createStreamedClientView({ dataset: { fields: readFields(columns), rowCount }, onListenerError, state }) };
     }
     progress = getProgress();
     onStreamProgress?.(progress);
@@ -204,7 +204,7 @@ export async function mountTableStream<T extends TablePlotInstance>(
           return count;
         },
       });
-      await gate.finish();
+      await gate.finish(abortController.signal);
       progress = getProgress(true);
       onStreamProgress?.(progress);
     } finally {

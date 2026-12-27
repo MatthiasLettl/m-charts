@@ -85,14 +85,19 @@ export class StreamGate<Rows = never> {
     this.wake();
   }
 
-  /** Settles when the chart shows the last row. */
-  async finish(): Promise<void> {
+  /** Settles when the chart shows the last row, or after an abort. */
+  async finish(signal: AbortSignal): Promise<void> {
     this.close();
     const { getShownCount, isDisposed } = this.options;
-    while (this.isLinked && this.failure === null && !isDisposed() && getShownCount() < this.receivedCount) {
-      await new Promise<void>((resolve) => { this.wake = resolve; });
-    }
+    const wake = () => { this.wake(); };
+    signal.addEventListener('abort', wake);
+    try {
+      while (this.isLinked && this.failure === null && !signal.aborted && !isDisposed() && getShownCount() < this.receivedCount) {
+        await new Promise<void>((resolve) => { this.wake = resolve; });
+      }
+    } finally { signal.removeEventListener('abort', wake); }
     if (this.failure !== null) throw this.failure.error;
+    signal.throwIfAborted();
   }
 
   /** No more rows arrive, so that the other charts do not wait for this one. */
