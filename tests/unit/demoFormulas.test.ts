@@ -73,9 +73,13 @@ assert.deepEqual([...listFields(parseTest('signal > 1 and contains(zone, "a")', 
 for (const [text, problem, name] of [
   ['1 +', 'end', ''], ['', 'end', ''], ['(1 + 2', 'end', ''], ['1 2', 'sign', '2'], ['1 + * 2', 'sign', '*'], ['signal $', 'sign', '$'], ['heat', 'name', 'heat'],
   ['sin(1)', 'name', 'sin'], ['min(1)', 'call', 'min()'], ['share(3)', 'column', 'share()'], ['signal > 3', 'number', ''],
+  // No view takes numbers without an end, and none can work through millions of steps.
+  ['signal + 1 / 0', 'result', '1 / 0'], ['sqrt(-1)', 'result', '1 / 0'], ['1e999', 'result', '1 / 0'], ['signal * (1 % (a - a))', 'result', '1 / 0'],
+  [`${'wave('.repeat(60)}signal${')'.repeat(60)}`, 'long', ''], [`${'('.repeat(30_000)}1`, 'long', ''], [`1${' + signal'.repeat(300)}`, 'long', ''],
 ] as const) {
   assert.throws(() => parseNumber(text, scope), (error) => error instanceof FormulaError && error.problem === problem && error.values.name === name, text);
 }
+assert.equal(calculate(`signal${' + signal'.repeat(200)}`)[0], 2010);
 assert.throws(() => parseTest('signal', scope), (error) => error instanceof FormulaError && error.problem === 'test');
 
 const countSteps = (part: unknown, steps: ReadonlyMap<string, number>): number => {

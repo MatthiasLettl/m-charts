@@ -14,8 +14,10 @@ export const FORMULA_PROBLEMS = {
   call: '{$name} needs {$count} values.',
   column: '{$name} needs a column of the data.',
   end: 'The formula is not finished.',
+  long: 'The formula is too long.',
   name: 'There is no column or function called {$name}.',
   number: 'This has to be a number, not a condition.',
+  result: 'A calculation without columns has no result, such as {$name}.',
   sign: 'Something is missing before {$name}.',
   taken: 'A column cannot be called {$name}.',
   test: 'This has to be a condition, such as {$name}.',
@@ -45,7 +47,22 @@ const WORDS = ['and', 'not', 'or', ...FORMULA_FUNCTIONS];
 export const canBeName = (text: string, { constants }: Pick<FormulaScope, 'constants'>) =>
   /^[a-z_]\w*$/iu.test(text) && !WORDS.includes(text.toLowerCase()) && !constants.has(text.toLowerCase());
 
-const literal = (value: ClientDataScalar): ClientDataExpression => ({ op: 'literal', value });
+/** Steps of a formula. Some functions use their input twice, so a few letters can stand for millions. */
+const MAX_STEPS = 500;
+function countSteps(part: unknown, known = new Map<object, number>()): number {
+  if (typeof part !== 'object' || part === null) return 0;
+  let steps = known.get(part);
+  if (steps === undefined) {
+    steps = Object.values(part).reduce<number>((sum, value) => sum + countSteps(value, known), 'op' in part ? 1 : 0);
+    known.set(part, steps);
+  }
+  return steps;
+}
+
+function literal(value: ClientDataScalar): ClientDataExpression {
+  if (typeof value === 'number' && !Number.isFinite(value)) throw new FormulaError('result', '1 / 0');
+  return { op: 'literal', value };
+}
 const readLiteral = (expression: ClientDataExpression) => (expression.op === 'literal' && typeof expression.value === 'number' ? expression.value : null);
 
 const NEUTRAL: Partial<Record<BinaryOp, number>> = { add: 0, divide: 1, multiply: 1, power: 1, subtract: 0 };
@@ -112,6 +129,7 @@ function compare(left: ClientDataExpression, comparison: keyof typeof MIRRORED, 
 /** Reads `text` from left to right. What binds weakest comes first. */
 function parse(text: string, { constants, fields, ranges }: FormulaScope): Value {
   const tokens = tokenize(text);
+  if (tokens.length > MAX_STEPS) throw new FormulaError('long');
   let at = 0;
   const peek = (sign: string) => tokens[at]?.type !== 'text' && tokens[at]?.text.toLowerCase() === sign;
   const take = (...signs: string[]) => (signs.some(peek) ? tokens[at++]!.text.toLowerCase() : null);
@@ -226,6 +244,7 @@ function parse(text: string, { constants, fields, ranges }: FormulaScope): Value
 
   const value = readAny();
   if (at < tokens.length) throw new FormulaError('sign', tokens[at]!.text);
+  if (countSteps(value) > MAX_STEPS) throw new FormulaError('long');
   return value;
 }
 

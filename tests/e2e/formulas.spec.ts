@@ -49,6 +49,37 @@ test('an unfinished formula says what is missing and leaves the chart as it is',
   expect(await getShownRows(page)).toBe(shown);
   await page.getByTestId('formula-filter-1').fill('signl > 60');
   await expect(page.getByTestId('formula-panel').getByRole('alert')).toHaveText('There is no column or function called signl.');
+  await page.getByTestId('formula-filter-1').fill('signal > 1 / 0');
+  await expect(page.getByTestId('formula-panel').getByRole('alert')).toHaveText('A calculation without columns has no result, such as 1 / 0.');
+  await page.getByTestId('formula-filter-1').fill(`${'wave('.repeat(40)}signal${')'.repeat(40)} > 0`);
+  await expect(page.getByTestId('formula-panel').getByRole('alert')).toHaveText('The formula is too long.');
+  expect(await getShownRows(page)).toBe(shown);
+});
+
+test('formulas that a chart cannot follow are explained, and the next ones work again', async ({ page }) => {
+  await page.addInitScript(() => {
+    // Without memory for the results.
+    window.SharedArrayBuffer = new Proxy(SharedArrayBuffer, {
+      construct(target, values, newTarget) {
+        if ((window as unknown as { isFull?: boolean }).isFull) throw new RangeError('Array buffer allocation failed');
+        return Reflect.construct(target, values, newTarget) as object;
+      },
+    });
+  });
+  const errors: string[] = [];
+  page.on('pageerror', ({ message }) => errors.push(message));
+  await open(page, 'scatter');
+  await page.getByRole('button', { name: 'Write my own' }).click();
+  await page.getByRole('button', { name: 'Add: Show only rows where' }).click();
+  await page.evaluate(() => { Object.assign(window, { isFull: true }); });
+  await page.getByTestId('formula-filter-1').fill('signal > 60');
+  await expect(page.getByTestId('formula-failed')).toHaveText('The chart could not follow the formulas, so it stays as it was.');
+  await expect(page.getByTestId('formula-rows')).toHaveText('200,000 of 200,000 rows');
+  await page.evaluate(() => { Object.assign(window, { isFull: false }); });
+  await page.getByTestId('formula-filter-1').fill('signal > 61');
+  await expect.poll(() => getShownRows(page)).toBeLessThan(ROWS);
+  await expect(page.getByTestId('formula-failed')).toHaveCount(0);
+  expect(errors).toEqual([]);
 });
 
 test('a slider plays until somebody stops it', async ({ page }) => {
