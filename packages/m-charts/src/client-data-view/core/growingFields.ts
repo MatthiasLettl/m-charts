@@ -50,7 +50,7 @@ export class GrowingFields {
   /** The first rows, or all rows so far. */
   view(rowCount?: number): ClientDataFields {
     return Object.fromEntries([...this.fields].map(([key, { kind, values }]) => [key, values instanceof GrowingColumn
-      ? { kind, values: values.view(0, rowCount) } : createListField(kind, rowCount ?? values.length, values.createReader())]));
+      ? { kind, values: values.view(0, rowCount) } : createListField(kind, rowCount ?? values.length, (row) => values.read(row))]));
   }
 }
 

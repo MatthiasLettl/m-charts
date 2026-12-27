@@ -229,14 +229,14 @@ export class PartList<T> {
     }
   }
 
-  /** Reads single items without the detour of `view`. */
-  createReader(): (index: number) => T | undefined {
-    return (index) => this.parts.read(index, readItem) as T | undefined;
+  /** Reads a single item without the detour of `view`. */
+  read(index: number): T | undefined {
+    return this.parts.read(index, readItem) as T | undefined;
   }
 
   /** The items from `start` to `end`, as an array that later ones do not change. */
   view(start = 0, end = this.length): readonly T[] {
-    return createReadonlyArrayView(end - start, (index) => this.parts.read(start + index, readItem) as T | undefined);
+    return createReadonlyArrayView(end - start, (index) => this.read(start + index));
   }
 }
 

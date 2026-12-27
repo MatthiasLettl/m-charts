@@ -79,7 +79,7 @@ import {
 import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describeRouteVariant, parseStreamKind } from '../state/demoRouteMeta.ts';
-import { MAX_HISTOGRAM_STREAM_ROWS, parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
+import { parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
 import { describeGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
@@ -300,7 +300,7 @@ export function MHistogramPlotRoute() {
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
   const hasRowsParam = searchParams.has(ROWS_PARAM);
   const webgpuPointCount = useMemo(
-    () => parseDemoRows(searchParams, parseStreamKind(searchParams) === null ? undefined : MAX_HISTOGRAM_STREAM_ROWS),
+    () => parseDemoRows(searchParams),
     [searchParams],
   );
   const webgpuAggregationBackend = useMemo(

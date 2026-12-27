@@ -40,6 +40,8 @@ export interface ParallelWebgpuStreamSource {
   readonly batches: AsyncIterable<ParallelWebgpuStreamBatch>;
   /** Capacity/progress hint. When supplied, the final count is validated. */
   readonly expectedCount?: number;
+  /** The id of a row by its number, instead of keeping the `ids` of all batches. */
+  readonly idAt?: (sourceIndex: number) => string;
   /** Initial logical capacity hint retained across progressive prefixes. */
   readonly initialCapacity?: number;
   /** Stable full-stream domains used for every progressively built prefix. */

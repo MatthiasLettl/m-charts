@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import type { HistogramColumns, HistogramPlotSpec } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { HistogramStreamStorage } from '../../packages/m-charts/src/m-histogram-webgpu/adapters/streamStorage.ts';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
 import { hasRow as isMarked } from '../../packages/m-charts/src/m-histogram/core/binCounts.ts';
 import { findBin, type BinGrid } from '../../packages/m-charts/src/m-histogram/core/binGrid.ts';
@@ -81,6 +82,35 @@ for (let round = 0; round < 200; round += 1) {
   assert.equal(view[70_001], '2:10001');
   assert.equal(view[150_000], undefined);
   assert.deepEqual([...list.view(149_999)], ['4:29999', 'late']);
+}
+
+// A histogram source can bring lists of ids and records, or know its rows by their numbers.
+for (const knowsIds of [false, true]) {
+  const spec: HistogramPlotSpec = { mode: 'histogram', parameters: [], subplots: [] };
+  const createBatch = (start: number, count: number): HistogramColumns => ({
+    color: Uint32Array.from({ length: count }, (_, row) => start + row),
+    ids: Array.from({ length: count }, (_, row) => `row ${start + row}`),
+    recordIdentityBySourceIndex: Array.from({ length: count }, (_, row) => ({ id: `record ${start + row}`, sourceIndex: row, table: 'rides' })),
+    valuesByParameter: { bytes: Uint8Array.from({ length: count }, (_, row) => start + row), names: Array.from({ length: count }, (_, row) => (row === 1 ? null : `name ${start + row}`)) },
+  });
+  const source = { batches: (async function* () {})(), expectedCount: 40, spec, ...(knowsIds && { idAt: (row: number) => `known ${row}` }) };
+  const first = createBatch(0, 7);
+  const storage = new HistogramStreamStorage(first, source, 7);
+  storage.append(first);
+  const before = storage.getColumns();
+  storage.append(createBatch(7, 33));
+  const all = createBatch(0, 40);
+  const expected = {
+    ...all, ids: knowsIds ? all.ids.map((_, row) => `known ${row}`) : all.ids,
+    valuesByParameter: { ...all.valuesByParameter, names: Array.from({ length: 40 }, (_, row) => (row === 1 || row === 8 ? null : `name ${row}`)) },
+  };
+  for (const [columns, count] of [[before, 7], [storage.getColumns(), 40], [storage.getColumns(12), 12]] as const) {
+    assert.deepEqual([...columns.ids], expected.ids.slice(0, count));
+    assert.deepEqual([...columns.recordIdentityBySourceIndex!], expected.recordIdentityBySourceIndex!.slice(0, count));
+    assert.deepEqual([...columns.color!], [...expected.color!].slice(0, count));
+    assert.deepEqual([...columns.valuesByParameter.names!], expected.valuesByParameter.names.slice(0, count));
+    assert.deepEqual([...columns.valuesByParameter.bytes as Uint8Array], [...all.valuesByParameter.bytes as Uint8Array].slice(0, count));
+  }
 }
 
 // Parallel columns that arrive in parts, also as compact views and with a type that does not hold later values.

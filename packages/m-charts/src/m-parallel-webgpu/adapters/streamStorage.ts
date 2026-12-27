@@ -143,7 +143,7 @@ export class ParallelStreamStorage {
     if (shown?.recordCount === count) return shown;
     const all = this.preselected.view();
     const preselected = count === this.count ? all : all.filter((row) => row < count);
-    const ids = this.ids.view(0, count);
+    const ids = source.idAt === undefined ? this.ids.view(0, count) : createReadonlyArrayView(count, source.idAt);
     const buffers: ParallelBuffers = {
       ...first,
       domainsByAxis: source.domainsByAxis,
@@ -198,7 +198,7 @@ export class ParallelStreamStorage {
     // One batch without colors takes them from all rows.
     if (buffers.styleBuffers === undefined) this.colors = null;
     this.colors?.append(buffers.styleBuffers!.color);
-    this.ids.append(columns.ids);
+    if (this.source.idAt === undefined) this.ids.append(columns.ids);
     const { recordIdentityBySourceIndex, tableBySourceIndex } = columns;
     if (recordIdentityBySourceIndex !== undefined) this.hasIdentities = true;
     this.identities.add({ recordIdentityBySourceIndex, tableBySourceIndex }, recordCount);
