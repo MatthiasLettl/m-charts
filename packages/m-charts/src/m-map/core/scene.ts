@@ -263,6 +263,8 @@ export class MapScene {
   /** Points that were too many for the GPU. */
   private previewLimit = Infinity;
   private previewPoints = 1_000_000;
+  /** Previews since the last one that was too slow. */
+  private steadyFrames = 0;
   /** Of the strokes that fit into a frame. */
   private strokeShare = 1;
   /** What a point of them took lately. */
@@ -371,6 +373,7 @@ export class MapScene {
   reducePreview(share = REDUCED_SHARE): void {
     const points = this.previewPoints * Math.min(REDUCED_SHARE, Math.max(0.2, share));
     this.previewLimit = points / REDUCED_SHARE;
+    this.steadyFrames = 0;
     this.previewPoints = Math.max(this.minPreviewPoints, points);
   }
 
@@ -417,8 +420,10 @@ export class MapScene {
     this.isCoarse = false;
     const parts: MapPart[] = [];
     if (isPreview) {
-      // Slow just below the limit, since every frame that exceeds it is late.
-      this.previewPoints = Math.min(this.maxPoints, this.previewPoints * (this.previewPoints < this.previewLimit * 0.75 ? 1.1 : 1.001));
+      // Slow just below the limit, since every frame that exceeds it is late. After some time without one, there is room for more.
+      this.steadyFrames += 1;
+      const growth = this.previewPoints < this.previewLimit * 0.75 ? 1.1 : Math.min(1.1, 1.0005 + this.steadyFrames ** 2 * 5e-8);
+      this.previewPoints = Math.min(this.maxPoints, this.previewPoints * growth);
     }
     for (const state of this.getLayers()) {
       if (state.layer.type === 'point') parts.push(...this.createPointParts(state, isPreview));
