@@ -6099,9 +6099,9 @@ function PlaceholderChartShell({
         const result = computeFastScatterOutOfRangeMarkers({
           columns,
           plotRects: engineLayout.plotRects,
-          sampleStride: Math.max(
-            1,
-            Math.ceil(columns.x.length / (webgpuStreamingSource === undefined ? 1_000_000 : 100_000)),
+          // Rows that are far apart in the memory take longer to read.
+          sampleStride: Math.ceil(
+            columns.x.length / (webgpuStreamingSource !== undefined ? 100_000 : columns.x.length > 25_000_000 ? 250_000 : 1_000_000),
           ),
           spec: { ...spec, plots: [plot] },
           viewport: fastViewport,
