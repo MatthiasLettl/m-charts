@@ -1,3 +1,4 @@
+import { PEAK_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { getCoverWeight, LineCover } from './lineCover.js';
 import { NO_POSITION, type LineLevels } from './lineLevels.js';
 import { LinePoints, type LineArea, type LineRowStyle, type LineRun } from './linePoints.js';
@@ -9,6 +10,8 @@ import type { LineDash } from './types.js';
 export const POINTS_PER_COLUMN = 4;
 /** Rows of a group that are read one by one. The index takes over for more. */
 const MAX_SCANNED_ROWS = 48;
+/** With this many groups of the index, two more make hardly a difference. */
+const MIN_INDEXED_GROUPS = 16;
 /** The smallest part of a picture that is worth a draw call. */
 const MIN_STRIP_PX = 128;
 /** Room above and below the view for moving it, as a share of its height. */
@@ -98,7 +101,7 @@ export class LinePicture {
   private readonly windowBottom: number;
   private readonly windowTop: number;
 
-  constructor(public content: LineContent, private readonly area: LineArea, public dashes: LineDashLooks) {
+  constructor(public content: LineContent, readonly area: LineArea, public dashes: LineDashLooks) {
     const { bottom, top, xMin, xScale, yMax, yScale } = area;
     // Columns start at multiples of their width in data coordinates. A line then
     // has the same points in every view of this scale, instead of flickering.
@@ -286,6 +289,9 @@ interface LineChunk {
 /** Each chunk takes its own draw call. The points of a smaller one go to the GPU again with the next ones. */
 const MIN_CHUNK_POINTS = 2 ** 14;
 
+/** Adds lines, and pauses with a true value where one ends. */
+type LineSteps = Generator<unknown, void, void>;
+
 /** Some columns of a picture. */
 export class LineStrip {
   /** From front to back, so that new lines only need new chunks. */
@@ -310,6 +316,7 @@ export class LineStrip {
   private readonly groupPx: number;
   private readonly maxPoints: number;
   private nextLayer = 0;
+  private steps: LineSteps | null = null;
   private readonly roomPx: number;
   /** First position of each group, and the end of the last one. */
   private readonly rowStarts: Uint32Array;
@@ -343,23 +350,24 @@ export class LineStrip {
 
   /** Adds lines from front to back. Returns false when time is up. */
   build(deadline: number): boolean {
-    const { content: { layers }, cover } = this;
+    const { cover } = this;
     if (this.isComplete || cover === null) return true;
-    let chunk = this.chunks.at(-1);
-    if (chunk === undefined || chunk.lines.isFinal) this.chunks.push(chunk = this.createChunk(cover));
-    while (this.nextLayer < layers.length) {
-      if (!this.addLayer(layers[this.nextLayer]!, cover, chunk, deadline)) break;
-      this.nextLayer += 1;
-      if (performance.now() >= deadline) break;
-    }
-    const { areas, lines, marks } = chunk;
+    if (this.chunks.at(-1)?.lines.isFinal !== false) this.chunks.push(this.createChunk(cover));
+    const { areas, lines, marks } = this.chunks.at(-1)!;
+    const lists = [areas, lines, marks];
+    // The first transparent line turns the order of all points around.
+    const getState = ({ count, isReversed }: LinePoints) => isReversed ? -count : count;
+    const states = lists.map(getState);
+    const steps = this.steps ??= this.addLayers(cover);
+    let step = steps.next();
+    while (step.done !== true && performance.now() < deadline) step = steps.next();
+    this.isComplete = step.done === true;
     lines.addDots(marks);
-    this.isComplete = this.nextLayer === layers.length;
-    const isFinal = this.isComplete || areas.count + lines.count + marks.count >= MIN_CHUNK_POINTS;
-    for (const points of [areas, lines, marks]) {
-      points.version += 1;
+    const isFinal = this.isComplete || (step.value === true && areas.count + lines.count + marks.count >= MIN_CHUNK_POINTS);
+    lists.forEach((points, index) => {
+      if (isFinal || getState(points) !== states[index]) points.version += 1;
       points.isFinal = isFinal;
-    }
+    });
     if (this.isComplete) this.releaseCover();
     return this.isComplete;
   }
@@ -387,27 +395,34 @@ export class LineStrip {
 
   private releaseCover(): void {
     this.cover?.release();
-    this.cover = null;
+    this.cover = this.steps = null;
   }
 
-  /** Returns false when time is up before its rows are read. */
-  private addLayer(layer: LineLayer, cover: LineCover, { areas, lines }: LineChunk, deadline: number): boolean {
-    const { area, bounds, content: { connectGaps, order, x }, rowStarts } = this;
+  private *addLayers(cover: LineCover): LineSteps {
+    const { content: { layers } } = this;
+    for (; this.nextLayer < layers.length; this.nextLayer += 1) {
+      if (this.nextLayer > 0) yield true;
+      yield* this.addLayer(layers[this.nextLayer]!, cover, this.chunks.at(-1)!);
+    }
+  }
+
+  private *addLayer(layer: LineLayer, cover: LineCover, { areas, lines }: LineChunk): LineSteps {
+    const { area, bounds, content: { connectGaps, order, x } } = this;
     const { breaks, dotWidthPx, hasArea, index, levels, seriesEnd, seriesStart, style, y } = layer;
-    const { groupCount, groupPx, lists: { isVisible } } = cover;
+    const { groupCount } = cover;
     const start = findNearPosition(x, bounds[0]!, seriesStart, seriesEnd);
     const end = findNearPosition(x, bounds[groupCount]!, start, seriesEnd);
     // Nothing comes from the left or from the right.
-    if (start === end && (start === seriesStart || end === seriesEnd)) return true;
+    if (start === end && (start === seriesStart || end === seriesEnd)) return;
     const from = Math.max(seriesStart, start - 1);
     const to = Math.min(seriesEnd, end + 1);
     const isScanned = end - start <= MAX_SCANNED_ROWS * groupCount && levels.isComplete(from, to);
-    if (!isScanned && !levels.prepare(from, to, deadline)) return false;
-    if (!isScanned && !connectGaps && levels.first(from, to) === NO_POSITION) return true;
+    while (!isScanned && !levels.prepare(from, to, 0)) yield;
+    if (!isScanned && !connectGaps && levels.first(from, to) === NO_POSITION) return;
     if (isScanned) this.findGroups(layer, cover, start, end);
     else this.findGroupsWithGaps(layer, cover, start, end);
     const visibleCount = cover.testGroups();
-    if (visibleCount === 0 && !hasArea) return true;
+    if (visibleCount === 0 && !hasArea) return;
 
     const share = (this.pointCount + lines.dotPointCount) / this.maxPoints;
     const columnPx = COLUMN_STEPS.find(([limit]) => share < limit)![1];
@@ -421,35 +436,38 @@ export class LineStrip {
       area, breaks, columnCount: 0, columnStarts: null, connectGaps, dash, dashAlongX, dotWidthPx, end, index, levels, order, seriesEnd,
       seriesStart, start, style, x, y,
     };
-    const addVisible = (points: LinePoints) => {
-      for (let first = 0; first < groupCount; first += 1) {
-        if (isVisible[first] !== 1) continue;
-        let last = first;
-        // Groups of one pixel column belong together, or its points would be there several times.
-        const getEnd = () => isDense ? this.getColumnEnd((last + 1) * groupPx, columnPx) : (last + 1) * groupPx;
-        for (let next = first + 1, end = getEnd(); next < groupCount && next * groupPx < end + 1e-6; next += 1) {
-          if (isVisible[next] !== 1) continue;
-          last = next;
-          end = getEnd();
-        }
-        if (isDense) this.findColumns(run, first * groupPx, (last + 1) * groupPx, columnPx, start, end);
-        else {
-          run.start = rowStarts[first]!;
-          run.end = rowStarts[last + 1]!;
-        }
-        points.addLine(run);
-        first = last;
-      }
-    };
     if (visibleCount > 0) {
-      addVisible(lines);
+      yield* this.addVisible(lines, { ...run }, cover, isDense ? columnPx : null);
       lines.finishLine();
     }
     if (hasArea && this.findAreaGroups(layer, cover) > 0) {
-      addVisible(areas);
+      yield* this.addVisible(areas, { ...run }, cover, isDense ? columnPx : null);
+      areas.finishLine();
       areas.dropDots();
     }
-    return true;
+  }
+
+  /** Adds the groups where a line may show, with all rows or some of each pixel column. */
+  private *addVisible(points: LinePoints, run: LineRun, { groupCount, groupPx, lists: { isVisible } }: LineCover, columnPx: number | null): LineSteps {
+    const { rowStarts } = this;
+    const { end: lastRow, start: firstRow } = run;
+    for (let first = 0; first < groupCount; first += 1) {
+      if (isVisible[first] !== 1) continue;
+      let last = first;
+      // Groups of one pixel column belong together, or its points would be there several times.
+      const getEnd = () => columnPx === null ? (last + 1) * groupPx : this.getColumnEnd((last + 1) * groupPx, columnPx);
+      for (let next = first + 1, end = getEnd(); next < groupCount && next * groupPx < end + 1e-6; next += 1) {
+        if (isVisible[next] !== 1) continue;
+        last = next;
+        end = getEnd();
+      }
+      if (columnPx === null) {
+        run.start = rowStarts[first]!;
+        run.end = rowStarts[last + 1]!;
+      } else this.findColumns(run, first * groupPx, (last + 1) * groupPx, columnPx, firstRow, lastRow);
+      yield* points.addRun(run);
+      first = last;
+    }
   }
 
   /** Marks the groups where the area of the line may be visible, and adds what it hides itself. */
@@ -515,11 +533,14 @@ export class LineStrip {
       const to = findPosition(x, bounds[group + 1]!, position, end, guess);
       if (to > position) {
         guess = to - position;
-        levels.find(position, to);
-        if (levels.min !== NO_POSITION) {
+        const last = levels.last(position, to);
+        if (last !== NO_POSITION) {
+          // Whole groups of the index are found faster than their exact rows, and hide a line just as surely.
+          const step = guess > MIN_INDEXED_GROUPS * PEAK_ROWS ? PEAK_ROWS : 1;
+          levels.find(Math.max(start, position - position % step), Math.min(end, Math.ceil(to / step) * step));
           add(y[levels.min]!);
           add(y[levels.max]!);
-          previous = levels.last(position, to);
+          previous = last;
           next = levels.first(to, seriesEnd);
         }
         position = to;

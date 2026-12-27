@@ -107,7 +107,13 @@ function readRows(scene: LineScene) {
   const x = Float64Array.from({ length: count }, (_, row) => row);
   const columns: LineColumns = bind({ ids: [], x, y: { a: Float32Array.from({ length: count }, (_, row) => row % 1_000) } });
   const view = { x: { max: count, min: 0 }, yByPlot: { p: { max: 1_000, min: 0 } } };
-  const scene = create(columns, undefined, { viewport: view });
+  // So few points need no picture, also with a selection.
+  const open = (own: LineColumns, options: Partial<LineSceneOptions> = {}) => {
+    const next = create(own, undefined, { viewport: view, ...options });
+    next.resize(300, 400, 300);
+    return next;
+  };
+  const scene = open(columns);
   const before = getWords(scene);
   const filtered = bind({ ...columns, activeMask: new Uint32Array(count / 32).fill(0x0f0f_0f0f) });
   scene.update({ columns: filtered });
@@ -127,7 +133,7 @@ function readRows(scene: LineScene) {
   for (let step = 0; step < 100 && scene.isCoarse; step += 1) scene.getFrame(performance.now());
   assert.equal(scene.isCoarse, false);
   const lines = getWords(scene);
-  assert.deepEqual(lines, getWords(create({ ...filtered }, undefined, { viewport: view })));
+  assert.deepEqual(lines, getWords(open({ ...filtered })));
   // The lines do not wait for the selected rows either.
   const mask = new Uint32Array(count / 32).fill(0x3c3c_3c3c, count / 128, count / 40);
   scene.update({ selectedSourceIndices: new RowList(mask, count) });
@@ -137,7 +143,7 @@ function readRows(scene: LineScene) {
   assert.equal(scene.isCoarse, false);
   const words = getWords(scene);
   assert.notDeepEqual(words, lines);
-  assert.deepEqual(words, getWords(create({ ...filtered }, undefined, { selectedSourceIndices: rowMaskToIndices(mask), viewport: view })));
+  assert.deepEqual(words, getWords(open({ ...filtered }, { selectedSourceIndices: rowMaskToIndices(mask) })));
 }
 
 // A window that moves over the rows only changes a few of them at its ends.
