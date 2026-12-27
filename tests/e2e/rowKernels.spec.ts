@@ -64,3 +64,13 @@ test('a histogram starts with the counts of other threads, and later sees change
   );
   expect(results).toEqual([63, 255].map((max) => ({ counts: [rowCount, rowCount], maxima: [max, max] })));
 });
+
+test('linked charts get the same steps from all cores as from a loop', async ({ page }) => {
+  const result: Record<string, { found: number; threads: boolean; wrong: number }> = await page.evaluate(
+    async (fixture) => (await import(fixture)).compareLinkSteps(1_100_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  const entries = Object.entries(result);
+  expect(entries.filter(([, { threads, wrong }]) => !threads || wrong > 0)).toEqual([]);
+  expect(entries.filter(([, { found }]) => found > 0).length).toBeGreaterThan(25);
+  expect(entries).toHaveLength(35);
+});
