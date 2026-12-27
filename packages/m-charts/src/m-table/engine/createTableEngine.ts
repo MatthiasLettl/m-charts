@@ -554,6 +554,33 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     return mask === null && rowCount > count ? appendRows(found, count, rowCount) : found;
   }
 
+  /** Shows the rows in their new order, or in the same one again. */
+  function applyOrder(reason: TableRowsChangeEvent['reason'], startedAt: number, next: TableRowOrder, search: SearchedOrder | null): void {
+    const isSamePlaces = next === order || (order.isPlain && next.isPlain && next.count >= order.count);
+    if (next !== order) selectedCounts = null;
+    order = next;
+    searched = search;
+    if (!isSamePlaces) levels.clear();
+    hostElement.setAttribute('aria-rowcount', String(order.count + 1));
+    if (focus !== null && focus.position >= order.count) focus = order.count === 0 ? null : { ...focus, position: order.count - 1 };
+    fitOverview();
+    const { rowHeight, top } = wanted;
+    wanted = {};
+    if (rowHeight !== undefined || top !== undefined) {
+      setView({ ...viewport, rowHeight: rowHeight ?? viewport.rowHeight, top: top ?? viewport.top }, rowHeight !== undefined);
+    }
+    for (const [key, run] of places) {
+      places.delete(key);
+      run();
+    }
+    clampViewport('rows');
+    requestRender();
+    emitMetrics({
+      at: performance.now(), detail: JSON.stringify({ reason }), durationMs: performance.now() - startedAt, phase: 'order', pointCount: order.count,
+    });
+    emitter.emit('rowschange', { reason, rowCount: order.count });
+  }
+
   /** `place` moves the view before the new rows are drawn. */
   function refreshOrder(reason: TableRowsChangeEvent['reason'], place?: () => void): Promise<boolean> {
     const version = ++orderVersion;
@@ -567,32 +594,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const work = findOrder(mask);
     const isInsertion = canInsertWaiting();
     const apply = (next: TableRowOrder, search: SearchedOrder | null = null) => {
-      const isSamePlaces = order.isPlain && next.isPlain && next.count >= order.count;
-      order = next;
-      searched = search;
       setOrdering(false);
       nextOrderAt = performance.now() + (performance.now() - startedAt) * SORT_PAUSE;
       wasInsertion = isInsertion;
-      if (!isSamePlaces) levels.clear();
-      selectedCounts = null;
-      hostElement.setAttribute('aria-rowcount', String(order.count + 1));
-      if (focus !== null && focus.position >= order.count) focus = order.count === 0 ? null : { ...focus, position: order.count - 1 };
-      fitOverview();
-      const { rowHeight, top } = wanted;
-      wanted = {};
-      if (rowHeight !== undefined || top !== undefined) {
-        setView({ ...viewport, rowHeight: rowHeight ?? viewport.rowHeight, top: top ?? viewport.top }, rowHeight !== undefined);
-      }
-      for (const [key, run] of places) {
-        places.delete(key);
-        run();
-      }
-      clampViewport('rows');
-      requestRender();
-      emitMetrics({
-        at: performance.now(), detail: JSON.stringify({ reason }), durationMs: performance.now() - startedAt, phase: 'order', pointCount: order.count,
-      });
-      emitter.emit('rowschange', { reason, rowCount: order.count });
+      applyOrder(reason, startedAt, next, search);
       return true;
     };
     const { isKnown, keys } = readSortKeys();
@@ -1284,12 +1289,12 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     }
     if (sorted?.sources.some((source) => !sources.has(source))) sorted = null;
     if (rowCount < before.rowCount) order = clipOrder(order, rowCount);
-    sort = sort.filter(({ columnId }) => resolved.some(({ id }) => id === columnId));
+    if (!sort.every(({ columnId }) => resolved.some(({ id }) => id === columnId))) sort = sort.filter(({ columnId }) => resolved.some(({ id }) => id === columnId));
   }
 
   function update(changes: TablePlotUpdateOptions): void {
     if (disposed) return;
-    const before = { columns, isOverview, isWaiting: isWaiting(), knownViewport, locale: optionsState.locale, order, resolved, rowCount, spec, viewport };
+    const before = { columns, isOverview, isWaiting: isWaiting(), knownViewport, locale: optionsState.locale, order, resolved, rowCount, sort, spec, viewport };
     const nextColumns = changes.columns ?? columns;
     const hasOwnSpec = optionsState.spec !== undefined || changes.spec !== undefined;
     const nextSpec = changes.spec ?? (hasOwnSpec || changes.columns === undefined ? spec : createDefaultTableSpec(nextColumns));
@@ -1350,7 +1355,14 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     isUpdating = true;
     try {
       if (changes.sort !== undefined || isNewData) {
-        void refreshOrder(changes.sort !== undefined ? 'sort' : isFiltered && nextSpec === before.spec ? 'filter' : 'data');
+        const reason = changes.sort !== undefined ? 'sort' : isFiltered && nextSpec === before.spec ? 'filter' : 'data';
+        // Another look or another column leaves the rows where they are.
+        const getSource = (columns: readonly ResolvedTableColumn[], columnId: string) => columns.find(({ id }) => id === columnId)?.source;
+        const isSameOrder = reason === 'data' && !isFiltered && !isRefilled && !isOrdering && order === before.order && rowCount === before.rowCount &&
+          optionsState.locale === before.locale && sort === before.sort && viewport.rows === before.viewport.rows &&
+          sort.every(({ columnId }) => getSource(resolved, columnId) === getSource(before.resolved, columnId));
+        if (isSameOrder) applyOrder(reason, performance.now(), order, searched);
+        else void refreshOrder(reason);
       }
       if (nextViewport !== undefined) {
         const rows = nextViewport.rows && resizeSet(nextViewport.rows);
