@@ -9,7 +9,7 @@ const errors = new WeakMap<Page, string[]>();
 test.beforeEach(async ({ page }) => {
   const messages: string[] = [];
   errors.set(page, messages);
-  page.on('pageerror', (error) => messages.push(error.message));
+  page.on('pageerror', (error) => messages.push(error.stack ?? error.message));
   page.on('console', (message) => {
     if (message.type() === 'error' || /INVALID_OPERATION|INVALID_VALUE|GPUValidationError|WebGPU/i.test(message.text())) {
       messages.push(message.text());
