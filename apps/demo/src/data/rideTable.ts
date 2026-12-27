@@ -2,9 +2,9 @@ import { type COLUMN_TYPES, type ColumnType, createNormal, createRandomFrom, typ
 
 /** Made-up taxi rides for the table, in the order in which they started. The same rows always have the same values. */
 export interface RideRequest {
+  /** Without the columns that a very large table can do without, and with two bytes at most for each value of the others. */
+  readonly isCompact?: boolean;
   readonly rows: number;
-  /** All columns without it. */
-  readonly columns?: readonly (keyof RideRows)[];
 }
 
 const RIDE_COLUMN_TYPES = {
@@ -18,11 +18,19 @@ const RIDE_COLUMN_TYPES = {
   tip: 'f32',
   zone: 'u8',
 } as const satisfies Record<string, ColumnType>;
-type AllRideRows = { readonly [Key in keyof typeof RIDE_COLUMN_TYPES]: InstanceType<(typeof COLUMN_TYPES)[(typeof RIDE_COLUMN_TYPES)[Key]]> };
-type LargeColumn = 'distance' | 'driver' | 'fare' | 'pickup' | 'zone';
-/** Large tables have only some of the columns. */
-export type RideRows = Partial<Omit<AllRideRows, LargeColumn>> & Pick<AllRideRows, LargeColumn>;
-export const LARGE_RIDE_COLUMNS = ['pickup', 'driver', 'zone', 'distance', 'fare'] as const satisfies readonly LargeColumn[];
+/** Distances and fares have two decimals, so nothing of them gets lost. A month has more seconds than two bytes can count, but not more minutes. */
+const COMPACT_COLUMN_TYPES = { distance: 'u16', fare: 'u16', pickup: 'u16', zone: 'u8' } as const satisfies Partial<Record<keyof typeof RIDE_COLUMN_TYPES, ColumnType>>;
+type Rows<Types extends Readonly<Record<string, ColumnType>>> = { readonly [Key in keyof Types]: InstanceType<(typeof COLUMN_TYPES)[Types[Key]]> };
+type AllRideRows = Rows<typeof RIDE_COLUMN_TYPES>;
+type CompactRideRows = Rows<typeof COMPACT_COLUMN_TYPES>;
+export type RideRows = Partial<Omit<AllRideRows, keyof CompactRideRows>> & { readonly [Key in keyof CompactRideRows]: AllRideRows[Key] | CompactRideRows[Key] };
+
+/** With more rows, a page would need more than 7 GB for its columns. */
+export const MAX_ROWS_WITH_DRIVERS = 250_000_000;
+export const SECONDS_PER_MINUTE = 60;
+/** What one step of a compact distance or fare stands for. */
+export const COMPACT_STEP = 0.01;
+export const hasCompactColumns = ({ pickup }: Pick<RideRows, 'pickup'>) => pickup instanceof Uint16Array;
 
 export const RIDES_START_MS = Date.UTC(2026, 0, 1);
 export const RIDE_ZONES = ['City', 'Suburbs', 'Airport'] as const;
@@ -46,10 +54,12 @@ const round = (value: number) => Math.round(value * 100) / 100;
 /** The rows fill one month, whatever their number. */
 export const rideRowMaker: RowMaker<RideRequest, RideRows> = {
   countRows: ({ rows }) => rows,
-  getColumns: ({ columns }) => (columns === undefined ? RIDE_COLUMN_TYPES : Object.fromEntries(columns.map((key) => [key, RIDE_COLUMN_TYPES[key]])) as typeof RIDE_COLUMN_TYPES),
+  getColumns: ({ isCompact, rows }) => (!isCompact ? RIDE_COLUMN_TYPES : rows > MAX_ROWS_WITH_DRIVERS ? COMPACT_COLUMN_TYPES : { ...COMPACT_COLUMN_TYPES, driver: 'u8' }),
   kind: 'rides',
-  start({ rows }) {
+  start({ isCompact, rows }) {
     const starts = splitRows(rows);
+    const secondsPerStep = isCompact ? SECONDS_PER_MINUTE : 1;
+    const divisor = isCompact ? 1 : 100;
     return {
       starts,
       fill(chunk, batch) {
@@ -73,15 +83,18 @@ export const rideRowMaker: RowMaker<RideRequest, RideRows> = {
           // Airport rides have a fixed price for most drivers.
           const fare = zone === 2 && random() < 0.7 ? 59 : (3.9 + distance * 2.1 + duration * 0.35) * (isNight ? 1.25 : 1);
           if (batch.ride !== undefined) batch.ride[row] = first + row + 1;
-          batch.pickup[row] = (day * 24 + hour + (share - STARTED[hour]!) / (STARTED[hour + 1]! - STARTED[hour]!)) * 3600;
-          batch.driver[row] = Math.floor(random() * RIDE_DRIVERS.length);
+          batch.pickup[row] = (day * 24 + hour + (share - STARTED[hour]!) / (STARTED[hour + 1]! - STARTED[hour]!)) * 3600 / secondsPerStep;
+          const driver = Math.floor(random() * RIDE_DRIVERS.length);
+          if (batch.driver !== undefined) batch.driver[row] = driver;
           batch.zone[row] = zone;
-          batch.distance[row] = round(distance);
+          batch.distance[row] = Math.round(distance * 100) / divisor;
           if (batch.duration !== undefined) batch.duration[row] = round(duration);
-          batch.fare[row] = round(fare);
+          batch.fare[row] = Math.round(fare * 100) / divisor;
+          // Compact rides have no tip. Without it they are made in 60% of the time.
+          if (batch.tip === undefined) continue;
           // About one of a hundred rides has no entry.
           const tip = random() < 0.01 ? Number.NaN : random() < 0.24 ? 0 : round(Math.max(0, fare * (0.12 + normal() * 0.045)));
-          if (batch.tip !== undefined) batch.tip[row] = tip;
+          batch.tip[row] = tip;
         }
       },
     };

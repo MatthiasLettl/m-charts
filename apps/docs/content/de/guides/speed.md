@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: 8327a3721786
+source: 230453411fb3
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
@@ -48,8 +48,9 @@ falls verfügbar“ aus.
   `Uint16Array` oder `Int16Array` für kleine ganze Zahlen. Sie brauchen weniger Speicher, mit WebGPU auch
   auf der Grafikkarte, und Filter und Zählungen lesen sie schneller. Ein Browser gibt einem Array höchstens
   2 bis 4 GB. Für eine Milliarde Zeilen brauchst du deshalb Spalten mit einem oder zwei Bytes.
-- **Übergib, was du weißt.** `dataDomain` bei Streudiagrammen und Linien und `domain` bei Histogrammen
-  sparen je einen Durchlauf über alle Zeilen.
+- **Übergib, was du weißt.** `dataDomain` bei Streudiagrammen und Linien und `domain` für die Balken einer
+  Tabelle sparen einen Durchlauf über alle Zeilen. Mit `domain` warten die ersten Balken eines Histogramms
+  nicht darauf.
 - **Bereite sie in einem Worker vor,** damit die Seite beim Laden bedienbar bleibt. Mehr dazu unter
   [Große Dateien](/guides/loading-data/#große-dateien).
 

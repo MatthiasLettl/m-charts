@@ -2,7 +2,9 @@ import type { TableColumns, TableColumnSpec, TablePlotSpec, TableStreamSource } 
 
 import type { TableTexts } from '../intl/texts/table.ts';
 import { loadRows, makeRowChunks } from './loadRows.ts';
-import { LARGE_RIDE_COLUMNS, RIDE_DRIVERS, RIDE_ZONES, type RideRequest, rideRowMaker, type RideRows, RIDES_START_MS } from './rideTable.ts';
+import {
+  COMPACT_STEP, hasCompactColumns, RIDE_DRIVERS, RIDE_ZONES, type RideRequest, rideRowMaker, type RideRows, RIDES_START_MS, SECONDS_PER_MINUTE,
+} from './rideTable.ts';
 import { sliceColumns } from './rowMaker.ts';
 
 /** After the stored rides, a few new ones arrive at a time. */
@@ -14,18 +16,23 @@ const describeCategories = (columnKey: string, title: string, values: readonly s
   columnKey, domain: { max: values.length - 0.5, min: -0.5 }, kind: 'categorical' as const, parameterName: columnKey, title,
 });
 
+const describeCompactNumber = (columnKey: string, title: string) =>
+  ({ columnKey, domain: { max: 65_535, min: 0 }, encodedScale: COMPACT_STEP, kind: 'numeric' as const, parameterName: columnKey, title });
+
 /** What the numbers of a ride mean. */
-export const createRideAxes = (t: TableTexts): NonNullable<TableColumns['axisByColumn']> => ({
+const createRideAxes = (t: TableTexts, isCompact = false): NonNullable<TableColumns['axisByColumn']> => ({
   driver: describeCategories('driver', t('Driver'), RIDE_DRIVERS),
+  ...(isCompact && { distance: describeCompactNumber('distance', t('Distance')), fare: describeCompactNumber('fare', t('Fare')) }),
   pickup: {
     columnKey: 'pickup', datetimeOriginNs: `${RIDES_START_MS}000000`, datetimeOriginNsBigInt: BigInt(RIDES_START_MS) * 1_000_000n,
-    domain: { max: 31 * 86_400, min: 0 }, encodedScaleMs: 1000, epochNsValues: [], kind: 'datetime-ns', parameterName: 'pickup', title: t('Pickup'),
+    domain: { max: 31 * 86_400 / (isCompact ? SECONDS_PER_MINUTE : 1), min: 0 }, encodedScaleMs: isCompact ? SECONDS_PER_MINUTE * 1000 : 1000,
+    epochNsValues: [], kind: 'datetime-ns', parameterName: 'pickup', title: t('Pickup'),
   },
   zone: describeCategories('zone', t('Zone'), RIDE_ZONES, RIDE_ZONES.map((zone) => t(zone))),
 });
 
 /** `render` fills the column for details, and `getMutedColor` follows the theme of the page. */
-export const createRideSpec = (t: TableTexts, render: NonNullable<TableColumnSpec['render']>, getMutedColor: () => string, isLarge = false): TablePlotSpec => ({
+export const createRideSpec = (t: TableTexts, render: NonNullable<TableColumnSpec['render']>, getMutedColor: () => string, rides?: RideRows | null): TablePlotSpec => ({
   columns: ([
     { key: 'ride', label: t('Ride'), pinned: true },
     { id: 'info', pinned: true, render, width: 36 },
@@ -36,7 +43,7 @@ export const createRideSpec = (t: TableTexts, render: NonNullable<TableColumnSpe
     { bar: true, key: 'duration', label: t('Duration'), unit: 'min', width: 110 },
     { bar: true, key: 'fare', label: t('Fare'), unit: '€', width: 110 },
     { bar: true, cellStyle: (tip) => (tip === 0 ? { color: getMutedColor() } : undefined), key: 'tip', label: t('Tip'), unit: '€', width: 100 },
-  ] satisfies TableColumnSpec[]).filter(({ key }) => !isLarge || (LARGE_RIDE_COLUMNS as readonly (string | undefined)[]).includes(key)),
+  ] satisfies TableColumnSpec[]).filter(({ key }) => rides == null || !hasCompactColumns(rides) || (key !== undefined && key in rides)),
 });
 
 /** All rides at once. */
@@ -44,7 +51,7 @@ export const loadRides = (request: RideRequest, signal: AbortSignal, onProgress?
   loadRows(rideRowMaker, request, signal, { onProgress });
 
 export const createRideColumns = (rides: RideRows, t: TableTexts): TableColumns =>
-  ({ axisByColumn: createRideAxes(t), rowCount: rides.pickup.length, values: { ...rides } });
+  ({ axisByColumn: createRideAxes(t, hasCompactColumns(rides)), rowCount: rides.pickup.length, values: { ...rides } });
 
 /** The same rides batch by batch, the last ones slowly like a live feed. */
 export function createRideBatches({ rows }: RideRequest, signal: AbortSignal, t: TableTexts): TableStreamSource['batches'] {
