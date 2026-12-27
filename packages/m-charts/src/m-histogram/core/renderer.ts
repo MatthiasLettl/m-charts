@@ -1,5 +1,6 @@
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
+import { QUAD_CORNER_GLSL, READ_RECORD_GLSL, WebglRecords } from '../../plot-engine/core/webglRecords.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 import { isEstimate } from './aggregation.js';
 import { getBinStack } from './binStack.js';
@@ -106,11 +107,6 @@ export interface HistogramRendererRenderMetrics {
 }
 
 interface HistogramGlProgram {
-  readonly attributes: {
-    readonly color: number;
-    readonly corner: number;
-    readonly rect: number;
-  };
   readonly metrics: {
     readonly fragmentCompileMs: number;
     readonly linkMs: number;
@@ -136,15 +132,6 @@ interface MutableBufferMetrics {
   visibleBinCount: number;
 }
 
-const UNIT_QUAD_TRIANGLES = new Float32Array([
-  0, 0,
-  1, 0,
-  0, 1,
-  0, 1,
-  1, 0,
-  1, 1,
-]);
-
 const DEFAULT_THEME = {
   backgroundColor: [0.976, 0.98, 0.988, 1],
   defaultBarColor: [0.12, 0.42, 0.68, 0.92],
@@ -166,20 +153,23 @@ const OUT_OF_RANGE_Y_MARKER_WIDTH_CSS_PX = 10;
 const MAX_WHOLE_STACK = 64;
 
 const VERTEX_SHADER_SOURCE = `#version 300 es
-in vec2 a_corner;
-in vec4 a_rect;
-in vec4 a_color;
+uniform highp sampler2D u_colors;
+uniform highp sampler2D u_rects;
 uniform vec2 u_canvasSize;
 out vec4 v_color;
+${READ_RECORD_GLSL}
+${QUAD_CORNER_GLSL}
 
 void main() {
-  vec2 pixel = a_rect.xy + a_corner * a_rect.zw;
+  int index = gl_VertexID / 6;
+  vec4 rect = readRecord(u_rects, index);
+  vec2 pixel = rect.xy + getQuadCorner() * rect.zw;
   vec2 clip = vec2(
     (pixel.x / u_canvasSize.x) * 2.0 - 1.0,
     1.0 - (pixel.y / u_canvasSize.y) * 2.0
   );
   gl_Position = vec4(clip, 0.0, 1.0);
-  v_color = a_color;
+  v_color = readRecord(u_colors, index);
 }`;
 
 const FRAGMENT_SHADER_SOURCE = `#version 300 es
@@ -193,13 +183,11 @@ void main() {
 
 export class HistogramWebglRenderer {
   private readonly canvas: HTMLCanvasElement;
-  private readonly colorBuffer: WebGLBuffer;
+  private readonly colors: WebglRecords;
   private readonly gl: WebGL2RenderingContext;
   private readonly gpuTimer: WebglGpuTimer;
   private readonly program: HistogramGlProgram;
-  private readonly rectBuffer: WebGLBuffer;
-  private readonly unitQuadBuffer: WebGLBuffer;
-  private readonly vao: WebGLVertexArrayObject;
+  private readonly rects: WebglRecords;
   private buffersDirty = true;
   private currentBuffers: HistogramRendererBuffers | null = null;
   private devicePixelRatio: number;
@@ -238,17 +226,9 @@ export class HistogramWebglRenderer {
     const setupStartedAt = now();
     this.program = createHistogramProgram(gl);
     this.gpuTimer = createWebglGpuTimer(gl);
-    this.unitQuadBuffer = createRequiredBuffer(
-      gl,
-      'histogram unit quad buffer',
-    );
-    this.rectBuffer = createRequiredBuffer(gl, 'histogram rect buffer');
-    this.colorBuffer = createRequiredBuffer(gl, 'histogram color buffer');
-    this.vao = createRequiredVertexArray(gl, 'histogram vertex array');
+    this.rects = new WebglRecords(gl, 'histogram rectangles');
+    this.colors = new WebglRecords(gl, 'histogram colors');
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.unitQuadBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, UNIT_QUAD_TRIANGLES, gl.STATIC_DRAW);
-    this.configureVertexArray();
     this.syncCanvasSize();
 
     this.emitMetrics({
@@ -376,9 +356,9 @@ export class HistogramWebglRenderer {
       this.options.layout.widthCssPx,
       this.options.layout.heightCssPx,
     );
-    gl.bindVertexArray(this.vao);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, buffers.metrics.instanceCount);
-    gl.bindVertexArray(null);
+    this.rects.bind(0);
+    this.colors.bind(1);
+    gl.drawArrays(gl.TRIANGLES, 0, 6 * buffers.metrics.instanceCount);
     gl.useProgram(null);
     this.gpuTimer.end();
 
@@ -432,57 +412,11 @@ export class HistogramWebglRenderer {
     this.disposed = true;
     const gl = this.gl;
     this.gpuTimer.dispose();
-    gl.deleteVertexArray(this.vao);
-    gl.deleteBuffer(this.unitQuadBuffer);
-    gl.deleteBuffer(this.rectBuffer);
-    gl.deleteBuffer(this.colorBuffer);
+    this.rects.dispose();
+    this.colors.dispose();
     gl.deleteProgram(this.program.program);
     this.currentBuffers = null;
     this.emitMetrics({ phase: 'dispose' });
-  }
-
-  private configureVertexArray(): void {
-    const gl = this.gl;
-    gl.bindVertexArray(this.vao);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.unitQuadBuffer);
-    gl.enableVertexAttribArray(this.program.attributes.corner);
-    gl.vertexAttribPointer(
-      this.program.attributes.corner,
-      2,
-      gl.FLOAT,
-      false,
-      0,
-      0,
-    );
-    gl.vertexAttribDivisor(this.program.attributes.corner, 0);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.rectBuffer);
-    gl.enableVertexAttribArray(this.program.attributes.rect);
-    gl.vertexAttribPointer(
-      this.program.attributes.rect,
-      4,
-      gl.FLOAT,
-      false,
-      0,
-      0,
-    );
-    gl.vertexAttribDivisor(this.program.attributes.rect, 1);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer);
-    gl.enableVertexAttribArray(this.program.attributes.color);
-    gl.vertexAttribPointer(
-      this.program.attributes.color,
-      4,
-      gl.FLOAT,
-      false,
-      0,
-      0,
-    );
-    gl.vertexAttribDivisor(this.program.attributes.color, 1);
-
-    gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
   private uploadBuffersIfNeeded(): HistogramRendererBuffers {
@@ -497,13 +431,8 @@ export class HistogramWebglRenderer {
       hoverBin: this.hoverBin,
       selectedBinKeys: this.selectedBinKeys,
     });
-    const gl = this.gl;
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.rectBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, buffers.rects, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, buffers.colors, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.rects.write(buffers.rects);
+    this.colors.write(buffers.colors);
 
     this.currentBuffers = buffers;
     this.buffersDirty = false;
@@ -1390,13 +1319,11 @@ function createHistogramProgram(gl: WebGL2RenderingContext): HistogramGlProgram 
 
   const linkMs = now() - linkStartedAt;
   const canvasSize = getRequiredUniform(gl, program, 'u_canvasSize');
+  gl.useProgram(program);
+  gl.uniform1i(getRequiredUniform(gl, program, 'u_rects'), 0);
+  gl.uniform1i(getRequiredUniform(gl, program, 'u_colors'), 1);
 
   return {
-    attributes: {
-      color: getRequiredAttribute(gl, program, 'a_color'),
-      corner: getRequiredAttribute(gl, program, 'a_corner'),
-      rect: getRequiredAttribute(gl, program, 'a_rect'),
-    },
     metrics: {
       fragmentCompileMs,
       linkMs,
@@ -1432,19 +1359,6 @@ function compileShader(
   return shader;
 }
 
-function getRequiredAttribute(
-  gl: WebGL2RenderingContext,
-  program: WebGLProgram,
-  name: string,
-): number {
-  const location = gl.getAttribLocation(program, name);
-  if (location < 0) {
-    throw new Error(`Histogram WebGL2 attribute "${name}" is missing.`);
-  }
-
-  return location;
-}
-
 function getRequiredUniform(
   gl: WebGL2RenderingContext,
   program: WebGLProgram,
@@ -1456,30 +1370,6 @@ function getRequiredUniform(
   }
 
   return location;
-}
-
-function createRequiredBuffer(
-  gl: WebGL2RenderingContext,
-  label: string,
-): WebGLBuffer {
-  const buffer = gl.createBuffer();
-  if (buffer === null) {
-    throw new Error(`${label} could not be allocated.`);
-  }
-
-  return buffer;
-}
-
-function createRequiredVertexArray(
-  gl: WebGL2RenderingContext,
-  label: string,
-): WebGLVertexArrayObject {
-  const vao = gl.createVertexArray();
-  if (vao === null) {
-    throw new Error(`${label} could not be allocated.`);
-  }
-
-  return vao;
 }
 
 function normalizeDevicePixelRatio(value: number | undefined): number {
