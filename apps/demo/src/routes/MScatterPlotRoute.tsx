@@ -811,9 +811,8 @@ export function MScatterPlotRoute() {
     id: string;
     isNew: boolean;
     name: string;
-  }) => {
-    referenceLineEditorTriggerRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }, trigger = document.activeElement) => {
+    referenceLineEditorTriggerRef.current = trigger instanceof HTMLElement ? trigger : null;
     setReferenceLineEditor(editor);
   }, []);
 
@@ -3101,11 +3100,12 @@ export function MScatterPlotRoute() {
                           <button
                             aria-label={t('Rename {$name}', { name: record.label ?? record.id })}
                             className="secondary-link"
-                            onClick={() => openReferenceLineEditor({
+                            // Safari gives a clicked button no focus.
+                            onClick={(event) => openReferenceLineEditor({
                               id: record.id,
                               isNew: false,
                               name: record.label ?? record.id,
-                            })}
+                            }, event.currentTarget)}
                             type="button"
                           >
                             {t('Rename')}

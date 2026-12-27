@@ -1465,6 +1465,11 @@ test.describe('mobile scatter reference lines', () => {
     await input.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(rename).toBeFocused();
+    // Safari gives a button that is tapped or clicked no focus.
+    await rename.evaluate((button: HTMLElement) => { button.blur(); button.click(); });
+    await input.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(rename).toBeFocused();
   });
 });
 
