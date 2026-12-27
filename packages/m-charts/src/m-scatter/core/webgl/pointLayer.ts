@@ -124,6 +124,9 @@ uniform vec4 u_selectedColor;
 uniform bool u_isSelected;
 uniform int u_firstRow;
 uniform int u_step;
+// Leaves out every so many rows after the first one, unless it is 0.
+uniform int u_skippedStep;
+uniform int u_skippedRow;
 flat out vec4 v_color;
 flat out int v_shape;
 flat out vec2 v_turn;
@@ -144,6 +147,7 @@ void main() {
   gl_PointSize = 1.0;
 #endif
   gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+  if (u_skippedStep > 0 && (row - u_skippedRow) % u_skippedStep == 0) return;
   if ((u_hasActive && !isMarked(u_active, row)) || (u_isSelected && !isMarked(u_selected, row))) return;
   vec2 position = (vec2(a_x, a_y) - vec2(u_xRange.x, u_yRange.x)) /
     max(vec2(u_xRange.y - u_xRange.x, u_yRange.y - u_yRange.x), vec2(1e-9));
@@ -222,7 +226,7 @@ void main() {
 
 const UNIFORMS = [
   'alpha', 'colorEnds', 'colorMix', 'colorPlace', 'colorSource', 'coveredLevelCount', 'firstRow', 'formBase', 'formSource', 'hasActive',
-  'isSelected', 'padding', 'plot', 'radius', 'selectedColor', 'sizeEnds', 'sizePlace', 'step', 'tint', 'xRange', 'yRange',
+  'isSelected', 'padding', 'plot', 'radius', 'selectedColor', 'sizeEnds', 'sizePlace', 'skippedRow', 'skippedStep', 'step', 'tint', 'xRange', 'yRange',
 ] as const;
 
 type StyleLookup = Extract<RowStyle, { op: 'codes' | 'ramp' }>;
@@ -306,6 +310,8 @@ export interface ScatterPointRows {
   readonly plotId: string;
   /** The plot in the target, from its bottom left corner. */
   readonly rect: { readonly height: number; readonly width: number; readonly x: number; readonly y: number };
+  /** See `CoveragePhase`. */
+  readonly skippedStep?: number;
   readonly start: number;
   /** Draws `start`, `start + step`, and so on. */
   readonly step?: number;
@@ -748,7 +754,7 @@ export class ScatterWebglPoints {
 
   /** Draws rows into the bound framebuffer. The caller sets the scissor box to the plot. */
   draw(
-    { count, coveredLevelCount = 0, isSelected, plotId, rect, start, step = 1, xRange, yRange }: ScatterPointRows, look: ScatterPointLook,
+    { count, coveredLevelCount = 0, isSelected, plotId, rect, skippedStep = 0, start, step = 1, xRange, yRange }: ScatterPointRows, look: ScatterPointLook,
   ): void {
     const { gl } = this;
     const plot = this.plots.get(plotId);
@@ -783,6 +789,8 @@ export class ScatterWebglPoints {
     const isPlain = isPoint && step === 1;
     gl.uniform1i(uniforms.firstRow, isPlain ? 0 : start);
     gl.uniform1i(uniforms.step, step);
+    gl.uniform1i(uniforms.skippedRow, start);
+    gl.uniform1i(uniforms.skippedStep, skippedStep);
     if (isPlain) {
       gl.bindVertexArray(plot.points);
       gl.drawArrays(gl.POINTS, start, count);

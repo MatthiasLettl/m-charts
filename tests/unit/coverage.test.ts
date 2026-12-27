@@ -27,7 +27,9 @@ for (const [start, end, maxRows, share] of ranges.slice(1)) {
   const seen = new Uint8Array(end);
   for (const phase of createCoveragePhases(start, end, { maxRows, order: 'any', share })) {
     assert.ok(phase.count > 0 && phase.step <= 63);
-    for (let index = 0; index < phase.count; index += 1) seen[phase.start + index * phase.step]! += 1;
+    for (let index = 0; index < phase.count; index += 1) {
+      if (phase.skippedStep === undefined || index % phase.skippedStep > 0) seen[phase.start + index * phase.step]! += 1;
+    }
   }
   assert.ok(seen.every((times, row) => times === (row < start ? 0 : 1)));
 }
