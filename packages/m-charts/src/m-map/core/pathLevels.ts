@@ -21,6 +21,8 @@ const PREVIEW_WINDOW_ROWS = 1_000_000;
 const WINDOW_GAP = 8;
 /** Time for the strokes of a view before it shows others for now. */
 const DIRECT_MS = 20;
+/** The same when the view moves on before they are ready. */
+const NEXT_MS = 4;
 /** The first scale of a view up to the horizon, which finer ones follow near the camera. */
 const HORIZON_POINTS = 300_000;
 /** Rows of one step to find hidden strokes. */
@@ -167,6 +169,7 @@ type LevelSource = PathLevel | readonly PathLevel[] | null;
 
 /** Work in small steps that ends with a level. */
 export abstract class LevelJob {
+  isStarted = false;
   level: PathLevel | null = null;
 
   /** Does a small part of the work. */
@@ -180,6 +183,7 @@ export abstract class LevelJob {
   /** True when it is done in time. */
   run(budgetMs: number): boolean {
     const endsAt = performance.now() + budgetMs;
+    this.isStarted = true;
     while (this.level === null && performance.now() < endsAt) this.advance();
     return this.level !== null;
   }
@@ -514,7 +518,7 @@ export class PathLevels {
   /** Does some work at once. What is left follows in steps, but only for a view at rest. */
   private run(job: LevelJob, { isPreview }: PathView, rowCount: number): boolean {
     if (this.isDirect || (isPreview && rowCount <= PREVIEW_WINDOW_ROWS)) job.finish();
-    else if (!isPreview && !job.run(DIRECT_MS)) this.needed = [...this.needed, job];
+    else if (!isPreview && !job.run(job.isStarted ? NEXT_MS : DIRECT_MS)) this.needed = [...this.needed, job];
     return job.level !== null;
   }
 
@@ -546,7 +550,7 @@ export class PathLevels {
   /** The strokes of a view that others do not hide. */
   private getCulled(view: PathView, source: LevelSource): CullJob {
     const { culled } = this;
-    let job = culled.find((known) => (view.only === undefined && known.view.only === undefined && known.level !== null && !view.isOnScreen
+    let job = culled.find((known) => (view.only === undefined && known.view.only === undefined && !view.isOnScreen
       ? known.view.shift === view.shift && known.view.layers === view.layers && known.view.pixelRatio === view.pixelRatio && coversView(known.view, view)
       : isSameView(known.view, view)));
     if (job === undefined) {
