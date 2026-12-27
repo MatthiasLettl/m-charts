@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 
 import type { ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
+import { setRowMaskCount } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { boundParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
 import type { LineCountRequest, LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { LINE_PAUSE_MS, ParallelLineField, type LineBackend, type LineTable } from '../../packages/m-charts/src/m-parallel/core/lineField.ts';
 import { LineFieldLoop } from '../../packages/m-charts/src/m-parallel/core/lineFieldLoop.ts';
@@ -91,6 +93,86 @@ function createField() {
   assert.deepEqual(take(), ['exact ab']);
   assert.equal(field.countedPairs, 1);
   assert.equal(sources().exact, true);
+}
+
+// Going back to an earlier view or to earlier rows takes no count, until there is no room for more tables.
+{
+  const { field, live, setSpeed, sources, take } = createField();
+  setSpeed({ countMs: 20 });
+  const count = () => {
+    field.work(Infinity);
+    sources();
+    field.work(Infinity);
+    assert.equal(sources().exact, true);
+    return take().filter((entry) => entry.startsWith('exact'));
+  };
+  const zoomed = { a: { max: 70, min: 30 } };
+  const step = (viewports = {}) => { time += 1_000; field.setAxes(buffers, viewports); };
+  field.setLayer(0, rows(1));
+  assert.equal(count().length, 3);
+  step(zoomed);
+  assert.deepEqual(count(), ['exact ab']);
+  step();
+  assert.deepEqual(count(), []);
+  step(zoomed);
+  assert.deepEqual(count(), []);
+  step();
+  const mask = (word: number) => Uint32Array.from({ length: 32 }, () => word);
+  const view = (activeMask: Uint32Array) => {
+    const bound = { ...buffers, activeMask, rawValuesByAxis: {}, recordCount: 1_024 } as unknown as ParallelBuffers;
+    boundParallelBuffers.add(bound);
+    return bound;
+  };
+  const [half, other] = [mask(0x5555_5555), mask(0x3333_3333)];
+  field.setLayer(0, { ...rows(2), buffers: view(half) });
+  assert.equal(count().length, 3);
+  field.setLayer(0, { ...rows(3), buffers: view(other) });
+  assert.equal(count().length, 3);
+  // Tables of 1,024 rows have no room.
+  field.setLayer(0, { ...rows(4), buffers: view(half) });
+  assert.equal(count().length, 3);
+  field.dispose();
+  assert.equal(live.size, 0);
+}
+{
+  const { field, live, setSpeed, sources, take } = createField();
+  setSpeed({ countMs: 20 });
+  const recordCount = 100_000_000;
+  const view = (activeMask: Uint32Array, own = {}) => {
+    const bound = { ...buffers, activeMask, rawValuesByAxis: {}, recordCount, ...own } as unknown as ParallelBuffers;
+    boundParallelBuffers.add(bound);
+    return bound;
+  };
+  const full = () => setRowMaskCount(new Uint32Array(4), recordCount);
+  const half = Uint32Array.of(5, 5, 5, 5);
+  let version = 0;
+  const show = (own: ParallelBuffers, rest: Partial<LineRows> = {}) => {
+    field.setLayer(0, { ...rows(++version), buffers: own, ...rest });
+    field.work(Infinity);
+    sources();
+    field.work(Infinity);
+    assert.deepEqual(sources().sources, ['ab', 'bc', 'cd'].map((pair) => `exact ${pair} v${version}`));
+    return take().filter((entry) => entry.startsWith('exact')).length;
+  };
+  const [red, blue] = [{}, {}];
+  assert.equal(show(view(full())), 3);
+  assert.equal(show(view(half)), 3);
+  assert.equal(show(view(full())), 0, 'another mask without hidden rows shows the same');
+  assert.equal(show(view(half)), 0);
+  assert.equal(show(view(Uint32Array.of(5, 5, 5, 4))), 3);
+  assert.equal(show(view(half, { styleBuffers: red }), { styled: true }), 3);
+  assert.equal(show(view(half, { styleBuffers: blue }), { styled: true }), 3);
+  assert.equal(show(view(half, { styleBuffers: red }), { styled: true }), 0);
+  assert.equal(show(view(half, { styleBuffers: blue })), 0, 'colors do not matter without them');
+  assert.equal(show(view(half), { brushes: { a: { max: 5, min: 1 } } }), 3);
+  assert.equal(show(view(half), { brushes: { a: { max: 6, min: 1 } } }), 3);
+  assert.equal(show(view(half), { brushes: { a: { max: 5, min: 1 } } }), 0);
+  assert.equal(show(view(half, { rawValuesByAxis: { b: new Float32Array(1) } })), 2, 'only pairs next to the changed axis');
+  // An app can change the arrays of its own buffers in place.
+  assert.equal(show({ ...view(half) }), 3);
+  assert.equal(show({ ...view(half) }), 3);
+  field.dispose();
+  assert.equal(live.size, 0);
 }
 
 // The same two axes can be neighbors twice. Each time they have a picture of their own.
@@ -271,7 +353,8 @@ function createField() {
 
 // Rows of a cleared layer never come back, even while other rows are still being counted.
 {
-  const { field, live, setDuration } = createField();
+  const { field, live, setDuration, setSpeed } = createField();
+  setSpeed({ countMs: 3 });
   const images = () => field.update().pictures.map(({ images: [, , brush] }) => brush?.source ?? null);
   field.setLayer(0, rows(1));
   field.setLayer(2, rows(5, 500_000));
@@ -316,7 +399,7 @@ for (const [count, expected] of [[60_000, 'lines ab'], [70_000, 'exact ab']] as 
 // Tables stay in memory only if they are much smaller than the values they were counted from.
 for (const [count, tables] of [[1_000_000, 3], [200_000, 0]] as const) {
   const { field, live, sources } = createField();
-  field.setLayer(0, rows(1, count));
+  field.setLayer(0, { ...rows(1, count), buffers: { ...buffers, recordCount: count } as ParallelBuffers });
   field.work(Infinity);
   assert.equal(sources().exact, true);
   assert.equal(live.size, tables);

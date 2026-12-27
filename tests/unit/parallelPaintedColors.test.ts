@@ -74,7 +74,7 @@ function checkPalette(name: string, buffers: ParallelBuffers): void {
   assert.equal(palette !== null, palettes[name] !== null, `${name} has a palette`);
   if (palette === null) return;
   const words = new Uint32Array(Math.ceil(count / 2));
-  createColumnPacker({ domainsByAxis: { column: { ...range!, span: range!.max - range!.min } }, rawValuesByAxis: { column: column as Float32Array } }, 'column')(0, count, words);
+  createColumnPacker(column as Float32Array, range!)(0, count, words);
   const colors = new Uint32Array(count);
   painter.paint(0, count, colors);
   const expected = new Uint8Array(colors.buffer);

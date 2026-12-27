@@ -1,4 +1,4 @@
-import { getRowMaskCount, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { getRowMaskCount, rowMaskLength, setRowMaskCount, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import { createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelBrushIntervals } from './buffers.js';
@@ -35,6 +35,18 @@ export class MarkedRows {
   get rows(): Uint32Array {
     return this.list ??= this.read();
   }
+
+  /** The lowest row, which needs no list. */
+  get first(): number {
+    if (this.list !== undefined || this.mask === undefined) return this.rows[0]!;
+    const word = this.mask.findIndex((bits) => bits !== 0);
+    return word * 32 + 31 - Math.clz32(this.mask[word]! & -this.mask[word]!);
+  }
+}
+
+/** Large groups of hovered rows only count as the same if they are one object, as comparing them takes as long as drawing them. */
+export function hasSameHover(left: MarkedRows, right: MarkedRows): boolean {
+  return left === right || left.count === right.count && left.count < 4096 && right.rows.every((row, index) => row === left.rows[index]);
 }
 
 /** Whether the picture stays the same. Masks are only the same if they are one object. */
@@ -52,7 +64,10 @@ export function hasSameRows(left: MarkedRows | null | undefined, right: MarkedRo
 export function intersectRows(mask: RowMask, activeMask: RowMask | undefined, rowCount: number): { count: number; mask: RowMask } {
   const both = new Uint32Array(rowMaskLength(rowCount));
   const runner = rowCount < MIN_KERNEL_ROWS ? null : createRowRunner({ args: (activeMask ? [mask, activeMask] : [mask]).map((rows) => ({ mask: rows, op: 'mask' })), op: 'and' });
-  if (runner !== null) return { count: runner.run(0, rowCount, both).markedCount, mask: both };
+  if (runner !== null) {
+    const count = runner.run(0, rowCount, both).markedCount;
+    return { count, mask: setRowMaskCount(both, count) };
+  }
   for (let word = 0; word < both.length; word++) both[word] = mask[word]! & (activeMask?.[word] ?? -1);
   if (rowCount % 32 !== 0) both[both.length - 1]! &= 0xffff_ffff >>> (32 - rowCount % 32);
   return { count: getRowMaskCount(both), mask: both };

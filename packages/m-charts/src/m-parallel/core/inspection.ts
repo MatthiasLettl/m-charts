@@ -17,7 +17,12 @@ import {
   type ParallelNearestRecordQuery,
   type ParallelCompactNumericView,
 } from './buffers.js';
+import { getRowMaskIndices, rowMaskLength, setRowMaskCount } from '../../client-data-view/core/rowMask.js';
+import { createLineFinder, MIN_KERNEL_ROWS, type LineFinder, type LineSearch } from '../../plot-engine/core/rowKernels.js';
+import { isShared } from '../../plot-engine/core/rowKernelThreads.js';
+import { isNumericColumn } from './columnRange.js';
 import { readLineValues } from './lineTables.js';
+import { MarkedRows } from './markedRows.js';
 
 export function createParallelInspectionResult(
   buffers: ParallelBuffers,
@@ -187,13 +192,13 @@ const BELOW = PARALLEL_BELOW_VIEWPORT_DISPLAY_VALUE;
 const ABOVE = PARALLEL_ABOVE_VIEWPORT_DISPLAY_VALUE;
 
 /** Places the values of an axis between the edges of the canvas. */
-class InspectionColumn {
+export class InspectionColumn {
   readonly min: number;
   readonly scale: number;
   readonly values: Parameters<typeof readLineValues>[0];
   /** Whether all values outside of the axis lie on the two lines for them. */
   readonly zoomed: boolean;
-  private readonly max: number;
+  readonly max: number;
   private readonly span: number;
 
   constructor(buffers: ParallelBuffers, axis: string, viewports: ParallelAxisViewports) {
@@ -216,6 +221,20 @@ class InspectionColumn {
     return Math.fround(parallelRenderedNormalizedValueToDisplayValue(!Number.isFinite(value)
       ? PARALLEL_MISSING_AXIS_ROUTE_NORMALIZED_Y : this.zoomed ? projectParallelViewportNormalizedValue(value) : value));
   }
+
+  /** Writes the places of some rows from `at` on, 65535 for the upper edge. */
+  writePlaces(rows: Uint32Array, out: Uint16Array, at: number): void {
+    const { max, min, scale, values } = this;
+    const read = (values as ParallelCompactNumericView | undefined)?.__parallelCompactGetValue ?? ((row: number) => values?.[row] ?? Number.NaN);
+    if (!isNumericColumn(values) || !(max > min)) {
+      for (let index = 0; index < rows.length; index++) out[at + index] = this.display(read(rows[index]!)) * 65_535 + 0.5;
+      return;
+    }
+    for (let index = 0; index < rows.length; index++) {
+      const raw = values[rows[index]!]!;
+      out[at + index] = (raw >= min && raw <= max ? (raw - min) * scale + AXIS_MIN : this.display(raw)) * 65_535 + 0.5;
+    }
+  }
 }
 
 /**
@@ -237,17 +256,21 @@ function listNearRows(
   const wide = reach + Math.max(AXIS_MIN - BELOW, ABOVE - AXIS_MAX);
   let maybe = 0;
   for (let row = from; row < to; row++) {
-    const placedA = Math.min(ABOVE, Math.max(BELOW, (valuesA[row - shiftA]! - minA) * scaleA + AXIS_MIN));
-    const placedB = Math.min(ABOVE, Math.max(BELOW, (valuesB[row - shiftB]! - minB) * scaleB + AXIS_MIN));
-    // Without a branch, which processors often predict wrong here. Missing values are not numbers and always stay.
+    const valueA = valuesA[row - shiftA]!;
+    const placedA = Math.min(ABOVE, Math.max(BELOW, (valueA - valueA + valueA - minA) * scaleA + AXIS_MIN));
+    const valueB = valuesB[row - shiftB]!;
+    const placedB = Math.min(ABOVE, Math.max(BELOW, (valueB - valueB + valueB - minB) * scaleB + AXIS_MIN));
+    // Without a branch, which processors often predict wrong here. Missing and infinite values become no numbers and always stay.
     near[maybe] = row;
     maybe += 1 - Number(Math.abs(placedA * rest + placedB * share - y) > wide);
   }
   let count = 0;
   for (let i = 0; i < maybe; i++) {
     const row = near[i]!;
-    const placedA = Math.min(ABOVE, Math.max(BELOW, (valuesA[row - shiftA]! - minA) * scaleA + AXIS_MIN));
-    const placedB = Math.min(ABOVE, Math.max(BELOW, (valuesB[row - shiftB]! - minB) * scaleB + AXIS_MIN));
+    const valueA = valuesA[row - shiftA]!;
+    const placedA = Math.min(ABOVE, Math.max(BELOW, (valueA - valueA + valueA - minA) * scaleA + AXIS_MIN));
+    const valueB = valuesB[row - shiftB]!;
+    const placedB = Math.min(ABOVE, Math.max(BELOW, (valueB - valueB + valueB - minB) * scaleB + AXIS_MIN));
     if (Math.abs(placedA * rest + placedB * share - y) > reach && (placedA >= AXIS_MIN && placedA <= AXIS_MAX || clean && (placedA === BELOW || placedA === ABOVE)) &&
       (placedB >= AXIS_MIN && placedB <= AXIS_MAX || clean && (placedB === BELOW || placedB === ABOVE))) continue;
     near[count++] = row;
@@ -256,6 +279,47 @@ function listNearRows(
 }
 
 const INSPECTION_STEP = 32_768;
+/** Rows that a kernel takes a few milliseconds for, alone and on all cores. */
+const KERNEL_STEP = 2 ** 21;
+const SHARED_STEP = 2 ** 25;
+
+/** The rows of a result whose list is only written when something reads it. */
+const inspectedRows = new WeakMap<object, MarkedRows>();
+/** The same rows for each list, also when an application gives it back. */
+const listedRows = new WeakMap<Uint32Array, MarkedRows>();
+
+export function getListedRows(list: Uint32Array): MarkedRows {
+  let rows = listedRows.get(list);
+  if (rows === undefined) listedRows.set(list, rows = MarkedRows.list(list));
+  return rows;
+}
+
+export function listRows(rows: MarkedRows): Uint32Array {
+  listedRows.set(rows.rows, rows);
+  return rows.rows;
+}
+
+export function getInspectedRows(result: { readonly sourceIndices?: Uint32Array }): MarkedRows | undefined {
+  return inspectedRows.get(result) ?? (result.sourceIndices && getListedRows(result.sourceIndices));
+}
+
+/** Gives the rows to a result, or to a copy of it. */
+export function addInspectedRows<T extends object>(result: T, rows: MarkedRows): T & { readonly sourceIndices: Uint32Array } {
+  Object.defineProperty(result, 'sourceIndices', {
+    configurable: true, enumerable: true,
+    get: () => listRows(rows),
+  });
+  inspectedRows.set(result, rows);
+  return result as T & { readonly sourceIndices: Uint32Array };
+}
+
+/** A result with other fields that still lists its rows as late as before. */
+export function extendInspection<T extends { readonly sourceIndices?: Uint32Array }, More extends object>(result: T, more: More): T & More {
+  const rows = inspectedRows.get(result);
+  if (rows === undefined) return { ...result, ...more };
+  const descriptors = Object.getOwnPropertyDescriptors(result);
+  return addInspectedRows(Object.assign(Object.defineProperties({}, descriptors) as T, more), rows);
+}
 
 /** Report all matching rows in source order, including coincident paths.
  * A bounded candidate list (the legacy hover index) cannot recover overlaps.
@@ -282,12 +346,44 @@ export async function inspectParallelColumns(
   // Most rows are far away. A line of slope `m` that is `v` above or below the pointer
   // is at least `v / (1 + m)` away from it, which takes two multiplications to rule out.
   const reach = (radius * (1 + plotHeightPx / width) + 1e-3) / plotHeightPx;
-  const near = new Uint32Array(Math.min(INSPECTION_STEP, recordCount));
-  let hits = new Uint32Array(Math.min(256, recordCount));
+  let hits = new Uint32Array(0);
   let count = 0;
   let nearest = -1;
   let nearestPair = -1;
   let best = Infinity;
+  const createResult = (rows: MarkedRows) => addInspectedRows({
+    ...createParallelInspectionResult(buffers, nearest, nearestPair, axisPosition, Math.sqrt(best), viewports), hitRadiusPx: radius,
+  }, rows);
+  let sliceStart = performance.now();
+  const canGoOn = async () => {
+    if (performance.now() - sliceStart > 8) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      sliceStart = performance.now();
+    }
+    return current();
+  };
+
+  const finder = createFinder(columns, activeMask, recordCount, {
+    height: plotHeightPx, radius, width, x: columns.slice(1).map((_, pair) => (axisPosition - range.start - pair) * width), y,
+  });
+  if (finder !== null) {
+    const mask = new Uint32Array(rowMaskLength(recordCount));
+    const step = columns.every(({ values }) => isShared(values as Float64Array)) ? SHARED_STEP : KERNEL_STEP;
+    for (let from = 0; from < recordCount; from += step) {
+      if (!await canGoOn()) return null;
+      const found = finder.find(from, Math.min(recordCount, from + step), mask);
+      count += found.count;
+      if (found.nearest === null || found.nearest.square >= best) continue;
+      best = found.nearest.square;
+      nearest = found.nearest.row;
+      nearestPair = range.start + found.nearest.pair;
+    }
+    if (nearest < 0) return null;
+    setRowMaskCount(mask, count);
+    return createResult(new MarkedRows(count, () => getRowMaskIndices(mask), mask, activeMask));
+  }
+
+  const near = new Uint32Array(Math.min(INSPECTION_STEP, recordCount));
 
   const checkRows = (rows: number, pair: number, parts: ReturnType<typeof readLineValues>[]) => {
     const left = columns[pair]!;
@@ -320,13 +416,8 @@ export async function inspectParallelColumns(
     }
   };
 
-  let sliceStart = performance.now();
   for (let from = 0; from < recordCount; from += INSPECTION_STEP) {
-    if (performance.now() - sliceStart > 8) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      if (!current()) return null;
-      sliceStart = performance.now();
-    }
+    if (!await canGoOn()) return null;
     const to = Math.min(recordCount, from + INSPECTION_STEP);
     const parts = columns.map((column, i) =>
       readLineValues(column.values, from, to, () => (scratch[i] ??= new Float64Array(near.length))));
@@ -345,9 +436,18 @@ export async function inspectParallelColumns(
     }
   }
   if (nearest < 0 || !current()) return null;
-  return {
-    ...createParallelInspectionResult(buffers, nearest, nearestPair, axisPosition, Math.sqrt(best), viewports),
-    hitRadiusPx: radius,
-    sourceIndices: hits.subarray(0, count),
-  };
+  return createResult(MarkedRows.list(hits.subarray(0, count)));
+}
+
+/** Null when this browser or these columns need the slower way. */
+function createFinder(
+  columns: readonly InspectionColumn[], activeMask: Uint32Array | undefined, rowCount: number, point: Omit<LineSearch, 'axes' | 'rows'>,
+): LineFinder | null {
+  if (rowCount < MIN_KERNEL_ROWS || activeMask !== undefined && activeMask.length < rowMaskLength(rowCount)) return null;
+  const axes: LineSearch['axes'][number][] = [];
+  for (const { max, min, values, zoomed } of columns) {
+    if (!isNumericColumn(values)) return null;
+    axes.push({ isZoomed: zoomed, max, min, values });
+  }
+  return createLineFinder({ ...point, axes, rows: activeMask === undefined ? { op: 'all' } : { mask: activeMask, op: 'mask' } });
 }

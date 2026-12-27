@@ -3,7 +3,7 @@ import { createRowRunner, MIN_KERNEL_ROWS, type LineCounter, type LineCounting }
 import { isShared } from '../../plot-engine/core/rowKernelThreads.js';
 import type { ParallelBrushIntervals, ParallelBuffers } from './buffers.js';
 import { isNumericColumn } from './columnRange.js';
-import { createRowMask, getRowMaskIndices, rowMaskLength } from '../../client-data-view/core/rowMask.js';
+import { createRowMask, getRowMaskCount, getRowMaskIndices, rowMaskLength } from '../../client-data-view/core/rowMask.js';
 import { boundParallelBuffers, type KeptLineCounts } from './keptLineCounts.js';
 import {
   countLines,
@@ -405,6 +405,12 @@ export function keepMarkedLines(masks: ReadonlyMap<string, Uint32Array>, rows: U
     for (const row of rows) marked[row >>> 5]! |= mask[row >>> 5]! & (1 << (row & 31));
     return [axis, marked];
   }));
+}
+
+/** The number of visible rows. The masks of client views know it already. */
+export function countVisibleRows(buffers: ParallelBuffers): number {
+  const { activeMask, recordCount } = buffers;
+  return activeMask !== undefined && boundParallelBuffers.has(buffers) ? getRowMaskCount(activeMask) : countActiveRows(activeMask, recordCount);
 }
 
 /** Rows a mask of `recordCount` bits leaves visible. */

@@ -56,6 +56,19 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     });
   }
 
+  test(`${renderer} parallel plots highlight the lines of the hovered rows and nothing else`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+    const pictures = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).compareHoveredLines({ renderer }), { fixture, renderer });
+    expect(pictures).toHaveLength(2);
+    for (const { extra, missing, painted, rows } of pictures) {
+      expect(rows).toBeGreaterThanOrEqual(40);
+      expect(painted).toBeGreaterThan(0.02);
+      expect(missing).toBeLessThan(0.001);
+      expect(extra).toBeLessThan(0.005);
+    }
+  });
+
   test(`${renderer} parallel plots keep a brush when the app selects other rows right after it`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);

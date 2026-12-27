@@ -25,8 +25,8 @@ import {
   resolveParallelRenderMode,
   resolveParallelRepresentativeRecordCount,
 } from '../../m-parallel/core/density.js';
-import { inspectParallelColumns, type ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
-import { countActiveRows, createMarkedLayer, type LineRows } from '../../m-parallel/core/lineCounting.js';
+import { addInspectedRows, inspectParallelColumns, type ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
+import { countVisibleRows, createMarkedLayer, type LineRows } from '../../m-parallel/core/lineCounting.js';
 import { createLineComposite } from '../../m-parallel/core/lineDrawing.js';
 import { ParallelLineField } from '../../m-parallel/core/lineField.js';
 import { LineFieldLoop } from '../../m-parallel/core/lineFieldLoop.js';
@@ -88,7 +88,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private clientViewUploadBytes = 0;
   private disposed = false;
   private gpu: Gpu | null = null;
-  private readonly hits = new WeakMap<Uint32Array, { gpu: Gpu; preparedVersion?: number; version: number }>();
+  private readonly hits = new WeakMap<MarkedRows, { gpu: Gpu; preparedVersion?: number; version: number }>();
   private lineOpacityScale: number;
   private readonly marked: (MarkedRows | null)[] = [null, null, null];
   /** Brushes that are still being dragged, shown instead of the selected rows. */
@@ -385,12 +385,12 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   /** @internal Draws rows that were found under the pointer from the values in graphics memory. */
-  drawHoverGroup(canvas: HTMLCanvasElement, sourceIndices: Uint32Array, color: readonly number[]): boolean {
-    const hit = this.hits.get(sourceIndices);
+  drawHoverGroup(canvas: HTMLCanvasElement, rows: MarkedRows, color: readonly number[]): boolean {
+    const hit = this.hits.get(rows);
     const { gpu } = this;
     if (hit === undefined || gpu === null || hit.gpu !== gpu || hit.version !== this.version) return false;
     gpu.inspection.drawGroup(
-      canvas, gpu.pages.pages, gpu.images.rowMask(this.rows[0]!), this.buffers.recordCount, this.buffers.axisCount, sourceIndices, hit.preparedVersion, color);
+      canvas, gpu.pages.pages, gpu.images.rowMask(this.rows[0]!), this.buffers.recordCount, this.buffers.axisCount, rows, hit.preparedVersion, color);
     return true;
   }
 
@@ -520,7 +520,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private updateRows(): void {
     const { buffers } = this;
     this.setRows(0, {
-      buffers, count: countActiveRows(buffers.activeMask, buffers.recordCount), styled: buffers.styleBuffers !== undefined, version: 0,
+      buffers, count: countVisibleRows(buffers), styled: buffers.styleBuffers !== undefined, version: 0,
     });
     for (const layer of [1, 2]) if (this.marked[layer] !== null || this.previewed !== null) this.markLayer(layer);
     this.gpu?.field.setAxes(buffers, this.viewports);
@@ -596,11 +596,11 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     if (hit === null || this.version !== version) return null;
     const geometry = resolveParallelWebgpuInspectionGeometry(buffers, hit.sourceIndex, query, viewports, pairRange);
     if (geometry === null || geometry.distancePx > query.maxDistancePx) return null;
-    this.hits.set(hit.sourceIndices, { gpu, preparedVersion: hit.preparedVersion, version });
-    return {
+    this.hits.set(hit.rows, { gpu, preparedVersion: hit.preparedVersion, version });
+    return addInspectedRows({
       ...createParallelWebgpuInspectionResult(buffers, hit.sourceIndex, geometry.pair, query.axisPosition, geometry.distancePx, viewports),
-      hitRadiusPx: query.maxDistancePx, sourceIndices: hit.sourceIndices,
-    };
+      hitRadiusPx: query.maxDistancePx,
+    }, hit.rows);
   }
 
   private writeAxes({ axes, context, pages }: Gpu): void {

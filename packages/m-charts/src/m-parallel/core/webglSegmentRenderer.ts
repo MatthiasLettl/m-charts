@@ -24,7 +24,7 @@ import {
   type ParallelRenderMode,
   type ParallelResolvedRenderMode,
 } from './density.js';
-import { countActiveRows, createMarkedLayer, gatherLines, keepMarkedLines, lineRowTotal, sampleLineRows, type LineRows } from './lineCounting.js';
+import { countVisibleRows, createMarkedLayer, gatherLines, keepMarkedLines, lineRowTotal, sampleLineRows, type LineRows } from './lineCounting.js';
 import { createLineComposite, type LineComposite } from './lineDrawing.js';
 import { ParallelLineField } from './lineField.js';
 import { LineFieldLoop } from './lineFieldLoop.js';
@@ -382,7 +382,7 @@ export class ParallelWebgl2SegmentRenderer {
   private updateRows(): void {
     const { buffers } = this;
     this.setRows(0, {
-      buffers, count: countActiveRows(buffers.activeMask, buffers.recordCount),
+      buffers, count: countVisibleRows(buffers),
       ...(this.usesSegments() ? { masks: this.segmentMasks! } : {}),
       styled: buffers.styleBuffers !== undefined, version: 0,
     });
