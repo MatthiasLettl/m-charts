@@ -1139,7 +1139,6 @@ export function MScatterPlotRoute() {
         hoverSourceIndex: null,
         visualizationMode: mode,
       });
-      fastScatterPlotRef.current?.commands.render();
       setVisualizationModeState(mode);
     },
     [cancelPendingInteractionSearchState, setHoverInspection, setHoverSourceIndex],
