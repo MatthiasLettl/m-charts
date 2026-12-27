@@ -1,7 +1,7 @@
 ---
 title: Filter, berechnete Felder und Aussehen
 description: Filtere Zeilen, berechne neue Felder und gestalte nach Regeln, alles im Browser und ohne die Quelldaten anzufassen.
-source: bc4d18450baf
+source: 910b5dd5b83a
 ---
 
 Eine **Datenansicht**, im Code *client data view*, sitzt zwischen deinen Spalten und einem Diagramm. Sie

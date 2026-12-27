@@ -1,7 +1,7 @@
 ---
 title: Verknüpfte Diagramme
 description: Lass eine Auswahl in einem Diagramm alle anderen filtern, mit Vorschau beim Ziehen und einer gemeinsam genutzten Grafikkarte.
-source: 48385f67d53b
+source: bed581542a4c
 ---
 
 `createPlotLink` verbindet Streudiagramme, Linien, Karten, Histogramme, parallele Koordinaten und
@@ -76,6 +76,10 @@ bedeuten, etwa bei einer Suche oder einem Filter.
 Zeilen sind Zeilennummern oder `{ mask }` mit einem Bit pro Zeile. Pack eine Maske immer so ein: Allein
 würden ihre Zahlen als Zeilennummern gelten. `createRowMask` und `rowMaskToIndices` wandeln zwischen
 beiden um.
+
+Bei Millionen ausgewählten Zeilen ist eine Maske viel schneller als eine Liste.
+`getSelectedRowMask(event, rowCount)` liest sie aus `selectionchange`, und
+`plot.update(selectRowMask(mask, rowCount))` markiert ihre Zeilen in einem Diagramm ohne Verknüpfung.
 
 ## Vorschau beim Ziehen
 

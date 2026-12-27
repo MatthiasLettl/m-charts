@@ -2370,10 +2370,15 @@ rows that you know as numbers and that need not be saved, `view.setRowMask(mask)
 faster:
 
 ```ts
-import { createRowMask } from '@matthiaslettl/m-charts';
+import { createRowMask, getSelectedRowMask } from '@matthiaslettl/m-charts';
 
 view.setRowMask(createRowMask(foundRows, view.dataset.rowCount));
 view.setRowMask(null); // shows all again
+
+// Keeps what somebody has selected last, also with millions of rows
+let selected = createRowMask([], view.dataset.rowCount);
+plot.on('selectionchange', (event) => { selected = getSelectedRowMask(event, view.dataset.rowCount); });
+keepButton.addEventListener('click', () => view.setRowMask(selected));
 ```
 
 To let the selection of one chart filter others, [link them](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md).
@@ -2584,6 +2589,10 @@ hits, as for a search or a filter.
 Rows are row numbers or `{ mask }` with one bit per row. Always wrap a mask: on
 its own, its words would count as row numbers. `createRowMask` and
 `rowMaskToIndices` convert between the two.
+
+With millions of selected rows, a mask is much faster than a list. `getSelectedRowMask(event, rowCount)`
+reads one from `selectionchange`, and `plot.update(selectRowMask(mask, rowCount))` marks its rows in a
+plot without a link.
 
 ### Previews
 
@@ -5964,6 +5973,8 @@ Options of `setSelection`:
 | `createRowMask(rows, rowCount)` | One bit per row |
 | `countRowMask(mask)` | How many rows are marked |
 | `rowMaskToIndices(mask)` | Their row numbers |
+| `selectRowMask(mask, rowCount)` | The rows as an option for `plot.update` of any chart |
+| `getSelectedRowMask(event, rowCount)` | The rows of a `selectionchange` event of any chart |
 
 ---
 
