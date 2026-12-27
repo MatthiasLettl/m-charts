@@ -8,7 +8,7 @@ import {
 } from '../../client-data-view/core/rowList.js';
 import { createSelectionBitsInSteps, getKnownBits, type SelectionBits } from './selectionBits.js';
 import { getVisibleRows } from './visibleRows.js';
-import { isScatterXSorted } from './xOrder.js';
+import { checkScatterXOrder, isScatterXSorted } from './xOrder.js';
 import { boundScatterColumns } from './columnCache.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
@@ -18,6 +18,7 @@ import { getStreamPreviewMs, ScatterAggregationProvider } from './aggregationPro
 import { MAX_LIVE_BUBBLES } from './bubbles.js';
 import { createScatterSample } from './scatterSample.js';
 import type { ScatterWasmAggregationDiagnostics } from './wasmAggregation.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import { createBubblePreview } from './bubblePreview.js';
@@ -410,7 +411,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.isSoftware = this.getGpuInfo().software === true;
     this.msPerRow = this.isSoftware ? SOFTWARE_ROW_MS : 0;
     const setupStartedAt = performance.now();
-    this.points = new ScatterWebglPoints(gl);
+    this.points = new ScatterWebglPoints(gl, this.isSoftware);
     const pointsMs = performance.now() - setupStartedAt;
     this.bubbleProgram = createFastScatterBubbleProgram(gl);
     this.heatmapProgram = createFastScatterHeatmapProgram(gl);
@@ -905,7 +906,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.points.setActive(columns.activeMask);
     const { showsPoints } = this;
     this.stylesMissing = !showsPoints;
-    const work = this.points.writeColumns(columns, this.plotColumns, showsPoints);
+    const work = this.writeColumns(columns, showsPoints);
     const { activeMask, ids, x, y } = columns;
     const sample = isFirst || columns.x.length >= MIN_BACKGROUND_ROWS ? createScatterSample(showsPoints ? columns : { activeMask, ids, x, y }, this.plotColumns.map(({ yKey }) => yKey)) : null;
     if (sample === null) {
@@ -919,6 +920,13 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.scheduleDraw();
     });
     if (result !== null) this.finishUpload(result.bytes);
+  }
+
+  /** Also finds out whether the rows are in the order of X, as the first draw needs to know. */
+  private *writeColumns(columns: FastScatterPointColumns, hasStyles: boolean): RowWork<{ readonly bytes: number }> {
+    const written = yield* this.points.writeColumns(columns, this.plotColumns, hasStyles);
+    if (hasStyles && columns.xOrder === undefined) yield* checkScatterXOrder(columns.x);
+    return written;
   }
 
   /** Puts the rows on the GPU that are not there yet. */
