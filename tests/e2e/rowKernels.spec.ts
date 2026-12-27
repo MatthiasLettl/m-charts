@@ -41,6 +41,14 @@ test('the rows of many lines are put in order on all cores like on one', async (
   expect(entries).toHaveLength(8);
 });
 
+test('marks of selected rows are the same from counts on all cores as from a list', async ({ page }) => {
+  const result = await page.evaluate(
+    async (fixture) => (await import(fixture)).compareSelectionMarks(4_000_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  expect(Object.entries(result).filter(([, { hasThreads, isSame }]) => !hasThreads || !isSame)).toEqual([]);
+  expect(Object.keys(result)).toHaveLength(36);
+});
+
 test('texts sort on all cores like the language of the table wants', async ({ page }) => {
   const result = await page.evaluate(
     async (fixture) => (await import(fixture)).checkTextSorts(1_100_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,

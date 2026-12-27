@@ -2,7 +2,7 @@ import { isNumberArray, type NumberArray } from '../../client-data-view/core/col
 import type { ClientDataValue } from '../../client-data-view/core/types.js';
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { writeRows } from '../../plot-engine/core/rowKernels.js';
-import { sortColumn } from '../../plot-engine/core/sortThreads.js';
+import { keepArrays, MIN_SORT_ROWS, sortColumn } from '../../plot-engine/core/sortThreads.js';
 import { createColumnSource, sampleRows, type TableColumnSource } from './columns.js';
 import { rankTexts } from './textRanks.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
@@ -57,11 +57,25 @@ export function* sortRows(keys: readonly TableSortKey[], rowCount: number, local
   for (const { isDescending, source } of [...keys].reverse()) {
     const sorted: Uint32Array | null | undefined = rowCount < MANY_ROWS ? undefined : yield* sortOnAllCores(source, order, rowCount, isDescending, locale);
     if (sorted !== undefined) {
+      if (sorted !== order) keepArrays([order]);
       order = sorted;
       continue;
     }
     const sortKeys: SortKeys = yield* createSortKeys(source, rowCount, locale);
     order = yield* sortByKeys(sortKeys, order, rowCount, isDescending !== (sortKeys.isReversed ?? false));
+  }
+  return order;
+}
+
+/** The same for some of the rows, on all cores. Undefined like `sortOnAllCores`. */
+export function* sortSomeRows(keys: readonly TableSortKey[], rows: Uint32Array, rowCount: number, locale?: string): RowWork<Uint32Array | undefined> {
+  if (rows.length < MIN_SORT_ROWS) return undefined;
+  let order = rows;
+  for (const { isDescending, source } of [...keys].reverse()) {
+    const sorted = yield* sortOnAllCores(source, order, rowCount, isDescending, locale);
+    if (sorted === undefined) return undefined;
+    if (sorted !== null && order !== rows) keepArrays([order]);
+    order = sorted ?? order;
   }
   return order;
 }

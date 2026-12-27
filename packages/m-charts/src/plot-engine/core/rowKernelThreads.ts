@@ -316,6 +316,8 @@ interface Threads {
   readonly settled: Promise<void>;
   /** For marks and colors on their way to memory that is not shared. */
   output: SharedArrayBuffer | null;
+  /** Memory for the counts of each thread that nobody reads any more. Browsers give shared memory back late, so the next job uses it again. */
+  tallies: readonly Uint8Array[];
   /** Tables that the workers count while the page goes on. */
   readonly tables: Set<{ readonly colors: ColorMemory | undefined; finish(isDone: boolean): void }>;
   /** The browser frees it once no table needs it any more. */
@@ -388,7 +390,7 @@ export function mayHaveThreads(values: ArrayBufferView): boolean {
 const MAX_START_MS = 150;
 
 /** Starts the workers before the first job for these columns. Resolves when they can help, or at once when they never will. */
-export async function prepareThreads(columns: Iterable<unknown>, getModule: () => KernelModule | null): Promise<void> {
+export async function prepareThreads(columns: Iterable<unknown>, getModule: () => KernelModule | null, maxMs = MAX_START_MS): Promise<void> {
   if (threads === undefined) {
     let isUseful = false;
     for (const values of columns) isUseful ||= ArrayBuffer.isView(values) && isShared(values) && (values as Uint8Array).length >= MIN_THREAD_ROWS;
@@ -396,7 +398,8 @@ export async function prepareThreads(columns: Iterable<unknown>, getModule: () =
     if (module === null) return;
     threads = startThreads(module);
   }
-  if (threads !== null && !threads.isSettled) await Promise.race([threads.settled, new Promise((resolve) => { setTimeout(resolve, MAX_START_MS); })]);
+  if (threads === null || threads.isSettled) return;
+  await (maxMs === Infinity ? threads.settled : Promise.race([threads.settled, new Promise((resolve) => { setTimeout(resolve, maxMs); })]));
 }
 
 /** Starts the workers. They help from the next job on that comes after their answer. */
@@ -404,7 +407,7 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
   const count = Math.min(MAX_WORKERS, (globalThis.navigator?.hardwareConcurrency ?? 1) - 1);
   if (typeof Worker === 'undefined' || count < 1) return null;
   let settleAll!: () => void;
-  const started: Threads = { isSettled: false, output: null, ready: [], settled: new Promise((resolve) => { settleAll = resolve; }), tables: new Set() };
+  const started: Threads = { isSettled: false, output: null, ready: [], settled: new Promise((resolve) => { settleAll = resolve; }), tables: new Set(), tallies: [] };
   const url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
   let openCount = count;
   try {
@@ -448,6 +451,21 @@ interface StartedJob {
   finish(): void;
 }
 
+const sharedPrograms = new WeakMap<Uint8Array, Uint8Array>();
+
+/** One copy for all workers and jobs. Programs do not change. */
+function shareProgram(bytes: Uint8Array): Uint8Array {
+  let copy = sharedPrograms.get(bytes);
+  if (copy === undefined) sharedPrograms.set(bytes, copy = toShared(bytes));
+  return copy;
+}
+
+/** Gives back what a job without an answer counted, once somebody has read it. */
+export function keepTallies(tallies: readonly Uint8Array[]): void {
+  const own = tallies.filter(isShared);
+  if (threads != null && own.length > 0) threads.tallies = own;
+}
+
 /**
  * What every worker needs to know. Several jobs for other rows of the same columns share the `copies` of whole columns.
  * `colors` start with the first row of the job.
@@ -464,8 +482,7 @@ function describeJob(
   };
   return {
     blockCount,
-    // One copy for all of them.
-    bytes: toShared(bytes),
+    bytes: shareProgram(bytes),
     columns: columns.map(({ blockLength, shift, values }) => {
       if (isShared(values)) return { at: values === colors ? from : 0, blockLength, shift, type: typeOf(values), values };
       if (copies !== undefined) return { at: 0, shift, type: typeOf(values), values: share(values as Uint32Array) };
@@ -508,7 +525,13 @@ function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | nu
   const message = { ...describeJob(kernels, { ...job, output: sharedOutput }, table?.length), job: id, table: sharedTable };
   const { blockCount, control, groupCount, results: sharedResults } = message;
   const helpers = threads.ready.slice(0, groupCount - 1);
-  const counted = tally ? helpers.map(() => new Uint8Array(new SharedArrayBuffer(tally.end - tally.start))) : [];
+  const counted = tally ? helpers.map((_, index) => {
+    const size = tally.end - tally.start;
+    const known = threads!.tallies[index];
+    // Threads that come too late write nothing.
+    return known?.length === size ? known.fill(0) : new Uint8Array(new SharedArrayBuffer(size));
+  }) : [];
+  if (tally) threads.tallies = [];
   helpers.forEach((worker, index) => { sendJob(worker, { ...message, tally: tally && { ...tally, out: counted[index] } }); });
 
   return {
