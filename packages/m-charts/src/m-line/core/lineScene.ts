@@ -1,4 +1,5 @@
-import { rowMaskLength } from '../../client-data-view/core/rowMask.js';
+import { getRows, getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
+import { combineRowMasks, rowMaskLength } from '../../client-data-view/core/rowMask.js';
 import { runInSlices, runNow, yieldToPage, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { boundColumns } from '../../xy-plot/core/columnCache.js';
 import { createXyPointRef } from '../../xy-plot/core/pointRef.js';
@@ -55,7 +56,7 @@ export interface LineSceneOptions extends LineLooks {
   readonly focusedPlotId?: string | null;
   readonly hoverSourceIndex?: number | null;
   readonly navigatorCssPx?: number;
-  readonly selectedSourceIndices?: Uint32Array;
+  readonly selectedSourceIndices?: Rows;
   readonly spec: ResolvedLinePlotSpec;
   readonly viewport: LineViewport;
 }
@@ -205,9 +206,9 @@ export class LineScene {
     const previous = this.options;
     const next: LineSceneOptions = { ...previous };
     for (const key of SCENE_KEYS) {
-      if (changes[key] !== undefined || (key in changes && CLEARABLE_KEYS.has(key))) {
-        Object.assign(next, { [key]: changes[key] });
-      }
+      // The list of selected rows is only written when something reads it.
+      const value = key === 'selectedSourceIndices' ? getRows(changes, key) : changes[key];
+      if (value !== undefined || (key in changes && CLEARABLE_KEYS.has(key))) Object.assign(next, { [key]: value });
     }
     this.options = next;
     if (next.columns !== previous.columns) this.resetColumns(previous.columns);
@@ -314,7 +315,7 @@ export class LineScene {
   }
 
   private getParts(): readonly LinePart[] {
-    return (this.options.selectedSourceIndices?.length ?? 0) > 0 ? ['lines', 'selection'] : ['lines'];
+    return getRowsCount(this.options.selectedSourceIndices) > 0 ? ['lines', 'selection'] : ['lines'];
   }
 
   private resetEntries(): void {
@@ -621,7 +622,7 @@ export class LineScene {
   /** Points of all lines in the view, or some number above `MAX_FRAME_POINTS`. */
   private countPoints(areas: ReturnType<LineScene['getAreas']>): number {
     const { ends, starts } = this.getTable().rows;
-    const layerCount = (this.options.selectedSourceIndices?.length ?? 0) > 0 ? 3 : 1;
+    const layerCount = getRowsCount(this.options.selectedSourceIndices) > 0 ? 3 : 1;
     let count = 0;
     for (const { area, id } of areas) {
       if (area === null) continue;
@@ -1112,17 +1113,20 @@ export class LineScene {
 
   /** Finds the selected rows that are visible. */
   private createSelectedLevels(yKey: string): LineLevels {
-    const { columns, selectedSourceIndices = [] } = this.options;
+    const { columns, selectedSourceIndices: selected = new Uint32Array(0) } = this.options;
+    const { activeMask, sourceIndex, x } = columns;
     const table = this.getTable();
     const { rows } = table;
-    const isLarge = selectedSourceIndices.length > rows.size / 16;
-    const bits = new Uint32Array(rowMaskLength(isLarge ? columns.x.length : rows.size));
+    const isLarge = getRowsCount(selected) > rows.size / 16;
+    if (isLarge && selected instanceof RowList && sourceIndex === undefined && selected.rowCount === x.length) {
+      return table.createLevels(yKey, activeMask === undefined ? selected.mask : combineRowMasks(selected.mask, activeMask, 'intersect'));
+    }
+    const bits = new Uint32Array(rowMaskLength(isLarge ? x.length : rows.size));
     const levels = this.getLevels(yKey);
-    for (let index = 0; index < selectedSourceIndices.length; index += 1) {
-      const own = selectedSourceIndices[index]!;
-      const row = columns.sourceIndex === undefined ? own : findRow(columns.sourceIndex, own);
+    for (const own of listRows(selected)) {
+      const row = sourceIndex === undefined ? own : findRow(sourceIndex, own);
       if (isLarge) {
-        if (row >= 0 && row < columns.x.length) bits[row >>> 5]! |= (columns.activeMask?.[row >>> 5] ?? 0xffff_ffff) & (1 << (row & 31));
+        if (row >= 0 && row < x.length) bits[row >>> 5]! |= (activeMask?.[row >>> 5] ?? 0xffff_ffff) & (1 << (row & 31));
         continue;
       }
       // Few rows are found faster than all of them are sorted.
@@ -1156,10 +1160,10 @@ export class LineScene {
     this.resetContents();
   }
 
-  private resetSelection(previous?: Uint32Array): void {
+  private resetSelection(previous?: Rows): void {
     this.selectedLevels.clear();
-    const isEmpty = (this.options.selectedSourceIndices?.length ?? 0) === 0;
-    if (isEmpty && (previous === undefined || previous.length === 0)) return;
+    const isEmpty = getRowsCount(this.options.selectedSourceIndices) === 0;
+    if (isEmpty && getRowsCount(previous) === 0) return;
     for (const { id } of this.options.spec.plots) {
       const key = `selection:${id}`;
       this.contents.delete(key);

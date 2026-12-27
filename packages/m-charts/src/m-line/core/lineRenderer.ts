@@ -1,7 +1,8 @@
+import { extendWithRows } from '../../client-data-view/core/rowList.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import type { XyControllerOptions, XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
 import { resolveLineSpec } from './spec.js';
-import { DEFAULT_LINE_THEME, LineScene, type LineFrame } from './lineScene.js';
+import { DEFAULT_LINE_THEME, LineScene, type LineFrame, type LineSceneOptions } from './lineScene.js';
 import type {
   LineColumns, LineHoverEvent, LineLegendItem, LineLooks, LineMetricsEvent, LinePlotSpec, LineTheme, LineViewport,
 } from './types.js';
@@ -104,12 +105,12 @@ export abstract class LineRenderer implements XyRendererLike {
 
   update(options: Partial<LineRendererOptions> | Partial<XyControllerOptions>): void {
     if (this.isDisposed) return;
-    const { onMetrics, onViewportRender, spec, ...changes } = options as Partial<LineRendererOptions>;
+    const { onMetrics, onViewportRender, spec, theme, viewport } = options as Partial<LineRendererOptions>;
     this.onMetrics = onMetrics ?? this.onMetrics;
     this.onViewportRender = onViewportRender ?? this.onViewportRender;
-    if (changes.theme !== undefined) this.theme = { ...DEFAULT_LINE_THEME, ...changes.theme };
-    this.viewport = changes.viewport ?? this.viewport;
-    this.scene.update({ ...changes, ...(spec && { spec: resolveLineSpec(spec) }) });
+    if (theme !== undefined) this.theme = { ...DEFAULT_LINE_THEME, ...theme };
+    this.viewport = viewport ?? this.viewport;
+    this.scene.update(extendWithRows(options, spec === undefined ? {} : { spec: resolveLineSpec(spec) }) as Partial<LineSceneOptions>);
     this.scheduleDraw();
   }
 
