@@ -43,7 +43,7 @@ import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
-import { createCoveragePhases, createScatteredPhases, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
+import { createCoveragePhases, createScatteredPhases, createSortedPhases, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
 import {
   FAST_SCATTER_WEBGPU_AGGREGATE_SHADER,
   FAST_SCATTER_WEBGPU_COMPOSITE_SHADER,
@@ -1987,9 +1987,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         const markShare = selectedPass ? share * gpu.selectedCount / options.columns.x.length : share;
         const phases = selectedPass || gpu.styles.hasOneColor
           ? createScatteredPhases(visibleRange.start, visibleRange.end, { firstMarks: FIRST_PHASE_MARKS, maxRows, share: markShare })
-          : createCoveragePhases(visibleRange.start - visibleRange.start % 32, visibleRange.end, {
-              firstMarks: FIRST_PHASE_MARKS, maxRows, order: gpu.xSorted ? 'sorted' : 'last-first', share: markShare,
-            });
+          : gpu.xSorted
+            ? createSortedPhases(visibleRange.start, visibleRange.end, { firstMarks: FIRST_PHASE_MARKS, maxRows, rowCount: options.columns.x.length })
+            : createCoveragePhases(visibleRange.start - visibleRange.start % 32, visibleRange.end, { firstMarks: FIRST_PHASE_MARKS, maxRows, share: markShare });
         const steps = layer.prepare({
           buffers: getPointBuffers(gpu, plot),
           height: imageHeight,

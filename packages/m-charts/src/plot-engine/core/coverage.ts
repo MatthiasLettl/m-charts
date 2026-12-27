@@ -154,6 +154,37 @@ export function createScatteredPhases(
 }
 
 /**
+ * Phases like `sorted` for shaders. The first one takes words from everywhere, and each
+ * other one those in the middle between the words before. How far the first ones are apart
+ * depends on all rows, so that each word keeps its place in this order in every view.
+ */
+export function createSortedPhases(
+  start: number, end: number, { firstMarks = FIRST_PHASE_MARKS, maxRows, rowCount }: { readonly firstMarks?: number; readonly maxRows: number; readonly rowCount: number },
+): CoverageWordPhase[] {
+  if (rowCount <= MAX_SORTED_ROWS) return createCoveragePhases(start - start % WORD_ROWS, end, { maxRows, order: 'sorted' });
+  const words = { end: Math.ceil(end / WORD_ROWS), start: Math.floor(start / WORD_ROWS) };
+  const limit = Math.max(1, Math.floor(maxRows / WORD_ROWS));
+  const phases: CoverageWordPhase[] = [];
+  let marks = 0;
+  const add = (offset: number, stride: number) => {
+    const first = Math.max(0, Math.ceil((words.start - offset) / stride));
+    for (let last = Math.ceil((words.end - offset) / stride); last > first;) {
+      const from = Math.max(first, last - limit);
+      // The last word can have fewer rows.
+      const count = Math.min((last - from) * WORD_ROWS, (last - 1 - from) * WORD_ROWS + end - (offset + (last - 1) * stride) * WORD_ROWS);
+      const isRefreshed = marks >= firstMarks / 2;
+      phases.push({ count, isAbove: false, isRefreshed, run: 1, start: (offset + from * stride) * WORD_ROWS, step: 1, stride });
+      marks = isRefreshed ? count : marks + count;
+      last = from;
+    }
+  };
+  let stride = 2 ** Math.floor(Math.log2(Math.max(1, rowCount / firstMarks)));
+  add(0, stride);
+  for (; stride > 1; stride /= 2) add(stride / 2, stride);
+  return phases;
+}
+
+/**
  * Halvings of the image that a mark needs. Level 0 has a texel for 2 x 2 pixels,
  * and level n tells whether a square of 2^n texels is covered.
  */
