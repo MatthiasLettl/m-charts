@@ -1,5 +1,5 @@
 import { diagnoseWebgpuSupport } from '@matthiaslettl/m-charts';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import type { ResolvedDemoRenderer } from './demoRenderer.ts';
 
@@ -7,8 +7,6 @@ export const ROWS_PARAM = 'points';
 const SIZES = [1_000_000, 10_000_000, 25_000_000, 100_000_000];
 /** With compact columns, for the charts that have them. */
 const LARGE_SIZES = [250_000_000, 1_000_000_000];
-/** Two bytes for each coordinate and one for the color. */
-const LARGE_ROW_BYTES = [2, 2, 1];
 const TOO_LARGE = 'This device does not have the memory for so many rows. Choose a smaller dataset.';
 /** Every WebGPU device binds 128 MiB, which are this many rows with four bytes. */
 const ALWAYS_BOUND_ROWS = 2 ** 25;
@@ -26,12 +24,16 @@ export function getDemoSizes(limit = Infinity): readonly number[] {
   return SIZES.filter((size) => size <= Math.min(limit, most));
 }
 
-/** Larger tables only for strong computers. A billion rows take 5 GB in the page and as much on the graphics card. */
+/** Larger tables only for strong computers. A billion rows take 5 to 7 GB in the page and as much on the graphics card. */
 export function getLargeSizes(): readonly number[] {
   const { hardwareConcurrency } = navigator;
   if (getDemoSizes().at(-1) !== SIZES.at(-1) || !('gpu' in navigator) || hardwareConcurrency < 8) return [];
   return hardwareConcurrency < 10 ? LARGE_SIZES.slice(0, 1) : LARGE_SIZES;
 }
+
+/** Compact columns are for one table on WebGPU, in memory that the page shares with its workers. */
+export const useLargeSizes = (isPossible: boolean, limit = Infinity) =>
+  useMemo(() => (isPossible && globalThis.crossOriginIsolated ? getLargeSizes().filter((size) => size <= limit) : []), [isPossible, limit]);
 
 /** Whether so many rows need compact columns. */
 export const isLargeSize = (rows: number) => rows > SIZES.at(-1)!;
@@ -58,23 +60,26 @@ export async function checkRows(rows: number, renderer: ResolvedDemoRenderer): P
 }
 
 /** Asks the graphics card for the memory of so many rows in compact columns, and gives it back. */
-async function checkGpuMemory(rows: number): Promise<void> {
+async function checkGpuMemory(rows: number, rowBytes: readonly number[]): Promise<void> {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-  const size = rows * Math.max(...LARGE_ROW_BYTES);
+  const size = rows * Math.max(...rowBytes);
   if (adapter === null || Math.min(adapter.limits.maxBufferSize, adapter.limits.maxStorageBufferBindingSize) < size) throw new RangeError(TOO_LARGE);
   const device = await adapter.requestDevice({ requiredLimits: { maxBufferSize: size, maxStorageBufferBindingSize: size } });
   device.pushErrorScope('out-of-memory');
-  for (const bytes of LARGE_ROW_BYTES) device.createBuffer({ size: Math.ceil(rows * bytes / 4) * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE });
+  for (const bytes of rowBytes) device.createBuffer({ size: Math.ceil(rows * bytes / 4) * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE });
   const error = await device.popErrorScope();
   // Its buffers go with it.
   device.destroy();
   if (error !== null) throw new RangeError(TOO_LARGE);
 }
 
-/** Loads so many rows in compact columns, or throws in words that everyone understands. */
-export async function loadLargeRows<Rows>(rows: number, load: () => Promise<Rows>): Promise<Rows> {
+/**
+ * Loads so many rows in compact columns, or throws in words that everyone understands. `rowBytes` are the bytes that each
+ * column takes on the graphics card. The line chart keeps none there.
+ */
+export async function loadLargeRows<Rows>(rows: number, rowBytes: readonly number[], load: () => Promise<Rows>): Promise<Rows> {
   try {
-    await checkGpuMemory(rows);
+    if (rowBytes.length > 0) await checkGpuMemory(rows, rowBytes);
     return await load();
   } catch (error) {
     // The browser has words of its own when it cannot allocate an array.

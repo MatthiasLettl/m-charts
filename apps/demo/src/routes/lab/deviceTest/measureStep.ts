@@ -4,7 +4,7 @@ import type { PlotRenderer } from '@matthiaslettl/m-charts';
 import { loadSwarm } from '../../../data/lab/loadLabRows.ts';
 import { SWARM_GRID } from '../../../data/lab/swarm.ts';
 import { animate, getFlightPlace, wait, type Place } from '../camera.ts';
-import { getGaps, isNewPicture, isPicture, median, quantile, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
+import { getGaps, isNewPicture, isPicture, median, quantile, type DrawMetrics, type FrameMeter } from '../../../state/frameMeter.ts';
 import { AXES, createSky, getSkyTheme, type Sky } from '../skyPlot.ts';
 import type { PlotInfo } from '../useLabRun.ts';
 import { describeSwarm } from './describeSwarm.ts';

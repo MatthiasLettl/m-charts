@@ -8,7 +8,7 @@ import { createLazyIndexedArray } from '../../data/identity.ts';
 import { createRangeMask, findRow, RIDE_DOMAINS, type RideColumn, type Rides } from '../../data/lab/rides.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { createHistogramRendererTheme, getFastScatterTheme } from '../../theme/plotTheme.ts';
-import type { DrawMetrics, FrameMeter } from './frameMeter.ts';
+import type { DrawMetrics, FrameMeter } from '../../state/frameMeter.ts';
 import { reportLoss, type LabTools } from './useLabRun.ts';
 
 /** One chart of the wall: bars of one column, or two columns against each other. */

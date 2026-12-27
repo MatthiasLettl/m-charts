@@ -186,7 +186,8 @@ test('overview links only custom plot routes and preserves theme', async ({ page
 
   // The table draws the same way everywhere. Only the bars above it follow the choice.
   await expect(card('table').getByRole('link', { exact: true, name: 'Open table' })).toHaveAttribute('href', '/m-table?renderer=webgpu&points=1000000&theme=dark');
-  await expect(card('table').getByRole('group', { name: 'Table variants' }).getByRole('link')).toHaveCount(2);
+  await expect(card('table').getByRole('group', { name: 'Table variants' }).getByRole('link')).toHaveCount(4);
+  await expect(card('table').getByRole('link', { name: 'Search names (Table)' })).toHaveAttribute('href', '/m-table?renderer=webgpu&table=people&theme=dark');
   await expect(card('table').getByRole('link', { name: 'All rows at a glance (Table)' }))
     .toHaveAttribute('href', '/m-table?renderer=webgpu&points=1000000&sort=fare.desc&view=overview&theme=dark');
 
@@ -273,7 +274,9 @@ test('overview links only custom plot routes and preserves theme', async ({ page
       card(chart).getByRole('link', { name: `Open ${title.toLowerCase()} (WebGPU)` }),
     ).toHaveAttribute('href', openHref);
     const group = variants(chart, title, 'WebGPU');
-    await expect(group.getByRole('link')).toHaveCount(links.length);
+    await expect(group.getByRole('link')).toHaveCount(links.length + 1);
+    // Strong computers start with ten times as many rows.
+    await expect(group.getByRole('link', { name: 'Formulas' })).toHaveAttribute('href', /[?&]formulas=1&points=10{6,7}&theme=dark$/u);
     for (const [name, href] of links) {
       await expect(
         group.getByRole('link', { exact: true, name: `${name} (${title}, WebGPU)` }),
@@ -317,7 +320,8 @@ test('overview links only custom plot routes and preserves theme', async ({ page
       return { name: element.textContent?.trim(), style: style.outlineStyle };
     });
   for (const name of [
-    'Multiple tables (Scatter, WebGL2)', 'Streaming (Scatter, WebGL2)', 'Server stream (Scatter, WebGL2)', 'Open scatter (WebGL2)',
+    'Multiple tables (Scatter, WebGL2)', 'Streaming (Scatter, WebGL2)', 'Server stream (Scatter, WebGL2)', 'Formulas (Scatter, WebGL2)',
+    'Open scatter (WebGL2)',
   ]) {
     await page.keyboard.press('Tab');
     expect(await focusedOutline()).toEqual({ name, style: 'solid' });

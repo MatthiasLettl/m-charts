@@ -5,7 +5,7 @@ import { type EarthRows, type Route, travel } from '../../data/lab/earth.ts';
 import { createRandom } from '../../data/lab/random.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { prefersReducedMotion } from './camera.ts';
-import type { FrameMeter } from './frameMeter.ts';
+import type { FrameMeter } from '../../state/frameMeter.ts';
 import type { Steering } from './steering.ts';
 import { reportLoss, type LabTools, type PlotInfo } from './useLabRun.ts';
 

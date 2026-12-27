@@ -548,7 +548,7 @@ export async function createParallel(
     ...(colors === null ? {} : { color: colors, colorFormat: 'rgba8' as const }),
     ids,
     valuesByAxis: Object.fromEntries(axes.map(({ key, values }) =>
-      [key, values instanceof Float64Array ? Float32Array.from(values) : values])),
+      [key, values instanceof Float64Array ? new Float32Array(values) : values])),
   }, {
     // The axes reach over round ranges instead of the smallest and largest value.
     preparedDomainsByAxis: Object.fromEntries(axes.map(({ domain, key }) => [key, { ...domain, span: domain.max - domain.min }])),

@@ -1,7 +1,8 @@
-import { Columns3 } from 'lucide-react';
+import { Columns3, Play } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { createPlotLink, createSharedGpu } from '@matthiaslettl/m-charts';
+import { createPlotLink, createSharedGpu, type ClientDataPredicate } from '@matthiaslettl/m-charts';
 
+import { Button } from '../../components/ui/button.tsx';
 import { Popover } from '../../components/ui/popover.tsx';
 import {
   createLegend, createRowColors, findPlaces, formatTick, MAX_AXES, type ChartColumns, type ExplorerTable, type Range, type TableColumn,
@@ -18,12 +19,14 @@ import type { Controls as PlotControls, DragMode } from './gestures.ts';
 import { Filters } from './Filters.tsx';
 import { getXySteps, getStepName, STEPS, type XyMode, type StepRange } from './looks.ts';
 import { ModeSwitch } from './ModeSwitch.tsx';
-import { PlotHost, type CreatePlot, type PlotGroup, type PlotState } from './PlotHost.tsx';
-import { createSelection } from './selection.ts';
+import { PlotHost, type CreatePlot, type KeptView, type PlotGroup, type PlotState } from './PlotHost.tsx';
+import { createRowFinder, findWindowColumn } from './rowFinder.ts';
+import { createSelection, findAreas, type Area } from './selection.ts';
 import { createRowsTable, type RowsView } from './rowsTable.ts';
 import { RowsSwitch, type RowsMode } from './RowsSwitch.tsx';
 import { SelectionBar } from './SelectionBar.tsx';
 import { SizeControl } from './SizeControl.tsx';
+import { TimeWindow, type WindowState } from './TimeWindow.tsx';
 import { usePageScrolls } from './usePageScrolls.ts';
 import { createHistogram, createLines, createMap, createParallel, createScatter, type ExplorerPlot, type MapView } from './plots.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
@@ -31,10 +34,9 @@ import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 
 /** A filter that belongs to the page. The link hides the other rows in all charts. */
 export interface QuickFilter {
-  readonly column: string;
   readonly id: string;
   readonly label: string;
-  readonly test: (value: number) => boolean;
+  readonly predicate: ClientDataPredicate;
 }
 
 /** The filter that "Show only these" makes of a selection. */
@@ -44,6 +46,21 @@ const STEP_PAUSE_MS = 45;
 /** On a phone, selects next to each other share the row instead of taking one each. */
 const FILL_PHONE = 'max-sm:w-auto max-sm:min-w-20 max-sm:max-w-none max-sm:flex-1';
 const ALT = /Mac/u.test(navigator.userAgent) ? '⌥' : 'Alt';
+
+/** What somebody did with the charts of a file. The charts of more of its rows go on with it. */
+interface ChartsState {
+  readonly areas: readonly Area[];
+  readonly dragMode: DragMode;
+  readonly hasWindow: boolean;
+  /** What each use of "Show only these" kept. */
+  readonly limits: readonly (readonly Area[])[];
+  readonly rowsMode: RowsMode;
+  readonly steps: Readonly<Record<string, number>>;
+  readonly views: readonly (readonly [string, KeptView | null])[];
+  readonly window: WindowState | null;
+}
+/** Under one key, the function that reads the charts on top. */
+export type ChartsKeeper = Map<'charts', () => ChartsState>;
 
 export interface DrawnBy { readonly gpu: DemoGpu; readonly renderer: ResolvedDemoRenderer }
 
@@ -56,8 +73,11 @@ function createQueue() {
 }
 
 /** All charts of one table. The link keeps their rows in step, the page decides which columns they show. */
-export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onModeChange, onReady, quickFilters, renderer, size, startMode, status, table }: {
+export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChartsChange, onDrawn, onModeChange, onReady, quickFilters, renderer, size, startMode, status, table }: {
   charts: ChartColumns;
+  /** Whether nobody sees the charts yet. */
+  isOnTop?: boolean;
+  keeper?: ChartsKeeper;
   /** Messages above the charts. */
   notice: ReactNode;
   onChartsChange: (charts: ChartColumns) => void;
@@ -77,28 +97,41 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
 }) {
   const t = useTexts(getExplorerTexts);
   const { columns, rowCount, rowsLabel } = table;
-  const [link] = useState(() => createPlotLink({ rowCount }));
-  const [selection] = useState(() => createSelection({ columns, link, rowCount }));
+  const [before] = useState(() => keeper?.get('charts')?.() ?? null);
+  const limitsRef = useRef(before?.limits ?? []);
+  const windowRef = useRef(before?.window ?? null);
+  const [{ findRows, link, selection }] = useState(() => {
+    const link = createPlotLink({ rowCount });
+    const findRows = createRowFinder(columns, rowCount);
+    const selection = createSelection({ findRows, link, rowCount });
+    if (before !== null) {
+      const limits = before.limits.map((areas) => findAreas(areas, findRows, rowCount));
+      if (limits.length > 0) link.setSelection(LIMIT, { mask: limits.reduce((a, b) => a.map((word, index) => word & b[index]!)) }, { keepEmpty: true });
+      selection.restore(before.areas);
+    }
+    return { findRows, link, selection };
+  });
   const { count: selectedCount } = useSyncExternalStore(selection.subscribe, selection.get);
   const [details] = useState(createDetailsStore);
-  const [dragMode, setDragMode] = useState<DragMode>('zoom');
+  const [dragMode, setDragMode] = useState<DragMode>(before?.dragMode ?? 'zoom');
   const pageScrolls = usePageScrolls();
   const controls = useMemo<PlotControls>(() => ({ drag: dragMode, wheel: !pageScrolls }), [dragMode, pageScrolls]);
   const [chosenMode, setMode] = useState(startMode);
-  const [rowsMode, setRowsMode] = useState<RowsMode>('axes');
+  const [rowsMode, setRowsMode] = useState<RowsMode>(before?.rowsMode ?? 'axes');
   const places = useMemo(() => findPlaces(columns), [columns]);
   const isOnPlaces = places !== null && charts.x === places.x && charts.y === places.y;
   // Other columns have no place on a map.
   const mode = chosenMode === 'map' && !isOnPlaces ? 'points' : chosenMode;
   // By chart and by what the size means there.
-  const [steps, setSteps] = useState<Readonly<Record<string, number>>>({});
+  const [steps, setSteps] = useState<Readonly<Record<string, number>>>(before?.steps ?? {});
   const [ranges, setRanges] = useState<Readonly<Record<string, StepRange>>>({});
   const steppedAt = useRef(0);
   const selectionBarRef = useRef<HTMLDivElement>(null);
   const [resetSlot, setResetSlot] = useState<HTMLElement | null>(null);
   const [states, setStates] = useState<Readonly<Record<string, PlotState | null>>>({});
-  const [matches, setMatches] = useState(rowCount);
-  const [active, setActive] = useState<ReadonlySet<string>>(new Set());
+  const [matches, setMatches] = useState(() => link.getCount());
+  const [active, setActive] = useState<ReadonlySet<string>>(() => new Set(link.getSelection(LIMIT) === null ? [] : [LIMIT]));
+  const [hasWindow, setHasWindow] = useState(before?.hasWindow ?? false);
   const [group] = useState<PlotGroup>(() => ({
     details,
     link,
@@ -111,7 +144,15 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
       if (plot.instance.renderer !== 'canvas2d') onDrawn({ gpu: plot.instance.getDiagnostics() as DemoGpu, renderer: plot.instance.renderer });
     },
     setup: { ids: createLazyIndexedArray(rowCount, String), renderer, selection, sharedGpu: createSharedGpu(), table },
+    views: new Map(before?.views.map(([id, view]) => [id, () => view])),
   }));
+  useEffect(() => {
+    if (!isOnTop || keeper === undefined) return;
+    keeper.set('charts', () => ({
+      areas: selection.get().areas, dragMode, hasWindow, limits: link.getSelection(LIMIT) === null ? [] : limitsRef.current, rowsMode, steps,
+      views: [...group.views].map(([id, read]) => [id, read()]), window: windowRef.current,
+    }));
+  }, [dragMode, group, hasWindow, isOnTop, keeper, link, rowsMode, selection, steps]);
 
   const plotIds = ['scatter', ...charts.histograms.map((_, index) => `histogram-${index}`), 'parallel'];
   useEffect(() => link.on('change', () => {
@@ -152,20 +193,15 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
   }, [axes, isTable, t]);
   const shown = [...new Set([y, x, ...(color === null ? [] : [color]), ...axes, ...charts.histograms.map((key) => byKey.get(key)!)])];
 
-  const toggleQuickFilter = ({ column, id, test }: QuickFilter) => {
-    if (active.has(id)) {
-      link.clear(id);
-      return;
-    }
-    const { values } = byKey.get(column)!;
-    const mask = new Uint32Array(Math.ceil(rowCount / 32));
-    for (let row = 0; row < rowCount; row += 1) if (test(values[row]!)) mask[row >>> 5]! |= 1 << (row & 31);
-    link.setSelection(id, { mask }, { keepEmpty: true });
+  const toggleQuickFilter = ({ id, predicate }: QuickFilter) => {
+    if (active.has(id)) link.clear(id);
+    else link.setSelection(id, { mask: findRows(predicate) }, { keepEmpty: true });
   };
 
   const showOnlySelected = () => {
     const mask = selection.getRows();
     if (mask === null) return;
+    limitsRef.current = [...(active.has(LIMIT) ? limitsRef.current : []), selection.get().areas];
     link.setSelection(LIMIT, { mask }, { keepEmpty: true });
     selection.clear();
   };
@@ -249,21 +285,33 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
         <div className="flex items-center justify-between gap-2 max-md:sticky max-md:top-0 max-md:z-20 max-md:-mx-3 max-md:-my-1 max-md:border-b max-md:border-border max-md:bg-background/95 max-md:px-3 max-md:py-2 max-md:backdrop-blur md:contents">
           <Controls dragMode={dragMode} onDragModeChange={setDragMode} wheelIsFree={!pageScrolls} />
           <Filters
-            canClear={active.size > 0 || selectedCount !== null}
+            canClear={active.size > 0 || hasWindow || selectedCount !== null}
             disabled={isEmpty}
             filters={quickFilters.map((filter) => ({
               id: filter.id, isOn: active.has(filter.id), label: filter.label, toggle: () => toggleQuickFilter(filter),
             }))}
             isLimited={active.has(LIMIT)}
             onClear={() => {
+              setHasWindow(false);
               selection.clear();
               link.clear();
             }}
             onUnlimit={() => link.clear(LIMIT)}
           />
+          {findWindowColumn(columns) === undefined ? null : (
+            <Button
+              aria-pressed={hasWindow} className="aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground" data-testid="explorer-play"
+              disabled={isEmpty} onClick={() => setHasWindow(!hasWindow)} size="sm" title={t('Shows a part of the rows after the other in all charts.')} variant="outline"
+            >
+              <Play aria-hidden="true" />
+              {/* Narrow phones have no room next to the other buttons. */}
+              <span className="max-[430px]:sr-only">{t('Play through')}</span>
+            </Button>
+          )}
         </div>
       </div>
       {notice}
+      {hasWindow && !isEmpty ? <TimeWindow columns={columns} findRows={findRows} kept={windowRef} link={link} onClose={() => setHasWindow(false)} /> : null}
       <div
         className="relative grid min-h-0 flex-1 gap-3 max-lg:content-start lg:grid-cols-[3fr_2fr] lg:grid-rows-[3fr_2fr]"
         onPointerDownCapture={(event) => trackPointer(event, details.moveTo)}

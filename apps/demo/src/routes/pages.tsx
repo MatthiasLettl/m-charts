@@ -33,7 +33,7 @@ export const MLinePlotRoute = createPage('/m-line', async () => (await import('.
 export const MMapPlotRoute = createPage('/m-map', async () => (await import('./MMapPlotRoute.tsx')).MMapPlotRoute, { hasRows: true });
 export const MParallelPlotRoute = createPage('/m-parallel', async () => (await import('./MParallelPlotRoute.tsx')).MParallelPlotRoute, { hasRows: true });
 export const MScatterPlotRoute = createPage('/m-scatter', async () => (await import('./MScatterPlotRoute.tsx')).MScatterPlotRoute, { hasRows: true });
-export const MTablePlotRoute = createPage('/m-table', async () => (await import('./MTablePlotRoute.tsx')).MTablePlotRoute, { hasRows: true });
+export const MTablePage = createPage('/m-table', async () => (await import('./MTablePage.tsx')).MTablePage, { hasRows: true });
 
 export const MHistogramPackageFixture = createPage('/m-histogram-fixture', async () => (await import('./MHistogramPackageFixture.tsx')).MHistogramPackageFixture);
 export const MParallelPackageFixture = createPage('/m-parallel-fixture', async () => (await import('./MParallelPackageFixture.tsx')).MParallelPackageFixture);
