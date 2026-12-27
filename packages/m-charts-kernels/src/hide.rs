@@ -239,7 +239,7 @@ pub unsafe fn hide(view: &View, left: *mut u8, boxes: &mut Boxes, ready: usize) 
     }
     while boxes.count > 0 {
         let last = boxes.count - 1;
-        if boxes.count % GROUP == 0 {
+        if boxes.count.is_multiple_of(GROUP) {
             let group = unsafe {
                 core::slice::from_raw_parts(boxes.bounds.add(boxes.count - GROUP), GROUP)
             };
