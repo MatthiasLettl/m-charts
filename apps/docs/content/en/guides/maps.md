@@ -189,9 +189,9 @@ Mountains and buildings never hide your data, since the plot lies above the map.
   steps of less than half a pixel. The first picture has the ways in front, and the rest
   follows, up to a few seconds later if one path with 100 million rows crosses the whole map.
   The page stays usable in the meantime.
-- **Directions and direct routes.** Up to 500,000 per layer are drawn one by one,
-  and fewer when they are long curves or cross a globe. Above that, the plot draws
-  an even sample, also at rest. Hover and selection use all rows here too.
+- **Directions and direct routes.** The first picture has as many as fit into a frame, up to
+  500,000 per layer, as an even sample. At rest, all others follow in short steps. Hover and
+  selection always use all rows.
 - **While the view moves,** a slow graphics card gets fewer points. When that is not enough on a flat
   map without heights, the plot moves its last picture and draws the next one in short steps. At the
   edges, new places then follow a moment later. Without a graphics card, a moving map shows a small

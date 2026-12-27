@@ -1,7 +1,7 @@
 ---
 title: Warum es schnell ist
 description: Was zwischen deinen Spalten und dem Bild passiert, und welche Arbeit sich die Bibliothek spart.
-source: e7127fa9b3fa
+source: adc0e4f65f42
 ---
 
 100 Millionen Zeilen im Browser zu zeichnen gelingt nicht mit einem einzelnen Trick. Das meiste Tempo
@@ -77,8 +77,8 @@ fragt solche Zusammenfassungen der Tiefe. Diagramme mit Tausenden Linien arbeite
 | --- | --- |
 | Streudiagramm | Jeder sichtbare Punkt, außer denen, die andere verdecken |
 | Blasen, Heatmap und Dichte | Jede Zeile wird gezählt |
-| Linien | Der erste, kleinste, größte und letzte Wert pro Pixelspalte, außer wo andere Linien sie verdecken |
-| Karte | Jeder sichtbare Punkt und jeder Weg, außer denen, die andere verdecken. Ab 500.000 Richtungen oder direkten Verbindungen eine gleichmäßige Stichprobe |
+| Linien | Der erste, kleinste, größte und letzte Wert pro Pixelspalte, außer wo andere Linien sie verdecken. Ungeordnete Zeilen zeigen eine Stichprobe, bis das Diagramm sie sortiert hat |
+| Karte | Jeder sichtbare Punkt, jeder Weg und jede Richtung, außer Punkten und Wegen, die andere verdecken |
 | Histogramm | Jede Zeile wird gezählt |
 | Parallele Koordinaten | Jede Zeile zählt für jedes Paar von Achsen. Linien mit einem großen Anteil der Zeilen erscheinen als Linien |
 | Tabelle | Nur die sichtbaren Zeilen, oder in der Übersicht Balken über viele Zeilen |
