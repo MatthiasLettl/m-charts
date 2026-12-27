@@ -1,4 +1,5 @@
 import { createLineCounter, MIN_KERNEL_ROWS, type LineCounter } from '../../plot-engine/core/rowKernels.js';
+import { QUAD_CORNER_GLSL, READ_RECORD_GLSL, WebglRecords } from '../../plot-engine/core/webglRecords.js';
 import { AsideLineCounts, cpuCountMs, CpuLineCount, gatherLines, type AsideCounts, type LineCountRequest, type LineRows } from './lineCounting.js';
 import { KeptLineCounts } from './keptLineCounts.js';
 import type { LineBackend, LineCountTask, LinePicture, LineTable, LineView } from './lineField.js';
@@ -234,23 +235,29 @@ void main() {
 }
 `;
 
+/** Two records of four numbers for each line. */
+const SHARE_NUMBERS = 8;
+
 /** Shares of lines, each as a strip that reaches over all pixels it touches. */
 const SHARES_VERTEX = `#version 300 es
-layout(location = 0) in float a_left;
-layout(location = 1) in float a_right;
-layout(location = 2) in vec4 a_sum;
+${READ_RECORD_GLSL}
+${QUAD_CORNER_GLSL}
+/** The heights of both ends of a line, and then its color. */
+uniform highp sampler2D u_records;
 uniform vec2 u_size;
 uniform float u_scale;
 uniform bool u_premultiply;
 flat out vec2 v_ends;
 flat out vec4 v_sum;
 void main() {
-  bool right = (gl_VertexID & 1) == 1;
-  v_ends = vec2(a_left, a_right) * u_size.y;
-  v_sum = (u_premultiply ? vec4(a_sum.rgb * a_sum.a, a_sum.a) : a_sum) * u_scale;
+  int line = gl_VertexID / 6;
+  vec2 corner = getQuadCorner();
+  vec4 sum = readRecord(u_records, line * 2 + 1);
+  v_ends = readRecord(u_records, line * 2).xy * u_size.y;
+  v_sum = (u_premultiply ? vec4(sum.rgb * sum.a, sum.a) : sum) * u_scale;
   float reach = 1.0 + abs(v_ends.y - v_ends.x) * 0.5 / u_size.x;
-  float y = (right ? v_ends.y : v_ends.x) + (gl_VertexID < 2 ? -reach : reach);
-  gl_Position = vec4(right ? 1.0 : -1.0, y / u_size.y * 2.0 - 1.0, 0.0, 1.0);
+  float y = mix(v_ends.x, v_ends.y, corner.x) + (corner.y * 2.0 - 1.0) * reach;
+  gl_Position = vec4(corner.x * 2.0 - 1.0, y / u_size.y * 2.0 - 1.0, 0.0, 1.0);
 }
 `;
 
@@ -344,7 +351,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   private readonly colorBuffer: WebGLBuffer;
   private readonly heavyVao: WebGLVertexArrayObject;
   private readonly heavyBuffer: WebGLBuffer;
-  private readonly shareVao: WebGLVertexArrayObject;
+  private readonly shareRecords: WebglRecords;
   private readonly targets = new Map<string, Target>();
   private edgeTexture: { texture: WebGLTexture; width: number } | null = null;
   private fences: WebGLSync[] = [];
@@ -378,13 +385,8 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     gl.bindBuffer(gl.ARRAY_BUFFER, this.heavyBuffer);
     gl.enableVertexAttribArray(0);
     gl.enableVertexAttribArray(1);
-    this.shareVao = required(gl.createVertexArray());
-    gl.bindVertexArray(this.shareVao);
-    for (const attribute of [0, 1, 2]) {
-      gl.enableVertexAttribArray(attribute);
-      gl.vertexAttribDivisor(attribute, 1);
-    }
     gl.bindVertexArray(null);
+    this.shareRecords = new WebglRecords(gl, 'parallel line shares');
   }
 
   /** Why this context cannot add up lines, or null. */
@@ -501,13 +503,15 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     const shares = view.fine && target !== result.framebuffer && lines.count > result.height ? this.shareTarget(result) : null;
     if (shares !== null) {
       this.clear(shares, result);
-      this.drawShares(shares, result, lines.count, { premultiply: true, scale: 1 }, () => {
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
-        gl.vertexAttribPointer(0, 1, gl.FLOAT, false, 8, 0);
-        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 8, 4);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer);
-        gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 8, 0);
-      });
+      const colors = new Uint8Array(lines.colors!.buffer);
+      const records = new Float32Array(lines.count * SHARE_NUMBERS);
+      for (let line = 0; line < lines.count; line++) {
+        const at = line * SHARE_NUMBERS;
+        records[at] = lines.positions[line * 2]!;
+        records[at + 1] = lines.positions[line * 2 + 1]!;
+        for (let channel = 0; channel < 4; channel++) records[at + 4 + channel] = colors[at + channel]! / 255;
+      }
+      this.drawShares(shares, result, records, { premultiply: true, scale: 1 });
     }
     gl.disable(gl.BLEND);
     this.finish(target, result, shares);
@@ -713,21 +717,22 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     gl.blendFunc(gl.ONE, gl.ONE);
     gl.drawArrays(gl.LINES, 0, count * 2);
     if (shares !== null) {
-      this.drawShares(shares, image, count, { premultiply: false, scale }, () => {
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.heavyBuffer);
-        gl.vertexAttribPointer(0, 1, gl.FLOAT, false, stride * 8, 0);
-        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, stride * 8, stride * 4);
-        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride * 8, 4);
-      });
+      const records = new Float32Array(count * SHARE_NUMBERS);
+      for (let line = 0; line < count; line++) {
+        const at = line * SHARE_NUMBERS;
+        records[at] = vertices[line * 2 * stride]!;
+        records[at + 1] = vertices[(line * 2 + 1) * stride]!;
+        for (let channel = 0; channel < 4; channel++) records[at + 4 + channel] = vertices[line * 2 * stride + 1 + channel]!;
+      }
+      this.drawShares(shares, image, records, { premultiply: false, scale });
     }
     gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
   }
 
-  /** Adds the shares of lines whose ends and colors `bind` tells, one line per instance. */
+  /** Adds the shares of lines, each with `SHARE_NUMBERS` numbers: the heights of its ends, two of no use, and its color. */
   private drawShares(
-    target: WebGLFramebuffer, { height, width }: WebglLineImage, count: number,
-    { premultiply, scale }: { premultiply: boolean; scale: number }, bind: () => void,
+    target: WebGLFramebuffer, { height, width }: WebglLineImage, records: Float32Array, { premultiply, scale }: { premultiply: boolean; scale: number },
   ): void {
     const { gl } = this;
     const { program, uniform } = this.use('shares', SHARES_VERTEX, SHARES_FRAGMENT);
@@ -737,9 +742,11 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     gl.uniform2f(uniform('u_size'), width, height);
     gl.uniform1f(uniform('u_scale'), scale);
     gl.uniform1i(uniform('u_premultiply'), premultiply ? 1 : 0);
-    gl.bindVertexArray(this.shareVao);
-    bind();
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    gl.uniform1i(uniform('u_records'), 0);
+    this.shareRecords.write(records);
+    this.shareRecords.bind(0);
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, records.length / SHARE_NUMBERS * 6);
     gl.bindVertexArray(null);
   }
 
@@ -800,7 +807,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     gl.deleteBuffer(this.colorBuffer);
     gl.deleteBuffer(this.heavyBuffer);
     gl.deleteVertexArray(this.heavyVao);
-    gl.deleteVertexArray(this.shareVao);
+    this.shareRecords.dispose();
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.lineVao);
   }

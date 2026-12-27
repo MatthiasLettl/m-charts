@@ -222,17 +222,17 @@ export class InspectionColumn {
       ? PARALLEL_MISSING_AXIS_ROUTE_NORMALIZED_Y : this.zoomed ? projectParallelViewportNormalizedValue(value) : value));
   }
 
-  /** Writes the places of some rows from `at` on, 65535 for the upper edge. */
-  writePlaces(rows: Uint32Array, out: Uint16Array, at: number): void {
+  /** Writes the heights of some rows to every `stride`th number from `at` on, 1 for the upper edge. */
+  writeHeights(rows: Uint32Array, out: Float32Array, at: number, stride: number): void {
     const { max, min, scale, values } = this;
     const read = (values as ParallelCompactNumericView | undefined)?.__parallelCompactGetValue ?? ((row: number) => values?.[row] ?? Number.NaN);
     if (!isNumericColumn(values) || !(max > min)) {
-      for (let index = 0; index < rows.length; index++) out[at + index] = this.display(read(rows[index]!)) * 65_535 + 0.5;
+      for (let index = 0; index < rows.length; index++) out[at + index * stride] = this.display(read(rows[index]!));
       return;
     }
     for (let index = 0; index < rows.length; index++) {
       const raw = values[rows[index]!]!;
-      out[at + index] = (raw >= min && raw <= max ? (raw - min) * scale + AXIS_MIN : this.display(raw)) * 65_535 + 0.5;
+      out[at + index * stride] = raw >= min && raw <= max ? (raw - min) * scale + AXIS_MIN : this.display(raw);
     }
   }
 }
