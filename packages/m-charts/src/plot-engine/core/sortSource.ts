@@ -77,6 +77,12 @@ const sortPhases = {
       values[row] = (high[row * 2 + 1] - originHigh) * 4294967296 + (low[row * 2] - originLow);
     }
   },
+  scale({ numbers, offset, rows, scale, values }, start, end) {
+    for (let index = start; index < end; index += 1) {
+      const row = rows ? rows[index] : index;
+      values[row] = numbers[row] * scale + offset;
+    }
+  },
   measure({ exact, isDescending, measured, rows, values }, start, end, chunk) {
     let min = Infinity, max = -Infinity, finiteCount = 0, isSorted = 1;
     let last = start > 0 ? values[rows ? rows[start - 1] : start - 1] : NaN;

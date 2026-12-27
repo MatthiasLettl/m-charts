@@ -28,7 +28,13 @@ test('a table sorts on all cores like on one', async ({ page }) => {
     async (fixture) => (await import(fixture)).compareTableSorts(1_300_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
   );
   expect(Object.entries(result).filter(([, { isSame }]) => !isSame)).toEqual([]);
-  expect(Object.keys(result)).toHaveLength(16);
+  expect(Object.keys(result)).toHaveLength(18);
+});
+
+test('a sort by several columns keeps the rows of the last one', async ({ page }) => {
+  expect(await page.evaluate(
+    async (fixture) => (await import(fixture)).countLostRows(1_300_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  )).toBe(0);
 });
 
 test('the rows of many lines are put in order on all cores like on one', async ({ page }) => {
