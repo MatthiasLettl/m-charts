@@ -152,6 +152,48 @@ for (const rowCount of [1, 31, 33, 2047, 2049, 5000]) {
   }
 }
 
+// Whoever adds, changes, moves, switches off and removes filters and formulas step by step gets the same rows as at once.
+for (const rowCount of [3000, 40_000]) {
+  const dataset = createDataset(rowCount);
+  const evaluate = createCachedClientDataViewEvaluator(dataset);
+  const outputs = ['sum', 'gap', 'word'];
+  type Transformations = ClientDataViewState['transformations'];
+  const createTransformations = (): Transformations => [
+    { factor: pick([1, 2]), id: 'sum', input: 'wide', offset: pick([0, 3]), op: 'affine', output: 'sum' },
+    { direction: 'backward', id: 'gap', input: 'bytes', op: 'difference', output: 'gap' },
+    { expression: { input: { field: 'name', op: 'field' }, op: 'upper' }, id: 'word', op: 'calculate', output: 'word' },
+  ] as unknown as Transformations;
+  type Filter = ClientDataViewState['filters'][number];
+  const createFilter = (id: string): Filter => {
+    if (random() < 0.6) return { id, predicate: createPredicate(dataset)[0] };
+    const field = pick(outputs);
+    return { id, predicate: field === 'word' ? { field, op: 'in', values: [pick(['A', 'B', 'Ä'])] } : { field, op: pick(COMPARISONS), value: pick([0, 1, 5]) }, stage: 'transformed' };
+  };
+  let filters: Filter[] = [];
+  let transformations = createTransformations();
+  let shown: Uint32Array | undefined;
+  for (let step = 0; step < 250; step += 1) {
+    const at = Math.floor(random() * filters.length);
+    const action = filters.length === 0 ? 'add' : pick(['add', 'change', 'change', 'change', 'move', 'remove', 'transform', 'undo', 'use']);
+    if (action === 'add') filters = [...filters, createFilter(`f${step}`)].slice(-5);
+    else if (action === 'change') filters = filters.with(at, { ...createFilter(filters[at]!.id) });
+    else if (action === 'move') filters = [...filters.slice(at), ...filters.slice(0, at)];
+    else if (action === 'remove') filters = filters.toSpliced(at, 1);
+    else if (action === 'transform') transformations = createTransformations();
+    else if (action === 'use') filters = filters.with(at, { ...filters[at]!, enabled: filters[at]!.enabled === false });
+    const state = createState({ filters, transformations });
+    const evaluation = evaluate(state);
+    const expected = evaluateClientDataView(dataset, state);
+    const message = `${rowCount} rows, step ${step} ${action}: ${JSON.stringify(state)}`;
+    assert.ok(equalRowMasks(evaluation.activeMask, expected.activeMask), message);
+    assert.equal(evaluation.metrics.activeRowCount, expected.metrics.activeRowCount, message);
+    if (step % 10 === 0) for (const name of outputs) assert.ok([...evaluation.fields[name]!.values].every((value, row) => Object.is(value, expected.fields[name]!.values[row])), message);
+    // The same filters give the same mask, so that charts know it again. Gaps depend on the visible rows, and few rows have no formula columns.
+    if (action === 'move' && rowCount > 2 ** 15 && !JSON.stringify(filters).includes('"gap"')) assert.equal(evaluation.activeMask, shown, message);
+    shown = evaluation.activeMask;
+  }
+}
+
 // Styles look the same as with one decision per row, and later rules win.
 {
   const rowCount = 2100;

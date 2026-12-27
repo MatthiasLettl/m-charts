@@ -1,13 +1,14 @@
-import { createAllTest, findRows } from './columnScan.js';
 import { shareColumnCache } from './encoding.js';
 import { createEvaluation } from './evaluation.js';
 import { compileDataExpression, datetimeBigInt } from './expressions.js';
 import { createColumnCache, type ColumnCache } from './fieldAccess.js';
 import { getFieldLength } from './fieldDecoding.js';
+import { createMaskTest, findFilteredRows, type FilterPart, type KnownRows } from './filterRows.js';
+import { getFieldIdentity } from './formulaColumn.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
-import { combineRowMasks, createFullRowMask, getRowMaskCount, type RowMask } from './rowMask.js';
+import { createFullRowMask, getRowMaskCount, type RowMask } from './rowMask.js';
 import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
-import { evaluateTransformation, type KnownFormulas } from './transformations.js';
+import { evaluateTransformation, findFields, type KnownFormulas } from './transformations.js';
 import type {
   ClientDataField,
   ClientDataPredicate,
@@ -24,6 +25,8 @@ interface EvaluationCache {
   /** The mask without a filter, so that charts know it again. */
   allRows: RowMask | null;
   filters: string;
+  /** The rows of the last filters, of those that read the source and of all of them. */
+  knownRows: Record<'all' | 'source', KnownRows>;
   transformations: string;
   /** What the formulas of the state calculate, with or without a filter. */
   formulas: KnownFormulas;
@@ -64,25 +67,35 @@ function evaluateStages(
   const { rowCount } = dataset;
   const sourceFilters = state.filters.filter((filter) => filter.stage !== 'transformed');
   const transformedFilters = state.filters.filter((filter) => filter.stage === 'transformed');
-  const filtersKey = JSON.stringify(sourceFilters);
+  const predicateKeys = new Map(state.filters.map(({ predicate }) => [predicate, JSON.stringify(predicate)]));
+  const getFiltersKey = (filters: ClientDataViewState['filters']) =>
+    filters.map(({ predicate, ...rest }) => `${JSON.stringify(rest)} ${predicateKeys.get(predicate)!}`).join('\n');
+  const filtersKey = getFiltersKey(sourceFilters);
   const transformationsKey = JSON.stringify(state.transformations);
   const stylesKey = JSON.stringify(state.styles);
   const reuseFilters = previous !== undefined && previous.filters === filtersKey;
   const hasTransforms = state.transformations.some((t) => t.enabled !== false);
   const reuseTransformations = previous !== undefined && (reuseFilters || !hasTransforms) && previous.transformations === transformationsKey;
-  const postFiltersKey = JSON.stringify(transformedFilters);
+  const postFiltersKey = getFiltersKey(transformedFilters);
   const reusePostFilters = reuseFilters && reuseTransformations && previous.postFilters === postFiltersKey;
   const reuseStyles = reusePostFilters && previous.styles === stylesKey;
-  const filter = (filters: ClientDataViewState['filters'], fields: ClientDataSet['fields']): RowMask | null => {
-    const tests = filters.filter(({ enabled }) => enabled !== false)
-      .map(({ predicate }) => compileBlockTest(predicate, fields, validatedPredicate, columnCache));
-    return tests.length === 0 ? null : findRows(createAllTest(tests), rowCount);
-  };
+  const getParts = (filters: ClientDataViewState['filters'], fields: ClientDataSet['fields']): FilterPart[] =>
+    filters.filter(({ enabled }) => enabled !== false).map(({ predicate }) => ({
+      compile: () => compileBlockTest(predicate, fields, validatedPredicate, columnCache),
+      inputs: findFields(predicate).map((name) => getFieldIdentity(requireField(fields, name))),
+      key: predicateKeys.get(predicate)!,
+    }));
 
   const filterStartedAt = performance.now();
   let allRows = previous?.allRows ?? null;
-  const sourceMask = reuseFilters ? previous.sourceMask
-    : filter(sourceFilters, dataset.fields) ?? (allRows ??= createFullRowMask(rowCount));
+  const knownRows = { ...previous?.knownRows ?? { all: [], source: [] } };
+  let sourceMask: RowMask;
+  if (reuseFilters) ({ sourceMask } = previous);
+  else {
+    const parts = getParts(sourceFilters, dataset.fields);
+    if (parts.length === 0) sourceMask = allRows ??= createFullRowMask(rowCount);
+    else ({ known: knownRows.source, mask: sourceMask } = findFilteredRows(parts, rowCount, knownRows.source));
+  }
   let filterMs = reuseFilters ? 0 : performance.now() - filterStartedAt;
 
   const transformationStartedAt = performance.now();
@@ -107,8 +120,11 @@ function evaluateStages(
   let activeMask = sourceMask;
   if (reusePostFilters) ({ activeMask } = previous.evaluation);
   else {
-    const mask = filter(transformedFilters, fields);
-    if (mask !== null) activeMask = combineRowMasks(mask, sourceMask, 'intersect');
+    const parts = getParts(transformedFilters, fields);
+    if (parts.length > 0) {
+      const source: FilterPart = { compile: () => createMaskTest(sourceMask), inputs: [sourceMask], key: '' };
+      ({ known: knownRows.all, mask: activeMask } = findFilteredRows(sourceMask === allRows ? parts : [source, ...parts], rowCount, knownRows.all));
+    }
     filterMs += performance.now() - postStartedAt;
   }
 
@@ -123,6 +139,7 @@ function evaluateStages(
   return {
     allRows,
     filters: filtersKey,
+    knownRows,
     postFilters: postFiltersKey,
     sourceMask,
     transformations: transformationsKey,
