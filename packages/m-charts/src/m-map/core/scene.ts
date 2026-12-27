@@ -41,7 +41,7 @@ const MAX_STROKE_POINTS = 1_000_000;
 const MAX_BUFFER_POINTS = 4_000_000;
 /** Strokes in front of another one that hide it, when they are not transparent. */
 const MIN_LAYERS = 4;
-const MAX_LAYERS = 64;
+const MAX_LAYERS = 254;
 /** The rest of a stroke behind so many others that nobody sees it. */
 const HIDDEN_OPACITY = 0.02;
 /** Strokes in front of the others until an image has all of them. */
@@ -927,7 +927,9 @@ export class MapScene {
   private getPathView({ altitudeRange: [low, high], looks }: LayerState, visible: UnitArea | null, isPreview: boolean, only?: RowMask): PathView {
     const { camera, pixelRatio } = this;
     const isGlobe = camera.globeness > 0;
-    const opacity = looks.opacity * (this.options.opacityScale ?? 1);
+    const { opacityScale = 1 } = this.options;
+    const forms = looks.getStrokeForms(this.sizeScale * pixelRatio, opacityScale);
+    const opacity = (forms?.opacity ?? looks.opacity) * opacityScale;
     // As a power of 2, so that small changes keep the strokes.
     const layers = 2 ** Math.ceil(Math.log2(Math.log(HIDDEN_OPACITY) / Math.log(1 - Math.min(0.99, Math.max(0.01, opacity)))));
     return {
@@ -935,6 +937,7 @@ export class MapScene {
       camera,
       copies: this.getCopies(),
       detail: visible === null && !isGlobe ? new PathDetail(camera, pixelRatio) : null,
+      forms,
       isOnScreen: visible === null || low !== 0 || high !== 0,
       isPreview,
       layers: Math.min(MAX_LAYERS, Math.max(MIN_LAYERS, layers)),

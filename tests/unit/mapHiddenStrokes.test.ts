@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { createHiddenStrokes, getPixel, NO_WAY, SKIPPED } from '../../packages/m-charts/src/m-map/core/hiddenStrokes.ts';
+import { createHiddenStrokes, getPixel, NO_WAY, SEE_THROUGH, SKIPPED } from '../../packages/m-charts/src/m-map/core/hiddenStrokes.ts';
 import { STROKE_START } from '../../packages/m-charts/src/m-map/core/pathBlock.ts';
 
 let state = 7;
@@ -13,6 +13,7 @@ function random(): number {
 }
 
 interface Row {
+  readonly form: number;
   readonly isSkipped: boolean;
   readonly isStart: boolean;
   readonly path: number;
@@ -21,7 +22,7 @@ interface Row {
 }
 
 /** Paths around a center, with several strokes, dots, long ways and rows outside of the view. */
-function createRows(count: number, step: number, centerX: number): readonly Row[] {
+function createRows(count: number, step: number, centerX: number, forms: readonly number[] = [0]): readonly Row[] {
   const rows: Row[] = [];
   for (let path = 0; rows.length < count; path += random() < 0.9 ? 1 : 65_536) {
     let [x, y] = [(random() - 0.5) * 6e8, 2 ** 31 + (random() - 0.5) * 6e8];
@@ -30,11 +31,13 @@ function createRows(count: number, step: number, centerX: number): readonly Row[
       const isFar = random() < 0.02;
       x += (random() - 0.5) * step * (isFar ? 400 : 1);
       y = Math.min(2 ** 32 - 1, Math.max(0, y + (random() - 0.5) * step * (isFar ? 400 : 1)));
-      rows.push({ isSkipped: random() < 0.05, isStart: index === 0 || random() < 0.1, path, x: (centerX + Math.round(x)) >>> 0, y: Math.floor(y) });
+      rows.push({ form: forms[Math.floor(random() * forms.length)]!, isSkipped: random() < 0.05, isStart: index === 0 || random() < 0.1, path, x: (centerX + Math.round(x)) >>> 0, y: Math.floor(y) });
     }
   }
   return rows;
 }
+
+type Grid = Parameters<typeof createHiddenStrokes>[0];
 
 interface Way {
   readonly from: number;
@@ -42,8 +45,16 @@ interface Way {
   readonly to: number;
 }
 
+function* findPixels({ columns, lines }: Grid, fromX: number, fromY: number, wayX: number, wayY: number): Generator<number> {
+  const steps = Math.ceil(Math.max(Math.abs(wayX), Math.abs(wayY)));
+  for (let step = 0; step <= steps; step += 1) {
+    const [column, line] = [Math.floor(fromX + wayX / (steps || 1) * step), Math.floor(fromY + wayY / (steps || 1) * step)];
+    if (column >= 0 && column < columns && line >= 0 && line < lines) yield line * columns + column;
+  }
+}
+
 /** The visible ways of paths from the last to the first, one pixel after the other. */
-function findWays(rows: readonly Row[], grid: Parameters<typeof createHiddenStrokes>[0]): { readonly counts: Uint8Array; readonly ways: readonly Way[] } {
+function findWays(rows: readonly Row[], grid: Grid): { readonly counts: Uint8Array; readonly ways: readonly Way[] } {
   const { centerX, columns, halfWidth, layers, lines, minY, scale } = grid;
   const counts = new Uint8Array(columns * lines);
   const ways: Way[] = [];
@@ -52,18 +63,14 @@ function findWays(rows: readonly Row[], grid: Parameters<typeof createHiddenStro
     const visits = new Map<number, number>();
     let [last, lastRank] = [-1, NO_WAY];
     for (const row of own) {
-      const { isSkipped, isStart, x, y } = rows[row]!;
+      const { form, isSkipped, isStart, x, y } = rows[row]!;
       const next = rows[row + 1];
       const to = next !== undefined && next.path === rows[row]!.path && !next.isStart ? row + 1 : row;
       if (isSkipped || (to === row && !isStart)) continue;
       const [fromX, fromY] = [(((x - centerX) | 0) + halfWidth) * scale, (y - minY) * scale];
       const [wayX, wayY] = [((rows[to]!.x - x) | 0) * scale, (rows[to]!.y - y) * scale];
-      const steps = Math.ceil(Math.max(Math.abs(wayX), Math.abs(wayY)));
       let rank = NO_WAY;
-      for (let step = 0; step <= steps; step += 1) {
-        const [column, line] = [Math.floor(fromX + wayX / (steps || 1) * step), Math.floor(fromY + wayY / (steps || 1) * step)];
-        if (column < 0 || column >= columns || line < 0 || line >= lines) continue;
-        const pixel = line * columns + column;
+      for (const pixel of form < SEE_THROUGH ? findPixels(grid, fromX, fromY, wayX, wayY) : []) {
         if (pixel !== last) {
           const count = visits.get(pixel) ?? 0;
           lastRank = NO_WAY;
@@ -74,6 +81,16 @@ function findWays(rows: readonly Row[], grid: Parameters<typeof createHiddenStro
         }
         rank = Math.min(rank, lastRank);
       }
+      const side = form % SEE_THROUGH;
+      const length = Math.sqrt(wayX * wayX + wayY * wayY);
+      const [alongX, alongY] = length > 0 ? [wayX / length, wayY / length] : [1, 0];
+      // What it does not hide itself can still be hidden, on every line beside its middle.
+      for (let offset = -side; form > 0 && offset <= side && rank === NO_WAY; offset += 1) {
+        last = -1;
+        for (const pixel of findPixels(
+          grid, fromX - alongX * side - alongY * offset, fromY - alongY * side + alongX * offset, wayX + 2 * alongX * side, wayY + 2 * alongY * side,
+        )) if (counts[pixel]! < layers && visits.get(pixel) !== 2) rank = Math.min(rank, counts[pixel]! - Number(visits.has(pixel)));
+      }
       if (rank !== NO_WAY) ways.push({ from: row, rank, to });
     }
   }
@@ -81,7 +98,7 @@ function findWays(rows: readonly Row[], grid: Parameters<typeof createHiddenStro
 }
 
 /** The same in calls of `size` rows. */
-function cull(rows: readonly Row[], grid: Parameters<typeof createHiddenStrokes>[0], size: number, hasKernels: boolean) {
+function cull(rows: readonly Row[], grid: Grid, size: number, hasKernels: boolean) {
   const strokes = createHiddenStrokes(grid, hasKernels);
   const parts: { readonly pixels: Uint32Array; readonly ranks: Uint8Array; readonly rows: Uint32Array; readonly x: Uint32Array; readonly y: Uint32Array }[] = [];
   for (let end = rows.length; end > 0;) {
@@ -91,7 +108,8 @@ function cull(rows: readonly Row[], grid: Parameters<typeof createHiddenStrokes>
     const count = end - from;
     const ways = strokes.open(count);
     for (let index = 0; index < count; index += 1) {
-      const { isSkipped, isStart, path, x, y } = rows[from + index]!;
+      const { form, isSkipped, isStart, path, x, y } = rows[from + index]!;
+      ways.forms[index] = form;
       ways.rows[index] = from + index + (isStart ? STROKE_START : 0);
       ways.paths[index] = path + (isSkipped ? SKIPPED : 0);
       [ways.x[index], ways.y[index]] = [x, y];
@@ -103,9 +121,13 @@ function cull(rows: readonly Row[], grid: Parameters<typeof createHiddenStrokes>
   return { parts, strokes };
 }
 
-for (const [step, layers, centerX] of [[2e6, 3, 0], [3e7, 6, 2 ** 31], [2e8, 2, 12_345]] as const) {
-  const rows = createRows(40_000, step, centerX);
-  const grid = { centerX, columns: 210, halfWidth: 2.2e8, layers, lines: 175, minY: 2 ** 31 - 1.8e8, scale: 210 / 4.4e8 };
+for (const [step, layers, centerX, forms] of [
+  [2e6, 3, 0, [0]], [3e7, 6, 2 ** 31, [0]], [2e8, 2, 12_345, [0]],
+  // Some hide nothing, and some are wider than others.
+  [2e6, 3, 0, [0, 0, 1, 4, SEE_THROUGH, SEE_THROUGH + 2]], [3e7, 4, 2 ** 31, [0, 0, 0, 2, 7, SEE_THROUGH]],
+] as const) {
+  const rows = createRows(40_000, step, centerX, forms);
+  const grid = { hasForms: forms.length > 1, centerX, columns: 210, halfWidth: 2.2e8, layers, lines: 175, minY: 2 ** 31 - 1.8e8, scale: 210 / 4.4e8 };
   const expected = findWays(rows, grid);
   assert.ok(expected.ways.length > 1000 && expected.ways.length < rows.length * 0.9, `${expected.ways.length} ways`);
   for (const hasKernels of [true, false]) {

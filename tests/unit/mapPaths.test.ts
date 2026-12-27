@@ -116,7 +116,7 @@ for (const track of tracks) for (const shown of [undefined, mask]) {
   const area = { maxX: 3e6, maxY: 2e6, minX: -3e6, minY: -2e6 };
   const view: PathView = {
     area, camera: Object.assign(new MapCamera({ viewport: { center: { x: 10, y: 48 }, zoom: 10 } }, 800, 600), { originX, originY }), copies: [0],
-    detail: null, isOnScreen: false, isPreview: false, layers: 4, maxPoints: 1_000_000, pixelRatio: 1, shift: 0, visible: area,
+    detail: null, forms: null, isOnScreen: false, isPreview: false, layers: 4, maxPoints: 1_000_000, pixelRatio: 1, shift: 0, visible: area,
   };
   const placeOf = new Uint32Array(rowCount);
   for (let place = 0; place < rowCount; place += 1) placeOf[table.getRow(place)] = place;
@@ -293,7 +293,7 @@ for (const track of tracks) for (const activeMask of [undefined, mask]) {
   const area = { maxX: 3e8, maxY: 3e8, minX: -3e8, minY: -3e8 };
   const view: PathView = {
     area, camera: Object.assign(new MapCamera({ viewport: { center: { x: 10, y: 48 }, zoom: 6 } }, 800, 600), { originX, originY }), copies: [0],
-    detail: null, isOnScreen: false, isPreview: true, layers: 4, maxPoints: 20_000, pixelRatio: 1, shift: 0, visible: area,
+    detail: null, forms: null, isOnScreen: false, isPreview: true, layers: 4, maxPoints: 20_000, pixelRatio: 1, shift: 0, visible: area,
   };
   const now = performance.now.bind(performance);
   let time = 0;

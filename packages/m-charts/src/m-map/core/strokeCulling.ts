@@ -12,6 +12,18 @@ const MAX_TURN_DEGREES = 12;
 /** Shorter ways are almost straight on a globe. */
 const PIECE_UNITS = WORLD_UNITS / 64;
 
+/** Tells how wide and how opaque strokes are that do not all look the same. */
+export interface StrokeForms {
+  /** Stays the same as long as the looks of the rows do. */
+  readonly key: object;
+  /** Strokes that let more through do not hide others. */
+  readonly opacity: number;
+  /** Device pixels per CSS pixel. */
+  readonly scale: number;
+  /** See `Ways.forms`. */
+  read(rows: Uint32Array, out: Uint8Array): void;
+}
+
 export interface PathView {
   /** With some room to move. Null contains the whole world. */
   readonly area: Area | null;
@@ -20,6 +32,8 @@ export interface PathView {
   readonly copies: readonly number[];
   /** For a view up to the horizon. */
   readonly detail: PathDetail | null;
+  /** Null when all strokes hide others and are as wide as each other. */
+  readonly forms: StrokeForms | null;
   /** Whether the ground alone does not tell which strokes hide others, because of their height or the shape of the world. */
   readonly isOnScreen: boolean;
   /** A frame of a gesture that has less time. */
@@ -41,13 +55,17 @@ const isSameCamera = (left: MapCamera, right: MapCamera): boolean => left === ri
   left.globe.every((value, index) => value === right.globe[index])
 );
 
+const hasSameForms = ({ forms: left }: PathView, { forms: right }: PathView): boolean =>
+  left?.key === right?.key && left?.opacity === right?.opacity && left?.scale === right?.scale;
+
 export const isSameView = (left: PathView, right: PathView): boolean =>
   left.shift === right.shift && left.layers === right.layers && left.only === right.only && left.pixelRatio === right.pixelRatio &&
-  isSameCamera(left.camera, right.camera);
+  hasSameForms(left, right) && isSameCamera(left.camera, right.camera);
 
 /** Whether strokes that were chosen for one view are enough for another one. */
 export function coversView(own: PathView, next: PathView): boolean {
   const { camera } = next;
+  if (!hasSameForms(own, next)) return false;
   if (!own.isOnScreen) return containsArea(own.area, own.camera, next.visible, camera);
   if (isSameCamera(own.camera, camera)) return true;
   if (!next.isPreview) return false;
@@ -78,7 +96,7 @@ export function createCuller(view: PathView, altitude: ArrayLike<number> | undef
 }
 
 /** For a flat map without heights, where the same strokes hide others when the view moves. */
-function createGroundCuller({ area, camera: { originX, originY, pxPerUnit }, layers, pixelRatio }: PathView, hasKernels: boolean): HiddenStrokes {
+function createGroundCuller({ area, camera: { originX, originY, pxPerUnit }, forms, layers, pixelRatio }: PathView, hasKernels: boolean): HiddenStrokes {
   const width = area === null ? WORLD_UNITS : Math.min(WORLD_UNITS, area.maxX - area.minX);
   const centerX = area === null || width === WORLD_UNITS ? originX : (originX + Math.floor((area.minX + area.maxX) / 2)) >>> 0;
   const minY = area === null ? 0 : Math.max(0, Math.floor(originY + area.minY));
@@ -86,27 +104,27 @@ function createGroundCuller({ area, camera: { originX, originY, pxPerUnit }, lay
   let scale = pxPerUnit * pixelRatio;
   scale *= Math.min(1, Math.sqrt(MAX_PIXELS / (width * scale) / (height * scale)));
   return createHiddenStrokes({
-    centerX, columns: Math.ceil(width * scale), halfWidth: width / 2, layers, lines: Math.ceil(height * scale), minY, scale,
+    centerX, columns: Math.ceil(width * scale), halfWidth: width / 2, hasForms: forms !== null, layers, lines: Math.ceil(height * scale), minY, scale,
   }, hasKernels);
 }
 
-function createScreenCuller({ camera, copies, layers, pixelRatio }: PathView, altitude: ArrayLike<number> | undefined): HiddenStrokes {
+function createScreenCuller({ camera, copies, forms, layers, pixelRatio }: PathView, altitude: ArrayLike<number> | undefined): HiddenStrokes {
   const room = SCREEN_ROOM * Math.max(camera.width, camera.height);
   const wide = camera.withRoom(room);
   const scale = pixelRatio * Math.min(1, Math.sqrt(MAX_PIXELS / (wide.width * pixelRatio) / (wide.height * pixelRatio)));
   const { globeness, originX, originY } = camera;
   const pixels = new PixelCounts(Math.ceil(wide.width * scale), Math.ceil(wide.height * scale), layers);
   /** The way between two places, as steps from the center. */
-  const addPiece = (fromX: number, fromY: number, fromHeight: number, toX: number, toY: number, toHeight: number): number => {
+  const addPiece = (fromX: number, fromY: number, fromHeight: number, toX: number, toY: number, toHeight: number, form: number): number => {
     const isVisible = wide.projectDelta(fromX, fromY, fromHeight);
     const [startX, startY] = [wide.x * scale, wide.y * scale];
     const isEndVisible = wide.projectDelta(toX, toY, toHeight);
     if (!isVisible && !isEndVisible) return NO_WAY;
     // Where a way comes from behind the camera is not known.
     if (globeness === 0 && isVisible !== isEndVisible) return 0;
-    return pixels.add(startX, startY, wide.x * scale - startX, wide.y * scale - startY);
+    return pixels.add(startX, startY, wide.x * scale - startX, wide.y * scale - startY, form);
   };
-  return new PlainStrokes(pixels, (x, y, row, nextX, nextY, nextRow) => {
+  return new PlainStrokes(pixels, (x, y, row, nextX, nextY, nextRow, form) => {
     const [height, nextHeight] = [toAltitude(altitude, row), toAltitude(altitude, nextRow)];
     const [wayX, wayY] = [(nextX - x) | 0, nextY - y];
     const deltaY = y - originY;
@@ -119,10 +137,10 @@ function createScreenCuller({ camera, copies, layers, pixelRatio }: PathView, al
         const [from, to] = [piece / pieces, (piece + 1) / pieces];
         rank = Math.min(rank, addPiece(
           deltaX + wayX * from, deltaY + wayY * from, height + (nextHeight - height) * from,
-          deltaX + wayX * to, deltaY + wayY * to, height + (nextHeight - height) * to,
+          deltaX + wayX * to, deltaY + wayY * to, height + (nextHeight - height) * to, form,
         ));
       }
     }
     return rank;
-  });
+  }, forms !== null);
 }
