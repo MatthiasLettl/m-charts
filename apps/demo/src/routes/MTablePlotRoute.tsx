@@ -7,7 +7,7 @@ import {
 } from '@matthiaslettl/m-charts';
 
 import { ClientViewControls, type ClientPipelineAction } from '../components/ClientViewControls.tsx';
-import { FormulaPanel } from '../components/FormulaPanel.tsx';
+import { FormulaLimit, FormulaPanel } from '../components/FormulaPanel.tsx';
 import { LastFrameTime } from '../components/LastFrameNumbers.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { Button } from '../components/ui/button.tsx';
@@ -477,7 +477,7 @@ export function MTablePlotRoute() {
               </dl>
               <p className="compact-note">{t('Made-up taxi rides of one month.')} {isLive ? t('The stored rides arrive first, then a few new ones at a time.') : null}{isLarge ? t('Compact columns: {$bytes :number} bytes per ride, with the pickup in whole minutes.', { bytes: rows <= MAX_ROWS_WITH_DRIVERS ? 8 : 7 }) : null}</p>
             </section>
-            {view === null || !canColor ? null : <FormulaPanel chart="table" rows={rows} view={view} />}
+            {!canColor ? <FormulaLimit rows={MAX_COLORED_ROWS} /> : view === null ? null : <FormulaPanel chart="table" rows={rows} view={view} />}
             <section className="control-section">
               <h2>{t('Mouse and keys')}</h2>
               <Choice

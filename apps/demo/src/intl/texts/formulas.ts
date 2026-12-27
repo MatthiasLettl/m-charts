@@ -7,6 +7,8 @@ export const getFormulaTexts = createTexts({
   'Everything at once': 'Alles auf einmal',
   'Write my own': 'Selbst schreiben',
   'Remove all': 'Alles entfernen',
+  'An own look for each of so many rows needs too much memory here. Formulas work with up to {$count :number} rows.':
+    'Ein eigenes Aussehen für jede von so vielen Zeilen braucht hier zu viel Speicher. Formeln gehen mit bis zu {$count :number} Zeilen.',
   '{$shown :number} of {$count :number} rows': '{$shown :number} von {$count :number} Zeilen',
   'Play a': 'a abspielen',
   'Stop a': 'a anhalten',

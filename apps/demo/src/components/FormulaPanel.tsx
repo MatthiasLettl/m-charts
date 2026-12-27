@@ -223,6 +223,17 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
   );
 }
 
+/** In place of the panel, where a chart could not hold the look of every row. */
+export function FormulaLimit({ rows }: { readonly rows: number }) {
+  const t = useTexts(getFormulaTexts);
+  return (
+    <section className="control-section" data-testid="formula-limit">
+      <h2>{t('Formulas')}</h2>
+      <p className="compact-note">{t('An own look for each of so many rows needs too much memory here. Formulas work with up to {$count :number} rows.', { count: rows })}</p>
+    </section>
+  );
+}
+
 const Help = ({ children, name }: { children: string; name: string }) => <><dt className="max-w-32 font-mono">{name}</dt><dd>{children}</dd></>;
 
 /** The calculated columns that a chart shows in place of its own. */

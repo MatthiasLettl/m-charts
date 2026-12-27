@@ -60,7 +60,7 @@ import {
   type PrototypeSearchState,
   type ViewportState,
 } from '../state/viewSearchParams.ts';
-import { FormulaPanel } from '../components/FormulaPanel.tsx';
+import { FormulaLimit, FormulaPanel } from '../components/FormulaPanel.tsx';
 import { noteDrawing } from '../state/liveNumbers.ts';
 import { useCalmState } from '../state/liveValue.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
@@ -70,7 +70,7 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes, useRowCheck } from '../state/demoRows.ts';
+import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes, useRowCheck } from '../state/demoRows.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { LargeFilters } from '../components/LargeFilters.tsx';
 import { describeRouteVariant } from '../state/demoRouteMeta.ts';
@@ -2854,7 +2854,7 @@ export function MScatterPlotRoute() {
                 </div>
               </dl>
             </section>
-            {largeView !== null && <LargeFilters chart="scatter" view={largeView} />}
+            {largeView !== null && <><LargeFilters chart="scatter" view={largeView} /><FormulaLimit rows={getDemoSizes().at(-1)!} /></>}
             {clientView !== null && <FormulaPanel chart="scatter" onMove={fitClientViewViewport} rows={clientView.dataset.rowCount} view={clientView} />}
             <section className="control-section scatter-fast-display-controls">
               <h2>{t('Display')}</h2>
