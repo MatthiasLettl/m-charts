@@ -32,11 +32,11 @@ let windowRowMs = 1e-5;
 /** The first scale of a view up to the horizon, which finer ones follow near the camera. */
 const HORIZON_POINTS = 300_000;
 /** Rows of one step to find hidden strokes. */
-const CULL_ROWS = 8192;
+const CULL_ROWS = 2048;
 /** The same for the coarsest level of a view up to the horizon, which finer ones follow. */
 const HORIZON_ROWS = 1024;
 /** The same to put the rows together that stay. */
-const MERGED_ROWS = 32_768;
+const MERGED_ROWS = 8192;
 const MAX_CULLED_ROWS = 12_000_000;
 /** A level with more rows has a sample, since a frame has no time to look at all of them. */
 const MIN_SAMPLED_ROWS = 300_000;
@@ -258,6 +258,7 @@ class ScaleJob extends LevelJob {
   advance(): void {
     const { path, rowCount, rows, shift } = this;
     this.place = path.trace(rows, this.place, Math.min(rowCount, this.place + KERNEL_ROWS), shift, this.last);
+    rows.bound();
     if (this.place === rowCount) this.level = rows.finish(shift);
   }
 }
@@ -294,6 +295,7 @@ class CoarseJob extends LevelJob {
       [lastRow, lastX, lastY, lastZ, flags] = [row, px, py, pz, isStart ? HAS_ROW | IS_DOT : HAS_ROW];
     }
     [this.flags, this.last, this.place] = [flags, [lastRow, lastX, lastY, lastZ], end];
+    out.bound();
     if (end === rowCount) this.level = out.finish(shift);
   }
 }

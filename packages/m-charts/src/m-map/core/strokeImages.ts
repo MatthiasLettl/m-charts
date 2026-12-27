@@ -3,7 +3,8 @@ import type { MovingImageBackend } from './movingImages.js';
 import { equalValues, getPartKey } from './pointImages.js';
 import type { MapFrame, MapImage, MapStrokePart } from './scene.js';
 
-const MIN_STEP_POINTS = 16_384;
+const START_STEP_POINTS = 16_384;
+const MIN_STEP_POINTS = 4096;
 /** Without a GPU. The next frame has to wait for the steps before it. */
 const SOFTWARE_STEP_POINTS = 2048;
 const MAX_STEP_POINTS = 262_144;
@@ -38,7 +39,7 @@ export class StrokeImages {
   private images: readonly { readonly group: Group; readonly image: MapImage }[] = [];
   private releaseTimer: ReturnType<typeof setTimeout> | undefined;
   private minStepPoints = MIN_STEP_POINTS;
-  private stepPoints = MAX_STEP_POINTS / 4;
+  private stepPoints = START_STEP_POINTS;
   private work: Work | null = null;
 
   constructor(private readonly backend: MovingImageBackend, private readonly onReady: () => void) {}
@@ -88,6 +89,11 @@ export class StrokeImages {
     this.minStepPoints = this.stepPoints = SOFTWARE_STEP_POINTS;
   }
 
+  /** The view moves on, so the image would come too late. */
+  stop(): void {
+    this.work = null;
+  }
+
   dispose(): void {
     this.reset();
     clearTimeout(this.releaseTimer);
@@ -119,13 +125,15 @@ export class StrokeImages {
     for (const strokes of work.group.parts[0]!.all!(() => this.stepPoints)) {
       this.drawStep(work, strokes);
       const pageShare = (performance.now() - startedAt) / PAGE_MS;
+      // The next step starts before the GPU is done with this one.
+      if (pageShare > 1.5) this.stepPoints = Math.max(this.minStepPoints, Math.min(this.stepPoints, strokes.count / Math.min(4, pageShare)));
       pending.push(backend.waitForGpu().then(() => {
         const at = performance.now();
-        const share = Math.max(pageShare, (at - finishedAt) / STEP_MS);
+        const share = (at - finishedAt) / STEP_MS;
         finishedAt = at;
         // The last step can be too short to tell.
         if (share > 1.5) this.stepPoints = Math.max(this.minStepPoints, this.stepPoints * 0.6);
-        else if (share < 1 && strokes.count > this.stepPoints / 2) this.stepPoints = Math.min(MAX_STEP_POINTS, this.stepPoints * 1.5);
+        else if (Math.max(pageShare, share) < 1 && strokes.count > this.stepPoints / 2) this.stepPoints = Math.min(MAX_STEP_POINTS, this.stepPoints * 1.5);
       }));
       await (pending.length >= MAX_PENDING_STEPS ? pending.shift() : yieldToFrame());
       if (this.work !== work) return;
