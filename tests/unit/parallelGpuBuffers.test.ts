@@ -4,6 +4,8 @@ import type { ClientStyleRule } from '../../packages/m-charts/src/client-data-vi
 import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
 import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import { createParallelClientDataView, evaluateParallelClientView } from '../../packages/m-charts/src/m-parallel/core/clientView.ts';
+import { boundParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
+import { GpuLineImages } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuLineImages.ts';
 import { ParallelGpuPages } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
 
 /** Buffers of a graphics card that only exist here, and that refuse what a real one refuses. */
@@ -135,6 +137,27 @@ const formulas = paint([
   performance.now = now;
 }
 
+// An app can write other values into the arrays of its own buffers, and pass them as new ones.
+{
+  const pages = new ParallelGpuPages(createDevice().device, source, pause);
+  await pages.load();
+  const own = { ...axes, a: axes.a.slice(), large: axes.large.slice() };
+  const bytes = () => Buffer.from((pages.pages[0]!.values as unknown as FakeBuffer).bytes);
+  const show = async () => {
+    pages.update(createBuffers(own));
+    await pages.loading;
+    return bytes();
+  };
+  const before = await show();
+  own.a.reverse();
+  own.large.reverse();
+  assert.notDeepEqual(await show(), before);
+  own.a.reverse();
+  own.large.reverse();
+  assert.deepEqual(await show(), before);
+  pages.dispose();
+}
+
 // Large parts of a stream take several pages, packed ones too.
 {
   const names = Array.from({ length: 80 }, (_, axis) => `axis ${axis}`);
@@ -159,4 +182,28 @@ const formulas = paint([
   await streamed.load();
   assert.equal(streamed.rowCount, 60_000);
   assert.deepEqual(streamed.pages.flatMap(({ count: rows, values }) => [...new Uint16Array((values as unknown as FakeBuffer).bytes.buffer, 0, rows * 80)]), words);
+}
+
+// The mask of a growing stream gets room for more rows, as far as the graphics card can read it. Longer ones are for the CPU.
+{
+  const { device, live } = createDevice(2 ** 20);
+  const images = new GpuLineImages(device, 'rgba8unorm');
+  images.pages = new ParallelGpuPages(device, source, pause);
+  const sizes: number[] = [];
+  let mask = new Uint32Array(0);
+  for (const words of [30_000, 40_000, 70_000, 200_000, 262_140]) {
+    const next = new Uint32Array(words).fill(5);
+    if (mask.length > 0) markAppended(next, mask);
+    mask = next;
+    const own = { ...source, activeMask: mask, recordCount: words * 32 };
+    boundParallelBuffers.add(own);
+    assert.equal(images.fitsRows(own.recordCount), true);
+    const buffer = images.rowMask({ buffers: own, count: 1, styled: false, version: 1 }) as unknown as FakeBuffer;
+    assert.deepEqual(new Uint32Array(buffer.bytes.buffer, 0, words), mask);
+    sizes.push(buffer.size);
+  }
+  assert.deepEqual(sizes, [120_000, 320_000, 320_000, 2 ** 20, 2 ** 20]);
+  assert.equal(images.fitsRows(262_140 * 32 + 1), false);
+  images.dispose();
+  assert.equal(live.size, 0);
 }

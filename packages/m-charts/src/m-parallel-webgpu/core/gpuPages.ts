@@ -4,6 +4,7 @@ import { readLineColors, readLineValues } from '../../m-parallel/core/lineTables
 import { sampleRuns } from '../../m-parallel/core/lineCounting.js';
 import { isNumericColumn, partlyShownColumns, readColumnRange, type NumericColumn } from '../../m-parallel/core/columnRange.js';
 import { PARALLEL_DENSITY_VALUE_STEPS } from '../../m-parallel/core/density.js';
+import { boundParallelBuffers } from '../../m-parallel/core/keptLineCounts.js';
 import { createPalette, getPaintedRows } from '../../m-parallel/core/paintedStyles.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { getOnlyColumn } from '../../plot-engine/core/paintedColumns.js';
@@ -87,6 +88,9 @@ interface ColorColumn {
   stored: StoredColumn;
   values: ColumnValues;
 }
+
+/** The largest buffer that shaders can read as a whole. */
+export const storageLimit = ({ limits }: GPUDevice): number => Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize);
 
 /** Loads the rows in small steps and keeps them up to date. */
 export class ParallelGpuPages {
@@ -304,7 +308,9 @@ export class ParallelGpuPages {
   update(next: ParallelBuffers): void {
     const previous = this.buffers;
     this.buffers = next;
-    const changed = next.axisOrder.filter((axis) => next.rawValuesByAxis[axis] !== previous.rawValuesByAxis[axis] ||
+    // An app can write other values into the arrays of its own buffers.
+    const isOwn = next.rawValuesByAxis !== previous.rawValuesByAxis && !boundParallelBuffers.has(next);
+    const changed = next.axisOrder.filter((axis) => isOwn || next.rawValuesByAxis[axis] !== previous.rawValuesByAxis[axis] ||
       this.columns.get(axis)?.exact === false && !isSameRange(this.ranges.get(axis)!, this.findRange(axis)));
     if (this.needsValues || changed.length > 0 && (this.isStream || changed.some((axis) => this.storeColumn(axis).bits !== this.column(axis).bits))) {
       void this.load();
@@ -504,8 +510,7 @@ export class ParallelGpuPages {
 
   /** Rows of a page that shaders can read at once. They count bits with 32 bits. */
   private get pageRowLimit(): number {
-    const { maxBufferSize, maxStorageBufferBindingSize } = this.device.limits;
-    return Math.min(MAX_PAGE_ROWS, Math.floor(Math.min(maxBufferSize, maxStorageBufferBindingSize, 2 ** 28) / (this.buffers.axisCount * 2))) & ~31;
+    return Math.min(MAX_PAGE_ROWS, Math.floor(Math.min(storageLimit(this.device), 2 ** 28) / (this.buffers.axisCount * 2))) & ~31;
   }
 
   private get streamPageLimit(): number {
@@ -621,7 +626,10 @@ export class ParallelGpuPages {
       }
       return column;
     }, (values) => this.hasGaps(values));
-    return plan && (plan.base === null || this.rowCount <= MAX_BASE_ROWS) ? { ...plan, others: [...others.values()] } : null;
+    if (plan === null || plan.base !== null && this.rowCount > MAX_BASE_ROWS) return null;
+    const pageRows = Math.max(0, ...this.pages.map(({ columnStep }) => columnStep));
+    const largest = Math.max(plan.palettes.byteLength, Math.max(before, plan.masks.length) * pageRows / 8);
+    return largest <= storageLimit(this.device) ? { ...plan, others: [...others.values()] } : null;
   }
 
   private hasGaps(values: unknown): boolean {

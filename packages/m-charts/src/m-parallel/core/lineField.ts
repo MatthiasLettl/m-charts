@@ -6,6 +6,7 @@ import {
   createMotionSteps,
   createRowGrid,
   createRowSteps,
+  LINE_TABLE_EXTRA,
   lineTableSize,
   resolveLineRange,
   rowSteps,
@@ -83,8 +84,8 @@ export interface LineView {
 
 /** Draws and stores the pictures of a line field. */
 export interface LineBackend<T extends LineTable, I> {
-  /** Most steps along one side of a table with `others` steps along the other side. */
-  maxSteps(others: number, channels: 1 | 4): number;
+  /** Most entries of a table, and along one side of it. */
+  tableLimits(channels: 1 | 4): { cells: number; side: number };
   /** Whether the GPU is still busy with earlier frames. */
   isBehind(): boolean;
   /** About how long it takes to count all lines of a layer between two axes. */
@@ -206,6 +207,7 @@ export class ParallelLineField<T extends LineTable, I> {
   /** Rows of one layer, or null for none. Pictures of older rows stay until newer ones are ready. */
   setLayer(index: number, layer: LineRows | null): void {
     this.layers[index] = layer !== null && layer.count > 0 ? layer : null;
+    this.updateGrid();
     const change = this.changes[index]!;
     const now = performance.now();
     if (now - change.at < GESTURE_MS) change.steps++;
@@ -227,14 +229,28 @@ export class ParallelLineField<T extends LineTable, I> {
     if (width === this.width && height === this.height) return;
     this.width = width;
     this.height = height;
-    this.grid = createRowGrid(height, 1, this.bins);
+    this.updateGrid();
   }
 
   /** Steps along each axis, or one per row of pixels. */
   setBins(bins: number | undefined): void {
     if (bins === this.bins) return;
     this.bins = bins;
-    if (this.height > 0) this.grid = createRowGrid(this.height, 1, bins);
+    this.updateGrid();
+  }
+
+  /** The table of a very tall picture can need more memory than the graphics card binds at once. Its steps are a little larger than a row of pixels then. */
+  private updateGrid(): void {
+    if (this.height === 0) return;
+    const limit = this.maxSteps(this.layers.some((layer) => layer?.styled) ? 4 : 1) - 2;
+    const grid = createRowGrid(this.height, 1, Math.min(this.bins ?? Infinity, limit));
+    if (grid.size !== this.grid.size || grid.bins !== this.grid.bins) this.grid = grid;
+  }
+
+  /** Most steps along one side of a table with this many along the other, or with as many there. */
+  private maxSteps(channels: 1 | 4, others?: number): number {
+    const { cells, side } = this.backend.tableLimits(channels);
+    return Math.floor(Math.min(side, others === undefined ? Math.sqrt(cells) : cells / (others + LINE_TABLE_EXTRA))) - LINE_TABLE_EXTRA;
   }
 
   /** Counts until `deadline`. Returns whether a table is new. */
@@ -313,6 +329,8 @@ export class ParallelLineField<T extends LineTable, I> {
           const { drawn } = slot;
           const fits = drawn !== null && drawn.viewKey === viewKey && sameRange(drawn.a, a.range) && sameRange(drawn.b, b.range);
           const same = fits && drawn.source === source;
+          // Newer rows can have the table of earlier ones, whose picture is there already.
+          if (same && table?.version === layer.version) Object.assign(drawn, { exact: matches && drawn.fine, version: layer.version });
           const hasTime = fineDraws === 0 || performance.now() - started < FINE_MS;
           const fine = lines ? !hurry || !layer.styled : matches && !hurry && coarse === 1 && fineDraws < limit && hasTime;
           // The rows of before are still there, and the good picture of the new ones comes with the next task.
@@ -320,7 +338,7 @@ export class ParallelLineField<T extends LineTable, I> {
           else if (!same || (fine && !drawn.fine)) {
             changed = true;
             if (!lines && fine) fineDraws++;
-            const grid = coarse === 1 ? this.grid : createRowGrid(this.height, coarse, this.bins);
+            const grid = coarse === 1 ? this.grid : createRowGrid(this.height, coarse, this.grid.bins);
             const view = { area, coarse, fine, grid, height: this.height };
             const drawnAt = performance.now();
             slot.image = lines
@@ -444,9 +462,10 @@ export class ParallelLineField<T extends LineTable, I> {
       return { a: createRowSteps(a.range, grid), b: createRowSteps(b.range, grid), motion: false };
     }
     // Large tables take time to add up and to upload, so their range is smaller.
-    const small = layer.styled || (moves[0] && moves[1]);
+    const both = moves[0] && moves[1];
+    const small = layer.styled || both;
     const reach = small ? 0.25 : 0.5;
-    const limit = Math.min(this.backend.maxSteps(Math.ceil(rowSteps(grid)) + 1, layer.styled ? 4 : 1), Math.max(small ? 2048 : 4096, Math.ceil(rowSteps(grid) * (1 + 2 * reach) * 1.25)));
+    const limit = Math.min(this.maxSteps(layer.styled ? 4 : 1, both ? undefined : Math.ceil(rowSteps(grid)) + 1), Math.max(small ? 2048 : 4096, Math.ceil(rowSteps(grid) * (1 + 2 * reach) * 1.25)));
     const steps = [a, b].map((axis, index) => moves[index]
       ? createMotionSteps(axis.range, axis.domain, grid, limit, reach) : createRowSteps(axis.range, grid));
     const good = motion?.version === layer.version && [a, b].every(({ domain, range }, index) => {

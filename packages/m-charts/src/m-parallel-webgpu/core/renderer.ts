@@ -407,7 +407,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   drawHoverGroup(canvas: HTMLCanvasElement, rows: MarkedRows, color: readonly number[]): boolean {
     const hit = this.hits.get(rows);
     const { gpu } = this;
-    if (hit === undefined || gpu === null || hit.gpu !== gpu || hit.version !== this.version) return false;
+    if (hit === undefined || gpu === null || hit.gpu !== gpu || hit.version !== this.version || !gpu.images.fitsRows(this.buffers.recordCount)) return false;
     gpu.inspection.drawGroup(
       canvas, gpu.pages.pages, gpu.images.rowMask(this.rows[0]!), this.buffers.recordCount, this.buffers.axisCount, rows, hit.preparedVersion, color);
     return true;
@@ -600,7 +600,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   /** Whether 16 bits per value place each line within half a pixel. */
   private inspectsOnGpu({ axisPosition, maxDistancePx, plotHeightPx, plotWidthPx }: ParallelInspectionQuery): boolean {
     const { buffers, gpu, viewports } = this;
-    if (gpu === null || !gpu.pages.ready || gpu.pages.clamped || buffers.recordCount < GPU_HOVER_ROWS) return false;
+    if (gpu === null || !gpu.pages.ready || gpu.pages.clamped || buffers.recordCount < GPU_HOVER_ROWS || !gpu.images.fitsRows(buffers.recordCount)) return false;
     const { count, start } = resolveParallelWebgpuHoverPairRange(buffers.axisCount, axisPosition, maxDistancePx, plotWidthPx);
     return buffers.axisOrder.slice(start, start + count + 1).every((axis) => {
       const viewport = viewports[axis];
