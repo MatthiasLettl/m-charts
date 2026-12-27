@@ -137,21 +137,27 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     rows: { mask, op: 'mask' }, width: side,
   });
   const counted = new Map<string, Int32Array>();
+  const countLinesOf = (name: (typeof lineKinds)[number], counter: LineCounter, columns: typeof plain) => {
+    const table = counter.clear(side * side, name === 'lines' ? 1 : 4);
+    const add = counter.prepare(createLines(name, columns))!;
+    add(0, KERNEL_ROWS);
+    add(KERNEL_ROWS, rowCount);
+    counter.finish();
+    return table;
+  };
   for (const name of lineKinds) {
-    const count = (counter: LineCounter, columns: typeof plain) => {
-      const table = counter.clear(side * side, name === 'lines' ? 1 : 4);
-      const add = counter.prepare(createLines(name, columns))!;
-      add(0, KERNEL_ROWS);
-      add(KERNEL_ROWS, rowCount);
-      counter.finish();
-      return table;
-    };
+    const count = (counter: LineCounter, columns: typeof plain) => countLinesOf(name, counter, columns);
     result[name] = {
       isSame: isSame(count(oneCounter, plain), count(allCounter, shared)),
       oneThreadMs: time(() => count(oneCounter, plain)), threadsMs: time(() => count(allCounter, shared)),
     };
     counted.set(name, count(oneCounter, plain).slice());
   }
+
+  const [expected, tested] = [new Uint32Array(words), new Uint32Array(words)];
+  createRowRunner(kernels.combined!(plain))!.run(0, rowCount, expected);
+  const allRunner = createRowRunner(kernels.combined!(shared))!;
+  onePainter.paint(0, rowCount, one);
 
   // The workers count these alone. The last ones share their colors, for all rows or for a part of them at a time.
   const painting = { base: 1, paints: paints(shared) };
@@ -173,9 +179,18 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     for (const table of cancelled) table.cancel();
     const startedAt = performance.now();
     const tables = countAside();
-    await Promise.all(tables.map(({ settled }) => settled));
+    // The page needs a test, colors and a table in the meantime. The workers go on with the others afterwards.
+    let areJobsSame = true;
+    for (let round = 0; tables.some(({ state }) => state === 'running'); round += 1) {
+      if (round < 4) {
+        allRunner.run(0, rowCount, tested);
+        allPainter.paint(0, rowCount, all);
+        areJobsSame &&= isSame(tested, expected) && isSame(all, one) && isSame(countLinesOf('coloredLines', allCounter, shared), counted.get('coloredLines')!);
+      }
+      await new Promise((resolve) => setTimeout(resolve));
+    }
     result[title] = {
-      isSame: tables.every(({ state, table }, index) => state === 'done' && isSame(table, counted.get(names[index]!)!)),
+      isSame: areJobsSame && tables.every(({ state, table }, index) => state === 'done' && isSame(table, counted.get(names[index]!)!)),
       oneThreadMs: 0, threadsMs: Number((performance.now() - startedAt).toFixed(2)),
     };
   }
