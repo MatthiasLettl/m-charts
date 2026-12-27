@@ -46,8 +46,10 @@ const MAX_DERIVED = 6;
 /** Creates something from the columns of these fields only once. */
 export function derive<Value>({ derived }: ColumnCache, name: string, fields: readonly ClientDataField[], create: () => Value): Value {
   const inputs = fields.map(getColumnKey);
-  const at = derived.findIndex((known) => known.name === name && known.inputs.length === inputs.length && known.inputs.every((input, index) => input === inputs[index]));
-  const entry = at < 0 ? { inputs, name, value: create() } : derived.splice(at, 1)[0]!;
+  // Values have another order as numbers than as texts.
+  const key = [name, ...fields.map(({ kind }) => kind)].join();
+  const at = derived.findIndex((known) => known.name === key && known.inputs.length === inputs.length && known.inputs.every((input, index) => input === inputs[index]));
+  const entry = at < 0 ? { inputs, name: key, value: create() } : derived.splice(at, 1)[0]!;
   // The one that was not in use for the longest time comes first.
   derived.push(entry);
   if (derived.length > MAX_DERIVED) derived.shift();

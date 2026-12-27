@@ -103,6 +103,33 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   }
 }
 
+for (const [name, width, options] of [
+  ['the density of a large screen', 2_560, { height: 1_440, overviewMode: 'density', rows: 2_000_000 }],
+  ['a very wide plot', 6_016, { height: 400, overviewMode: 'points', rows: 20_000 }],
+] as const) {
+  test(`WebGPU draws ${name} on devices with small buffers and textures`, async ({ page }) => {
+    test.skip(!hardware);
+    await page.setViewportSize({ height: options.height, width });
+    const result = await page.evaluate(async ({ images, options }) => (await import(images)).drawWithinLimits(options), { images, options });
+    expect(result.errors).toEqual([]);
+    expect(result.colorCount).toBeGreaterThan(20);
+    // Margins of another size round the edges of a few marks differently.
+    expect(result.share).toBeLessThan(2e-5);
+  });
+}
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} shows large marks through small holes in what lies above them`, async ({ page }) => {
+    test.skip(!hardware);
+    await page.setViewportSize({ height: 900, width: 1_200 });
+    for (const radius of [30, 60, 70, 140, 280]) {
+      const { red } = await page.evaluate(async ({ images, radius, renderer }) =>
+        (await import(images)).drawBelowHoles(renderer, radius), { images, radius, renderer });
+      expect(red, `radius ${radius}`).toBeGreaterThan(100);
+    }
+  });
+}
+
 test('WebGPU shows the last view of a pan as soon as the GPU has time, also while a stream is open', async ({ page }) => {
   test.skip(!hardware);
   const { last, shown, whileBusy } = await page.evaluate(async (images) => (await import(images)).panOpenStream(60_000), images);

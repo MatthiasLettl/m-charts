@@ -126,10 +126,12 @@ export function* iterateCoveragePhases(
   let marks = 0;
   let step = order === 'sorted' ? getSortedStep(rowCount) : 1;
   while (order === 'any' && step < MAX_STEP && (end - start) / step > size) step *= 2;
-  // Rows before the start are out of view when they are sorted.
-  const first = order === 'sorted' ? start - start % step : start;
+  // Sorted rows keep their place in the order of all rows.
+  const origin = order === 'sorted' ? 0 : start;
+  const getFirst = (offset: number, step: number) => origin + offset + Math.max(0, Math.ceil((start - origin - offset) / step)) * step;
   if (order === 'sorted') {
-    const topRows = Math.ceil((end - first) / step);
+    const first = getFirst(0, step);
+    const topRows = Math.max(0, Math.ceil((end - first) / step));
     for (let row = 0; row < topRows;) {
       const count = Math.min(getLimit(false), topRows - row);
       yield { count, isAbove: true, isRefreshed: false, start: first + row * step, step };
@@ -144,7 +146,8 @@ export function* iterateCoveragePhases(
   else for (; step > 1; step /= 2) parts.push({ offset: step / 2, step });
   let isCovered = false;
   for (const part of parts) {
-    let left = Math.ceil((end - first - part.offset) / part.step);
+    const first = getFirst(part.offset, part.step);
+    let left = Math.ceil((end - first) / part.step);
     while (left > 0) {
       const isRefreshed = marks >= firstMarks / 2;
       isCovered ||= isRefreshed;
@@ -154,7 +157,7 @@ export function* iterateCoveragePhases(
       if (isRefreshed) marks = 0;
       left -= count;
       yield {
-        count, isAbove: false, isRefreshed, start: first + part.offset + left * part.step, step: part.step,
+        count, isAbove: false, isRefreshed, start: first + left * part.step, step: part.step,
         ...(part.skippedStep && { skippedStep: part.skippedStep }),
       };
       marks += count * visibleShare;

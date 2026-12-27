@@ -55,6 +55,7 @@ const NAMES: Readonly<Record<string, string>> = {
   scatter: `${LIBRARY}.ScatterPlotInstance`,
   sharedRides: 'Uint8Array',
   table: `${LIBRARY}.TablePlotInstance`,
+  times: 'BigInt64Array',
   tooltip: 'HTMLElement',
   useEffect: '(effect: () => void, dependencies: unknown[]) => void',
   view: `${LIBRARY}.ClientDataViewInstance`,

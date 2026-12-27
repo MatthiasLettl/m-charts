@@ -756,3 +756,73 @@ export async function selectWhileCounting(renderer: 'webgl2' | 'webgpu') {
   expected.dispose();
   return { atOnce, colorCount: countColors(picture), later, share };
 }
+
+/** Draws a plot where WebGPU only has the limits that every device has, and compares it with one that has those of this GPU. */
+export async function drawWithinLimits({ height, rows, ...options }: { height: number; overviewMode?: 'density' | 'points'; rows: number }) {
+  const { style } = host;
+  const before = style.cssText;
+  Object.assign(style, { height: `${height}px`, width: '100%' });
+  const { prototype } = GPUAdapter;
+  const { requestDevice } = prototype;
+  const errors: string[] = [];
+  const viewport = { x: range(0, 1.3), yByPlot: { a: range(0, 0.9), b: range(0, 0.9) } };
+  const draw = async (isLimited: boolean) => {
+    prototype.requestDevice = async function (this: GPUAdapter, descriptor) {
+      const device = await requestDevice.call(this, isLimited ? { ...descriptor, requiredLimits: {} } : descriptor);
+      device.addEventListener('uncapturederror', ({ error }) => { errors.push(error.message); });
+      return device;
+    };
+    const plot = await createScatterPlot(host, {
+      axisMode: 'xy', columns: createColumns(rows, 0), mode: 'pan', renderer: 'webgpu',
+      selectedSourceIndices: Uint32Array.from({ length: 5_000 }, (_, index) => index * 11),
+      spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }, { id: 'b', label: 'B', yKey: 'b' }], xLabel: 'X' }, viewport, ...options,
+    } as Parameters<typeof createScatterPlot>[1]);
+    // Until it stays the same.
+    let pixels = await readScreen();
+    for (let [before, tries]: [Uint8Array, number] = [pixels, 0]; tries < 3; before = pixels) {
+      await wait(300);
+      pixels = await readScreen();
+      tries = countColors(pixels) > 5 && compare(before, pixels).largest === 0 ? tries + 1 : 0;
+    }
+    plot.dispose();
+    return pixels;
+  };
+  try {
+    const expected = await draw(false);
+    return { colorCount: countColors(expected), errors, ...compare(await draw(true), expected) };
+  } finally {
+    prototype.requestDevice = requestDevice;
+    style.cssText = before;
+  }
+}
+
+/** Draws large marks below many small ones that leave a few holes. Only a mark that nothing else covers shows there. */
+export async function drawBelowHoles(renderer: 'webgl2' | 'webgpu', radius: number) {
+  Object.assign(host.style, { height: '800px', width: '1100px' });
+  const { clientHeight, clientWidth } = host;
+  const [small, step] = [4, 3];
+  const [columnCount, lineCount] = [Math.ceil(clientWidth / step) + 1, Math.ceil(clientHeight / step) + 1];
+  const center = { x: clientWidth / 2, y: clientHeight / 2 };
+  // Far to the right, so that only the right halves of the squares that tell what is covered have them.
+  const holes = [0.4, 0.65, 0.9].map((share) => ({ x: center.x + radius * share, y: center.y }));
+  const dots: { x: number; y: number }[] = [];
+  for (let index = 0; index < 300_000; index += 1) {
+    const dot = { x: index % columnCount * step, y: Math.floor(index / columnCount) % lineCount * step };
+    if (holes.every(({ x, y }) => Math.hypot(dot.x - x, dot.y - y) > small + 5)) dots.push(dot);
+  }
+  const marks = [center, ...dots];
+  const plot = await createScatterPlot(host, {
+    axisMode: 'xy', columns: {
+      color: Uint32Array.from(marks, (_, index) => index === 0 ? 0xff2020ff : 0x707070ff), colorFormat: 'rgba32',
+      ids: { length: marks.length, at: String } as unknown as string[], size: Float32Array.from(marks, (_, index) => index === 0 ? radius : small),
+      x: Float32Array.from(marks, ({ x }) => x), y: { a: Float32Array.from(marks, ({ y }) => clientHeight - y) },
+    }, mode: 'pan', overviewMode: 'points', renderer, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' },
+    viewport: { x: { max: clientWidth, min: 0 }, yByPlot: { a: { max: clientHeight, min: 0 } } },
+  } as Parameters<typeof createScatterPlot>[1]);
+  await wait(800);
+  const pixels = await readScreen();
+  plot.dispose();
+  let red = 0;
+  for (let index = 0; index < pixels.length; index += 4) if (pixels[index]! > 200 && pixels[index + 1]! < 80) red += 1;
+  return { marks: marks.length, red };
+}

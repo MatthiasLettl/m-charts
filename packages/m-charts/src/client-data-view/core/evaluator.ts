@@ -1,5 +1,4 @@
-import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
-import { extendColumn } from '../../plot-engine/core/growingColumn.js';
+import { continues, getLine, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { BLOCK_ROWS, createAllTest, runBlocks } from './columnScan.js';
 import { shareColumnCache } from './encoding.js';
 import { createEvaluation } from './evaluation.js';
@@ -9,7 +8,7 @@ import { getFieldLength } from './fieldDecoding.js';
 import { createMaskTest, findFilteredRows, type FilterPart, type KnownRows } from './filterRows.js';
 import { getFieldIdentity, isFormulaField } from './formulaColumn.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
-import { countRowMask, createFullRowMask, getRowMaskCount, rowMaskLength, setRowMaskCount, type RowMask } from './rowMask.js';
+import { countRowMask, createFullRowMask, extendRowMask, getRowMaskCount, setRowMaskCount, type RowMask } from './rowMask.js';
 import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
 import { evaluateTransformation, findFields, type KnownFormulas } from './transformations.js';
 import type {
@@ -108,11 +107,11 @@ function evaluateStages(
   ): RowMask | null => {
     const parts = filters.filter(({ enabled }) => enabled !== false).map(({ predicate }): FilterPart => ({
       compile: () => compileBlockTest(predicate, fields, validatedPredicate, columnCache),
-      inputs: findFields(predicate).map((name) => getFieldIdentity(requireField(fields, name))),
+      inputs: findFields(predicate).map((name) => getLine(getFieldIdentity(requireField(fields, name)))),
       key: predicateKeys.get(predicate)!,
     }));
     if (parts.length === 0) return null;
-    if (within !== undefined) parts.unshift({ compile: () => createMaskTest(within), inputs: [within], key: '', mask: within });
+    if (within !== undefined) parts.unshift({ compile: () => createMaskTest(within), inputs: [getLine(within)], key: '', mask: within });
     if (known === undefined) {
       const found = findFilteredRows(parts, rowCount, knownRows[stage]);
       knownRows[stage] = found.known;
@@ -120,7 +119,7 @@ function evaluateStages(
     }
     const from = firstRows - firstRows % BLOCK_ROWS;
     const before = getRowMaskCount(known) - countRowMask(known.subarray(from >>> 5));
-    const mask = extendColumn(known, rowMaskLength(rowCount), from >>> 5);
+    const mask = extendRowMask(known, firstRows, rowCount, from >>> 5);
     return setRowMaskCount(mask, before + runBlocks(createAllTest(parts.map(({ compile }) => compile())), from, rowCount, mask));
   };
 
@@ -128,7 +127,7 @@ function evaluateStages(
   let allRows = isLonger ? null : previous?.allRows ?? null;
   const knownMask = isLonger && hasSameFilters ? previous.sourceMask : undefined;
   const sourceMask = reuseFilters ? previous!.sourceMask
-    : filter('source', sourceFilters, dataset.fields, knownMask) ?? (allRows ??= createFullRowMask(rowCount, knownMask));
+    : filter('source', sourceFilters, dataset.fields, knownMask) ?? (allRows ??= createFullRowMask(rowCount, knownMask, firstRows));
   let filterMs = reuseFilters ? 0 : performance.now() - filterStartedAt;
 
   const transformationStartedAt = performance.now();

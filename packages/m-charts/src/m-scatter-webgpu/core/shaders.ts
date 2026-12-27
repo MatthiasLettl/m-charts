@@ -376,7 +376,9 @@ fn backgroundFragment() -> @location(0) vec4f {
 export const FAST_SCATTER_WEBGPU_CULL_SHADER = `${FAST_SCATTER_WEBGPU_SHADER}${COVERAGE_CULL_WGSL}
 fn getMarkedRows(word: u32) -> u32 {
   let marked = visibleMembership[word];
-  return select(marked, marked & selectedMembership[word], (uniforms.flags.z & 0x80000000u) != 0u);
+  // Without a selection its buffer has one word.
+  if ((uniforms.flags.z & 0x80000000u) == 0u) { return marked; }
+  return marked & selectedMembership[word];
 }
 
 fn getRoughCenter(pointIndex: u32) -> vec2f {
@@ -514,6 +516,8 @@ struct Counts {
   size: vec2u,
   firstRow: u32,
   rowCount: u32,
+  // The buffer begins with this line of pixels.
+  firstLine: u32,
 };
 @group(1) @binding(0) var<uniform> counts: Counts;
 // For each pixel, the selected points, and then either all points or the sums of their
@@ -541,7 +545,7 @@ fn countPoints(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_in
     if (any(last < vec2f(0.0))) { continue; }
     let pixel = vec2u(last);
     if (any(pixel < counts.area.xy) || any(pixel >= counts.area.zw)) { continue; }
-    let first = (pixel.y * counts.size.x + pixel.x) * select(2u, 7u, HAS_COLORS_OF_ROWS);
+    let first = ((pixel.y - counts.firstLine) * counts.size.x + pixel.x) * select(2u, 7u, HAS_COLORS_OF_ROWS);
     if ((uniforms.flags.z & 0x08000000u) != 0u && isMarked(selectedMembership[row >> 5u], row)) { atomicAdd(&sums[first], 1u); }
     if (!HAS_COLORS_OF_ROWS) {
       atomicAdd(&sums[first + 1u], 1u);
