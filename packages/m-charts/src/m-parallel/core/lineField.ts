@@ -1,6 +1,6 @@
 import type { ParallelAxisViewports, ParallelBuffers } from './buffers.js';
 import { LineSource, sameSteps } from './keptLineCounts.js';
-import { lineRowTotal, type LineCountRequest, type LineRows } from './lineCounting.js';
+import { lineRowTotal, type AsideCounts, type LineCountRequest, type LineRows } from './lineCounting.js';
 import { LINE_COUNT_LIMIT } from './lineDrawing.js';
 import {
   createMotionSteps,
@@ -32,6 +32,8 @@ const EARLIER_BYTES = 2 ** 27;
 /** Counts that take longer than two frames get a first picture from a sample of this many rows for all pairs together. */
 const DRAFT_COUNT_MS = 32;
 const DRAFT_ROWS = 2 ** 22;
+/** Painting takes several times as long as counting. */
+const COLORED_DRAFT_ROWS = 2 ** 20;
 const MIN_DRAFT_ROWS = 2 ** 18;
 /** Share of the visible range around it that a new motion table should still have. */
 const MOTION_MARGIN = 0.1;
@@ -84,6 +86,8 @@ export interface LineBackend<T extends LineTable, I> {
   /** Whether earlier counts only need a few changes. */
   continues(request: LineCountRequest): boolean;
   count(request: LineCountRequest): LineCountTask<T>;
+  /** Counts only these requests on other threads, until `count` takes those that are ready. */
+  countAside?(requests: readonly LineCountRequest[]): AsideCounts;
   drawLines(image: I | null, layer: LineRows, axisA: string, axisB: string, rangeA: LineRange, rangeB: LineRange, view: LineView): I;
   /** `edges` holds the table entries below each row of the grid, for the left and then for the right axis. */
   drawTable(image: I | null, table: T, layer: LineRows, edges: Uint32Array, view: LineView): I;
@@ -141,6 +145,8 @@ export class ParallelLineField<T extends LineTable, I> {
   private readonly movedAxes = new Set<string>();
   private slots = new Map<string, Slot<T, I>>();
   private task: Task<T, I> | null = null;
+  /** What other threads count at the moment. */
+  private aside: AsideCounts | null = null;
   private width = 0;
   private readonly counted = new Set<string>();
   /** Exact tables that no picture needs right now, the latest at the end. Going back to them takes no look at the rows. */
@@ -312,7 +318,7 @@ export class ParallelLineField<T extends LineTable, I> {
 
   /** Settles when counting can go on, or null if it can right away. */
   waiting(): Promise<void> | null {
-    return this.task?.task.waiting ?? null;
+    return this.task === null ? this.aside?.news ?? null : this.task.task.waiting ?? null;
   }
 
   /** Whether a gesture is under way that has not paused. */
@@ -428,7 +434,7 @@ export class ParallelLineField<T extends LineTable, I> {
     const pairs = this.axes.length - 1;
     // Rows that a filter hides are quick to skip.
     const total = lineRowTotal(layer);
-    const rows = Math.max(MIN_DRAFT_ROWS, DRAFT_ROWS / pairs) * Math.min(4, total / layer.count);
+    const rows = Math.max(MIN_DRAFT_ROWS, (layer.styled ? COLORED_DRAFT_ROWS : DRAFT_ROWS) / pairs) * Math.min(4, total / layer.count);
     return rows * 4 <= total ? rows / total : null;
   }
 
@@ -442,7 +448,8 @@ export class ParallelLineField<T extends LineTable, I> {
     const pairs = Array.from({ length: Math.max(0, this.axes.length - 1) }, (_, pair) => pair);
     const moves = (pair: number) => this.movedAxes.has(this.axes[pair]!.name) || this.movedAxes.has(this.axes[pair + 1]!.name);
     if (this.movedAxes.size > 0) pairs.sort((left, right) => Number(moves(right)) - Number(moves(left)));
-    let createExact: (() => Task<T, I>) | undefined;
+    const exact = new Map<LineCountRequest, () => Task<T, I>>();
+    let first: (() => Task<T, I>) | undefined;
     for (let index = 0; index < LINE_LAYERS; index++) {
       const layer = this.layers[index];
       if (!layer) continue;
@@ -460,11 +467,14 @@ export class ParallelLineField<T extends LineTable, I> {
         if (!needed.motion && this.findEarlier(request) >= 0) return create('rest');
         // All pairs get their first picture before the first exact one.
         const share = this.draftShare(slot, request, pair);
-        if (share !== null) return create('draft', share);
-        createExact ??= () => create(needed.motion ? 'motion' : 'rest');
+        if (share !== null) first ??= () => create('draft', share);
+        exact.set(request, () => create(needed.motion ? 'motion' : 'rest'));
       }
     }
-    return createExact?.() ?? null;
+    this.aside = this.backend.countAside?.([...exact.keys()].filter((request) => !this.countsSoon(request))) ?? null;
+    if (this.aside?.ready) return exact.get(this.aside.ready)!();
+    first ??= [...exact].find(([request]) => !this.aside?.open.has(request))?.[1];
+    return first?.() ?? null;
   }
 
   private findEarlier({ a, axisA, axisB, b, layer }: LineCountRequest): number {

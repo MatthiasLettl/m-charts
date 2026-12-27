@@ -468,6 +468,72 @@ export async function compareClientView({ colorBy, renderer }: { colorBy: 'axis'
 }
 
 /**
+ * Changes the colors and rows of a client view over columns in shared memory, where other threads count the lines, and compares
+ * the picture with the one of columns that are not. The threads can fail while they count.
+ */
+export async function compareSharedColumns({ fails, renderer }: { fails: boolean; renderer: 'webgl2' | 'webgpu' }) {
+  const rows = 2_500_000;
+  const axisOrder = ['a', 'b', 'c', 'd'];
+  let countedTables = 0;
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (this: Worker, message: { stages?: { tables: unknown[] }[] }) {
+    post.call(this, message);
+    if (message.stages === undefined) return;
+    countedTables += message.stages[0]!.tables.length;
+    if (fails) setTimeout(() => this.dispatchEvent(new ErrorEvent('error', { cancelable: true })));
+  } as Worker['postMessage'];
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const wait = (time: number) => new Promise((resolve) => setTimeout(resolve, time));
+  const draw = async (Memory: typeof ArrayBuffer | typeof SharedArrayBuffer) => {
+    let seed = 47;
+    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+    const valuesByAxis = Object.fromEntries(axisOrder.map((axis) => {
+      const values = new Float32Array(new Memory(rows * 4) as ArrayBuffer);
+      for (let row = 0; row < rows; row++) values[row] = row < 2 ? row * 100 : row % 50 === 0 ? Number.NaN : (random() + random()) * 50;
+      return [axis, values];
+    }));
+    const buffers = createParallelPlotBuffers({ axisOrder, ids: { length: rows } as unknown as string[], valuesByAxis });
+    const view = createParallelClientDataView({ buffers });
+    const style = (field: string, end: string) => ({
+      channels: { color: { domain: [0, 100], field, op: 'continuous', range: [toHex(from), end] } as ClientStyleExpression }, id: 'color',
+    });
+    const plot = await createParallelPlot(host, { buffers, clientView: { view }, renderMode: 'density', renderer });
+    try {
+      await wait(1000);
+      view.addStyle(style('b', '#ff00ff'));
+      // The next change comes while the threads still count.
+      await wait(40);
+      view.updateStyle('color', style('d', toHex(to)));
+      view.addFilter({ id: 'c', predicate: { field: 'c', max: 90, min: 10, op: 'between' } });
+      await wait(2500);
+      const canvas = host.querySelector('canvas')!;
+      const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!;
+      plot.commands.render();
+      copy.drawImage(canvas, 0, 0);
+      return copy.getImageData(0, 0, canvas.width, canvas.height).data;
+    } finally {
+      plot.dispose();
+    }
+  };
+  try {
+    const drawn = await draw(SharedArrayBuffer);
+    const tables = countedTables;
+    const expected = await draw(ArrayBuffer);
+    let different = 0;
+    let most = 0;
+    let painted = 0;
+    for (let at = 0; at < expected.length; at++) {
+      if (drawn[at] !== expected[at]) different++;
+      most = Math.max(most, Math.abs(drawn[at]! - expected[at]!));
+    }
+    for (let at = 0; at < expected.length; at += 4) if (expected[at]! < 250) painted++;
+    return { different, most, painted: painted / (expected.length / 4), tables, unsharedTables: countedTables - tables };
+  } finally {
+    Worker.prototype.postMessage = post;
+  }
+}
+
+/**
  * Drags brushes and compares the pictures: while the drag goes on with the ones of the same brushes set at once, after a
  * cancel with the ones before it, and after the end again. Returns the shares of pixels that are off by more than 3.
  */

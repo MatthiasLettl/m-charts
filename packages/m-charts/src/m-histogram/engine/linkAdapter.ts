@@ -2,7 +2,7 @@ import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { createRowMask, getCombinedRowMask, getRowMaskCount, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
-  createLinkHistory, hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind,
+  createLinkHistory, hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind, type LinkSteps,
 } from '../../client-data-view/core/linkAdapter.js';
 import {
   createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile, findHistogramBinRows, type HistogramBinLayout,
@@ -12,7 +12,7 @@ import type {
   HistogramAggregationSet, HistogramBinDescriptor, HistogramColumns, HistogramParameterSpec, HistogramSelectionEvent, HistogramViewport,
 } from '../core/index.js';
 import { SelectedRows } from '../core/selectedRows.js';
-import { runNow } from '../../plot-engine/core/rowWork.js';
+import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import type { HistogramBrushEvent } from './histogramEvents.js';
 import type { HistogramPlotInstance, HistogramPlotOptions } from './types.js';
 
@@ -89,15 +89,15 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
     return options.getColumns().valuesByParameter[parameterKey] && getParameters().find(({ key }) => key === parameterKey);
   }
 
-  function getBins(subplot: HistogramBinLayout) {
+  function* createBins(subplot: HistogramBinLayout): RowWork<LinkSteps> {
     const parameter = findParameter(subplot);
-    return parameter === undefined ? new Int16Array(rowCount).fill(-1) : createHistogramRowBins(options.getColumns(), parameter, subplot);
+    return parameter === undefined ? new Int16Array(rowCount).fill(-1) : yield* createHistogramRowBins(options.getColumns(), parameter, subplot);
   }
 
   function getRange(subplot: HistogramBinLayout): LinkRange {
     return {
       dimension: {
-        createSteps: () => getBins(subplot),
+        createSteps: () => createBins(subplot),
         key: createHistogramBinsKey(options.getColumns(), subplot),
         stepCount: subplot.bins.length,
         values: options.getColumns().valuesByParameter[subplot.parameterKey] ?? [],

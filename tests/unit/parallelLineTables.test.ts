@@ -460,6 +460,20 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
       }
     }
   }
+  // So many opaque rows in each cell that their sums need more than 16 bits, also when they come in parts.
+  const many = 700_000;
+  const crowd = createParallelWebgpuBuffers({
+    axisOrder: ['a', 'b'], color: new Uint8Array(many * 4).fill(255).map((part, index) => index % 4 === 3 && random() < 0.1 ? random() * 256 : part - index % 3),
+    colorFormat: 'rgba8', ids: { length: many } as unknown as string[],
+    valuesByAxis: { a: Float32Array.from({ length: many }, random), b: Float32Array.from({ length: many }, random) },
+  });
+  const steps = createRowSteps({ max: 1, min: 0 }, createRowGrid(46));
+  const request = { a: steps, axisA: 'a', axisB: 'b', b: steps, layer: { buffers: crowd, count: many, styled: true, version: 1 }, motion: false };
+  const [kernel, loop] = [new CpuLineCount(request, lineCounter), new CpuLineCount(request)];
+  while (!kernel.run(0));
+  assert.ok(loop.run(Infinity));
+  assert.ok(loop.heavy.cells.some((sum) => sum > 65_535));
+  assert.deepEqual(kernel.heavy, loop.heavy);
 }
 
 // A sample has runs of rows from everywhere, and each of its lines stands for as many as the unit says.

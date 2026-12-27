@@ -1,11 +1,13 @@
 import { decodeBinary } from './binaryText.js';
 import {
-  checkZones, compile, getKnownParts, getOutputLength, GROUP_BYTES, KERNEL_ROWS, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, SUMMARY_ROWS, TABLE_AT, TALLY_TABLES, TYPES, typeOf,
+  checkZones, compile, getKnownParts, getOutputLength, getTableBytes, GROUP_BYTES, KERNEL_ROWS, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, SUMMARY_ROWS, TABLE_AT, TALLY_TABLES, TYPES, typeOf,
   type BlockKernel, type BlockOutput, type FormPainting, type GroupTable, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type KindCounting, type LineCounting,
   type LineSearch, type NumberCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM } from './rowKernelsBinary.js';
-import { createArrayLike, createSharedArray, isShared, prepareThreads, runOnOtherThreads, runOnThreads, usesThreads } from './rowKernelThreads.js';
+import {
+  countOnThreads, createArrayLike, createSharedArray, isShared, openColorMemory, prepareThreads, runOnOtherThreads, runOnThreads, usesThreads, type TableCount, type TableStage,
+} from './rowKernelThreads.js';
 
 export {
   BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, SUMMARY_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries,
@@ -326,10 +328,23 @@ export function createRowPacker(steps: KernelSteps): RowPacker | null {
   };
 }
 
+export const MAX_HEAVY_CELLS = 2 ** 16;
+
 /** Counts lines in the memory of its own module, so that a table stays there from step to step. */
 export interface LineCounter {
   /** A table without lines. The one before is gone. */
-  clear(length: number): Int32Array;
+  clear(cellCount: number, channels: 1 | 4): Int32Array;
+  /** Completes the table after its last rows. */
+  finish(): void;
+  /** Whether at most `limit` cells have lines. */
+  hasFewCells(limit: number): boolean;
+  /**
+   * Turns counts into sums over all entries to the lower left, for the lines `from` to `to`, one part of the table after the other.
+   * At most `MAX_HEAVY_CELLS` cells with `threshold` lines or more stay out of them.
+   */
+  sum(width: number, from: number, to: number, threshold: number): void;
+  /** The number of each of these cells, followed by its counts. */
+  takeHeavyCells(): Uint32Array;
   /** Adds the rows from `from`, a multiple of 32, to `to`. Null for colors with too many rules. */
   prepare(lines: LineCounting): ((from: number, to: number) => void) | null;
 }
@@ -339,18 +354,68 @@ export function createLineCounter(): LineCounter | null {
   const engine = openOwnKernels();
   if (engine === null) return null;
   const at = engine.base + TABLE_AT;
+  const { finish_lines: finishLines, has_few_cells: hasFewCells, sum_lines: sumLines } = engine.exports as Record<string, (...args: number[]) => number>;
   let table = new Int32Array(0);
+  let channels = 1;
+  let heavyAt = 0;
   return {
-    clear(length) {
-      reserve(engine, at + length * 4);
-      table = new Int32Array(engine.memory.buffer, at, length);
-      return table.fill(0);
+    clear(cellCount, channelCount) {
+      channels = channelCount;
+      heavyAt = at + getTableBytes(cellCount * channels, channels === 4);
+      reserve(engine, heavyAt + 4 + MAX_HEAVY_CELLS * 5 * 4);
+      // Also the number of heavy cells.
+      new Uint8Array(engine.memory.buffer, at, heavyAt + 4 - at).fill(0);
+      return table = new Int32Array(engine.memory.buffer, at, cellCount * channels);
+    },
+    finish() {
+      if (channels === 4) finishLines!(at, table.length / 4);
+    },
+    hasFewCells: (limit) => hasFewCells!(at, table.length / channels, channels, limit) === 1,
+    sum: (width, from, to, threshold) => { sumLines!(at, width, channels, from, to, Math.ceil(threshold), heavyAt); },
+    takeHeavyCells() {
+      const [count] = new Uint32Array(engine.memory.buffer, heavyAt, 1);
+      return new Uint32Array(engine.memory.buffer, heavyAt + 4, count! * (channels + 1)).slice();
     },
     prepare(lines) {
       const run = prepare(lines, engine);
       return run && ((from, to) => { run(from, to, { table }); });
     },
   };
+}
+
+/** Rows whose colors are in memory at a time, which takes 128 MB. */
+const STAGE_ROWS = 2 ** 25;
+
+/**
+ * Counts these lines of all rows while the page goes on, one table for each. Tables with the colors of `paint` share them, so that
+ * every row is painted once. `out` gets them for all rows, and without it, only these `rows` need them. Null when the page has to do it.
+ */
+export function countLinesAside(
+  tables: readonly { readonly length: number; readonly lines: LineCounting }[], rowCount: number,
+  paint?: { readonly out?: Uint32Array; readonly painting: RowPainting; readonly rows?: RowKernel }, maxStageRows = STAGE_ROWS,
+): TableCount[] | null {
+  const engine = getKernels();
+  if (engine === null) return null;
+  const stageRows = paint === undefined || paint.out !== undefined ? rowCount : Math.min(rowCount, maxStageRows);
+  const out = paint && (paint.out ?? openColorMemory(stageRows));
+  if (out === null) return null;
+  const painter = paint && compile({ ...paint.painting, ...(paint.rows && { rows: paint.rows }) }, engine.base);
+  const programs = tables.map(({ lines }) => compile(
+    out !== undefined && lines.colors?.values === paint!.painting ? { ...lines, colors: { ...lines.colors, values: out } } : lines, engine.base));
+  if (painter === null || !programs.every((program) => program !== null)) return null;
+  const stages = Array.from({ length: Math.ceil(rowCount / stageRows) }, (_, stage): TableStage => {
+    const from = stage * stageRows;
+    const to = Math.min(rowCount, from + stageRows);
+    const plan = (program: KernelProgram) => {
+      const stride = 1 + program.foundCount;
+      return { from, program, results: new Float64Array(Math.ceil((to - from) / KERNEL_ROWS) * stride), stride, to };
+    };
+    return {
+      ...(painter && { paint: { ...plan(painter), output: { at: 0, out: out!, place: 'painted' as const } } }),
+      tables: programs.map((program, index) => ({ ...plan(program), tableLength: tables[index]!.length })),
+    };
+  });
+  return countOnThreads(engine, stages);
 }
 
 export interface NumberCounter {

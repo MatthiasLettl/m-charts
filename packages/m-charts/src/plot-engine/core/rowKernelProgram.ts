@@ -175,6 +175,8 @@ export interface RowPainting extends PaintSteps {
     /** Paints the opacity that each color has already and loses first. One without any. */
     readonly known?: PaintSteps;
   };
+  /** Blocks without one of these rows can be left out. */
+  readonly rows?: RowKernel;
 }
 
 /** Paints the parts of a mark as 32-bit floats and packs them, see `packForm`. */
@@ -380,6 +382,9 @@ const COUNT_LINES = 41;
 const KEEP_NEAR = 50;
 /** Where a table of counts is, from the start of its program. */
 export const TABLE_AT = 2 ** 20;
+/** Behind the sums of colored lines is room for smaller ones, as in `lines.rs`. */
+export const getTableBytes = (length: number, isColored: boolean): number => length * (isColored ? 6 : 4);
+
 const STEPS_BYTES = 48;
 export const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array] as const;
 const U32 = 4;
@@ -435,6 +440,8 @@ export interface KernelProgram {
   readonly zoned: readonly { readonly at: number; readonly step: ZonedStep }[];
   /** The counts of a `RowCounting` or `PlaceCounting`, in bytes from its first step. */
   readonly tally?: { readonly end: number; readonly start: number };
+  /** Counts colored lines, which need room for a second table and `finish_lines` in the end. */
+  readonly isColored: boolean;
   /** The same for a `RowGrouping`. */
   readonly groups?: GroupTable;
 }
@@ -626,6 +633,11 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
     ...(fade ? [{ a: Number(fade.known !== undefined), code: FADE }] : []),
     ...(isRedFirst ? [{ code: SWAP_PAINT }] : []),
   ];
+  const paintRows = ({ rows, ...painting }: RowPainting): Step[] => {
+    const steps = rows === undefined ? [] : write(rows);
+    const last = paintAll(painting);
+    return rows === undefined ? last : [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+  };
   const packForms = ({ rotation, shape, size }: FormPainting): Step[] =>
     [...paintSteps(shape), { a: 0, code: HOLD }, ...paintSteps(rotation), { a: 1, code: HOLD }, ...paintSteps(size), { code: PACK_FORMS }];
   const tally = (counting: RowCounting): Step[] => {
@@ -714,7 +726,7 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
     'summary' in kernel ? [...calculate(kernel.summary), { code: SUMMARIZE }] : 'kinds' in kernel ? countKinds(kernel) :
     'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] :
     'cells' in kernel ? 'colors' in kernel ? group(kernel) : tally(kernel) : 'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? writeNumbers(kernel) :
-    'paints' in kernel ? paintAll(kernel) : 'axes' in kernel ? findLines(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) :
+    'paints' in kernel ? paintRows(kernel) : 'axes' in kernel ? findLines(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) :
     'counted' in kernel ? countNumbers(kernel) : countLines(kernel);
   if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
 
@@ -753,7 +765,7 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
   return {
     bytes, columns, foundCount: 1 + measureCount * 3,
     groups: isGrouping ? planGroups(tables.at(-1)!, kernel.cells.starts.length) : undefined,
-    opCount: steps.length,
+    isColored: 'width' in kernel && 'colors' in kernel && kernel.colors !== undefined, opCount: steps.length,
     tally: 'cells' in kernel && !isGrouping
       ? { end: tallyAt + TALLY_BYTES + planTally(kernel).end, start: tallyAt + TALLY_BYTES }
       : 'rows' in kernel && 'places' in kernel

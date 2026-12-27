@@ -1,5 +1,5 @@
 import { createLineCounter, MIN_KERNEL_ROWS, type LineCounter } from '../../plot-engine/core/rowKernels.js';
-import { CPU_ROWS_PER_MS, CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from './lineCounting.js';
+import { AsideLineCounts, cpuCountMs, CpuLineCount, gatherLines, type AsideCounts, type LineCountRequest, type LineRows } from './lineCounting.js';
 import { KeptLineCounts } from './keptLineCounts.js';
 import type { LineBackend, LineCountTask, LinePicture, LineTable, LineView } from './lineField.js';
 import { LINE_LAYERS } from './lineField.js';
@@ -19,7 +19,7 @@ export interface WebglLineTable extends LineTable {
   /** What an opaque line adds to its cell, less for a line that stands for others too. */
   readonly unit: number;
   /** Cells that are drawn as lines, and whether the table holds others. */
-  readonly heavy: readonly number[];
+  readonly heavy: Uint32Array;
   readonly light: boolean;
   readonly texture: WebGLTexture;
 }
@@ -349,7 +349,8 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   private edgeTexture: { texture: WebGLTexture; width: number } | null = null;
   private fences: WebGLSync[] = [];
   private lateFrames = 0;
-  private readonly keptCounts = new KeptLineCounts<Int32Array>(({ layer }) => this.countMs(layer));
+  private readonly keptCounts = new KeptLineCounts<Int32Array>(({ layer }) => cpuCountMs(layer));
+  private readonly aside = new AsideLineCounts();
   /** Memory for the table that is counted at the moment. */
   private counter: LineCounter | null | undefined;
   /** Bytes of tables, pictures and working textures. */
@@ -396,18 +397,22 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     return this.maxTextureSize - LINE_TABLE_EXTRA;
   }
 
-  countMs({ buffers }: LineRows): number {
-    return buffers.recordCount / CPU_ROWS_PER_MS;
+  countMs(layer: LineRows): number {
+    return cpuCountMs(layer);
   }
 
   continues(request: LineCountRequest): boolean {
     return this.keptCounts.has(request);
   }
 
+  countAside(requests: readonly LineCountRequest[]): AsideCounts {
+    return this.aside.update(requests);
+  }
+
   count(request: LineCountRequest): LineCountTask<WebglLineTable> {
     const { gl } = this;
     if (request.layer.buffers.recordCount >= MIN_KERNEL_ROWS) this.counter ??= createLineCounter();
-    let counter: CpuLineCount | null = new CpuLineCount(request, this.counter, this.keptCounts);
+    let counter: CpuLineCount | null = new CpuLineCount(request, this.counter, this.keptCounts, this.aside.take(request));
     let texture: WebGLTexture | null = null;
     let line = 0;
     return {
@@ -786,6 +791,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   dispose(): void {
     const { gl } = this;
     this.releaseWorkspace();
+    this.aside.update([]);
     this.keptCounts.clear();
     if (this.edgeTexture !== null) gl.deleteTexture(this.edgeTexture.texture);
     for (const fence of this.fences) gl.deleteSync(fence);

@@ -1,10 +1,9 @@
-import { ParallelWasmSelectionSession } from '../core/wasmSelection.js';
-import { selectParallelRecordIdsByBrushes } from '../core/brushSelection.js';
 import type { ParallelBuffers } from '../core/buffers.js';
 import { prepareParallelBinding } from './clientBinding.js';
 import {
   createWebGlContextLifecycle,
 } from '../../plot-engine/core/index.js';
+import { hasRowKernels } from '../../plot-engine/core/rowKernels.js';
 import {
   ParallelWebgl2HoverOverlayRenderer,
   ParallelWebgl2SegmentRenderer,
@@ -42,10 +41,6 @@ export function createParallelGl(
   const drawable = (buffers: ParallelBuffers, adjacent = inspection === 'overlap') => adjacent && buffers.webglSegmentBuffers
     ? { ...buffers, webglSegmentBuffers: undefined }
     : buffers;
-  // Keep the legacy synchronous brush event contract. Sessions are lazy
-  // and a filter/style revision reuses the already indexed source columns.
-  let indexed: ParallelBuffers | undefined;
-  let session: ParallelWasmSelectionSession | null = null;
   let renderer: ParallelWebgl2SegmentRenderer | null = null;
   const { binResolution, directSegmentLimit, renderMode, representativeRecordLimit } = options;
   const plot = createParallelEngine(
@@ -69,25 +64,6 @@ export function createParallelGl(
     },
     {
       useLegacyInspection: () => inspection === 'legacy' && !binding && !options.rendererFactory && !drawsDensity(),
-      selectByBrushes(buffers, intervals) {
-        if (options.aggregationBackend && options.aggregationBackend !== 'typescript') {
-          if (indexed?.rawValuesByAxis !== buffers.rawValuesByAxis ||
-              indexed.axisOrder !== buffers.axisOrder || indexed.recordCount !== buffers.recordCount) {
-            // A session defaults to its initial mask when select receives
-            // undefined. Keep the reusable index independent of visibility.
-            indexed = { ...buffers, activeMask: undefined };
-            session = ParallelWasmSelectionSession.create(indexed);
-          }
-          if (session) {
-            try {
-              return session.select(intervals, buffers.activeMask);
-            } catch {
-              session = null;
-            }
-          }
-        }
-        return selectParallelRecordIdsByBrushes(buffers, intervals);
-      },
       attachContextLifecycle(canvas, callbacks) {
         return createWebGlContextLifecycle(canvas, {
           onLost(event) {
@@ -114,9 +90,11 @@ export function createParallelGl(
     },
   );
   binding?.attach(plot);
-  plot.use(() => () => { session = null; indexed = undefined; renderer = null; });
+  plot.use(() => () => { renderer = null; });
   const result = Object.assign(plot, {
-    getAggregationDiagnostics: () => ({ backend: session ? 'rust-wasm' as const : 'typescript' as const }),
+    getAggregationDiagnostics: () => ({
+      backend: (options.aggregationBackend ?? 'typescript') !== 'typescript' && hasRowKernels() ? 'rust-wasm' as const : 'typescript' as const,
+    }),
     getGpuInfo: () => renderer?.getGpuInfo() ?? {},
     getDensityDiagnostics: (): ParallelWebgl2DensityDiagnostics => renderer?.getDensityDiagnostics() ?? {
       // No renderer, for example while the context is lost.
