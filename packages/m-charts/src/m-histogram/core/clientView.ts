@@ -8,7 +8,7 @@ import {
 import { composeClientRowColors, createClientRowPainting, uniformClientColor } from '../../client-data-view/core/chartProjection.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
-import { createRowPainter, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, KERNEL_ROWS, type RowPainter } from '../../plot-engine/core/rowKernels.js';
 import { classifyColors, encodeColors, followColors, hasOtherColor, isMany, type EncodedColors, type ManyColors, type RowColors } from './colorClasses.js';
 import { registerHistogramColors, registerHistogramProjection } from './histogramRows.js';
 import type { HistogramColumns, HistogramParameterSpec, HistogramValueColumn } from './types.js';
@@ -124,6 +124,8 @@ interface ViewColors {
   getWritten?(): Uint32Array | undefined;
 }
 
+/** Rows whose colors are worked out at once. A kernel starts at a multiple of 32. */
+const COLOR_ROWS = 2_048;
 const colorsByEvaluation = new WeakMap<HistogramClientViewEvaluation, ViewColors>();
 
 /** `known` has the colors of the first rows. */
@@ -164,7 +166,7 @@ function createColors(
     }, known?.rows && !isMany(known.rows) ? known.rows : undefined);
     // With few rows, hidden ones have no color, but another filter can show them.
     const written = createLazyColors(rowCount, (colors, from) => { painter.paint(from, rowCount, colors); }, known?.rows && known);
-    const rows = classes ?? { painting, read: (row: number) => written.getColors()[row]! };
+    const rows = classes ?? { painting, read: createColorReader(painter, rowCount) };
     if (known?.rows) followColors(rows, known.rows);
     return { base, format: 'rgba32', rowCount, rows, ...written };
   }
@@ -175,6 +177,20 @@ function createColors(
   const colors = first === undefined ? new Uint32Array(rowCount).fill(packedDefault, 0, from) : extendColumn(first, rowCount, from);
   colors.set(added, from);
   return { format: 'rgba32', getColors: () => colors, getWritten: () => colors, rowCount };
+}
+
+/** Works out the colors around a row that is read, and not those of all rows. */
+function createColorReader(painter: RowPainter, rowCount: number): (row: number) => number {
+  let colors = new Uint32Array();
+  let first = 0;
+  return (row) => {
+    if (row < first || row >= first + colors.length) {
+      first = row - row % COLOR_ROWS;
+      colors = new Uint32Array(Math.min(COLOR_ROWS, rowCount - first));
+      painter.paint(first, first + colors.length, colors, 0);
+    }
+    return colors[row - first]!;
+  };
 }
 
 /** `known` can have the first ones already. */
