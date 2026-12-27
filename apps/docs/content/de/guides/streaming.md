@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: 422ede513f64
+source: 37d689d7e13f
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -116,3 +116,5 @@ auf einer parallelen Achse und ausgewählte Balken eines Histogramms wählen auc
 andere Auswahl behält die Zeilen, die sie hatte.
 
 Ist alles geladen, liefert `plot.streaming.getColumns()` alle Zeilen, bei parallelen Koordinaten `getBuffers()`.
+Auf einer Seite, die [alle Prozessorkerne nutzt](/guides/speed/#alle-prozessorkerne-nutzen), liegen Spalten ab 32 MB
+in gemeinsamem Speicher, den ein `Blob` nicht annimmt. Kopiere sie für einen Download mit `slice()`.
