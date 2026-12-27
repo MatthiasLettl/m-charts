@@ -46,6 +46,12 @@ const isActive = (row: number, bits?: Uint32Array) => bits === undefined || (bit
 const createScene = (spec: MapPlotSpec, camera: MapCameraState, data = columns) => {
   const scene = new MapScene({ columns: data, spec: resolveMapSpec(spec) }, camera);
   scene.resize(800, 600, 2);
+  // The number of strokes must not depend on the speed of this computer.
+  const getStrokeRoom = Reflect.get(scene, 'getStrokeRoom') as (state: object, visible: unknown) => unknown;
+  Reflect.set(scene, 'getStrokeRoom', (state: object, visible: unknown) => {
+    Reflect.set(scene, 'strokePointMs', 1.5e-5);
+    return getStrokeRoom.call(scene, { ...state, looks: { pointMs: 0 } }, visible);
+  });
   return scene;
 };
 const cameras: Record<string, MapCameraState> = {
@@ -455,6 +461,7 @@ for (const pitch of [0, 80]) {
     lat.fill(Math.floor(path / 1000) / 5 - 60, path * 3, path * 3 + 3);
   }
   const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, { ids: [], x, y: { lat } });
+  scene.finishOrders();
   const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
   let ways = 0;
   for (let index = 1; index < count; index += 1) ways += Number((words[index * 6 - 3]! & 0x1fff) !== 0 && words[index * 6] !== words[index * 6 - 6]);

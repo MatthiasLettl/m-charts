@@ -217,6 +217,7 @@ function paint(scene: MapScene, part: MapStrokePart, series: ArrayLike<number>):
       Reflect.set(scene, 'getPathView', (...parameters: unknown[]) => ({
         ...getPathView.apply(scene, parameters), ...(index === 0 ? { maxPoints: 200_000 } : { detail: null, maxPoints: 1e8 }),
       }));
+      Reflect.set(scene, 'getStrokeRoom', () => ({ front: 200_000, most: 1e8 }));
     });
     const [culled, all] = scenes.map((scene) => {
       scene.finishOrders();
