@@ -109,7 +109,7 @@ function expandRange(range: FastScatterRange, share: number): FastScatterRange {
  * of them while the next one is drawn step by step, a part of the rows per frame.
  */
 export class ScatterInteractionImages {
-  rowsPerPart = START_ROWS_PER_PART;
+  rowsPerPart: number;
   private back: Image | null = null;
   private build: Build | null = null;
   private front: Image | null = null;
@@ -121,7 +121,8 @@ export class ScatterInteractionImages {
   private readonly uniforms: Record<'background' | 'bounds' | 'image' | 'isLayer' | 'window', WebGLUniformLocation | null>;
   private readonly vertexArray: WebGLVertexArrayObject;
 
-  constructor(private readonly gl: WebGL2RenderingContext) {
+  constructor(private readonly gl: WebGL2RenderingContext, isSoftware = false) {
+    this.rowsPerPart = isSoftware ? MIN_ROWS_PER_PART : START_ROWS_PER_PART;
     this.program = createProgram(gl, VERTEX_SHADER, FRAGMENT_SHADER).program;
     const uniform = (name: string) => gl.getUniformLocation(this.program, `u_${name}`);
     this.uniforms = {

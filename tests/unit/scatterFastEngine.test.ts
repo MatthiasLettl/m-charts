@@ -1157,4 +1157,39 @@ closeLast();
   masked.dispose();
 }
 
+// The domain of many rows is measured in slices, so their navigator comes later.
+{
+  const manyHost = new FakeElement(document);
+  manyHost.setRect(320, 180);
+  const count = 2 ** 22 + 1;
+  const createColumns = (last: number) => {
+    const x = new Float32Array(count);
+    x[count - 1] = last;
+    return { ids: [], x, xKey: 'x', y: { y: new Float32Array(count) } };
+  };
+  const many = createFastScatterPlot(manyHost as unknown as HTMLElement, {
+    ...createOptions(() => new MockRenderer(() => {})), columns: createColumns(5),
+  });
+  const largest: number[] = [];
+  let wake = () => {};
+  many.on('overlaychange', ({ overlays }) => {
+    const navigator = overlays.find(({ kind }) => kind === 'navigator');
+    if (navigator?.kind !== 'navigator') return;
+    largest.push(Math.round(navigator.domain.max));
+    wake();
+  });
+  const appears = () => new Promise<void>((resolve) => { wake = resolve; });
+  // Rows that were replaced meanwhile must not leave their domain behind.
+  many.update({ columns: createColumns(90) });
+  await appears();
+  assert.deepEqual(largest, [95]);
+  // The old one stays until the new one is there.
+  many.update({ columns: createColumns(20) });
+  assert.equal(largest.at(-1), 95);
+  await appears();
+  assert.equal(largest.at(-1), 21);
+  many.update({ columns: createColumns(4) });
+  many.dispose();
+}
+
 console.log('scatter-fast engine lifecycle tests passed');

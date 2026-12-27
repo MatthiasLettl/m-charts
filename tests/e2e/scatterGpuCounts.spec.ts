@@ -8,7 +8,7 @@ test('the graphics card counts and selects the cells of a heat map exactly like 
   const result = await page.evaluate(
     async (fixture) => (await import(fixture)).compareHeatmapCounts(1_100_017), `/@fs${resolve('tests/browser/scatterGpuCounts.browser.ts')}`,
   );
-  expect(result).toEqual({ checked: 14, errors: [], wrong: [] });
+  expect(result).toEqual({ checked: 18, errors: [], wrong: [] });
 });
 
 test('the graphics card leaves out only rows that are alone at their place', async ({ page }) => {

@@ -253,6 +253,15 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     }
   });
 
+  test(`${renderer} draws the bars that a listener changed during the upload`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const drawn = await page.evaluate(async ({ fixture, renderer }) => (
+      await import(fixture)
+    ).redrawDuringUpload(renderer), { fixture, renderer });
+    expect(drawn).toHaveLength(2);
+    expect(drawn[1]).toBe(drawn[0]);
+  });
+
   test(`${renderer} distinguishes external histogram bars from computed bins`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     const result = await page.evaluate(async ({ fixture, renderer }) => (

@@ -1,4 +1,4 @@
-import { createRowPainter, type RowKernel, type RowPaint, type RowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, type RowKernel, type RowPaint, type RowPainting } from '../../plot-engine/core/rowKernels.js';
 import { getPaintedRows, getStylePaints } from './styles.js';
 import type { ClientDataViewEvaluation } from './types.js';
 
@@ -53,23 +53,7 @@ export function composeClientRowColors(
   return output;
 }
 
-/**
- * Writes the same colors a block at a time, so that a chart does not need an
- * array for all rows. Null when only `composeClientRowColors` can tell them.
- */
-export function createClientRowPainter(
-  evaluation: ClientDataViewEvaluation,
-  preserve: boolean,
-  sourceColor: ArrayLike<number> | undefined,
-  packed: boolean,
-  fallback: readonly number[],
-  sourceOpacity?: Float32Array,
-): RowPainter | null {
-  const painting = createClientRowPainting(evaluation, preserve, sourceColor, packed, fallback, sourceOpacity);
-  return painting && createRowPainter(painting);
-}
-
-/** Describes the same colors, for charts with kernels of their own. */
+/** Describes the same colors. Null when only `composeClientRowColors` can tell them. */
 export function createClientRowPainting(
   evaluation: ClientDataViewEvaluation,
   preserve: boolean,

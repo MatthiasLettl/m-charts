@@ -175,25 +175,64 @@ export async function comparePaintedStyles(renderer: 'webgl2' | 'webgpu', rows: 
   return { errors: painter.errors, results };
 }
 
-/** Changes styles while a heat map or bubbles are shown, and compares the points after that with those of a new chart. Returns how many pixels differ, and how many colors there are. */
-export async function compareModeChanges(renderer: 'webgl2' | 'webgpu', rows: number) {
+const UNIT = { max: 1, min: 0 };
+const WHOLE = { x: UNIT, yByPlot: { y: UNIT } };
+type View = ReturnType<typeof createScatterClientDataView>;
+interface PictureComparison { colors: number; largestStep: number }
+
+/** Charts of the same rows, side by side. */
+function createCharts(renderer: 'webgl2' | 'webgpu', rows: number) {
   const x = Float32Array.from({ length: rows }, (_, row) => row * 0.754_877 % 1);
-  const y = Float32Array.from({ length: rows }, (_, row) => row * 0.569_840 % 1);
+  // Dense below, and so few above that each point shows.
+  const y = Float32Array.from({ length: rows }, (_, row) => {
+    const value = row * 0.569_840 % 1;
+    return value < 0.999 ? value * 0.6 : (value - 0.999) * 1_000;
+  });
   const columns = { ids: [], x, y: { y } };
-  const createView = () => createScatterClientDataView({ columns, fields: { x: { kind: 'numeric', values: x }, y: { kind: 'numeric', values: y } } });
-  const createStyle = (color: string): ClientStyleRule => ({ channels: { color: ramp('x', [0, 1], ['#000000', color]), opacity: ramp('y', [0, 1], [0.2, 1]), size: ramp('y', [0, 1], [2, 8]) }, id: 'all' });
-  const unit = { max: 1, min: 0 };
-  const createChart = (place: number, view: ReturnType<typeof createView>, visualizationMode: 'bubble' | 'heatmap' | 'points') => {
-    const host = document.createElement('div');
-    Object.assign(host.style, { height: '400px', left: `${place * 400}px`, position: 'absolute', top: '0', width: '400px' });
-    document.querySelector('#host')!.append(host);
-    return createScatterPlot(host, {
-      axisMode: 'xy', clientView: { view }, columns, mode: 'select', renderer, spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
-      viewport: { x: unit, yByPlot: { y: unit } }, visualizationMode,
-    });
+  return {
+    columns,
+    createChart(place: number, view: View | null, visualizationMode: 'bubble' | 'heatmap' | 'points', shown: Parameters<typeof createScatterPlot>[1]['columns'] = columns) {
+      const host = document.createElement('div');
+      Object.assign(host.style, { height: '400px', left: `${place * 400}px`, position: 'absolute', top: '0', width: '400px' });
+      document.querySelector('#host')!.append(host);
+      return createScatterPlot(host, {
+        axisMode: 'xy', columns: shown, mode: 'select', renderer, spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
+        viewport: WHOLE, visualizationMode, ...(view && { clientView: { view } }),
+      });
+    },
+    createView: () => createScatterClientDataView({ columns, fields: { x: { kind: 'numeric', values: x }, y: { kind: 'numeric', values: y } } }),
   };
-  const settle = () => new Promise<void>((done) => { setTimeout(done, 700); });
-  const result: Record<string, { colors: number; different: number }> = {};
+}
+
+const createStyle = (color: string): ClientStyleRule => ({ channels: { color: ramp('x', [0, 1], ['#000000', color]), opacity: ramp('y', [0, 1], [0.2, 1]), size: ramp('y', [0, 1], [2, 8]) }, id: 'all' });
+const settle = () => new Promise<void>((done) => { setTimeout(done, 700); });
+
+function removeChart(chart: { dispose(): void; readonly hostElement: HTMLElement }): void {
+  chart.dispose();
+  chart.hostElement.remove();
+}
+
+async function readPicture() {
+  const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${await window.takePicture()}`)).blob());
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true })!;
+  context.drawImage(bitmap, 0, 0);
+  return context;
+}
+
+/** By how many steps of a color the charts differ at most, and how many colors there are. */
+async function comparePictures(): Promise<PictureComparison> {
+  const context = await readPicture();
+  const [left, right] = [0, 400].map((start) => context.getImageData(start, 0, 400, 400).data) as [Uint8ClampedArray, Uint8ClampedArray];
+  return {
+    colors: new Set(new Uint32Array(right.buffer)).size,
+    largestStep: left.reduce((largest, value, index) => Math.max(largest, Math.abs(value - right[index]!)), 0),
+  };
+}
+
+/** Changes styles while a heat map or bubbles are shown, and compares the points after that with those of a new chart. */
+export async function compareModeChanges(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const { columns, createChart, createView } = createCharts(renderer, rows);
+  const result: Record<string, PictureComparison> = {};
   const [changedView, newView] = [createView(), createView()];
   const changed = await createChart(0, changedView, 'heatmap');
   for (const [mode, color] of [['heatmap', '#ff4020'], ['bubble', '#20ff40'], ['points', '#4020ff']] as const) {
@@ -204,15 +243,209 @@ export async function compareModeChanges(renderer: 'webgl2' | 'webgpu', rows: nu
     changed.update({ visualizationMode: 'points' });
     const like = await createChart(1, newView, 'points');
     await settle();
-    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${await window.takePicture()}`)).blob());
-    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
-    context.drawImage(bitmap, 0, 0);
-    const [left, right] = [0, 400].map((start) => new Uint32Array(context.getImageData(start, 0, 400, 400).data.buffer)) as [Uint32Array, Uint32Array];
-    result[mode] = { colors: new Set(right).size, different: left.reduce((count, pixel, index) => count + Number(pixel !== right[index]), 0) };
-    like.dispose();
-    like.hostElement.remove();
+    result[mode] = await comparePictures();
+    removeChart(like);
   }
-  changed.dispose();
-  changed.hostElement.remove();
+  removeChart(changed);
+
+  const own = {
+    ...columns, color: Uint32Array.from({ length: rows }, (_, row) => (row * 7 % 0x100_0000) * 256 + 255), colorFormat: 'rgba32' as const,
+    size: Float32Array.from({ length: rows }, (_, row) => 2 + row % 7),
+  };
+  for (const mode of ['heatmap', 'bubble'] as const) {
+    const charts = [await createChart(0, null, mode, own), await createChart(1, null, 'points', own)];
+    await settle();
+    charts[0]!.update({ visualizationMode: 'points' });
+    await settle();
+    result[`own columns after a ${mode}`] = await comparePictures();
+    charts.forEach(removeChart);
+  }
   return result;
+}
+
+/** Changes a chart while its rows are still on their way to the graphics card, and compares it with one that was ready before. */
+export async function compareEarlyChanges(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const { columns, createChart, createView } = createCharts(renderer, rows);
+  type Chart = Awaited<ReturnType<typeof createChart>>;
+  const near = { x: { max: 0.62, min: 0.5 }, yByPlot: { y: { max: 0.31, min: 0.2 } } };
+  const zoom = (chart: Chart) => { chart.commands.setViewport(near); };
+  const select = (chart: Chart) => { chart.commands.selectRectangle({ bounds: { x: { max: 0.58, min: 0.52 }, y: { max: 0.28, min: 0.22 }, yKey: 'y' }, plotId: 'y' }); };
+  const filter = (view: View) => { view.addFilter({ id: 'low', predicate: { field: 'y', op: 'lt', value: 0.28 } }); };
+  const style = (view: View) => { view.addStyle(createStyle('#ff4020')); };
+  const getFrame = () => new Promise((done) => { requestAnimationFrame(done); });
+  const result: Record<string, PictureComparison> = {};
+  /** Compares with a chart that shows another part before, so that nothing is left of its first picture. */
+  const compare = async (name: string, early: Chart, view: View | null, change: (chart: Chart) => void) => {
+    const late = await createChart(1, view, 'points');
+    await settle();
+    zoom(late);
+    await settle();
+    late.commands.setViewport(WHOLE);
+    change(late);
+    await settle();
+    result[name] = await comparePictures();
+    removeChart(early);
+    removeChart(late);
+  };
+
+  // Goes from some of the rows to all of them.
+  await compare('rows', await createChart(0, createView(), 'points'), createView(), () => {});
+
+  const [earlyView, lateView] = [createView(), createView()];
+  const start = createChart(0, earlyView, 'points');
+  style(earlyView);
+  await getFrame();
+  filter(earlyView);
+  await compare('view', await start, lateView, () => {
+    style(lateView);
+    filter(lateView);
+  });
+
+  const early = await createChart(0, null, 'points', { ...columns, x: columns.y.y, y: { y: columns.x } });
+  await settle();
+  early.update({ columns });
+  zoom(early);
+  await getFrame();
+  select(early);
+  await compare('chart', early, null, (late) => {
+    zoom(late);
+    select(late);
+  });
+  return result;
+}
+
+/** Passes the same arrays with other values, of which some are where they were, and compares the chart with a new one. */
+export async function compareRefilledColumns(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const { createChart } = createCharts(renderer, 1);
+  const create = (seed: number) => ({
+    color: Uint32Array.from({ length: rows }, (_, row) => (row * seed % 0x100_0000) * 256 + 255), colorFormat: 'rgba32' as const, ids: [],
+    opacity: Float32Array.from({ length: rows }, (_, row) => 0.5 + row * seed % 50 / 100), rotation: Float32Array.from({ length: rows }, (_, row) => row * seed % 6),
+    shape: Uint8Array.from({ length: rows }, (_, row) => row * seed % 5), size: Float32Array.from({ length: rows }, (_, row) => 2 + row * seed % 7),
+    x: Float32Array.from({ length: rows }, (_, row) => row * seed * 0.754_877 % 1), y: { y: Float32Array.from({ length: rows }, (_, row) => row * seed * 0.569_840 % 1) },
+  });
+  const [columns, next] = [create(1), create(7)];
+  const changed = await createChart(0, null, 'points', columns);
+  await settle();
+  const result: Record<string, PictureComparison> = {};
+  for (const [name, change] of Object.entries({
+    color: () => columns.color.set(next.color), 'color of the last rows': () => columns.color.fill(0xff00_00ff, rows * 0.9), opacity: () => columns.opacity.set(next.opacity),
+    'position of a few rows': () => columns.x.fill(0.5, 100, 200), positions: () => { columns.x.set(next.x); columns.y.y.set(next.y.y); }, size: () => columns.size.set(next.size),
+  })) {
+    change();
+    changed.update({ columns: { ...columns } });
+    const like = await createChart(1, null, 'points', { ...columns });
+    await settle();
+    result[name] = await comparePictures();
+    removeChart(like);
+  }
+  removeChart(changed);
+  return result;
+}
+
+/** Passes rows that the graphics card has no memory for, and then others. Returns what the chart reports. */
+export async function updateWithoutMemory(rows: number) {
+  const { columns, createChart } = createCharts('webgpu', rows);
+  const chart = await createChart(0, null, 'points');
+  await settle();
+  const states: string[] = [];
+  chart.on('renderstate', ({ message, state }) => { states.push(message ?? state); });
+  const { createBuffer } = GPUDevice.prototype;
+  GPUDevice.prototype.createBuffer = () => { throw new RangeError('No memory left.'); };
+  chart.update({ columns: { ...columns } });
+  await settle();
+  GPUDevice.prototype.createBuffer = createBuffer;
+  chart.update({ columns: { ...columns, x: columns.y.y, y: { y: columns.x } } });
+  const like = await createChart(1, null, 'points', { ...columns, x: columns.y.y, y: { y: columns.x } });
+  await settle();
+  const picture = await comparePictures();
+  removeChart(chart);
+  removeChart(like);
+  return { ...picture, states };
+}
+
+/** Compares charts of whole numbers with a sign with charts of the same numbers as floats. */
+export async function compareSignedColumns(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const { createChart } = createCharts(renderer, 1);
+  const result: Record<string, PictureComparison> = {};
+  for (const [Type, limit] of [[Int8Array, 100], [Int16Array, 30_000]] as const) {
+    const create = (Column: Float32ArrayConstructor | Int8ArrayConstructor | Int16ArrayConstructor) => {
+      const fill = (step: number) => new Column(Array.from({ length: rows }, (_, row) => Math.trunc((row * step % 1 * 2 - 1) * limit)));
+      return { ids: [], x: fill(0.754_877), y: { y: fill(0.569_840) } };
+    };
+    const half = { max: limit / 2, min: -limit / 2 };
+    const charts = [await createChart(0, null, 'points', create(Type)), await createChart(1, null, 'points', create(Float32Array))];
+    for (const [name, change] of [
+      ['points', (chart) => { chart.commands.setViewport({ x: { max: limit, min: -limit }, yByPlot: { y: { max: limit, min: -limit } } }); }],
+      ['selection', (chart) => { chart.commands.selectRectangle({ bounds: { x: half, y: half, yKey: 'y' }, plotId: 'y' }); }],
+      ['heatmap', (chart) => { chart.update({ visualizationMode: 'heatmap' }); }], ['bubble', (chart) => { chart.update({ visualizationMode: 'bubble' }); }],
+    ] as const satisfies readonly (readonly [string, (chart: Awaited<ReturnType<typeof createChart>>) => void])[]) {
+      charts.forEach(change);
+      await settle();
+      result[`${Type.name} ${name}`] = await comparePictures();
+    }
+    charts.forEach(removeChart);
+  }
+  return result;
+}
+
+/** Rows from the one on top to the one below all others. Blocks of rows that are far apart come first, then those in the middle between them. */
+function* listFromTop(rows: number, blockRows: number, distance: number): Generator<number, void> {
+  function* list(offset: number, step: number) {
+    for (let block = Math.floor((Math.ceil(rows / blockRows) - 1 - offset) / step) * step + offset; block >= 0; block -= step) {
+      for (let row = Math.min(rows, (block + 1) * blockRows) - 1; row >= block * blockRows; row -= 1) yield row;
+    }
+  }
+  yield* list(0, distance);
+  for (let step = distance; step > 1; step /= 2) yield* list(step / 2, step);
+}
+
+/**
+ * Draws enough opaque marks that covered ones are left out, each with a color of its own, up to very large ones.
+ * Counts the pixels that do not show the row on top that a plain loop finds there.
+ */
+export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: number, isSorted: boolean): Promise<Record<string, number>> {
+  const { createChart } = createCharts(renderer, 1);
+  const different: Record<string, number> = {};
+  for (const largest of [1, 4, 9, 20, 45, 90, 190]) {
+    const columns = {
+      color: Uint32Array.from({ length: rows }, (_, row) => (row + 1) * 256 + 255),
+      colorFormat: 'rgba32' as const, ids: [],
+      // Most marks are small. One covers the pixels up to its size from its center, whose edges are never on one.
+      shape: new Uint8Array(rows).fill(1),
+      size: Float32Array.from({ length: rows }, (_, row) => 1 + Math.floor((row * 0.438_579 % 1) ** 6 * largest)),
+      x: new Float32Array(rows), y: { y: new Float32Array(rows) },
+    };
+    const probe = await createChart(0, null, 'points', columns);
+    const { heightCssPx, widthCssPx, xCssPx, yCssPx } = probe.commands.getLayout().plotRects[0]!;
+    removeChart(probe);
+    const left = Uint16Array.from({ length: rows }, (_, row) => (isSorted ? row / rows : row * 0.754_877 % 1) * widthCssPx);
+    const top = Uint16Array.from({ length: rows }, (_, row) => row * 0.569_840 % 1 * heightCssPx);
+    for (let row = 0; row < rows; row += 1) {
+      columns.x[row] = (left[row]! + 0.25) / widthCssPx;
+      columns.y.y[row] = 1 - (top[row]! + 0.25) / heightCssPx;
+    }
+    const chart = await createChart(0, null, 'points', columns);
+    await settle();
+    const context = await readPicture();
+    removeChart(chart);
+    const shown = new DataView(context.getImageData(xCssPx, yCssPx, widthCssPx, heightCssPx).data.buffer);
+    const expected = new Uint32Array(widthCssPx * heightCssPx);
+    let open = expected.length;
+    // Sorted rows are mixed, in words where shaders can read them.
+    const order = !isSorted ? listFromTop(rows, 1, 1) : renderer === 'webgl2' ? listFromTop(rows, 1, 32) : listFromTop(rows, 32, 2 ** Math.floor(Math.log2(rows / 65_536)));
+    for (const row of order) {
+      if (open === 0) break;
+      const size = columns.size[row]!;
+      for (let y = Math.max(0, top[row]! - size); y < Math.min(heightCssPx, top[row]! + size); y += 1) {
+        for (let x = Math.max(0, left[row]! - size); x < Math.min(widthCssPx, left[row]! + size); x += 1) {
+          if (expected[y * widthCssPx + x] !== 0) continue;
+          expected[y * widthCssPx + x] = columns.color[row]!;
+          open -= 1;
+        }
+      }
+    }
+    if (open > expected.length / 100) throw new Error(`${open} pixels show nothing.`);
+    different[`up to ${largest}`] = expected.filter((color, pixel) => color !== 0 && color !== shown.getUint32(pixel * 4)).length;
+  }
+  return different;
 }

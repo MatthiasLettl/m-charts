@@ -294,6 +294,11 @@ export function createXyEngine<
     const generation = ++rendererGeneration;
     const isCurrentGeneration = () => !disposed && generation === rendererGeneration;
     backend.assertAvailable?.(optionsState);
+    // A canvas that gets its size later waits for everything that the renderer has given to the GPU by then.
+    const { height, width } = getHostLayoutRect();
+    const pixelRatio = globalThis.devicePixelRatio || 1;
+    if (canvas.width !== Math.floor(width * pixelRatio)) canvas.width = Math.floor(width * pixelRatio);
+    if (canvas.height !== Math.floor(height * pixelRatio)) canvas.height = Math.floor(height * pixelRatio);
     renderer = backend.createRenderer(buildRendererOptions(), optionsState, {
       onContextLost(detail) {
         if (!isCurrentGeneration()) return;
@@ -1665,9 +1670,10 @@ export function createXyEngine<
       const { x } = optionsState.columns;
       if (measuredX === x) return;
       measuredX = x;
-      void runInSlices(findXyDomainX(optionsState.columns), () => !disposed && xDomain === null && optionsState.columns.x === x).then((found) => {
+      const isCurrent = () => !disposed && xDomain === null && optionsState.columns.x === x;
+      void runInSlices(findXyDomainX(optionsState.columns), isCurrent).then((found) => {
         if (measuredX === x) measuredX = null;
-        if (found === null) return;
+        if (found === null || !isCurrent()) return;
         xDomain = found;
         refreshNavigatorOverlay();
       });
