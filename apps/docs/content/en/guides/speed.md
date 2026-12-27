@@ -52,8 +52,8 @@ acceleration when available" is off.
   `Uint16Array` or `Int16Array` for small whole numbers. They take less memory, also on the graphics card
   with WebGPU, and filters and counts read them faster. A browser gives one array 2 to 4 GB at most, so a
   billion rows need columns of one or two bytes.
-- **Pass what you know.** `dataDomain` in scatter plots and lines and `domain` in histograms
-  each save a scan over all rows.
+- **Pass what you know.** `dataDomain` in scatter plots and lines and `domain` for the bars of a table
+  save a scan over all rows. With `domain`, the first bars of a histogram do not wait for one.
 - **Prepare in a worker,** so that the page stays usable while loading. See
   [Large files](/guides/loading-data/#large-files).
 

@@ -1,7 +1,7 @@
 ---
 title: Histogramme und Balken
 description: Zähle Millionen Werte in Balken, wähle Balken aus, um ihre Zeilen zu bekommen, oder zeig Balken, die du selbst gezählt hast.
-source: a772bd5ff84e
+source: ef6b82f9da0c
 ---
 
 `createHistogramPlot` zählt deine Zeilen in Balken. Es zählt neu, sobald jemand zoomt oder die
@@ -24,7 +24,7 @@ gezählt werden kann, und ein **Teildiagramm** zeigt einen davon:
 
 Ein Parameter ist `numeric`, `categorical`, `boolean` oder `datetime-ns`. Kategorien kommen als
 Zahlen, und `categories` benennt sie, wie im Beispiel oben. Kennst du den Wertebereich einer Spalte,
-übergib ihn als `domain`. Das spart einen Durchlauf.
+übergib ihn als `domain`. Dann warten die ersten Balken nicht auf einen Durchlauf.
 
 Für neue Daten übergibst du ein neues `columns`-Objekt:
 

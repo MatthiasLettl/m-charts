@@ -99,11 +99,12 @@ function connect(resolve?: PlotLinkResolution, previewRowLimit?: number) {
   assert.deepEqual([a.rows, b.rows, c.rows], [[2, 3, 4], [1, 2, 3, 39], [2, 3]]);
   assert.deepEqual([...link.getSelection('a')!], [1, 2, 3, 39], 'a hidden row stays selected');
   assert.deepEqual([link.getCount('a'), link.getCount('b'), link.getCount()], [3, 4, 2]);
+  assert.deepEqual([link.hasSelection('b'), link.hasSelection('c')], [true, false]);
   b.listener.commit(gesture([39], 'append'));
   assert.deepEqual(c.rows, [2, 3, 39]);
   // An empty gesture removes the selection.
   b.listener.commit(gesture([]));
-  assert.equal(link.getSelection('b'), null);
+  assert.deepEqual([link.getSelection('b'), link.hasSelection('b')], [null, false]);
   assert.deepEqual([a.rows, c.rows], [all, [1, 2, 3, 39]]);
   assert.deepEqual(changes, ['a', 'b', 'b', 'b']);
   link.clear();
