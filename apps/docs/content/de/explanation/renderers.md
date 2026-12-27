@@ -1,7 +1,7 @@
 ---
 title: WebGPU und WebGL2
 description: Auf welchem Weg ein Diagramm zeichnet, wie es sich entscheidet, und wann du selbst entscheiden solltest.
-source: e3c028248189
+source: 0c171bf91bba
 ---
 
 Browser bieten zwei Wege zur Grafikkarte.
@@ -45,8 +45,9 @@ Eine Tabelle zeichnet Text auf ein normales Canvas. Sie braucht keines von beide
 | Rechtecke und Lassos im Hintergrund | Auf der Grafikkarte, bei Streudiagrammen ab 100.000 Zeilen | In kleinen Schritten auf dem Prozessor |
 
 Alle Diagramme sehen mit beiden gleich aus. Geglättete Kanten können minimal abweichen, ebenso Farben aus einer Regel,
-und zwar um eine von 256 Stufen. Bei mehr als einer Million Zeilen, die nach X sortiert sind, kann ein anderer Punkt
-[obenauf liegen](/guides/scatter/#was-dich-bei-vielen-punkten-erwartet).
+und zwar um eine von 256 Stufen. Bei mehr als einer Million Zeilen, die nach X sortiert sind und eigene Farben
+haben, sind die Punkte [ganz oben](/guides/scatter/#was-dich-bei-vielen-punkten-erwartet) dieselben, aber dazwischen
+können andere durchscheinen.
 
 ## Wer zählt
 

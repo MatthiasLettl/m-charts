@@ -183,10 +183,12 @@ To zoom with the wheel instead, [change the gesture](GESTURES.md#gestures).
 
 - Every point in view shows, in both renderers and however many rows there are.
 - Later rows lie on top of earlier ones. There is one exception: if more than a million
-  visible rows are sorted by X and have their own colors, a fixed mixed order takes
-  its place. Otherwise the points on the right would cover those on the left. WebGPU and WebGL2 mix differently.
+  rows are sorted by X and have their own colors, a fixed mixed order takes
+  its place. Otherwise the points on the right would cover those on the left.
 - While many new rows are on their way to the graphics card, you see an even sample of them. The exact picture
   follows a moment later.
+- While a slider changes the size, the opacity or a filter faster than the plot can draw, you see some of the pictures on
+  the way. The last one is always exact.
 - Selections and counts always cover all rows.
 - While the view moves, a plot with many points moves the last image until the next one is
   complete. This goes for gestures and for your own animations.
