@@ -45,7 +45,13 @@ test('a table with compact columns shows, filters and selects its rows', async (
   await accepted.click();
   await expect(accepted).toHaveAttribute('aria-pressed', 'false');
 
-  await expect(page.getByTestId('formula-limit')).toContainText('100,000,000 rows');
+  await page.getByTestId('formula-everything').click();
+  const shown = page.getByTestId('formula-rows');
+  await expect(shown).toHaveText(/^\d{1,2},\d{3},\d{3} of 101,000,000 rows$/u, { timeout: 20_000 });
+  const mixed = await canvas.screenshot();
+  await page.getByTestId('formula-slider-b').fill('0.9');
+  await expect.poll(async () => (await canvas.screenshot()).equals(mixed)).toBe(false);
+  await expect(page.getByRole('alert')).toHaveCount(0);
 
   // Small tables have all their columns and their panels again.
   await sizes(page).getByRole('button', { exact: true, name: '1M' }).click();
@@ -62,6 +68,56 @@ for (const search of ['&renderer=webgl2', '&tables=multi', '&webgpuData=stream-l
     await expect(sizes(page).getByRole('button')).toHaveText(['1M', '10M', '25M', '100M']);
   });
 }
+
+test('formulas are only there with memory for the look of every row', async ({ page }) => {
+  await page.addInitScript(() => {
+    const { createBuffer, popErrorScope } = GPUDevice.prototype;
+    const full = new WeakSet<GPUDevice>();
+    GPUDevice.prototype.createBuffer = function (descriptor) {
+      // Four bytes for each of 250 million rows.
+      if (descriptor.size >= 1e9) full.add(this);
+      return createBuffer.call(this, descriptor);
+    };
+    GPUDevice.prototype.popErrorScope = async function () {
+      const error = await popErrorScope.call(this);
+      return full.has(this) ? new GPUOutOfMemoryError('No memory left.') : error;
+    };
+  });
+  await open(page, '&formulas=1');
+  await isReady(page, ROWS);
+  await expect(page.getByTestId('formula-limit')).toContainText('Formulas work with up to 100,000,000 rows.');
+  await expect(page.getByTestId('formula-panel')).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('a look that needs too much memory leaves the last picture with a message', async ({ page }) => {
+  await page.addInitScript(() => {
+    const { createBuffer, popErrorScope } = GPUDevice.prototype;
+    let label: string | undefined;
+    GPUDevice.prototype.createBuffer = function (descriptor) {
+      ({ label } = descriptor);
+      return createBuffer.call(this, descriptor);
+    };
+    GPUDevice.prototype.popErrorScope = async function () {
+      const isFull = 'isFull' in window && label === 'm-scatter-webgpu/colors';
+      const error = await popErrorScope.call(this);
+      return isFull ? new GPUOutOfMemoryError('No memory left.') : error;
+    };
+  });
+  await open(page, '&formulas=1');
+  await expect(page.getByTestId('formula-rows')).toHaveText(/^\d{1,2},\d{3},\d{3} of/u, { timeout: 30_000 });
+  await expect(page.locator('[data-render-state="ready"]')).toHaveCount(1);
+  const slider = page.getByTestId('formula-slider-b');
+  const message = page.getByTestId('scatter-fast-render-error');
+  await page.evaluate(() => { Object.assign(window, { isFull: true }); });
+  await slider.fill('0.9');
+  await expect(message).toHaveText('The memory of the graphics card is not enough for this chart.');
+  // Nothing covers it.
+  await message.click({ trial: true });
+  await page.evaluate(() => { delete (window as { isFull?: boolean }).isFull; });
+  await slider.fill('0.5');
+  await expect(message).toHaveCount(0);
+});
 
 for (const [place, breakMemory] of [
   ['graphics card', () => {
