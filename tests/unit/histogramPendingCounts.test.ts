@@ -104,6 +104,45 @@ for (const usesKernels of [true, false]) {
   provider.dispose();
 }
 
+// Many colors: the bars that a moving view shows as a whole have their counts, and those at its edges wait until it rests.
+{
+  const provider = new AutoHistogramAggregationProvider();
+  const colorful: HistogramColumns = { ...columns, color: Uint32Array.from({ length: rowCount }, (_, row) => (Math.imul(row % 50_000, 6113) << 8 | 0xff) >>> 0), colorFormat: 'rgba32' };
+  const binSizes = [{ binSize: 5, mode: 'continuous' as const, parameterKey: 'v', subplotId: 'v' }];
+  const move = (min: number) => zoom({ max: min + 41, min }, { binSizes });
+  const summarize = (bins: ReturnType<typeof readBins>) => bins.map(({ descriptor, stack, totalCount }) => [descriptor.min, totalCount, stack.length, stack[0], stack.at(-1)]);
+  for (const min of [10, 11]) assert.equal(await getPendingCounts(provider.build(colorful, move(min)))!.wait(() => true), true);
+  let current = 0;
+  const steps = await Promise.all([12, 13, 14, 18].map(async (min, step) => {
+    // One step for each frame.
+    await new Promise((resolve) => { setTimeout(resolve, step * 15); });
+    current = step;
+    const pending = getPendingCounts(provider.build(colorful, move(min)))!;
+    const { bins } = pending.estimate.subplots[0]!;
+    const isCounted = await pending.wait(() => current === step);
+    return { bins, isCounted, min };
+  }));
+  assert.deepEqual(steps.map(({ isCounted }) => isCounted), [false, false, false, true]);
+  for (const { bins, min } of steps) {
+    const expected = buildPlain(colorful, move(min));
+    assert.deepEqual(bins.slice(1, -1).map(({ totalCount }) => totalCount), expected.slice(1, -1).map(({ totalCount }) => totalCount), 'whole bars are no estimate');
+    for (const [bin, plain] of [[bins[0]!, expected[0]!], [bins.at(-1)!, expected.at(-1)!]] as const) {
+      assert.ok(Math.abs(bin.totalCount - plain.totalCount) < Math.max(plain.totalCount * 0.2, 1000), `${min}: ${bin.totalCount} instead of ${plain.totalCount}`);
+      assert.equal(bin.stack.at(-1)!.endCount, bin.totalCount);
+    }
+  }
+  assert.deepEqual(summarize(readBins(provider.build(colorful, move(18)))), summarize(buildPlain(colorful, move(18))));
+
+  // Who only wants counts leaves the bars of the chart alone, and uses them if they are the same.
+  const counts = provider.build(colorful, { needsOnlyCounts: true, plotSpec });
+  assert.deepEqual(counts.subplots[0]!.bins.map(({ totalCount }) => totalCount), buildPlain(columns, { plotSpec }).map(({ totalCount }) => totalCount));
+  assert.ok(counts.subplots[0]!.bins.every(({ stack }) => stack.length === 0));
+  const shown = provider.build(colorful, move(18));
+  assert.ok(!isPending(shown));
+  assert.ok(provider.build(colorful, { ...move(18), needsOnlyCounts: true }).subplots[0] === shown.subplots[0]);
+  provider.dispose();
+}
+
 // Another place can count, and the processor does it when that fails.
 const answers = ['counts', 'nothing', 'error'];
 const asked: string[] = [];

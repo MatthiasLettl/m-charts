@@ -8,6 +8,8 @@ export type RowWork<T> = Generator<Promise<void> | void, T, void>;
 export const ROWS_PER_STEP = 1 << 16;
 /** Leaves time for a picture within a frame of a fast screen. */
 const SLICE_MS = 5;
+/** The part of a frame that quiet work can have. */
+const QUIET_SHARE = 1 / 3;
 /** Hidden pages have no frames. */
 const MAX_FRAME_MS = 100;
 
@@ -29,10 +31,11 @@ export function runNow<T>(work: RowWork<T>): T {
  * Null as soon as `isCurrent` is false. Quiet work runs once per frame, as some
  * browsers would otherwise skip frames for it. Nobody waits for its end.
  */
-export async function runInSlices<T>(work: RowWork<T>, isCurrent: () => boolean, isQuiet = false): Promise<T | null> {
+export async function runInSlices<T>(work: RowWork<T>, isCurrent: () => boolean, checkQuiet: boolean | (() => boolean) = false): Promise<T | null> {
   const yieldToFrame = createFramePace();
   for (;;) {
-    const deadline = performance.now() + SLICE_MS;
+    const isQuiet = typeof checkQuiet === 'function' ? checkQuiet() : checkQuiet;
+    const deadline = performance.now() + (isQuiet ? Math.min(SLICE_MS, frameMs * QUIET_SHARE) : SLICE_MS);
     do {
       const step = work.next();
       if (step.done) return step.value;
@@ -44,6 +47,7 @@ export async function runInSlices<T>(work: RowWork<T>, isCurrent: () => boolean,
 }
 
 function nextFrame(): Promise<void> {
+  if (typeof requestAnimationFrame !== 'function') return Promise.resolve();
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, MAX_FRAME_MS);
     requestAnimationFrame(() => {

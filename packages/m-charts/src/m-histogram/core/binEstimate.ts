@@ -37,7 +37,7 @@ export function estimateBins({ binCount, describe, visible }: NewBins, known: re
       totalCount += bin.totalCount * share;
     });
     const stack = colors.size === 0 ? undefined : BinStack.fromCounts(colors);
-    return createStackedBin({ descriptor, selectedCount, totalCount: stack?.getEnd(stack.length - 1) ?? totalCount }, stack);
+    return createStackedBin({ descriptor, selectedCount, totalCount: stack?.rowCount ?? totalCount }, stack);
   });
 }
 

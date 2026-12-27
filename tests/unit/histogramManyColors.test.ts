@@ -82,13 +82,15 @@ const spec: HistogramPlotSpec = {
 };
 const layout = createHistogramLayout(spec, { heightCssPx: 160, widthCssPx: 150 });
 for (const opacity of [0xff, 0x80]) {
-  const aggregation = buildHistogramAggregation({
+  const build = () => buildHistogramAggregation({
     color: Uint32Array.from({ length: rowCount }, () => (Math.floor(random() * 2 ** 24) << 8 | opacity) >>> 0), ids: { length: rowCount } as readonly string[],
     // Some bars are lower than a pixel.
     valuesByParameter: { x: Float64Array.from({ length: rowCount }, (_, row) => row < 70 ? 9.5 : random() * random() * 7) },
   }, {
     binSizes: [{ binSize: 1, mode: 'continuous', parameterKey: 'x', subplotId: 'x' }], plotSpec: spec, selectedSourceIndices: Uint32Array.from({ length: 900 }, (_, index) => index),
   });
+  const start = seed;
+  const aggregation = build();
   const { bins } = aggregation.subplots[0]!;
   assert.ok(bins[0]!.stack.length > 10_000, 'the bar has thousands of colors');
   assert.deepEqual(bins.map(({ stack }) => stack.at(-1)?.endCount ?? 0), bins.map(({ totalCount }) => totalCount));
@@ -107,6 +109,13 @@ for (const opacity of [0xff, 0x80]) {
       for (const key of ['selectedBinCount', 'selectedSourceCount', 'stackSegmentCount', 'visibleBinCount', 'overlayInstanceCount'] as const) assert.equal(visible.metrics[key], all.metrics[key], `${text}: ${key}`);
       assert.ok(visible.metrics.instanceCount < 6000, 'only as many rectangles as pixels');
     }
+  }
+  // Bars that move to the side or get wider look the same as new ones.
+  for (const range of [{ max: 9, min: 0.4 }, { max: 9.3, min: 0.7 }, { max: 400, min: 0 }, { max: 9, min: 0.4 }, { max: 5, min: 4.2 }]) {
+    const viewport = { subplotById: { x: { x: range, y: { max: 2000, min: 0 } } } };
+    const [moved, drawn] = [aggregation, (seed = start, build())].map((drawnBars) => buildHistogramRendererBuffers({ aggregation: drawnBars, devicePixelRatio: 2, layout, viewport }));
+    assert.deepEqual([moved!.metrics.instanceCount, moved!.metrics.separatorInstanceCount], [drawn!.metrics.instanceCount, drawn!.metrics.separatorInstanceCount]);
+    for (const key of Object.keys(drawn!) as (keyof typeof drawn)[]) assert.ok(JSON.stringify(moved![key]) === JSON.stringify(drawn![key]), `${JSON.stringify(range)}: ${String(key)}`);
   }
 }
 

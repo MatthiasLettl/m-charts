@@ -46,8 +46,15 @@ export interface CountMeans {
   readonly elsewhere?: CountElsewhere;
   /** Finishes with the last count that somebody waits for. */
   last?: Promise<unknown>;
+  /** When another part of the same rows came into view. */
+  movedAt?: number;
   isDisposed?: boolean;
 }
+
+/** A view that has not moved for so long probably stays. */
+const REST_MS = 40;
+/** The gesture may still go on. */
+const GESTURE_MS = 120;
 
 /** With so many rows, counting them takes a good part of a frame. */
 export const MIN_ROWS_TO_WAIT = 1 << 22;
@@ -101,6 +108,8 @@ export class BinCounting {
   constructor(
     private readonly work: RowWork<CountedBins>, private readonly means: CountMeans,
     private readonly countElsewhere: () => Promise<CountedBins | null>,
+    /** Counts that the next views need as well. The rest is only for this one. */
+    private readonly countShared: (() => RowWork<unknown>) | null = null,
   ) {}
 
   get isDone(): boolean {
@@ -123,18 +132,25 @@ export class BinCounting {
 
   /**
    * One count after the other, without those that nobody needs any more by
-   * then. One that has started is finished in any case: during a long gesture,
-   * the next estimates come from it. False when `isCurrent` is false in the end.
+   * then. During a long gesture, the next estimates come from what has started,
+   * so that is finished in any case. False when `isCurrent` is false in the end.
    */
   async wait(isCurrent: () => boolean): Promise<boolean> {
     this.startedAt ||= performance.now();
     const turn = (async () => {
       await this.means.last;
       if (this.isDone || !isCurrent()) return;
-      this.hasTurn = true;
+      const { countShared, means } = this;
+      this.hasTurn = countShared === null;
       const counted = await this.countElsewhere().catch(() => null);
-      if (counted) this.finish(counted);
-      else await runInSlices(this.count(), () => !this.means.isDisposed);
+      if (counted) return this.finish(counted);
+      const getRestMs = (restMs: number) => (means.movedAt ?? -Infinity) + restMs - performance.now();
+      const isMoving = () => getRestMs(GESTURE_MS) > 0;
+      if (countShared === null) return void await runInSlices(this.count(), () => !means.isDisposed, isMoving);
+      await runInSlices(countShared(), () => !means.isDisposed, isMoving);
+      const restMs = getRestMs(REST_MS);
+      if (restMs > 0 && isCurrent()) await new Promise((resolve) => { setTimeout(resolve, restMs); });
+      if (isCurrent()) await runInSlices(this.count(), () => isCurrent() && !means.isDisposed, isMoving);
     })();
     this.means.last = turn.catch(() => undefined);
     await turn;
@@ -251,12 +267,31 @@ export class BinRows {
       if (!this.isCounted(rows) && !this.followsStacks(request) && !(await this.countLater(request, rows))) return null;
       if (isMany(colors) && this.findStacks(colors, mask) === null && !(await this.stackLater(colors, mask))) return null;
       return runNow(this.sumRows(request, rows, runNow(this.findBins(request, rows))));
-    });
+    }, this.planShared(request));
     if (isMany(colors) && this.findStacks(colors, mask) === null) return counting;
     // Then there is nothing to count.
     const rows = this.isWholeAndCounted(request) ? null : findKnownRows(request);
     if (rows === null ? this.isWholeAndCounted(request) : this.isCounted(rows)) counting.read();
     return counting;
+  }
+
+  /** The whole bars of a view with many colors. Null when the bars at its edges take no longer. */
+  private planShared({ colors, mask }: BinRequest): (() => RowWork<unknown>) | null {
+    if (!isMany(colors) || this.findStacks(colors, mask) !== null) return null;
+    const shared = this.getShared(colors, mask);
+    const openCount = this.values.length - (this.findEarlierStacks(colors, mask)?.rowCount ?? 0);
+    if (shared === null || openCount < MIN_COLORED_ROWS_TO_WAIT) return null;
+    const { all } = shared;
+    return function* () { if (all.findStacks(colors, mask) === null) yield* all.stackAllRows(colors, mask); };
+  }
+
+  /** All rows of the bars that a view shows or cuts off, from the counts of other views. The newest rows can be missing. */
+  findWholeBars({ colors, marks, mask }: BinRequest): readonly BinStack[] | null {
+    if (!isMany(colors) || marks !== null) return null;
+    const all = this.getShared(colors, mask)?.all;
+    const stacks = all && (all.findStacks(colors, mask) ?? all.findEarlierStacks(colors, mask)?.stacks);
+    const { binCount, firstBin } = this.grid;
+    return stacks && stacks.length >= firstBin + binCount ? stacks.slice(firstBin, firstBin + binCount) : null;
   }
 
   /** Returns whether something else than the page has counted these rows. */
@@ -338,7 +373,7 @@ export class BinRows {
     if (isMany(colors) && this.followsStacks(request) && !this.isCounted(rows)) {
       const stacks = this.findStacks(colors, mask) ?? (yield* this.stackAllRows(colors, mask));
       return this.keep(request, rows, {
-        counts: Uint32Array.from(stacks, (stack) => stack.length > 0 ? stack.getEnd(stack.length - 1) : 0),
+        counts: Uint32Array.from(stacks, ({ rowCount }) => rowCount),
         dropped: 0, firstRows: new Uint32Array(0), firstValues: new Float64Array(0), marked: null,
       });
     }
