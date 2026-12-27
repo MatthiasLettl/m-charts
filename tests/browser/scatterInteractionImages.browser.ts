@@ -139,8 +139,10 @@ export async function dragScatter(mode: Mode, rows: number) {
   await nextFrame();
   await nextFrame();
   const zoomed = readPixels(gl);
+  frames.length = 0;
   plot.commands.setViewport(viewportAt(offset + 0.01, 0.52), 'wheel', 'commit');
-  await nextFrame();
+  // A GPU that is still busy gets the last picture in parts.
+  for (let step = 0; step < 120 && !frames.some((frame) => !frame.cached); step += 1) await nextFrame();
   // The counts of the new view follow in the background.
   if (mode === 'bubble' || mode === 'heatmap') await wait(300);
   await nextFrame();
