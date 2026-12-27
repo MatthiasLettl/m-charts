@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 
 import type { MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
-import { cullPoints, type PointView, type ShownPoints } from '../../packages/m-charts/src/m-map/core/pointCulling.ts';
+import { cullPoints, type PointView } from '../../packages/m-charts/src/m-map/core/pointCulling.ts';
 import { createPointView } from '../../packages/m-charts/src/m-map/core/pointImages.ts';
 import { MapScene, type MapFrame, type MapPointPart } from '../../packages/m-charts/src/m-map/core/scene.ts';
+import type { PointPairs, ShownPoints } from '../../packages/m-charts/src/m-map/core/shownPoints.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import type { MapColumns, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 
@@ -17,6 +18,12 @@ function random(): number {
 }
 
 /** From the back to the front, like the views. */
+function readFromBack({ count, writeFromBack }: PointPairs): Uint32Array {
+  const out = new Uint32Array(count * 2);
+  writeFromBack(0, count, out);
+  return out;
+}
+
 function cull(views: readonly PointView[], hasKernels = true): readonly (ShownPoints | null)[] {
   const work = cullPoints(views, Infinity, hasKernels);
   const { done, value } = work.next();
@@ -95,9 +102,9 @@ function check(
     const part = change({ ...drawn, runs: drawn.allRuns ?? drawn.runs });
     const view = createPointView(frame, part)!;
     const [shown, plain] = [true, false].map((hasKernels) => cull([view], hasKernels)[0]);
-    const length = shown!.count * 2;
     assert.equal(plain!.count, shown!.count, name);
-    assert.deepEqual([plain!.places.subarray(0, length), plain!.looks.subarray(0, length)], [shown!.places.subarray(0, length), shown!.looks.subarray(0, length)], name);
+    const [foundPlaces, foundLooks] = [readFromBack(shown!.places), readFromBack(shown!.looks)];
+    assert.deepEqual([readFromBack(plain!.places), readFromBack(plain!.looks)], [foundPlaces, foundLooks], name);
 
     const [all, found] = [new Painter(frame, part), new Painter(frame, part)];
     let total = 0;
@@ -113,9 +120,7 @@ function check(
         total += 1;
       }
     }
-    for (let index = 0; index < length; index += 2) {
-      found.add(shown!.places[index]!, shown!.places[index + 1]!, shown!.looks[index]!, shown!.looks[index + 1]!);
-    }
+    for (let at = foundPlaces.length - 2; at >= 0; at -= 2) found.add(foundPlaces[at]!, foundPlaces[at + 1]!, foundLooks[at]!, foundLooks[at + 1]!);
     // Less than half a step of a color.
     const most = all.image.reduce((max, value, index) => Math.max(max, Math.abs(value - found.image[index]!)), 0);
     assert.ok(most <= 0.5 / 255, `${name}: ${most * 255}`);
@@ -181,7 +186,8 @@ check('two copies of the world', {}, { ...styled, x: places.x.map((x) => (x < 0 
       shown.forEach((points, index) => {
         assert.ok(points !== null && points.count < 60_000, `${name}: ${points?.count}`);
         const painter = Object.assign(new Painter(frame, parts[index]!), { image: found });
-        for (let at = 0; at < points.count * 2; at += 2) painter.add(points.places[at]!, points.places[at + 1]!, points.looks[at]!, points.looks[at + 1]!);
+        const [places, looks] = [readFromBack(points.places), readFromBack(points.looks)];
+        for (let at = places.length - 2; at >= 0; at -= 2) painter.add(places[at]!, places[at + 1]!, looks[at]!, looks[at + 1]!);
       });
       const most = all.image.reduce((max, value, index) => Math.max(max, Math.abs(value - found[index]!)), 0);
       assert.ok(most <= 0.5 / 255, `${name}: ${most * 255}`);

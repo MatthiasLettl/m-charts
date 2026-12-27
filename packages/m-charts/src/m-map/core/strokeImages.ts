@@ -1,4 +1,5 @@
 import { createFramePace } from '../../plot-engine/core/rowWork.js';
+import { ImageStart } from './imageStart.js';
 import type { MovingImageBackend } from './movingImages.js';
 import { equalValues, getPartKey } from './pointImages.js';
 import type { MapFrame, MapImage, MapStrokePart } from './scene.js';
@@ -14,8 +15,6 @@ const STEP_MS = 8;
 const PAGE_MS = 6;
 /** Steps on their way to the GPU. */
 const MAX_PENDING_STEPS = 2;
-/** Views that change in every frame need no image. */
-const START_DELAY_MS = 24;
 /** What only drawing needs is freed after this time without a new image. */
 const RELEASE_DELAY_MS = 2_000;
 
@@ -39,6 +38,7 @@ export class StrokeImages {
   private images: readonly { readonly group: Group; readonly image: MapImage }[] = [];
   private releaseTimer: ReturnType<typeof setTimeout> | undefined;
   private minStepPoints = MIN_STEP_POINTS;
+  private readonly start = new ImageStart();
   private stepPoints = START_STEP_POINTS;
   private work: Work | null = null;
 
@@ -116,7 +116,7 @@ export class StrokeImages {
 
   private async run(work: Work): Promise<void> {
     const { backend } = this;
-    await Promise.all([new Promise((resolve) => { setTimeout(resolve, START_DELAY_MS); }), backend.waitForGpu()]);
+    await Promise.all([this.start.wait(), backend.waitForGpu()]);
     if (this.work !== work || !this.begin(work)) return;
     const pending: Promise<void>[] = [];
     const yieldToFrame = createFramePace();
@@ -142,6 +142,7 @@ export class StrokeImages {
     await Promise.all(pending);
     if (this.work !== work) return;
     this.work = null;
+    this.start.finish();
     this.images = [{ group: work.group, image: this.end() }, ...this.images];
     this.onReady();
   }
