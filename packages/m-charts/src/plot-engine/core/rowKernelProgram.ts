@@ -205,6 +205,13 @@ export interface RowGrouping {
   readonly rows: RowKernel;
 }
 
+/** Gives each row the place of its color in `palette`, in 8 bits, and counts the rows whose color is not there. */
+export interface RowEncoding {
+  readonly encoded: RowPainting;
+  /** At most 256 different colors. */
+  readonly palette: Uint32Array;
+}
+
 /** Counts how often each number of a column of 8 or 16 bits occurs, from the smallest number of its type on. */
 export interface NumberCounting {
   readonly counted: Int8Array | Int16Array | Uint8Array | Uint16Array;
@@ -318,7 +325,7 @@ export interface LineSearch {
 
 export type BlockKernel =
   | FormPainting | KindCounting | LineCounting | LineSearch | NumberCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowGrouping | RowKernel
-  | RowPacking | RowPainting | RowSubtraction | RowSummary | RowWriting;
+  | RowEncoding | RowPacking | RowPainting | RowSubtraction | RowSummary | RowWriting;
 
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
@@ -384,6 +391,7 @@ const COUNT_LINES = 41;
 const KEEP_NEAR = 50;
 const SAVE = 51;
 const RECALL = 52;
+const ENCODE = 53;
 /** Where a table of counts is, from the start of its program. */
 export const TABLE_AT = 2 ** 20;
 /** Behind the sums of colored lines is room for smaller ones, as in `lines.rs`. */
@@ -730,6 +738,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     if (known === undefined) return [...steps, { a, code: FIND_ENDS, table }];
     return [...steps, { a, b: columns.push({ blockLength: getKnownParts(parts) * 2, shift: 0, values: known }) - 1, code: SUBTRACT_ROWS, table }];
   };
+  const encode = ({ encoded, palette }: RowEncoding): Step[] => [...paintAll(encoded), { code: ENCODE, table: createCodesTable(palette) }];
   const countKinds = ({ codes, kindCount, kinds }: KindCounting): Step[] => {
     const table = new Uint8Array(codes instanceof Uint8Array ? 1 << 8 : 1 << 16).fill(kindCount);
     table.set(kinds);
@@ -748,7 +757,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
   };
   const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
   const steps = 'op' in kernel ? write(kernel) : 'difference' in kernel ? subtractRows(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
-    'summary' in kernel ? [...calculate(kernel.summary), { code: SUMMARIZE }] : 'kinds' in kernel ? countKinds(kernel) :
+    'summary' in kernel ? [...calculate(kernel.summary), { code: SUMMARIZE }] : 'kinds' in kernel ? countKinds(kernel) : 'encoded' in kernel ? encode(kernel) :
     'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] :
     'cells' in kernel ? 'colors' in kernel ? group(kernel) : tally(kernel) : 'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? writeNumbers(kernel) :
     'paints' in kernel ? paintRows(kernel) : 'axes' in kernel ? findLines(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) :
@@ -827,6 +836,19 @@ function createCodeTable(values: Uint8Array | Uint16Array, marks: Uint8Array): U
   return toBytes(table);
 }
 
+/** Open addressing, as in `paint.rs`: the colors of all places, and then one more than the code of each of them. */
+function createCodesTable(palette: Uint32Array): Uint8Array {
+  const slots = 1024;
+  const table = new Uint32Array(slots * 2);
+  palette.forEach((color, code) => {
+    let slot = Math.imul(color, 0x9e37_79b1) >>> 15 & slots - 1;
+    while (table[slots + slot] !== 0) slot = slot + 1 & slots - 1;
+    table[slot] = color;
+    table[slots + slot] = code + 1;
+  });
+  return toBytes(table);
+}
+
 function writeSteps(table: Uint8Array, at: number, { above, high, low, offset, origin, scale, values }: KernelEntries): void {
   new Float64Array(table.buffer, at, 5).set([origin, scale, offset, low, high]);
   new Uint32Array(table.buffer, at + 40, 2).set([above, typeOf(values)]);
@@ -898,7 +920,8 @@ function createCellsTable({ starts, values }: KernelCells, size = CELLS_BYTES): 
   /** The cell between two starts gets this many positions. */
   const plan = (placeCount: number) => {
     const step = span / placeCount || 1;
-    const [low, scale] = [round((inner[0] ?? 0) - step * 2), round(1 / step)];
+    // Starts can be too close for a finite 32-bit float.
+    const [low, scale] = [round((inner[0] ?? 0) - step * 2), round(type === F32 ? Math.min(1 / step, 2 ** 127) : 1 / step)];
     return { end: placeCount + 2, find: (start: number) => round(round(start - low) * scale), low, scale };
   };
   let { end, find, low, scale } = plan(Math.max(1, inner.length - 1));

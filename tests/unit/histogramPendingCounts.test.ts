@@ -133,6 +133,19 @@ for (const usesKernels of [true, false]) {
   }
   assert.deepEqual(summarize(readBins(provider.build(colorful, move(18)))), summarize(buildPlain(colorful, move(18))));
 
+  // An axis only needs the heights of the bars, whose colors still arrive later.
+  for (const data of [colorful, { ...colorful, activeMask: createRowMask(Array.from({ length: rowCount >> 2 }, (_, index) => index * 3), rowCount) }]) {
+    const other = new AutoHistogramAggregationProvider();
+    const result = other.build(data, move(20));
+    const pending = getPendingCounts(result)!;
+    const [heights, plain] = [pending.getHeights().subplots[0]!.bins, buildPlain(data, move(20))];
+    assert.ok(isPending(result));
+    assert.deepEqual(heights.map(({ descriptor, totalCount }) => ({ descriptor, totalCount })), plain.map(({ descriptor, totalCount }) => ({ descriptor, totalCount })));
+    assert.equal(await pending.wait(() => true), true);
+    assert.deepEqual(summarize(readBins(result)), summarize(plain));
+    other.dispose();
+  }
+
   // Who only wants counts leaves the bars of the chart alone, and uses them if they are the same.
   const counts = provider.build(colorful, { needsOnlyCounts: true, plotSpec });
   assert.deepEqual(counts.subplots[0]!.bins.map(({ totalCount }) => totalCount), buildPlain(columns, { plotSpec }).map(({ totalCount }) => totalCount));

@@ -1,7 +1,7 @@
 ---
 title: Parallele Koordinaten
 description: Vergleiche viele Spalten auf einmal. Jede Zeile ist eine Linie über alle Achsen, und Bereiche auf den Achsen grenzen sie ein.
-source: d40375df8a7a
+source: 73ca7e80d903
 ---
 
 `createParallelPlot` zeichnet eine senkrechte Achse pro Spalte und eine Linie pro Zeile. So siehst du,
@@ -65,7 +65,10 @@ Anzahlen. Jede Zeile steckt im Bild, und Linien mit einem großen Anteil der Zei
 
 Während jemand eine Achse zieht oder zoomt, zeichnet das Diagramm aus denselben Anzahlen. Darum bleibt
 es auch mit 100 Millionen Zeilen flüssig. Nach einem Filter oder einer neuen Farbe kann das erste Bild aus einer
-Stichprobe stammen. Das genaue folgt einen Moment später.
+Stichprobe stammen. Das genaue folgt einen Moment später. Ändert ein Schieberegler einen Filter oder eine
+Farbe, folgt ihm das Bild aus solchen Stichproben und ist genau, sobald er ruht.
+[Alle Prozessorkerne](/guides/speed/#alle-prozessorkerne-nutzen) und
+[kleine Typen](/guides/speed/#die-daten-vorbereiten) helfen diesem Diagramm am meisten.
 
 Zeilen je Achsenpaar zu zählen und diese Anzahlen zu zeichnen, so zeigen auch
 [Stumpfegger und andere](https://doi.org/10.1016/j.cag.2022.10.008) (2022) Milliarden Zeilen. Sie bauen

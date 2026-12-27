@@ -29,6 +29,8 @@ import { getVisibleUnits, type UnitArea } from './viewport.js';
 /** Rows of a point layer in one frame. More of them come from an image, see `PointImages`. */
 const MAX_POINTS = 3_000_000;
 const MIN_PREVIEW_POINTS = 125_000;
+/** What is left of a preview that was too slow. */
+const REDUCED_SHARE = 0.7;
 const MAX_STROKE_POINTS = 1_000_000;
 /** More of them can exceed a buffer of the GPU. Then an even sample is better than nothing. */
 const MAX_BUFFER_POINTS = 4_000_000;
@@ -346,10 +348,11 @@ export class MapScene {
     this.maxPoints = this.previewPoints = this.minPreviewPoints = MIN_PREVIEW_POINTS / 8;
   }
 
-  /** Draws fewer rows in the next preview, since the GPU is still busy with the last one. */
-  reducePreview(): void {
-    this.previewLimit = this.previewPoints;
-    this.previewPoints = Math.max(this.minPreviewPoints, this.previewPoints * 0.7);
+  /** Draws fewer rows in the next preview, since the GPU is still busy with the last one, or since it only has time for a `share` of them. */
+  reducePreview(share = REDUCED_SHARE): void {
+    const points = this.previewPoints * Math.min(REDUCED_SHARE, Math.max(0.2, share));
+    this.previewLimit = points / REDUCED_SHARE;
+    this.previewPoints = Math.max(this.minPreviewPoints, points);
   }
 
   /** With `room` the view has more space on every side, in CSS pixels, and no hovered row. */

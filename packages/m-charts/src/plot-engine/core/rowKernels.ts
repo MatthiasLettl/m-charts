@@ -6,7 +6,7 @@ import {
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM } from './rowKernelsBinary.js';
 import {
-  countOnThreads, createArrayLike, createSharedArray, isShared, openColorMemory, prepareThreads, runOnOtherThreads, runOnThreads, usesThreads, type TableCount, type TableStage,
+  countOnThreads, createArrayLike, createSharedArray, isShared, keepTallies, openColorMemory, prepareThreads, runOnOtherThreads, runOnThreads, usesThreads, type TableCount, type TableStage,
 } from './rowKernelThreads.js';
 
 export {
@@ -119,10 +119,10 @@ function getMemory(engine: Kernels, bytes: number): KernelMemory | null {
 
 /**
  * Starts threads for these columns before the first job, which would otherwise run on one core.
- * Resolves when they can help, or at once when they never will.
+ * Resolves when they can help or after `maxMs`, or at once when they never will.
  */
-export function prepareRowKernels(columns: Iterable<unknown>): Promise<void> {
-  return prepareThreads(columns, getKernels);
+export function prepareRowKernels(columns: Iterable<unknown>, maxMs?: number): Promise<void> {
+  return prepareThreads(columns, getKernels, maxMs);
 }
 
 export interface KernelResult {
@@ -267,6 +267,18 @@ export function createRowPainter(painting: FormPainting | RowPainting): RowPaint
     },
     paintRows: (rows, out) => { run(0, rows.length, { output: { at: 0, out, place: 'painted' }, rows }); },
   };
+}
+
+/**
+ * Writes the place of the color of each row in `palette`, see `RowEncoding`, from the row `from`, a multiple of 32, to the row `to`. Returns the first
+ * row of the first block with another color, or `to`. Null when this browser or this painting needs the slower way.
+ */
+export function encodeRows(encoded: RowPainting, palette: Uint32Array, from: number, to: number, out: Uint8Array): number | null {
+  const run = prepare({ encoded, palette });
+  if (run === null) return null;
+  const { results, stride } = run(from, to, { output: { at: from, out, place: 'painted' } });
+  for (let block = 0; block * stride < results.length; block += 1) if (results[block * stride + 1]! > 0) return from + block * KERNEL_ROWS;
+  return to;
 }
 
 /** More parts than this need more memory than they save time, unless their rows are grouped. */
@@ -583,12 +595,14 @@ export function createPlaceCounter(counting: PlaceCounting): PlaceCounter | null
   const { firstRows, lastRows } = planPlaces(count);
   return run && {
     add(sums, from, to) {
-      for (const { buffer, byteOffset } of run(from, to).tallies) {
+      const { tallies } = run(from, to);
+      for (const { buffer, byteOffset } of tallies) {
         addPlaceCounts(sums, {
           counts: new Uint32Array(buffer, byteOffset, count), firstRows: new Uint32Array(buffer, byteOffset + firstRows, count * PLACE_ROWS),
           lastRows: new Uint32Array(buffer, byteOffset + lastRows, count),
         });
       }
+      keepTallies(tallies);
     },
   };
 }

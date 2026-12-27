@@ -1554,7 +1554,10 @@ counts. Every row is in the picture, and lines with a large share of the rows st
 
 While someone drags an axis or zooms, the chart draws from the same counts, so it stays
 fluid with 100 million rows as well. After a filter or a new color, the first picture can come from a
-sample, and the exact one replaces it a moment later.
+sample, and the exact one replaces it a moment later. If a slider changes a filter or a color, the picture
+follows it from such samples, and is exact when it rests.
+[All processor cores](https://m-charts.matthiaslettl.com/docs/guides/speed.md#use-all-processor-cores) and
+[small types](https://m-charts.matthiaslettl.com/docs/guides/speed.md#prepare-the-data) help this chart most.
 
 Counting rows per pair of axes and drawing these counts is also how
 [Stumpfegger and others](https://doi.org/10.1016/j.cag.2022.10.008) (2022) show billions of rows. They
@@ -1775,7 +1778,7 @@ plot.on('sortchange', ({ sort }) => save(sort));
 
 Missing values always come last, and rows with the same value keep their order.
 The first rows of the new order show at once, also with 100 million rows, since the
-table only looks for the rows in view. The rest follows in the background. All rows are
+table only looks for the rows in view, and for others once you scroll to them. All rows are
 sorted first if a column is no typed array or has more than 4,096 categories, or if the page
 does not allow WebAssembly. That runs in small steps. Until the new order is ready, the table
 shows the old one, and `isOrdering` in `getStateSnapshot()` is `true`. The option `sort` sets the first order. To
@@ -1994,10 +1997,12 @@ and has larger targets for fingers.
   while you scroll.
 - After a sort, the table looks at a sample of the rows to estimate which values are in view, and
   finds their rows in one pass. The idea comes from
-  [Floyd and Rivest](https://doi.org/10.1145/360680.360691) (1975). The order of all rows follows in the
-  background, with a radix sort. Above about 500 million rows, a list of all rows would not fit into the memory
-  of a browser, so the table goes on looking for the rows in view.
-- A selection is one bit per row. It only becomes a list when you read `sourceIndices`.
+  [Floyd and Rivest](https://doi.org/10.1145/360680.360691) (1975). A list of all
+  rows in their order only follows for the overview, or when you look at many places. A radix sort makes it in the
+  background. Above about 500 million rows, it would not fit into the memory of a browser, so the table goes on
+  looking for the rows in view.
+- A selection is one bit per row. It only becomes a list when you read `sourceIndices`. The marks next to the
+  scrollbar come from counts, also in a sorted table.
 - The overview reads prepared summaries of 128 rows each, for every column. They
   are made in the background once you zoom out, in at most 5 ms per frame.
 

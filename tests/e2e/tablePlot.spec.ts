@@ -579,6 +579,19 @@ test('the focus brings its column into view, together with the rows', async ({ p
   await call(page, 'close');
 });
 
+test('marks of many sorted rows need no list of all of them', async ({ page }) => {
+  const { half, kinds, none, overview, resized, single } = await call(page, 'markMany');
+  // The third quarter of the rows, those of the first kind, and one near the start.
+  const marked = { box: 'some', lists: 0, marks: [181, 273] };
+  expect(half).toEqual(marked);
+  expect(kinds).toEqual({ box: 'some', lists: 0, marks: [0, 122] });
+  expect(resized).toEqual({ box: 'some', lists: 0, marks: [0, 88] });
+  expect(single).toEqual({ box: 'some', lists: 0, marks: [1, 2] });
+  expect(none).toEqual({ box: 'none', lists: 0, marks: null });
+  expect(overview).toEqual({ ...marked, lists: true });
+  await call(page, 'close');
+});
+
 test('many rows are sorted in the background', async ({ page }) => {
   await call(page, 'open', { count: 400_000 });
   await page.mouse.click(X.value, 18);

@@ -8,10 +8,11 @@ export const PREFIX_BYTES = 6;
 
 /** What a worker does in each step of `sortOnWorkers`. It is a text for the reason that `rowKernelThreads.ts` has. */
 export const SORT_SOURCE = `
-function toSortKey(value, { isDescending, isFull, last, low, scale, unit }) {
+function toSortKey(value, { isDescending, isWhole, last, low, scale, unit }) {
+  if (isWhole) return isDescending ? last - (value - low) : value - low;
   if (value - value !== 0) return value !== value ? last : value > 0 === isDescending ? 0 : last - 1;
-  const key = isFull ? value * unit - low : (value * unit - low) * scale + 1;
-  return (isDescending ? isFull ? last - key : last - 1 - Math.floor(key) : key) >>> 0;
+  const key = (value * unit - low) * scale + 1;
+  return (isDescending ? last - 1 - Math.floor(key) : key) >>> 0;
 }
 function isNewPart(keys, row, before) {
   for (const key of keys) {
@@ -118,7 +119,7 @@ const sortPhases = {
     for (let index = start; index < end; index += 1) {
       const key = keys[index];
       const place = own[key >>> shift & ${DIGITS - 1}]++;
-      nextKeys[place] = key;
+      if (nextKeys) nextKeys[place] = key;
       nextOrder[place] = order ? order[index] : index;
     }
   },

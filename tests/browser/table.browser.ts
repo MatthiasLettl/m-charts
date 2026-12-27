@@ -187,6 +187,51 @@ export async function sortMany(hasMemory = true) {
   return { ...results, changes, filtered, isSelectionRight, later, refusals };
 }
 
+/** Marks of a selection among many sorted rows, and how many lists of all rows they need. */
+export async function markMany() {
+  const count = 1_500_000;
+  const value = Float32Array.from({ length: count }, (_, row) => (row % 50 === 0 ? NaN : (row * 7919) % 1_000_003));
+  const kind = Uint8Array.from({ length: count }, (_, row) => row % 3);
+  plot = await createTablePlot(host, {
+    checkboxes: true, columns: { values: { kind, value } },
+    sort: [{ columnId: 'kind', direction: 'descending' }, { columnId: 'value', direction: 'ascending' }],
+  });
+  const { commands } = plot;
+  const box = host.querySelector<HTMLInputElement>('.table-plot-select-all input')!;
+  let lists = 0;
+  const { Uint32Array: List } = globalThis;
+  globalThis.Uint32Array = new Proxy(List, {
+    construct(target, args: readonly unknown[]) {
+      const [size] = args;
+      if (args.length === 1 && (size instanceof ArrayBuffer ? size.byteLength / 4 : Number(size)) >= count) lists += 1;
+      return Reflect.construct(target, args);
+    },
+  });
+  // Longer than the page waits before it makes a list.
+  const look = async () => {
+    await settle(600);
+    return { box: box.indeterminate ? 'some' : box.checked ? 'all' : 'none', lists, marks: readMarks() };
+  };
+  commands.selectRows({ from: count / 2, to: count * 0.75 });
+  const half = await look();
+  plot.update({ selectedSourceIndices: Uint32Array.from({ length: count / 3 }, (_, row) => row * 3 + 2) });
+  const kinds = await look();
+  host.style.height = '300px';
+  const resized = await look();
+  host.style.height = '';
+  await look();
+  plot.update({ selectedSourceIndices: Uint32Array.of(2) });
+  const single = await look();
+  commands.clearSelection();
+  const none = await look();
+  commands.selectRows({ from: count / 2, to: count * 0.75 });
+  commands.showOverview();
+  await look();
+  const overview = await look();
+  globalThis.Uint32Array = List;
+  return { half, kinds, none, overview: { ...overview, lists: overview.lists > 0 }, resized, single };
+}
+
 /** Rows on the screen before the first sort of many rows is ready, and what a zoom reports while another one runs. */
 export async function openManyFiltered() {
   const count = 4_000_000;

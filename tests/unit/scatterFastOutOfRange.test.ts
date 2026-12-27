@@ -207,6 +207,41 @@ const viewport: FastScatterViewport = {
   assert.equal(result.markers.reduce((total, marker) => total + marker.count, 0), 4);
 }
 
+// More rows than one block, with values that are no numbers, compared with a plain search per side.
+{
+  const pointCount = 10_007;
+  const odd = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+  const x = Float64Array.from({ length: pointCount }, (_, row) => (row % 97 === 0 ? odd[row % 3]! : (row * 7919) % 200 - 50));
+  const y = Float32Array.from({ length: pointCount }, (_, row) => (row % 89 === 0 ? odd[row % 3]! : (row * 104_729) % 40 - 15));
+  const activeMask = Uint32Array.from({ length: Math.ceil(pointCount / 32) }, (_, word) => (word * 2_654_435_761) >>> 0);
+  const { x: xRange, yByPlot } = viewport;
+  const yRange = yByPlot.main!;
+  for (const sampleStride of [1, 3]) {
+    const expected = { bottom: [], left: [], right: [], top: [] } as Record<FastScatterOutOfRangeMarker['side'], { distance: number; row: number }[]>;
+    for (let row = 0; row < pointCount; row += sampleStride) {
+      const [pointX, pointY] = [x[row]!, y[row]!];
+      if (!Number.isFinite(pointX) || !Number.isFinite(pointY) || ((activeMask[row >> 5]! >>> (row & 31)) & 1) === 0) continue;
+      const isInX = pointX >= xRange.min && pointX <= xRange.max;
+      const isInY = pointY >= yRange.min && pointY <= yRange.max;
+      if (isInX && pointY > yRange.max) expected.top.push({ distance: pointY - yRange.max, row });
+      if (isInX && pointY < yRange.min) expected.bottom.push({ distance: yRange.min - pointY, row });
+      if (isInY && pointX < xRange.min) expected.left.push({ distance: xRange.min - pointX, row });
+      if (isInY && pointX > xRange.max) expected.right.push({ distance: pointX - xRange.max, row });
+    }
+    const result = computeFastScatterOutOfRangeMarkers({
+      columns: { activeMask, ids: [], x, y: { metric: y } }, maxMarkersPerSide: 1_000, plotRects: [rect], sampleStride, spec, viewport,
+    });
+    for (const side of ['top', 'right', 'bottom', 'left'] as const) {
+      const markers = result.markers.filter((marker) => marker.side === side);
+      assert.ok(markers.length > 1, side);
+      assert.equal(markers.reduce((total, { count }) => total + count, 0), expected[side].length * sampleStride, side);
+      // The marker of a side stands for its nearest row, the first one where several are as near.
+      const distances = markers.map(({ sourceIndex }) => expected[side].find(({ row }) => row === sourceIndex)!.distance);
+      assert.equal(Math.min(...distances), Math.min(...expected[side].map(({ distance }) => distance)), side);
+    }
+  }
+}
+
 function columns(
   x: readonly number[],
   y: readonly number[],

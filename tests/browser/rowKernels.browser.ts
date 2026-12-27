@@ -2,7 +2,9 @@ import { decodeClientField } from '../../packages/m-charts/src/client-data-view/
 import { createTextColumns, findTexts, type TextPredicate } from '../../packages/m-charts/src/client-data-view/core/textColumn.ts';
 import { createClientDataView, type ClientDataField, type ClientDataTransformation } from '../../packages/m-charts/src/client-data-view/index.ts';
 import { createColumnSource } from '../../packages/m-charts/src/m-table/core/columns.ts';
+import { countSelectedRows, createSelectionMarks, searchSelectionMarks } from '../../packages/m-charts/src/m-table/core/levels.ts';
 import { filterOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
+import { createSearchedOrder } from '../../packages/m-charts/src/m-table/core/search.ts';
 import { getOrderedNumbers, sortRows } from '../../packages/m-charts/src/m-table/core/sort.ts';
 import type { TableColumnKind } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/aggregation.ts';
@@ -11,7 +13,7 @@ import { createHistogramRowBins } from '../../packages/m-charts/src/m-histogram/
 import { createAxisSteps, cutAxis } from '../../packages/m-charts/src/m-parallel/engine/linkAdapter.ts';
 import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
 import {
-  countLinesAside, createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, prepareRowKernels, writeRows, type LineCounter, type LineCounting,
+  countLinesAside, createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, encodeRows, KERNEL_ROWS, prepareRowKernels, writeRows, type LineCounter, type LineCounting,
   type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { hasThreads, isShared } from '../../packages/m-charts/src/plot-engine/core/rowKernelThreads.ts';
@@ -138,21 +140,27 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     rows: { mask, op: 'mask' }, width: side,
   });
   const counted = new Map<string, Int32Array>();
+  const countLinesOf = (name: (typeof lineKinds)[number], counter: LineCounter, columns: typeof plain) => {
+    const table = counter.clear(side * side, name === 'lines' ? 1 : 4);
+    const add = counter.prepare(createLines(name, columns))!;
+    add(0, KERNEL_ROWS);
+    add(KERNEL_ROWS, rowCount);
+    counter.finish();
+    return table;
+  };
   for (const name of lineKinds) {
-    const count = (counter: LineCounter, columns: typeof plain) => {
-      const table = counter.clear(side * side, name === 'lines' ? 1 : 4);
-      const add = counter.prepare(createLines(name, columns))!;
-      add(0, KERNEL_ROWS);
-      add(KERNEL_ROWS, rowCount);
-      counter.finish();
-      return table;
-    };
+    const count = (counter: LineCounter, columns: typeof plain) => countLinesOf(name, counter, columns);
     result[name] = {
       isSame: isSame(count(oneCounter, plain), count(allCounter, shared)),
       oneThreadMs: time(() => count(oneCounter, plain)), threadsMs: time(() => count(allCounter, shared)),
     };
     counted.set(name, count(oneCounter, plain).slice());
   }
+
+  const [expected, tested] = [new Uint32Array(words), new Uint32Array(words)];
+  createRowRunner(kernels.combined!(plain))!.run(0, rowCount, expected);
+  const allRunner = createRowRunner(kernels.combined!(shared))!;
+  onePainter.paint(0, rowCount, one);
 
   // The workers count these alone. The last ones share their colors, for all rows or for a part of them at a time.
   const painting = { base: 1, paints: paints(shared) };
@@ -174,9 +182,18 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     for (const table of cancelled) table.cancel();
     const startedAt = performance.now();
     const tables = countAside();
-    await Promise.all(tables.map(({ settled }) => settled));
+    // The page needs a test, colors and a table in the meantime. The workers go on with the others afterwards.
+    let areJobsSame = true;
+    for (let round = 0; tables.some(({ state }) => state === 'running'); round += 1) {
+      if (round < 4) {
+        allRunner.run(0, rowCount, tested);
+        allPainter.paint(0, rowCount, all);
+        areJobsSame &&= isSame(tested, expected) && isSame(all, one) && isSame(countLinesOf('coloredLines', allCounter, shared), counted.get('coloredLines')!);
+      }
+      await new Promise((resolve) => setTimeout(resolve));
+    }
     result[title] = {
-      isSame: tables.every(({ state, table }, index) => state === 'done' && isSame(table, counted.get(names[index]!)!)),
+      isSame: areJobsSame && tables.every(({ state, table }, index) => state === 'done' && isSame(table, counted.get(names[index]!)!)),
       oneThreadMs: 0, threadsMs: Number((performance.now() - startedAt).toFixed(2)),
     };
   }
@@ -236,6 +253,21 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   const [oneCodes, allCodes] = [new Uint8Array(rowCount), new Uint8Array(rowCount)];
   const encode = ({ codes }: typeof plain): RowWriting => ({ codes: Uint8Array, number: { op: 'column', values: codes }, rows: { op: 'all' } });
   const counts = [writeRows(encode(plain), rowCount, oneCodes)!.count, writeRows(encode(shared), rowCount, allCodes)!.count];
+  const palette = Uint32Array.from(new Set(plain.codes), (code) => code * 0x0101_0101);
+  const colors = Array.from([ArrayBuffer, SharedArrayBuffer], (Memory) => new Uint32Array(new Memory(rowCount * 4) as ArrayBuffer));
+  colors.forEach((values) => { for (let row = 0; row < rowCount; row += 1) values[row] = plain.codes[row]! * 0x0101_0101; });
+  const encoded = colors.map((base) => {
+    const out = new Uint8Array(rowCount);
+    const time = performance.now();
+    const end = encodeRows({ base, paints: [] }, palette, 0, rowCount, out);
+    // The last color of the first block that has it is not known here.
+    const early = encodeRows({ base, paints: [] }, palette.subarray(0, -1), 0, rowCount, new Uint8Array(rowCount));
+    return { early, end, ms: performance.now() - time, out };
+  });
+  result.encoded = {
+    isSame: encoded.every(({ early, end, out }) => end === rowCount && early === encoded[0]!.early && early !== null && early < rowCount && out.every((code, row) => palette[code] === colors[0]![row])),
+    oneThreadMs: encoded[0]!.ms, threadsMs: encoded[1]!.ms,
+  };
   result.numbers = {
     isSame: oneNumbers.every((value, row) => Object.is(value, allNumbers[row])) && counts.every((count) => count === rowCount) &&
       oneCodes.every((code, row) => code === allCodes[row] && code === plain.codes[row]),
@@ -298,6 +330,52 @@ export async function compareSorts(rowCount: number) {
       }
     }
     result[`${name}${isDescending ? ' descending' : ''}${rows ? ' some' : ''}`] = { isSame, ms };
+  }
+  return result;
+}
+
+/** Marks of selected rows from counts on all cores, and from a list of all rows. */
+export async function compareSelectionMarks(rowCount: number) {
+  const random = (row: number, seed: number) => (Math.imul(row + 1, seed) >>> 0) / 2 ** 32;
+  const values = {
+    code: new Uint8Array(new SharedArrayBuffer(rowCount)), number: new Uint16Array(new SharedArrayBuffer(rowCount * 2)),
+    skewed: new Float32Array(new SharedArrayBuffer(rowCount * 4)),
+  };
+  for (let row = 0; row < rowCount; row += 1) {
+    const share = random(row, 0x9e3779b1);
+    values.code[row] = share * share * 7;
+    values.number[row] = random(row, 0x85ebca6b) * share * 60_000;
+    values.skewed[row] = row % 101 === 0 ? NaN : -Math.log(random(row, 0x27d4eb2f) + 1e-9) * 8;
+  }
+  createRowRunner({ max: 9, min: 1, op: 'range', values: values.skewed })!.run(0, rowCount);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const select = (isSelected: (row: number) => boolean) => {
+    const mask = new Uint32Array(Math.ceil(rowCount / 32));
+    for (let row = 0; row < rowCount; row += 1) if (isSelected(row)) mask[row >>> 5]! |= 1 << (row & 31);
+    return mask;
+  };
+  const filter = select((row) => row % 5 !== 0);
+  const selections = {
+    few: select((row) => row === 5 || row === 1_234_567), rows: select((row) => row > rowCount / 3 && row < rowCount / 2), scattered: select((row) => random(row, 0xc2b2ae35) < 0.3),
+  };
+  const result: Record<string, { hasThreads: boolean; isSame: boolean }> = {};
+  const sorts: (keyof typeof values)[][] = [['code'], ['number'], ['skewed'], ['code', 'number'], ['code', 'skewed'], ['number', 'skewed']];
+  for (const [index, names] of sorts.entries()) {
+    const keys = names.map((name, at) => ({ isDescending: (index + at) % 2 === 1, source: createColumnSource(values[name], rowCount) }));
+    const mask = index % 2 === 1 ? filter : null;
+    const order = runNow(filterOrder(runNow(sortRows(keys, rowCount)), mask, rowCount));
+    // With a list of some rows, and with a look at each number.
+    for (const listed of [rowCount, 1000]) {
+      const search = createSearchedOrder(keys, mask, rowCount, 'en', { flips: 2 ** 18, listed, page: 8192, sample: 2 ** 14, sorted: 2 ** 17 })!;
+      for (const [name, selected] of Object.entries(selections)) {
+        const marks = createSelectionMarks(order, selected, runNow(countSelectedRows(order, selected)), 700);
+        const found = runNow(searchSelectionMarks(search, selected, 700));
+        result[`${names.join()} ${name} ${listed}`] = {
+          hasThreads: hasThreads(Object.values(values)),
+          isSame: found !== null && marks.every((share, pixel) => share > 0 === found.shares[pixel]! > 0 && Math.abs(share - found.shares[pixel]!) < 1e-4),
+        };
+      }
+    }
   }
   return result;
 }

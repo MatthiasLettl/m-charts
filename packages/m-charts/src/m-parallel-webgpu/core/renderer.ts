@@ -99,6 +99,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   /** Brushes that are still being dragged, shown instead of the selected rows. */
   private previewed: ParallelBrushIntervals | null = null;
   private previewWaits = false;
+  /** Tells that a newer view has come. */
+  private interrupt: (() => void) | null = null;
   private requested: { buffers: ParallelBuffers; readonly selected?: MarkedRows } | null = null;
   private readonly rows: (LineRows | null)[] = [null, null, null];
   private rowsVersion = 0;
@@ -206,7 +208,11 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   async settle(): Promise<void> {
     await this.interactive;
     await this.gpu?.pages.loading;
-    if (this.gpu !== null && this.isVisible()) await this.gpu.loop.settle();
+    await this.settlePicture(false);
+  }
+
+  private async settlePicture(isFirst: boolean): Promise<void> {
+    if (this.gpu !== null && this.isVisible()) await this.gpu.loop.settle(isFirst);
   }
 
   getClientViewStatus() {
@@ -223,6 +229,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       return Promise.reject(new TypeError('Client views must retain the source row count and axes.'));
     }
     this.requested = { buffers, selected };
+    this.interrupt?.();
     this.clientUpdate ??= this.applyClientViews().finally(() => {
       this.clientUpdate = null;
       this.requested = null;
@@ -508,9 +515,14 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       }
       this.diagnostics = { ...this.diagnostics, styleMode: styleModeOf(next) };
       gpu?.loop.refresh();
-      await gpu?.pages.loading;
       // The next rows of a stream can come before the picture is exact.
-      if (!this.isStream) await this.settle();
+      if (this.isStream) await gpu?.pages.loading;
+      else {
+        // A newer view waits for the first picture of this one, and not until all rows are counted.
+        await this.settlePicture(true);
+        if (this.requested === requested) await Promise.race([this.settle(), new Promise<void>((resolve) => { this.interrupt = resolve; })]);
+        this.interrupt = null;
+      }
       this.clientViewUploadBytes = (gpu?.pages.uploadBytes ?? 0) - before;
       if (this.requested === requested) return;
     }

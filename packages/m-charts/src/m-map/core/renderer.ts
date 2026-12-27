@@ -71,7 +71,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   private isOrdering = false;
   /** Whether a stream adds rows faster than images can follow. */
   private isRushing = false;
-  private readonly moving = new MovingImages(this, () => this.prepareLater());
+  private readonly moving = new MovingImages(this, () => this.prepareLater(), (share) => this.scene.reducePreview(share));
   /** Rows of a stream since its timer started. */
   private newRows = 0;
   /** From when on new rows can show at once. */
@@ -299,7 +299,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     this.hasNewRows = false;
     this.hasSamples = hasSamples;
     this.nextPreviewAt = performance.now() + (performance.now() - startedAt) * STREAM_REST;
-    if (moved === null) this.moving.measure(isPreview);
+    if (moved === null) this.moving.measure(this.scene, isPreview);
     if (isPreview || this.streamTimer !== undefined) clearTimeout(this.idleTimer);
     else this.prepareLater();
     this.onRender?.();
