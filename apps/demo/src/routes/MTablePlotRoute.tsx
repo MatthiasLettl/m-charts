@@ -80,6 +80,8 @@ const LIVE_ITEMS = [
 /** The page draws again with every frame of the table, and the panel need not. */
 const DataPanel = memo(ClientViewControls);
 
+/** The colors of more rows would need an array that is too large for browsers, for formulas as well. */
+const MAX_COLORED_ROWS = 250_000_000;
 interface Request { readonly isLarge: boolean; readonly isLive: boolean; readonly rows: number }
 interface Drawn { readonly orderMs?: number; readonly renderMs?: number }
 
@@ -111,6 +113,7 @@ export function MTablePlotRoute() {
   const { themeMode, themePreference } = useThemeMode();
   const largeSizes = useLargeSizes(!isLiveRequest(searchParams) && renderer !== 'webgl2');
   const [{ isLarge, isLive, rows }] = useState(() => readRequest(searchParams, largeSizes));
+  const canColor = rows <= MAX_COLORED_ROWS;
 
   const hostRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<ReturnType<typeof trackZoom<TableViewport>> | null>(null);
@@ -121,7 +124,7 @@ export function MTablePlotRoute() {
   const [error, setError] = useState<string | null>(null);
   const [gestures, setGestures] = useState<TableGesturePreset>(() => readGestures(searchParams));
   const [checkboxes, setCheckboxes] = useState(() => readCheckboxes(searchParams));
-  const [rowColor, setRowColor] = useState<RowColorChoice>(() => readRowColor(searchParams));
+  const [rowColor, setRowColor] = useState<RowColorChoice>(() => (canColor ? readRowColor(searchParams) : 'none'));
   const [info, setInfo] = useState<{ numbers: RideNumbers; target: RideInfoTarget } | null>(null);
   const [filters, setFilters] = useState<RideFilters>(NO_FILTERS);
   /** What the button "Only selected rows" keeps. */
@@ -467,7 +470,7 @@ export function MTablePlotRoute() {
               </dl>
               <p className="compact-note">{t('Made-up taxi rides of one month.')} {isLive ? t('The stored rides arrive first, then a few new ones at a time.') : null}{isLarge ? t('Compact columns: {$bytes :number} bytes per ride, with the pickup in whole minutes.', { bytes: rows <= MAX_ROWS_WITH_DRIVERS ? 8 : 7 }) : null}</p>
             </section>
-            {view === null ? null : <FormulaPanel chart="table" rows={rows} view={view} />}
+            {view === null || !canColor ? null : <FormulaPanel chart="table" rows={rows} view={view} />}
             <section className="control-section">
               <h2>{t('Mouse and keys')}</h2>
               <Choice
@@ -481,7 +484,7 @@ export function MTablePlotRoute() {
                 <input checked={checkboxes} data-testid="table-checkboxes" onChange={({ target }) => setCheckboxes(target.checked)} type="checkbox" />
                 {t('Checkboxes')}
               </label>
-              {isLive ? null : (
+              {isLive || !canColor ? null : (
                 <div className="grid gap-1.5">
                   <span className="text-[0.8125rem] text-muted-foreground">{t('Color by zone')}</span>
                   <Choice
