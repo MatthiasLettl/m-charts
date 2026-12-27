@@ -96,6 +96,53 @@
     opacity: 0.6;
   }
 
+  /* The thumb is as wide as the part of the rows that it shows. */
+  .window-slider {
+    height: 1.75rem;
+    margin: 0;
+    appearance: none;
+    background: transparent;
+    cursor: grab;
+
+    &:active {
+      cursor: grabbing;
+    }
+
+    &::-webkit-slider-runnable-track {
+      height: 1.125rem;
+      border-radius: 0.375rem;
+      background: var(--muted);
+    }
+
+    &::-moz-range-track {
+      height: 1.125rem;
+      border-radius: 0.375rem;
+      background: var(--muted);
+    }
+
+    &::-webkit-slider-thumb {
+      width: max(0.75rem, var(--window-width));
+      height: 1.125rem;
+      appearance: none;
+      border: 1.5px solid var(--zoom);
+      border-radius: 0.375rem;
+      background: color-mix(in srgb, var(--zoom) 30%, transparent);
+    }
+
+    &::-moz-range-thumb {
+      box-sizing: border-box;
+      width: max(0.75rem, var(--window-width));
+      height: 1.125rem;
+      border: 1.5px solid var(--zoom);
+      border-radius: 0.375rem;
+      background: color-mix(in srgb, var(--zoom) 30%, transparent);
+    }
+
+    @media (pointer: coarse) {
+      height: 2.25rem;
+    }
+  }
+
   .ruler {
     height: 0.5rem;
     border-top: 1px solid var(--border-strong);

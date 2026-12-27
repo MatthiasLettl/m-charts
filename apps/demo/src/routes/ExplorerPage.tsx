@@ -8,7 +8,8 @@ import {
   isSmallDevice, loadSampleTable, loadTableAddress, loadTableFile, nameAddress, parseAddress, TableReadError, type FileTable,
 } from '../data/loadTable.ts';
 import { createSampleTable, SAMPLE_CHARTS, type SampleId } from '../data/sampleTables.ts';
-import { useDemoRenderer } from '../state/demoRenderer.ts';
+import { useDemoRenderer, type DemoRenderer } from '../state/demoRenderer.ts';
+import { getDemoSizes, getLargeSizes } from '../state/demoRows.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { AddressButton } from './explorer/AddressButton.tsx';
@@ -20,31 +21,35 @@ import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getExplorerTexts, type ExplorerText, type ExplorerTexts } from '../intl/texts/explorer.ts';
 
 const ROW_COUNTS = [200_000, 1_000_000, 5_000_000] as const;
+/** Every row has a place on the graphics card in each chart, so these are only for devices with enough memory. */
+const listRowCounts = (renderer: DemoRenderer): readonly number[] => [
+  ...ROW_COUNTS, ...getDemoSizes(renderer !== 'webgl2' && globalThis.crossOriginIsolated && getLargeSizes().length > 0 ? 100_000_000 : 25_000_000).filter((size) => size >= 25_000_000),
+];
 
 const SAMPLE_IDS: readonly SampleId[] = ['rides', 'wind', 'flights'];
 /** App logic that no chart knows about. */
 const SAMPLES: Readonly<Record<SampleId, { readonly filters: readonly (QuickFilter & { readonly label: ExplorerText })[]; readonly mode: XyMode }>> = {
   flights: {
     filters: [
-      { column: 'altitude', id: 'low', label: 'Below 3 km', test: (altitude) => altitude < 3000 },
-      { column: 'speed', id: 'fast', label: 'Over 850 km/h', test: (speed) => speed > 850 },
-      { column: 'latitude', id: 'arctic', label: 'North of the Arctic Circle', test: (latitude) => latitude > 66.57 },
+      { id: 'low', label: 'Below 3 km', predicate: { field: 'altitude', op: 'lt', value: 3000 } },
+      { id: 'fast', label: 'Over 850 km/h', predicate: { field: 'speed', op: 'gt', value: 850 } },
+      { id: 'arctic', label: 'North of the Arctic Circle', predicate: { field: 'latitude', op: 'gt', value: 66.57 } },
     ],
     mode: 'map',
   },
   rides: {
     filters: [
-      { column: 'hour', id: 'night', label: 'Night rides', test: (hour) => hour >= 22 || hour < 5 },
-      { column: 'distance', id: 'long', label: 'Over 20 km', test: (distance) => distance > 20 },
-      { column: 'tip', id: 'no-tip', label: 'No tip', test: (tip) => tip === 0 },
+      { id: 'night', label: 'Night rides', predicate: { args: [{ field: 'hour', op: 'gte', value: 22 }, { field: 'hour', op: 'lt', value: 5 }], op: 'or' } },
+      { id: 'long', label: 'Over 20 km', predicate: { field: 'distance', op: 'gt', value: 20 } },
+      { id: 'no-tip', label: 'No tip', predicate: { field: 'tip', op: 'eq', value: 0 } },
     ],
     mode: 'points',
   },
   wind: {
     filters: [
-      { column: 'wind', id: 'strong', label: 'Strong wind', test: (wind) => wind > 12 },
-      { column: 'power', id: 'no-power', label: 'No power', test: (power) => power === 0 },
-      { column: 'gearbox', id: 'hot', label: 'Hot gearbox', test: (gearbox) => gearbox > 70 },
+      { id: 'strong', label: 'Strong wind', predicate: { field: 'wind', op: 'gt', value: 12 } },
+      { id: 'no-power', label: 'No power', predicate: { field: 'power', op: 'eq', value: 0 } },
+      { id: 'hot', label: 'Hot gearbox', predicate: { field: 'gearbox', op: 'gt', value: 70 } },
     ],
     mode: 'line',
   },
@@ -84,8 +89,9 @@ export function ExplorerPage() {
   const [renderer] = useDemoRenderer();
   const [searchParams, setSearchParams] = useSearchParams();
   const [defaultCount] = useState(() => (isSmallDevice() ? ROW_COUNTS[0] : ROW_COUNTS[1]));
+  const rowCounts = useMemo(() => listRowCounts(renderer), [renderer]);
   const points = Number(searchParams.get('points'));
-  const rowCount = Number.isInteger(points) && points > 0 && points <= ROW_COUNTS[2] ? points : defaultCount;
+  const rowCount = Number.isInteger(points) && points > 0 ? Math.min(points, rowCounts.at(-1)!) : defaultCount;
   const sampleId = SAMPLE_IDS.find((id) => id === searchParams.get('sample')) ?? 'rides';
 
   const [loaded, setLoaded] = useState<Sample>({ id: sampleId, table: EMPTY[sampleId] });
@@ -293,7 +299,7 @@ export function ExplorerPage() {
           >
             {SAMPLE_IDS.map((id) => (
               <optgroup key={id} label={t.known(EMPTY[id].name)}>
-                {[...new Set([...ROW_COUNTS, rowCount])].sort((a, b) => a - b).map((count) => (
+                {[...new Set([...rowCounts, rowCount])].sort((a, b) => a - b).map((count) => (
                   <option key={count} value={`${id} ${count}`}>{t('{$count :number} {$rows}', { count, rows: t.known(EMPTY[id].rowsLabel) })}</option>
                 ))}
               </optgroup>

@@ -1,7 +1,8 @@
-import { Columns3 } from 'lucide-react';
+import { Columns3, Play } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { createPlotLink, createSharedGpu } from '@matthiaslettl/m-charts';
+import { createPlotLink, createSharedGpu, type ClientDataPredicate } from '@matthiaslettl/m-charts';
 
+import { Button } from '../../components/ui/button.tsx';
 import { Popover } from '../../components/ui/popover.tsx';
 import {
   createLegend, createRowColors, findPlaces, formatTick, MAX_AXES, type ChartColumns, type ExplorerTable, type Range, type TableColumn,
@@ -19,11 +20,13 @@ import { Filters } from './Filters.tsx';
 import { getXySteps, getStepName, STEPS, type XyMode, type StepRange } from './looks.ts';
 import { ModeSwitch } from './ModeSwitch.tsx';
 import { PlotHost, type CreatePlot, type PlotGroup, type PlotState } from './PlotHost.tsx';
+import { createRowFinder, findWindowColumn } from './rowFinder.ts';
 import { createSelection } from './selection.ts';
 import { createRowsTable, type RowsView } from './rowsTable.ts';
 import { RowsSwitch, type RowsMode } from './RowsSwitch.tsx';
 import { SelectionBar } from './SelectionBar.tsx';
 import { SizeControl } from './SizeControl.tsx';
+import { TimeWindow } from './TimeWindow.tsx';
 import { usePageScrolls } from './usePageScrolls.ts';
 import { createHistogram, createLines, createMap, createParallel, createScatter, type ExplorerPlot, type MapView } from './plots.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
@@ -31,10 +34,9 @@ import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 
 /** A filter that belongs to the page. The link hides the other rows in all charts. */
 export interface QuickFilter {
-  readonly column: string;
   readonly id: string;
   readonly label: string;
-  readonly test: (value: number) => boolean;
+  readonly predicate: ClientDataPredicate;
 }
 
 /** The filter that "Show only these" makes of a selection. */
@@ -78,7 +80,8 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
   const t = useTexts(getExplorerTexts);
   const { columns, rowCount, rowsLabel } = table;
   const [link] = useState(() => createPlotLink({ rowCount }));
-  const [selection] = useState(() => createSelection({ columns, link, rowCount }));
+  const [findRows] = useState(() => createRowFinder(columns, rowCount));
+  const [selection] = useState(() => createSelection({ findRows, link, rowCount }));
   const { count: selectedCount } = useSyncExternalStore(selection.subscribe, selection.get);
   const [details] = useState(createDetailsStore);
   const [dragMode, setDragMode] = useState<DragMode>('zoom');
@@ -99,6 +102,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
   const [states, setStates] = useState<Readonly<Record<string, PlotState | null>>>({});
   const [matches, setMatches] = useState(rowCount);
   const [active, setActive] = useState<ReadonlySet<string>>(new Set());
+  const [hasWindow, setHasWindow] = useState(false);
   const [group] = useState<PlotGroup>(() => ({
     details,
     link,
@@ -152,15 +156,9 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
   }, [axes, isTable, t]);
   const shown = [...new Set([y, x, ...(color === null ? [] : [color]), ...axes, ...charts.histograms.map((key) => byKey.get(key)!)])];
 
-  const toggleQuickFilter = ({ column, id, test }: QuickFilter) => {
-    if (active.has(id)) {
-      link.clear(id);
-      return;
-    }
-    const { values } = byKey.get(column)!;
-    const mask = new Uint32Array(Math.ceil(rowCount / 32));
-    for (let row = 0; row < rowCount; row += 1) if (test(values[row]!)) mask[row >>> 5]! |= 1 << (row & 31);
-    link.setSelection(id, { mask }, { keepEmpty: true });
+  const toggleQuickFilter = ({ id, predicate }: QuickFilter) => {
+    if (active.has(id)) link.clear(id);
+    else link.setSelection(id, { mask: findRows(predicate) }, { keepEmpty: true });
   };
 
   const showOnlySelected = () => {
@@ -249,21 +247,32 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, onMode
         <div className="flex items-center justify-between gap-2 max-md:sticky max-md:top-0 max-md:z-20 max-md:-mx-3 max-md:-my-1 max-md:border-b max-md:border-border max-md:bg-background/95 max-md:px-3 max-md:py-2 max-md:backdrop-blur md:contents">
           <Controls dragMode={dragMode} onDragModeChange={setDragMode} wheelIsFree={!pageScrolls} />
           <Filters
-            canClear={active.size > 0 || selectedCount !== null}
+            canClear={active.size > 0 || hasWindow || selectedCount !== null}
             disabled={isEmpty}
             filters={quickFilters.map((filter) => ({
               id: filter.id, isOn: active.has(filter.id), label: filter.label, toggle: () => toggleQuickFilter(filter),
             }))}
             isLimited={active.has(LIMIT)}
             onClear={() => {
+              setHasWindow(false);
               selection.clear();
               link.clear();
             }}
             onUnlimit={() => link.clear(LIMIT)}
           />
+          {findWindowColumn(columns) === undefined ? null : (
+            <Button
+              aria-pressed={hasWindow} className="aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground" data-testid="explorer-play"
+              disabled={isEmpty} onClick={() => setHasWindow(!hasWindow)} size="sm" title={t('Shows a part of the rows after the other in all charts.')} variant="outline"
+            >
+              <Play aria-hidden="true" />
+              {t('Play through')}
+            </Button>
+          )}
         </div>
       </div>
       {notice}
+      {hasWindow && !isEmpty ? <TimeWindow columns={columns} findRows={findRows} link={link} onClose={() => setHasWindow(false)} /> : null}
       <div
         className="relative grid min-h-0 flex-1 gap-3 max-lg:content-start lg:grid-cols-[3fr_2fr] lg:grid-rows-[3fr_2fr]"
         onPointerDownCapture={(event) => trackPointer(event, details.moveTo)}
