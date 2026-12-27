@@ -1724,7 +1724,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** Until the programs are there, large marks are drawn as a whole. That looks the same, but takes longer. */
   private prepareMarkCuts(options: Parameters<WebglMarkCuts['prepare']>[0]): void {
-    if (this.getCoverage() !== null) (this.markCuts ??= new WebglMarkCuts(this.gl, this.points)).prepare(options);
+    // Without a graphics card, marks with corners of their own take much longer than whole ones.
+    if (!this.isSoftware && this.getCoverage() !== null) (this.markCuts ??= new WebglMarkCuts(this.gl, this.points)).prepare(options);
   }
 
   /** Draws all points and pauses after every part of the rows. */

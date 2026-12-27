@@ -35,8 +35,8 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       async ({ fixture, isSorted, renderer, rows }) => (await import(fixture)).compareWithTopRows(renderer, rows, isSorted), { fixture, isSorted: order !== 'any order', renderer, rows },
     );
     expect(Object.values(result.different)).toEqual(Object.values(result.different).map(() => 0));
-    // Smaller marks are only cut when the shaders for that are ready in time.
-    expect(result.cut).toEqual(order === 'any order' ? [] : expect.arrayContaining([90, 190]));
+    // Smaller marks are only cut when the shaders for that are ready in time, and none of them without a graphics card.
+    expect(result.cut).toEqual(order === 'any order' || result.isSoftware ? [] : expect.arrayContaining([90, 190]));
     expect(errors).toEqual([]);
   });
 
@@ -47,9 +47,9 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     await page.setViewportSize({ height: 400, width: 400 });
     await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
     await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
-    const result = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).compareCutMarks(renderer, 300_000), { fixture, renderer });
+    const { isSoftware, result } = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).compareCutMarks(renderer, 300_000), { fixture, renderer });
     for (const [name, { colors, cuts, largestStep }] of Object.entries<Record<string, number>>(result)) {
-      expect(cuts, name).toBeGreaterThan(0);
+      expect(cuts > 0, name).toBe(!isSoftware);
       expect(colors, name).toBeGreaterThan(1_000);
       // What hides a mark lets through less than half a step of a color.
       expect(largestStep, name).toBeLessThanOrEqual(name === 'opaque' ? 0 : 1);

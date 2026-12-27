@@ -448,6 +448,7 @@ export async function compareCutMarks(renderer: 'webgl2' | 'webgpu', rows: numbe
   });
   const seen = watchCuts();
   const result: Record<string, { readonly colors: number; readonly cuts: number; readonly largestStep: number }> = {};
+  let isSoftware = false;
   for (const [name, columns, selected] of [
     ['opaque', look(1, false), false], ['translucent', look(0.3, false), false], ['mixed', look(1, true), false], ['mixed and translucent', look(0.3, true), true],
   ] as const) {
@@ -463,6 +464,7 @@ export async function compareCutMarks(renderer: 'webgl2' | 'webgpu', rows: numbe
       const chart = await createChart(0, null, 'points', columns);
       if (selected) chart.commands.selectRectangle({ bounds: { x: { max: 0.6, min: 0.4 }, y: { max: 0.6, min: 0.5 }, yKey: 'y' }, plotId: 'y' });
       await drawWithCuts(chart);
+      isSoftware = chart.getDiagnostics().software === true;
       pictures.push((await readPicture()).getImageData(0, 0, 400, 400).data);
       counts.push(seen.count);
       removeChart(chart);
@@ -476,7 +478,7 @@ export async function compareCutMarks(renderer: 'webgl2' | 'webgpu', rows: numbe
       largestStep: whole.reduce((largest, value, index) => Math.max(largest, Math.abs(value - cut[index]!)), 0),
     };
   }
-  return result;
+  return { isSoftware, result };
 }
 
 /** Changes the look faster than pictures are drawn, and tells whether some of them show up on the way, and the last one at the end. */
@@ -529,11 +531,14 @@ export async function changeWithoutPause(renderer: 'webgl2' | 'webgpu', rows: nu
  * Draws enough opaque marks that covered ones are left out, each with a color of its own, up to very large ones.
  * Counts the pixels that do not show the row on top that a plain loop finds there, and tells for which sizes marks were cut.
  */
-export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: number, isSorted: boolean): Promise<{ readonly cut: readonly number[]; readonly different: Record<string, number> }> {
+export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: number, isSorted: boolean): Promise<{
+  readonly cut: readonly number[]; readonly different: Record<string, number>; readonly isSoftware: boolean;
+}> {
   const { createChart } = createCharts(renderer, 1);
   const different: Record<string, number> = {};
   const cut: number[] = [];
   const seen = watchCuts();
+  let isSoftware = false;
   for (const largest of [1, 4, 9, 20, 45, 90, 190]) {
     const columns = {
       color: Uint32Array.from({ length: rows }, (_, row) => (row + 1) * 256 + 255),
@@ -556,6 +561,7 @@ export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: nu
     if (isSorted && largest >= 90) await drawWithCuts(chart);
     else await settle();
     if (seen.count > 0) cut.push(largest);
+    isSoftware = chart.getDiagnostics().software === true;
     seen.count = 0;
     const context = await readPicture();
     removeChart(chart);
@@ -577,5 +583,5 @@ export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: nu
     if (open > expected.length / 100) throw new Error(`${open} pixels show nothing.`);
     different[`up to ${largest}`] = expected.filter((color, pixel) => color !== 0 && color !== shown.getUint32(pixel * 4)).length;
   }
-  return { cut, different };
+  return { cut, different, isSoftware };
 }
