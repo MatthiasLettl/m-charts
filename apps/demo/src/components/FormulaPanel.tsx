@@ -210,7 +210,7 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
           <Help name="min max abs sqrt exp log log10 round floor ceil">{t('as usual')}</Help>
           <Help name="+ − * / % ^">{t('% is the rest, ^ the power')}</Help>
           <Help name="< > = != and or not">{t('for conditions')}</Help>
-          {fields.every(({ range }) => range !== undefined) ? null : <Help name={'contains(driver, "ada")'}>{t('for texts')}</Help>}
+          {fields.every(({ range }) => range !== undefined) ? null : <Help name={'contains(zone, "city")'}>{t('for texts')}</Help>}
         </dl>
       </details>
     </section>

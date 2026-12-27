@@ -10,7 +10,7 @@ import { ClientViewControls, type ClientPipelineAction } from '../components/Cli
 import { FormulaPanel } from '../components/FormulaPanel.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { LARGE_RIDE_COLUMNS, RIDE_ZONES, type RideRows } from '../data/rideTable.ts';
+import { MAX_ROWS_WITH_DRIVERS, RIDE_ZONES, type RideRows } from '../data/rideTable.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
 import { createRideBatches, createRideColumns, createRideSpec, loadRides } from '../data/tableDemoData.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
@@ -83,10 +83,6 @@ const DataPanel = memo(ClientViewControls);
 interface Request { readonly isLarge: boolean; readonly isLive: boolean; readonly rows: number }
 interface Drawn { readonly orderMs?: number; readonly renderMs?: number }
 
-/** The order of a billion rows has no room in the memory of a page. */
-const MAX_LARGE_ROWS = 250_000_000;
-/** What the two histograms of a large table keep of each row on the graphics card. */
-const LARGE_ROW_BYTES = [4, 4];
 const isLiveRequest = (params: URLSearchParams) => readTableDataset(params) === 'live';
 
 function readRequest(params: URLSearchParams, largeSizes: readonly number[]): Request {
@@ -113,7 +109,7 @@ export function MTablePlotRoute() {
   const [searchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
-  const largeSizes = useLargeSizes(!isLiveRequest(searchParams) && renderer !== 'webgl2', MAX_LARGE_ROWS);
+  const largeSizes = useLargeSizes(!isLiveRequest(searchParams) && renderer !== 'webgl2');
   const [{ isLarge, isLive, rows }] = useState(() => readRequest(searchParams, largeSizes));
 
   const hostRef = useRef<HTMLDivElement>(null);
@@ -151,7 +147,7 @@ export function MTablePlotRoute() {
     if (isLive) return;
     const loading = new AbortController();
     const { signal } = loading;
-    (isLarge ? loadLargeRows(rows, LARGE_ROW_BYTES, () => loadRides({ columns: LARGE_RIDE_COLUMNS, rows }, signal, setShare)) : loadRides({ rows }, signal)).then((next) => {
+    (isLarge ? loadLargeRows(rows, [], () => loadRides({ isCompact: true, rows }, signal, setShare)) : loadRides({ rows }, signal)).then((next) => {
       if (!signal.aborted) setRides(next);
     }, (reason: unknown) => {
       if (!signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
@@ -190,7 +186,7 @@ export function MTablePlotRoute() {
       const read = (key: keyof RideNumbers) => Number((fields?.[key]?.values ?? values[key]!)[target.row]);
       setInfo({ numbers: { distance: read('distance'), duration: read('duration'), fare: read('fare') }, target });
     };
-    const spec = createRideSpec(t, createInfoRenderer(t, showInfo), () => (latest.current.themeMode === 'dark' ? '#94a3b8' : '#64748b'), isLarge);
+    const spec = createRideSpec(t, createInfoRenderer(t, showInfo), () => (latest.current.themeMode === 'dark' ? '#94a3b8' : '#64748b'), rides);
     const columnIds = spec.columns.map(({ id, key }) => id ?? key!);
     const options = {
       checkboxes: latest.current.checkboxes, columnLayout: readColumns(params, columnIds), label: t('Table of taxi rides'), locale: t.locale,
@@ -374,7 +370,7 @@ export function MTablePlotRoute() {
     if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
     if (action === 'import') setImportCount((count) => count + 1);
   }, [clearSelection]);
-  const homeColumns = createRideSpec(t, () => undefined, () => '', isLarge).columns;
+  const homeColumns = createRideSpec(t, () => undefined, () => '', rides).columns;
   const rowCount = isLive ? loaded : rides?.pickup.length ?? 0;
   const isOverview = rowHeight < TEXT_ROW_HEIGHT;
   const shownHistograms = (isNarrow ? HISTOGRAMS.slice(2) : HISTOGRAMS).filter(({ key }) => !isLarge || key !== 'duration');
@@ -469,7 +465,7 @@ export function MTablePlotRoute() {
                 <div><dt>{t('Rows')}</dt><dd data-testid="table-row-count">{rowCount === 0 ? t('loading') : t.number(rowCount)}</dd></div>
                 <div><dt>{t('Visible')}</dt><dd>{rowCount === 0 ? t('loading') : t.number(visibleCount)}</dd></div>
               </dl>
-              <p className="compact-note">{t('Made-up taxi rides of one month.')} {isLive ? t('The stored rides arrive first, then a few new ones at a time.') : null}{isLarge ? t('Compact columns: five of them, 14 bytes per ride.') : null}</p>
+              <p className="compact-note">{t('Made-up taxi rides of one month.')} {isLive ? t('The stored rides arrive first, then a few new ones at a time.') : null}{isLarge ? t('Compact columns: {$bytes :number} bytes per ride, with the pickup in whole minutes.', { bytes: rows <= MAX_ROWS_WITH_DRIVERS ? 8 : 7 }) : null}</p>
             </section>
             {view === null ? null : <FormulaPanel chart="table" rows={rows} view={view} />}
             <section className="control-section">

@@ -1,5 +1,6 @@
 import { SIGNAL_COUNTS, SIGNAL_RANGE } from '../benchmarkRows.ts';
 import { MAX_FLIGHTS } from '../flights.ts';
+import { MAX_ROWS_WITH_DRIVERS } from '../rideTable.ts';
 import { getCompactTimeFormat } from '../windTurbines.ts';
 import { CHANNELS, type Channel, type FormulaField, type Formulas } from './rules.ts';
 
@@ -88,7 +89,7 @@ export const FORMULA_CHARTS: Readonly<Record<FormulaChart, FormulaSetup>> = {
   table: {
     channels: AREAS,
     getFields: (rows, isLarge) => [
-      field('distance', 40), field('fare', 120), { key: 'driver', name: 'driver' }, { key: 'zone', name: 'zone' },
+      field('distance', 40), field('fare', 120), ...(rows <= MAX_ROWS_WITH_DRIVERS ? [{ key: 'driver', name: 'driver' }] : []), { key: 'zone', name: 'zone' },
       ...(isLarge ? [] : [field('duration', 100), field('tip', 30), field('ride', rows, 1)]),
     ],
     preset: {

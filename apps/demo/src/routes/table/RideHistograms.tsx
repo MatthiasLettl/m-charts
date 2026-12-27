@@ -7,7 +7,7 @@ import {
 
 import { Button } from '../../components/ui/button.tsx';
 import { createLazyIndexedArray } from '../../data/identity.ts';
-import type { RideRows } from '../../data/rideTable.ts';
+import { COMPACT_STEP, hasCompactColumns, type RideRows } from '../../data/rideTable.ts';
 import { cn } from '../../lib/utils.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getTableTexts } from '../../intl/texts/table.ts';
@@ -46,6 +46,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
   const t = useTexts(getTableTexts);
   const { themeMode } = useThemeMode();
   const { key, label, max, unit } = column;
+  const step = hasCompactColumns(rides) ? COMPACT_STEP : 1;
   const hostRef = useRef<HTMLDivElement>(null);
   const [plot, setPlot] = useState<HistogramPlotInstance | null>(null);
   const [isFiltered, setIsFiltered] = useState(false);
@@ -61,7 +62,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
     host.addEventListener('pointerdown', ({ button }) => { isRight = button === 2; }, { capture: true, signal: creation.signal });
     let created: HistogramPlotInstance | null = null;
     const values = rides[key]!;
-    const parameters = [{ domain: { max, min: 0 }, key, kind: 'numeric' as const, label }];
+    const parameters = [{ domain: { max: max / step, min: 0 }, key, kind: 'numeric' as const, label }];
     const columns = { ids: createLazyIndexedArray(values.length, String), parameters, valuesByParameter: { [key]: values } };
     const view = createHistogramClientDataView({ columns });
     createHistogramPlot(host, {
@@ -74,6 +75,8 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
       }
       created = next;
       next.on('metrics', (event) => noteDrawing(event, key));
+      // The link would list all rows of the filter.
+      next.on('selectionchange', ({ binDescriptors }) => setIsFiltered(binDescriptors.length > 0));
       next.use(createDefaultHistogramBindings({
         gestures: {
           'ctrl+drag': RANGE, 'ctrl+right-drag': RANGE, 'double-click': 'clear', drag: RANGE, 'meta+drag': RANGE, move: 'inspect', 'right-drag': RANGE,
@@ -87,7 +90,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
         setDrag(null);
         if (cssGeometry?.shape !== 'rectangle' || range?.x === undefined) return;
         const isAppended = modifiers.ctrlKey || modifiers.metaKey;
-        if (isRight) latest.current.onSelect(key, range.x, isAppended);
+        if (isRight) latest.current.onSelect(key, { max: range.x.max * step, min: range.x.min * step }, isAppended);
         else {
           // The link turns what is selected here into a filter.
           const { heightCssPx, widthCssPx, xCssPx, yCssPx } = cssGeometry.rect;
@@ -111,23 +114,21 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
     }, (error: unknown) => {
       if (!creation.signal.aborted) console.error(error);
     });
-    const unsubscribe = link.on('change', () => setIsFiltered(link.getSelection(key) !== null));
     return () => {
       creation.abort();
-      unsubscribe();
       created?.dispose();
       setPlot(null);
       setIsFiltered(false);
     };
-  }, [key, label, link, max, renderer, rides, sharedGpu]);
+  }, [key, label, link, max, renderer, rides, sharedGpu, step]);
   useEffect(() => { plot?.update({ theme: getTheme(themeMode) }); }, [plot, themeMode]);
   useEffect(() => {
     const axes = plot?.use(createDefaultHistogramAxes({
       // The bars are centered at round numbers, so the axis begins half a bar before zero.
-      formatTick: ({ axis, value }) => (axis === 'y' ? (value < 1000 ? t.number(Math.round(value)) : t.compact(value)) : t.number(Math.abs(Math.round(value / 5) * 5))), title: false, xTickCount: 3, yTickCount: 2,
+      formatTick: ({ axis, value }) => (axis === 'y' ? (value < 1000 ? t.number(Math.round(value)) : t.compact(value)) : t.number(Math.abs(Math.round(value * step / 5) * 5))), title: false, xTickCount: 3, yTickCount: 2,
     }));
     return () => axes?.dispose();
-  }, [plot, t]);
+  }, [plot, step, t]);
   // The bars of a filter are already marked.
   useEffect(() => {
     if (!isFiltered) plot?.update({ selectedSourceIndices: selected });
