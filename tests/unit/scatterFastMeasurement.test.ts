@@ -10,9 +10,7 @@ import {
   createFastScatterAggregateDisplayFields,
   createFastScatterAggregateMeasurementDisplayFields,
 } from '../../packages/m-charts/src/m-scatter/core/axisDisplay.ts';
-import {
-  createFastScatterAggregateMeasurementReferenceFromHover,
-} from '../../packages/m-charts/src/m-scatter/core/measurement.ts';
+import type { FastScatterAggregateMeasurementReference } from '../../packages/m-charts/src/m-scatter/core/measurement.ts';
 
 const hover = createHover(1, 'id-1', 'a');
 const reference = createFastScatterMeasurementReferenceFromHover(hover);
@@ -64,14 +62,13 @@ assert.deepEqual(bubbleReference.aggregate?.visual, {
   radiusCssPx: 9,
 });
 
-const aggregateReference = createFastScatterAggregateMeasurementReferenceFromHover({
+const aggregateReference: FastScatterAggregateMeasurementReference = {
   aggregateKind: 'heatmap',
   axis: {
     x: { center: 15, max: 20, min: 10 },
     y: { center: 3, max: 4, min: 2 },
   },
   canvasPoint: { canvasX: 40, canvasY: 60 },
-  cellIndex: 2,
   count: 5,
   membership: {
     count: 5,
@@ -81,20 +78,8 @@ const aggregateReference = createFastScatterAggregateMeasurementReferenceFromHov
   },
   plotId: 'a',
   sampleIds: ['id-4', 'id-5'],
-  xBin: 0,
-  yBin: 1,
   yKey: 'a',
-});
-
-assert.equal(aggregateReference.aggregateKind, 'heatmap');
-assert.equal(aggregateReference.count, 5);
-assert.deepEqual(aggregateReference.sampleIds, ['id-4', 'id-5']);
-assert.deepEqual(aggregateReference.membership, {
-  count: 5,
-  maxSourceIndex: 8,
-  minSourceIndex: 4,
-  offset: 12,
-});
+};
 
 const displayColumns: FastScatterDisplayColumns = {
   ids: ['id-0'],

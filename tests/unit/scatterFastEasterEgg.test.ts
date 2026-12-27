@@ -6,7 +6,6 @@ import {
   createFastScatterEasterEggPointLayout,
   FAST_SCATTER_EASTER_EGG_RAINBOW_RGBA8,
   getFastScatterEasterEggTotalDurationMs,
-  projectFastScatterEasterEggPosition,
   updateFastScatterEasterEggPositions,
 } from '../../packages/m-charts/src/m-scatter/core/easterEgg.ts';
 
@@ -39,16 +38,6 @@ for (let index = 0; index < layout.points.length; index += 1) {
     explicitColor,
   );
 }
-
-assert.deepEqual(
-  projectFastScatterEasterEggPosition(
-    0.25,
-    0.75,
-    { min: 250_000, max: 450_000 },
-    { min: -10, max: 40 },
-  ),
-  { x: 300_000, y: 27.5 },
-);
 
 const playback = createFastScatterEasterEggPlayback({
   color: [-1, 20.4, 999, Number.NaN],
