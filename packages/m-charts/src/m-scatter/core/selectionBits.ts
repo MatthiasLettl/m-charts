@@ -81,6 +81,9 @@ export function getKnownBits(
   return { bitset, count, pending: false };
 }
 
+/** Stays the same object as long as the same rows are selected. */
+export type SelectionKey = object | null;
+
 /**
  * Finds the rows of a selection once for all who ask, also while they still wait
  * for it. The IDs must not change until `forget`.
@@ -90,9 +93,18 @@ export class SelectedRows {
     readonly ids: Rows; result?: SelectionBits; readonly rowCount: number;
     readonly sourceIndex: Uint32Array | undefined; readonly work: RowWork<SelectionBits>;
   } | null = null;
+  private key: { readonly ids: Rows } | null = null;
 
   forget(): void {
     this.lookup = null;
+    this.key = null;
+  }
+
+  /** Counts with the same key have the same selected rows. */
+  getKey(ids: Rows | undefined): SelectionKey {
+    if (ids === undefined || getRowsCount(ids) === 0) return null;
+    if (this.key?.ids !== ids) this.key = { ids };
+    return this.key;
   }
 
   *find(ids: Rows, columns: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>): RowWork<SelectionBits> {

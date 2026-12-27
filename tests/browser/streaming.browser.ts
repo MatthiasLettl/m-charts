@@ -18,6 +18,8 @@ export interface StreamRequest {
   linked?: readonly StreamRequest['chart'][];
   /** What a scatter plot shows, or whether a table sorts its rows. */
   look?: 'bubble' | 'heatmap' | 'points' | 'sorted';
+  /** Rounds X and Y to so many steps, so that many rows share a place. */
+  places?: number;
   /** Rows per second that the source sends. Without it the next batch is always ready. */
   pace?: number;
   /** Whether the source tells the number of rows at the start. */
@@ -67,11 +69,12 @@ const round = (value: number) => Math.round(value * 10) / 10;
 let pool: ReturnType<typeof createOperationColumns> & { readonly kinds: Uint8Array } | undefined;
 
 /** Batches of the same few million values again and again. X grows with the rows for lines. */
-function createSource({ batch, chart, first = batch, pace, rows }: StreamRequest, isShown?: () => Promise<void>) {
+function createSource({ batch, chart, first = batch, pace, places, rows }: StreamRequest, isShown?: () => Promise<void>) {
   const isGrowing = chart === 'line';
   const poolRows = Math.max(first, Math.ceil(Math.min(rows, 4_000_000) / batch) * batch);
   if (pool?.x.length !== poolRows) {
     const columns = createOperationColumns(poolRows);
+    if (places !== undefined) for (const values of [columns.x, columns.y]) values.forEach((value, row) => { values[row] = Math.floor(value * places) / places; });
     pool = { ...columns, kinds: Uint8Array.from(columns.x, (value) => value * 8) };
   }
   const { kinds, x, y, z } = pool;

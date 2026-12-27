@@ -15,6 +15,7 @@ import type { StreamRequest } from '../tests/browser/streaming.browser.js';
  *   pnpm benchmark:streaming --first 25000000 --rows 25200000 --batch 10000 --steps    one small batch after the other, each until it shows
  *   pnpm benchmark:streaming --styled --gestures --pace 5000000              with filters, formulas and a look for every row
  *   pnpm benchmark:streaming --charts scatter --linked histogram,parallel --pace 5000000     with a selection in each of the linked charts
+ *   pnpm benchmark:streaming --charts scatter --looks bubble --places 200     40,000 places that all rows share
  *   pnpm benchmark:streaming --server --pace 5000000 --batch 65536           from a server on this computer
  *
  * `doneMs` is the time until all rows show, `blockedMs` the longest time in which the page did not answer.
@@ -102,7 +103,7 @@ try {
                 await session?.send('Profiler.enable');
                 await session?.send('Profiler.start');
                 const request = {
-                  batch: Number(batch), chart, gestures: isSet('gestures'), isCounted: !isSet('uncounted'), look, renderer, rows: Number(rows), ...number('first'), ...number('pace'), ...number('selected'), steps: isSet('steps'), styled: isSet('styled'),
+                  batch: Number(batch), chart, gestures: isSet('gestures'), isCounted: !isSet('uncounted'), look, renderer, rows: Number(rows), ...number('first'), ...number('pace'), ...number('places'), ...number('selected'), steps: isSet('steps'), styled: isSet('styled'),
                   ...(isSet('linked') && { linked: list('linked', '') }), ...(isSet('server') && { url: `${url}rows` }),
                 } as StreamRequest;
                 const result = await Promise.race([

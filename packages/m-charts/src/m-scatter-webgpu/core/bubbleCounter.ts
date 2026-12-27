@@ -351,7 +351,8 @@ function toCode(value: number, mode: number): number {
 export async function countBubblesWithGpu(
   device: GPUDevice, query: BubbleQuery, { selected, visible, x, y }: BubbleGpuRows, isCurrent: () => boolean, maxSlots = MAX_SLOTS,
 ): Promise<(FoundBubbles & { readonly isCut: boolean }) | null> {
-  const { bounds, grid, limit, rowEstimate, x: { length: rowCount } } = query;
+  const { bounds, grid, limit, rowEstimate, start = 0, x: { length: end } } = query;
+  const rowCount = end - start;
   if (!isExact(x) || !isExact(y)) return null;
   const cellStarts = grid && findCellStarts(grid, query.x, query.yValues);
   if (grid !== null && cellStarts === null) return null;
@@ -436,7 +437,7 @@ export async function countBubblesWithGpu(
         const at = step * PARAMS_STRIDE / 4;
         params.set([
           xStart, xEnd, columns.length, 0, 0, yStart, yEnd, lines.length, 0, 0,
-          step * STEP_ROWS, Math.min(rowCount, (step + 1) * STEP_ROWS), first, span - 1, slotCount - 1, Number(selected !== null), limit, ranks,
+          start + step * STEP_ROWS, Math.min(end, start + (step + 1) * STEP_ROWS), first, span - 1, slotCount - 1, Number(selected !== null), limit, ranks,
         ], at);
         floats.set([xAxis.density, xAxis.origin], at + 3);
         floats.set([yAxis.density, yAxis.origin], at + 8);
