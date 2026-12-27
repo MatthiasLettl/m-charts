@@ -213,6 +213,11 @@ export abstract class LineRenderer implements XyRendererLike {
   }
 
   /** @internal */
+  waitForRows(): Promise<void> | null {
+    return this.scene.waitForRows();
+  }
+
+  /** @internal */
   getRowHover(row: number, plotId: string): LineHoverEvent | null {
     return this.hasSize ? this.scene.getRowHover(row, plotId) : null;
   }

@@ -379,4 +379,15 @@ for (const [seriesCount, lateness] of [[1, 0], [1, 5], [7, 0], [7, 40], [300, 3]
   }
 }
 
+// Positions above 2 ** 31.
+{
+  const count = 3_000_000_000;
+  const x = new Proxy({ length: count }, { get: (target, key) => key === 'length' ? target.length : Number(key) }) as ArrayLike<number>;
+  for (const target of [0, 1_234_567_890, 2_147_483_648, 2_900_000_001, count - 1]) {
+    assert.deepEqual([findPosition(x, target, 0, count), findNearPosition(x, target, 0, count)], [target, target]);
+    // A guess that is far off, as in an order from outside.
+    assert.equal(findPosition(x, target, 0, count, count), target);
+  }
+}
+
 console.log('line level tests passed');
