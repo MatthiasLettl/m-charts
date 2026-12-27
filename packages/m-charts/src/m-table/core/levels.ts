@@ -72,7 +72,7 @@ export function* createNumberLevels(
       fine.mean[block] = count === 0 ? 0 : numbers[at + 2]! / count;
       fine.min[block] = numbers[at + 3]!;
     }
-    joinNumberBlocks(fine, coarse, start / BLOCK_ROWS / COARSE_BLOCKS, Math.ceil(end / BLOCK_ROWS / COARSE_BLOCKS));
+    joinNumberBlocks(fine, coarse, start / BLOCK_ROWS / COARSE_BLOCKS, Math.ceil(end / BLOCK_ROWS / COARSE_BLOCKS), numbers);
     if (end === rowCount) return { kind: 'numbers', levels: [fine, coarse] };
     yield;
   }
@@ -87,8 +87,8 @@ export function* createNumberLevels(
   return { kind: 'numbers', levels: [fine, coarse] };
 }
 
-// Browsers compile a loop much better outside of a generator.
-function joinNumberBlocks(fine: NumberLevel, coarse: NumberLevel, from: number, to: number): void {
+/** `numbers` has the sums from the block `from` on, as a mean does not give back the exact one. Browsers compile a loop much better outside of a generator. */
+function joinNumberBlocks(fine: NumberLevel, coarse: NumberLevel, from: number, to: number, numbers: Float64Array): void {
   for (let target = from; target < to; target += 1) {
     let count = 0;
     let max = -Infinity;
@@ -98,7 +98,7 @@ function joinNumberBlocks(fine: NumberLevel, coarse: NumberLevel, from: number, 
       count += fine.count[block]!;
       max = Math.max(max, fine.max[block]!);
       min = Math.min(min, fine.min[block]!);
-      sum += fine.mean[block]! * fine.count[block]!;
+      sum += numbers[(block - from * COARSE_BLOCKS) * 4 + 2]!;
     }
     coarse.count[target] = count;
     coarse.max[target] = max;

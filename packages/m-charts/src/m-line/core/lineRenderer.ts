@@ -1,6 +1,7 @@
 import { extendWithRows } from '../../client-data-view/core/rowList.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import type { XyControllerOptions, XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
+import { POINTS_PER_COLUMN } from './linePicture.js';
 import { resolveLineSpec } from './spec.js';
 import { DEFAULT_LINE_THEME, LineScene, type LineFrame, type LineSceneOptions } from './lineScene.js';
 import type {
@@ -19,6 +20,8 @@ const RESTING_BUDGET_MS = 14;
 /** A GPU that takes longer for a frame of a gesture gets fewer of the lines behind the others. */
 const SLOW_FRAME_MS = 24;
 const MIN_DRAW_SHARE = 0.05;
+/** Leaving out more saves next to nothing, but would cut off the lines of a chart that only has a few. */
+const MIN_DRAWN_LINES = 8;
 /** How often to ask whether the GPU is done with a frame of a gesture. */
 const GPU_CHECK_MS = 4;
 /** Without anything to show, more lines at once are better than more frames. */
@@ -42,7 +45,7 @@ export interface LineDrawMetrics {
   readonly uploadBytes: number;
 }
 
-interface DrawnFrame extends LineFrame {
+export interface DrawnFrame extends LineFrame {
   readonly background: LineColor;
   readonly size: string;
   readonly versions: readonly number[];
@@ -54,14 +57,27 @@ const MIN_KEPT_POINTS = 50_000;
 /** @internal Whether it is worth keeping a picture of these lines while only the pointer moves. */
 export const isWorthKeeping = (draws: LineFrame['draws']): boolean => draws.reduce((sum, { count }) => sum + count, 0) >= MIN_KEPT_POINTS;
 
-function isSameFrame({ draws, hoverDraws }: LineFrame, last: DrawnFrame | null): boolean {
-  return last !== null && last.hoverDraws === hoverDraws && last.draws.length === draws.length && draws.every((draw, index) => {
+/** @internal Whether a frame shows the same behind the hovered points. */
+export function isSameLines({ background, draws, size, versions }: DrawnFrame, last: DrawnFrame | null): boolean {
+  return last !== null && last.background === background && last.size === size && last.draws.length === draws.length && draws.every((draw, index) => {
     const { baselinePx, count, points, scissor, transform } = last.draws[index]!;
-    return points === draw.points && count === draw.count && last.versions[index] === points.version && baselinePx === draw.baselinePx &&
-      scissor.x === draw.scissor.x && scissor.width === draw.scissor.width &&
+    return points === draw.points && count === draw.count && last.versions[index] === versions[index] && baselinePx === draw.baselinePx &&
+      scissor.x === draw.scissor.x && scissor.width === draw.scissor.width && scissor.y === draw.scissor.y && scissor.height === draw.scissor.height &&
       transform.x === draw.transform.x && transform.y === draw.transform.y &&
       transform.scaleX === draw.transform.scaleX && transform.scaleY === draw.transform.scaleY;
   });
+}
+
+/** What a renderer has to know about a frame. */
+export interface LineDrawTask {
+  /** Only the hover has changed. */
+  readonly hasSameLines: boolean;
+  /** The frame has to be complete, however long it takes. */
+  readonly isAll: boolean;
+  /** A better one follows. */
+  readonly isCoarse: boolean;
+  /** The next one comes soon. */
+  readonly isMoving: boolean;
 }
 
 /** What both renderers do around a draw call: options, size, scheduling and metrics. */
@@ -69,6 +85,8 @@ export abstract class LineRenderer implements XyRendererLike {
   protected readonly canvas: HTMLCanvasElement;
   protected isDisposed = false;
   protected theme: Required<LineTheme>;
+  /** Of the last frame, with those that it left out. */
+  private allPoints = 0;
   private animationFrame = 0;
   private appendedAt = -Infinity;
   private drawShare = 1;
@@ -100,6 +118,8 @@ export abstract class LineRenderer implements XyRendererLike {
   private onMetrics: LineRendererOptions['onMetrics'];
   private onViewportRender: LineRendererOptions['onViewportRender'];
   protected readonly scene: LineScene;
+  /** Only without a GPU. Its frames never take long, but some need more of them. */
+  protected steps: { readonly isWorking: boolean } | null = null;
   private streamTimer: ReturnType<typeof setTimeout> | undefined;
   private viewport: LineViewport;
   /** The size that the canvas gets with the next picture. */
@@ -114,8 +134,8 @@ export abstract class LineRenderer implements XyRendererLike {
     this.scene = new LineScene({ ...options, spec: resolveLineSpec(spec) }, () => { this.scheduleDraw(); });
   }
 
-  /** Draws and returns null when the renderer is not ready. `hasSameLines` tells that only the hover has changed. */
-  protected abstract drawFrame(frame: LineFrame, hasSameLines: boolean): LineDrawMetrics | null;
+  /** Draws and returns null when the renderer is not ready. */
+  protected abstract drawFrame(frame: DrawnFrame, task: LineDrawTask): LineDrawMetrics | null;
   protected abstract release(): void;
   /** Frames that the GPU has not finished. */
   protected abstract countPendingFrames(): number;
@@ -153,7 +173,7 @@ export abstract class LineRenderer implements XyRendererLike {
         return;
       }
       this.isGesture = false;
-      if (this.scene.isCoarse || this.drawShare < 1) this.scheduleDraw();
+      if (this.isIncomplete || this.drawShare < 1) this.scheduleDraw();
     }, GESTURE_END_MS);
   }
 
@@ -199,7 +219,7 @@ export abstract class LineRenderer implements XyRendererLike {
   /** Draws everything at once, however long it takes. Only the first picture of a large table gets its details with the next frames. */
   render(): void {
     this.draw(this.lastFrame === null && this.scene.isLarge ? performance.now() + FIRST_BUDGET_MS : Infinity);
-    if (this.hasSize && this.scene.isCoarse) this.scheduleFrame();
+    if (this.hasSize && this.isIncomplete) this.scheduleFrame();
   }
 
   /** @internal */
@@ -210,6 +230,11 @@ export abstract class LineRenderer implements XyRendererLike {
   /** @internal */
   lookup(request: Parameters<LineScene['lookup']>[0]): LineHoverEvent | null {
     return this.hasSize ? this.scene.lookup(request) : null;
+  }
+
+  /** @internal */
+  waitForRows(): Promise<void> | null {
+    return this.scene.waitForRows();
   }
 
   /** @internal */
@@ -250,18 +275,19 @@ export abstract class LineRenderer implements XyRendererLike {
       const deadline = startedAt + (this.lastFrame === null ? FIRST_BUDGET_MS : isMoving ? MOVING_BUDGET * this.frameMs : RESTING_BUDGET_MS);
       const isGpuBehind = this.isGpuBehind();
       this.setDrawShare(frameAt, isGpuBehind);
-      if (this.needsDraw || this.scene.isCoarse) {
+      const { steps } = this;
+      if (this.needsDraw || this.isIncomplete) {
         // Another frame would only show up later, but it can be prepared. A better picture may take as long as the last one,
         // and waits until the GPU is done with that.
-        if (isGpuBehind || (!this.needsDraw && (this.pendingSince.length > 0 || startedAt - this.finishedAt < this.drawMs))) {
+        if (steps === null && (isGpuBehind || (!this.needsDraw && (this.pendingSince.length > 0 || startedAt - this.finishedAt < this.drawMs)))) {
           this.scene.getFrame(deadline, this.isGesture);
           this.needsDraw ||= isGpuBehind || !this.scene.isCoarse;
         } else {
           this.drawnAt = frameAt;
-          this.draw(deadline);
+          this.draw(deadline, isMoving);
         }
       }
-      const isReady = !this.needsDraw && !this.scene.isCoarse;
+      const isReady = !this.needsDraw && !this.isIncomplete;
       // The rest of the time goes to what the next frames may show.
       if (!isReady || !this.scene.prepareMargins(deadline)) this.scheduleFrame();
     });
@@ -287,30 +313,39 @@ export abstract class LineRenderer implements XyRendererLike {
   private setDrawShare(frameAt: number, isGpuBehind: boolean): void {
     const frameMs = frameAt - this.drawnAt;
     const { drawShare, gpuMs = 0 } = this;
+    const minShare = Math.min(drawShare, Math.max(MIN_DRAW_SHARE, MIN_DRAWN_LINES * POINTS_PER_COLUMN * this.widthPx / this.allPoints));
     this.gpuMs = undefined;
-    if (!this.isGesture) this.drawShare = 1;
-    else if (gpuMs > SLOW_FRAME_MS) this.drawShare = Math.max(MIN_DRAW_SHARE, drawShare * Math.max(0.3, SLOW_FRAME_MS * 0.75 / gpuMs));
-    else if (isGpuBehind && frameMs > SLOW_FRAME_MS) this.drawShare = Math.max(MIN_DRAW_SHARE, drawShare * 0.8);
+    if (!this.isGesture || this.steps !== null) this.drawShare = 1;
+    else if (gpuMs > SLOW_FRAME_MS) this.drawShare = Math.max(minShare, drawShare * Math.max(0.3, SLOW_FRAME_MS * 0.75 / gpuMs));
+    else if (isGpuBehind && frameMs > SLOW_FRAME_MS) this.drawShare = Math.max(minShare, drawShare * 0.8);
     else if (!isGpuBehind && frameMs < SLOW_FRAME_MS * 0.75) this.drawShare = Math.min(1, drawShare * 1.02);
     // Frames from before still take as long as they did.
     if (this.drawShare < drawShare) this.sharedAt = performance.now();
     this.scene.setDrawShare(this.drawShare);
   }
 
-  private draw(deadline: number): void {
+  /** Whether better frames follow. */
+  private get isIncomplete(): boolean {
+    return this.scene.isCoarse || this.steps?.isWorking === true;
+  }
+
+  private draw(deadline: number, isMoving = false): void {
     if (this.isDisposed || !this.hasSize) return;
     const startedAt = performance.now();
     const { viewport } = this;
     const frame = this.scene.getFrame(deadline, this.isGesture);
     const prepareMs = performance.now() - startedAt;
     this.prepareMs = prepareMs;
-    // The old picture stays until the new one is ready.
-    if (!this.needsDraw && deadline !== Infinity && isSameFrame(frame, this.lastFrame)) return;
-    this.sizeCanvas();
     const { lastFrame, theme: { backgroundColor: background } } = this;
-    const [size, versions] = [`${this.canvas.width} ${this.canvas.height}`, frame.draws.map(({ points }) => points.version)];
-    const metrics = this.drawFrame(frame, lastFrame?.draws === frame.draws && lastFrame.background === background && lastFrame.size === size &&
-      versions.every((version, index) => version === lastFrame.versions[index]));
+    const drawn: DrawnFrame = {
+      ...frame, background, size: `${this.widthPx} ${this.heightPx}`, versions: frame.draws.map(({ points }) => points.version),
+    };
+    const hasSameLines = isSameLines(drawn, lastFrame);
+    const isAll = deadline === Infinity;
+    // The old picture stays until the new one is ready.
+    if (!this.needsDraw && !isAll && this.steps?.isWorking !== true && hasSameLines && lastFrame?.hoverDraws === frame.hoverDraws) return;
+    this.sizeCanvas();
+    const metrics = this.drawFrame(drawn, { hasSameLines, isAll, isCoarse: this.scene.isCoarse, isMoving });
     if (metrics === null) return;
     if (metrics.gpuDurationMs !== undefined) {
       this.gpuMs = metrics.gpuDurationMs;
@@ -318,7 +353,8 @@ export abstract class LineRenderer implements XyRendererLike {
     }
     this.pendingSince.push(performance.now());
     if (this.isGesture) this.watchGpu();
-    this.lastFrame = { ...frame, background, size, versions };
+    this.lastFrame = drawn;
+    this.allPoints = this.scene.pointCount / this.drawShare;
     this.needsDraw = false;
     this.finishedAt = performance.now();
     this.drawMs = this.finishedAt - startedAt;
@@ -326,7 +362,7 @@ export abstract class LineRenderer implements XyRendererLike {
     if (this.isGesture && this.drawMs > SLOW_FRAME_MS) this.waitForGestureEnd();
     this.emitMetrics({
       ...metrics,
-      detail: JSON.stringify({ coarse: this.scene.isCoarse, drawnPoints: this.scene.pointCount, prepareMs }),
+      detail: JSON.stringify({ coarse: this.isIncomplete, drawnPoints: this.scene.pointCount, prepareMs }),
       durationMs: this.drawMs,
       phase: 'render',
       pointCount: this.scene.rowCount,

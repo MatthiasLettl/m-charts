@@ -642,6 +642,58 @@ test('a file on a server shows its first rows while the rest is on its way', asy
   }
 });
 
+test('going back during a download ends it and shows the sample again', async ({ page }) => {
+  const { close, host } = await serveHalves();
+  try {
+    await page.goto('/explorer?renderer=webgl2&points=5000');
+    await ready(page);
+    const enter = async (address: string) => {
+      await page.getByRole('button', { name: 'Open from a server' }).click();
+      await page.getByLabel('Address of a CSV or Parquet file').fill(address);
+      await page.getByRole('button', { exact: true, name: 'Open' }).click();
+    };
+    await enter(`http://${host}/my%20rides.csv`);
+    await expect(page.getByTestId('linked-count')).toHaveText([/^1\d\d,\d{3} of /u], { timeout: 25_000 });
+    await expect(page.getByRole('status')).toContainText('Reading my rides.csv…');
+    await page.goBack();
+    await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 simulated rides');
+    await expect(page.getByText('Reading my rides.csv…')).toHaveCount(0);
+
+    // Neither does a problem stay without its file.
+    await enter(`http://${host}/missing.csv`);
+    await expect(page.getByRole('alert')).toContainText('There is no file at this address.');
+    await page.goBack();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  } finally {
+    close();
+  }
+});
+
+test('later rows of a file can take a column away and bring another one', async ({ page }) => {
+  // In the second half every place is another text, which no chart can show. The weight starts after the 3.9 MB that show first,
+  // but within the 4.2 MB that decide what a column holds.
+  const { close, host, sendRest } = await serveHalves('id,tip,weight,place,note', (row) =>
+    `${1_000_000 + row},${10 + row % 80},${row < 120_500 ? '' : row % 31},${row < 200_000 ? ['a', 'b'][row % 2] : `text ${row}`},the same every time`);
+  const errors: string[] = [];
+  page.on('pageerror', ({ message }) => errors.push(message));
+  try {
+    await page.goto(`/explorer?renderer=webgl2&points=5000&file=http://${host}/my%2520rides.csv`);
+    await expect(page.getByTestId('linked-count')).toHaveText([/^\d+,\d{3} of \d+,\d{3} rows/u], { timeout: 25_000 });
+    await ready(page);
+    await expect(page.getByLabel('Color', { exact: true })).toHaveValue('c3');
+    await expect(page.getByTestId('explorer-file')).toContainText('repeated values: weight.');
+    sendRest();
+    await expect(page.getByTestId('linked-count')).toHaveText(['400,000 of 400,000 rows'], { timeout: 25_000 });
+    await ready(page);
+    await expect(page.getByTestId('explorer-file')).toContainText('repeated values: place.');
+    await expect(page.getByLabel('Color', { exact: true })).toHaveValue('');
+    await expect(page.getByLabel('Vertical axis')).toHaveValue('c2');
+    expect(errors).toEqual([]);
+  } finally {
+    close();
+  }
+});
+
 test.describe('on a phone', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } });
 
@@ -744,3 +796,26 @@ test.describe('on a phone', () => {
     await expect(page).toHaveURL('/explorer?theme=dark');
   });
 });
+
+for (const renderer of RENDERERS) {
+  test(`workers make the colors of many rows on ${renderer}, and the charts before stay until then`, async ({ page }) => {
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await open(page, `/explorer?renderer=${renderer}&points=1200000`);
+    // The plot is another one with every color, but its place stays.
+    const clip = (await panel(page, 'Fare by Distance').locator('canvas').first().boundingBox())!;
+    const chart = () => page.screenshot({ clip });
+    const pictures = [await chart()];
+    for (const color of ['Fare', 'Tip', null]) {
+      const select = page.getByLabel('Color', { exact: true });
+      const index = color === null ? 0 : await select.evaluate((element, name) => [...(element as HTMLSelectElement).options].findIndex(({ text }) => text.startsWith(name)), color);
+      await select.selectOption({ index });
+      await expect.poll(async () => {
+        await ready(page);
+        const picture = await chart();
+        return pictures.some((before) => before.equals(picture));
+      }).toBe(false);
+      pictures.push(await chart());
+    }
+    await expect(page.getByText('This chart could not start')).toHaveCount(0);
+  });
+}

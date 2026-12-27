@@ -1,6 +1,5 @@
 import type { TableColumns } from '@matthiaslettl/m-charts';
 
-import type { TableTexts } from '../intl/texts/table.ts';
 import { loadRows } from './loadRows.ts';
 import { type COLUMN_TYPES, type ColumnType, createNormal, createRandomFrom, type RowMaker, splitRows } from './rowMaker.ts';
 
@@ -102,15 +101,16 @@ export async function loadPeople(rows: number, signal: AbortSignal): Promise<Peo
   return { ...columns, name };
 }
 
-export const createPeopleColumns = (people: PeopleRows, t: TableTexts): TableColumns => ({
+/** Their titles are up to the table, which can show them in another language. */
+export const createPeopleColumns = (people: PeopleRows): TableColumns => ({
   axisByColumn: {
     city: {
       categories: CITIES.map((value, encoded) => ({ encoded, label: value, value })),
-      columnKey: 'city', domain: { max: CITIES.length - 0.5, min: -0.5 }, kind: 'categorical', parameterName: 'city', title: t('City'),
+      columnKey: 'city', domain: { max: CITIES.length - 0.5, min: -0.5 }, kind: 'categorical', parameterName: 'city', title: 'City',
     },
     joined: {
       columnKey: 'joined', datetimeOriginNs: `${FIRST_DAY_MS}000000`, datetimeOriginNsBigInt: BigInt(FIRST_DAY_MS) * 1_000_000n,
-      domain: { max: DAYS, min: 0 }, encodedScaleMs: DAY_MS, epochNsValues: [], kind: 'datetime-ns', parameterName: 'joined', title: t('Joined'),
+      domain: { max: DAYS, min: 0 }, encodedScaleMs: DAY_MS, epochNsValues: [], kind: 'datetime-ns', parameterName: 'joined', title: 'Joined',
     },
   },
   rowCount: people.name.length,

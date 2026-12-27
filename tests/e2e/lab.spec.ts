@@ -391,6 +391,95 @@ for (const experiment of ['galaxy', 'wall', 'globe', 'stream', 'lines']) {
   });
 }
 
+test('stars that nobody wants any more stay away', async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = { held: null as (() => void)[] | null };
+    Object.assign(window, { state });
+    const { postMessage } = Worker.prototype;
+    Worker.prototype.postMessage = function (this: Worker, ...values: Parameters<typeof postMessage>) {
+      if (state.held !== null && (values[0] as { kind?: string }).kind === 'star-colors') state.held.push(() => postMessage.apply(this, values));
+      else postMessage.apply(this, values);
+    } as typeof postMessage;
+  });
+  type State = { state: { held: (() => void)[] | null } };
+  await open(page, `renderer=webgl2&points=${FEWEST_STARS}`);
+  await ready(page);
+  await expect(page.getByTestId('lab-arriving')).toHaveCount(0);
+  const stars = page.getByTestId('lab-points');
+  const first = stars.getByRole('radio', { checked: true });
+  const before = (await first.textContent())!;
+  await page.evaluate(() => { (window as unknown as State).state.held = []; });
+  await stars.getByRole('radio', { checked: false }).first().click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as State).state.held!.length)).toBeGreaterThan(0);
+  await stars.getByText(before, { exact: true }).click();
+  await expect(first).toHaveText(before);
+  await page.getByTestId('lab-hud').click();
+  const facts = page.getByTestId('lab-diagnosis');
+  await expect(facts).toContainText(`${Number(FEWEST_STARS).toLocaleString('en')} stars`);
+  await page.evaluate(async () => {
+    const { state } = window as unknown as State;
+    const held = state.held!;
+    state.held = null;
+    for (const send of held) send();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  });
+  await expect(facts).toContainText(`${Number(FEWEST_STARS).toLocaleString('en')} stars`);
+});
+
+test('a canceled lasso over the billion stays away when its number arrives', async ({ page }) => {
+  test.skip(!HAS_GPU, 'Needs WebGPU.');
+  await page.addInitScript(() => {
+    const state = { waiting: 0, wall: null as Promise<void> | null };
+    Object.assign(window, { state });
+    const { mapAsync } = GPUBuffer.prototype;
+    GPUBuffer.prototype.mapAsync = async function (this: GPUBuffer, ...values) {
+      await mapAsync.apply(this, values);
+      if (state.wall === null) return;
+      state.waiting += 1;
+      await state.wall;
+    };
+  });
+  type State = { open: () => void; state: { waiting: number; wall: Promise<void> | null } };
+  await open(page, 'experiment=billion&points=100000000');
+  await ready(page);
+  await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+  await page.getByTestId('lab-tool').getByText('Lasso').click();
+  // No picture is counted any more.
+  await page.waitForTimeout(500);
+  const selected = page.getByTestId('lab-selected');
+  const draw = async () => {
+    await page.mouse.move(540, 300);
+    await page.mouse.down();
+    for (const [x, y] of [[640, 260], [760, 300], [780, 420]] as const) await page.mouse.move(x, y, { steps: 6 });
+    await expect(selected).toBeVisible();
+    await page.evaluate(() => {
+      const { state } = window as unknown as State;
+      state.wall = new Promise((resolve) => { Object.assign(window, { open: resolve }); });
+    });
+    await page.mouse.move(640, 480, { steps: 6 });
+    await expect.poll(() => page.evaluate(() => (window as unknown as State).state.waiting)).toBeGreaterThan(0);
+  };
+  const finish = () => page.evaluate(async () => {
+    const { open, state } = window as unknown as State;
+    Object.assign(state, { waiting: 0, wall: null });
+    open();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  });
+  await draw();
+  await page.mouse.up();
+  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await finish();
+  await expect(selected).toHaveCount(0);
+
+  await draw();
+  // The browser takes the pointer away, as for a gesture of its own.
+  await page.evaluate(() => document.elementFromPoint(640, 480)!.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 1 })));
+  await expect(selected).toHaveCount(0);
+  await finish();
+  await expect(selected).toHaveCount(0);
+  await page.mouse.up();
+});
+
 test('stars that do not arrive leave the ones before, and say so', async ({ page }) => {
   await limitMemory(page, false);
   await open(page, `renderer=webgl2${HAS_GPU ? '&points=1000000' : ''}`);

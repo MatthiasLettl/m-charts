@@ -17,7 +17,7 @@ import type { MapPlotInstance as MapInstance } from '../m-map/engine/types.js';
 import { createMapWebgpuPlot } from '../m-map-webgpu/engine/createMapWebgpuPlot.js';
 import type { MapWebgpuPlotOptions } from '../m-map-webgpu/engine/types.js';
 import type { ScatterWebgpuPlotOptions } from '../m-scatter-webgpu/engine/types.js';
-import type { HistogramWebgpuPlotOptions } from '../m-histogram-webgpu/engine/types.js';
+import type { HistogramWebgpuPlotInstance, HistogramWebgpuPlotOptions } from '../m-histogram-webgpu/engine/types.js';
 import type { ParallelWebgpuPlotInstance, ParallelWebgpuPlotOptions } from '../m-parallel-webgpu/engine/types.js';
 import type { ParallelDensityDiagnostics } from '../m-parallel/core/density.js';
 import { mountPlot, type RendererInfo, type RendererOptions } from './renderer.js';
@@ -87,14 +87,20 @@ export async function createHistogramPlot(host: HTMLElement, options: HistogramP
   const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
   const { aggregationBackend, columns, spec } = settings;
   const forget = columns !== undefined && spec.mode === 'histogram' && aggregationBackend === 'auto' ? await lookThroughColumns(columns, spec) : null;
-  const plot = await mountPlot<HistogramInstance>({ renderer, signal }, columns,
-    () => {
-      // Expose the same aggregation counters on both renderers.
-      const gpu = createHistogramWebgpuPlot(host, settings);
-      return Object.assign(gpu, { getAggregationDiagnostics: () => gpu.getWebgpuDiagnostics().aggregation });
-    },
+  return describeHistogram(await mountPlot<HistogramInstance>({ renderer, signal }, columns,
+    () => countLikeWebgl(createHistogramWebgpuPlot(host, settings)),
     () => createHistogramGl(host, settings),
-  ).finally(() => forget?.());
+  ).finally(() => forget?.()));
+}
+
+// These functions stay as long as their plot. Inside of the ones above they would also keep its first columns.
+
+/** Exposes the same aggregation counters on both renderers. */
+function countLikeWebgl(plot: HistogramWebgpuPlotInstance) {
+  return Object.assign(plot, { getAggregationDiagnostics: () => plot.getWebgpuDiagnostics().aggregation });
+}
+
+function describeHistogram(plot: HistogramPlotInstance): HistogramPlotInstance {
   // A plot can switch between raw columns and supplied bars on update.
   // The provider's last computation then describes the previous dataset.
   const getDiagnostics = plot.getDiagnostics;
@@ -110,10 +116,13 @@ export async function createHistogramPlot(host: HTMLElement, options: HistogramP
 export async function createParallelPlot(host: HTMLElement, options: ParallelPlotOptions): Promise<ParallelPlotInstance> {
   const { renderer, signal, ...rest } = options;
   const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
-  const plot = await mountPlot<ParallelInstance>({ renderer, signal }, settings.buffers,
+  return describeParallel(await mountPlot<ParallelInstance>({ renderer, signal }, settings.buffers,
     () => createParallelWebgpuPlot(host, settings),
     () => mountParallelGl(host, settings),
-  );
+  ));
+}
+
+function describeParallel(plot: ParallelInstance & RendererInfo): ParallelPlotInstance {
   const getDiagnostics = plot.getDiagnostics;
   return Object.assign(plot, {
     getDiagnostics: (): ParallelPlotDiagnostics => {

@@ -191,10 +191,13 @@ export class LinePoints {
   private toReversed(): Float32Array {
     const { count, floats, words } = this;
     const reversed = new Float32Array(count * LINE_POINT_WORDS);
+    const getStyle = (point: number) => words[point * LINE_POINT_WORDS + 3]!;
     let target = 0;
     for (let end = count; end > 0;) {
-      let start = end - 1;
-      while (start > 0 && (words[(start - 1) * LINE_POINT_WORDS + 3]! & WIDTH_MASK) !== 0) start -= 1;
+      // The parts of one line stay in their order, since the first ones are in front there. The last point of a part has no style.
+      const line = getStyle(end - 2) >>> 16;
+      let start = end - 2;
+      while (start > 0 && (getStyle(start - 1) || getStyle(start - 2)) >>> 16 === line) start -= 1;
       reversed.set(floats.subarray(start * LINE_POINT_WORDS, end * LINE_POINT_WORDS), target);
       target += (end - start) * LINE_POINT_WORDS;
       end = start;

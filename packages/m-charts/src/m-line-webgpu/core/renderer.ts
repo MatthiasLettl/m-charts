@@ -1,7 +1,7 @@
 import { getLineEndSteps } from '../../m-line/core/webglRenderer.js';
 import { LINE_POINT_BYTES, type LinePoints } from '../../m-line/core/linePoints.js';
-import { isWorthKeeping, LineRenderer, type LineDrawMetrics } from '../../m-line/core/lineRenderer.js';
-import type { LineDraw, LineFrame } from '../../m-line/core/lineScene.js';
+import { isWorthKeeping, LineRenderer, type DrawnFrame, type LineDrawMetrics, type LineDrawTask } from '../../m-line/core/lineRenderer.js';
+import type { LineDraw } from '../../m-line/core/lineScene.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
@@ -70,7 +70,7 @@ export class LineWebgpuRenderer extends LineRenderer {
     if (this.context !== null) await waitForGpuWork(this.context.device.queue);
   }
 
-  protected drawFrame({ draws, hoverDraws }: LineFrame, hasSameLines: boolean): LineDrawMetrics | null {
+  protected drawFrame({ draws, hoverDraws }: DrawnFrame, { hasSameLines }: LineDrawTask): LineDrawMetrics | null {
     const { context, gpu } = this;
     if (context === null || gpu === null) return null;
     const { canvasContext, device } = context;

@@ -248,7 +248,14 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   ];
   // The page can need the other threads in between, and can stop a count that nobody needs any more.
   let isCounting = true;
-  const quiet = group(shared, 'x codes').groupLater(0, rowCount).finally(() => { isCounting = false; });
+  const { signal } = new AbortController();
+  // A signal that lives as long as a chart does not keep the memory of a job.
+  let listeners = 0;
+  const [add, remove] = [signal.addEventListener.bind(signal), signal.removeEventListener.bind(signal)];
+  Object.assign(signal, {
+    addEventListener: (...args: Parameters<typeof add>) => { listeners += 1; add(...args); }, removeEventListener: (...args: Parameters<typeof remove>) => { listeners -= 1; remove(...args); },
+  });
+  const quiet = group(shared, 'x codes').groupLater(0, rowCount, undefined, signal).finally(() => { isCounting = false; });
   const markAll = (columns: typeof plain) => {
     const rows = new Uint32Array(Math.ceil(rowCount / 32));
     createRowRunner(kernels.combined!(columns))!.run(0, rowCount, rows);
@@ -261,6 +268,7 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     await new Promise((resolve) => { setTimeout(resolve); });
   }
   followed.push(readLists((await quiet)!));
+  isMarkedAlike &&= listeners === 0;
   const stop = new AbortController();
   const stopped = group(shared, 'x codes').groupLater(0, rowCount, undefined, stop.signal);
   setTimeout(() => { stop.abort(); }, 2);
@@ -688,8 +696,8 @@ export async function compareLinkSteps(rowCount: number) {
     for (let row = 0; row < rowCount; row += 1) shared[row] = special[row] ?? (row % 3 === 0 ? Math.imul(row, 0x9e3779b1) >>> 25 : (Math.imul(row, 0x9e3779b1) >>> 0) / 2 ** 25 - 10);
     const plain = shared.slice();
     const compare = async (name: string, create: (values: typeof plain) => Generator<unknown, Int16Array | Int32Array, void>) => {
-      // The threads start with the first job.
-      await prepareRowKernels([shared]);
+      // The threads start with the first job, which takes longer on a busy computer.
+      await prepareRowKernels([shared], Infinity);
       const [found, expected] = [shared, plain].map((values) => {
         const work = create(values);
         for (let step; ;) if ((step = work.next()).done) return step.value;
@@ -711,4 +719,59 @@ export async function compareLinkSteps(rowCount: number) {
     }
   }
   return result;
+}
+
+/** Some workers take a part of a job and die with it. The page does it alone then, and gets new workers for the next one. */
+export async function loseWorkers(rowCount: number, losses: number) {
+  const { Worker: BrowserWorker } = globalThis;
+  let startedCount = 0;
+  let isDying = false;
+  const lostJobs = new Set<Int32Array>();
+  globalThis.Worker = class extends BrowserWorker {
+    constructor(...options: ConstructorParameters<typeof BrowserWorker>) {
+      super(...options);
+      startedCount += 1;
+    }
+    override postMessage(message: { readonly columns?: unknown; readonly control?: Int32Array }) {
+      if (isDying && message.control !== undefined && !lostJobs.has(message.control)) {
+        lostJobs.add(message.control);
+        Atomics.add(message.control, 0, 1);
+      } else super.postMessage(message);
+    }
+  };
+  const values = Float32Array.from({ length: rowCount }, (_, row) => Math.imul(row, 0x9e3779b1) >>> 8);
+  const shared = new Float32Array(new SharedArrayBuffer(values.byteLength));
+  shared.set(values);
+  const kernel = (column: Float32Array): RowKernel => ({ max: 9e6, min: 1e5, op: 'range', values: column });
+  const run = (column: Float32Array) => {
+    const mask = new Uint32Array(Math.ceil(rowCount / 32));
+    const { markedCount } = createRowRunner(kernel(column))!.run(0, rowCount, mask);
+    return { markedCount, mask };
+  };
+  const expected = run(values);
+  const prepare = () => prepareRowKernels([shared], Infinity);
+  const steps = [];
+  for (let step = 0; step <= losses; step += 1) {
+    await prepare();
+    const hadThreads = hasThreads([shared]);
+    // Both go on while the page runs the kernel, and must not wait for workers that are gone.
+    const sort = sortColumn(shared, { isDescending: false, rows: null });
+    for (let part = 0; part < 3; part += 1) sort.next();
+    isDying = step < losses;
+    const later = createRowRunner(kernel(shared))!.runLater(0, rowCount);
+    await new Promise((resolve) => setTimeout(resolve));
+    const { markedCount, mask } = run(shared);
+    isDying = false;
+    const startedAt = performance.now();
+    const order = runNow(sort);
+    const laterCount = (await later)?.markedCount;
+    steps.push({
+      hadThreads, isQuick: performance.now() - startedAt < 5000, isSame: markedCount === expected.markedCount && mask.every((word, index) => word === expected.mask[index]),
+      isSorted: order == null ? null : order.every((row, index) => index === 0 || values[order[index - 1]!]! <= values[row]!),
+      later: laterCount === undefined ? null : laterCount === expected.markedCount, startedCount,
+    });
+  }
+  await prepare();
+  globalThis.Worker = BrowserWorker;
+  return { hasThreadsAtLast: hasThreads([shared]), steps };
 }

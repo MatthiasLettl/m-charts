@@ -14,8 +14,7 @@ import {
 
 import { benchmarkRowMaker, getCoarseTimeMs, getTimeSteps, MAX_POINT_SIZE, SIGNAL_RANGE, SIGNAL_STEP, TIME_ORIGIN_NS, TIME_STEP_MS } from './benchmarkRows.ts';
 import { type BenchmarkBatch, type BenchmarkStreamOptions, openBenchmarkStream } from './benchmarkStream.ts';
-import { type BenchmarkTables, getRange, loadBenchmarkTables, nameRows } from './benchmarkTables.ts';
-import { createLazyIndexedArray } from './identity.ts';
+import { type BenchmarkTables, getRange, loadBenchmarkTables, nameRows, nameTimes, placeSecondary } from './benchmarkTables.ts';
 import { getLargeViewOptions } from './largeRows.ts';
 import { loadRows } from './loadRows.ts';
 import type { MixedTableRecord } from './mixedTableFixtures.ts';
@@ -78,18 +77,22 @@ export function getScatterSpec(hasSecondary: boolean): FastScatterPlotSpec {
   };
 }
 
-/** Axes of `rows` rows, the ones of the second table included. */
+/** Axes of `rows` rows and the ones of the second table. */
 function getScatterAxes(
-  rows: number, secondary: readonly MixedTableRecord[], originNs = TIME_ORIGIN_NS, signalRange: { readonly max: number; readonly min: number } = SIGNAL_RANGE,
+  rows: number, secondary: readonly MixedTableRecord[], isExact = false, places: readonly number[] = [], originNs = TIME_ORIGIN_NS,
+  signalRange: { readonly max: number; readonly min: number } = SIGNAL_RANGE,
 ): Readonly<Record<string, FastScatterEncodedAxis>> {
   const signal = getRange(secondary, 'signalValue', signalRange);
+  const time = getRange(secondary, 'timeMs', { max: rows === 0 ? 0 : getTimeSteps(rows - 1) * TIME_STEP_MS, min: 0 }, originNs);
+  const signalStep = isExact ? 1 : SIGNAL_STEP;
+  const timeStepMs = isExact ? 1 : TIME_STEP_MS;
   const domains: Readonly<Record<string, { readonly max: number; readonly min: number }>> = {
     accepted: { max: 1, min: 0 },
     phase: { max: 3.5, min: -0.5 },
     secondaryDrift: getRange(secondary, 'secondaryDrift'),
     secondarySignal: getRange(secondary, 'secondarySignal'),
-    signalValue: { max: signal.max / SIGNAL_STEP, min: signal.min / SIGNAL_STEP },
-    timestampNs: { max: rows === 0 ? 0 : getTimeSteps(rows - 1), min: 0 },
+    signalValue: { max: signal.max / signalStep, min: signal.min / signalStep },
+    timestampNs: { max: time.max / timeStepMs, min: time.min / timeStepMs },
   };
   const columns = [...SCATTER_SCHEMA.columns, ...(secondary.length === 0 ? [] : SECONDARY_COLUMNS)];
   return Object.fromEntries(columns.flatMap((column): [string, FastScatterEncodedAxis][] => {
@@ -101,13 +104,13 @@ function getScatterAxes(
         ...axis,
         datetimeOriginNs: String(originNs),
         datetimeOriginNsBigInt: originNs,
-        encodedScaleMs: TIME_STEP_MS,
-        epochNsValues: createLazyIndexedArray(rows, (row) => String(originNs + BigInt(getTimeSteps(row) * TIME_STEP_MS) * 1_000_000n)),
+        encodedScaleMs: timeStepMs,
+        epochNsValues: nameTimes(rows, secondary, places, originNs),
         kind: 'datetime-ns',
       }]];
     }
     if (column.categories === undefined) {
-      return [[column.key, { ...axis, ...(column.key === 'signalValue' ? { encodedScale: SIGNAL_STEP } : {}), kind: 'numeric' }]];
+      return [[column.key, { ...axis, ...(column.key === 'signalValue' ? { encodedScale: signalStep } : {}), kind: 'numeric' }]];
     }
     return [[column.key, {
       ...axis,
@@ -117,15 +120,22 @@ function getScatterAxes(
   }));
 }
 
-const COLUMNS = ['timeSteps', 'phase', 'accepted', 'signalSteps', 'style'] as const;
+const COLUMNS = ['phase', 'accepted', 'style'] as const;
+/** Half as large, for rows that are made in these steps. */
+const COMPACT_COLUMNS = ['timeSteps', 'signalSteps'] as const;
+/** Records have any time and signal. */
+const EXACT_COLUMNS = ['timeMs', 'signalValue'] as const;
 const SECONDARY_VALUES = ['secondarySignal', 'secondaryDrift'] as const;
-type ScatterTables = BenchmarkTables<(typeof COLUMNS)[number] | (typeof SECONDARY_VALUES)[number]>;
-const getColumns = (secondary: readonly MixedTableRecord[]) => [...COLUMNS, ...(secondary.length === 0 ? [] : SECONDARY_VALUES)];
+type ScatterTables = BenchmarkTables<(typeof COLUMNS | typeof COMPACT_COLUMNS | typeof EXACT_COLUMNS | typeof SECONDARY_VALUES)[number]>;
+const getColumns = (isExact: boolean, hasSecondary: boolean) =>
+  [...COLUMNS, ...(isExact ? EXACT_COLUMNS : COMPACT_COLUMNS), ...(hasSecondary ? SECONDARY_VALUES : [])];
 
-const toScatterColumns = ({ accepted, phase, secondaryDrift, secondarySignal, signalSteps, timeSteps }: ScatterTables, hasSecondary: boolean) => ({
-  x: timeSteps,
+const toScatterColumns = (
+  { accepted, phase, secondaryDrift, secondarySignal, signalSteps, signalValue, timeMs, timeSteps }: ScatterTables, isExact: boolean, hasSecondary: boolean,
+) => ({
+  x: isExact ? timeMs : timeSteps,
   xKey: SCATTER_SCHEMA.x.column,
-  y: { accepted, phase, signalValue: signalSteps, ...(hasSecondary ? { secondaryDrift, secondarySignal } : {}) },
+  y: { accepted, phase, signalValue: isExact ? signalValue : signalSteps, ...(hasSecondary ? { secondaryDrift, secondarySignal } : {}) },
 });
 
 export async function loadScatterColumns(rows: number, secondary: readonly MixedTableRecord[], signal: AbortSignal): Promise<{
@@ -134,10 +144,15 @@ export async function loadScatterColumns(rows: number, secondary: readonly Mixed
   readonly packedStyles: FastScatterWebgpuPackedStyles;
 }> {
   const count = rows + secondary.length;
-  const values = await loadBenchmarkTables({ columns: getColumns(secondary), rows, secondary, signal });
+  const hasSecondary = secondary.length > 0;
+  const places = placeSecondary(rows, secondary);
+  const values = await loadBenchmarkTables({ columns: getColumns(hasSecondary, hasSecondary), rows, secondary, signal });
   return {
     byteLength: Object.values(values).reduce((sum, { byteLength }) => sum + byteLength, 0),
-    columns: { ...nameRows(rows, secondary), ...toScatterColumns(values, secondary.length > 0), axisByColumn: getScatterAxes(count, secondary) },
+    columns: {
+      ...nameRows(rows, secondary, places), ...toScatterColumns(values, hasSecondary, hasSecondary),
+      axisByColumn: getScatterAxes(rows, secondary, hasSecondary, places),
+    },
     packedStyles: {
       async *createPages() {
         for (let start = 0; start < count; start += STYLE_PAGE_ROWS) {
@@ -192,17 +207,19 @@ export async function openScatterStream(options: BenchmarkStreamOptions): Promis
   readonly url: string;
 }> {
   const { kind, secondary } = options;
-  const { batches, createId, first, originNs, rows, signalRange, url } = await openBenchmarkStream(getColumns(secondary), options);
+  const hasSecondary = secondary.length > 0;
+  const isExact = hasSecondary || kind === 'function';
+  const { batches, createId, first, originNs, places, rows, signalRange, url } = await openBenchmarkStream(getColumns(isExact, hasSecondary), options);
   const count = rows + secondary.length;
-  const axisByColumn = getScatterAxes(count, secondary, originNs, signalRange);
-  const spec = getScatterSpec(secondary.length > 0);
+  const axisByColumn = getScatterAxes(rows, secondary, isExact, places, originNs, signalRange);
+  const spec = getScatterSpec(hasSecondary);
   const toBatch = ({ columns, count: batchCount, firstRow }: BenchmarkBatch<keyof ScatterTables>): FastScatterWebgpuStreamBatch => {
-    const { ids } = nameRows(rows, secondary, createId, firstRow, batchCount);
-    const encoded = { ...toScatterColumns(columns, secondary.length > 0), axisByColumn, ids } as FastScatterPointColumns;
+    const { ids } = nameRows(rows, secondary, places, createId, firstRow, batchCount);
+    const encoded = { ...toScatterColumns(columns, isExact, hasSecondary), axisByColumn, ids } as FastScatterPointColumns;
     return { columns: encoded, packedStyles: columns.style };
   };
   const firstBatch = toBatch(first);
-  const { ids } = nameRows(rows, secondary, createId);
+  const { ids } = nameRows(rows, secondary, places, createId);
   return {
     firstBatch,
     rows,
@@ -210,7 +227,7 @@ export async function openScatterStream(options: BenchmarkStreamOptions): Promis
       batches: { async *[Symbol.asyncIterator]() { for await (const batch of batches) yield toBatch(batch); } },
       domain: calculateFastScatterDomain(firstBatch.columns, spec),
       // The HTTP sample shows a chart that grows, because it does not know how many rows come.
-      ...(kind === 'http' && secondary.length === 0 ? { initialCapacity: first.count } : { expectedCount: count }),
+      ...(kind === 'http' && !hasSecondary ? { initialCapacity: first.count } : { expectedCount: count }),
       idAt: (row) => ids[row]!,
       maxPointSize: MAX_POINT_SIZE,
       spec,

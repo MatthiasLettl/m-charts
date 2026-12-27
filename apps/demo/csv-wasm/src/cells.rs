@@ -1,7 +1,10 @@
 use crate::{ESCAPED, NONE, state, trim};
 
-/// A longer quoted cell is more likely a stray quote. Counts like the length of a text in JavaScript.
-const MAX_QUOTED_LENGTH: usize = 1_000_000;
+/// In a longer quoted cell, text after the closing quote means that the first quote was a stray one, and that the
+/// next cell with quotes ends here.
+const LONG_CELL: usize = 1_000_000;
+/// Nobody looks further for a closing quote.
+const MAX_CELL: usize = 16_777_216;
 
 /// Marks the delimiters and line ends in the 64 bytes around the current one. A line end behind the input stops it.
 struct Marks {
@@ -55,21 +58,6 @@ unsafe fn mark(bytes: *const u8, delimiter: u8) -> u64 {
     bits
 }
 
-/// The length of a text in JavaScript, at least `limit` if it is longer.
-fn text_length(bytes: &[u8], is_utf8: bool, limit: usize) -> usize {
-    if !is_utf8 || bytes.len() < limit {
-        return bytes.len();
-    }
-    let mut length = 0;
-    for byte in bytes {
-        length += usize::from(byte & 0xc0 != 0x80) + usize::from(*byte >= 0xf0);
-        if length >= limit {
-            break;
-        }
-    }
-    length
-}
-
 enum Quoted {
     /// The place of the closing quote, and whether there are doubled ones before it.
     Closed(usize, bool),
@@ -84,29 +72,37 @@ unsafe fn find_quote(
     from: usize,
     length: usize,
     is_last: bool,
-    is_utf8: bool,
+    delimiter: u8,
 ) -> Quoted {
     let mut at = from;
     let mut is_escaped = false;
-    let bytes = |end: usize| unsafe { core::slice::from_raw_parts(input.add(from), end - from) };
     loop {
         while at < length && unsafe { *input.add(at) } != b'"' {
             at += 1;
         }
-        // Counting is slow, and hardly any text is that long.
-        if at - from >= MAX_QUOTED_LENGTH
-            && text_length(bytes(at), is_utf8, MAX_QUOTED_LENGTH) >= MAX_QUOTED_LENGTH
-        {
-            return Quoted::Stray;
-        }
         if at >= length {
-            return if is_last { Quoted::Stray } else { Quoted::Cut };
+            return if is_last || at - from >= MAX_CELL {
+                Quoted::Stray
+            } else {
+                Quoted::Cut
+            };
         }
         if at + 1 == length && !is_last {
             return Quoted::Cut;
         }
         if at + 1 == length || unsafe { *input.add(at + 1) } != b'"' {
-            return Quoted::Closed(at, is_escaped);
+            let ends_cell = || {
+                let mut end = at + 1;
+                while end < length && matches!(unsafe { *input.add(end) }, b' ' | b'\r') {
+                    end += 1;
+                }
+                end == length || [delimiter, b'\n'].contains(unsafe { &*input.add(end) })
+            };
+            return if at - from <= LONG_CELL || ends_cell() {
+                Quoted::Closed(at, is_escaped)
+            } else {
+                Quoted::Stray
+            };
         }
         is_escaped = true;
         at += 2;
@@ -152,7 +148,7 @@ pub unsafe extern "C" fn find_cells(
                 let mut quoted = NONE as usize;
                 let mut is_escaped = false;
                 if *input.add(start) == b'"' && start < length {
-                    match find_quote(input, start + 1, length, is_last, is_utf8) {
+                    match find_quote(input, start + 1, length, is_last, delimiter[0]) {
                         Quoted::Closed(close, has_doubled) => {
                             quoted = close;
                             is_escaped = has_doubled;

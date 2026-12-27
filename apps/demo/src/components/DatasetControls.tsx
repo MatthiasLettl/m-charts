@@ -118,7 +118,7 @@ export function DatasetControls({
           data-testid={`${prefix}-${chart === 'scatter' ? 'dataset-size' : 'point-count'}`}
           role="group"
         >
-          {[...getDemoSizes(), ...largeSizes].map((count) => (
+          {[...getDemoSizes(), ...(renderer === 'webgl2' ? [] : largeSizes)].map((count) => (
             <button
               aria-pressed={pointCount === count}
               className={pointCount === count ? 'is-active' : undefined}

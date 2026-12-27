@@ -113,6 +113,17 @@ for (let row = 0; row < rowCount; row += 1) {
 }
 assert.ok(count > 1000);
 
+// A formula on the result of another one reads times that are texts.
+{
+  const origin = 1_766_000_000_123_456_789n;
+  const times = Array.from({ length: KERNEL_ROWS }, (_, row) => row % 20 === 0 ? 5 : String(origin + BigInt(row)));
+  const { copy, scaled } = createClientDataView({ dataset: { fields: { time: { kind: 'datetime-ns', values: times } }, rowCount: KERNEL_ROWS }, state: { transformations: [
+    { expression: field('time'), id: 'copy', op: 'calculate', output: 'copy' }, { factor: 1, id: 'scaled', input: 'copy', offset: -3, op: 'affine', output: 'scaled' },
+  ] } }).evaluate().fields;
+  assert.deepEqual([...copy!.values], times);
+  assert.deepEqual([...scaled!.values], times.map((time) => Number(time) - 3));
+}
+
 // Charts keep the column of a formula and its styles when a filter changes. Its axis only spans the visible rows.
 const columns = { ids: Array.from({ length: rowCount }, String), x: a, xKey: 'a', y: { b } };
 const xyView = createXyClientDataView({ columns, state: { styles: [styles[0]!], transformations: [transformations[0]!] } });

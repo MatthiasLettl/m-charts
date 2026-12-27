@@ -199,7 +199,7 @@ function createRampCells(
         if (change === 0) return first;
         const position = (value - start) / span;
         const place = isClamped ? Math.max(0, Math.min(1, position)) : position;
-        return Math.max(0, Math.min(255, Math.floor(first + change * place + 0.5)));
+        return Math.max(0, Math.min(255, Math.round(first + change * place)));
       },
     };
   });

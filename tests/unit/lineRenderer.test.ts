@@ -26,8 +26,7 @@ class TestRenderer extends LineRenderer {
   /** When the GPU is done with each frame. */
   private readonly ends: number[] = [];
 
-  constructor(private readonly pointsPerMs: number) {
-    const [seriesCount, rowCount] = [400, 100];
+  constructor(private readonly pointsPerMs: number, seriesCount = 1_600, rowCount = 100) {
     const count = seriesCount * rowCount;
     super({
       canvas: { height: 0, width: 0 } as HTMLCanvasElement,
@@ -79,7 +78,7 @@ function passTime(renderer: TestRenderer, ms: number, isHeldBack: boolean, pageM
 }
 
 for (const isHeldBack of [false, true]) {
-  for (const [name, pointsPerMs, pageMs] of [['fast GPU', 20_000, 0], ['busy page', 20_000, 45], ['slow GPU', 400, 0]] as const) {
+  for (const [name, pointsPerMs, pageMs] of [['fast GPU', 80_000, 0], ['busy page', 80_000, 45], ['slow GPU', 1_600, 0]] as const) {
     const renderer = new TestRenderer(pointsPerMs);
     passTime(renderer, 1_000, isHeldBack);
     const all = renderer.frames.at(-1)!.points;
@@ -100,6 +99,23 @@ for (const isHeldBack of [false, true]) {
     assert.ok(renderer.frames.at(-1)!.points > all * 0.9, `${name}: every line is there at rest`);
     renderer.dispose();
   }
+}
+
+// A few lines stay whole, however slow the GPU is.
+{
+  const renderer = new TestRenderer(100, 7, 20_000);
+  const getView = (step: number) => ({ x: { max: 15_000 + step * 5, min: 5_000 + step * 5 }, yByPlot: { p: { max: 10, min: -2 } } });
+  renderer.updateViewport(getView(0), { phase: 'commit' });
+  passTime(renderer, 3_000, false);
+  const all = renderer.frames.at(-1)!.points;
+  assert.ok(all > 16_000, `${all} points`);
+  for (let step = 1; step <= 120; step += 1) {
+    renderer.updateViewport(getView(step), { phase: 'preview' });
+    passTime(renderer, FRAME_MS, false);
+  }
+  const last = renderer.frames.slice(-5).map(({ points }) => points);
+  assert.ok(last.every((points) => points > all * 0.9), `${last.join()} of ${all} points`);
+  renderer.dispose();
 }
 
 // Other tests can follow in this process.

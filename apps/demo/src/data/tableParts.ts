@@ -331,6 +331,7 @@ async function readParquetColumn(
   let [known, rows] = [0, 0];
   for (const { end, start } of groups) {
     const chunks: ArrayLike<unknown>[] = [];
+    let next = start;
     let hasTimes = false;
     // An object for every date would take most of the time.
     const readTime = (milliseconds: number) => {
@@ -341,8 +342,10 @@ async function readParquetColumn(
     await parquetRead({
       columns: [name], compressors, file: buffer, metadata,
       onChunk({ columnData, rowStart }) {
-        const [from, to] = [Math.max(0, start - rowStart), Math.min(columnData.length, end - rowStart)];
-        if (to > from) chunks.push(from === 0 && to === columnData.length ? columnData : columnData.slice(from, to));
+        const [from, to] = [Math.max(0, next - rowStart), Math.min(columnData.length, end - rowStart)];
+        if (rowStart > next || to <= from) return;
+        chunks.push(from === 0 && to === columnData.length ? columnData : columnData.slice(from, to));
+        next = rowStart + to;
       },
       parsers: {
         dateFromDays: (days) => readTime(days * 86_400_000),
@@ -352,6 +355,8 @@ async function readParquetColumn(
       },
       rowEnd: end, rowStart: start,
     });
+    // Missing values are null. Other gaps would look like zeros or missing values that the file never had.
+    if (next !== end || chunks.some((chunk) => Array.isArray(chunk) && chunk.includes(undefined))) throw new Error(`The column ${name} is damaged between the rows ${start} and ${end}.`);
     results.push({ chunks, hasTimes });
     if (content !== null) continue;
     for (const chunk of chunks) for (let row = 0; row < chunk.length && known < SAMPLE_SIZE; row += 1) if (!isMissing(chunk[row])) known += 1;

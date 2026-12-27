@@ -3098,7 +3098,7 @@ function createDiagnostics(t: HistogramTexts, input: {
 
   return {
     items: [
-      ['Render', `${t.known(input.rendererState.status)}${input.rendererState.message ? `: ${input.rendererState.message}` : ''}`],
+      ['Render', `${t.known(input.rendererState.status)}${input.rendererState.message ? `: ${t.known(input.rendererState.message)}` : ''}`],
       ['Records', t.number(recordCount)],
       ['Tables', input.histMode === 'bar' ? t('bar payload') : t(input.tableMode)],
       ['Parameters', t.number(parameterCount)],

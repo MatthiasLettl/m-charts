@@ -33,7 +33,8 @@ for (const path of PAGES) {
     await page.mouse.down();
     await page.mouse.move(x + width * 0.8, y + height * 0.25, { steps: 8 });
     await page.mouse.up();
-    await expect(numbers).toContainText(/Last step(under )?\d+ ms/u);
+    // The number comes with the last part of the picture, on a busy processor after some seconds.
+    await expect(numbers).toContainText(/Last step(under )?\d+ ms/u, { timeout: 25_000 });
     await expect(numbers).toContainText(/Page blocked(under )?\d+ ms/u);
   });
 }

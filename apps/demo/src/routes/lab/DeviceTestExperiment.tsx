@@ -9,7 +9,7 @@ import { getLabTexts, type LabTexts } from '../../intl/texts/lab.ts';
 import { cn } from '../../lib/utils.ts';
 import { shortenGpuName } from '../../state/demoGpu.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
-import { getLargeSizes } from '../../state/demoRows.ts';
+import { useLargeSizes } from '../../state/demoRows.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { createCrashGuard } from './deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, formatMs, writeReport, type DeviceInfo } from './deviceTest/describeReport.ts';
@@ -186,7 +186,7 @@ export function DeviceTestExperiment() {
   const levels = isSoftware ? CPU_LEVELS : isSmall ? SMALL_LEVELS : LEVELS;
   const lastCount = done?.report.steps.at(-1)?.count;
   // The levels only belong together when everything else stays the same.
-  const mostCount = Math.max(MAX_WEBGL_COUNT, info?.renderer === 'webgpu' ? getLargeSizes().at(-1) ?? 0 : 0);
+  const mostCount = Math.max(MAX_WEBGL_COUNT, ...useLargeSizes(info?.renderer === 'webgpu'));
   const canGoOn = globalThis.crossOriginIsolated && done?.report.end === 'top' && done.report.later === null && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks;
   return (
     <Stage

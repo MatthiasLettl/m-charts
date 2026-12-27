@@ -10,6 +10,7 @@ import { kelvinCounter } from './lab/rules.ts';
 import { swarmMaker } from './lab/swarm.ts';
 import { peopleRowMaker } from './people.ts';
 import { rideRowMaker } from './rideTable.ts';
+import { rowColorMaker } from './rowColors.ts';
 import { rowFieldMaker } from './rowFields.ts';
 import { createColumns, makeRows, type RowColumns, type RowMaker, sliceColumns } from './rowMaker.ts';
 import { CELL_STARTS, groupRows, type OrderPart, sortPart } from './rowOrder.ts';
@@ -17,12 +18,12 @@ import { taxiRowMaker } from './taxiRides.ts';
 import { turbineRowMaker } from './windTurbines.ts';
 
 const MAKERS = [
-  benchmarkRowMaker, earthMaker, flightRowMaker, flyMaker, homeMaker, kelvinCounter, launchMaker, letterMaker, peopleRowMaker, pointMaker, rideRowMaker, rowFieldMaker,
+  benchmarkRowMaker, earthMaker, flightRowMaker, flyMaker, homeMaker, kelvinCounter, launchMaker, letterMaker, peopleRowMaker, pointMaker, rideRowMaker, rowColorMaker, rowFieldMaker,
   starColorMaker, starMaker, swarmMaker, taxiRowMaker, turbineRowMaker, wallRideMaker,
 ] as readonly unknown[] as readonly RowMaker<unknown>[];
 
 export interface RowTask {
-  /** Without `shared`, the chunk to make and send back, or null for all rows in one piece. */
+  /** Without `shared`, the chunk to make and send back, or null for all rows in one piece. Infinity ends the job. */
   readonly chunk: number | null;
   readonly job: number;
   readonly kind: string;
@@ -56,6 +57,11 @@ scope.onmessage = ({ data: { chunk, job, kind, request, shared } }) => {
   const send = (columns: RowColumns) => scope.postMessage({ chunk, columns, job }, Object.values(columns).map(({ buffer }) => buffer as ArrayBuffer));
   if (chunk === null) {
     send(makeRows(maker, request));
+    return;
+  }
+  if (chunk === Infinity) {
+    // The next job may have begun.
+    if (current?.job === job) current = null;
     return;
   }
   if (current?.job !== job) current = { ...maker.start(request), job };

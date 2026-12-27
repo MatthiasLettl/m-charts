@@ -100,3 +100,25 @@ test('linked charts get the same steps from all cores as from a loop', async ({ 
   expect(entries.filter(([, { found }]) => found > 0).length).toBeGreaterThan(25);
   expect(entries).toHaveLength(35);
 });
+
+test('a computer that stops the workers gets the same results and new workers, but not for ever', async ({ page }) => {
+  const { hasThreadsAtLast, steps } = await page.evaluate(
+    async (fixture) => (await import(fixture)).loseWorkers(1_300_021, 3), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  const count = steps[0].startedCount;
+  expect(count).toBeGreaterThan(0);
+  const lost = { hadThreads: true, isQuick: true, isSame: true, isSorted: null, later: null };
+  expect(steps).toEqual([
+    { ...lost, startedCount: count }, { ...lost, startedCount: count * 2 }, { ...lost, startedCount: count * 3 },
+    { ...lost, hadThreads: false, startedCount: count * 3 },
+  ]);
+  expect(hasThreadsAtLast).toBe(false);
+});
+
+test('new workers do what the lost ones did', async ({ page }) => {
+  const { hasThreadsAtLast, steps } = await page.evaluate(
+    async (fixture) => (await import(fixture)).loseWorkers(1_300_021, 1), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  expect(steps[1]).toMatchObject({ hadThreads: true, isSame: true, isSorted: true, later: true });
+  expect(hasThreadsAtLast).toBe(true);
+});

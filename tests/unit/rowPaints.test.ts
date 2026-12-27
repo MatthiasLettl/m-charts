@@ -102,6 +102,14 @@ for (const channel of ['opacity', 'rotation', 'size'] as const) {
   }
 }
 
+// The largest number below a half does not round up.
+{
+  const halves = Float64Array.from({ length: KERNEL_ROWS }, (_, row) => [0.49999999999999994, 0.5, 0.2, 1][row % 4]!);
+  const rule = { channels: { color: { domain: [0, 1], field: 'halves', op: 'continuous', range: ['#000000', '#010101'] } }, id: 'halves' } as const;
+  const { styles } = evaluateClientDataView({ fields: { halves: { kind: 'numeric', values: halves } }, rowCount: KERNEL_ROWS }, { filters: [], revision: 0, styles: [rule], transformations: [], version: 2 });
+  assert.deepEqual([...styles.color!.values.subarray(0, 4)], [0xff, 0x0101_01ff, 0xff, 0x0101_01ff]);
+}
+
 // One color for all rows stays known without looking at them, and errors still come at once.
 assert.equal(evaluate([{ channels: { color: { op: 'constant', value: '#11223344' } }, id: 'one' }]).styles.color!.constant, 0x11223344);
 assert.equal(evaluate([{ channels: { color: { op: 'constant', value: '#11223344' } }, id: 'one' }], [filter]).styles.color!.constant, undefined);

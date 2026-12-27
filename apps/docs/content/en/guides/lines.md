@@ -105,7 +105,8 @@ plot.on('hoverchange', (hover) => {
 ```
 
 The chart marks the values and draws a vertical guide. `theme.hoverGuideColor`
-changes its color.
+changes its color. While a large table that is not sorted by X is still being put in order, a pointer waits
+for its answer until that is done. Commands such as `hoverAtPoint` answer at once.
 
 ## Legend
 
