@@ -1,5 +1,7 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
-import { decodeClientField, projectClientField } from '../../client-data-view/core/encoding.js';
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
+import { decodeClientField, projectClientField, type ClientProjection } from '../../client-data-view/core/encoding.js';
 import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import { getFormula, isFormulaField } from '../../client-data-view/core/formulaColumn.js';
 import { getStylePaints } from '../../client-data-view/core/styles.js';
@@ -8,10 +10,10 @@ import {
   type ClientDataView, type ClientDataViewEvaluation, type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
 import { composeClientRowColors, createClientRowPainting } from '../../client-data-view/core/chartProjection.js';
-import type { ParallelAxisDomain, ParallelBuffers, ParallelRawValuesByAxis } from './buffers.js';
+import type { ParallelAxisDomain, ParallelBuffers, ParallelRawValuesByAxis, ParallelStyleBuffers } from './buffers.js';
 import { partlyShownColumns } from './columnRange.js';
 import { boundParallelBuffers } from './keptLineCounts.js';
-import { createPaintedStyles } from './paintedStyles.js';
+import { createPaintedStyles, getPaintedRows } from './paintedStyles.js';
 
 export interface ParallelClientViewBinding {
   readonly view: ClientDataView;
@@ -57,10 +59,11 @@ interface ProjectedAxis {
   readonly domain: ParallelAxisDomain;
   readonly field: ClientDataField;
   readonly metadata: NonNullable<ParallelBuffers['axisMetadataByAxis']>[string];
+  readonly projection: ClientProjection;
   readonly values: ParallelRawValuesByAxis[string];
 }
 const caches = new WeakMap<ParallelClientViewBinding, {
-  axes: ReadonlyMap<string, ProjectedAxis>; source: ParallelBuffers; mapping: string;
+  axes: ReadonlyMap<string, ProjectedAxis>; evaluation: ClientDataViewEvaluation; source: ParallelBuffers; mapping: string;
   coordinates: ParallelBuffers; result: ParallelClientViewEvaluation; fallback: string;
 }>();
 export function evaluateParallelClientView(
@@ -72,12 +75,15 @@ export function evaluateParallelClientView(
   const known = caches.get(binding);
   const previous = known?.source === source ? known : undefined;
   const mapping = JSON.stringify(binding.fieldByAxis);
+  /** The last result is right for the first rows. */
+  const first = known !== undefined && previous === undefined && known.mapping === mapping &&
+    continues(source, known.source) && continues(evaluation, known.evaluation) ? known : undefined;
   const axes = new Map<string, ProjectedAxis>();
   for (const key of source.axisOrder) {
     const field = evaluation.fields[binding.fieldByAxis?.[key] ?? key];
     if (field === undefined) throw new TypeError(`Parallel client-view field for "${key}" is missing.`);
     if (!isFormulaField(field) && [field.values, decodedSources.get(field.values)].includes(source.rawValuesByAxis[key])) continue;
-    axes.set(key, projectAxis(field, source, key, previous?.axes.get(key)));
+    axes.set(key, projectAxis(field, source, key, previous?.axes.get(key), first?.axes.get(key)?.projection));
   }
   // Nothing about the lines but their rows changes with a filter, so a chart keeps what it has of them.
   const isSame = previous !== undefined && previous.mapping === mapping && previous.axes.size === axes.size && [...axes].every(([key, axis]) => previous.axes.get(key) === axis);
@@ -98,9 +104,9 @@ export function evaluateParallelClientView(
     } else {
       const colorArgs = [evaluation, sourceStyleMode === 'preserve', source.styleBuffers?.color, false, defaultColor, source.styleBuffers?.opacity] as const;
       const painting = createClientRowPainting(...colorArgs, true);
-      styleBuffers = painting === null ? undefined : createPaintedStyles(painting, source.recordCount);
-      const color = styleBuffers === undefined ? composeClientRowColors(...colorArgs) : undefined;
-      if (color !== undefined) styleBuffers = { color, colorFormat: 'rgba8', opacity: new Float32Array(0), styledRecordCount: source.recordCount };
+      const known = first?.result.sourceStyleMode === sourceStyleMode && first.fallback === fallback ? first.result.buffers.styleBuffers : undefined;
+      styleBuffers = painting === null ? undefined : createPaintedStyles(painting, source.recordCount, known);
+      styleBuffers ??= composeStyles((from) => composeClientRowColors(...colorArgs, from), source.recordCount, known);
     }
   }
   const result = extendEvaluation(evaluation, { sourceStyleMode, buffers: { ...coordinates, activeMask: evaluation.activeMask, styleBuffers,
@@ -108,24 +114,49 @@ export function evaluateParallelClientView(
     webgpuPackedData: styleBuffers === source.styleBuffers ? coordinates.webgpuPackedData : undefined,
   } });
   boundParallelBuffers.add(result.buffers);
-  caches.set(binding, { axes, source, mapping, coordinates, result, fallback });
+  if (first !== undefined) {
+    markAppended(evaluation.activeMask, first.result.activeMask);
+    markAppended(result.buffers, first.result.buffers);
+  }
+  caches.set(binding, { axes, evaluation, source, mapping, coordinates, result, fallback });
   return result;
 }
 
-/** Gives the same axis back if neither its values nor its domain are other ones. */
-function projectAxis(field: ClientDataField, source: ParallelBuffers, key: string, previous: ProjectedAxis | undefined): ProjectedAxis {
+/** Gives the same axis back if neither its values nor its domain are other ones. `first` has the first rows. */
+function projectAxis(
+  field: ClientDataField, source: ParallelBuffers, key: string, previous: ProjectedAxis | undefined, first: ClientProjection | undefined,
+): ProjectedAxis {
   if (previous?.field === field) return previous;
   const sourceMetadata = source.axisMetadataByAxis?.[key];
-  const projection = projectClientField(field, source.rawValuesByAxis[key]!, sourceMetadata);
+  const projection = projectClientField(field, source.rawValuesByAxis[key]!, sourceMetadata, first);
   const { encoding } = projection;
   const values = projection.values as ParallelRawValuesByAxis[string];
   const { max, min } = encoding.domain ?? { max: 1, min: 0 };
   if (isFormulaField(field) && previous?.values === values && previous.domain.max === max && previous.domain.min === min) return previous;
   if (getFormula(field) !== undefined) partlyShownColumns.add(values);
   const domain = { max, min, span: max - min };
-  return { domain, field, values, metadata: { ...sourceMetadata, ...encoding, domain,
+  return { domain, field, projection, values, metadata: { ...sourceMetadata, ...encoding, domain,
     ...(encoding.datetimeOriginNs === undefined ? {} : { datetimeOriginNsBigInt: BigInt(encoding.datetimeOriginNs) }),
   } as ProjectedAxis['metadata'] };
+}
+
+/** `known` has the colors of the first rows. */
+function composeStyles(
+  compose: (from: number) => Uint8Array | undefined, rowCount: number, known: ParallelStyleBuffers | undefined,
+): ParallelStyleBuffers | undefined {
+  // Arrays of few rows have no colors where a filter hides them.
+  const before = known === undefined || getPaintedRows(known) !== undefined ? undefined : known.color as Uint8Array;
+  const from = before === undefined ? 0 : Math.floor(before.length / 128) * 32;
+  const added = compose(from);
+  if (added === undefined) return undefined;
+  let color = added;
+  if (before !== undefined) {
+    color = extendColumn(before, rowCount * 4, from * 4);
+    color.set(added, from * 4);
+  }
+  const styles: ParallelStyleBuffers = { color, colorFormat: 'rgba8', opacity: new Float32Array(0), styledRecordCount: rowCount };
+  if (before !== undefined) markAppended(styles, known!);
+  return styles;
 }
 
 /** Whether all rows have the colors that they had. Only the ones of a painting do not depend on the visible rows. */

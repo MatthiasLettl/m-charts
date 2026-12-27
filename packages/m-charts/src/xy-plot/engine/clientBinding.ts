@@ -3,7 +3,8 @@ import { getVisibleLinkedRowList } from '../../client-data-view/core/linkAdapter
 import { defineRows, extendWithRows } from '../../client-data-view/core/rowList.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { boundColumns, retainColumnIndexes } from '../core/columnCache.js';
-import type { XyClientViewBinding, XyClientViewEvaluation } from '../core/clientView.js';
+import { markAppended } from '../../plot-engine/core/appendedRows.js';
+import { streamedViews, type XyClientViewBinding, type XyClientViewEvaluation } from '../core/clientView.js';
 import type { XyColumns } from '../core/index.js';
 import { setLinkedSelection } from './selectionState.js';
 import { registerXyLink, type XyLinkShape } from './linkAdapter.js';
@@ -15,8 +16,10 @@ export interface XyClientViewSetup<Options extends XyEngineOptions, Plot extends
   readonly name: string;
   readonly options: Options;
   readonly source: XyColumns;
-  /** Reads the view. `options` carry the latest `update`. */
-  evaluate(options: Options): XyClientViewEvaluation;
+  /** The `source` of the columns of a stream, for charts that do not take them as they are. */
+  readSource?(columns: XyColumns): XyColumns;
+  /** Reads the view of `source`. `options` carry the latest `update`. */
+  evaluate(options: Options, source: XyColumns): XyClientViewEvaluation;
   /** Options that depend on the evaluation. */
   getDerivedOptions?(evaluation: XyClientViewEvaluation, options: Options): Partial<Options>;
   /** Whether a changed option needs another evaluation. */
@@ -24,15 +27,23 @@ export interface XyClientViewSetup<Options extends XyEngineOptions, Plot extends
   readAggregates?(plot: Plot, columns: XyColumns, shape: XyLinkShape): (() => RowMask) | null;
 }
 
+const streamedRows = new WeakMap<XyClientViewBinding, (columns: XyColumns) => XyClientViewEvaluation>();
+
+/** @internal The view of a stream has the rows of `columns` now. The chart gets them from the stream. */
+export function appendToClientBinding(clientView: XyClientViewBinding, columns: XyColumns): XyClientViewEvaluation {
+  return streamedRows.get(clientView)!(columns);
+}
+
 /** Shows a client view in a plot and connects it to plot links. */
 export function bindClientView<Options extends XyEngineOptions, Plot extends XyPlotInstance>(
-  { clientView, evaluate, getDerivedOptions, name, needsEvaluation, options: initial, readAggregates, source }:
+  { clientView, evaluate, getDerivedOptions, name, needsEvaluation, options: initial, readAggregates, readSource, source: initialSource }:
     XyClientViewSetup<Options, Plot>,
 ) {
   const { columns } = initial;
   let options = initial;
+  let source = initialSource;
   const evaluateBound = () => {
-    const next = evaluate(options);
+    const next = evaluate(options, source);
     boundColumns.add(next.interactionColumns);
     return next;
   };
@@ -41,17 +52,25 @@ export function bindClientView<Options extends XyEngineOptions, Plot extends XyP
   let highlight: RowMask | null = null;
   const fields = Object.keys(columns.y).map((key) => clientView.yFieldByKey?.[key] ?? key);
   fields.push(clientView.xField ?? columns.xKey ?? 'x');
+  if (streamedViews.has(clientView)) {
+    streamedRows.set(clientView, (added) => {
+      const next = readSource?.(added) ?? added;
+      markAppended(next, source);
+      source = next;
+      return evaluation = evaluateBound();
+    });
+  }
   return {
     initial: evaluation,
     initialOptions: getDerivedOptions?.(evaluation, options),
     attach(plot: Plot, apply?: (next: XyClientViewEvaluation) => void) {
-      plot.use(() => validateBinding(clientView.view, columns.x.length, fields));
-      plot.use(() => retainColumnIndexes(source));
+      plot.use(() => validateBinding(clientView.view, () => source.x.length, fields));
+      plot.use(() => retainColumnIndexes(initialSource));
       const update = plot.update.bind(plot);
       const refresh = (mutable: Partial<XyEngineOptions> = {}) => {
         evaluation = evaluateBound();
         const linked = highlight === null ? {} :
-          defineRows({}, 'selectedSourceIndices', getVisibleLinkedRowList(highlight, evaluation.activeMask, columns.x.length));
+          defineRows({}, 'selectedSourceIndices', getVisibleLinkedRowList(highlight, evaluation.activeMask, source.x.length));
         update(extendWithRows(extendWithRows(linked, mutable), {
           columns: evaluation.interactionColumns, ...getDerivedOptions?.(evaluation, options),
         }));

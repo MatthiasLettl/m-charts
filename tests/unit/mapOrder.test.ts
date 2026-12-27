@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { ColumnHash } from '../../packages/m-charts/src/m-map/core/columnHash.ts';
 import { createKernelOrder } from '../../packages/m-charts/src/m-map/core/kernelOrder.ts';
 import { canUseKernels, type PositionSource } from '../../packages/m-charts/src/m-map/core/mapKernels.ts';
-import { PART_ROWS } from '../../packages/m-charts/src/m-map/core/buffers.ts';
+
 import { latToRowUnits, lonToUnits, type MapPositions } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import type { MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { PathLevels, STROKE_START } from '../../packages/m-charts/src/m-map/core/pathLevels.ts';
 import { PathTable } from '../../packages/m-charts/src/m-map/core/pathTable.ts';
@@ -12,6 +13,7 @@ import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts
 import type { RowFlags } from '../../packages/m-charts/src/m-map/core/rowFlags.ts';
 import { BLOCK_ROWS, createBlocks, createBlockTest, createSampledOrder, findBlocks, getSampleSteps, pickInGroup } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
 import { calculateMapDomain } from '../../packages/m-charts/src/m-map/core/viewport.ts';
+import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
 
 let state = 5;
 const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
@@ -52,7 +54,7 @@ const same = (left: ArrayLike<unknown>, right: ArrayLike<unknown>, message: stri
   for (let row = 0; row < latitudes.length; row += 1) if (isValid(whole, row) && (grown.x[row] !== whole.x[row] || grown.y[row] !== whole.y[row])) assert.fail(`row ${row}`);
 }
 
-const getFlag = (flags: RowFlags, position: number) => flags.readPart(Math.floor(position / PART_ROWS))[position % PART_ROWS >>> 5]! >>> (position & 31) & 1;
+const getFlag = (flags: RowFlags, position: number) => flags.readBlock(Math.floor(position / 64))[position >>> 5 & 1]! >>> (position & 31) & 1;
 
 /** What the order has to be, without any thought about speed. */
 function createReference(positions: MapPositions) {
@@ -451,4 +453,56 @@ for (const [name, place] of Object.entries({
       { x: range(x, isShown), y: range(lat, isShown) },
     );
   }
+}
+
+// Masks that get longer with a stream. Only the flags of new rows are read, and a few visible rows keep their own order.
+for (const share of [0.5, 0.02]) {
+  const total = 1_500_000;
+  const x = Float64Array.from({ length: total }, (_, row) => (row % 1_009 === 0 ? Number.NaN : random() * 300 - 150));
+  const y = Float64Array.from({ length: total }, () => random() * 100 - 50);
+  const bits = new Uint32Array(Math.ceil(total / 32));
+  for (let row = 0; row < total; row += 1) if (random() < share) bits[row >>> 5]! |= 1 << (row & 31);
+  let renewed = 0;
+  const createMask = (count: number, last?: Uint32Array) => {
+    const words = bits.slice(0, Math.ceil(count / 32));
+    if (count % 32 > 0) words[words.length - 1]! &= 2 ** (count % 32) - 1;
+    if (last !== undefined) markAppended(words, last);
+    return words;
+  };
+  const slice = (end: number) => ({ x: x.subarray(0, end), y: y.subarray(0, end) });
+  const start = 900_000;
+  const order = new PointOrder(null, slice(start));
+  let mask = createMask(start);
+  order.setMask(mask);
+  order.finish();
+  let first: MapRowValues | undefined;
+  let flags: RowFlags | null = null;
+  for (const end of [900_001, 900_100, 917_000, 917_001, 1_000_000, 1_000_050, 1_250_000, total]) {
+    mask = createMask(end, mask);
+    order.append(slice(end), mask);
+    const drawn = order.getDrawn([null], 0, 0, Infinity);
+    const { values: { length, version }, rows } = drawn;
+    const shown: number[] = [];
+    const [runs] = drawn.runs;
+    for (let index = 0; index < runs!.length; index += 2) {
+      for (let at = runs![index]!; at < runs![index]! + runs![index + 1]!; at += 1) if (drawn.flags === null || getFlag(drawn.flags, at) === 1) shown.push(rows[at]!);
+    }
+    const expected = Array.from({ length: end }, (_, row) => row).filter((row) => (bits[row >>> 5]! >>> (row & 31) & 1) === 1 && row % 1_009 !== 0);
+    same(shown.sort((left, right) => left - right), expected, `rows of ${end} with a share of ${share}`);
+    assert.ok(length >= shown.length && version > 0);
+    if (share === 0.5) {
+      assert.ok(flags === null || drawn.flags === flags, 'the flags stay');
+      ({ flags } = drawn);
+    } else {
+      assert.equal(drawn.flags, null);
+      assert.ok(first === undefined || drawn.values === first, 'the order of a few rows stays');
+      first = drawn.values;
+    }
+    if (!order.isSettled) {
+      renewed += 1;
+      order.finish();
+      [first, flags] = [undefined, null];
+    }
+  }
+  assert.ok(renewed > 0);
 }

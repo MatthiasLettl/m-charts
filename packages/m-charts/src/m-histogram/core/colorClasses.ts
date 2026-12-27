@@ -1,9 +1,9 @@
-import { markAppended } from '../../plot-engine/core/appendedRows.js';
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
 import { findStart, roundUp } from '../../plot-engine/core/numberSteps.js';
 import { getOnlyColumn, paintAll, replaceColumns } from '../../plot-engine/core/paintedColumns.js';
 import type { CellPaint, KernelNumbers, RowPaint, RowPainting } from '../../plot-engine/core/rowKernels.js';
-import { createRowPainter } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 
 /**
  * The colors of a chart. Rules only have a few of them: one for a rule, for a
@@ -15,6 +15,8 @@ export interface RowColors {
   readonly palette: Uint32Array;
   /** Null when all rows are in class zero. */
   readonly classes: RowClasses | null;
+  /** The class of each color of a rule, so that later rows with new colors change none of them. */
+  readonly numbers?: ReadonlyMap<string, number>;
 }
 
 export interface RowClasses {
@@ -42,6 +44,7 @@ const MAX_PAINTED_CLASSES = 4096;
 /** Classes that came from a color of each row. */
 export interface EncodedColors extends RowColors {
   readonly codes: GrowingColumn<Uint8Array>;
+  readonly rowCount: number;
 }
 
 /** Whether the colors have no classes. */
@@ -52,9 +55,10 @@ export function encodeColors(
   rowCount: number, readColors: (start: number, target: Uint32Array) => void, known?: EncodedColors,
 ): EncodedColors | null {
   const codes = known?.codes ?? new GrowingColumn(new Uint8Array(0), rowCount, { isExpected: true });
-  const firstRow = codes.view().length;
+  // Kernels start at a multiple of 32.
+  const firstRow = known === undefined ? 0 : known.rowCount - known.rowCount % 32;
+  const found = codes.resize(rowCount, firstRow);
   const block = new Uint32Array(Math.min(rowCount - firstRow, 4096));
-  const found = new Uint8Array(block.length);
   // Open addressing, as a `Map` would take several times as long.
   const slots = new Uint32Array(MAX_ENCODED_COLORS * 4);
   const palette = new Uint32Array(MAX_ENCODED_COLORS);
@@ -87,13 +91,12 @@ export function encodeColors(
           addColor(color);
         }
       }
-      found[index] = lastCode;
+      found[start + index] = lastCode;
     }
-    codes.append(found.subarray(0, colors.length));
   }
-  const classes = count > 1 ? classifyCodes(codes.view(), count) : null;
+  const classes = count > 1 ? classifyCodes(found, count) : null;
   if (classes !== null && known?.classes) markAppended(classes, known.classes);
-  return { classes, codes, palette: palette.slice(0, count) };
+  return { classes, codes, palette: palette.slice(0, count), rowCount };
 }
 
 function classifyCodes(codes: Uint8Array, count: number): RowClasses {
@@ -106,9 +109,12 @@ function classifyCodes(codes: Uint8Array, count: number): RowClasses {
 /** With so few classes, all bins of a column of 16 bits follow from one count, see `createNumberBins`. */
 const MAX_FEW_CLASSES = 4;
 
-/** Classes for the colors of a painting, or null when it has too many of them. `base` has classes of its own if it differs by row. */
-export function classifyColors(painting: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
-  const colors = classifyPaints(painting, encodeBase);
+/**
+ * Classes for the colors of a painting, or null when it has too many of them. `base` has classes of its own if it differs
+ * by row. `known` are those of the same rules for fewer rows.
+ */
+export function classifyColors(painting: RowPainting, encodeBase: () => RowColors | null, known?: RowColors): RowColors | null {
+  const colors = classifyPaints(painting, encodeBase, known);
   const column = colors !== null && colors.palette.length > MAX_FEW_CLASSES ? getOnlyColumn(painting) : null;
   if (!(column instanceof Uint8Array)) return colors;
   // With its numbers as classes, the counts stay the same for all colors that follow from them.
@@ -116,43 +122,42 @@ export function classifyColors(painting: RowPainting, encodeBase: () => RowColor
   return { classes: classifyCodes(column, numbers.length), palette: paintAll(replaceColumns(painting, () => numbers, (mask) => mask), numbers.length) };
 }
 
-function classifyPaints({ base, fade, paints }: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
+function classifyPaints({ base, fade, paints }: RowPainting, encodeBase: () => RowColors | null, known?: RowColors): RowColors | null {
   if (fade !== undefined) return null;
-  const palette: number[] = [];
+  const numbers = new Map(known?.numbers);
+  const palette: number[] = known?.numbers ? [...known.palette] : [];
+  /** The first class of some colors that follow each other. */
+  const findClass = (rule: number, ...colors: number[]): number => {
+    const key = [rule, ...colors].join();
+    let first = numbers.get(key);
+    if (first === undefined) {
+      numbers.set(key, first = palette.length);
+      palette.push(...colors);
+    }
+    return first;
+  };
   const classPaints: (CellPaint | RowPaint)[] = [];
-  if (typeof base === 'number') palette.push(base);
+  if (typeof base === 'number') findClass(-1, base);
   else {
     const colors = encodeBase();
     if (colors === null) return null;
-    palette.push(...colors.palette);
-    if (colors.classes !== null) classPaints.push(...colors.classes.painting.paints);
+    const classes = colors.palette.map((color) => findClass(-1, color));
+    if (colors.classes !== null) classPaints.push(...colors.classes.painting.paints.map((paint) => ({ ...paint, palette: classes }) as RowPaint));
   }
-  for (const paint of paints) {
-    const first = palette.length;
-    if (paint.op === 'constant') {
-      classPaints.push({ ...paint, value: first });
-      palette.push(paint.value);
-    } else if (paint.op === 'codes') {
-      const known = new Map<number, number>();
-      classPaints.push({
-        ...paint, palette: paint.palette.map((color) => {
-          if (!known.has(color)) known.set(color, first + known.size);
-          return known.get(color)!;
-        }),
-      });
-      palette.push(...known.keys());
-    } else if (paint.op === 'ramp' && 'colors' in paint.ramp.to) {
+  for (const [rule, paint] of paints.entries()) {
+    if (paint.op === 'constant') classPaints.push({ ...paint, value: findClass(rule, paint.value) });
+    else if (paint.op === 'codes') classPaints.push({ ...paint, palette: paint.palette.map((color) => findClass(rule, color)) });
+    else if (paint.op === 'ramp' && 'colors' in paint.ramp.to) {
       const { cells, colors } = createRampCells(paint.values, paint.ramp.start, paint.ramp.span, paint.ramp.isClamped, paint.ramp.to.colors);
       const finite = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: paint.values } as const;
-      classPaints.push({ cells, first: first - 1, op: 'cells', rows: { args: [paint.rows, finite], op: 'and' } });
-      palette.push(...colors);
+      classPaints.push({ cells, first: findClass(rule, ...colors) - 1, op: 'cells', rows: { args: [paint.rows, finite], op: 'and' } });
     } else return null;
   }
   if (palette.length > MAX_PAINTED_CLASSES) return null;
   const painting: RowPainting = { base: 0, paints: classPaints };
   const painter = createRowPainter(painting);
   return painter && {
-    classes: classPaints.length === 0 ? null : { painting, read: (start, target) => { painter.paint(start, start + target.length, target, 0); } },
+    classes: classPaints.length === 0 ? null : { painting, read: (start, target) => { painter.paint(start, start + target.length, target, 0); } }, numbers,
     palette: Uint32Array.from(palette),
   };
 }
@@ -214,11 +219,35 @@ function isEqual(left: unknown, right: unknown): boolean {
     keys.every((key) => isEqual((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]));
 }
 
-/** Whether a painting gives any row another color than `color`. */
-export function hasOtherColor(painting: RowPainting, rowCount: number, color: number): boolean {
+/** Says that `next` has the colors of `known` for its first rows. */
+export function followColors(next: ManyColors | RowColors, known: ManyColors | RowColors): void {
+  if (isMany(next) || isMany(known)) {
+    if (isMany(next) && isMany(known)) markAppended(next, known);
+  } else if (next.classes !== null && known.classes !== null && !continues(next.classes, known.classes) &&
+    isLonger(known.classes.painting, next.classes.painting)) markAppended(next.classes, known.classes);
+}
+
+/** Classes are for so many rows, so longer arrays are columns and masks, whose first rows never change. */
+const MAX_LIST_LENGTH = KERNEL_ROWS / 32 - 1;
+
+/** Whether both say the same about the rows of `known`. */
+function isLonger(known: unknown, next: unknown): boolean {
+  if (known === next || typeof known !== 'object' || typeof next !== 'object' || known === null || next === null) return known === next;
+  if (ArrayBuffer.isView(known) && ArrayBuffer.isView(next)) {
+    const [first, second] = [known, next] as unknown as [Uint8Array, Uint8Array];
+    return known.constructor === next.constructor && first.length <= second.length &&
+      (first.length > MAX_LIST_LENGTH || first.every((value, index) => Object.is(value, second[index])));
+  }
+  const keys = Object.keys(known);
+  // The zones of a column follow from its values.
+  return keys.length === Object.keys(next).length && keys.every((key) => key === 'zones' || isLonger((known as Record<string, unknown>)[key], (next as Record<string, unknown>)[key]));
+}
+
+/** Whether a painting gives any row from `from` on another color than `color`. */
+export function hasOtherColor(painting: RowPainting, rowCount: number, color: number, from = 0): boolean {
   const painter = createRowPainter(painting)!;
   const block = new Uint32Array(Math.min(rowCount, 1 << 15));
-  for (let start = 0; start < rowCount; start += block.length) {
+  for (let start = from - from % 32; start < rowCount; start += block.length) {
     const colors = block.subarray(0, Math.min(block.length, rowCount - start));
     painter.paint(start, start + colors.length, colors, 0);
     if (colors.some((found) => found !== color)) return true;

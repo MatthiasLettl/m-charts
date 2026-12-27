@@ -1,7 +1,7 @@
 import {
   createDefaultHistogramBindings, createDefaultLineBindings, createDefaultMapBindings, createDefaultParallelBindings, createDefaultScatterBindings,
   createDefaultTableBindings, createHistogramStreamingPlot, createLineStreamingPlot, createMapStreamingPlot, createParallelStreamingPlot,
-  createScatterStreamingPlot, createTableStreamingPlot, readColumnBatches, type PlotRenderer,
+  createScatterStreamingPlot, createTableStreamingPlot, readColumnBatches, type PlotRenderer, type ScatterStreamingPlotOptions,
 } from '@matthiaslettl/m-charts';
 import { createHost } from './dataCore.browser';
 import { createOperationColumns } from './operations.browser';
@@ -26,11 +26,35 @@ export interface StreamRequest {
   selected?: number;
   /** Sends the next batch only when the last one shows, and measures each of them. */
   steps?: boolean;
+  /** Three filters, two formulas, and a color, an opacity, a size and a shape for every single row. */
+  styled?: boolean;
   /** Takes the rows from the response of a server instead of memory. */
   url?: string;
 }
 
-interface Batch { count: number; ids?: readonly string[]; start: number; x: Float32Array | Float64Array; y: Float32Array; z: Float32Array }
+interface Batch { amount: Float32Array; count: number; kind: Uint8Array; ids?: readonly string[]; start: number; x: Float32Array | Float64Array; y: Float32Array; z: Float32Array }
+
+const field = (name: string) => ({ field: name, op: 'field' as const });
+const ramp = (name: string, domain: [number, number], range: [string, string] | [number, number]) => ({ domain, field: name, op: 'continuous' as const, range });
+const byKind = (values: readonly (number | string)[]) => ({ field: 'kind', op: 'categorical' as const, values: Object.fromEntries(values.entries()) });
+const between = (name: string, min: number, max: number) => ({ field: name, max, min, op: 'between' as const });
+const STYLED_STATE = {
+  filters: [
+    { id: 'range', predicate: between('level', 0.1, 0.9) },
+    { id: 'kinds', predicate: { field: 'kind', op: 'in', values: [0, 1, 2, 3, 5, 6] } },
+    { id: 'formula', predicate: { comparison: 'gt', left: { left: field('level'), op: 'add', right: field('amount') }, op: 'compare', right: { op: 'literal', value: 0.4 } } },
+  ],
+  styles: [
+    { channels: {
+      color: ramp('radius', [0.2, 1.2], ['#3b82f6', '#e11d48']), opacity: ramp('level', [0, 1], [0.3, 1]), shape: byKind([0, 1, 2, 3, 4, 0, 1, 2]), size: ramp('scaled', [0, 2], [2, 9]),
+    }, id: 'all' },
+    { channels: { color: byKind(['#16a34a', '#f59e0b', '#7c3aed', '#0ea5e9', '#dc2626', '#111827', '#db2777', '#65a30d']) }, id: 'some', when: between('amount', 0, 0.25) },
+  ],
+  transformations: [
+    { expression: { input: { left: { left: field('level'), op: 'multiply', right: field('level') }, op: 'add', right: { left: field('amount'), op: 'multiply', right: field('amount') } }, op: 'sqrt' }, id: 'to radius', op: 'calculate', output: 'radius' },
+    { factor: 2, id: 'to scaled', input: 'level', offset: 0.05, op: 'affine', output: 'scaled' },
+  ],
+} satisfies NonNullable<NonNullable<ScatterStreamingPlotOptions['clientView']>['state']>;
 
 const unit = { max: 1, min: 0, span: 1 };
 const range = (min: number, size: number) => ({ max: min + size, min });
@@ -42,6 +66,7 @@ function createSource({ batch, chart, first = batch, pace, rows }: StreamRequest
   const isGrowing = chart === 'line';
   const poolRows = Math.max(first, Math.ceil(Math.min(rows, 4_000_000) / batch) * batch);
   const { x, y, z } = createOperationColumns(poolRows);
+  const kinds = Uint8Array.from(x, (value) => value * 8);
   const sent = { at: 0, batches: 0, rows: 0 };
   async function* read(): AsyncGenerator<Batch> {
     const startedAt = performance.now();
@@ -63,7 +88,7 @@ function createSource({ batch, chart, first = batch, pace, rows }: StreamRequest
       sent.batches += 1;
       sent.rows += count;
       sent.at = performance.now();
-      yield { count, start, x: ownX, y: part(y), z: part(z) };
+      yield { amount: part(x), count, kind: kinds.subarray(from, from + count), start, x: ownX, y: part(y), z: part(z) };
     }
   }
   return { read, sent };
@@ -84,7 +109,7 @@ function createServerSource({ batch, chart, pace, rows, url }: StreamRequest) {
       sent.batches += 1;
       sent.rows += count;
       sent.at = performance.now();
-      yield { count, ids, start, x: chart === 'line' ? Float64Array.from(x, (_, row) => start + row) : x, y, z };
+      yield { amount: x, count, ids, kind: Uint8Array.from(x, (value) => value * 8), start, x: chart === 'line' ? Float64Array.from(x, (_, row) => start + row) : x, y, z };
     }
   }
   return { read, sent };
@@ -107,20 +132,23 @@ function watchDrawing(onDraw: (target: object) => void): void {
 
 /** Creates a chart for the stream. `move` shows a part of the data that depends on a number from 0 to 1. */
 async function mount(
-  { batch, chart, first = batch, isCounted = true, look = 'points', renderer, rows }: StreamRequest, batches: AsyncIterable<Batch>, onMetrics: (metric: object) => void,
+  { batch, chart, first = batch, isCounted = true, look = 'points', renderer, rows, styled = false }: StreamRequest, batches: AsyncIterable<Batch>, onMetrics: (metric: object) => void,
 ) {
   const host = createHost(1200, 800);
   // Sources that know their rows by number need no texts.
   const idsByCount = new Map<number, readonly string[]>();
   const getIds = (count: number) => idsByCount.get(count) ?? idsByCount.set(count, new Array<string>(count).fill('')).get(count)!;
   const count = isCounted ? { expectedCount: rows } : {};
-  const shared = { onMetrics, renderer };
+  const shared = { onMetrics, renderer, ...(styled && { clientView: { state: STYLED_STATE } }) };
+  const getFields = ({ amount, kind, z }: Batch) => styled && { fields: {
+    amount: { kind: 'numeric', values: amount }, kind: { kind: 'categorical', values: kind }, level: { kind: 'numeric', values: z },
+  } as const };
   if (chart === 'scatter' || chart === 'line') {
     const create = (chart === 'line' ? createLineStreamingPlot : createScatterStreamingPlot) as typeof createScatterStreamingPlot;
     const plot = await create(host, {
       ...shared, axisMode: 'xy', mode: 'zoom', ...(chart === 'scatter' && look !== 'sorted' && { visualizationMode: look }),
       dataSource: {
-        ...count, batches: map(batches, ({ count: size, ids = getIds(size), x, y }) => ({ columns: { ids, x, y: { y } } })), idAt: String,
+        ...count, batches: map(batches, (part) => ({ ...getFields(part), columns: { ids: part.ids ?? getIds(part.count), x: part.x, y: { y: part.y } } })), idAt: String,
         spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
       },
     });
@@ -135,7 +163,7 @@ async function mount(
     const plot = await createMapStreamingPlot(host, {
       ...shared,
       dataSource: {
-        ...count, batches: map(batches, ({ count: size, ids = getIds(size), x, y }) => ({ columns: { ids, x, y: { y } } })), idAt: String,
+        ...count, batches: map(batches, (part) => ({ ...getFields(part), columns: { ids: part.ids ?? getIds(part.count), x: part.x, y: { y: part.y } } })), idAt: String,
         spec: { layers: [{ opacity: 0.5, size: 1.5, type: 'point', yKey: 'y' }] },
       },
     });
@@ -149,7 +177,7 @@ async function mount(
     const plot = await createHistogramStreamingPlot(host, {
       ...shared,
       dataSource: {
-        ...count, batches: map(batches, ({ count: size, ids = getIds(size), z }) => ({ columns: { ids, valuesByParameter: { z } } })),
+        ...count, batches: map(batches, (part) => ({ ...getFields(part), columns: { ids: part.ids ?? getIds(part.count), valuesByParameter: { z: part.z } } })),
         spec: { mode: 'histogram', parameters: [{ domain: unit, key: 'z', kind: 'numeric', label: 'Z' }], subplots: [{ id: 'z', label: 'Z', parameterKey: 'z' }] },
       },
     });
@@ -163,7 +191,7 @@ async function mount(
     const plot = await createParallelStreamingPlot(host, {
       ...shared,
       dataSource: {
-        ...count, batches: map(batches, ({ count: size, ids = getIds(size), x, y, z }) => ({ columns: { axisOrder: ['x', 'y', 'z'], ids, valuesByAxis: { x, y, z } } })),
+        ...count, batches: map(batches, (part) => ({ ...getFields(part), columns: { axisOrder: ['x', 'y', 'z'], ids: part.ids ?? getIds(part.count), valuesByAxis: { x: part.x, y: part.y, z: part.z } } })),
         domainsByAxis: Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, { ...unit, span: unit.max - unit.min }])),
       },
     });
@@ -171,7 +199,11 @@ async function mount(
     return { host, plot, move: (offset: number) => plot.commands.setAxisViewports({ y: range(0.1 + offset / 4, 0.6) }, { phase: 'preview' }) };
   }
   const plot = await createTableStreamingPlot(host, {
-    dataSource: { ...count, batches: map(batches, ({ x, y, z }) => ({ columns: { values: { x, y, z } } })) }, viewportPolicy: 'expand',
+    ...(styled && { clientView: { state: STYLED_STATE } }),
+    dataSource: {
+      ...count, batches: map(batches, (part) => ({ ...getFields(part), columns: { values: { x: part.x, y: part.y, z: part.z } } })),
+      ...(styled && { spec: { columns: ['x', 'y', 'z', 'radius', 'scaled'].map((key) => ({ key })) } }),
+    }, viewportPolicy: 'expand',
     ...(look === 'sorted' && { sort: [{ columnId: 'y', direction: 'descending' }] }),
   });
   plot.on('metrics', onMetrics);

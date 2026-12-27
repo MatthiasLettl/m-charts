@@ -315,8 +315,8 @@ export interface LineSearch {
 }
 
 export type BlockKernel =
-  | FormPainting | KindCounting | LineCounting | LineSearch | NumberCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowGrouping | RowKernel | RowPacking | RowPainting
-  | RowSubtraction | RowSummary | RowWriting;
+  | FormPainting | KindCounting | LineCounting | LineSearch | NumberCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowGrouping | RowKernel
+  | RowPacking | RowPainting | RowSubtraction | RowSummary | RowWriting;
 
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
@@ -705,6 +705,11 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
     if (known === undefined) return [...steps, { a, code: FIND_ENDS, table }];
     return [...steps, { a, b: columns.push({ blockLength: getKnownParts(parts) * 2, shift: 0, values: known }) - 1, code: SUBTRACT_ROWS, table }];
   };
+  const countKinds = ({ codes, kindCount, kinds }: KindCounting): Step[] => {
+    const table = new Uint8Array(codes instanceof Uint8Array ? 1 << 8 : 1 << 16).fill(kindCount);
+    table.set(kinds);
+    return [{ a: slot(codes), b: codes.BYTES_PER_ELEMENT, code: COUNT_KINDS, max: kindCount, table }];
+  };
   const findLines = ({ axes, height, radius, rows, width, x, y }: LineSearch): Step[] => {
     const table = new Uint8Array(3 * 32 + 56);
     axes.forEach(({ isZoomed, max, min, values }, index) => {
@@ -715,11 +720,6 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
     new Uint32Array(table.buffer, 3 * 32 + 48).set([axes.length]);
     measureCount = 1;
     return [...write(rows), { code: KEEP_NEAR, table }];
-  };
-  const countKinds = ({ codes, kindCount, kinds }: KindCounting): Step[] => {
-    const table = new Uint8Array(codes instanceof Uint8Array ? 1 << 8 : 1 << 16).fill(kindCount);
-    table.set(kinds);
-    return [{ a: slot(codes), b: codes.BYTES_PER_ELEMENT, code: COUNT_KINDS, max: kindCount, table }];
   };
   const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
   const steps = 'op' in kernel ? write(kernel) : 'difference' in kernel ? subtractRows(kernel) : 'peaks' in kernel ? findPeaks(kernel) :

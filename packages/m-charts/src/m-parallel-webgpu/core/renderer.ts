@@ -1,3 +1,4 @@
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { hasRowKernels } from '../../plot-engine/core/rowKernels.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
@@ -27,10 +28,11 @@ import {
   resolveParallelRepresentativeRecordCount,
 } from '../../m-parallel/core/density.js';
 import { addInspectedRows, inspectParallelColumns, type ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
-import { countVisibleRows, createMarkedLayer, type LineRows } from '../../m-parallel/core/lineCounting.js';
+import { countVisibleRows, createMarkedLayer, markLongerLayer, type LineRows } from '../../m-parallel/core/lineCounting.js';
 import { createLineComposite } from '../../m-parallel/core/lineDrawing.js';
 import { ParallelLineField } from '../../m-parallel/core/lineField.js';
 import { LineFieldLoop } from '../../m-parallel/core/lineFieldLoop.js';
+import { hasSameDomains } from '../../m-parallel/core/lineTables.js';
 import { boundParallelBuffers } from '../../m-parallel/core/keptLineCounts.js';
 import { hasSameRows, MarkedRows } from '../../m-parallel/core/markedRows.js';
 import type { ParallelFastRendererLike } from '../../m-parallel/engine/index.js';
@@ -87,14 +89,17 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private clientUpdate: Promise<void> | null = null;
   private clientViewUploadBytes = 0;
   private disposed = false;
+  /** The visible rows when each layer was marked. */
+  private readonly filters: (RowMask | undefined)[] = [];
   private gpu: Gpu | null = null;
+  private isStream = false;
   private readonly hits = new WeakMap<MarkedRows, { gpu: Gpu; preparedVersion?: number; version: number }>();
   private lineOpacityScale: number;
   private readonly marked: (MarkedRows | null)[] = [null, null, null];
   /** Brushes that are still being dragged, shown instead of the selected rows. */
   private previewed: ParallelBrushIntervals | null = null;
   private previewWaits = false;
-  private requested: { buffers: ParallelBuffers; selected?: MarkedRows } | null = null;
+  private requested: { buffers: ParallelBuffers; readonly selected?: MarkedRows } | null = null;
   private readonly rows: (LineRows | null)[] = [null, null, null];
   private rowsVersion = 0;
   private selection = 0;
@@ -180,11 +185,18 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
 
   /** @internal Shows rows that a stream has added at the end of the same axes. A decoder may have packed them already. */
   appendRows(buffers: ParallelBuffers, packedPages: readonly ParallelWebgpuPackedPage[]): boolean {
+    const previous = this.buffers;
     this.buffers = buffers;
+    this.isStream = true;
+    // A view that still waits for its turn has all rows by then.
+    if (this.requested !== null) this.requested.buffers = buffers;
     this.updateRowCount();
-    this.setRows(0, {
-      buffers, count: buffers.recordCount, series: this.rows[0]?.series ?? {}, styled: buffers.styleBuffers !== undefined, version: 0,
-    });
+    this.setRows(0, { buffers, count: countVisibleRows(buffers), styled: buffers.styleBuffers !== undefined, version: 0 });
+    if (!hasSameDomains(previous, buffers)) {
+      this.version++;
+      this.gpu?.field.setAxes(buffers, this.viewports);
+    }
+    for (const layer of [1, 2]) if ((this.marked[layer]?.listEnd ?? 0) > previous.recordCount) this.markLayer(layer, true);
     this.gpu?.pages.extend(buffers, packedPages);
     this.gpu?.loop.refresh();
     return true;
@@ -487,7 +499,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       this.diagnostics = { ...this.diagnostics, styleMode: styleModeOf(next) };
       gpu?.loop.refresh();
       await gpu?.pages.loading;
-      await this.settle();
+      // The next rows of a stream can come before the picture is exact.
+      if (!this.isStream) await this.settle();
       this.clientViewUploadBytes = (gpu?.pages.uploadBytes ?? 0) - before;
       if (this.requested === requested) return;
     }
@@ -523,19 +536,22 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     const previous = this.marked[layer]!;
     if (!hasSameRows(previous, marked)) {
       this.marked[layer] = marked;
-      if (layer === 1 || this.previewed === null) this.markLayer(layer, continues(marked, previous) ? this.rows[layer]?.series ?? {} : undefined);
+      if (layer === 1 || this.previewed === null) this.markLayer(layer, continues(marked, previous));
     }
     this.gpu?.loop.refresh();
   }
 
-  /** `series` is for rows that a stream adds to the ones before. */
-  private markLayer(layer: number, series?: object): void {
+  /** `isLonger` says that a stream has only added rows. */
+  private markLayer(layer: number, isLonger = false): void {
+    const { buffers: { activeMask }, filters: { [layer]: filter }, rows: { [layer]: previous } } = this;
+    this.filters[layer] = activeMask;
     const marked = this.marked[layer];
     const brushes = layer === 2 ? this.previewed ?? marked?.brushes : undefined;
     const rows = brushes !== undefined ? this.createBrushedLayer(brushes) : marked == null ? null : createMarkedLayer(this.buffers, marked);
     // The end of a drag changes nothing.
     if (brushes !== undefined && rows?.brushes !== undefined && this.showsBrushes(brushes)) return;
-    this.setRows(layer, rows && { ...rows, series, version: 0 });
+    if (isLonger) markLongerLayer(rows, previous!, activeMask, filter);
+    this.setRows(layer, rows && { ...rows, version: 0 });
   }
 
   private createBrushedLayer(brushes: ParallelBrushIntervals): Omit<LineRows, 'version'> | null {
@@ -551,7 +567,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   private setRows(layer: number, rows: LineRows | null): void {
-    this.rows[layer] = rows === null ? null : { ...rows, layer, version: ++this.rowsVersion };
+    this.rows[layer] = rows === null ? null : { ...rows, grows: this.isStream, layer, version: ++this.rowsVersion };
     this.gpu?.field.setLayer(layer, this.rows[layer]!);
   }
 

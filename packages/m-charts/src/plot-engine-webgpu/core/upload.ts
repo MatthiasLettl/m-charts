@@ -6,10 +6,10 @@ const PART_BYTES = 2 ** 20;
 const OPEN_BYTES = 2 ** 25;
 
 /** Writes words from the start of a buffer on. */
-export function writeWords(queue: GPUQueue, buffer: GPUBuffer, words: Uint32Array): void {
+export function writeWords(queue: GPUQueue, buffer: GPUBuffer, words: Uint32Array, first = 0): void {
   const { byteLength, byteOffset } = words;
   for (let at = 0; at < byteLength; at += PART_BYTES) {
-    queue.writeBuffer(buffer, at, words.buffer, byteOffset + at, Math.min(PART_BYTES, byteLength - at));
+    queue.writeBuffer(buffer, first + at, words.buffer, byteOffset + at, Math.min(PART_BYTES, byteLength - at));
   }
 }
 

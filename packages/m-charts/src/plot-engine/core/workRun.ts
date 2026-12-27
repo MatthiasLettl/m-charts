@@ -8,11 +8,17 @@ const MAX_BACKGROUND_WORK_MS = 5;
 /** Works on one thing at a time, in parts that are too short to be noticed. */
 export class WorkRun<T extends object> {
   private work: RowWork<T> | null = null;
+  private ending: Promise<void> | null = null;
   /** Set while the work has nothing to do. */
   private signal: Promise<void> | null = null;
 
   get busy(): boolean {
     return this.work !== null;
+  }
+
+  /** Resolves when the work in the background ends or has to make way for other work. Null without any. */
+  get idle(): Promise<void> | null {
+    return this.busy ? this.ending : null;
   }
 
   /**
@@ -22,7 +28,7 @@ export class WorkRun<T extends object> {
   start(work: RowWork<T>, onFinish: (result: T) => void): T | null {
     this.replace(work);
     const result = this.continue(work, MAX_FRAME_WORK_MS);
-    if (result === null) void this.finish(work, onFinish);
+    if (result === null) this.ending = this.finish(work, onFinish);
     return result;
   }
 

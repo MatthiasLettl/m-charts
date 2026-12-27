@@ -1,11 +1,6 @@
 import type { ClientDataSet, ClientDataView } from '../../client-data-view/index.js';
 import { createClientDataView } from '../../client-data-view/index.js';
-import { decodeClientField } from '../../client-data-view/core/encoding.js';
-import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
-import {
-  createXyClientDataSet, evaluateXyClientView, type CreateXyClientDataViewOptions, type XyClientViewBinding, type XyClientViewEvaluation,
-} from '../../xy-plot/core/clientView.js';
-import { renameSizeToWidth } from '../../xy-plot/core/styleColumns.js';
+import { createXyClientDataSet, getSeriesField, type CreateXyClientDataViewOptions, type XyClientViewBinding } from '../../xy-plot/core/clientView.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import type { LineColumns } from './types.js';
 
@@ -30,17 +25,11 @@ export function createLineClientDataSet(options: Omit<CreateLineClientDataViewOp
   return createXyClientDataSet({
     ...options,
     columns: columns as XyColumns,
-    fields: { ...(columns.series && { series: decodeClientField(columns.series) }), ...fields },
+    fields: { ...getSeriesField(columns), ...fields },
   });
 }
 
 /** @internal Styles call the width of a line `size`, like the size of a point. */
 export function createLineViewSource(columns: LineColumns): XyColumns {
   return { ...columns, size: columns.width } as XyColumns;
-}
-
-/** @internal Rows without a style keep the color and width of their line. */
-export function evaluateLineClientView(binding: LineClientViewBinding, source: XyColumns): XyClientViewEvaluation {
-  const evaluation = evaluateXyClientView(binding, source, [0, 0, 0, 0], 0);
-  return extendEvaluation(evaluation, { interactionColumns: renameSizeToWidth(evaluation.interactionColumns) });
 }

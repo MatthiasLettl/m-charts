@@ -1,4 +1,6 @@
-import { checkZones, getOutputLength, getTableBytes, GROUP_BYTES, KERNEL_ROWS, TABLE_AT, TYPES, typeOf, type BlockOutput } from './rowKernelProgram.js';
+import {
+  checkZones, getOutputLength, getTableBytes, GROUP_BYTES, KERNEL_ROWS, TABLE_AT, TYPES, typeOf, type BlockOutput, type KernelProgram,
+} from './rowKernelProgram.js';
 import type { BlockJob, KernelModule, RowGroups } from './rowKernels.js';
 import type { RowWork } from './rowWork.js';
 import { SORT_SOURCE } from './sortSource.js';
@@ -24,6 +26,8 @@ const MIN_JOINED_ROWS_PER_CELL = 0.5;
 /** Parts of a table of lines that threads add to one after the other. */
 const TABLE_PARTS = 64;
 const MAX_WORKERS = 15;
+/** Every thread has counts of its own. With larger ones, a single thread counts. */
+const MAX_TALLY_BYTES = 1 << 24;
 /** A worker that takes longer has died. */
 const MAX_WAIT_MS = 1000;
 /** A longer time between two looks at the workers is not one of waiting. */
@@ -301,6 +305,19 @@ export function hasThreads(columns: readonly ArrayLike<unknown>[]): boolean {
   return threads != null && threads.ready.length > 0 && columns.every((values) => ArrayBuffer.isView(values) && isShared(values));
 }
 
+/** Whether all cores take part when a program goes through so many rows. */
+export const usesThreads = (program: KernelProgram, rowCount: number): boolean =>
+  threads != null && threads.ready.length > 0 && isForThreads(program, rowCount);
+
+/** Threads get copies of the masks, but not of the columns. */
+const canShare = ({ columns }: KernelProgram): boolean => columns.every(({ shift, values }) => shift === 5 || isShared(values));
+
+const isForThreads = (program: KernelProgram, rowCount: number): boolean => {
+  const { columns, tally } = program;
+  return rowCount >= MIN_THREAD_ROWS && (tally === undefined || tally.end - tally.start <= MAX_TALLY_BYTES) &&
+    canShare(program) && columns.some(({ values }) => isShared(values));
+};
+
 /** The same, or it is not known yet. */
 export function mayHaveThreads(values: ArrayBufferView): boolean {
   return typeof Worker !== 'undefined' && isShared(values) && (threads === undefined || (threads !== null && (threads.ready.length > 0 || !threads.isSettled)));
@@ -407,15 +424,11 @@ function describeJob(
   };
 }
 
-/** Whether the workers can read everything that a job needs. Only masks are copied for them. */
-const canShare = ({ program: { columns } }: Pick<BlockJob, 'program'>): boolean => columns.every(({ shift, values }) => shift === 5 || isShared(values));
-
 /** Without an `id`, the workers do not answer. */
 function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | null {
-  const { from, output, program: { columns, groups, tally }, results, rows, table, tallies, to } = job;
+  const { from, output, program: { groups, tally }, results, rows, table, tallies, to } = job;
   if (groups !== undefined && id === 0) return null;
-  if (to - from < Math.max(MIN_THREAD_ROWS, (table?.length ?? 0) * MIN_ROWS_PER_CELL) || !canShare(job) ||
-    !columns.some(({ values }) => isShared(values)) || rows !== undefined && !isShared(rows)) return null;
+  if (to - from < (table?.length ?? 0) * MIN_ROWS_PER_CELL || !isForThreads(job.program, to - from) || rows !== undefined && !isShared(rows)) return null;
   if (threads === undefined) threads = startThreads(kernels);
   if (threads === null || threads.ready.length === 0) return null;
 
@@ -514,7 +527,7 @@ export function openColorMemory(rowCount: number): Uint32Array | null {
 /** Counts all tables side by side, one stage after the other. Null when the page has to do it. */
 export function countOnThreads(kernels: KernelModule, stages: readonly TableStage[]): TableCount[] | null {
   if (threads == null || threads.ready.length === 0) return null;
-  if (!stages.every(({ paint, tables }) => (paint === undefined || canShare(paint)) && tables.every(canShare))) return null;
+  if (!stages.every(({ paint, tables }) => (paint === undefined || canShare(paint.program)) && tables.every(({ program }) => canShare(program)))) return null;
   const { ready, tables } = threads;
   const copies = new Map<ArrayBufferView, Uint32Array>();
   const results = stages[0]!.tables.map(({ tableLength }) => ({ id: lastJob += 1, table: new Int32Array(new SharedArrayBuffer(tableLength * 4)) }));

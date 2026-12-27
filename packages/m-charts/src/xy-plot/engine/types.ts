@@ -5,6 +5,7 @@ import type {
   XyAxisMode, XyColumns, XyDataDomain, XyHoverEvent, XyInteractionMode, XyMeasurementEvent, XyMetricsEvent, XyPlotRect,
   XyPlotSpec, XyRange, XySelectionEvent, XySelectionPoint, XyViewport, XyViewportChangePhase, XyViewportChangeReason,
 } from '../core/index.js';
+import type { XyClientViewEvaluation } from '../core/clientView.js';
 import type { XyPlotCommands } from './commands.js';
 import type { XyEngineEventName, XyEngineEvents } from './events.js';
 import type {
@@ -72,10 +73,14 @@ export interface XyRendererOptions extends XyControllerOptions {
 
 export interface XyRendererAppendOptions {
   readonly capacity: number;
+  /** The view of all rows. `columns` are the ones that it shows. */
+  readonly clientView?: XyClientViewEvaluation;
   readonly columns: XyColumns;
   readonly maxPointSize?: number;
   /** Packed style words for only the appended `[startPoint, columns.length)` range. */
   readonly packedStyles?: Uint32Array;
+  /** The columns behind `clientView`. */
+  readonly sourceColumns?: XyColumns;
   readonly startPoint: number;
 }
 
@@ -85,6 +90,8 @@ export interface XyRendererLike {
   finishDataAppend?(): Promise<void> | void;
   render(): void;
   resize(widthCssPx: number, heightCssPx: number, devicePixelRatio: number): void;
+  /** Work on a change of the rows so far, which more rows have to wait for. Null without any. */
+  settle?(): Promise<void> | null;
   update(options: Partial<XyControllerOptions>): void;
   updateViewport?(viewport: XyViewport, context: {
     generation: number; phase: XyViewportChangePhase; reason: XyViewportChangeReason;

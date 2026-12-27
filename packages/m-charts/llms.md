@@ -6019,15 +6019,16 @@ The others differ in what they know in advance:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `done` | `Promise<void>` | Resolves with the last batch. Rejects when the source fails or loading is stopped. |
-| `abort` | `(reason?: unknown) => void` | Stops loading and keeps the rows so far. |
-| `getColumns` | `() => LineColumns` | All rows so far. |
-| `getProgress` | `() => XyStreamProgress` | Number of rows so far, the expected number, and whether loading is complete. |
-| `getBounds` | `() => XyDataDomain` | The full range of the data so far. |
-| `getViewportFollowing` | `() => boolean` | Whether the visible range follows new rows. |
-| `fitViewport` | `() => void` | Fits once and pauses following. |
-| `setViewportFollowing` | `(following: boolean) => void` | Enabling immediately fits the latest bounds, then follows future growth. |
-| `on` | `<K extends "boundschange" \| "followingchange">(type: K, handler: EventHandler<StreamingViewportEvents<XyDataDomain>[K]>) => Unsubscribe` | Listens to an event. Returns a function that stops listening. |
+| `done` (required) | `Promise<void>` | Resolves with the last batch. Rejects when the source fails or loading is stopped. |
+| `abort` (required) | `(reason?: unknown) => void` | Stops loading and keeps the rows so far. |
+| `getColumns` (required) | `() => LineColumns` | All rows so far. |
+| `getProgress` (required) | `() => XyStreamProgress` | Number of rows so far, the expected number, and whether loading is complete. |
+| `getBounds` (required) | `() => XyDataDomain` | The full range of the data so far. |
+| `getViewportFollowing` (required) | `() => boolean` | Whether the visible range follows new rows. |
+| `fitViewport` (required) | `() => void` | Fits once and pauses following. |
+| `setViewportFollowing` (required) | `(following: boolean) => void` | Enabling immediately fits the latest bounds, then follows future growth. |
+| `on` (required) | `<K extends "boundschange" \| "followingchange">(type: K, handler: EventHandler<StreamingViewportEvents<XyDataDomain>[K]>) => Unsubscribe` | Listens to an event. Returns a function that stops listening. |
+| `view` | `ClientDataView` | The view of `clientView`. New rows come without a `change` event, and a row mask hides them. |
 
 For parallel coordinates, `getBuffers()` replaces `getColumns()`.
 

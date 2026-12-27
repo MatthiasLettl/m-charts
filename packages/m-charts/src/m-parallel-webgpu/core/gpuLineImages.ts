@@ -1,4 +1,5 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { createLineCounter, MIN_KERNEL_ROWS, type LineCounter } from '../../plot-engine/core/rowKernels.js';
 import { BrushSelection } from '../../m-parallel/core/brushSelection.js';
 import { boundParallelBuffers, KeptLineCounts, showsAllRows, type CountedRows } from '../../m-parallel/core/keptLineCounts.js';
@@ -708,16 +709,28 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       this.masks.push(mask!);
       return mask!.buffer;
     }
-    const buffer = this.createBuffer(bits.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'parallel visible rows');
-    for (let from = 0; from < bits.length; from += MASK_UPLOAD_WORDS) {
-      this.device.queue.writeBuffer(buffer, from * 4, bits.subarray(from, from + MASK_UPLOAD_WORDS) as Uint32Array<ArrayBuffer>);
+    const longer = version === undefined ? this.masks.findIndex((mask) => mask.version === undefined && continues(bits, mask.bits) && bits.byteLength <= mask.buffer.size) : -1;
+    if (longer >= 0) {
+      const [mask] = this.masks.splice(longer, 1);
+      // Only the last word of the earlier rows can have new ones as well.
+      this.writeMask(mask!.buffer, bits, Math.max(0, mask!.bits.length - 1));
+      this.masks.push({ ...mask!, bits });
+      return mask!.buffer;
     }
-    this.pages!.uploadBytes += bits.byteLength;
+    const isLonger = version === undefined && this.masks.some((mask) => continues(bits, mask.bits));
+    const buffer = this.createBuffer(bits.byteLength * (isLonger ? 2 : 1), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'parallel visible rows');
+    this.writeMask(buffer, bits);
     this.gpuBytes += buffer.size;
     this.masks.push({ bits, buffer, version });
     // The next brush needs the masks from before.
     this.keepMasks(LINE_LAYERS * 2);
     return buffer;
+  }
+
+  private writeMask(buffer: GPUBuffer, bits: RowMask, first = 0): void {
+    for (let from = first; from < bits.length; from += MASK_UPLOAD_WORDS) {
+      this.pages!.write(buffer, bits.subarray(from, from + MASK_UPLOAD_WORDS), from * 4);
+    }
   }
 
   private keepMasks(count: number): void {

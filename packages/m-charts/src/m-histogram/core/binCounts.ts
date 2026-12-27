@@ -4,7 +4,6 @@ import {
   createNumberCounter, createRowCounter, createRowPainter, createRowRunner, MIN_KERNEL_ROWS,
   type KernelNumbers, type KernelResult, type RowCounter, type RowCounts, type RowKernel,
 } from '../../plot-engine/core/rowKernels.js';
-import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { classifyValue, createBinCells, isCompact, isNumberGrid, OUTSIDE, type BinCells, type BinGrid } from './binGrid.js';
 import type { RowColors } from './colorClasses.js';
@@ -128,8 +127,8 @@ export function* countBins(
   // For a few rows, nobody has to compile them.
   usesKernels &&= values.length >= MIN_KERNEL_ROWS;
   const numbers = usesKernels ? createNumberCounters(values, grid, rows) : null;
-  const steps = splitRows(parts, hasThreads([values]) ? ROWS_PER_JOB : numbers === null ? ROWS_PER_COUNT : ROWS_PER_NUMBER_COUNT);
   if (numbers !== null) {
+    const steps = splitRows(parts, numbers.all.usesThreads(ROWS_PER_JOB) ? ROWS_PER_JOB : ROWS_PER_NUMBER_COUNT);
     const [counts, marked] = [createCounts(grid, 0, false).counts, rows.marks && createCounts(grid, 0, false).counts];
     for (const [first, end] of steps) {
       numbers.all.count(first, end).forEach((count, bin) => { counts[bin]! += count; });
@@ -142,8 +141,10 @@ export function* countBins(
   if (cells === null) return createCounts(grid, classCount, rows.marks !== null);
   const counter = usesKernels ? createCellCounter(values, cells, rows, classCount) : null;
   if (counter === null) return yield* countInLoops(values, grid, rows, classCount, parts);
+  // Each step also adds all counts, so more of them need larger steps.
+  const size = counter.usesThreads(ROWS_PER_JOB) ? ROWS_PER_JOB : Math.max(ROWS_PER_COUNT, cells.starts.length * (classCount || 1));
   let sums: RowCounts | null = null;
-  for (const [first, end] of steps) {
+  for (const [first, end] of splitRows(parts, Math.ceil(size / 32) * 32)) {
     const part = counter.count(first, end);
     if (sums === null) sums = part;
     else addCounts(sums, part);

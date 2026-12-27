@@ -1,7 +1,7 @@
 import {
-  createMapBuffer, PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, visitParts, type MapBuffer, type MapRowValues,
+  createMapBuffer, PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, UploadedRows, visitParts, type MapBuffer, type MapRowValues,
 } from '../../m-map/core/buffers.js';
-import type { MovingImageStep } from '../../m-map/core/movingImages.js';
+import type { MovingImagePurpose, MovingImageStep } from '../../m-map/core/movingImages.js';
 import type { PointImageStep } from '../../m-map/core/pointImages.js';
 import { MapRenderer, MAX_PENDING_FRAMES, type MapDrawMetrics } from '../../m-map/core/renderer.js';
 import type { RowFlags } from '../../m-map/core/rowFlags.js';
@@ -32,7 +32,7 @@ interface GpuBuffer {
 
 /** Buffers for the rows that were visible so far. */
 interface GpuRows {
-  readonly parts: ({ readonly buffer: GPUBuffer; length: number } | undefined)[];
+  readonly parts: ({ readonly buffer: GPUBuffer; readonly uploaded: UploadedRows } | undefined)[];
   usedAt: number;
   version: number;
 }
@@ -40,9 +40,10 @@ interface GpuRows {
 /** The bits of all rows, one part after the other. */
 interface GpuFlags {
   readonly buffer: GPUBuffer;
+  /** Rows with room in the buffer. */
+  readonly capacity: number;
   readonly group: GPUBindGroup;
-  /** The ones that are uploaded. */
-  readonly parts: Set<number>;
+  readonly uploaded: UploadedRows;
   usedAt: number;
 }
 
@@ -57,6 +58,7 @@ interface WebgpuImage extends MapImage {
 }
 
 interface WebgpuMovingImage extends MapImage {
+  readonly target: WebgpuMovingTarget;
   readonly texture: GPUTexture;
 }
 
@@ -78,8 +80,8 @@ interface GpuResources {
   depth: GPUTexture | null;
   imageUniforms: GpuUniforms | null;
   /** Only for gestures on a slow GPU. */
-  moving: WebgpuMovingTarget | null;
-  movingUniforms: GpuUniforms | null;
+  /** Each with the uniforms of its last step. */
+  readonly moving: Map<MovingImagePurpose, { readonly target: WebgpuMovingTarget; uniforms: GpuUniforms | null }>;
   pendingFrames: number;
   uniforms: GpuUniforms | null;
 }
@@ -160,7 +162,7 @@ export class MapWebgpuRenderer extends MapRenderer {
       if (part.kind === 'image') {
         const target = { depthFormat: samples > 1 ? DEPTH_FORMAT : undefined, format: context.format, samples } as const;
         if (part.ground === undefined) gpu.coverage!.drawImage(pass, target, (part.image as WebgpuImage).image, 0, 0);
-        else gpu.moving!.draw(pass, samples, (part.image as WebgpuMovingImage).texture, part.ground);
+        else (part.image as WebgpuMovingImage).target.draw(pass, samples, (part.image as WebgpuMovingImage).texture, part.ground);
         for (const own of [...part.parts, ...part.kept ?? []]) this.keepRows(gpu, own);
         drawCalls += 1;
         return;
@@ -201,12 +203,12 @@ export class MapWebgpuRenderer extends MapRenderer {
     return (this.gpu?.pendingFrames ?? 0) >= MAX_PENDING_FRAMES;
   }
 
-  uploadRows({ altitudes, flags, looks, positions }: MapPointPart, part: number): void {
+  uploadRows({ altitudes, flags, looks, positions }: MapPointPart, part: number, first: number, count: number): void {
     const { context, gpu } = this;
     if (context === null || gpu === null) return;
     const { device } = context;
-    for (const values of [positions, looks, altitudes]) if (values !== null && 'write' in values) this.uploadPart(device, gpu, values, part);
-    if (flags !== null) this.uploadFlags(device, this.getFlags(device, gpu, flags), flags, part);
+    for (const values of [positions, looks, altitudes]) if (values !== null && 'write' in values) this.uploadPart(device, gpu, values, part, first, count);
+    if (flags !== null) this.uploadFlags(device, this.getFlags(device, gpu, flags), flags, part * PART_ROWS + first, count);
   }
 
   beginImage({ heightPx, widthPx }: MapFrame, { levelCount }: { readonly levelCount: number }): void {
@@ -249,38 +251,44 @@ export class MapWebgpuRenderer extends MapRenderer {
     this.gpu?.coverage?.release();
   }
 
-  beginMovingImage({ heightPx, parts, widthPx }: MapFrame): boolean {
+  beginMovingImage({ heightPx, parts, widthPx }: MapFrame, purpose: MovingImagePurpose): boolean {
     const { context, gpu } = this;
     if (context === null || gpu === null) return false;
-    gpu.moving ??= new WebgpuMovingTarget(context.device, context.format, DEPTH_FORMAT);
-    gpu.moving.begin(widthPx, heightPx, getSamples(parts));
+    let own = gpu.moving.get(purpose);
+    if (own === undefined) {
+      own = { target: new WebgpuMovingTarget(context.device, context.format, DEPTH_FORMAT), uniforms: null };
+      gpu.moving.set(purpose, own);
+    }
+    own.target.begin(widthPx, heightPx, getSamples(parts));
     return true;
   }
 
-  drawMovingImageStep(frame: MapFrame, { draws }: MovingImageStep): void {
+  drawMovingImageStep(frame: MapFrame, { draws }: MovingImageStep, purpose: MovingImagePurpose): void {
     const { context, gpu } = this;
     if (context === null || gpu === null) return;
     const { device } = context;
-    const moving = gpu.moving!;
+    const own = gpu.moving.get(purpose)!;
+    const { target } = own;
     const encoder = device.createCommandEncoder({ label: 'map moving image encoder' });
-    gpu.movingUniforms = writeUniforms(device, gpu, gpu.movingUniforms, frame, draws.map(({ part }) => part));
-    const { group } = gpu.movingUniforms;
-    const pass = moving.beginStep(encoder);
+    own.uniforms = writeUniforms(device, gpu, own.uniforms, frame, draws.map(({ part }) => part));
+    const { group } = own.uniforms;
+    const pass = target.beginStep(encoder);
     draws.forEach(({ part, runs }, index) => {
       pass.setBindGroup(0, group, [index * gpu.uniformStride]);
-      this.drawPart(device, gpu, pass, context.format, frame, part, runs, moving.samples);
+      this.drawPart(device, gpu, pass, context.format, frame, part, runs, target.samples);
     });
     pass.end();
     device.queue.submit([encoder.finish()]);
   }
 
-  endMovingImage(): WebgpuMovingImage {
-    const texture = this.gpu!.moving!.end();
-    return { dispose: () => texture.destroy(), texture };
+  endMovingImage(purpose: MovingImagePurpose): WebgpuMovingImage {
+    const { target } = this.gpu!.moving.get(purpose)!;
+    const texture = target.end();
+    return { dispose: () => texture.destroy(), target, texture };
   }
 
-  releaseMovingImageWork(): void {
-    this.gpu?.moving?.release();
+  releaseMovingImageWork(purpose: MovingImagePurpose): void {
+    this.gpu?.moving.get(purpose)?.target.release();
   }
 
   async waitForGpu(): Promise<void> {
@@ -344,14 +352,14 @@ export class MapWebgpuRenderer extends MapRenderer {
     let drawCalls = 0;
     let bound = -1;
     visitParts(runs, (index, first, count) => {
+      if (own !== null) this.uploadFlags(device, own, flags!, index * PART_ROWS + first, count);
+      const buffers = [positions, looks, altitudes].map((values) => (
+        values !== null && 'write' in values ? this.uploadPart(device, gpu, values, index, first, count) : null));
       if (index !== bound) {
         bound = index;
         // The shader counts the rows from the start of the part.
         pass.setBindGroup(1, own?.group ?? gpu.noFlags, [own === null ? 0 : index * PART_FLAG_BYTES]);
-        if (own !== null) this.uploadFlags(device, own, flags!, index);
-        pass.setVertexBuffer(0, this.uploadPart(device, gpu, positions, index));
-        if (!isUniform) pass.setVertexBuffer(1, this.uploadPart(device, gpu, looks, index));
-        if (altitudes !== null) pass.setVertexBuffer(2, this.uploadPart(device, gpu, altitudes, index));
+        buffers.forEach((buffer, slot) => { if (buffer !== null) pass.setVertexBuffer(slot, buffer); });
       }
       pass.draw(4, count, 0, first);
       drawCalls += 1;
@@ -361,20 +369,23 @@ export class MapWebgpuRenderer extends MapRenderer {
 
   private getFlags(device: GPUDevice, gpu: GpuResources, source: RowFlags): GpuFlags {
     let target = gpu.flags.get(source);
-    if (target === undefined) {
-      const size = Math.max(1, Math.ceil(source.length / PART_ROWS)) * PART_FLAG_BYTES;
-      target = { ...createFlagBuffer(device, gpu.flagLayout, size), parts: new Set(), usedAt: 0 };
+    if (target === undefined || target.capacity < source.length) {
+      target?.buffer.destroy();
+      const { capacity } = source;
+      target = { ...createFlagBuffer(device, gpu.flagLayout, capacity / 8), capacity, uploaded: new UploadedRows(capacity), usedAt: 0 };
       gpu.flags.set(source, target);
     }
     target.usedAt = this.frameNumber;
     return target;
   }
 
-  private uploadFlags(device: GPUDevice, { buffer, parts }: GpuFlags, source: RowFlags, part: number): void {
-    if (parts.has(part)) return;
-    parts.add(part);
-    device.queue.writeBuffer(buffer, part * PART_FLAG_BYTES, source.readPart(part) as Uint32Array<ArrayBuffer>);
-    this.uploadBytes += PART_FLAG_BYTES;
+  private uploadFlags(device: GPUDevice, { buffer, uploaded }: GpuFlags, source: RowFlags, firstRow: number, rowCount: number): void {
+    uploaded.complete(firstRow, rowCount, source.length, (first, count) => {
+      const from = first - first % 32;
+      const words = source.readRange(from, first + count) as Uint32Array<ArrayBuffer>;
+      device.queue.writeBuffer(buffer, from / 8, words);
+      this.uploadBytes += words.byteLength;
+    });
   }
 
   private upload(device: GPUDevice, gpu: GpuResources, source: MapBuffer): GPUBuffer {
@@ -408,8 +419,8 @@ export class MapWebgpuRenderer extends MapRenderer {
     return target.buffer;
   }
 
-  /** The buffer of a part, with all of its values. */
-  private uploadPart(device: GPUDevice, gpu: GpuResources, source: MapRowValues, part: number): GPUBuffer {
+  /** The buffer of a part, with the values of some rows. */
+  private uploadPart(device: GPUDevice, gpu: GpuResources, source: MapRowValues, part: number, firstRow: number, rowCount: number): GPUBuffer {
     let rows = gpu.rowValues.get(source);
     if (rows === undefined) gpu.rowValues.set(source, rows = { parts: [], usedAt: 0, version: source.version });
     if (rows.version !== source.version) {
@@ -418,28 +429,27 @@ export class MapWebgpuRenderer extends MapRenderer {
     }
     rows.usedAt = this.frameNumber;
     const { size } = source;
-    const length = Math.min(PART_ROWS, source.length - part * PART_ROWS) * size;
+    const length = Math.min(PART_ROWS, source.length - part * PART_ROWS);
     let target = rows.parts[part];
-    if (target === undefined || target.buffer.size < length * 4) {
+    if (target === undefined || target.buffer.size < length * size * 4) {
       target?.buffer.destroy();
       rows.parts[part] = target = {
         buffer: device.createBuffer({
           label: 'map rows',
           // Leaves room only when more values followed before.
-          size: target === undefined ? length * 4 : PART_ROWS * size * 4,
+          size: (target === undefined ? length : PART_ROWS) * size * 4,
           usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.VERTEX,
         }),
-        length: 0,
+        uploaded: new UploadedRows(PART_ROWS),
       };
     }
-    const count = length - target.length;
-    if (count > 0) {
-      source.write(part * PART_ROWS + target.length / size, count / size, partWords);
-      device.queue.writeBuffer(target.buffer, target.length * 4, partWords, 0, count);
-      this.uploadBytes += count * 4;
-      target.length = length;
-    }
-    return target.buffer;
+    const { buffer, uploaded } = target;
+    uploaded.complete(firstRow, rowCount, length, (first, count) => {
+      source.write(part * PART_ROWS + first, count, partWords);
+      device.queue.writeBuffer(buffer, first * size * 4, partWords, 0, count * size);
+      this.uploadBytes += count * size * 4;
+    });
+    return buffer;
   }
 
   private async initialize(): Promise<void> {
@@ -484,9 +494,11 @@ export class MapWebgpuRenderer extends MapRenderer {
     gpu.depth?.destroy();
     gpu.uniforms?.buffer.destroy();
     gpu.imageUniforms?.buffer.destroy();
-    gpu.movingUniforms?.buffer.destroy();
     gpu.coverage?.destroy();
-    gpu.moving?.destroy();
+    for (const { target, uniforms } of gpu.moving.values()) {
+      target.destroy();
+      uniforms?.buffer.destroy();
+    }
     for (const { buffer } of [...gpu.buffers.values(), ...gpu.flags.values()]) buffer.destroy();
     for (const rows of gpu.rowValues.values()) destroyParts(rows);
   }
@@ -558,8 +570,7 @@ function createResources(device: GPUDevice): GpuResources {
     imageUniforms: null,
     layout: device.createPipelineLayout({ bindGroupLayouts: [uniformLayout, flagLayout] }),
     module: device.createShaderModule({ code: MAP_WEBGPU_SHADER, label: 'map shader' }),
-    moving: null,
-    movingUniforms: null,
+    moving: new Map(),
     noFlags: createFlagBuffer(device, flagLayout, PART_FLAG_BYTES).group,
     pendingFrames: 0,
     pipelines: new Map(),

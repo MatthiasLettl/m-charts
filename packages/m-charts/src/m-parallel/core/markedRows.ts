@@ -5,6 +5,7 @@ import type { ParallelBrushIntervals } from './buffers.js';
 
 /** Rows that a plot marks. They are only listed once something reads the list, which takes four bytes per row. */
 export class MarkedRows {
+  private end: number | undefined;
   private list: Uint32Array | undefined;
 
   constructor(
@@ -34,6 +35,11 @@ export class MarkedRows {
 
   get rows(): Uint32Array {
     return this.list ??= this.read();
+  }
+
+  /** The row after the highest one that somebody has listed. A stream can bring it later. */
+  get listEnd(): number {
+    return this.end ??= this.ownMask !== undefined ? 0 : this.rows.reduce((end, row) => Math.max(end, row + 1), 0);
   }
 
   /** The lowest row, which needs no list. */

@@ -1,12 +1,12 @@
 import { decodeBinary } from './binaryText.js';
 import {
   checkZones, compile, getKnownParts, getOutputLength, getTableBytes, GROUP_BYTES, KERNEL_ROWS, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, SUMMARY_ROWS, TABLE_AT, TALLY_TABLES, TYPES, typeOf,
-  type BlockKernel, type BlockOutput, type FormPainting, type GroupTable, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type KindCounting, type LineCounting, type LineSearch,
-  type NumberCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowSubtraction, type RowWriting,
+  type BlockKernel, type BlockOutput, type FormPainting, type GroupTable, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type KindCounting, type LineCounting,
+  type LineSearch, type NumberCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM } from './rowKernelsBinary.js';
 import {
-  countOnThreads, createArrayLike, createSharedArray, isShared, openColorMemory, prepareThreads, runOnOtherThreads, runOnThreads, type TableCount, type TableStage,
+  countOnThreads, createArrayLike, createSharedArray, isShared, openColorMemory, prepareThreads, runOnOtherThreads, runOnThreads, usesThreads, type TableCount, type TableStage,
 } from './rowKernelThreads.js';
 
 export {
@@ -101,8 +101,18 @@ export interface KernelMemory {
 /** Gives a caller `bytes` of memory until something else runs a kernel. Null when this browser needs the slower way. */
 export function openKernelMemory(bytes: number): KernelMemory | null {
   const engine = getKernels();
-  if (engine === null || !reserve(engine, engine.base + bytes)) return null;
-  engine.program = undefined;
+  if (engine !== null) engine.program = undefined;
+  return engine && getMemory(engine, bytes);
+}
+
+/** The same in a module of its own, so that nothing else writes to the memory. */
+export function createKernelMemory(bytes: number): KernelMemory | null {
+  const known = getKernels();
+  return known && getMemory(createKernels(known.module), bytes);
+}
+
+function getMemory(engine: Kernels, bytes: number): KernelMemory | null {
+  if (!reserve(engine, engine.base + bytes)) return null;
   const { base, columns, exports, mask, memory: { buffer }, numbers, painted } = engine;
   return { base, buffer, columns, exports, mask, numbers, painted };
 }
@@ -408,6 +418,34 @@ export function countLinesAside(
   return countOnThreads(engine, stages);
 }
 
+export interface NumberCounter {
+  /** Counts from `from`, a multiple of 32, to `to`. The next work of a kernel overwrites the result. */
+  count(from: number, to: number): Int32Array;
+  /** See `RowCounter`. Nothing overwrites this result. */
+  countLater(from: number, to: number): Promise<Int32Array | null>;
+  usesThreads(rowCount: number): boolean;
+}
+
+/** Null when this browser needs the slower way. */
+export function createNumberCounter(counting: NumberCounting): NumberCounter | null {
+  const engine = getKernels();
+  const run = prepare(counting);
+  const length = 256 ** counting.counted.BYTES_PER_ELEMENT;
+  if (engine === null || run === null || !reserve(engine, engine.base + TABLE_AT + length * 4)) return null;
+  return {
+    count(from, to) {
+      const table = new Int32Array(engine.memory.buffer, engine.base + TABLE_AT, length).fill(0);
+      run(from, to, { table });
+      return table;
+    },
+    async countLater(from, to) {
+      const table = new Int32Array(length);
+      return await run.later(from, to, { table }) && table;
+    },
+    usesThreads: run.usesThreads,
+  };
+}
+
 export interface LineFinder {
   /**
    * Marks the rows from `from`, a multiple of 32, to `to` that have a line near the point, see `RowRunner`.
@@ -438,43 +476,17 @@ export function createLineFinder(search: LineSearch): LineFinder | null {
   };
 }
 
-export interface NumberCounter {
-  /** Counts from `from`, a multiple of 32, to `to`. The next work of a kernel overwrites the result. */
-  count(from: number, to: number): Int32Array;
-  /** See `RowCounter`. Nothing overwrites this result. */
-  countLater(from: number, to: number): Promise<Int32Array | null>;
-}
-
-/** Null when this browser needs the slower way. */
-export function createNumberCounter(counting: NumberCounting): NumberCounter | null {
-  const engine = getKernels();
-  const run = prepare(counting);
-  const length = 256 ** counting.counted.BYTES_PER_ELEMENT;
-  if (engine === null || run === null || !reserve(engine, engine.base + TABLE_AT + length * 4)) return null;
-  return {
-    count(from, to) {
-      const table = new Int32Array(engine.memory.buffer, engine.base + TABLE_AT, length).fill(0);
-      run(from, to, { table });
-      return table;
-    },
-    async countLater(from, to) {
-      const table = new Int32Array(length);
-      return await run.later(from, to, { table }) && table;
-    },
-  };
-}
-
 /**
  * Writes a number for each row, see `RowWriting`. Returns how many of them are
  * in `rows`, and for codes how many numbers stay the same. Null when this
- * browser or this calculation needs the slower way.
+ * browser or this calculation needs the slower way. `from` is a multiple of 32.
  */
 export function writeRows(
-  writing: RowWriting, rowCount: number, out: Float64Array | Uint8Array | Uint16Array,
+  writing: RowWriting, rowCount: number, out: Float64Array | Uint8Array | Uint16Array, from = 0,
 ): { readonly count: number; readonly markedCount: number } | null {
   const run = prepare(writing);
   if (run === null) return null;
-  const { results, stride } = run(0, rowCount, { output: { at: 0, out, place: writing.codes ? 'painted' : 'numbers' } });
+  const { results, stride } = run(from, rowCount, { output: { at: from, out, place: writing.codes ? 'painted' : 'numbers' } });
   let count = 0;
   let markedCount = 0;
   for (let at = 0; at < results.length; at += stride) {
@@ -500,6 +512,8 @@ export interface RowCounter {
   count(from: number, to: number): RowCounts;
   /** Other threads count while the page does something else. Null when they cannot do it. */
   countLater(from: number, to: number): Promise<RowCounts | null>;
+  /** Whether all cores count so many rows at once. */
+  usesThreads(rowCount: number): boolean;
 }
 
 /** Null when this browser or this counting needs the slower way. */
@@ -525,6 +539,7 @@ export function createRowCounter(counting: RowCounting): RowCounter | null {
   };
   return run && {
     count: (from, to) => add(run(from, to).tallies),
+    usesThreads: run.usesThreads,
     async countLater(from, to) {
       const job = await run.later(from, to);
       return job && add(job.tallies);
@@ -653,6 +668,8 @@ export interface BlockRunner {
   /** Leaves everything to other threads. Null when they cannot do it. */
   later(from: number, to: number, places?: JobPlaces): Promise<BlockResults | null>;
   readonly columns: readonly ArrayBufferView[];
+  /** Whether all cores take part in so many rows at once. */
+  usesThreads(rowCount: number): boolean;
 }
 
 /** Null when this browser or this kernel needs the slower way. */
@@ -673,6 +690,7 @@ export function prepare(kernel: BlockKernel, engine = getKernels()): BlockRunner
   };
   return Object.assign(run, {
     columns: program.columns.map(({ values }) => values),
+    usesThreads: (rowCount: number) => usesThreads(program, rowCount),
     async later(from: number, to: number, places?: JobPlaces) {
       const job = createJob(from, to, places);
       return await runOnOtherThreads(engine, job) ? job : null;

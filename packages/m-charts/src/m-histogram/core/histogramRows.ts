@@ -159,7 +159,7 @@ export type SelectedIds = Uint32Array | ReadonlySet<number> | readonly number[];
 interface KnownColors {
   readonly format: unknown;
   readonly result: EncodedColors | ManyColors;
-  readonly source: unknown;
+  readonly source: object;
 }
 
 interface KnownHover {
@@ -190,7 +190,7 @@ export class HistogramRows {
   private colors: KnownColors | null = null;
   /** What was known about the first `rowCount` rows. */
   private earlier: {
-    readonly colors: KnownColors | null; readonly hovered: KnownHover | null; readonly rowCount: number; readonly selection: KnownSelection | null;
+    readonly classified: HistogramRows['classified']; readonly colors: KnownColors | null; readonly hovered: KnownHover | null; readonly rowCount: number; readonly selection: KnownSelection | null;
     readonly visibleSelection: VisibleSelection | null;
   } | null = null;
   private hovered: KnownHover | null = null;
@@ -210,8 +210,8 @@ export class HistogramRows {
   /** The same data with new rows at its end. Only costs what the new ones do. */
   extend(columns: HistogramColumns): HistogramRows {
     const next = new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.means);
-    const { colors, hovered, rowCount, selection, visibleSelection } = this;
-    next.earlier = { colors, hovered, rowCount, selection, visibleSelection };
+    const { classified, colors, hovered, rowCount, selection, visibleSelection } = this;
+    next.earlier = { classified, colors, hovered, rowCount, selection, visibleSelection };
     for (const [key, column] of Object.entries(columns.valuesByParameter)) markAppended(column!, this.valuesByParameter[key]!);
     for (const [key, { converted, missingCount, rows }] of this.numbers) {
       const column = columns.valuesByParameter[key]!;
@@ -277,6 +277,11 @@ export class HistogramRows {
     if (classified !== undefined) {
       if (isMany(classified)) return classified;
       if (this.classified?.source !== classified) {
+        const before = this.earlier?.classified;
+        // The rows before are counted with classes that another palette has kept.
+        if (before?.result.classes && classified.classes && continues(classified.classes, before.source.classes)) {
+          markAppended(classified.classes, before.result.classes);
+        }
         this.classified = { result: reuseClasses(this.classified?.result ?? null, classified), source: classified };
       }
       return this.classified.result;
@@ -285,7 +290,7 @@ export class HistogramRows {
     if (color === undefined) return null;
     if (this.colors !== null && this.colors.source === color && this.colors.format === colorFormat) return this.colors.result;
     const earlier = this.earlier?.colors;
-    const known = earlier?.format === colorFormat ? earlier?.result : undefined;
+    const known = earlier && earlier.format === colorFormat && continues(color, earlier.source) ? earlier.result : undefined;
     // More rows never have fewer colors.
     const encoded = known && isMany(known) ? null
       : encodeColors(this.rowCount, (start, target) => readPackedColors(color, colorFormat, start, target), known);

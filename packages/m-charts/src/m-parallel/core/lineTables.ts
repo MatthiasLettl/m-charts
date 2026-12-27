@@ -166,6 +166,14 @@ export function createRowPlacer(range: LineRange, grid: RowGrid): (value: number
   };
 }
 
+/** Whether all axes cover the same values. */
+export function hasSameDomains(left: ParallelBuffers, right: ParallelBuffers): boolean {
+  return left.domainsByAxis === right.domainsByAxis || right.axisOrder.every((axis) => {
+    const [domain, other] = [left.domainsByAxis[axis], right.domainsByAxis[axis]];
+    return domain?.min === other?.min && domain?.max === other?.max;
+  });
+}
+
 /** Visible raw values of an axis. An axis with one value has it in the middle. */
 export function resolveLineRange(
   buffers: Pick<ParallelBuffers, 'axisOrder' | 'domainsByAxis'>, axis: string, viewports: ParallelAxisViewports,

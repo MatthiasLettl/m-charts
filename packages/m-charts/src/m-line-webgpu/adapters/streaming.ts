@@ -1,5 +1,6 @@
 import type { LineColumns, LinePlotSpec } from '../../m-line/core/types.js';
 import type { LinePlotInstance } from '../../m-line/engine/types.js';
+import { getSeriesField } from '../../xy-plot/core/clientView.js';
 import type { XyEngineOptions, XyPlotInstance } from '../../xy-plot/engine/types.js';
 import {
   mountXyStream, type XyStreamBatch, type XyStreamOptions, type XyStreamProgress, type XyStreamSource, type XyStreamingController,
@@ -8,7 +9,7 @@ import { getLineYKeys, resolveLineSpec, type ResolvedLineSubplotSpec } from '../
 import { createLineWebgpuPlot } from '../engine/createLineWebgpuPlot.js';
 import type { LineWebgpuPlotInstance, LineWebgpuPlotOptions } from '../engine/types.js';
 
-export type LineStreamBatch = Pick<XyStreamBatch<LineColumns>, 'columns'>;
+export type LineStreamBatch = Pick<XyStreamBatch<LineColumns>, 'columns' | 'fields'>;
 /** A scatter source works as well, as long as it has no packed styles. */
 export type LineStreamSource = Omit<XyStreamSource<LineStreamBatch, LinePlotSpec>, 'maxPointSize'>;
 export type LineStreamProgress = XyStreamProgress;
@@ -41,7 +42,10 @@ export async function mountLineStream<T extends LinePlotInstance & { readonly in
     hostElement,
     { ...options, dataSource: { ...dataSource, spec: resolveLineSpec(dataSource.spec) } } as unknown as XyStreamOptions & XyEngineOptions,
     (host, settings) => mount(host, settings as unknown as LineWebgpuPlotOptions) as unknown as XyPlotInstance & T,
-    { getYKeys: (subplot) => getLineYKeys(subplot as ResolvedLineSubplotSpec), name: 'line', needsX: true },
+    {
+      getFields: getSeriesField, getYKeys: (subplot) => getLineYKeys(subplot as ResolvedLineSubplotSpec),
+      name: 'line', needsX: true,
+    },
   );
   return plot as unknown as LineStream<T>;
 }

@@ -3,8 +3,8 @@ import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.j
 import { WebglCoverage, type WebglCoverageImage } from '../../plot-engine/core/webglCoverage.js';
 import { createWebglProgram } from '../../plot-engine/core/webglProgram.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
-import { PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, visitParts, type MapBuffer, type MapRowValues } from './buffers.js';
-import type { MovingImageStep } from './movingImages.js';
+import { PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, UploadedRows, visitParts, type MapBuffer, type MapRowValues } from './buffers.js';
+import type { MovingImagePurpose, MovingImageStep } from './movingImages.js';
 import type { PointImageStep } from './pointImages.js';
 import { MapRenderer, MAX_PENDING_FRAMES, type MapDrawMetrics, type MapRendererOptions } from './renderer.js';
 import type { RowFlags } from './rowFlags.js';
@@ -15,6 +15,7 @@ import { WebglMovingTarget } from './webglMovingTarget.js';
 
 const STROKE_BYTES = STROKE_WORDS * 4;
 const FLAG_WIDTH = 2048;
+const FLAG_LINE_ROWS = FLAG_WIDTH * 32;
 /** Lines of the texture with the flags of one part. */
 const FLAG_LINES = PART_FLAG_WORDS / FLAG_WIDTH;
 const COVERAGE_UNIT = 1;
@@ -40,15 +41,16 @@ interface GpuBuffer {
 
 /** Buffers for the rows that were visible so far. */
 interface GpuRows {
-  readonly parts: (Omit<GpuBuffer, 'usedAt' | 'version'> | undefined)[];
+  readonly parts: ({ readonly buffer: WebGLBuffer; byteLength: number; readonly uploaded: UploadedRows } | undefined)[];
   usedAt: number;
   version: number;
 }
 
 interface FlagTexture {
-  /** The ones that are uploaded. */
-  readonly parts: Set<number>;
+  /** Rows with room in the texture. */
+  readonly capacity: number;
   readonly texture: WebGLTexture;
+  readonly uploaded: UploadedRows;
   usedAt: number;
 }
 
@@ -70,6 +72,7 @@ interface WebglImage extends MapImage {
 }
 
 interface WebglMovingImage extends MapImage {
+  readonly target: WebglMovingTarget;
   readonly texture: WebGLTexture;
 }
 
@@ -83,7 +86,7 @@ export class MapWebglRenderer extends MapRenderer {
   private markArray: WebGLVertexArrayObject | null = null;
   private marks: { readonly paddingPx: number; readonly program: MarkProgram } | null = null;
   private readonly markPrograms = new Map<boolean, MarkProgram>();
-  private movingTarget: WebglMovingTarget | null = null;
+  private readonly movingTargets = new Map<MovingImagePurpose, WebglMovingTarget>();
   /** Signals of the frames that the GPU has not finished. */
   private pendingFrames: WebGLSync[] = [];
   private readonly points: Program;
@@ -148,7 +151,7 @@ export class MapWebglRenderer extends MapRenderer {
       if (part.kind === 'image') {
         gl.disable(gl.DEPTH_TEST);
         if (part.ground === undefined) this.coverage!.draw(0, 0, (part.image as WebglImage).image);
-        else this.movingTarget!.draw((part.image as WebglMovingImage).texture, part.ground);
+        else (part.image as WebglMovingImage).target.draw((part.image as WebglMovingImage).texture, part.ground);
         for (const own of [...part.parts, ...part.kept ?? []]) this.keepRows(own);
         drawCalls += 1;
         continue;
@@ -180,10 +183,10 @@ export class MapWebglRenderer extends MapRenderer {
     return this.pendingFrames.length >= MAX_PENDING_FRAMES;
   }
 
-  uploadRows({ altitudes, flags, looks, positions }: MapPointPart, part: number): void {
+  uploadRows({ altitudes, flags, looks, positions }: MapPointPart, part: number, first: number, count: number): void {
     if (this.gl.isContextLost()) return;
-    for (const values of [positions, looks, altitudes]) if (values !== null && 'write' in values) this.bindPart(values, part);
-    if (flags !== null) this.uploadFlags(this.bindFlags(flags), flags, part);
+    for (const values of [positions, looks, altitudes]) if (values !== null && 'write' in values) this.bindPart(values, part, first, count);
+    if (flags !== null) this.uploadFlags(this.bindFlags(flags), flags, part * PART_ROWS + first, count);
   }
 
   beginImage({ heightPx, widthPx }: MapFrame, { levelCount, maxReachPx }: { readonly levelCount: number; readonly maxReachPx: number }): void {
@@ -226,18 +229,19 @@ export class MapWebglRenderer extends MapRenderer {
     this.coverage?.release();
   }
 
-  beginMovingImage({ heightPx, widthPx }: MapFrame): boolean {
+  beginMovingImage({ heightPx, widthPx }: MapFrame, purpose: MovingImagePurpose): boolean {
     const { gl } = this;
     if (gl.isContextLost()) return false;
-    this.movingTarget ??= new WebglMovingTarget(gl);
-    this.movingTarget.begin(widthPx, heightPx);
+    let target = this.movingTargets.get(purpose);
+    if (target === undefined) this.movingTargets.set(purpose, target = new WebglMovingTarget(gl));
+    target.begin(widthPx, heightPx);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return true;
   }
 
-  drawMovingImageStep(frame: MapFrame, { draws }: MovingImageStep): void {
+  drawMovingImageStep(frame: MapFrame, { draws }: MovingImageStep, purpose: MovingImagePurpose): void {
     const { gl } = this;
-    this.movingTarget!.bind();
+    this.movingTargets.get(purpose)!.bind();
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthFunc(gl.LESS);
@@ -251,13 +255,14 @@ export class MapWebglRenderer extends MapRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  endMovingImage(): WebglMovingImage {
-    const texture = this.movingTarget!.end();
-    return { dispose: () => this.gl.deleteTexture(texture), texture };
+  endMovingImage(purpose: MovingImagePurpose): WebglMovingImage {
+    const target = this.movingTargets.get(purpose)!;
+    const texture = target.end();
+    return { dispose: () => this.gl.deleteTexture(texture), target, texture };
   }
 
-  releaseMovingImageWork(): void {
-    this.movingTarget?.release();
+  releaseMovingImageWork(purpose: MovingImagePurpose): void {
+    this.movingTargets.get(purpose)?.release();
   }
 
   waitForGpu(): Promise<void> {
@@ -289,7 +294,7 @@ export class MapWebglRenderer extends MapRenderer {
     gl.deleteVertexArray(this.strokeArray);
     gl.deleteVertexArray(this.markArray);
     this.coverage?.dispose();
-    this.movingTarget?.dispose();
+    for (const target of this.movingTargets.values()) target.dispose();
     for (const { program } of this.markPrograms.values()) gl.deleteProgram(program);
     gl.deleteProgram(this.points.program);
     gl.deleteProgram(this.strokes.program);
@@ -360,15 +365,15 @@ export class MapWebglRenderer extends MapRenderer {
       // WebGL2 has no first instance, so the attributes start there instead.
       const start = isPoint ? 0 : first;
       gl.uniform1ui(firstRow, part * PART_ROWS + start);
-      if (flagTexture !== null) this.uploadFlags(flagTexture, flags!, part);
-      this.bindPart(positions, part);
+      if (flagTexture !== null) this.uploadFlags(flagTexture, flags!, part * PART_ROWS + first, count);
+      this.bindPart(positions, part, first, count);
       gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, 8, start * 8);
       if (!isUniform) {
-        this.bindPart(looks, part);
+        this.bindPart(looks, part, first, count);
         gl.vertexAttribIPointer(1, 2, gl.UNSIGNED_INT, 8, start * 8);
       }
       if (altitudes !== null) {
-        this.bindPart(altitudes, part);
+        this.bindPart(altitudes, part, first, count);
         gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 4, start * 4);
       }
       if (isPoint) gl.drawArrays(gl.POINTS, first, count);
@@ -427,8 +432,8 @@ export class MapWebglRenderer extends MapRenderer {
     return target.buffer;
   }
 
-  /** Binds the buffer of a part, with all of its values. */
-  private bindPart(source: MapRowValues, part: number): void {
+  /** Binds the buffer of a part, with the values of some rows. */
+  private bindPart(source: MapRowValues, part: number, firstRow: number, rowCount: number): void {
     const { gl } = this;
     let rows = this.rowValues.get(source);
     if (rows === undefined) this.rowValues.set(source, rows = { parts: [], usedAt: 0, version: source.version });
@@ -438,26 +443,25 @@ export class MapWebglRenderer extends MapRenderer {
     }
     rows.usedAt = this.frameNumber;
     const { size } = source;
-    const length = Math.min(PART_ROWS, source.length - part * PART_ROWS) * size;
+    const length = Math.min(PART_ROWS, source.length - part * PART_ROWS);
     let target = rows.parts[part];
     if (target === undefined) {
       const buffer = gl.createBuffer();
       if (buffer === null) throw new Error('The map buffers could not be allocated.');
-      rows.parts[part] = target = { buffer, byteLength: 0, length: 0 };
+      rows.parts[part] = target = { buffer, byteLength: 0, uploaded: new UploadedRows(PART_ROWS) };
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, target.buffer);
-    if (target.length >= length) return;
-    if (target.byteLength < length * 4) {
+    if (target.byteLength < length * size * 4) {
       // Leaves room only when more values followed before.
-      target.byteLength = target.byteLength === 0 ? length * 4 : PART_ROWS * size * 4;
+      target.byteLength = (target.byteLength === 0 ? length : PART_ROWS) * size * 4;
       gl.bufferData(gl.ARRAY_BUFFER, target.byteLength, gl.STATIC_DRAW);
-      target.length = 0;
+      target.uploaded.clear();
     }
-    const count = length - target.length;
-    source.write(part * PART_ROWS + target.length / size, count / size, partWords);
-    gl.bufferSubData(gl.ARRAY_BUFFER, target.length * 4, partWords, 0, count);
-    this.uploadBytes += count * 4;
-    target.length = length;
+    target.uploaded.complete(firstRow, rowCount, length, (first, count) => {
+      source.write(part * PART_ROWS + first, count, partWords);
+      gl.bufferSubData(gl.ARRAY_BUFFER, first * size * 4, partWords, 0, count * size);
+      this.uploadBytes += count * size * 4;
+    });
   }
 
   private deleteParts({ parts }: GpuRows): void {
@@ -470,13 +474,15 @@ export class MapWebglRenderer extends MapRenderer {
     const { gl } = this;
     let target = this.flags.get(source);
     gl.activeTexture(gl.TEXTURE0);
-    if (target === undefined) {
+    if (target === undefined || target.capacity < source.length) {
+      if (target !== undefined) gl.deleteTexture(target.texture);
+      const { capacity } = source;
       const texture = gl.createTexture();
       if (texture === null) throw new Error('The map filter could not be allocated.');
-      target = { parts: new Set(), texture, usedAt: 0 };
+      target = { capacity, texture, uploaded: new UploadedRows(capacity), usedAt: 0 };
       this.flags.set(source, target);
       gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, FLAG_WIDTH, Math.max(1, Math.ceil(source.length / PART_ROWS)) * FLAG_LINES);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, FLAG_WIDTH, capacity / PART_ROWS * FLAG_LINES);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     } else {
@@ -487,12 +493,17 @@ export class MapWebglRenderer extends MapRenderer {
   }
 
   /** The texture has to be bound. */
-  private uploadFlags({ parts }: FlagTexture, source: RowFlags, part: number): void {
-    if (parts.has(part)) return;
+  private uploadFlags({ uploaded }: FlagTexture, source: RowFlags, firstRow: number, rowCount: number): void {
     const { gl } = this;
-    parts.add(part);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, part * FLAG_LINES, FLAG_WIDTH, FLAG_LINES, gl.RED_INTEGER, gl.UNSIGNED_INT, source.readPart(part));
-    this.uploadBytes += PART_FLAG_WORDS * 4;
+    uploaded.complete(firstRow, rowCount, source.length, (first, count) => {
+      for (let from = first - first % 32, end; from < first + count; from = end) {
+        const line = Math.floor(from / FLAG_LINE_ROWS);
+        end = Math.min(first + count, (line + 1) * FLAG_LINE_ROWS);
+        const words = source.readRange(from, end);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, from / 32 % FLAG_WIDTH, line, words.length, 1, gl.RED_INTEGER, gl.UNSIGNED_INT, words);
+        this.uploadBytes += words.byteLength;
+      }
+    });
   }
 
   private deleteUnused(): void {
