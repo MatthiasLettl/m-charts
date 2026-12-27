@@ -88,7 +88,8 @@ const plot = await createScatterPlot(host, { ...options, clientView: { view }, c
 | Table | `createTableClientDataView` | The columns |
 
 A view belongs to one set of rows. For new rows, create a new view and a new chart. A
-[live chart](STREAMING.md#live-data) and bars that you counted yourself take no view.
+[live chart](STREAMING.md#filter-compute-and-style-live-rows) makes a view for its growing rows
+itself, and bars that you counted yourself take none.
 
 ## Filter
 

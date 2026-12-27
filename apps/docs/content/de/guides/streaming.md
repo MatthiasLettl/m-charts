@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: fd484874467e
+source: 9b33235d041a
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -72,8 +72,20 @@ sie ankommen. Dafür braucht sie ein Schema, das die Spalten benennt:
 Kategorien bekommen ihren Platz auf der Achse in der Reihenfolge, in der sie zuerst auftauchen, außer das
 Schema nennt sie.
 
-## Was nicht geht, solange Zeilen ankommen
+## Live-Zeilen filtern, umrechnen und gestalten
 
-Ein Live-Diagramm nimmt keine [Datenansicht](/guides/filter-and-style/) und keine Verknüpfung mit anderen
-Diagrammen. Ist alles geladen, liefert `plot.streaming.getColumns()` alle Zeilen, bei parallelen
-Koordinaten `getBuffers()`. Leg damit ein normales Diagramm an, wenn du Filter brauchst.
+Mit `clientView` legt ein Live-Diagramm eine eigene [Datenansicht](/guides/filter-and-style/) an. Neue
+Zeilen durchlaufen dieselben Filter, Formeln und Stile wie die davor:
+
+::code{name="view"}
+
+Spalten, die das Diagramm nicht zeichnet, kommen als `fields` mit den Paketen, jedes Mal dieselben:
+`{ columns, fields: { speed: { kind: 'numeric', values: speeds } } }`. `plot.streaming.view` ändert die
+Regeln jederzeit, und nur das geht durch alle Zeilen. Ein neues Paket kostet nur, was es mitbringt, außer
+bei Differenzen zwischen Zeilen, die der Reihenfolge aller Zeilen folgen.
+
+## Diagramme danach verknüpfen
+
+Ein Live-Diagramm lässt sich nicht mit anderen [verknüpfen](/guides/linked-plots/). Ist alles geladen,
+liefert `plot.streaming.getColumns()` alle Zeilen, bei parallelen Koordinaten `getBuffers()`. Leg damit
+normale Diagramme an.
