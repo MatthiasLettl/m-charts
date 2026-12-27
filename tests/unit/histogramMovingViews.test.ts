@@ -72,3 +72,19 @@ for (const Type of [Float32Array, Float64Array, Uint8Array]) {
     moving.dispose();
   }
 }
+
+{
+  // The borders of a moved view are at 0.1 and at 0.10000000000000002, and rows have exactly these values.
+  const count = 70_000;
+  const columns: HistogramColumns = {
+    color: Uint32Array.from({ length: count }, (_, row) => (row % 1_000 << 8 | 0xff) >>> 0), colorFormat: 'rgba32', ids: { length: count } as readonly string[],
+    valuesByParameter: { x: Float64Array.from({ length: count }, (_, row) => (row % 128) / 320) },
+  };
+  const parameters = [{ ...spec.parameters[0]!, domain: { max: 0.4, min: 0 } }] as HistogramPlotSpec['parameters'];
+  const moving = new AutoHistogramAggregationProvider('auto');
+  for (const min of [0, 0.1, 0.05, 0.15]) {
+    const request = { plotSpec: { ...spec, parameters }, viewport: { subplotById: { x: { x: { max: min + 0.2, min }, y: { max: 1, min: 0 } } } } };
+    assert.ok(describe(moving.build(columns, request)) === describe(new AutoHistogramAggregationProvider('typescript').build(columns, request)), `a view from ${min} counts like a new chart`);
+  }
+  moving.dispose();
+}
