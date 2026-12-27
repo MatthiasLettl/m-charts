@@ -96,7 +96,8 @@ Without `rowCount`, the link takes the number of rows from its charts and grows 
 
 `connect` throws for charts without a client view, with another number of rows, with a
 `sourceIndex` column that reorders the rows and for bars that were counted before. It also throws when
-a `validateWith` check of a view refuses the rows, and then changes nothing.
+a `validateWith` check of a view refuses the rows, and then changes nothing. Without `rowCount`, the number of
+rows may differ as long as a linked live chart is still loading.
 
 ## How selections combine
 

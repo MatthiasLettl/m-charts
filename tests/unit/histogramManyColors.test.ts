@@ -8,7 +8,7 @@ import { createHistogramClientDataView, evaluateHistogramClientView } from '../.
 import type { HistogramAggregationSet, HistogramColumns } from '../../packages/m-charts/src/m-histogram/core/index.ts';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
 import type { RowPainting } from '../../packages/m-charts/src/plot-engine/core/rowKernelProgram.ts';
-import { createRowGrouper, GROUP_WORDS } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
+import { createRowGrouper, GROUP_WORDS, type GroupedRows } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
 import { createRowPainter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
@@ -60,18 +60,23 @@ for (const [rowCount, Type, colorCount] of [
   ] as RowPainting[]) {
     const painted = new Uint32Array(rowCount);
     createRowPainter(colors)!.paint(0, rowCount, painted);
-    const expected = stackInLoop(starts, values, painted, (row) => (mask[row >>> 5]! >>> (row & 31) & 1) === 1);
-    const grouper = createRowGrouper({ cells: { starts, values }, colors, rows: { mask, op: 'mask' } }, expected.map((_, cell) => [cell + 1]))!;
-    const whole = runNow(grouper.group([[0, rowCount]]));
+    const isCounted = (row: number) => (mask[row >>> 5]! >>> (row & 31) & 1) === 1;
     const text = `${Type.name}, ${rowCount} rows, ${colorCount} colors`;
-    assert.ok(JSON.stringify(whole.lists.map(listGroups)) === JSON.stringify(expected), text);
-    // Later rows can go on from what is known.
-    const half = Math.floor(rowCount / 64) * 32;
-    const first = runNow(grouper.group([[0, half]]));
-    const second = runNow(grouper.group([[half, rowCount]], first.parts));
-    assert.ok(JSON.stringify(second.lists.map(listGroups)) === JSON.stringify(expected), `${text}, in two parts`);
-    const packed = runNow(grouper.group([[half, rowCount]], [first.lists]));
-    assert.ok(JSON.stringify(packed.lists.map(listGroups)) === JSON.stringify(expected), `${text}, from lists`);
+    // One pass can count the colors of several columns.
+    const second = { starts: Float64Array.of(0, 5, 9), values: Uint8Array.from({ length: rowCount }, () => random() * 12) };
+    const expected = [{ starts, values }, second].map((cells) => ({ cells, stacks: stackInLoop(cells.starts, cells.values, painted, isCounted) }));
+    for (const columns of [[expected[0]!], [expected[1]!], expected]) {
+      const grouper = createRowGrouper({ colors, rows: { mask, op: 'mask' } }, columns.map(({ cells, stacks }) => ({ cells, lists: stacks.map((_, cell) => [cell + 1]) })))!;
+      const check = (result: readonly GroupedRows[], how: string) => {
+        assert.ok(JSON.stringify(result.map(({ lists }) => lists.map(listGroups))) === JSON.stringify(columns.map(({ stacks }) => stacks)), `${text}, ${how}`);
+      };
+      check(runNow(grouper.group([[0, rowCount]])), 'at once');
+      // Later rows can go on from what is known.
+      const half = Math.floor(rowCount / 64) * 32;
+      const first = runNow(grouper.group([[0, half]]));
+      check(runNow(grouper.group([[half, rowCount]], first.map(({ parts }) => parts))), 'in two parts');
+      check(runNow(grouper.group([[half, rowCount]], first.map(({ lists }) => [lists]))), 'from lists');
+    }
   }
 }
 

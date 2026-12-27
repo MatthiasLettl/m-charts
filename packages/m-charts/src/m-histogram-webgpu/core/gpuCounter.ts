@@ -138,7 +138,9 @@ export class GpuCounter implements CountElsewhere {
     const pipelines = await Promise.all(steps.map((step) => this.getPipeline({ ...variant, step })));
     if (this.isDisposed || column.rows === null) return null;
 
-    const [shown, marked] = [mask, marks].map((bits, slot) => bits && this.uploadMask(slot, bits, values.length));
+    const shown = mask && await this.uploadMask(0, mask, values.length);
+    const marked = marks && await this.uploadMask(1, marks, values.length);
+    if (this.isDisposed || column.rows === null) return null;
     const temporary: GPUBuffer[] = [];
     const create = (size: number, usage: number, data?: BufferSource) => {
       const buffer = device.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST });
@@ -218,6 +220,7 @@ export class GpuCounter implements CountElsewhere {
   }
 
   private async uploadRows(column: GpuColumn): Promise<void> {
+    const { device } = this.context;
     const { parts, rowsPerPart } = column;
     const isNew = column.rowCount === 0;
     for (;;) {
@@ -235,6 +238,8 @@ export class GpuCounter implements CountElsewhere {
         const start = rowCount - firstRow;
         await runInSlices(this.write(part.buffer, rows, firstRow, count, start - start % 32), () => true, true);
       }
+      // Browsers block the page when much more is on its way than the graphics card has taken.
+      if (firstRow + count - rowCount >= MIN_ROWS_TO_WAIT) await promptGpuSignal(device.queue, device.queue.onSubmittedWorkDone());
       column.rowCount = firstRow + count;
     }
     // The first gesture does not have to wait for it.
@@ -286,7 +291,7 @@ export class GpuCounter implements CountElsewhere {
   }
 
   /** Writes `count` rows from `firstRow` on, which go to the start of the buffer. Those before `start` are there already. */
-  private *write(buffer: GPUBuffer, rows: GpuRows, firstRow: number, count: number, start = 0): RowWork<void> {
+  private *write(buffer: GPUBuffer, rows: Omit<GpuRows, 'column'>, firstRow: number, count: number, start = 0): RowWork<void> {
     for (let from = start; from < count; from += ROWS_PER_UPLOAD) {
       const values = rows.subarray(firstRow + from, firstRow + Math.min(count, from + ROWS_PER_UPLOAD));
       const isWhole = values.byteLength % 4 === 0;
@@ -298,16 +303,20 @@ export class GpuCounter implements CountElsewhere {
   }
 
   /** One mask hides rows and one marks them. Each of them has its own place. */
-  private uploadMask(slot: number, rows: RowMask, rowCount: number): GPUBuffer {
+  private async uploadMask(slot: number, rows: RowMask, rowCount: number): Promise<GPUBuffer> {
     const { device } = this.context;
-    const size = Math.ceil(rowCount / 32) * 4;
+    const wordCount = Math.ceil(rowCount / 32);
     let known = this.masks[slot];
-    if (known?.buffer.size !== size) {
+    if (known?.buffer.size !== wordCount * 4) {
       known?.buffer.destroy();
-      known = { buffer: device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }), rows: new Uint32Array(0) };
+      known = { buffer: device.createBuffer({ size: wordCount * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }), rows: new Uint32Array(0) };
+      this.masks[slot] = known;
     }
-    if (known.rows !== rows) device.queue.writeBuffer(known.buffer, 0, fillMask(rows, rowCount), 0, size / 4);
-    this.masks[slot] = { buffer: known.buffer, rows };
+    if (known.rows !== rows) {
+      known.rows = new Uint32Array(0);
+      await runInSlices(this.write(known.buffer, fillMask(rows, rowCount), 0, wordCount), () => !this.isDisposed);
+      known.rows = rows;
+    }
     return known.buffer;
   }
 

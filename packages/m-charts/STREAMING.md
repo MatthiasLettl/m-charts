@@ -105,7 +105,9 @@ plot.use(createDefaultScatterBindings());
 ```
 
 - **Batches of any size.** The chart puts small ones together before it draws. A batch costs what
-  it brings, however many rows are there already.
+  it brings, however many rows are there already. In four cases the chart goes through all rows again: a
+  heatmap whose range grows, more than a million different bubbles, the lines of a map, and a sorted table with a
+  filter.
 - **Keep the types.** Every batch needs the same columns with the same kinds of arrays.
 - **`expectedCount`** is optional and saves memory copies. Scatter plots, lines, maps and
   tables may receive more. Histograms and parallel coordinates check the number at the end.
@@ -139,7 +141,7 @@ plot.streaming.on('followingchange', ({ following }) => {
 all rows, and `boundschange` reports when it grows.
 
 If you pass a `viewport` at the start, the view stays there. `viewportPolicy: 'expand'`
-lets it follow anyway, and `'preserve'` never does. With
+lets it follow anyway. With `'preserve'` it only follows after `setViewportFollowing(true)`. With
 `pauseViewportFollowingOnInteraction: false`, gestures no longer pause.
 
 When you store the visible range, skip the automatic changes. `viewportchange` marks them
@@ -237,7 +239,8 @@ plot.streaming.view?.updateFilter('fast', { id: 'fast', predicate: { op: 'gte', 
 Columns that the chart does not draw come with the batches as `fields`, each time the same ones:
 `{ columns, fields: { speed: { kind: 'numeric', values: speeds } } }`. `plot.streaming.view` changes the
 rules at any time, and only that goes through all rows. A new batch only costs what it brings. For
-differences between rows this holds as long as the rows arrive in their order.
+differences between rows this holds with `direction: 'backward'`, as long as the rows arrive in their order. With
+`'forward'`, every batch goes through all rows.
 
 - **Names.** `xField` and `yFieldByKey` name the fields for X and Y, for example a computed one. Histograms have
   `fieldByParameter`, parallel coordinates `fieldByAxis` and tables `fieldByKey`.

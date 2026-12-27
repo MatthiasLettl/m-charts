@@ -1,7 +1,7 @@
 import { getCombinedRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { getNext } from '../../plot-engine/core/numberSteps.js';
-import { createRowGrouper, type GroupedRows, type KnownGroups } from '../../plot-engine/core/rowGroups.js';
+import { createRowGrouper, type GroupedColumn, type GroupedRows, type KnownGroups, type RowGrouper } from '../../plot-engine/core/rowGroups.js';
 import { createRowRunner, MIN_KERNEL_ROWS, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
@@ -19,11 +19,11 @@ import type { HistogramRange } from './types.js';
 const ROWS_PER_MARK = 1 << 20;
 /** A sample takes about a millisecond. Many parts find values that are only in some places. */
 const SAMPLE_PARTS = 64;
-const ROWS_PER_SAMPLE_PART = 1 << 14;
+const ROWS_PER_SAMPLE_PART = 1 << 13;
 /** Known colors that take as long as a new row. */
 const COLORS_PER_ROW = 4;
 /** The same with many colors, which take longer. */
-const COLORED_ROWS_PER_SAMPLE_PART = 1 << 12;
+const COLORED_ROWS_PER_SAMPLE_PART = 1 << 8;
 
 /** With fewer rows, a count of them takes no longer than a sum over all numbers of a compact column. */
 const MIN_ROWS_BY_NUMBER = 1 << 20;
@@ -46,8 +46,14 @@ export interface CountMeans {
   readonly elsewhere?: CountElsewhere;
   /** Finishes with the last count that somebody waits for. */
   last?: Promise<unknown>;
+  /** How long a chart had to wait for the last count that took a while. */
+  waitedMs?: number;
   /** When another part of the same rows came into view. */
   movedAt?: number;
+  /** When other rows or colors came before the last ones were counted. */
+  overtakenAt?: number;
+  /** The bins of all subplots, if they have many colors. */
+  shown?: readonly BinRows[];
   isDisposed?: boolean;
 }
 
@@ -55,11 +61,13 @@ export interface CountMeans {
 const REST_MS = 40;
 /** The gesture may still go on. */
 const GESTURE_MS = 120;
+/** When steps come faster than their counts, the next one comes sooner than this. Counts that nobody waits for would only slow down the estimates. */
+const STEP_MS = 32;
 
 /** With so many rows, counting them takes a good part of a frame. */
 export const MIN_ROWS_TO_WAIT = 1 << 22;
 /** The same for rows with many colors. */
-const MIN_COLORED_ROWS_TO_WAIT = 1 << 19;
+const MIN_COLORED_ROWS_TO_WAIT = 1 << 17;
 
 /** Counts on the graphics card. */
 export interface CountElsewhere {
@@ -92,6 +100,24 @@ interface KnownStacks {
   readonly stacks: readonly BinStack[];
 }
 
+/** The rows to count for the stacks of some bins. */
+interface StackPlan {
+  readonly bins: BinRows;
+  readonly column: GroupedColumn;
+  readonly known: readonly KnownGroups[];
+  readonly rows: RowKernel;
+  readonly shared: SharedBins | null;
+  readonly start: number;
+}
+
+/** With more columns at once, their tables take too much of the caches. */
+const MAX_BINS_AT_ONCE = 4;
+
+/** Counts of a few rows. Each of them stands for `rowsPerSample` rows. */
+export interface BinSample extends CountedBins {
+  readonly rowsPerSample: number;
+}
+
 export interface ReadOptions {
   /** By value, and by row for the same value. Otherwise by row. */
   readonly isOrdered: boolean;
@@ -104,10 +130,11 @@ export class BinCounting {
   private finishedAt = 0;
   private startedAt = 0;
   private hasTurn = false;
+  private readonly stop = new AbortController();
 
   constructor(
     private readonly work: RowWork<CountedBins>, private readonly means: CountMeans,
-    private readonly countElsewhere: () => Promise<CountedBins | null>,
+    private readonly countElsewhere: (signal: AbortSignal) => Promise<CountedBins | null>,
     /** Counts that the next views need as well. The rest is only for this one. */
     private readonly countShared: (() => RowWork<unknown>) | null = null,
   ) {}
@@ -118,7 +145,16 @@ export class BinCounting {
 
   /** Whether the counts are there or on their way. */
   get isStarted(): boolean {
-    return this.isDone || this.hasTurn;
+    return this.isDone || (this.hasTurn && !this.isCancelled);
+  }
+
+  get isCancelled(): boolean {
+    return this.stop.signal.aborted;
+  }
+
+  /** Who waits gets no counts any more. Whoever reads them still does. */
+  cancel(): void {
+    this.stop.abort();
   }
 
   /** Time from the first need of the counts until they were there. */
@@ -133,27 +169,36 @@ export class BinCounting {
   /**
    * One count after the other, without those that nobody needs any more by
    * then. During a long gesture, the next estimates come from what has started,
-   * so that is finished in any case. False when `isCurrent` is false in the end.
+   * so that is finished unless it is cancelled. False when `isCurrent` is false in the end.
    */
   async wait(isCurrent: () => boolean): Promise<boolean> {
+    const wasDone = this.isDone;
     this.startedAt ||= performance.now();
     const turn = (async () => {
       await this.means.last;
-      if (this.isDone || !isCurrent()) return;
+      if (this.isDone || this.isCancelled || !isCurrent()) return;
       const { countShared, means } = this;
+      const pauseMs = (means.overtakenAt ?? -Infinity) + STEP_MS - performance.now();
+      if (pauseMs > 0) {
+        await new Promise((resolve) => { setTimeout(resolve, pauseMs); });
+        if (means.isDisposed || this.isCancelled || !isCurrent()) return;
+      }
       this.hasTurn = countShared === null;
-      const counted = await this.countElsewhere().catch(() => null);
+      const counted = await this.countElsewhere(this.stop.signal).catch(() => null);
       if (counted) return this.finish(counted);
+      const isNeeded = () => !means.isDisposed && !this.isCancelled;
+      if (!isNeeded()) return;
       const getRestMs = (restMs: number) => (means.movedAt ?? -Infinity) + restMs - performance.now();
       const isMoving = () => getRestMs(GESTURE_MS) > 0;
-      if (countShared === null) return void await runInSlices(this.count(), () => !means.isDisposed, isMoving);
-      await runInSlices(countShared(), () => !means.isDisposed, isMoving);
+      if (countShared === null) return void await runInSlices(this.count(), isNeeded, isMoving);
+      await runInSlices(countShared(), isNeeded, isMoving);
       const restMs = getRestMs(REST_MS);
       if (restMs > 0 && isCurrent()) await new Promise((resolve) => { setTimeout(resolve, restMs); });
-      if (isCurrent()) await runInSlices(this.count(), () => isCurrent() && !means.isDisposed, isMoving);
+      if (isCurrent()) await runInSlices(this.count(), () => isCurrent() && isNeeded(), isMoving);
     })();
     this.means.last = turn.catch(() => undefined);
     await turn;
+    if (this.isDone && !wasDone) this.means.waitedMs = this.durationMs;
     return this.isDone && isCurrent();
   }
 
@@ -204,6 +249,8 @@ export class BinRows {
   private shared: [SharedBins | null] | undefined;
   /** The last ones of many colors, and those of all rows. They need no new count when only other rows are marked. */
   private readonly lastStacks: Record<'all' | 'shown', KnownStacks | null> = { all: null, shown: null };
+  /** Stacks of a few rows, with the last ones first. */
+  private samples: readonly Pick<KnownStacks, 'colors' | 'mask' | 'stacks'>[] = [];
 
   /** A chart that shows the counts also needs what `measure` finds out. */
   constructor(
@@ -261,11 +308,11 @@ export class BinRows {
     if (source !== null) source.isUsed = true;
     const { colors, mask } = request;
     this.hasStacks ||= isMany(colors);
-    const counting = new BinCounting(this.findCounts(request), this.means, async () => {
+    const counting = new BinCounting(this.findCounts(request), this.means, async (signal) => {
       if (!this.isLongCount(request)) return null;
       const rows = (await runInSlices(this.prepare(request), () => true))!;
       if (!this.isCounted(rows) && !this.followsStacks(request) && !(await this.countLater(request, rows))) return null;
-      if (isMany(colors) && this.findStacks(colors, mask) === null && !(await this.stackLater(colors, mask))) return null;
+      if (isMany(colors) && this.findStacks(colors, mask) === null && !(await this.stackLater(colors, mask, signal))) return null;
       return runNow(this.sumRows(request, rows, runNow(this.findBins(request, rows))));
     }, this.planShared(request));
     if (isMany(colors) && this.findStacks(colors, mask) === null) return counting;
@@ -420,17 +467,26 @@ export class BinRows {
     return counted;
   }
 
-  /** Counts a few rows from all over a long column. Each of them stands for `rowsPerSample` rows. */
-  sample({ colors, marks, mask }: BinRequest): { readonly counted: CountedBins; readonly rowsPerSample: number } {
+  /** Whether the first rows are already counted for the same request. */
+  hasEarlier(request: BinRequest): boolean {
+    const { colors, mask } = request;
+    return this.findEarlier(request) !== null || (isMany(colors) && this.findEarlierStacks(colors, mask) !== null);
+  }
+
+  /** Counts a few rows from all over a long column. */
+  sample({ colors, marks, mask }: BinRequest): BinSample {
     const { grid, means: { usesKernels }, values } = this;
     const step = Math.floor(values.length / SAMPLE_PARTS / 32) * 32;
-    const size = isMany(colors) ? COLORED_ROWS_PER_SAMPLE_PART : ROWS_PER_SAMPLE_PART;
-    const parts = Array.from({ length: SAMPLE_PARTS }, (_, part): RowPart => [part * step, part * step + size]);
+    const getParts = (size: number): RowPart[] => step < size ? [[0, values.length]]
+      : Array.from({ length: SAMPLE_PARTS }, (_, part) => [part * step, part * step + size]);
     const rows = { colors: getClasses(colors), marks: marks instanceof SelectedRows ? null : marks, mask };
-    const stacks = isMany(colors) ? runNow(this.stackRows(colors, mask, parts)) : undefined;
+    // Each of many colors takes longer, and a few hundred for each bar are enough.
+    const stacks = isMany(colors) ? this.stackSample(colors, mask, getParts(COLORED_ROWS_PER_SAMPLE_PART)) : undefined;
+    const counted = runNow(this.sumRows({ ...rows, colors }, rows, runNow(countBins(values, grid, rows, usesKernels, getParts(ROWS_PER_SAMPLE_PART))), stacks));
     return {
-      counted: runNow(this.sumRows({ ...rows, colors }, rows, runNow(countBins(values, grid, rows, usesKernels, parts)), stacks)),
-      rowsPerSample: values.length / (SAMPLE_PARTS * size),
+      ...counted,
+      rowsPerSample: step < ROWS_PER_SAMPLE_PART ? 1 : values.length / (SAMPLE_PARTS * ROWS_PER_SAMPLE_PART),
+      stacks: stacks ? stacks.map((stack, bin) => stack.resize(counted.counts[bin]!)) : counted.stacks,
     };
   }
 
@@ -472,63 +528,103 @@ export class BinRows {
 
   private *stackAllRows(colors: ManyColors, mask: RowMask | null): RowWork<readonly BinStack[]> {
     this.hasStacks = true;
-    const earlier = this.findEarlierStacks(colors, mask);
-    const plan = this.planStacks(colors, mask, earlier);
-    if (plan === null) {
+    const work = this.planStacks(colors, mask);
+    if (work === null) {
+      const earlier = this.findEarlierStacks(colors, mask);
       const stacks = yield* this.stackInLoop(colors, mask, [[earlier?.rowCount ?? 0, this.values.length]], earlier?.stacks);
       return this.keepStacks({ colors, edges: null, mask, stacks });
     }
-    const { grouper, known, shared, start } = plan;
+    const { grouper, plans } = work;
+    const [{ shared, start }] = plans;
     if (shared !== null && shared.all.findStacks(colors, mask) === null) yield* shared.all.stackAllRows(colors, mask);
-    return this.joinStacks(colors, mask, shared, shared?.edges.size === 0 ? NO_GROUPS : yield* grouper.group([[start, this.values.length]], known));
+    return joinStacks(colors, mask, plans, shared?.edges.size === 0 ? [NO_GROUPS] : yield* grouper.group([[start, this.values.length]], plans.map(({ known }) => known)));
   }
 
   /** Returns whether other threads have stacked all rows. */
-  private async stackLater(colors: ManyColors, mask: RowMask | null): Promise<boolean> {
+  private async stackLater(colors: ManyColors, mask: RowMask | null, signal: AbortSignal): Promise<boolean> {
     this.hasStacks = true;
-    const plan = this.planStacks(colors, mask, this.findEarlierStacks(colors, mask));
-    if (plan === null) return false;
-    const { grouper, known, shared, start } = plan;
-    if (shared !== null && shared.all.findStacks(colors, mask) === null && !(await shared.all.stackLater(colors, mask))) return false;
-    const grouped = shared?.edges.size === 0 ? NO_GROUPS : await grouper.groupLater(start, this.values.length, known);
-    if (grouped !== null) this.joinStacks(colors, mask, shared, grouped);
+    const work = this.planStacks(colors, mask);
+    if (work === null) return false;
+    const { grouper, plans } = work;
+    const [{ shared, start }] = plans;
+    if (shared !== null && shared.all.findStacks(colors, mask) === null && !(await shared.all.stackLater(colors, mask, signal))) return false;
+    const grouped = shared?.edges.size === 0 ? [NO_GROUPS] : await grouper.groupLater(start, this.values.length, plans.map(({ known }) => known), signal);
+    if (grouped !== null) joinStacks(colors, mask, plans, grouped);
     return grouped !== null;
   }
 
-  private joinStacks(colors: ManyColors, mask: RowMask | null, shared: SharedBins | null, { lists, parts }: GroupedRows): readonly BinStack[] {
+  joinStacks(colors: ManyColors, mask: RowMask | null, shared: SharedBins | null, { lists, parts }: GroupedRows): readonly BinStack[] {
     const all = shared?.all.findStacks(colors, mask);
     const stacks = Array.from({ length: this.grid.binCount }, (_, bin) => all?.[shared!.places[bin]!] ?? new BinStack(lists[bin]!));
     return this.keepStacks({ colors, edges: shared?.edges ?? null, mask, parts, stacks });
   }
 
-  /** Kernels start at a multiple of 32, so a loop stacks the rows between those that are known and the next one. Null when only the loop can do it. */
-  private planStacks(colors: ManyColors, mask: RowMask | null, earlier: KnownStacks | null) {
+  /** How to stack all rows, together with other bins that the chart shows. Null when only the loop can do it. */
+  private planStacks(colors: ManyColors, mask: RowMask | null): { readonly grouper: RowGrouper; readonly plans: readonly [StackPlan, ...StackPlan[]] } | null {
+    const plan = this.planOwnStacks(colors, mask);
+    if (plan === null) return null;
+    const others = plan.shared !== null ? [] : this.findOthers().flatMap((other) => {
+      const known = other.findStacks(colors, mask) === null ? other.planOwnStacks(colors, mask) : null;
+      return known?.shared === null && known.start === plan.start ? [known] : [];
+    });
+    for (const plans of [[plan, ...others], [plan]] as const) {
+      const grouper = createRowGrouper({ colors: colors.painting!, rows: plan.rows }, plans.map(({ column }) => column), plan.shared !== null);
+      if (grouper !== null) return { grouper, plans };
+    }
+    return null;
+  }
+
+  /** The bins that the chart shows next to these ones, as many as one pass over the rows can count as well. */
+  private findOthers(): readonly BinRows[] {
+    const shown = this.means.shown ?? [];
+    return shown.includes(this) ? shown.filter((other) => other !== this).slice(0, MAX_BINS_AT_ONCE - 1) : [];
+  }
+
+  /** Kernels start at a multiple of 32, so a loop stacks the rows between those that are known and the next one. */
+  private planOwnStacks(colors: ManyColors, mask: RowMask | null): StackPlan | null {
     const shared = this.getShared(colors, mask);
-    const grouper = this.createGrouper(colors, mask, shared?.edges);
-    if (grouper === null) return null;
-    if (earlier === null) return { grouper, known: [], shared, start: 0 };
+    const cells = this.planCells(colors, mask, shared?.edges);
+    if (cells === null) return null;
+    const earlier = this.findEarlierStacks(colors, mask);
+    if (earlier === null) return { ...cells, bins: this, known: [], shared, start: 0 };
     const start = Math.min(this.values.length, Math.ceil(earlier.rowCount / 32) * 32);
     const between = runNow(this.stackInLoop(colors, mask, [[earlier.rowCount, start]]));
     const hasParts = earlier.edges === null || (shared !== null && [...shared.edges].every((bin) => earlier.edges!.has(bin)));
     const parts = hasParts && earlier.parts ? earlier.parts : [earlier.stacks.map(({ groups }) => groups)];
-    return { grouper, known: [...parts, between.map(({ groups }) => groups)], shared, start };
+    return { ...cells, bins: this, known: [...parts, between.map(({ groups }) => groups)], shared, start };
   }
 
   /** Only for some bins, if given. */
-  private createGrouper({ painting }: ManyColors, mask: RowMask | null, bins?: ReadonlySet<number>) {
+  private planCells({ painting }: ManyColors, mask: RowMask | null, bins?: ReadonlySet<number>): Pick<StackPlan, 'column' | 'rows'> | null {
     const { grid, means: { usesKernels }, values } = this;
     const cells = usesKernels && painting !== null && values.length >= MIN_KERNEL_ROWS ? createBinCells(grid, values) : null;
-    if (painting === null || cells === null) return null;
+    if (cells === null) return null;
     const lists = Array.from({ length: grid.binCount }, (): number[] => []);
     cells.bins.forEach((bin, cell) => { if (bin >= 0 && bins?.has(bin) !== false) lists[bin]!.push(cell); });
     const shown = toKernel(mask, values.length);
     const rows = bins === undefined ? shown : { args: [shown, { args: findRanges(cells, bins, values), op: 'or' }], op: 'and' } as const;
-    return createRowGrouper({ cells, colors: painting, rows }, lists, bins !== undefined);
+    return { column: { cells, lists }, rows };
   }
 
-  private *stackRows(colors: ManyColors, mask: RowMask | null, parts: readonly RowPart[]): RowWork<readonly BinStack[]> {
-    const grouper = this.createGrouper(colors, mask);
-    return grouper === null ? yield* this.stackInLoop(colors, mask, parts) : (yield* grouper.group(parts)).lists.map((list) => new BinStack(list));
+  /** Stacks a few rows, and the same ones for the other bins of the chart, which need them next. */
+  private stackSample(colors: ManyColors, mask: RowMask | null, parts: readonly RowPart[]): readonly BinStack[] {
+    const known = this.samples.find((sample) => sample.colors === colors && sample.mask === mask);
+    if (known !== undefined) return known.stacks;
+    const plans = [this, ...this.findOthers()].flatMap((bins) => {
+      const plan = bins.planCells(colors, mask);
+      return plan === null ? [] : [{ bins, ...plan }];
+    });
+    const rowCount = parts.reduce((sum, [first, end]) => sum + end - first, 0);
+    const grouper = plans.length === 0 ? null : createRowGrouper({ colors: colors.painting!, rowCount, rows: plans[0]!.rows }, plans.map(({ column }) => column));
+    if (grouper === null) return runNow(this.stackInLoop(colors, mask, parts));
+    const [own] = runNow(grouper.group(parts)).map(({ lists }, index) => {
+      const { bins } = plans[index]!;
+      const stacks = lists.map((list) => new BinStack(list));
+      // An estimate needs the sample of the last colors as well.
+      bins.samples = [{ colors, mask, stacks }, ...bins.samples.slice(0, 1)];
+      return stacks;
+    });
+    return own!;
   }
 
   private *stackInLoop(
@@ -608,6 +704,11 @@ export class BinRows {
     const grid = { ...this.grid, binCount: 1, last: value, max: value, min: value };
     return runNow(countBins(this.values, grid, { colors: null, marks: null, mask }, this.means.usesKernels)).counts[0]!;
   }
+}
+
+/** Returns the stacks of the first plan. */
+function joinStacks(colors: ManyColors, mask: RowMask | null, plans: readonly StackPlan[], grouped: readonly GroupedRows[]): readonly BinStack[] {
+  return plans.map(({ bins, shared }, index) => bins.joinStacks(colors, mask, shared, grouped[index]!))[0]!;
 }
 
 /** The values of some bins. */

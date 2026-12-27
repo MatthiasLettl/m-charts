@@ -17,7 +17,7 @@ function findBytes({ bytes, ignoresCase, mask, needle, starts }, start, end) {
     // A part of the texts that stays in the cache.
     const from = row;
     do row += 1; while (row < end && starts[row + 1] - starts[from] <= ${PART_BYTES});
-    const own = reserve(textsAt + starts[row] - starts[from] + needle.length + 32);
+    const own = reserve(kernels, textsAt + starts[row] - starts[from] + needle.length + 32);
     if (from === start) {
       own.set(needle, base);
       own.fill(0, marksAt, textsAt);

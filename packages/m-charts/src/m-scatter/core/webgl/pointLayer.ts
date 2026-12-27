@@ -1,5 +1,6 @@
 import type { RowStyle } from '../../../client-data-view/core/rowStyles.js';
 import { runNow, type RowWork } from '../../../plot-engine/core/rowWork.js';
+import { writeToBuffer } from '../../../plot-engine/core/webglBuffer.js';
 import { COVERAGE_GLSL } from '../../../plot-engine/core/webglCoverage.js';
 import { createWebglProgram } from '../../../plot-engine/core/webglProgram.js';
 import {
@@ -957,27 +958,32 @@ export class ScatterWebglPoints {
   private *writeValues({ buffer, origin = 0 }: Column, values: ArrayLike<number>, start: number, end: number): RowWork<number> {
     if (origin === 0 && values instanceof Float32Array) return yield* this.writeParts(buffer, values, 1, start, end);
     const chunk = new Float32Array(Math.min(CHUNK_ROWS, end - start));
-    return yield* this.writeChunks(buffer, chunk, start, end, (target, row, rows) => subtract(target, values, row, rows, origin));
+    return yield* this.writeChunks(buffer, chunk, start, end, (target, row, rows) => {
+      if (origin === 0 && ArrayBuffer.isView(values)) target.set((values as Float32Array).subarray(row, row + rows));
+      else subtract(target, values, row, rows, origin);
+    });
   }
 
   /** Values as they are, four bytes per row. */
   private *writeParts(buffer: WebGLBuffer, values: Float32Array | Uint8Array, perRow: number, start: number, end: number): RowWork<number> {
     const { gl } = this;
-    this.allocate(buffer, start, end);
+    const byteLength = this.allocate(buffer, start, end);
     for (let row = start; row < end; row += CHUNK_ROWS) {
       const rows = Math.min(CHUNK_ROWS, end - row);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, row * 4, values, row * perRow, rows * perRow);
+      writeToBuffer(gl, byteLength, row * 4, values, row * perRow, rows * perRow);
       yield;
     }
     return Math.max(0, end - start) * 4;
   }
 
-  /** Keeps the rows before `start`, if there are any. */
-  private allocate(buffer: WebGLBuffer, start: number, end: number, capacity = this.capacity): void {
+  /** Keeps the rows before `start`, if there are any. Returns the bytes of the buffer. */
+  private allocate(buffer: WebGLBuffer, start: number, end: number, capacity = this.capacity): number {
     const { gl } = this;
+    const byteLength = Math.max(capacity, end) * 4;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    if (start === 0) gl.bufferData(gl.ARRAY_BUFFER, Math.max(capacity, end) * 4, capacity > end ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+    if (start === 0) gl.bufferData(gl.ARRAY_BUFFER, byteLength, capacity > end ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+    return byteLength;
   }
 
   private *writeChunks<T extends Float32Array | Uint32Array>(
@@ -985,12 +991,12 @@ export class ScatterWebglPoints {
     capacity = this.capacity,
   ): RowWork<number> {
     const { gl } = this;
-    this.allocate(buffer, start, end, capacity);
+    const byteLength = this.allocate(buffer, start, end, capacity);
     for (let row = start; row < end; row += chunk.length) {
       const rows = Math.min(chunk.length, end - row);
       fill(chunk, row, rows);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, row * 4, chunk, 0, rows);
+      writeToBuffer(gl, byteLength, row * 4, chunk, 0, rows);
       yield;
     }
     return Math.max(0, end - start) * 4;
