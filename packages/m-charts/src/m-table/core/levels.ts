@@ -1,8 +1,9 @@
-import { countBits, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { countBits, countRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { extendColumn, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
 import { countKinds, gatherMarks, KERNEL_ROWS, summarizeRows, SUMMARY_ROWS, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import type { TableColumnSource } from './columns.js';
-import { hasRow, type TableRowOrder } from './rows.js';
+import { createListedOrder, hasRow, type TableRowOrder } from './rows.js';
+import { findFirst, type SearchedOrder } from './search.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
 
 export const BLOCK_ROWS = SUMMARY_ROWS;
@@ -225,6 +226,9 @@ function countMarked(counts: Uint8Array, rows: Uint32Array, mask: RowMask, start
   }
 }
 
+/** The pixel of a scrollbar with a row, or with the first one of a block. */
+const toMark = (row: number, rowsPerMark: number, length: number): number => Math.min(length - 1, Math.floor(row / rowsPerMark));
+
 /** How much of each pixel of a scrollbar is selected, from 0 to 1. */
 export function createSelectionMarks(order: TableRowOrder, mask: RowMask, counts: Uint8Array, length: number): Float32Array {
   const { count: rowCount } = order;
@@ -237,11 +241,28 @@ export function createSelectionMarks(order: TableRowOrder, mask: RowMask, counts
   for (let index = 0; index < itemCount; index += 1) {
     const count = !isFine ? counts[index]! : hasRow(mask, order.getRow(index)) ? 1 : 0;
     if (count === 0) continue;
-    const from = Math.min(length - 1, Math.floor(index * step / rowsPerMark));
+    const from = toMark(index * step, rowsPerMark, length);
     const to = isFine ? Math.max(from + 1, Math.min(length, Math.round((index + 1) / rowsPerMark))) : from + 1;
     for (let mark = from; mark < to; mark += 1) shares[mark]! += count / perMark;
   }
   return shares.map((share) => Math.min(1, share));
+}
+
+/** The same without a list of the rows, and how many of them are selected. Null when only the list can tell. */
+export function* searchSelectionMarks(
+  order: SearchedOrder, mask: RowMask, length: number,
+): RowWork<{ readonly shares: Float32Array; readonly total: number } | null> {
+  const { count: rowCount } = order;
+  const rowsPerMark = rowCount / length;
+  if (rowsPerMark < BLOCK_ROWS) {
+    const rows = order.read(0, rowCount);
+    return { shares: createSelectionMarks(createListedOrder(rows), mask, new Uint8Array(0), length), total: countRowMask(gatherMarks(mask, rows)!) };
+  }
+  const blockCount = Math.ceil(rowCount / BLOCK_ROWS);
+  const starts = Array.from({ length: length + 1 }, (_, mark) =>
+    Math.min(rowCount, BLOCK_ROWS * findFirst(0, blockCount, (block) => mark < length && toMark(block * BLOCK_ROWS, rowsPerMark, length) >= mark)));
+  const counts = yield* order.countMarked(starts, mask);
+  return counts && { shares: Float32Array.from({ length }, (_, mark) => Math.min(1, (counts[mark + 1]! - counts[mark]!) / rowsPerMark)), total: counts[length]! };
 }
 
 /** The frequent values of a column, most frequent first. */

@@ -4,19 +4,23 @@ import type { NumberCounting } from '../../plot-engine/core/rowKernelProgram.js'
 import { createSharedArray, MIN_THREAD_ROWS, toShared } from '../../plot-engine/core/rowKernelThreads.js';
 import { createColumnSource, type TableColumnSource } from './columns.js';
 import { createListedOrder, createMaskedOrder, createPlainOrder, hasRow, markRange, MAX_FLIPS, type TableRowOrder } from './rows.js';
-import { getOrderedNumbers, rankCodes, sortRows, type TableSortKey } from './sort.js';
+import { getOrderedNumbers, rankCodes, sortRows, sortSomeRows, type TableSortKey } from './sort.js';
+import {
+  createCellCounter, createCellGrid, createSortedCells, lookAtRows, MAX_CELLS, type CellGrid, type CellSource, type Key, type SortedCells,
+} from './sortedCells.js';
 import type { TableColumnKind } from './types.js';
-import { runNow } from './work.js';
-
-type Key = bigint | number;
+import { runNow, type RowWork } from './work.js';
 
 /** How a column sorts the rows. Rows without a value come last. */
 interface SearchColumn {
+  /** For kernels that count the rows between keys. They have no way for exact whole numbers of 64 bits. */
+  readonly cells?: CellSource;
   /** Values so small that one look at the column counts all of them, and the key of each one. */
   readonly counted?: { readonly keys: readonly (Key | null)[]; readonly values: NumberCounting['counted'] };
   readonly first: Key;
   readonly isDescending: boolean;
   readonly last: Key;
+  readonly source: TableColumnSource;
   /** The values of some rows, for `sortRows`. */
   gather(rows: Uint32Array): TableColumnSource;
   /** Null without a value. */
@@ -53,6 +57,8 @@ export interface SearchLimits {
 }
 
 const LIMITS: SearchLimits = { flips: MAX_FLIPS, page: 8192, sample: 1 << 14, sorted: 1 << 17 };
+/** Words of a mask that are read at once. */
+const WORDS_PER_STEP = 1 << 14;
 /** Names that repeat less have no order that is quick to know. */
 const MAX_CODES = 4096;
 
@@ -64,8 +70,13 @@ const MAX_CODES = 4096;
  * bounds for selection", CACM 1975, https://doi.org/10.1145/360680.360691).
  */
 export interface SearchedOrder extends TableRowOrder {
+  /**
+   * How many marked rows are before each of these positions, which ascend. It takes a few looks at the columns, and no
+   * list of the rows. Null for columns that need the list.
+   */
+  countMarked(positions: readonly number[], marks: RowMask): RowWork<Float64Array | null>;
   getNearRow(position: number): number;
-  /** How long all searches took so far. */
+  /** How long all searches for single rows took so far. */
   getSearchMs(): number;
   /** The same order for who knows the list of all rows by now. Its keys tell where a row is and which rows a range has. */
   withRows(rows: Uint32Array): TableRowOrder;
@@ -86,9 +97,10 @@ function createSearchColumn({ isDescending, source }: TableSortKey, locale: stri
     if (values instanceof Uint16Array && kind === 'categorical' && !(axis?.kind === 'categorical' && axis.categories.length <= MAX_CODES)) return null;
     const ranks = runNow(rankCodes(source, locale))!;
     const readKey = (code: number) => Number.isNaN(ranks[code]) ? null : ranks[code]!;
+    const keys = Array.from(ranks, (_, code) => readKey(code));
     return {
-      counted: { keys: Array.from(ranks, (_, code) => readKey(code)), values },
-      first: isDescending ? Infinity : -Infinity, isDescending, last: isDescending ? -Infinity : Infinity,
+      cells: { isDescending, keys, values }, counted: { keys, values },
+      first: isDescending ? Infinity : -Infinity, isDescending, last: isDescending ? -Infinity : Infinity, source,
       gather: (rows) => createColumnSource(Float64Array.from(rows, (row) => ranks[values[row]!]!), rows.length),
       readKey: (row) => readKey(values[row]!),
       select: (from, to) => {
@@ -111,13 +123,14 @@ function createSearchColumn({ isDescending, source }: TableSortKey, locale: stri
   if (own instanceof BigInt64Array) {
     const [min, max] = [-(1n << 63n), (1n << 63n) - 1n];
     return {
-      first: isReversed ? max : min, gather, isDescending, last: isReversed ? min : max, readKey: (row) => own[row]!,
+      first: isReversed ? max : min, gather, isDescending, last: isReversed ? min : max, readKey: (row) => own[row]!, source,
       select: (from, to) => ({ max: (isReversed ? from : to) as bigint, min: (isReversed ? to : from) as bigint, op: 'epochs', values: own }),
     };
   }
   return {
+    cells: { isDescending: isReversed, values: own },
     ...(isCountable(own) && { counted: { keys: Array.from({ length: 256 ** own.BYTES_PER_ELEMENT }, (_, code) => code + getSmallest(own)), values: own } }),
-    first: isReversed ? Infinity : -Infinity, gather, isDescending, last: isReversed ? -Infinity : Infinity,
+    first: isReversed ? Infinity : -Infinity, gather, isDescending, last: isReversed ? -Infinity : Infinity, source,
     readKey: (row) => Number.isNaN(own[row]) ? null : own[row]!,
     select: (from, to) => ({ max: (isReversed ? from : to) as number, min: (isReversed ? to : from) as number, op: 'range', values: own }),
   };
@@ -134,6 +147,26 @@ interface KeyGroup {
   readonly key: Key | null;
 }
 
+/** Rows with the same key, among those with the same keys in the columns before. */
+interface EqualRows {
+  readonly count: number;
+  readonly key: Key | null;
+  /** How many of them are before a position. */
+  readonly rest: number;
+}
+
+/** Where a position is, so that every selection can be counted from there. */
+interface Boundary {
+  readonly groups: readonly EqualRows[];
+  /** The rows of the last group before the position are the first ones of a list, */
+  readonly list?: { readonly rows: Uint32Array; readonly to: number };
+  /** or they are all rows of the group before this one. */
+  readonly row?: number;
+}
+
+/** Parts of the rows to look for positions among rows with equal keys. */
+const ROW_PARTS = 512;
+
 /** Sets of rows that a search remembers. Each has a mark for every row. */
 const MAX_KNOWN_SETS = 4;
 
@@ -149,6 +182,7 @@ class RowSearch implements SearchedOrder {
   /** The rows with some of these keys, those of the last search first. */
   #known: (readonly [Key | null, RowSet])[] = [];
   readonly #samples = new WeakMap<RowSet, { readonly index: number; readonly sample: Uint32Array }>();
+  #boundaries: { readonly found: readonly Boundary[]; readonly positions: readonly number[] } | undefined;
   #page: Page = { from: 0, rows: new Uint32Array(0) };
   #searchMs = 0;
 
@@ -158,7 +192,7 @@ class RowSearch implements SearchedOrder {
     this.#locale = locale;
     this.#rowCount = rowCount;
     this.count = within === null ? rowCount : countRowMask(within);
-    this.#all = { before: 0, count: this.count, mask: within && within.length * 32 >= MIN_THREAD_ROWS && globalThis.crossOriginIsolated ? toShared(within) : within };
+    this.#all = { before: 0, count: this.count, mask: within && shareMask(within) };
   }
 
   getSearchMs(): number {
@@ -166,6 +200,13 @@ class RowSearch implements SearchedOrder {
   }
 
   getRow(position: number): number {
+    const startedAt = performance.now();
+    const row = this.#getRow(position);
+    this.#searchMs += performance.now() - startedAt;
+    return row;
+  }
+
+  #getRow(position: number): number {
     const { from, rows } = this.#page;
     if (position < from || position >= from + rows.length) {
       const { page } = this.#limits;
@@ -182,10 +223,8 @@ class RowSearch implements SearchedOrder {
   }
 
   read(from: number, to: number): Uint32Array {
-    const startedAt = performance.now();
     const rows = new Uint32Array(to - from);
     this.#find(this.#all, 0, from, to, rows);
-    this.#searchMs += performance.now() - startedAt;
     return rows;
   }
 
@@ -204,7 +243,7 @@ class RowSearch implements SearchedOrder {
   mark(from: number, to: number, rowCount: number): RowMask {
     const [start, end] = [Math.max(0, from), Math.min(this.count, to)];
     if (end - start <= this.#limits.page * 4) return createListedOrder(this.read(start, Math.max(start, end))).mark(0, end - start, rowCount);
-    return this.#markBetween(start === 0 ? undefined : this.getRow(start), end === this.count ? undefined : this.getRow(end - 1), rowCount) ??
+    return this.#markBetween(start === 0 ? undefined : this.#getRow(start), end === this.count ? undefined : this.#getRow(end - 1), rowCount) ??
       createListedOrder(this.read(start, end)).mark(0, end - start, rowCount);
   }
 
@@ -228,6 +267,232 @@ class RowSearch implements SearchedOrder {
         });
       },
     };
+  }
+
+  *countMarked(positions: readonly number[], marks: RowMask): RowWork<Float64Array | null> {
+    const mask = shareMask(marks);
+    const all = toKernel(this.#all);
+    const marked: RowKernel = { args: [all, { mask, op: 'mask' }], op: 'and' };
+    const runner = createRowRunner(marked);
+    if (runner === null) return null;
+    let total = 0;
+    yield* this.#lookAtRows((from, to) => { total += runner.run(from, to).markedCount; });
+    if (total === 0 || total === this.count) return Float64Array.from(positions, (position) => total === 0 ? 0 : position);
+    const inside = positions.filter((position) => position > 0 && position < this.count);
+    if (this.#boundaries === undefined || inside.length !== this.#boundaries.positions.length || inside.some((position, index) => position !== this.#boundaries!.positions[index])) {
+      const found = yield* this.#findBoundaries(inside);
+      if (found === null) return null;
+      this.#boundaries = { found, positions: inside };
+    }
+    const { found } = this.#boundaries;
+    const counts = new Map(found.map((boundary) => [boundary, 0]));
+    const add = (boundary: Boundary, count: number) => { counts.set(boundary, counts.get(boundary)! + count); };
+
+    // First the rows of all groups before the one of a position. Most groups have no marked row, or no other one.
+    let open = [...found];
+    for (const index of this.#columns.keys()) {
+      const grids = this.#createGrids(open.filter(({ groups }) => groups.length > index), index);
+      if (grids === null) return null;
+      open = open.filter(({ groups }) => groups.length <= index);
+      for (const { grid, some } of grids) {
+        const starts = yield* this.#countCells(grid, marked);
+        if (starts === null) return null;
+        for (const boundary of some) {
+          const keys = getKeys(boundary);
+          const place = getPlace(grid, keys.slice(0, index + 1));
+          const { count, rest } = boundary.groups[index]!;
+          const markedCount = starts[place + 1]! - starts[place]!;
+          add(boundary, starts[place]! - starts[getPlace(grid, keys.slice(0, index))]! + (markedCount === count ? rest : 0));
+          if (markedCount > 0 && markedCount < count && rest > 0) open.push(boundary);
+        }
+      }
+    }
+    // Then those in the group itself. Several positions can be in the same one.
+    let list: Uint32Array | undefined;
+    let [last, count] = [0, 0];
+    for (const boundary of open) {
+      if (boundary.list === undefined) continue;
+      const { rows, to } = boundary.list;
+      if (rows !== list) [list, last, count] = [rows, 0, 0];
+      for (; last < to; last += 1) if (hasRow(mask, rows[last]!)) count += 1;
+      add(boundary, count);
+    }
+    const equal = open.filter(({ row }) => row !== undefined).sort((left, right) => left.row! - right.row!);
+    if (equal.length > 0) {
+      const grids = this.#createGrids(equal, this.#columns.length - 1);
+      if (grids === null) return null;
+      for (const { grid, some } of grids) {
+        const count = createCellCounter(grid, marked);
+        if (count === null) return null;
+        const sums = new Float64Array(grid.count);
+        let from = 0;
+        for (const boundary of some) {
+          const keys = getKeys(boundary);
+          const row = boundary.row!;
+          // Kernels need whole words of a mask.
+          const end = row - row % 32;
+          yield* this.#lookAtRows((start, to) => { count(start, to).forEach((size, place) => { sums[place]! += size; }); }, from, end);
+          from = end;
+          let rest = 0;
+          for (let at = end; at < row; at += 1) {
+            if (hasRow(mask, at) && (this.#all.mask === null || hasRow(this.#all.mask, at)) && this.#columns.every(({ readKey }, index) => readKey(at) === keys[index])) rest += 1;
+          }
+          add(boundary, sums[getPlace(grid, keys)]! + rest);
+        }
+      }
+    }
+    let at = 0;
+    return Float64Array.from(positions, (position) => position <= 0 ? 0 : position >= this.count ? total : counts.get(found[at++]!)!);
+  }
+
+  /**
+   * Finds many positions at once. One look at a column counts the rows in many cells, which tells the cell of each position.
+   * A cell with a single key goes on with the next column. The rows of all others together are few enough for a list.
+   */
+  *#findBoundaries(positions: readonly number[]): RowWork<Boundary[] | null> {
+    const all = toKernel(this.#all);
+    const found: Boundary[] = [];
+    const mixed: { readonly at: number; readonly count: number; readonly groups: readonly EqualRows[]; readonly rest: number }[] = [];
+    const kernels: RowKernel[] = [];
+    let open = positions.map((rest, at) => ({ at, groups: [] as readonly EqualRows[], rest }));
+    for (const index of this.#columns.keys()) {
+      if (open.length === 0) break;
+      const known = open.map(getKeys);
+      const grid = this.#createGrid(known, index, Array.from(this.#sample(this.#all, 0), this.#columns[index]!.readKey));
+      const starts = grid && (yield* this.#countCells(grid, all));
+      if (grid === null || starts === null) return null;
+      const next: typeof open = [];
+      const cells = new Map<number, { readonly bounds: readonly [number, number]; readonly keys: readonly (Key | null)[] }>();
+      const { bounds, keys } = grid.columns[index]!;
+      for (const { at, groups, rest: before } of open) {
+        const first = getPlace(grid, getKeys({ groups }));
+        const target = starts[first]! + before;
+        const place = findFirst(first, first + keys.length, (cell) => starts[cell + 1]! > target);
+        const [count, key, rest] = [starts[place + 1]! - starts[place]!, keys[place - first], target - starts[place]!];
+        if (key === undefined) {
+          mixed.push({ at, count, groups, rest });
+          cells.set(place, { bounds: bounds[place - first]!, keys: getKeys({ groups }) });
+        } else if (rest === 0) found[at] = { groups: [...groups, { count, key, rest }] };
+        else next.push({ at, groups: [...groups, { count, key, rest }], rest });
+      }
+      if (cells.size > 0) {
+        // A few cells are faster to look at than all of them.
+        const few = this.#createGrid(known, index, [...new Set([...cells.values()].flatMap(({ bounds }) => bounds))], Infinity)!;
+        const placeOf = new Map(few.columns[index]!.bounds.map(([from], place) => [from, place]));
+        const places = new Set(Array.from(cells.values(), ({ bounds: [from], keys }) => getPlace(few, keys) + placeOf.get(from)!));
+        const marks = new Uint32Array(Math.ceil(few.count / 32));
+        few.places.forEach((place, number) => { if (places.has(place)) marks[number >>> 5]! |= 1 << (number & 31); });
+        kernels.push({ arg: all, marks, op: 'places', places: few.painting });
+      }
+      open = next;
+    }
+    if (!(yield* this.#findEqual(all, open, found))) return null;
+    if (mixed.length === 0) return found;
+
+    const some = yield* this.#selectInSteps({ args: kernels, op: 'or' });
+    // With so many rows, a list of all of them is not much more.
+    if (some === null || some.count > this.count / 2) return null;
+    const sorted = yield* this.#sortInSteps(yield* listInSteps(some, this.#rowCount), 0);
+    // The cells follow each other there without the rows in between.
+    let before = 0;
+    const places = mixed.sort((left, right) => left.at - right.at).map(({ at, count, groups, rest }, index) => {
+      const to = before + rest;
+      const next = mixed[index + 1];
+      if (next !== undefined && positions[next.at]! - next.rest !== positions[at]! - rest) before += count;
+      const columns = this.#columns.slice(0, groups.length + 1);
+      const keys = columns.map(({ readKey }) => readKey(sorted[to]!));
+      const from = findFirst(0, to, (place) => columns.every(({ readKey }, column) => readKey(sorted[place]!) === keys[column]));
+      return { at, from, groups: [...groups, { count: Infinity, key: keys.at(-1)!, rest: to - from }], to };
+    });
+    // Only the rows with the same keys are needed again, for all positions in between once.
+    let list = new Uint32Array(0);
+    let first = -1;
+    for (const { at, from, groups, to } of places.reverse()) {
+      if (from !== first) [first, list] = [from, sorted.slice(from, to)];
+      found[at] = { groups, list: { rows: list, to: to - from } };
+    }
+    return found;
+  }
+
+  /** Rows with the same keys keep their own order. One part of the rows after the other is counted until all positions are found. */
+  *#findEqual(all: RowKernel, open: readonly { readonly at: number; readonly groups: readonly EqualRows[]; readonly rest: number }[], found: Boundary[]): RowWork<boolean> {
+    const grids = this.#createGrids(open, this.#columns.length - 1);
+    if (grids === null) return false;
+    for (const { grid, some } of grids) {
+      const count = createCellCounter(grid, all);
+      if (count === null) return false;
+      const sums = new Float64Array(grid.count);
+      const step = Math.ceil(this.#rowCount / ROW_PARTS / 32) * 32;
+      let left = some.map((position) => ({ ...position, place: getPlace(grid, getKeys(position)) }));
+      for (let from = 0; from < this.#rowCount && left.length > 0; from += step) {
+        const to = Math.min(this.#rowCount, from + step);
+        const sizes = count(from, to);
+        const orders = new Map<number, TableRowOrder>();
+        for (const { at, groups, place, rest } of left) {
+          if (rest >= sums[place]! + sizes[place]!) continue;
+          let order = orders.get(place);
+          if (order === undefined) {
+            const mask = new Uint32Array(Math.ceil(step / 32));
+            createRowRunner({ args: [all, ...groups.map(({ key }, index) => this.#selectKey(index, key))], op: 'and' })!.run(from, to, mask, 0);
+            orders.set(place, order = createMaskedOrder(mask));
+          }
+          found[at] = { groups, row: from + order.getRow(rest - sums[place]!) };
+        }
+        sizes.forEach((size, place) => { sums[place]! += size; });
+        left = left.filter(({ place, rest }) => rest >= sums[place]!);
+        yield;
+      }
+    }
+    return true;
+  }
+
+  /** Cells for some keys of the columns up to one. In that column, they can start at the keys of a sample instead. */
+  #createGrid(known: readonly (readonly (Key | null)[])[], last: number, sample?: readonly (Key | null)[], maxCells = MAX_CELLS): ColumnGrid | null {
+    const columns: SortedCells[] = [];
+    let limit = maxCells;
+    for (const [index, { cells }] of this.#columns.slice(0, last + 1).entries()) {
+      const own = index === last ? sample : undefined;
+      const keys = own ?? [...new Set(known.map((groups) => groups[index]!))].flatMap((key) => [key, key]);
+      const next = cells && createSortedCells(cells, keys, own ? limit : Infinity);
+      if (!next) return null;
+      columns.push(next);
+      limit = Math.floor(limit / next.places.length);
+    }
+    return limit < 1 ? null : { ...createCellGrid(columns), columns };
+  }
+
+  /** Cells for the groups of some positions. Several looks at the columns share too many of them. */
+  #createGrids<T extends Pick<Boundary, 'groups'>>(some: readonly T[], last: number): { readonly grid: ColumnGrid; readonly some: readonly T[] }[] | null {
+    if (some.length === 0) return [];
+    const grid = this.#createGrid(some.map(getKeys), last);
+    if (grid !== null) return [{ grid, some }];
+    const middle = some.length >>> 1;
+    const first = middle === 0 ? null : this.#createGrids(some.slice(0, middle), last);
+    const others = first && this.#createGrids(some.slice(middle), last);
+    return others && [...first!, ...others];
+  }
+
+  /** How many rows are before each cell, and before the end. */
+  *#countCells(grid: ColumnGrid, rows: RowKernel): RowWork<Float64Array | null> {
+    const count = createCellCounter(grid, rows);
+    if (count === null) return null;
+    const starts = new Float64Array(grid.count + 1);
+    yield* this.#lookAtRows((from, to) => { count(from, to).forEach((size, place) => { starts[place + 1]! += size; }); });
+    for (let place = 0; place < grid.count; place += 1) starts[place + 1]! += starts[place]!;
+    return starts;
+  }
+
+  *#selectInSteps(kernel: RowKernel): RowWork<RowSet | null> {
+    const runner = createRowRunner(kernel);
+    if (runner === null) return null;
+    const mask = createSharedArray(Uint32Array, rowMaskLength(this.#rowCount), this.#rowCount);
+    let count = 0;
+    yield* this.#lookAtRows((from, to) => { count += runner.run(from, to, mask).markedCount; });
+    return { before: 0, count, mask };
+  }
+
+  #lookAtRows(look: (from: number, to: number) => void, from = 0, to = this.#rowCount): RowWork<void> {
+    return lookAtRows(this.#columns.flatMap(({ cells }) => cells?.values ?? []), look, from, to);
   }
 
   /**
@@ -319,8 +584,19 @@ class RowSearch implements SearchedOrder {
 
   /** Sorts a few rows, which are in their own order, by the columns from one on. */
   #sort(rows: Uint32Array, index: number): Uint32Array {
-    const keys = this.#columns.slice(index).map(({ gather, isDescending }) => ({ isDescending, source: gather(rows) }));
-    return runNow(sortRows(keys, rows.length, this.#locale))?.map((at) => rows[at]!) ?? rows;
+    return runNow(this.#sortInSteps(rows, index));
+  }
+
+  *#sortInSteps(rows: Uint32Array, index: number): RowWork<Uint32Array> {
+    const columns = this.#columns.slice(index);
+    const sorted = yield* sortSomeRows(columns, rows, this.#rowCount, this.#locale);
+    if (sorted !== undefined) return sorted;
+    const keys: TableSortKey[] = [];
+    for (const { gather, isDescending } of columns) {
+      keys.push({ isDescending, source: gather(rows) });
+      yield;
+    }
+    return (yield* sortRows(keys, rows.length, this.#locale))?.map((at) => rows[at]!) ?? rows;
   }
 
   /** Writes the rows at the positions `from` to `to` of a set that is sorted by the columns from one on. */
@@ -368,7 +644,7 @@ class RowSearch implements SearchedOrder {
     const { counted, first, last } = this.#columns[index]!;
     if (index > 0) return null;
     if (this.#groups !== undefined) return this.#groups;
-    const counts = counted && createNumberCounter({ counted: counted.values, rows: rows.mask === null ? { op: 'all' } : { mask: rows.mask, op: 'mask' } })
+    const counts = counted && createNumberCounter({ counted: counted.values, rows: toKernel(rows) })
       ?.count(0, this.#rowCount);
     if (!counts) return this.#groups = null;
     // Several codes can have the same key.
@@ -444,8 +720,20 @@ class RowSearch implements SearchedOrder {
   }
 }
 
+/** The cells of the first columns of a sort. */
+interface ColumnGrid extends CellGrid {
+  readonly columns: readonly SortedCells[];
+}
+
+const getKeys = ({ groups }: Pick<Boundary, 'groups'>): (Key | null)[] => groups.map(({ key }) => key);
+const toKernel = ({ mask }: RowSet): RowKernel => mask === null ? { op: 'all' } : { mask, op: 'mask' };
+
+/** The first cell of the rows that have these keys in the first columns. */
+const getPlace = ({ columns, steps }: ColumnGrid, keys: readonly (Key | null)[]): number =>
+  keys.reduce<number>((place, key, index) => place + columns[index]!.keys.indexOf(key) * steps[index]!, 0);
+
 /** The first position from which on a condition holds, or `to`. */
-function findFirst(from: number, to: number, holds: (position: number) => boolean): number {
+export function findFirst(from: number, to: number, holds: (position: number) => boolean): number {
   let [low, high] = [from, to];
   while (low < high) {
     const middle = low + Math.floor((high - low) / 2);
@@ -461,16 +749,28 @@ function isAfter({ first, last }: SearchColumn, key: Key | null, other: Key | nu
   return key > other === last > first;
 }
 
-function listRows({ count, mask }: RowSet): Uint32Array {
-  const rows = new Uint32Array(count);
-  let place = 0;
-  if (mask === null) for (; place < count; place += 1) rows[place] = place;
-  for (let word = 0; place < count; word += 1) {
-    for (let bits = mask![word]!; bits !== 0; place += 1) {
-      const bit = bits & -bits;
-      rows[place] = word * 32 + 31 - Math.clz32(bit);
-      bits ^= bit;
+/** All cores can read the mask of many rows then. */
+const shareMask = (mask: RowMask): RowMask => mask.length * 32 >= MIN_THREAD_ROWS && globalThis.crossOriginIsolated ? toShared(mask) : mask;
+
+const listRows = (rows: RowSet): Uint32Array => runNow(listInSteps(rows, rows.count));
+
+/** In memory for all cores if they work on so many rows. */
+function* listInSteps({ count, mask }: RowSet, rowCount: number): RowWork<Uint32Array> {
+  const rows = createSharedArray(Uint32Array, count, rowCount);
+  const read = (from: number, to: number, place: number) => {
+    for (let word = from; word < to; word += 1) {
+      for (let bits = mask![word]!; bits !== 0; place += 1) {
+        const bit = bits & -bits;
+        rows[place] = word * 32 + 31 - Math.clz32(bit);
+        bits ^= bit;
+      }
     }
+    return place;
+  };
+  if (mask === null) for (let row = 0; row < count; row += 1) rows[row] = row;
+  else for (let place = 0, word = 0; word < mask.length; word += WORDS_PER_STEP) {
+    place = read(word, Math.min(mask.length, word + WORDS_PER_STEP), place);
+    yield;
   }
   return rows;
 }

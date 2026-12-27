@@ -22,7 +22,7 @@ import {
   SCROLLBAR_SIZE, TABLE_PLOT_ID, type TableGeometry,
 } from '../core/layout.js';
 import {
-  BLOCK_ROWS, countSelectedRows, createCategoryLevels, createNumberLevels, createSelectionMarks, findCategories, type TableColumnLevels,
+  BLOCK_ROWS, countSelectedRows, createCategoryLevels, createNumberLevels, createSelectionMarks, findCategories, searchSelectionMarks, type TableColumnLevels,
 } from '../core/levels.js';
 import { findDomain, NO_DOMAIN, readDomain, type Domain } from '../core/domain.js';
 import { CELL_PADDING, getCategoryCode, getColumnFont, TableRenderer, type TableColumnLook, type TableFrame } from '../core/renderer.js';
@@ -152,6 +152,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   /** Set while `order` finds each row when somebody looks at it. */
   let searched: SearchedOrder | null = null;
   let isCompleting = false;
+  /** An order that cannot count its selected rows without a list. */
+  let uncounted: SearchedOrder | null = null;
   /** So many rows were too many for the memory of this device. */
   let unlistedRows = Infinity;
   let completeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -186,7 +188,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   /** Whether all rows should fit, also when a few of them fit anyway. */
   let isOverview = false;
   let selectedMask: RowMask | null = toMask(selection.sourceIndices);
-  let selectedCounts: { readonly counts: Uint8Array; readonly mask: RowMask; readonly order: TableRowOrder; readonly total: number } | null = null;
+  /** `counts` has the blocks of rows. A searched order only knows the `shares` of the scrollbar. */
+  let selectedCounts: {
+    readonly counts: Uint8Array | null; readonly mask: RowMask; readonly order: TableRowOrder; readonly shares?: Float32Array; readonly total: number;
+  } | null = null;
   let hasScrollbarMarks = false;
   /** Also the selected rows that a client view hides. */
   let committedMask: RowMask | null = null;
@@ -787,39 +792,54 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       selectedCounts = null;
       return;
     }
-    if (selectedCounts?.mask === selectedMask && selectedCounts.order === order) return;
-    const [mask, rows] = [selectedMask, order];
-    const apply = (counts: Uint8Array) => {
+    const isCounted = () => selectedCounts?.mask === selectedMask && selectedCounts.order === order && (selectedCounts.shares?.length ?? getMarkCount()) === getMarkCount();
+    if (isCounted()) return;
+    const apply = (counts: Uint8Array, mask: RowMask, rows: TableRowOrder) => {
       selectedCounts = { counts, mask, order: rows, total: sum(counts) };
       drawScrollbarMarks();
     };
-    if (rows.count <= MAX_SYNC_SORT_ROWS || rows.isPlain) {
-      apply(runNow(countSelectedRows(rows, mask)));
+    if (order.count <= MAX_SYNC_SORT_ROWS || order.isPlain) {
+      apply(runNow(countSelectedRows(order, selectedMask)), selectedMask, order);
       return;
     }
-    if (searched !== null || pendingWork.has('selected')) return;
+    // The list is there soon, if there can be one.
+    if ((searched !== null && (order !== searched || uncounted === searched || needsList())) || pendingWork.has('selected')) return;
     schedule('selected', async () => {
-      if (selectedMask === null) return;
-      const [latestMask, latestRows] = [selectedMask, order];
-      const counts = await runInSlices(countSelectedRows(latestRows, latestMask), () => !disposed && selectedMask === latestMask && order === latestRows, true);
-      if (counts === null) return;
-      selectedCounts = { counts, mask: latestMask, order: latestRows, total: sum(counts) };
-      drawScrollbarMarks();
+      if (selectedMask === null || isCounted()) return;
+      const [mask, rows, search, length] = [selectedMask, order, searched, getMarkCount()];
+      const isCurrent = () => !disposed && selectedMask === mask && order === rows;
+      if (search === null) {
+        const counts = await runInSlices(countSelectedRows(rows, mask), isCurrent, true);
+        if (counts !== null) apply(counts, mask, rows);
+        return;
+      }
+      const found = await runInSlices(searchSelectionMarks(search, mask, length), () => isCurrent() && getMarkCount() === length);
+      if (found !== null) {
+        selectedCounts = { counts: null, mask, order: rows, ...found };
+        drawScrollbarMarks();
+      } else if (isCurrent() && getMarkCount() === length) uncounted = search;
     });
   }
+
+  /** Each pixel of the scrollbar has one. */
+  const getMarkCount = () => Math.max(1, Math.round(geometry.bodyHeight));
+
+  /** Whether the order has to become a list: for a picture of all rows, or because the searches take long. */
+  const needsList = () => searched !== null && canListRows() &&
+    (viewport.rowHeight < MIN_TEXT_ROW_HEIGHT || (selectedMask !== null && uncounted === searched) || searched.getSearchMs() > MAX_SEARCH_MS);
 
   /** Rows without a selection follow those that are counted. */
   function keepSelectedCounts({ counts: known, total }: NonNullable<typeof selectedCounts>): void {
     const counts = new Uint8Array(Math.ceil(order.count / BLOCK_ROWS));
-    counts.set(known);
+    counts.set(known!);
     selectedCounts = { counts, mask: selectedMask!, order, total };
     drawScrollbarMarks();
   }
 
   function drawScrollbarMarks(): void {
     if (scrollbars === null || selectedCounts === null) return;
-    const { counts, mask, order: rows } = selectedCounts;
-    scrollbars.y.drawMarks(createSelectionMarks(rows, mask, counts, Math.max(1, Math.round(geometry.bodyHeight))), theme.selectionColor);
+    const { counts, mask, order: rows, shares } = selectedCounts;
+    scrollbars.y.drawMarks(counts === null ? shares! : createSelectionMarks(rows, mask, counts, getMarkCount()), theme.selectionColor);
     hasScrollbarMarks = true;
   }
 
@@ -843,11 +863,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function draw(): void {
     if (disposed || renderer === null) return;
     const startedAt = performance.now();
-    const isOverviewShown = viewport.rowHeight < MIN_TEXT_ROW_HEIGHT;
-    if (searched !== null && canListRows() && (isOverviewShown || selectedMask !== null || searched.getSearchMs() > MAX_SEARCH_MS)) {
-      // Not for every batch of a stream or every step of a filter.
-      if (!isCompleting) completeTimer ??= setTimeout(completeOrder, COMPLETE_DELAY_MS);
-    }
+    // Not for every batch of a stream or every step of a filter.
+    if (needsList() && !isCompleting) completeTimer ??= setTimeout(completeOrder, COMPLETE_DELAY_MS);
     refreshSelectedCounts();
     const elapsed = flash === null ? FLASH_MS : startedAt - flash.startedAt;
     if (elapsed >= FLASH_MS) flash = null;
@@ -1463,7 +1480,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       optionsState = { ...optionsState, columns: next };
       if (viewport.rows !== null) viewport = { ...viewport, rows: { ...viewport.rows, mask: growRowMask(viewport.rows.mask, rowCount) } };
       // New rows are not selected, except those that the application knew before.
-      const counted = selectedCounts?.mask === selectedMask && !hasLateRows ? selectedCounts : null;
+      const counted = selectedCounts?.mask === selectedMask && selectedCounts.counts !== null && !hasLateRows ? selectedCounts : null;
       if (hasLateRows) {
         hasLateRows = false;
         selectedMask = toMask(selection.sourceIndices);

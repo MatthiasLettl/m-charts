@@ -898,7 +898,8 @@ function createCellsTable({ starts, values }: KernelCells, size = CELLS_BYTES): 
   /** The cell between two starts gets this many positions. */
   const plan = (placeCount: number) => {
     const step = span / placeCount || 1;
-    const [low, scale] = [round((inner[0] ?? 0) - step * 2), round(1 / step)];
+    // Starts can be too close for a finite 32-bit float.
+    const [low, scale] = [round((inner[0] ?? 0) - step * 2), round(type === F32 ? Math.min(1 / step, 2 ** 127) : 1 / step)];
     return { end: placeCount + 2, find: (start: number) => round(round(start - low) * scale), low, scale };
   };
   let { end, find, low, scale } = plan(Math.max(1, inner.length - 1));

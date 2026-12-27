@@ -8,6 +8,7 @@ import { createSearchedOrder } from '../../packages/m-charts/src/m-table/core/se
 import { sortRows, type TableSortKey } from '../../packages/m-charts/src/m-table/core/sort.ts';
 import type { TableColumns, TablePlotSpec } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { runNow } from '../../packages/m-charts/src/m-table/core/work.ts';
+import { createTableSources } from './fixtures/tableSources.ts';
 
 let state = 5;
 const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
@@ -15,32 +16,7 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
 // Single pages of an order equal the same positions of the whole order, for every kind of column, with ties, gaps and filters.
 {
   const count = 40_000;
-  const fill = <T extends { [row: number]: number }>(values: T, create: (row: number) => number): T => {
-    for (let row = 0; row < count; row += 1) values[row] = create(row);
-    return values;
-  };
-  const axis = { columnKey: 'a', domain: { max: 1, min: 0 }, kind: 'numeric', parameterName: 'a', title: 'A' } as const;
-  const names = ['Öl', 'Zebra', 'apfel', 'Apfel', 'item 10', 'item 9'];
-  const zone = {
-    categories: names.map((label, encoded) => ({ encoded, label, value: label })), columnKey: 'zone', domain: { max: 1, min: 0 }, kind: 'categorical',
-    parameterName: 'zone', title: 'Zone',
-  } as const;
-  const sources = {
-    bigint: createColumnSource(BigInt64Array.from({ length: count }, (_, row) => BigInt(row % 5) * (1n << 60n) - (1n << 62n) + BigInt(Math.floor(random() * 90))), count),
-    boolean: createColumnSource(fill(new Uint8Array(count), () => Math.floor(random() * 3)), count, undefined, 'boolean'),
-    // Nearly all rows have the same value.
-    constant: createColumnSource(fill(new Float32Array(count), () => (random() < 0.001 ? random() - 0.5 : 0)), count),
-    double: createColumnSource(fill(new Float64Array(count), () => (random() < 0.1 ? NaN : random() < 0.01 ? Infinity : (random() - 0.5) * 1e9)), count),
-    empty: createColumnSource(new Float32Array(count).fill(NaN), count),
-    float: createColumnSource(fill(new Float32Array(count), (row) => (row % 41 === 0 ? -Infinity : row % 43 === 0 ? 0 : row % 47 === 0 ? -0 : row % 53 === 0 ? NaN : random())), count),
-    integer: createColumnSource(fill(new Int16Array(count), () => (random() - 0.5) * 700), count),
-    mirrored: createColumnSource(fill(new Float32Array(count), () => random()), count, { ...axis, encodedOffset: 5, encodedScale: -2 }),
-    skewed: createColumnSource(fill(new Float32Array(count), () => random() ** 20 * 1e12), count),
-    sorted: createColumnSource(fill(new Float32Array(count), (row) => Math.floor(row / 7)), count),
-    // So many different texts get a number when they are sorted for the first time.
-    text: createColumnSource(Array.from({ length: count }, (_, row) => (row % 61 === 0 ? null : `${names[row % 5]!} ${Math.floor(random() * 1e5)}${row % 77 === 0 ? ' 😀' : ''}`)), count),
-    zone: createColumnSource(fill(new Uint8Array(count), () => Math.floor(random() * 7)), count, zone),
-  };
+  const sources = createTableSources(count, random);
   const kinds = Object.keys(sources) as (keyof typeof sources)[];
   const limits = { flips: 200, page: 100, sample: 500, sorted: 900 };
   const filters = [null, createRowMask(Array.from({ length: count }, (_, row) => row).filter((row) => row % 3 === 0 || (row >>> 10) % 5 === 1), count)];
