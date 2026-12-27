@@ -9,6 +9,8 @@ import {
   AREA_FRAGMENT_SHADER, AREA_VERTEX_SHADER, LINE_END_STEPS, LINE_FRAGMENT_SHADER, LINE_VERTEX_SHADER, MARK_END_STEPS,
   SOLID_LINE_FRAGMENT_SHADER, THIN_LINE_PX, withRecords,
 } from './shaders.js';
+import type { LineColor } from './types.js';
+import { WebglPicture } from './webglPicture.js';
 
 export interface LineWebglRendererOptions extends LineRendererOptions {
   readonly preserveDrawingBuffer?: boolean;
@@ -28,6 +30,15 @@ interface PointBuffer {
   version: number;
 }
 
+/** The lines of the last frame. */
+interface KnownLines {
+  readonly background: LineColor;
+  readonly draws: readonly LineDraw[];
+  readonly picture: WebglPicture;
+  readonly size: string;
+  readonly versions: readonly number[];
+}
+
 export class LineWebglRenderer extends LineRenderer {
   private readonly areaProgram: Program;
   private readonly buffers = new Map<LinePoints, PointBuffer>();
@@ -35,6 +46,8 @@ export class LineWebglRenderer extends LineRenderer {
   private dashProgram: Program | null = null;
   private readonly gl: WebGL2RenderingContext;
   private readonly gpuTimer: WebglGpuTimer;
+  /** Only without a GPU, which needs long to draw them again. */
+  private lines: KnownLines | null = null;
   private readonly lineProgram: Program;
   /** Only without a GPU, where every instance costs as much as a draw. The points are in textures then. */
   private readonly records: Map<LinePoints, { readonly records: WebglRecords; version: number }> | null;
@@ -82,6 +95,7 @@ export class LineWebglRenderer extends LineRenderer {
     const { gl } = this;
     if (gl.isContextLost()) return null;
     const timing = this.gpuTimer.poll();
+    const startedAt = performance.now();
     for (const [points, { buffer }] of this.buffers) {
       if (!points.isReleased) continue;
       gl.deleteBuffer(buffer);
@@ -106,16 +120,18 @@ export class LineWebglRenderer extends LineRenderer {
     gl.depthFunc(gl.LESS);
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    for (const draw of draws) this.drawPart(draw);
+    this.drawLines(draws);
     for (const draw of hoverDraws) this.drawPart(draw);
     gl.bindVertexArray(null);
     this.gpuTimer.end();
     const signal = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (signal !== null) this.pendingFrames.push(signal);
     gl.flush();
+    // Waits for the processor, which has no timer.
+    if (this.records !== null) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     return {
       drawCalls: draws.length + hoverDraws.length,
-      gpuDurationMs: timing?.disjoint ? undefined : timing?.durationMs,
+      gpuDurationMs: this.records !== null ? performance.now() - startedAt : timing?.disjoint ? undefined : timing?.durationMs,
       gpuTimerSupported: this.gpuTimer.supported,
       uploadBytes,
     };
@@ -139,10 +155,27 @@ export class LineWebglRenderer extends LineRenderer {
     for (const { records } of this.records?.values() ?? []) records.dispose();
     this.records?.clear();
     this.strips.dispose();
+    this.lines?.picture.dispose();
     gl.deleteVertexArray(this.vertexArray);
     gl.deleteProgram(this.areaProgram.program);
     if (this.dashProgram !== null) gl.deleteProgram(this.dashProgram.program);
     gl.deleteProgram(this.lineProgram.program);
+  }
+
+  private drawLines(draws: readonly LineDraw[]): void {
+    const { gl, lines, theme: { backgroundColor: background } } = this;
+    const size = `${this.canvas.width} ${this.canvas.height}`;
+    if (lines?.draws === draws && lines.background === background && lines.size === size && draws.every(({ points }, index) => points.version === lines.versions[index])) {
+      gl.disable(gl.SCISSOR_TEST);
+      lines.picture.draw();
+      gl.enable(gl.SCISSOR_TEST);
+      return;
+    }
+    for (const draw of draws) this.drawPart(draw);
+    if (this.records === null) return;
+    const picture = lines?.picture ?? new WebglPicture(gl);
+    picture.take();
+    this.lines = { background, draws, picture, size, versions: draws.map(({ points }) => points.version) };
   }
 
   private drawPart({ baselinePx, count, first, kind, opacity, points, scissor, transform }: LineDraw): void {

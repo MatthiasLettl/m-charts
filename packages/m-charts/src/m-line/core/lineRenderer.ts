@@ -61,6 +61,9 @@ export abstract class LineRenderer implements XyRendererLike {
   private animationFrame = 0;
   private appendedAt = -Infinity;
   private drawShare = 1;
+  /** How long the last frame took, and when it was done. */
+  private drawMs = 0;
+  private finishedAt = 0;
   private drawnAt = 0;
   private gestureTimer: ReturnType<typeof setTimeout> | undefined;
   private gpuMs: number | undefined;
@@ -112,13 +115,14 @@ export abstract class LineRenderer implements XyRendererLike {
 
   /** The next frames after a gesture show every detail. */
   updateViewport(viewport: LineViewport, { phase }: { readonly phase: 'commit' | 'preview' }): void {
-    clearTimeout(this.gestureTimer);
     this.isGesture = phase === 'preview';
     if (this.isGesture) this.waitForGestureEnd();
+    else clearTimeout(this.gestureTimer);
     this.update({ viewport });
   }
 
   private waitForGestureEnd(): void {
+    clearTimeout(this.gestureTimer);
     this.gestureTimer = setTimeout(() => {
       // A slow GPU also delays the next movement.
       if (this.isGpuBehind()) {
@@ -222,10 +226,10 @@ export abstract class LineRenderer implements XyRendererLike {
       const isGpuBehind = this.isGpuBehind();
       this.setDrawShare(frameAt, isGpuBehind);
       if (this.needsDraw || this.scene.isCoarse) {
-        // Another frame would only show up later, but it can be prepared.
-        if (isGpuBehind) {
+        // Another frame would only show up later, but it can be prepared. A better picture may take as long as the last one.
+        if (isGpuBehind || (!this.needsDraw && startedAt - this.finishedAt < this.drawMs)) {
           this.scene.getFrame(deadline, this.isGesture);
-          this.needsDraw = true;
+          this.needsDraw ||= isGpuBehind || !this.scene.isCoarse;
         } else {
           this.drawnAt = frameAt;
           this.draw(deadline);
@@ -267,10 +271,14 @@ export abstract class LineRenderer implements XyRendererLike {
     this.gpuMs = metrics.gpuDurationMs;
     this.lastFrame = { ...frame, versions: frame.draws.map(({ points }) => points.version) };
     this.needsDraw = false;
+    this.finishedAt = performance.now();
+    this.drawMs = this.finishedAt - startedAt;
+    // The page could not hear about the next movement meanwhile.
+    if (this.isGesture && this.drawMs > SLOW_FRAME_MS) this.waitForGestureEnd();
     this.emitMetrics({
       ...metrics,
       detail: JSON.stringify({ coarse: this.scene.isCoarse, drawnPoints: this.scene.pointCount, prepareMs }),
-      durationMs: performance.now() - startedAt,
+      durationMs: this.drawMs,
       phase: 'render',
       pointCount: this.scene.rowCount,
     });
