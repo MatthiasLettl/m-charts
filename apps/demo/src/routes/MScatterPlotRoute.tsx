@@ -120,6 +120,7 @@ import {
   type FastScatterMetricsEvent,
   type FastScatterPlotSpec,
   type FastScatterNavigatorSummary,
+  type FastScatterOutOfRangeMarker,
   type FastScatterOutOfRangeResult,
   type FastScatterPointColumns,
   type FastScatterPlotRect,
@@ -6085,48 +6086,48 @@ function PlaceholderChartShell({
       return;
     }
 
-    return scheduleAfterFirstPaint(() => {
-      const columns = webgpuStreamingColumnsRef?.current ?? plottedDataset.columns;
-      const dataDomain = plottedDataset.domain;
-      if (
-        dataDomain !== undefined &&
-        doesFastScatterViewportCoverDomain(fastViewport, dataDomain, plottedDataset.spec)
-      ) {
-        setOutOfRangeResult({
-          candidateCount: 0,
-          durationMs: 0,
-          markerCount: 0,
-          markers: [],
-        });
-        return;
-      }
-      const result = computeFastScatterOutOfRangeMarkers({
-        columns,
-        plotRects: engineLayout.plotRects,
-        sampleStride: Math.max(
-          1,
-          Math.ceil(
-            columns.x.length /
-              (webgpuStreamingSource === undefined ? 1_000_000 : 100_000),
+    let cancelScheduledWork = () => {};
+    let candidateCount = 0;
+    let durationMs = 0;
+    const markers: FastScatterOutOfRangeMarker[] = [];
+    const { domain, spec } = plottedDataset;
+    // One plot at a time, so that a slow processor can still answer the next movement in between.
+    const addPlots = (plots: typeof spec.plots) => {
+      const [plot, ...rest] = plots;
+      if (plot !== undefined) {
+        const columns = webgpuStreamingColumnsRef?.current ?? plottedDataset.columns;
+        const result = computeFastScatterOutOfRangeMarkers({
+          columns,
+          plotRects: engineLayout.plotRects,
+          sampleStride: Math.max(
+            1,
+            Math.ceil(columns.x.length / (webgpuStreamingSource === undefined ? 1_000_000 : 100_000)),
           ),
-        ),
-        spec: plottedDataset.spec,
-        viewport: fastViewport,
-      });
-      setOutOfRangeResult(result);
+          spec: { ...spec, plots: [plot] },
+          viewport: fastViewport,
+        });
+        candidateCount += result.candidateCount;
+        durationMs += result.durationMs;
+        markers.push(...result.markers);
+        if (rest.length > 0) {
+          cancelScheduledWork = scheduleAfterFirstPaint(() => addPlots(rest));
+          return;
+        }
+      }
+      setOutOfRangeResult({ candidateCount, durationMs, markerCount: markers.length, markers });
+      if (plot === undefined) return;
       onRendererMetrics((previous) =>
         updateRendererMetrics(previous, {
           at: performance.now(),
-          detail: JSON.stringify({
-            candidateCount: result.candidateCount,
-            markerCount: result.markerCount,
-            operation: 'out-of-range',
-          }),
-          durationMs: result.durationMs,
+          detail: JSON.stringify({ candidateCount, markerCount: markers.length, operation: 'out-of-range' }),
+          durationMs,
           phase: 'interaction',
         }),
       );
-    });
+    };
+    cancelScheduledWork = scheduleAfterFirstPaint(() =>
+      addPlots(domain !== undefined && doesFastScatterViewportCoverDomain(fastViewport, domain, spec) ? [] : spec.plots));
+    return () => cancelScheduledWork();
   }, [
     engineLayout,
     fastViewport,
