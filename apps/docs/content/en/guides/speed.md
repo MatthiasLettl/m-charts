@@ -34,6 +34,9 @@ if (software) element.textContent = 'Your browser draws without a graphics card.
 console.log(renderer, gpu);
 ```
 
+The charts work there too, up to about a million rows. While the view moves, lines and maps move their last
+picture, and the exact one follows a moment later.
+
 In Chrome and Edge, `chrome://gpu` shows the same. Often the setting "Use graphics
 acceleration when available" is off.
 
