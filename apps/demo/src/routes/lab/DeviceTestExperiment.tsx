@@ -138,8 +138,13 @@ export function DeviceTestExperiment() {
     const watching = new ResizeObserver(() => { if (!isSameSize(room, countPixels(frame))) test.abort('resized'); });
     signal.addEventListener('abort', () => watching.disconnect(), { once: true });
     if (!signal.aborted) watching.observe(frame);
-    // Another screen, or a larger page: more pixels at the same size.
-    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => test.abort('resized'), { signal });
+    // Another screen, or a larger page: more pixels at the same size. Not every browser tells about it.
+    const ratio = devicePixelRatio;
+    requestAnimationFrame(function watch() {
+      if (signal.aborted) return;
+      if (devicePixelRatio === ratio) requestAnimationFrame(watch);
+      else test.abort('resized');
+    });
     // More levels only belong to the ones before at the same size.
     const last = before.length > 0 && done !== null && (String(done.device.pixels) !== String(pixels) || !isSameSize(room, pixels)) ? done : null;
     if (last !== null) test.abort('resized');
