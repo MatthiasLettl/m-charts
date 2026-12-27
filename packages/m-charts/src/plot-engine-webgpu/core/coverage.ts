@@ -1,4 +1,4 @@
-import { COVERAGE_BLOCK_ROWS, COVERED_ALPHA, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
+import { COVERAGE_BLOCK_ROWS, COVERED_ALPHA, type CoveragePhasePart, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
 
 const DEPTH_FORMAT = 'depth16unorm';
 const LAYER_FORMAT = 'rgba16float';
@@ -447,10 +447,10 @@ export class WebgpuCoverage {
     });
   }
 
-  /** Draws the visible marks of a phase. */
+  /** Draws the visible marks of a part. */
   encodePhase(
-    encoder: GPUCommandEncoder, index: number, { count, isAbove, isRefreshed }: CoverageWordPhase,
-    { cull, cullPipeline, draw, hidesPixels = false, levelCount }: {
+    encoder: GPUCommandEncoder, index: number, { count, isAbove, isLast, isNext, isRefreshed }: CoveragePhasePart,
+    { cull, cullPipeline, draw, hidesPixels = false, isFirst, levelCount }: {
       /** Group 0 of `cullPipeline`. */
       readonly cull: GPUBindGroup;
       readonly cullPipeline: GPUComputePipeline;
@@ -458,6 +458,8 @@ export class WebgpuCoverage {
       readonly draw: (pass: GPURenderPassEncoder) => void;
       /** Whether to leave out covered pixels of marks that show in others. The pipeline needs `depthStencil` for it. */
       readonly hidesPixels?: boolean;
+      /** Whether it belongs to the first phase. */
+      readonly isFirst: boolean;
       readonly levelCount: number;
     },
   ): void {
@@ -482,7 +484,7 @@ export class WebgpuCoverage {
     compute.dispatchWorkgroups(blocks);
     compute.end();
     if (hidesPixels && (isRefreshed || index === 0)) this.encodeDepth(encoder, isRefreshed);
-    this.encodeMarks(encoder, { hidesPixels, isAbove, isFirst: index === 0 }, (pass) => {
+    this.encodeMarks(encoder, { hidesPixels, isAbove, isFirst, isLast, isNext }, (pass) => {
       draw(pass);
       pass.drawIndirect(this.lists!.drawArguments, 0);
     });
