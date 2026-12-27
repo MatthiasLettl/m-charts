@@ -6,6 +6,7 @@ import {
   COLOR_COLUMNS, createColorPacker, createFormPacker, DEFAULT_FORM, FORM_COLUMNS, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
   getFormStyle, getLargestSize, hasColumn, hasOwnForms, hasPainting, isPackedColor, isSameColor, ROTATION_STEPS,
 } from '../pointStyles.js';
+import { boundScatterColumns } from '../columnCache.js';
 import { describeColumn, findPaintColumn, getValueBytes, MAX_KEPT_BYTES, type ColumnLayer, type PaintColumn } from '../paintJob.js';
 import { RampValues, writeInBlocks } from '../rampValues.js';
 import { findLargestSize, planColors, planForms, type StylePlan } from '../stylePlan.js';
@@ -377,6 +378,8 @@ export class ScatterWebglPoints {
   /** The same with pauses. Nothing can be drawn before the end, or without styles before `writeStyles`. */
   *writeColumns(columns: FastScatterPointColumns, plots: readonly ScatterPlotColumn[], hasStyles = true): RowWork<{ readonly bytes: number }> {
     this.deletePlots();
+    // Only the columns of a client view never change. An application can have filled its arrays again.
+    if (!boundScatterColumns.has(columns)) this.deleteStyles();
     this.capacity = 0;
     const count = columns.x.length;
     this.x.origin = scatterColumnOrigin(columns.x);
@@ -644,7 +647,7 @@ export class ScatterWebglPoints {
   /** The words that are on the GPU, if they stay the same up to `from`, or for all rows without it. */
   private getKnownRows(name: 'colors' | 'forms', keys: readonly unknown[], from: number): StyleRows | null {
     const known = this[name];
-    return known !== null && known.lookup === undefined && (from > 0 || known.keys.every((key, index) => key !== undefined && key === keys[index]))
+    return known !== null && known.lookup === undefined && (from > 0 || known.keys.every((key, index) => key === keys[index]))
       ? known : null;
   }
 

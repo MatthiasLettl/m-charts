@@ -22,14 +22,16 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(results['rules 1'].bytesPerRow).toBeLessThan(0.5);
   });
 
-  test(`${renderer} leaves out only marks that others cover`, async ({ page }) => {
+  for (const isSorted of [false, true]) test(`${renderer} leaves out only marks that others cover${isSorted ? ', also with rows sorted by X' : ''}`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
     const errors: string[] = [];
     page.on('console', (message) => { if (message.type() !== 'log') errors.push(message.text()); });
     await page.setViewportSize({ height: 400, width: 400 });
     await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
     await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
-    const different = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).compareWithTopRows(renderer, 300_000), { fixture, renderer });
+    const different = await page.evaluate(
+      async ({ fixture, isSorted, renderer }) => (await import(fixture)).compareWithTopRows(renderer, isSorted ? 1_200_000 : 300_000, isSorted), { fixture, isSorted, renderer },
+    );
     expect(Object.values(different)).toEqual(Object.values(different).map(() => 0));
     expect(errors).toEqual([]);
   });
@@ -39,6 +41,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     // Enough rows that some of them are shown first. How many are drawn at once depends on the time,
     // and points that show through by less than half a step are left out.
     ['shows all rows after changes while they were on their way', 'compareEarlyChanges', 4_200_000, 1],
+    ['shows arrays that have other values than before', 'compareRefilledColumns', 100_000, 0],
   ] as const) {
     test(`${renderer} ${title}`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');

@@ -301,11 +301,50 @@ export async function compareEarlyChanges(renderer: 'webgl2' | 'webgpu', rows: n
   return result;
 }
 
+/** Passes the same arrays with other values, of which some are where they were, and compares the chart with a new one. */
+export async function compareRefilledColumns(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const { createChart } = createCharts(renderer, 1);
+  const create = (seed: number) => ({
+    color: Uint32Array.from({ length: rows }, (_, row) => (row * seed % 0x100_0000) * 256 + 255), colorFormat: 'rgba32' as const, ids: [],
+    opacity: Float32Array.from({ length: rows }, (_, row) => 0.5 + row * seed % 50 / 100), rotation: Float32Array.from({ length: rows }, (_, row) => row * seed % 6),
+    shape: Uint8Array.from({ length: rows }, (_, row) => row * seed % 5), size: Float32Array.from({ length: rows }, (_, row) => 2 + row * seed % 7),
+    x: Float32Array.from({ length: rows }, (_, row) => row * seed * 0.754_877 % 1), y: { y: Float32Array.from({ length: rows }, (_, row) => row * seed * 0.569_840 % 1) },
+  });
+  const [columns, next] = [create(1), create(7)];
+  const changed = await createChart(0, null, 'points', columns);
+  await settle();
+  const result: Record<string, PictureComparison> = {};
+  for (const [name, change] of Object.entries({
+    color: () => columns.color.set(next.color), 'color of the last rows': () => columns.color.fill(0xff00_00ff, rows * 0.9), opacity: () => columns.opacity.set(next.opacity),
+    'position of a few rows': () => columns.x.fill(0.5, 100, 200), positions: () => { columns.x.set(next.x); columns.y.y.set(next.y.y); }, size: () => columns.size.set(next.size),
+  })) {
+    change();
+    changed.update({ columns: { ...columns } });
+    const like = await createChart(1, null, 'points', { ...columns });
+    await settle();
+    result[name] = await comparePictures();
+    removeChart(like);
+  }
+  removeChart(changed);
+  return result;
+}
+
+/** Rows from the one on top to the one below all others. Blocks of rows that are far apart come first, then those in the middle between them. */
+function* listFromTop(rows: number, blockRows: number, distance: number): Generator<number, void> {
+  function* list(offset: number, step: number) {
+    for (let block = Math.floor((Math.ceil(rows / blockRows) - 1 - offset) / step) * step + offset; block >= 0; block -= step) {
+      for (let row = Math.min(rows, (block + 1) * blockRows) - 1; row >= block * blockRows; row -= 1) yield row;
+    }
+  }
+  yield* list(0, distance);
+  for (let step = distance; step > 1; step /= 2) yield* list(step / 2, step);
+}
+
 /**
  * Draws enough opaque marks that covered ones are left out, each with a color of its own, up to very large ones.
- * Counts the pixels that do not show the last row that a plain loop finds there.
+ * Counts the pixels that do not show the row on top that a plain loop finds there.
  */
-export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: number): Promise<Record<string, number>> {
+export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: number, isSorted: boolean): Promise<Record<string, number>> {
   const { createChart } = createCharts(renderer, 1);
   const different: Record<string, number> = {};
   for (const largest of [1, 4, 9, 20, 45, 90, 190]) {
@@ -320,7 +359,7 @@ export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: nu
     const probe = await createChart(0, null, 'points', columns);
     const { heightCssPx, widthCssPx, xCssPx, yCssPx } = probe.commands.getLayout().plotRects[0]!;
     removeChart(probe);
-    const left = Uint16Array.from({ length: rows }, (_, row) => row * 0.754_877 % 1 * widthCssPx);
+    const left = Uint16Array.from({ length: rows }, (_, row) => (isSorted ? row / rows : row * 0.754_877 % 1) * widthCssPx);
     const top = Uint16Array.from({ length: rows }, (_, row) => row * 0.569_840 % 1 * heightCssPx);
     for (let row = 0; row < rows; row += 1) {
       columns.x[row] = (left[row]! + 0.25) / widthCssPx;
@@ -333,7 +372,10 @@ export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: nu
     const shown = new DataView(context.getImageData(xCssPx, yCssPx, widthCssPx, heightCssPx).data.buffer);
     const expected = new Uint32Array(widthCssPx * heightCssPx);
     let open = expected.length;
-    for (let row = rows - 1; row >= 0 && open > 0; row -= 1) {
+    // Sorted rows are mixed, in words where shaders can read them.
+    const order = !isSorted ? listFromTop(rows, 1, 1) : renderer === 'webgl2' ? listFromTop(rows, 1, 32) : listFromTop(rows, 32, 2 ** Math.floor(Math.log2(rows / 65_536)));
+    for (const row of order) {
+      if (open === 0) break;
       const size = columns.size[row]!;
       for (let y = Math.max(0, top[row]! - size); y < Math.min(heightCssPx, top[row]! + size); y += 1) {
         for (let x = Math.max(0, left[row]! - size); x < Math.min(widthCssPx, left[row]! + size); x += 1) {
