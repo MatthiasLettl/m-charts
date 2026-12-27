@@ -14,7 +14,7 @@ import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts
 import type { RowFlags } from '../../packages/m-charts/src/m-map/core/rowFlags.ts';
 import { MapScene, type MapPointPart, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { selectMapRows, selectMapRowsAsync } from '../../packages/m-charts/src/m-map/core/selection.ts';
-import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
+import { countSeries, resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import { calculateMapDomain } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 import type { MapColumns, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 import { boundColumns } from '../../packages/m-charts/src/xy-plot/core/columnCache.ts';
@@ -768,4 +768,22 @@ function createPathTable(x: Uint32Array, y: Uint32Array, series?: Uint8Array, se
   const { x, y } = scene.camera.projectPosition({ x: 180, y: 60 });
   const hover = lookupMapRow(scene, data, { source: 'shift-hover', x, y })!;
   assert.deepEqual([hover.sourcePointIndex, hover.stackCount, hover.candidateCount], [0, 1, 1]);
+}
+
+// The series of a table are counted once, and columns that an app fills again every time.
+{
+  const codes = [Uint8Array, Uint16Array, Uint32Array].map((Type) => Type.from({ length: count }, (_, row) => row === 99_999 ? 200 : row % 7));
+  for (const series of [...codes, Array.from(codes[0]!)]) {
+    assert.equal(countSeries({ ...columns, series }), 201);
+    assert.equal(countSeries({ ...columns, series }, 5, 100_000), 7);
+    assert.equal(countSeries({ ...columns, series }, 9, 100_000), 9);
+  }
+  const series = Uint32Array.from({ length: count }, (_, row) => row % 7);
+  const bound: MapColumns = { ...columns, series };
+  boundColumns.add(bound as unknown as XyColumns);
+  assert.equal(countSeries(bound), 7);
+  series[5] = 11;
+  assert.equal(countSeries({ ...columns, series }), 12);
+  assert.equal(countSeries(bound), 7);
+  assert.throws(() => countSeries({ ...columns, series: Uint32Array.from(series, (code, row) => row === 9 ? 65_536 : code) }), /below 65536, found 65536/);
 }

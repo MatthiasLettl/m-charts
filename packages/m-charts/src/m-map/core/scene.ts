@@ -506,7 +506,7 @@ export class MapScene {
   /** `previous` are the layers before the rows from `start` were added. */
   private createLayers(previous: readonly LayerState[] = [], start = 0): LayerState[] {
     const { columns, spec } = this.options;
-    this.seriesCount = countSeries(columns.series, start === 0 ? 1 : this.seriesCount, start);
+    this.seriesCount = countSeries(columns, start === 0 ? 1 : this.seriesCount, start);
     const palette = this.theme.layerColors;
     const layers: LayerState[] = [];
     spec.layers.forEach((layer, index) => {
