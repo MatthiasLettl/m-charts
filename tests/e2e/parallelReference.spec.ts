@@ -137,7 +137,9 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareMovedAxes(options),
         { fixture, options: { renderer, rows } });
       expect(errors).toEqual([]);
-      expect(result).toMatchObject({ events: 0, refused: 'TypeError', soon: 'cadb' });
+      expect(result).toMatchObject({ events: 0, refused: 'TypeError' });
+      // One event for each move, and the first one at once.
+      expect(result.layouts).toEqual(['cadb', 'cadb', result.before.axes, result.last.axes]);
       expect(result.changed).toBeGreaterThan(0.05);
       expect(result.moved).toEqual(result.direct);
       expect(result.moved.axes).toBe('cadb');

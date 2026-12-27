@@ -1451,6 +1451,8 @@ export function createParallelEngine(
           axisViewports = cloneAxisViewports(optionsState.axisViewports);
           axisViewportPreviewOrigin = null;
           const requestedBuffers = optionsState.buffers;
+          // Labels of moved axes do not wait for the picture.
+          const hasMoved = previousBuffers.axisOrder !== requestedBuffers.axisOrder;
           const activeRenderer = renderer;
           if (inspection || hoverState.sourceIndex !== null || hoverRows !== undefined) {
             setInspectionState(null, { source: 'command' });
@@ -1485,11 +1487,11 @@ export function createParallelEngine(
             syncBrushOverlay();
             emitRenderState('ready');
             scheduleRender();
-            emitLayoutChange('data');
+            if (!hasMoved) emitLayoutChange('data');
           }, (error: unknown) => {
             if (!disposed && renderer === activeRenderer && optionsState.buffers === requestedBuffers) handleSetupError(error, 'Client-view buffer update failed.');
           });
-          if (previousBuffers.axisOrder !== requestedBuffers.axisOrder) {
+          if (hasMoved) {
             syncBrushOverlay();
             emitLayoutChange('data');
           }

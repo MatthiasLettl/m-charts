@@ -774,7 +774,7 @@ export async function compareMovedAxes({ renderer, rows }: { renderer: 'webgl2' 
     plot.update({ brushIntervals: brushes.last, buffers: { ...buffers, axisOrder: orders.last } });
     await wait();
     shots = [before, moved, back, await read(plot)];
-    layouts.push(soon!);
+    layouts.unshift(soon!);
   } finally {
     plot.dispose();
   }
@@ -789,7 +789,7 @@ export async function compareMovedAxes({ renderer, rows }: { renderer: 'webgl2' 
     return {
       back: facts(back), before: facts(before), changed: compare(before.pixels, moved.pixels), direct: facts(expected), events,
       far: compare(moved.pixels, expected.pixels), farBack: compare(back.pixels, before.pixels), farBoth: compare(both.pixels, last.pixels),
-      both: facts(both), last: facts(last), moved: facts(moved), refused, soon: layouts.at(-1),
+      both: facts(both), last: facts(last), moved: facts(moved), refused, layouts,
     };
   } finally {
     direct.plot.dispose();
