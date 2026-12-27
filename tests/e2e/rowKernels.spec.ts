@@ -31,6 +31,16 @@ test('a table sorts on all cores like on one', async ({ page }) => {
   expect(Object.keys(result)).toHaveLength(16);
 });
 
+test('the rows of many lines are put in order on all cores like on one', async ({ page }) => {
+  const result: Record<string, { hasOrder: boolean; isSame: boolean; isShared: boolean }> = await page.evaluate(
+    async (fixture) => (await import(fixture)).compareLineOrders(1_200_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  const entries = Object.entries(result);
+  expect(entries.filter(([, { isSame, isShared }]) => !isSame || !isShared)).toEqual([]);
+  expect(entries.filter(([, { hasOrder }]) => !hasOrder).map(([name]) => name)).toEqual(['one after the other']);
+  expect(entries).toHaveLength(8);
+});
+
 test('texts sort on all cores like the language of the table wants', async ({ page }) => {
   const result = await page.evaluate(
     async (fixture) => (await import(fixture)).checkTextSorts(1_100_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,

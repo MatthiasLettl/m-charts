@@ -158,6 +158,26 @@ const sortPhases = {
       if (to - from <= maxRun) sortRun(order, from, to, (row) => sign * values[row], compareTies);
     }
   },
+  findRuns({ codes, starts, values }, start, end) {
+    let code = codes[start - 1], last = values[start - 1];
+    for (let index = start; index < end; index += 1) {
+      const value = values[index];
+      if (codes[index] !== code) {
+        const at = Atomics.add(starts, 0, 1) + 1;
+        if (at < starts.length) starts[at] = index;
+        code = codes[index];
+        last = value;
+      }
+      if (value < last || value - value !== 0 || starts[0] >= starts.length) {
+        Atomics.store(starts, 0, starts.length);
+        return;
+      }
+      last = value;
+    }
+  },
+  gather({ rows, sorted, values }, start, end) {
+    for (let index = start; index < end; index += 1) sorted[index] = values[rows[index]];
+  },
   countParts({ keys, places, rows }, start, end, chunk) {
     let count = 0;
     for (let index = Math.max(1, start); index < end; index += 1) count += isNewPart(keys, rows[index], rows[index - 1]);

@@ -91,7 +91,7 @@ export abstract class LineRenderer implements XyRendererLike {
     this.onViewportRender = onViewportRender;
     this.theme = { ...DEFAULT_LINE_THEME, ...options.theme };
     this.viewport = options.viewport;
-    this.scene = new LineScene({ ...options, spec: resolveLineSpec(spec) });
+    this.scene = new LineScene({ ...options, spec: resolveLineSpec(spec) }, () => { this.scheduleDraw(); });
   }
 
   /** Draws and returns null when the renderer is not ready. */
@@ -199,7 +199,7 @@ export abstract class LineRenderer implements XyRendererLike {
     if (this.animationFrame !== 0) cancelAnimationFrame(this.animationFrame);
     clearTimeout(this.gestureTimer);
     clearTimeout(this.streamTimer);
-    this.scene.releasePictures();
+    this.scene.dispose();
     this.release();
     this.emitMetrics({ phase: 'dispose' });
   }

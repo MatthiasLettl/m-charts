@@ -151,6 +151,23 @@ export function* numberOnWorkers(
   return isDone ? { codes, count: places.count + 1 } : undefined;
 }
 
+/**
+ * Where the rows with one code end and those with another one start, in any order, on all cores but the one of the page. Null for more than
+ * `maxCount` runs, or when the values within one of them do not ascend or are not finite. Undefined like `sortColumn`.
+ */
+export function* findRunsOnWorkers(codes: KernelNumbers, values: KernelNumbers, maxCount: number): RowWork<Uint32Array | null | undefined> {
+  if (codes.length < MIN_THREAD_ROWS || !isShared(codes) || !isShared(values)) return undefined;
+  const starts = createSharedArray(Uint32Array, maxCount + 1, codes.length);
+  const isDone = yield* runOnWorkers({ chunkRows: CHUNK_ROWS, codes, count: codes.length, phase: 'findRuns', starts, values }, Math.ceil(codes.length / CHUNK_ROWS));
+  return !isDone ? undefined : starts[0]! > maxCount ? null : starts.subarray(1, starts[0]! + 1);
+}
+
+/** Copies the values of some rows, one after the other, on all cores but the one of the page. False when nothing is copied. */
+export function* gatherOnWorkers(values: KernelNumbers, rows: Uint32Array, sorted: KernelNumbers): RowWork<boolean> {
+  if (rows.length < MIN_THREAD_ROWS || ![rows, sorted, values].every(isShared)) return false;
+  return yield* runOnWorkers({ chunkRows: CHUNK_ROWS, count: rows.length, phase: 'gather', rows, sorted, values }, Math.ceil(rows.length / CHUNK_ROWS));
+}
+
 /** Lets each chunk count something, and adds up what comes before it. */
 export function* findPlaces(phase: string, step: Readonly<Record<string, unknown>>, rowCount: number, jobRows = rowCount) {
   const chunkCount = Math.ceil(rowCount / CHUNK_ROWS);

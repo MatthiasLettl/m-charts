@@ -107,7 +107,7 @@ function* brush(steps: number): Generator<RowMask> {
   steps.splice(20, 0, null, null);
   steps.push(null);
   for (const mask of steps) {
-    levels.replaceActive(mask);
+    levels.replaceActive(mask && ((start, end) => mask.subarray(start / 32, Math.ceil(end / 32))));
     const fresh = new LineLevels(line, rowCount, mask);
     assert.equal(levels.hasGaps, fresh.hasGaps);
     for (let check = 0; check < 60; check += 1) {
