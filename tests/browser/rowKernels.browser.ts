@@ -263,7 +263,7 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     return { early, end, ms: performance.now() - time, out };
   });
   result.encoded = {
-    isSame: encoded.every(({ early, end, out }) => end === rowCount && early === encoded[0]!.early && early < rowCount && out.every((code, row) => palette[code] === colors[0]![row])),
+    isSame: encoded.every(({ early, end, out }) => end === rowCount && early === encoded[0]!.early && early !== null && early < rowCount && out.every((code, row) => palette[code] === colors[0]![row])),
     oneThreadMs: encoded[0]!.ms, threadsMs: encoded[1]!.ms,
   };
   result.numbers = {
