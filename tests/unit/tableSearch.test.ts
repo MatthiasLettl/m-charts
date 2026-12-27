@@ -18,7 +18,7 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   const count = 40_000;
   const sources = createTableSources(count, random);
   const kinds = Object.keys(sources) as (keyof typeof sources)[];
-  const limits = { flips: 200, page: 100, sample: 500, sorted: 900 };
+  const limits = { flips: 200, listed: 200, page: 100, sample: 500, sorted: 900 };
   const filters = [null, createRowMask(Array.from({ length: count }, (_, row) => row).filter((row) => row % 3 === 0 || (row >>> 10) % 5 === 1), count)];
   let pageCount = 0;
   for (const [index, first] of kinds.entries()) {

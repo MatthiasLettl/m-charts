@@ -14,7 +14,7 @@ const count = 40_000;
 const sources = createTableSources(count, random);
 type Kind = keyof typeof sources;
 // Without them, only a small set of rows would be sorted at once.
-const limits = { flips: 200, page: 100, sample: 2000, sorted: 300 };
+const limits = { flips: 200, listed: 200, page: 100, sample: 2000, sorted: 300 };
 const rows = Array.from({ length: count }, (_, row) => row);
 const selectRows = (isSelected: (row: number) => boolean): RowMask => createRowMask(rows.filter(isSelected), count);
 
@@ -40,7 +40,8 @@ function createSelections(order: TableRowOrder): Record<string, RowMask> {
     const keys: TableSortKey[] = names.map((name) => ({ isDescending: random() < 0.5, source: sources[name] }));
     const mask = index % 2 === 0 ? null : filter;
     const order = runNow(filterOrder(runNow(sortRows(keys, count, 'en')), mask, count));
-    const search = createSearchedOrder(keys, mask, count, 'en', limits)!;
+    // With some rows to list, or numbers to count.
+    const search = createSearchedOrder(keys, mask, count, 'en', { ...limits, listed: index % 5 === 0 ? count : 200 })!;
     for (const [at, [name, selected]] of Object.entries(createSelections(order)).entries()) {
       // With more pixels than blocks of rows, each row counts on its own.
       const length = at === 5 && index % 4 === 0 ? 900 : lengths[(index + at) % 3]!;

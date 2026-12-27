@@ -35,6 +35,7 @@ const [ROWS_PER_COUNT, ROWS_PER_JOB] = [1 << 20, 1 << 23];
 /** A kernel finds a cell from regular positions. More cells at the same position take longer than a look at the column in parts. */
 const [POSITIONS, CELLS_PER_POSITION] = [4096, 8];
 const MAX_PARTS = 64;
+const MAX_LOOKS = 4;
 
 /** `known` are some keys of the column. One that is there twice gets a cell of its own. Null for more than `limit` cells. */
 export function createSortedCells({ isDescending, keys: codeKeys, values }: CellSource, known: readonly (Key | null)[], limit: number): SortedCells | null {
@@ -86,6 +87,30 @@ export function createSortedCells({ isDescending, keys: codeKeys, values }: Cell
       })) : []),
     ],
   };
+}
+
+/**
+ * Splits cells of a column with whole numbers into parts that have at most `limit` numbers each. Null for other columns,
+ * and when they are too many for a few looks at the column.
+ */
+export function splitCells<T extends { readonly bounds: SortedCells['bounds'][number] }>(
+  { keys, values }: CellSource, cells: readonly T[], limit: number,
+): { readonly cells: T[]; readonly numbers: Set<number> }[] | null {
+  if (keys !== undefined || values instanceof Float32Array || values instanceof Float64Array) return null;
+  const parts: { readonly cells: T[]; readonly numbers: Set<number> }[] = [];
+  for (const cell of cells) {
+    const [from, to] = cell.bounds;
+    if (!(to - from < limit)) return null;
+    let part = parts.at(-1);
+    if (part === undefined || part.numbers.size + to - from >= limit) {
+      if (parts.length === MAX_LOOKS) return null;
+      parts.push(part = { cells: [], numbers: new Set() });
+    }
+    part.cells.push(cell);
+    // The next cell starts with the last one.
+    for (let number = from; number <= to; number += 1) part.numbers.add(number);
+  }
+  return parts;
 }
 
 /** They are outside of all cells. */
