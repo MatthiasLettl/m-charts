@@ -1,12 +1,13 @@
 import {
   createHistogramClientDataView, createHistogramPlot, createHistogramStreamingPlot, createLineClientDataView, createLinePlot, createLineStreamingPlot, createMapClientDataView, createMapPlot, createMapStreamingPlot,
-  createScatterClientDataView, createScatterPlot, createScatterStreamingPlot,
+  createParallelClientDataView, createParallelPlot, createParallelPlotBuffers, createParallelStreamingPlot, createScatterClientDataView, createScatterPlot, createScatterStreamingPlot,
 } from '@matthiaslettl/m-charts/plots';
 
 const factories = {
   histogram: [createHistogramClientDataView, createHistogramPlot, createHistogramStreamingPlot],
   line: [createLineClientDataView, createLinePlot, createLineStreamingPlot],
   map: [createMapClientDataView, createMapPlot, createMapStreamingPlot],
+  parallel: [createParallelClientDataView, createParallelPlot, createParallelStreamingPlot],
   paths: [createMapClientDataView, createMapPlot, createMapStreamingPlot],
   scatter: [createScatterClientDataView, createScatterPlot, createScatterStreamingPlot],
 };
@@ -75,8 +76,8 @@ function compare(left: Uint32Array, right: Uint32Array) {
 }
 
 /** Streams rows into a client view, changes it on the way, and compares each result with a complete chart. */
-export async function streamView({ batch, chart, hasFewColors = false, isSorted = false, mode, position = 'source', renderer, rows, selected = 0 }: {
-  batch: number; chart: Chart; hasFewColors?: boolean; isSorted?: boolean; mode?: string; position?: Position; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
+export async function streamView({ batch, brush, chart, hasFewColors = false, isSorted = false, mode, position = 'source', renderer, rows, selected = 0 }: {
+  batch: number; brush?: { max: number; min: number }; chart: Chart; hasFewColors?: boolean; isSorted?: boolean; mode?: string; position?: Position; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
 }) {
   const [createView, createPlot, createStream] = factories[chart] as unknown as [
     typeof createScatterClientDataView, typeof createScatterPlot, typeof createScatterStreamingPlot,
@@ -84,17 +85,21 @@ export async function streamView({ batch, chart, hasFewColors = false, isSorted 
   const isMap = chart === 'map' || chart === 'paths';
   const { fields, x, y } = createData(rows, isSorted || chart === 'line' || chart === 'paths');
   const isHistogram = chart === 'histogram';
+  const isParallel = chart === 'parallel';
   const spec = isHistogram ? { mode: 'histogram', parameters: ['x', 'y'].map((key) => ({ key, label: key })), subplots: ['x', 'y'].map((key) => ({ id: key, label: key, parameterKey: key })) } : isMap ? { layers: [{ id: 'a', label: 'A', type: chart === 'map' ? 'point' : 'line', yKey: 'y' }] } : chart === 'line' ? { plots: [{ id: 'a', label: 'A', lines: [{ yKey: 'y' }] }], xLabel: 'X' } : { plots: [{ id: 'a', label: 'A', yKey: 'y' }], xLabel: 'X' };
   const range = { max: 105, min: -5 };
   const options = {
-    ...!isMap && !isHistogram && { axisMode: 'xy', visualizationMode: mode }, mode: 'pan', renderer, viewport: isHistogram ? undefined : isMap ? { center: { x: 50, y: 50 }, zoom: 1.2 } : { x: range, yByPlot: { a: position === 'difference' ? { max: 20, min: -20 } : range } },
+    ...!isMap && !isHistogram && !isParallel && { axisMode: 'xy', visualizationMode: mode }, mode: 'pan', renderer, viewport: isHistogram || isParallel ? undefined : isMap ? { center: { x: 50, y: 50 }, zoom: 1.2 } : { x: range, yByPlot: { a: position === 'difference' ? { max: 20, min: -20 } : range } },
+    ...brush && { brushIntervals: { x: brush } },
     ...selected > 0 && { selectedSourceIndices: Uint32Array.from({ length: selected }, (_, index) => index * Math.floor(rows / selected)) },
   };
-  const mapping = position === 'source' ? {} : { [isHistogram ? 'fieldByParameter' : 'yFieldByKey']: { y: 'place' } };
+  const mapping = position === 'source' ? {} : { [isHistogram ? 'fieldByParameter' : isParallel ? 'fieldByAxis' : 'yFieldByKey']: { y: 'place' } };
   const createColumns = (start: number, end: number) => {
     const [ids, ...values] = [Array.from({ length: end - start }, (_, row) => String(start + row)), x.slice(start, end), y.slice(start, end)] as const;
+    if (isParallel) return { axisOrder: ['x', 'y', 'kind'], ids, valuesByAxis: { kind: fields.kind!.values.slice(start, end), x: values[0], y: values[1] } };
     return isHistogram ? { ids, valuesByParameter: { x: values[0], y: values[1] } } : { ids, x: values[0], y: { y: values[1] } };
   };
+  const domainsByAxis = { kind: { max: 7, min: 0, span: 7 }, x: { ...range, span: 110 }, y: { ...range, span: 110 } };
   let open: Uint32Array | undefined;
   let change = () => {};
   async function* batches() {
@@ -114,7 +119,7 @@ export async function streamView({ batch, chart, hasFewColors = false, isSorted 
   const last = createState(0, position, hasFewColors);
   // A histogram drops its selection when a filter of the view changes.
   const state = { ...createState(5, position, hasFewColors), ...isHistogram && selected > 0 && { filters: last.filters } };
-  const streamOptions = { ...options, clientView: { onListenerError: (error: unknown) => errors.push(String(error)), state, ...mapping }, dataSource: { batches: batches(), spec }, viewportPolicy: isHistogram ? 'expand' : 'preserve' };
+  const streamOptions = { ...options, clientView: { onListenerError: (error: unknown) => errors.push(String(error)), state, ...mapping }, dataSource: { batches: batches(), ...isParallel ? { domainsByAxis } : { spec } }, viewportPolicy: isHistogram ? 'expand' : 'preserve' };
   const plot = await createStream(host, streamOptions as never);
   const { view } = plot.streaming;
   change = () => {
@@ -136,8 +141,9 @@ export async function streamView({ batch, chart, hasFewColors = false, isSorted 
   plot.dispose();
 
   const columns = createColumns(0, rows);
-  const complete = createView({ columns, fields, state: last } as never);
-  const expected = await createPlot(host, { ...options, clientView: { view: complete, ...mapping }, columns, spec } as never);
+  const source = isParallel ? { buffers: createParallelPlotBuffers(columns as never, { preparedDomainsByAxis: domainsByAxis }) } : { columns, spec };
+  const complete = createView({ ...source, fields, state: last } as never);
+  const expected = await createPlot(host, { ...options, clientView: { view: complete, ...mapping }, ...source } as never);
   await wait(700);
   const pixels = await readScreen();
   const expectedPoints = mode === undefined ? pixels : await showPoints(expected);

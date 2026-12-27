@@ -9,7 +9,7 @@ import {
   type Disposable,
   type InputModifiers,
 } from '../../plot-engine/core/index.js';
-import { markAppended } from '../../plot-engine/core/appendedRows.js';
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
 import { BrushSelection } from '../core/brushSelection.js';
 import {
@@ -1459,8 +1459,10 @@ export function createParallelEngine(
           const committedNow = committedBrushIntervals ?? brushIntervals;
           const nextRows = getActiveBrushes(committedNow, requestedBuffers).length === 0
             ? selected : activeRenderer.findBrushedRows?.(requestedBuffers, committedNow) ?? getMarkedRows(selectByBrushes(requestedBuffers, committedNow));
+          // New rows wait for the ones of this filter.
+          brushed = null;
           void activeRenderer.updateClientViewBuffers!(requestedBuffers, nextRows).then(() => {
-            if (disposed || optionsState.buffers !== requestedBuffers || renderer !== activeRenderer) return;
+            if (disposed || !continues(optionsState.buffers, requestedBuffers) || renderer !== activeRenderer) return;
             activeRenderer.updateTheme(optionsState.theme);
             hoverRenderer?.updateTheme(optionsState.theme);
             activeRenderer.updateLineOpacityScale(optionsState.lineOpacityScale);

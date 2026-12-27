@@ -1,13 +1,22 @@
+import type { ParallelBuffers } from '../core/buffers.js';
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
-import { evaluateParallelClientView } from '../core/clientView.js';
+import { evaluateParallelClientView, type ParallelClientViewBinding } from '../core/clientView.js';
 import { MarkedRows } from '../core/markedRows.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import { getParallelInternals } from './createParallelEngine.js';
+import { getParallelInternals, getParallelStreamTarget } from './createParallelEngine.js';
 import { registerParallelLink } from './linkAdapter.js';
 import type { ParallelFastPlotInstance, ParallelFastPlotOptions } from './types.js';
 
+const streamedRows = new WeakMap<ParallelClientViewBinding, (buffers: ParallelBuffers) => boolean>();
+
+/** @internal Shows the rows of `buffers`, which the view of a stream has already. Returns what the plot returns for new rows. */
+export function appendToParallelBinding(clientView: ParallelClientViewBinding, buffers: ParallelBuffers): boolean {
+  return streamedRows.get(clientView)!(buffers);
+}
+
 export function prepareParallelBinding(options: ParallelFastPlotOptions) {
-  const { buffers, clientView } = options;
+  const { clientView } = options;
+  let { buffers } = options;
   if (!clientView) return;
   let theme = options.theme;
   const evaluate = () => evaluateParallelClientView(
@@ -29,6 +38,11 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
     attach(plot: ParallelFastPlotInstance) {
       plot.use(() => validateBinding(clientView.view, () => buffers.recordCount, fields));
       const { getSelectedRows, update } = getParallelInternals(plot);
+      streamedRows.set(clientView, (added) => {
+        buffers = added;
+        evaluation = evaluate();
+        return getParallelStreamTarget(plot).append(evaluation.buffers, []);
+      });
       plot.on('brushpreview', () => { previewsBrushes = true; });
       plot.on('brushcommit', () => { previewsBrushes = false; });
       plot.on('brushcancel', () => { previewsBrushes = false; });

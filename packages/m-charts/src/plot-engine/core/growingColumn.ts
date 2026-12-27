@@ -51,6 +51,7 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
   readonly width: number;
   private copied = 0;
   private isExpected: boolean;
+  private last: T | null = null;
   private length = 0;
   private longer: Room<T> | null = null;
   private room: Room<T>;
@@ -93,7 +94,12 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
 
   /** The rows from `start` on, without a copy. */
   view(start = 0): T {
-    return this.room.values.subarray(start * this.width, this.length) as T;
+    const { last, length, room: { values } } = this;
+    if (start > 0) return values.subarray(start * this.width, length) as T;
+    if (last?.length === length) return last;
+    const next = values.subarray(0, length) as T;
+    if (last !== null) markAppended(next, last);
+    return this.last = next;
   }
 
   /** Numbers before `kept` no longer change. */

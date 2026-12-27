@@ -20,7 +20,7 @@ import {
 import { createScatterWebgpuPlot } from '../m-scatter-webgpu/engine/createScatterWebgpuPlot.js';
 import { createScatterGlWithStyles } from '../m-scatter/engine/createScatterPlot.js';
 import type { ScatterPlotInstance as ScatterInstance } from '../m-scatter/engine/index.js';
-import { mountPlot, validateRenderer, type RendererOptions } from './renderer.js';
+import { mountPlot, validateRenderer } from './renderer.js';
 
 type Stream<Instance, Adapter extends { streaming: unknown; update: unknown }> =
   Omit<Instance, 'update'> & Pick<Adapter, 'streaming' | 'update'>;
@@ -30,19 +30,12 @@ export type ScatterStreamingPlotOptions = PlotOptions<Omit<FastScatterWebgpuStre
 export type LineStreamingPlotOptions = PlotOptions<LineWebgpuStreamingPlotOptions>;
 export type MapStreamingPlotOptions = PlotOptions<MapWebgpuStreamingPlotOptions>;
 export type HistogramStreamingPlotOptions = PlotOptions<HistogramWebgpuStreamingPlotOptions>;
-export type ParallelStreamingPlotOptions = PlotOptions<Omit<ParallelWebgpuStreamingPlotOptions, 'clientView'>>;
+export type ParallelStreamingPlotOptions = PlotOptions<ParallelWebgpuStreamingPlotOptions>;
 export type ScatterStreamingPlotInstance = Stream<ScatterPlotInstance, FastScatterWebgpuStreamingPlotInstance>;
 export type LineStreamingPlotInstance = LineStream<LinePlotInstance>;
 export type MapStreamingPlotInstance = MapStream<MapPlotInstance>;
 export type HistogramStreamingPlotInstance = Stream<HistogramPlotInstance, HistogramWebgpuStreamingPlotInstance>;
 export type ParallelStreamingPlotInstance = Stream<ParallelPlotInstance, ParallelWebgpuStreamingPlotInstance>;
-
-function checkStream(options: RendererOptions) {
-  validateRenderer(options.renderer);
-  if ('clientView' in options && options.clientView !== undefined) {
-    throw new TypeError('clientView requires a resident dataset. A stream owns its growing source.');
-  }
-}
 
 export async function createScatterStreamingPlot(
   host: HTMLElement, options: ScatterStreamingPlotOptions,
@@ -90,7 +83,7 @@ export async function createHistogramStreamingPlot(
 export async function createParallelStreamingPlot(
   host: HTMLElement, options: ParallelStreamingPlotOptions,
 ): Promise<ParallelStreamingPlotInstance> {
-  checkStream(options);
+  validateRenderer(options.renderer);
   const { renderer, ...stream } = options;
   return mountParallelStream(host, stream, (element, settings) =>
     createParallelPlot(element, { ...settings, renderer, signal: options.signal }));
@@ -108,10 +101,12 @@ export type {
 export type {
   HistogramWebgpuStreamSource as HistogramStreamSource, HistogramWebgpuStreamBatch as HistogramStreamBatch,
   HistogramWebgpuStreamProgress as HistogramStreamProgress, HistogramWebgpuStreamingController as HistogramStreamingController,
+  HistogramStreamClientView,
 } from '../m-histogram-webgpu/adapters/streaming.js';
 export type {
   ParallelWebgpuStreamSource as ParallelStreamSource, ParallelWebgpuStreamBatch as ParallelStreamBatch,
   ParallelWebgpuStreamProgress as ParallelStreamProgress, ParallelWebgpuStreamingController as ParallelStreamingController,
+  ParallelStreamClientView,
 } from '../m-parallel-webgpu/adapters/streaming.js';
 export type {
   LineStreamBatch, LineStreamingController, LineStreamProgress, LineStreamSource,
@@ -119,3 +114,6 @@ export type {
 export type {
   MapStreamBatch, MapStreamingController, MapStreamProgress, MapStreamSource,
 } from '../m-map-webgpu/adapters/streaming.js';
+export type {
+  XyStreamClientView as LineStreamClientView, XyStreamClientView as MapStreamClientView, XyStreamClientView as ScatterStreamClientView,
+} from '../xy-plot/engine/streamView.js';

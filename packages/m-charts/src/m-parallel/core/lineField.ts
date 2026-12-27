@@ -454,7 +454,7 @@ export class ParallelLineField<T extends LineTable, I> {
         if (needed === null) continue;
         const request = { a: needed.a, axisA: a.name, axisB: b.name, b: needed.b, layer, motion: needed.motion };
         const create = (kind: Task<T, I>['kind'], share?: number): Task<T, I> => ({
-          a: a.range, axes: [a.name, b.name], b: b.range, grid: this.grid, isShort: layer.series !== undefined || this.countsSoon(request),
+          a: a.range, axes: [a.name, b.name], b: b.range, grid: this.grid, isShort: layer.grows === true || this.countsSoon(request),
           kind, layer, slot, task: (kind === 'rest' ? this.takeEarlier(request) : null) ?? this.backend.count({ ...request, share }),
         });
         if (!needed.motion && this.findEarlier(request) >= 0) return create('rest');
