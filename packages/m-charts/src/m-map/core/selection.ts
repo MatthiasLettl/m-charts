@@ -124,17 +124,26 @@ function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionSha
 
 function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, isAlone: boolean): Generator<undefined, void> {
   const { table } = state.order;
+  const setArea = (touched: readonly number[], version: number) => {
+    if (version === state.order.version) state.order.setArea({ blocks: touched.filter((_, index) => index % 2 === 0), mask: rows });
+  };
   if (table !== null && state.ends === undefined && (!state.order.isReady || hasThreads([table.x, table.y]))) {
     yield* visitTable(state, table, test, rows);
-    if (isAlone && state.order.isReady) state.order.setArea({ blocks: (yield* findTouchedBlocks(state.order.getBlocks(), test)).filter((_, index) => index % 2 === 0), mask: rows });
+    const { isReady, version } = state.order;
+    if (isAlone && isReady) setArea(yield* findTouchedBlocks(state.order.getBlocks(), test), version);
     return;
   }
   for (state.order.start(); !state.order.isReady; state.order.advance()) yield;
   const { altitude, ends, order: { length, order, places, version } } = state;
   const points = new PointBatch(test.outline, rows, length);
   const touched = yield* findTouchedBlocks(state.order.getBlocks(ends), test);
-  for (let index = 0; index < touched.length; index += 2) {
+  for (let index = 0; index < touched.length || version !== state.order.version; index += 2) {
     if (index % 32 === 30) yield;
+    // The rows of a stream found their places meanwhile, in the same arrays. Marked rows stay right.
+    if (version !== state.order.version) {
+      yield* visitMarks(state, test, rows, isAlone);
+      return;
+    }
     const block = touched[index]!;
     const isInside = touched[index + 1] === POLYGON_CELL_INSIDE;
     const end = Math.min(length, (block + 1) * BLOCK_ROWS);
@@ -148,7 +157,7 @@ function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, isAlone: 
     }
   }
   points.test();
-  if (isAlone && ends === undefined && version === state.order.version) state.order.setArea({ blocks: touched.filter((_, index) => index % 2 === 0), mask: rows });
+  if (isAlone && ends === undefined) setArea(touched, version);
 }
 
 /** Reads all rows from the columns. A grid over the shape tells for most of them on which side they are. */

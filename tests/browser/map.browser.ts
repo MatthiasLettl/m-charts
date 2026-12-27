@@ -448,6 +448,33 @@ export async function openLinked(renderer: ResolvedPlotRenderer) {
   return { area, matches, shown };
 }
 
+/** A track that crosses the view with every row, and first only shows the rows on one side. The filter goes while a selection looks for them. */
+export async function selectWhileFiltering(renderer: ResolvedPlotRenderer) {
+  const length = 1_000_000;
+  const columns = {
+    ids: [], series: new Uint8Array(length), x: Float64Array.from({ length }, (_, row) => row % 2 ? 5 : 3),
+    y: { lat: Float64Array.from({ length }, (_, row) => 53 + row / length * 2), side: Uint8Array.from({ length }, (_, row) => row % 2) },
+  };
+  const viewOf = createMapClientDataView({ columns });
+  viewOf.addFilter({ id: 'side', predicate: { field: 'side', op: 'eq', value: 0 } });
+  await open(renderer, { clientView: { view: viewOf }, columns, spec: { layers: [{ type: 'line', yKey: 'lat' }] } });
+  await settle(500);
+  const request = { bounds: { x: { max: 4.1, min: 3.9 }, y: { max: 55, min: 53 } } };
+  const before = plot.commands.selectRectangle(request)!.selectedCount;
+  const { now } = performance;
+  let time = now.call(performance);
+  // The selection stops after each step.
+  performance.now = () => time += 10;
+  const selected = plot.commands.selectRectangleAsync(request);
+  viewOf.removeFilter('side');
+  const during = (await selected)!.selectedCount;
+  performance.now = now;
+  await settle(500);
+  const after = plot.commands.selectRectangle(request)!.selectedCount;
+  close();
+  return { after, before, during };
+}
+
 export function close() {
   for (const other of others) other.dispose();
   others = [];
