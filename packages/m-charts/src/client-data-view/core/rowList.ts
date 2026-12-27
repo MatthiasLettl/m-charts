@@ -1,3 +1,4 @@
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { assertRowCount, assertRowMask, countRowMask, createRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from './rowMask.js';
 
 /** The rows of a mask that no longer changes. The list of them is only written when something reads it. */
@@ -92,7 +93,9 @@ export function addRowMask<T extends { readonly sourceIndices: Uint32Array }>(ev
 export function selectRowMask(mask: RowMask, rowCount: number): { readonly selectedSourceIndices: Uint32Array } {
   assertRowCount(rowCount);
   assertRowMask(mask, rowCount);
-  return defineRows({}, 'selectedSourceIndices', new RowList(mask.slice(), rowCount));
+  const copy = createSharedArray(Uint32Array, mask.length, rowCount);
+  copy.set(mask);
+  return defineRows({}, 'selectedSourceIndices', new RowList(copy, rowCount));
 }
 
 /** The rows of a selection event as a mask of their own. Unlike a look at `sourceIndices`, this lists no rows that the plot has as a mask. */

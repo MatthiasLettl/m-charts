@@ -1,5 +1,6 @@
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createRowPainter, KERNEL_ROWS, type KernelRamp, type RowKernel, type RowPaint } from '../../plot-engine/core/rowKernels.js';
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockReader, type BlockTest } from './columnScan.js';
 import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
@@ -105,7 +106,7 @@ function writePaints(
     .map((steps) => createRowPainter({ base: 0, paints: steps }));
   if (painters.includes(null)) return null;
   const [assigned, bits] = painters.map((painter) => {
-    const words = new Uint32Array(rowCount);
+    const words = createSharedArray(Uint32Array, rowCount, rowCount);
     painter!.paint(0, rowCount, words);
     return words;
   }) as [Uint32Array<ArrayBuffer>, Uint32Array<ArrayBuffer>];

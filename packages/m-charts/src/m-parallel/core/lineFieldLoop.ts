@@ -4,7 +4,7 @@ import type { LinePicture } from './lineField.js';
 /** Time for counting before a picture at rest, so that small data is exact at once. */
 const FIRST_MS = 12;
 /** Longest wait for a picture that fits the view, before an older or partial one is shown. */
-const PATIENT_MS = 40;
+const PATIENT_MS = 20;
 /** Counting per task at rest and per frame while an axis moves. */
 const REST_MS = 8;
 const MOTION_MS = 4;
