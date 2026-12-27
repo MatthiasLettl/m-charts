@@ -125,24 +125,30 @@ const countDifferent = (page: Page, left: string, right: string) => page.evaluat
   return a!.reduce((count, value, index) => count + Number(Math.abs(value - b![index]!) > 16), 0);
 }, [left, right]);
 
+/** For `rest`, before the page opens. */
+const watchDraws = (page: Page) => page.addInitScript(() => {
+  const watch = (prototype: object, name: string) => {
+    const draw = Reflect.get(prototype, name) as (...values: unknown[]) => void;
+    Reflect.set(prototype, name, function (this: unknown, ...values: unknown[]) {
+      document.documentElement.dataset.drawnAt = String(performance.now());
+      draw.apply(this, values);
+    });
+  };
+  for (const name of ['drawArrays', 'drawArraysInstanced', 'drawElements']) watch(WebGL2RenderingContext.prototype, name);
+  if ('GPUQueue' in window) watch(GPUQueue.prototype, 'submit');
+});
+
+/** Waits until nothing was drawn for half a second. */
+const rest = (page: Page) => page.waitForFunction(() => performance.now() - Number(document.documentElement.dataset.drawnAt) > 500);
+
 test('lines without instances, as for a computer without a GPU, look the same', async ({ page }) => {
   test.skip(!hardware, 'Has no instances to compare with.');
   test.slow();
   await page.setViewportSize({ height: 900, width: 1440 });
-  await page.addInitScript(() => {
-    const prototype = WebGL2RenderingContext.prototype;
-    for (const name of ['drawArrays', 'drawArraysInstanced', 'drawElements'] as const) {
-      const draw = prototype[name] as (...values: number[]) => void;
-      prototype[name] = function (...values: number[]) {
-        document.documentElement.dataset.drawnAt = String(performance.now());
-        draw.apply(this, values);
-      };
-    }
-  });
-  const rest = () => page.waitForFunction(() => performance.now() - Number(document.documentElement.dataset.drawnAt) > 500);
+  await watchDraws(page);
   const takeLooks = async (query: string) => {
     await open(page, query);
-    await rest();
+    await rest(page);
     const all = await look(page);
     // The lines stay as they are for a moving pointer.
     await page.keyboard.down('Shift');
@@ -151,7 +157,7 @@ test('lines without instances, as for a computer without a GPU, look the same', 
     await expect.poll(async () => await look(page) === all, query).toBe(false);
     await page.mouse.move(2, 2);
     await page.keyboard.up('Shift');
-    await rest();
+    await rest(page);
     const looks = [all, await look(page)];
     if (!query.includes('turbines')) return looks;
     // Zooming moves an older image until the exact one is there. The wheel alone changes the width of the lines.
@@ -165,7 +171,7 @@ test('lines without instances, as for a computer without a GPU, look the same', 
       }
       if (isZoom) await page.keyboard.up('Control');
       await page.mouse.move(2, 2);
-      await rest();
+      await rest(page);
       looks.push(await look(page));
     }
     return looks;
@@ -219,9 +225,10 @@ for (const renderer of RENDERERS) {
   test(`${renderer} keeps the lines behind a moving pointer`, async ({ page }) => {
     test.slow();
     await page.setViewportSize({ height: 900, width: 1440 });
+    await watchDraws(page);
     await open(page, `renderer=${renderer}&turbines=50`);
     // The image of many lines follows.
-    await page.waitForTimeout(1500);
+    await rest(page);
     const all = await look(page);
     await page.keyboard.down('Shift');
     // The first move draws the lines again, and the next ones only a picture of them.

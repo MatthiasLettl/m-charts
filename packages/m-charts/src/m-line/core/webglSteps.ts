@@ -124,11 +124,10 @@ export class WebglSteps {
     this.clean();
     const { drawn } = this;
     const startedAt = performance.now();
-    const stepMs = isMoving ? MOVING_STEP_MS : RESTING_STEP_MS;
     if (!this.isWorking) {
       this.endWork();
       this.waitingSince = startedAt;
-    } else if (isAll || countSegments(frame.draws) * this.segmentMs < stepMs) {
+    } else if (isAll || countSegments(frame.draws) * this.segmentMs < RESTING_STEP_MS) {
       return this.drawLines(frame);
     } else {
       const { work } = this;
@@ -137,7 +136,7 @@ export class WebglSteps {
         (hasSameContents(frame.views, work.frame.views) || startedAt - this.waitingSince < MAX_WAIT_MS)) this.endWork();
       // At rest, the lines that are still missing come soon.
       if (this.work === null && (isMoving || !isCoarse || this.shown === null)) bytes += this.start(frame);
-      const deadline = startedAt + stepMs;
+      const deadline = startedAt + (isMoving ? MOVING_STEP_MS : RESTING_STEP_MS);
       while (this.work !== null && performance.now() < deadline) this.takeStep(this.work, deadline);
     }
     if (isAll || drawn === null || drawn.picture !== this.shown || drawn.frame.hoverDraws !== frame.hoverDraws || drawn.frame.background !== frame.background ||
@@ -204,7 +203,7 @@ export class WebglSteps {
     return bytes;
   }
 
-  /** Few lines need no steps. */
+  /** Few lines need no steps, which cost more than a short picture. */
   private drawLines(frame: DrawnFrame): number {
     const { gl } = this;
     const startedAt = performance.now();

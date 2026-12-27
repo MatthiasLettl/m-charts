@@ -1,6 +1,7 @@
 import { extendWithRows } from '../../client-data-view/core/rowList.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import type { XyControllerOptions, XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
+import { POINTS_PER_COLUMN } from './linePicture.js';
 import { resolveLineSpec } from './spec.js';
 import { DEFAULT_LINE_THEME, LineScene, type LineFrame, type LineSceneOptions } from './lineScene.js';
 import type {
@@ -19,6 +20,8 @@ const RESTING_BUDGET_MS = 14;
 /** A GPU that takes longer for a frame of a gesture gets fewer of the lines behind the others. */
 const SLOW_FRAME_MS = 24;
 const MIN_DRAW_SHARE = 0.05;
+/** Leaving out more saves next to nothing, but would cut off the lines of a chart that only has a few. */
+const MIN_DRAWN_LINES = 8;
 /** How often to ask whether the GPU is done with a frame of a gesture. */
 const GPU_CHECK_MS = 4;
 /** Without anything to show, more lines at once are better than more frames. */
@@ -82,6 +85,8 @@ export abstract class LineRenderer implements XyRendererLike {
   protected readonly canvas: HTMLCanvasElement;
   protected isDisposed = false;
   protected theme: Required<LineTheme>;
+  /** Of the last frame, with those that it left out. */
+  private allPoints = 0;
   private animationFrame = 0;
   private appendedAt = -Infinity;
   private drawShare = 1;
@@ -303,10 +308,11 @@ export abstract class LineRenderer implements XyRendererLike {
   private setDrawShare(frameAt: number, isGpuBehind: boolean): void {
     const frameMs = frameAt - this.drawnAt;
     const { drawShare, gpuMs = 0 } = this;
+    const minShare = Math.min(drawShare, Math.max(MIN_DRAW_SHARE, MIN_DRAWN_LINES * POINTS_PER_COLUMN * this.widthPx / this.allPoints));
     this.gpuMs = undefined;
     if (!this.isGesture || this.steps !== null) this.drawShare = 1;
-    else if (gpuMs > SLOW_FRAME_MS) this.drawShare = Math.max(MIN_DRAW_SHARE, drawShare * Math.max(0.3, SLOW_FRAME_MS * 0.75 / gpuMs));
-    else if (isGpuBehind && frameMs > SLOW_FRAME_MS) this.drawShare = Math.max(MIN_DRAW_SHARE, drawShare * 0.8);
+    else if (gpuMs > SLOW_FRAME_MS) this.drawShare = Math.max(minShare, drawShare * Math.max(0.3, SLOW_FRAME_MS * 0.75 / gpuMs));
+    else if (isGpuBehind && frameMs > SLOW_FRAME_MS) this.drawShare = Math.max(minShare, drawShare * 0.8);
     else if (!isGpuBehind && frameMs < SLOW_FRAME_MS * 0.75) this.drawShare = Math.min(1, drawShare * 1.02);
     // Frames from before still take as long as they did.
     if (this.drawShare < drawShare) this.sharedAt = performance.now();
@@ -343,6 +349,7 @@ export abstract class LineRenderer implements XyRendererLike {
     this.pendingSince.push(performance.now());
     if (this.isGesture) this.watchGpu();
     this.lastFrame = drawn;
+    this.allPoints = this.scene.pointCount / this.drawShare;
     this.needsDraw = false;
     this.finishedAt = performance.now();
     this.drawMs = this.finishedAt - startedAt;
