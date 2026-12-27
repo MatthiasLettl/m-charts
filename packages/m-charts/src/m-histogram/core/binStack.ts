@@ -26,16 +26,6 @@ export class BinStack {
     this.length = groups.length / GROUP_WORDS;
   }
 
-  private readonly getSample = once((): readonly Pick<HistogramColorStackSegment, 'color' | 'count'>[] => {
-    if (this.length <= MAX_SAMPLED_COLORS) return this.segments;
-    const count = this.rowCount / MAX_SAMPLED_COLORS;
-    let index = 0;
-    return Array.from({ length: MAX_SAMPLED_COLORS }, (_, step) => {
-      index = this.find((step + 0.5) * count, index);
-      return { color: this.getColor(index), count };
-    });
-  });
-
   /** Colors stack in the order of their first value. */
   static fromCounts(colors: ReadonlyMap<number, ColorCount>): BinStack {
     const sorted = [...colors].sort(([, left], [, right]) => left.value - right.value || left.row - right.row);
@@ -54,15 +44,29 @@ export class BinStack {
   /** What the bar probably looks like with another number of rows. */
   resize(rowCount: number): BinStack {
     if (rowCount === this.rowCount || this.length === 0) return this;
-    const { sample } = this;
     const share = rowCount / this.rowCount;
-    const groups = new Uint32Array(sample.length * GROUP_WORDS);
-    let end = 0;
-    sample.forEach(({ color, count }, index) => {
+    const groups = new Uint32Array(Math.min(MAX_SAMPLED_COLORS, this.length) * GROUP_WORDS);
+    let [end, index] = [0, 0];
+    this.visitSample((color, count) => {
       setCount(groups, index, color, end, count * share);
       end += count * share;
+      index += 1;
     });
     return new BinStack(groups);
+  }
+
+  /** All colors, or those at regular steps of the height if there are too many of them. */
+  visitSample(visit: (color: number, count: number) => void): void {
+    if (this.length <= MAX_SAMPLED_COLORS) {
+      for (let index = 0; index < this.length; index += 1) visit(this.getColor(index), this.getCount(index));
+      return;
+    }
+    const count = this.rowCount / MAX_SAMPLED_COLORS;
+    let index = 0;
+    for (let step = 0; step < MAX_SAMPLED_COLORS; step += 1) {
+      index = this.find((step + 0.5) * count, index);
+      visit(this.getColor(index), count);
+    }
   }
 
   /** Rows of all colors. */
@@ -77,11 +81,6 @@ export class BinStack {
 
   get segments(): readonly HistogramColorStackSegment[] {
     return this.getSegments();
-  }
-
-  /** The colors at regular steps of the height, if there are too many of them. */
-  get sample(): readonly Pick<HistogramColorStackSegment, 'color' | 'count'>[] {
-    return this.getSample();
   }
 
   getColor(index: number): number {
@@ -99,7 +98,11 @@ export class BinStack {
 
   /** The first color from `first` on that goes past this number of rows, or `length`. */
   find(position: number, first = 0): number {
-    let [low, high] = [first, this.length];
+    let low = first;
+    // It is often one of the next ones.
+    let step = 1;
+    for (; low + step <= this.length && this.getEnd(low + step - 1) <= position; step *= 2) low += step;
+    let high = Math.min(this.length, low + step - 1);
     while (low < high) {
       const middle = (low + high) >>> 1;
       if (this.getEnd(middle) > position) high = middle;

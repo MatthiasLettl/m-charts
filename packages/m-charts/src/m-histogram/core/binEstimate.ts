@@ -29,11 +29,14 @@ export function estimateBins({ binCount, describe, visible }: NewBins, known: re
     let selectedCount = 0;
     let totalCount = 0;
     addShares(known, Math.max(descriptor.min, visible.min), Math.min(descriptor.max, visible.max), (bin, share) => {
-      for (const { color, count } of getBinStack(bin)?.sample ?? bin.stack) {
+      const addColor = (color: number, count: number) => {
         const known = colors.get(color);
         if (known === undefined) colors.set(color, { count: count * share, row: colors.size, value: 0 });
         else known.count += count * share;
-      }
+      };
+      const stack = getBinStack(bin);
+      if (stack) stack.visitSample(addColor);
+      else for (const { color, count } of bin.stack) addColor(color, count);
       selectedCount += (bin.selectedCount ?? 0) * share;
       totalCount += bin.totalCount * share;
     });
