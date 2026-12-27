@@ -1,8 +1,10 @@
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import type { XyOutOfRangeMarker } from '../../xy-plot/core/types.js';
 import type {
   FastScatterPlotSpec,
   FastScatterPointColumns,
+  FastScatterRange,
   FastScatterViewport,
 } from './types.js';
 import type { FastScatterPlotRect } from './transforms.js';
@@ -27,16 +29,26 @@ export interface FastScatterOutOfRangeResult {
   markerCount: number;
 }
 
+/** Rows outside of one side of a plot, by their place along it. */
+interface SideBins {
+  /** Rows that were read. */
+  readonly counts: Uint32Array;
+  /** The row that is closest to the side, and how far it is away. */
+  readonly distances: Float64Array;
+  readonly rows: Float64Array;
+}
+
 interface OverflowBin {
-  count: number;
-  distanceToBoundary: number;
-  positionCssPx: number;
-  sourceIndex: number;
+  readonly count: number;
+  readonly positionCssPx: number;
+  readonly sourceIndex: number;
 }
 
 const DEFAULT_MAX_MARKERS_PER_SIDE = 32;
 const DEFAULT_MIN_BIN_SIZE_CSS_PX = 24;
 const EDGE_INSET_CSS_PX = 6;
+/** Rows whose values are read together, as numbers of one type. */
+const BLOCK_ROWS = 4096;
 
 export function computeFastScatterOutOfRangeMarkers(
   input: FastScatterOutOfRangeInput,
@@ -58,130 +70,56 @@ export function computeFastScatterOutOfRangeMarkers(
     };
   }
 
+  const { columns, spec, viewport } = input;
   const rectByPlotId = new Map(input.plotRects.map((rect) => [rect.id, rect]));
+  const plots = spec.plots.flatMap(({ id, yKey }) => {
+    const [rect, values, yRange] = [rectByPlotId.get(id), columns.y[yKey], viewport.yByPlot[id]];
+    if (rect === undefined || values === undefined || yRange === undefined) return [];
+    const [xBinCount, yBinCount] = [createBinCount(rect.widthCssPx, minBinSizeCssPx), createBinCount(rect.heightCssPx, minBinSizeCssPx)];
+    return [{
+      bottom: createSideBins(xBinCount), id, left: createSideBins(yBinCount), rect, right: createSideBins(yBinCount),
+      rowCount: Math.min(columns.x.length, values.length), top: createSideBins(xBinCount), values, yRange,
+    }];
+  });
+  const [xBlock, yBlock] = [new Float64Array(BLOCK_ROWS), new Float64Array(BLOCK_ROWS)];
+  const rowCount = plots.reduce((count, plot) => Math.max(count, plot.rowCount), 0);
+  for (let start = 0; start < rowCount; start += BLOCK_ROWS * sampleStride) {
+    readBlock(columns.x, start, sampleStride, xBlock);
+    for (const plot of plots) {
+      const count = Math.min(BLOCK_ROWS, Math.ceil((plot.rowCount - start) / sampleStride));
+      if (count <= 0) continue;
+      readBlock(plot.values, start, sampleStride, yBlock);
+      countOutside(plot, viewport.x, xBlock, yBlock, count, start, sampleStride, columns.activeMask);
+    }
+  }
+
   const markers: FastScatterOutOfRangeMarker[] = [];
   let candidateCount = 0;
-
-  for (const plot of input.spec.plots) {
-    const rect = rectByPlotId.get(plot.id);
-    const yValues = input.columns.y[plot.yKey];
-    const yRange = input.viewport.yByPlot[plot.id];
-
-    if (rect === undefined || yValues === undefined || yRange === undefined) {
-      continue;
-    }
-
-    const xRange = input.viewport.x;
-    const xBinCount = createBinCount(rect.widthCssPx, minBinSizeCssPx);
-    const yBinCount = createBinCount(rect.heightCssPx, minBinSizeCssPx);
-    const topBins = new Array<OverflowBin | undefined>(xBinCount);
-    const bottomBins = new Array<OverflowBin | undefined>(xBinCount);
-    const leftBins = new Array<OverflowBin | undefined>(yBinCount);
-    const rightBins = new Array<OverflowBin | undefined>(yBinCount);
-    const pointCount = Math.min(input.columns.x.length, yValues.length);
-
-    for (let pointIndex = 0; pointIndex < pointCount; pointIndex += sampleStride) {
-      if (!clientRowIsActive(input.columns.activeMask, pointIndex)) continue;
-      const x = input.columns.x[pointIndex];
-      const y = yValues[pointIndex];
-
-      if (!Number.isFinite(x) || !Number.isFinite(y)) {
-        continue;
+  for (const { bottom, id: plotId, left, rect, right, top } of plots) {
+    const { heightCssPx, widthCssPx, xCssPx, yCssPx } = rect;
+    const add = (
+      side: FastScatterOutOfRangeMarker['side'], bins: SideBins, startCssPx: number, sizeCssPx: number,
+      place: (positionCssPx: number) => Pick<FastScatterOutOfRangeMarker, 'xCssPx' | 'yCssPx'>,
+    ) => {
+      const axis = side === 'top' || side === 'bottom' ? 'y' : 'x';
+      const occupied: OverflowBin[] = [];
+      bins.counts.forEach((count, index) => {
+        if (count === 0) return;
+        const row = bins.rows[index]!;
+        occupied.push({
+          count: count * sampleStride, positionCssPx: startCssPx + ((index + 0.5) / bins.counts.length) * sizeCssPx,
+          sourceIndex: columns.sourceIndex?.[row] ?? row,
+        });
+      });
+      candidateCount += occupied.reduce((sum, { count }) => sum + count, 0);
+      for (const { count, positionCssPx, sourceIndex } of keepLargest(occupied, maxMarkersPerSide)) {
+        markers.push({ axis, count, plotId, side, sourceIndex, ...place(positionCssPx) });
       }
-
-      const sourceIndex = input.columns.sourceIndex?.[pointIndex] ?? pointIndex;
-      const xVisible = x >= xRange.min && x <= xRange.max;
-      const yVisible = y >= yRange.min && y <= yRange.max;
-
-      if (xVisible && y > yRange.max) {
-        candidateCount += sampleStride;
-        const xCssPx = axisToPixel(x, xRange, rect.xCssPx, rect.xCssPx + rect.widthCssPx);
-        const binIndex = cssPxToBinIndex(xCssPx, rect.xCssPx, rect.widthCssPx, xBinCount);
-        addOverflowBin({
-          bins: topBins,
-          binIndex,
-          distanceToBoundary: y - yRange.max,
-          positionCssPx: binCenterCssPx(topBins, binIndex, rect.xCssPx, rect.widthCssPx),
-          sourceIndex,
-          weight: sampleStride,
-        });
-      } else if (xVisible && y < yRange.min) {
-        candidateCount += sampleStride;
-        const xCssPx = axisToPixel(x, xRange, rect.xCssPx, rect.xCssPx + rect.widthCssPx);
-        const binIndex = cssPxToBinIndex(xCssPx, rect.xCssPx, rect.widthCssPx, xBinCount);
-        addOverflowBin({
-          bins: bottomBins,
-          binIndex,
-          distanceToBoundary: yRange.min - y,
-          positionCssPx: binCenterCssPx(bottomBins, binIndex, rect.xCssPx, rect.widthCssPx),
-          sourceIndex,
-          weight: sampleStride,
-        });
-      }
-
-      if (yVisible && x < xRange.min) {
-        candidateCount += sampleStride;
-        const yCssPx = axisToPixel(y, yRange, rect.yCssPx + rect.heightCssPx, rect.yCssPx);
-        const binIndex = cssPxToBinIndex(yCssPx, rect.yCssPx, rect.heightCssPx, yBinCount);
-        addOverflowBin({
-          bins: leftBins,
-          binIndex,
-          distanceToBoundary: xRange.min - x,
-          positionCssPx: binCenterCssPx(leftBins, binIndex, rect.yCssPx, rect.heightCssPx),
-          sourceIndex,
-          weight: sampleStride,
-        });
-      } else if (yVisible && x > xRange.max) {
-        candidateCount += sampleStride;
-        const yCssPx = axisToPixel(y, yRange, rect.yCssPx + rect.heightCssPx, rect.yCssPx);
-        const binIndex = cssPxToBinIndex(yCssPx, rect.yCssPx, rect.heightCssPx, yBinCount);
-        addOverflowBin({
-          bins: rightBins,
-          binIndex,
-          distanceToBoundary: x - xRange.max,
-          positionCssPx: binCenterCssPx(rightBins, binIndex, rect.yCssPx, rect.heightCssPx),
-          sourceIndex,
-          weight: sampleStride,
-        });
-      }
-    }
-
-    appendMarkers(markers, topBins, maxMarkersPerSide, (bin) => ({
-      axis: 'y',
-      count: bin.count,
-      plotId: plot.id,
-      side: 'top',
-      sourceIndex: bin.sourceIndex,
-      xCssPx: bin.positionCssPx,
-      yCssPx: rect.yCssPx + EDGE_INSET_CSS_PX,
-    }));
-    appendMarkers(markers, bottomBins, maxMarkersPerSide, (bin) => ({
-      axis: 'y',
-      count: bin.count,
-      plotId: plot.id,
-      side: 'bottom',
-      sourceIndex: bin.sourceIndex,
-      xCssPx: bin.positionCssPx,
-      yCssPx: rect.yCssPx + rect.heightCssPx - EDGE_INSET_CSS_PX,
-    }));
-    appendMarkers(markers, leftBins, maxMarkersPerSide, (bin) => ({
-      axis: 'x',
-      count: bin.count,
-      plotId: plot.id,
-      side: 'left',
-      sourceIndex: bin.sourceIndex,
-      xCssPx: rect.xCssPx + EDGE_INSET_CSS_PX,
-      yCssPx: bin.positionCssPx,
-    }));
-    appendMarkers(markers, rightBins, maxMarkersPerSide, (bin) => ({
-      axis: 'x',
-      count: bin.count,
-      plotId: plot.id,
-      side: 'right',
-      sourceIndex: bin.sourceIndex,
-      xCssPx: rect.xCssPx + rect.widthCssPx - EDGE_INSET_CSS_PX,
-      yCssPx: bin.positionCssPx,
-    }));
+    };
+    add('top', top, xCssPx, widthCssPx, (x) => ({ xCssPx: x, yCssPx: yCssPx + EDGE_INSET_CSS_PX }));
+    add('bottom', bottom, xCssPx, widthCssPx, (x) => ({ xCssPx: x, yCssPx: yCssPx + heightCssPx - EDGE_INSET_CSS_PX }));
+    add('left', left, yCssPx, heightCssPx, (y) => ({ xCssPx: xCssPx + EDGE_INSET_CSS_PX, yCssPx: y }));
+    add('right', right, yCssPx, heightCssPx, (y) => ({ xCssPx: xCssPx + widthCssPx - EDGE_INSET_CSS_PX, yCssPx: y }));
   }
 
   return {
@@ -190,6 +128,66 @@ export function computeFastScatterOutOfRangeMarkers(
     markerCount: markers.length,
     markers,
   };
+}
+
+const createSideBins = (binCount: number): SideBins => ({
+  counts: new Uint32Array(binCount), distances: new Float64Array(binCount).fill(NaN), rows: new Float64Array(binCount),
+});
+
+function readBlock(values: ArrayLike<number>, start: number, step: number, block: Float64Array): void {
+  if (step === 1 && ArrayBuffer.isView(values)) {
+    block.set((values as Float64Array).subarray(start, start + block.length));
+    return;
+  }
+  const count = Math.min(block.length, Math.ceil((values.length - start) / step));
+  for (let index = 0; index < count; index += 1) block[index] = values[start + index * step]!;
+}
+
+const isNumber = (value: number) => value - value === 0;
+
+interface PlotSides {
+  readonly bottom: SideBins;
+  readonly left: SideBins;
+  readonly rect: FastScatterPlotRect;
+  readonly right: SideBins;
+  readonly top: SideBins;
+  readonly yRange: FastScatterRange;
+}
+
+/** A loop over numbers of one type that creates no objects, as it can see a million rows after a gesture. */
+function countOutside(
+  { bottom, left, rect, right, top, yRange }: PlotSides, xRange: FastScatterRange, xValues: Float64Array, yValues: Float64Array,
+  count: number, start: number, step: number, mask: RowMask | undefined,
+): void {
+  const { heightCssPx, widthCssPx, xCssPx, yCssPx } = rect;
+  const [xMin, xMax, yMin, yMax] = [xRange.min, xRange.max, yRange.min, yRange.max];
+  const addAlongX = (side: SideBins, x: number, distance: number, row: number) =>
+    addRow(side, cssPxToBinIndex(axisToPixel(x, xRange, xCssPx, xCssPx + widthCssPx), xCssPx, widthCssPx, side.counts.length), distance, row);
+  const addAlongY = (side: SideBins, y: number, distance: number, row: number) =>
+    addRow(side, cssPxToBinIndex(axisToPixel(y, yRange, yCssPx + heightCssPx, yCssPx), yCssPx, heightCssPx, side.counts.length), distance, row);
+  for (let index = 0; index < count; index += 1) {
+    const x = xValues[index]!;
+    const y = yValues[index]!;
+    const isInX = x >= xMin && x <= xMax;
+    const isInY = y >= yMin && y <= yMax;
+    if (isInX === isInY || !isNumber(x) || !isNumber(y)) continue;
+    const row = start + index * step;
+    if (!clientRowIsActive(mask, row)) continue;
+    if (isInX) {
+      if (y > yMax) addAlongX(top, x, y - yMax, row);
+      else if (y < yMin) addAlongX(bottom, x, yMin - y, row);
+    } else if (x < xMin) addAlongY(left, y, xMin - x, row);
+    else if (x > xMax) addAlongY(right, y, x - xMax, row);
+  }
+}
+
+function addRow({ counts, distances, rows }: SideBins, bin: number, distance: number, row: number): void {
+  counts[bin]! += 1;
+  // Nothing is closer than a number that is not there yet.
+  if (!(distance >= distances[bin]!)) {
+    distances[bin] = distance;
+    rows[bin] = row;
+  }
 }
 
 function createBinCount(sizeCssPx: number, minBinSizeCssPx: number): number {
@@ -206,64 +204,9 @@ function cssPxToBinIndex(
   return Math.min(binCount - 1, Math.max(0, Math.floor(normalized * binCount)));
 }
 
-function binCenterCssPx(
-  bins: readonly (OverflowBin | undefined)[],
-  binIndex: number,
-  minCssPx: number,
-  sizeCssPx: number,
-): number {
-  return minCssPx + ((binIndex + 0.5) / bins.length) * sizeCssPx;
-}
-
-function addOverflowBin({
-  bins,
-  binIndex,
-  distanceToBoundary,
-  positionCssPx,
-  sourceIndex,
-  weight = 1,
-}: {
-  bins: Array<OverflowBin | undefined>;
-  binIndex: number;
-  distanceToBoundary: number;
-  positionCssPx: number;
-  sourceIndex: number;
-  weight?: number;
-}): void {
-  const bin = bins[binIndex];
-
-  if (bin === undefined) {
-    bins[binIndex] = {
-      count: weight,
-      distanceToBoundary,
-      positionCssPx,
-      sourceIndex,
-    };
-    return;
-  }
-
-  bin.count += weight;
-  if (distanceToBoundary < bin.distanceToBoundary) {
-    bin.distanceToBoundary = distanceToBoundary;
-    bin.sourceIndex = sourceIndex;
-  }
-}
-
-function appendMarkers(
-  markers: FastScatterOutOfRangeMarker[],
-  bins: readonly (OverflowBin | undefined)[],
-  maxMarkersPerSide: number,
-  createMarker: (bin: OverflowBin) => FastScatterOutOfRangeMarker,
-): void {
-  const occupiedBins = bins.filter((bin): bin is OverflowBin => bin !== undefined);
-  const cappedBins =
-    occupiedBins.length <= maxMarkersPerSide
-      ? occupiedBins
-      : [...occupiedBins]
-          .sort((a, b) => b.count - a.count || a.positionCssPx - b.positionCssPx)
-          .slice(0, maxMarkersPerSide);
-
-  for (const bin of [...cappedBins].sort((a, b) => a.positionCssPx - b.positionCssPx)) {
-    markers.push(createMarker(bin));
-  }
+/** The bins with the most rows, by their place. */
+function keepLargest(bins: readonly OverflowBin[], count: number): readonly OverflowBin[] {
+  if (bins.length <= count) return bins;
+  return [...bins].sort((left, right) => right.count - left.count || left.positionCssPx - right.positionCssPx).slice(0, count)
+    .sort((left, right) => left.positionCssPx - right.positionCssPx);
 }
