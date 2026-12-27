@@ -1,6 +1,7 @@
 export {
   invalidateXOrder as invalidateScatterXOrder,
   checkXOrder as checkScatterXOrder,
+  isLongerXSorted as isLongerScatterXSorted,
   isXSorted as isScatterXSorted,
   isSortedXRange,
   withXOrder as withScatterXOrder,

@@ -15,6 +15,7 @@ import {
   type FastScatterViewport,
 } from '../../packages/m-charts/src/m-scatter/core/index.ts';
 import { lookupFastScatterAggregateHit } from '../../packages/m-charts/src/m-scatter/core/hoverLookup.ts';
+import { invalidateScatterXOrder, isScatterXSorted } from '../../packages/m-charts/src/m-scatter/core/xOrder.ts';
 
 const spec: FastScatterPlotSpec = {
   xLabel: 'x',
@@ -566,6 +567,16 @@ assert.equal(
     indexedParityColumns.x.length * 1.2,
   true,
 );
+
+// Values that change while the index looks at the old ones are checked again.
+{
+  const x = Float64Array.from({ length: 1_000 }, (_, row) => row);
+  const index = createFastScatterCompactHoverIndex({ x, y: { a: x } }, { yieldInterval: 500 });
+  x[0] = 10;
+  invalidateScatterXOrder(x);
+  await index;
+  assert.equal(isScatterXSorted(x), false);
+}
 
 const categoricalY = new Uint8Array([0, 1, 0, 1, 1, 0]);
 const categoricalCompactIndex = await createFastScatterCompactHoverIndex({

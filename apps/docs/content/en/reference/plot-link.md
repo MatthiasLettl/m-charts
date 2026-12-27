@@ -34,3 +34,5 @@ Options of `setSelection`:
 | `createRowMask(rows, rowCount)` | One bit per row |
 | `countRowMask(mask)` | How many rows are marked |
 | `rowMaskToIndices(mask)` | Their row numbers |
+| `selectRowMask(mask, rowCount)` | The rows as an option for `plot.update` of any chart |
+| `getSelectedRowMask(event, rowCount)` | The rows of a `selectionchange` event of any chart |

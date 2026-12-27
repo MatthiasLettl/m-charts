@@ -1,7 +1,7 @@
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { mixBits } from '../../plot-engine/core/mixBits.js';
-import { countLinesAside, createRowRunner, MIN_KERNEL_ROWS, type LineCounter, type LineCounting } from '../../plot-engine/core/rowKernels.js';
-import { isShared, type TableCount } from '../../plot-engine/core/rowKernelThreads.js';
+import { countLinesAside, countsLinesOnThreads, createRowRunner, MIN_KERNEL_ROWS, type LineCounter, type LineCounting } from '../../plot-engine/core/rowKernels.js';
+import type { TableCount } from '../../plot-engine/core/rowKernelThreads.js';
 import type { ParallelBrushIntervals, ParallelBuffers } from './buffers.js';
 import { isNumericColumn } from './columnRange.js';
 import { createRowMask, getRowMaskCount, getRowMaskIndices, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
@@ -27,9 +27,10 @@ import { getPaintedRows, getStoredColors, openColorStore, paintListedRows, type 
 
 /** Rows between two looks at the clock, about a fifth of a millisecond. */
 const ROWS_PER_STEP = 65_536;
-/** The same for kernels, about a millisecond, and for kernels on all cores. */
+/** The same for kernels, one or two milliseconds. All cores together take larger steps while they are free. */
 const KERNEL_STEP = 2 ** 20;
-const SHARED_STEP = 2 ** 23;
+const MAX_KERNEL_STEP = 2 ** 23;
+const QUICK_STEP_MS = 2;
 const CELLS_PER_STEP = 262_144;
 
 /** Kernels count about this many rows, for estimates, and colored ones take longer. */
@@ -41,6 +42,12 @@ const SAMPLE_RUN = 4096;
 /** About how long the page takes to count all lines of a layer between two axes. */
 export function cpuCountMs({ buffers: { recordCount }, styled }: LineRows): number {
   return recordCount / (styled ? COLORED_ROWS_PER_MS : CPU_ROWS_PER_MS);
+}
+
+/** Whether all cores count the lines of all rows. */
+export function countsOnThreads(request: LineCountRequest): boolean {
+  const lines = createKernelLines(request, undefined, 0);
+  return lines !== null && countsLinesOnThreads(lines, request.layer.buffers.recordCount);
 }
 
 /** Rows a layer draws: all active ones, or a list without duplicates. */
@@ -199,7 +206,7 @@ export class CpuLineCount {
     const rows = listedRows(layer);
     const lines = rows === undefined && this.counter ? createKernelLines(request, mask, this.colorShift) : null;
     this.countRows = lines && this.counter!.prepare(lines);
-    if (this.countRows !== null) this.step = isShared(lines!.a.values) ? SHARED_STEP : KERNEL_STEP;
+    if (this.countRows !== null) this.step = KERNEL_STEP;
     return (this.sample ?? [{ total: lineRowTotal(layer) }]).map((run) => ({ ...run, ...(mask ? { mask } : {}), ...(rows ? { rows } : {}), table }));
   }
 
@@ -208,7 +215,9 @@ export class CpuLineCount {
     const from = this.nextRow;
     const to = this.nextRow = Math.min(total, from + this.step);
     if (this.countRows !== null) {
+      const started = performance.now();
       this.countRows(from, to);
+      this.step = performance.now() - started < QUICK_STEP_MS ? Math.min(MAX_KERNEL_STEP, this.step * 2) : KERNEL_STEP;
       return;
     }
     const columnA = buffers.rawValuesByAxis[axisA];
@@ -248,6 +257,8 @@ export class CpuLineCount {
 export interface AsideCounts {
   /** Settles as soon as one more request is ready. */
   readonly news: Promise<void> | null;
+  /** The requests that are open, and those that are ready. */
+  readonly known: readonly LineCountRequest[];
   readonly open: ReadonlySet<LineCountRequest>;
   readonly ready: LineCountRequest | null;
 }
@@ -282,6 +293,7 @@ export class AsideLineCounts {
     }
     const open = new Set(requests.filter((request) => find(request)?.count.state === 'running'));
     return {
+      known: this.running.filter(({ count }) => count.state !== 'failed').map(({ request }) => request),
       news: open.size === 0 ? null : Promise.race(this.running.filter(({ count }) => count.state === 'running').map(({ count }) => count.settled)),
       open, ready: requests.find((request) => find(request)?.count.state === 'done') ?? null,
     };

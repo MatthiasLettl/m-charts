@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   calculateLineDomain, createDefaultLineAxes, createDefaultLineBindings, createDefaultLineViewport, createLineClientDataView,
-  createLinePlot, createLineStreamingPlot, stepLineWidthScale,
-  type ClientDataField, type LineColumns, type LinePlotInstance, type LinePlotSpec, type LineViewport, type StreamingViewportController,
+  createLinePlot, createLineStreamingPlot, getSelectedRowMask, stepLineWidthScale,
+  type ClientDataField, type LineColumns, type LinePlotInstance, type LinePlotSpec, type LineViewport, type RowMask, type StreamingViewportController,
 } from '@matthiaslettl/m-charts';
 
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
@@ -24,6 +24,7 @@ import { parseStreamKind } from '../state/demoRouteMeta.ts';
 import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
 import { createLastFrame } from '../state/lastFrame.ts';
 import { noteDrawing } from '../state/liveNumbers.ts';
+import { getFirstRows, listRows } from '../state/selectedRows.ts';
 import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { getLineTheme } from '../theme/plotTheme.ts';
@@ -40,10 +41,8 @@ type StreamKind = ReturnType<typeof parseStreamKind>;
 type LineZoom = ReturnType<typeof trackZoom<LineViewport>>;
 
 const MAX_EXPORT_ROWS = 5000;
-const NO_ROWS = new Uint32Array();
 /** Between the drags of a zoom, so that the address does not change with every frame. */
 const URL_DELAY_MS = 250;
-const LIST_DELAY_MS = 250;
 
 const SHORTCUT_GROUPS = [
   {
@@ -153,7 +152,7 @@ export function MLinePlotRoute() {
   const [look, setLook] = useState(() => readLook(searchParams));
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [focus, setFocus] = useState(() => searchParams.get('subplot'));
-  const [selected, setSelected] = useState<Uint32Array>(NO_ROWS);
+  const [selected, setSelected] = useState<RowMask | null>(null);
   const [selectedCount, setSelectedCount] = useState(0);
   const [isZoomed, setIsZoomed] = useState(false);
   /** The small preview below the charts does not know the formulas of the page. */
@@ -206,13 +205,12 @@ export function MLinePlotRoute() {
     const { signal } = creation;
     let plot: LinePlotInstance | null = null;
     let urlTimer = 0;
-    let listTimer = 0;
     const options = () => ({
       axisMode: 'xy' as const,
       focusedPlotId: latest.current.focus,
       mode: 'select' as const,
       renderer,
-      selectedSourceIndices: latest.current.selected,
+      selectedSourceIndices: listRows(latest.current.selected),
       signal,
       theme: latest.current.theme,
       ...toPlotLook(latest.current.look),
@@ -268,9 +266,7 @@ export function MLinePlotRoute() {
       created.on('viewportundorequest', () => zoomRef.current?.undo());
       created.on('selectionchange', (event) => {
         setSelectedCount(event.selectedCount);
-        // The list of the rows takes as long as it is. So the frame with the selection comes first.
-        window.clearTimeout(listTimer);
-        if (!isLarge) listTimer = window.setTimeout(() => setSelected(event.sourceIndices), LIST_DELAY_MS);
+        if (!isLarge) setSelected(getSelectedRowMask(event, getColumns(created, columns)!.x.length));
       });
       created.on('linewidthadjustrequest', ({ delta, lineWidthScale }) => {
         setLook((current) => ({ ...current, width: stepLineWidthScale(lineWidthScale, delta) }));
@@ -292,7 +288,6 @@ export function MLinePlotRoute() {
     return () => {
       creation.abort();
       window.clearTimeout(urlTimer);
-      window.clearTimeout(listTimer);
       zoomRef.current = null;
       plot?.dispose();
       setMounted(null);
@@ -353,7 +348,7 @@ export function MLinePlotRoute() {
   };
   const clearSelection = () => {
     plot?.commands.clearSelection();
-    setSelected(NO_ROWS);
+    setSelected(null);
     setSelectedCount(0);
     setCopied(null);
   };
@@ -368,15 +363,13 @@ export function MLinePlotRoute() {
   const legend = useMemo(() => createLegend(t, request, createSpec(t, request, legendThemeMode, new Set()), hidden), [hidden, legendThemeMode, request, t]);
   // The view of a stream fits its rows closely, which leaves no room on the chart.
   const legendRow = isServerStream ? null : streamKind !== null ? 'any' : turbines > 1 ? 'narrow' : null;
-  const getExportColumns = () => columns ?? (plot !== null && 'streaming' in plot
-    ? (plot as Awaited<ReturnType<typeof createLineStreamingPlot>>).streaming.getColumns() : undefined);
   const copyRows = async () => {
-    const source = getExportColumns();
-    if (source === undefined) return;
-    const text = createCsv(source, selected.subarray(0, MAX_EXPORT_ROWS));
+    const source = getColumns(plot, columns);
+    if (source === undefined || selected === null) return;
+    const text = createCsv(source, getFirstRows(selected, MAX_EXPORT_ROWS));
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(selected.length);
+      setCopied(selectedCount);
     } catch {
       setCopied('failed');
     }
@@ -528,7 +521,7 @@ export function MLinePlotRoute() {
               <dl className="selection-grid">
                 <div><dt>{t('Selected rows')}</dt><dd data-testid="line-selected-count">{selectedCount === 0 ? t('none') : t.number(selectedCount)}</dd></div>
               </dl>
-              {isLarge ? null : <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>}
+              {isLarge ? null : <button className="secondary-link" disabled={selectedCount === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>}
               <button className="secondary-link" disabled={selectedCount === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
               <p className="histogram-fast-export-status" role="status">
                 {copied === null ? '' : copied === 'failed' ? t('The browser did not allow copying.')
@@ -544,7 +537,8 @@ export function MLinePlotRoute() {
                   // Formulas can move the values out of sight.
                   if (action === 'reset' || action === 'transformation' || action === 'import') fitView();
                 }}
-                selectedSourceIndices={selected}
+                selectedCount={selectedCount}
+                selection={selected}
                 view={clientView.view}
               />
             )}
@@ -611,6 +605,12 @@ function createOverview(wind: LineColumns['y'][string], turbines: number): strin
   const known = means.filter(Number.isFinite);
   const [low, high] = [Math.min(...known), Math.max(...known)];
   return means.map((value, index) => (Number.isNaN(value) ? '' : `${Number.isNaN(means[index - 1] ?? Number.NaN) ? 'M' : 'L'}${((index + 0.5) / count).toFixed(4)} ${(1 - (value - low) / (high - low || 1)).toFixed(3)}`)).join('');
+}
+
+/** Also the ones that a stream has loaded so far. */
+function getColumns(plot: LinePlotInstance | null, columns: LineColumns | undefined): LineColumns | undefined {
+  return columns ?? (plot !== null && 'streaming' in plot
+    ? (plot as Awaited<ReturnType<typeof createLineStreamingPlot>>).streaming.getColumns() : undefined);
 }
 
 function createCsv({ ids, series, x, y }: LineColumns, rows: Uint32Array): string {

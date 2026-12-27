@@ -4,6 +4,7 @@ import { createFastScatterClientDataView } from '../../packages/m-charts/src/m-s
 import { withScatterXOrder } from '../../packages/m-charts/src/m-scatter/core/xOrder.ts';
 import { createFastScatterPlot } from '../../packages/m-charts/src/m-scatter/engine/index.ts';
 import { createFastScatterEngine } from '../../packages/m-charts/src/m-scatter/engine/createScatterEngine.ts';
+import { appendXyEngineData } from '../../packages/m-charts/src/xy-plot/engine/createXyEngine.ts';
 import type {
   FastScatterEngineRendererLifecycleHandlers,
   FastScatterPlotOptions,
@@ -1188,8 +1189,43 @@ closeLast();
   assert.equal(largest.at(-1), 95);
   await appears();
   assert.equal(largest.at(-1), 21);
+  // Nor may values that the app replaced in the same array.
+  const refilled = createColumns(40);
+  many.update({ columns: refilled });
+  refilled.x[count - 1] = 10;
+  many.update({ columns: { ...refilled } });
+  await appears();
+  assert.equal(largest.at(-1), 11);
+  // Nor the range of an axis that the app replaced for the same array.
+  const described = createColumns(10);
+  many.update({ columns: described });
+  many.update({ columns: { ...described, axisByColumn: { x: { domain: { max: 100, min: 0 }, encodedScale: 1, kind: 'numeric' } } } as typeof described });
+  await appears();
+  assert.equal(largest.at(-1), 105);
   many.update({ columns: createColumns(4) });
   many.dispose();
+}
+
+// A filter that changes while the GPU still takes the new rows of a stream stays.
+{
+  const getColumns = (count: number, mask: number) => ({
+    activeMask: Uint32Array.of(mask), ids: [], x: new Float64Array(count).fill(0.5), y: { y: new Float64Array(count).fill(0.5) },
+  });
+  let finish = () => {};
+  const createRenderer: FastScatterRendererFactory = () => Object.assign(new MockRenderer(() => {}), {
+    appendData: () => new Promise<void>((resolve) => { finish = resolve; }),
+  });
+  const stream = createFastScatterPlot(host as unknown as HTMLElement, { ...createOptions(createRenderer), columns: getColumns(2, 0b11) });
+  const added = appendXyEngineData(stream, () => ({
+    capacity: 4, columns: getColumns(4, 0b1111), dataDomain: { x: { max: 1, min: 0 }, yByPlot: {} }, startPoint: 2,
+  }));
+  await Promise.resolve();
+  stream.update({ columns: getColumns(4, 0b1010) });
+  finish();
+  await added;
+  const bounds = { x: { max: 1, min: 0 }, y: { max: 1, min: 0 }, yKey: 'y' };
+  assert.deepEqual([...stream.commands.selectRectangle({ bounds, plotId: 'plot-y' })!.sourceIndices], [1, 3]);
+  stream.dispose();
 }
 
 console.log('scatter-fast engine lifecycle tests passed');

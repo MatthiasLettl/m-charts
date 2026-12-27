@@ -45,11 +45,14 @@ test('a table with compact columns shows, filters and selects its rows', async (
   await accepted.click();
   await expect(accepted).toHaveAttribute('aria-pressed', 'false');
 
-  // Small tables have all their columns and their panel again.
+  await expect(page.getByTestId('formula-limit')).toContainText('100,000,000 rows');
+
+  // Small tables have all their columns and their panels again.
   await sizes(page).getByRole('button', { exact: true, name: '1M' }).click();
   await isReady(page, 1_000_000);
   await expect(page.getByTestId('scatter-large-filters')).toHaveCount(0);
   await expect(page.getByTestId('scatter-client-view-panel')).toBeVisible();
+  await expect(page.getByTestId('formula-panel')).toBeVisible();
   expect(errors).toEqual([]);
 });
 

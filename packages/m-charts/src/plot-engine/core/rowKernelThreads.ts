@@ -43,6 +43,8 @@ const MAX_PAUSE_MS = 200;
 const CHUNKS_PER_WORKER = 4;
 /** The same for a job that the page does not wait for. */
 const MAX_JOB_MS = 20_000;
+/** A computer that was asleep or very busy gets new workers after that. */
+const MAX_STARTS = 3;
 
 /** The counters of a job in shared memory. */
 const NEXT_GROUP = 0;
@@ -368,8 +370,8 @@ interface Threads {
   output: SharedArrayBuffer | null;
   /** Memory for the counts of each thread that nobody reads any more. Browsers give shared memory back late, so the next job uses it again. */
   tallies: readonly Uint8Array[];
-  /** Tables that the workers count while the page goes on. */
-  readonly tables: Set<{ readonly colors: ColorMemory | undefined; finish(isDone: boolean): void }>;
+  /** What the workers do while the page goes on. It ends when one of them has died. */
+  readonly jobs: Set<{ readonly colors?: ColorMemory | undefined; stop(): void }>;
   /** The browser frees it once no table needs it any more. */
   colors?: WeakRef<ColorMemory>;
 }
@@ -382,6 +384,7 @@ interface ColorMemory {
 }
 
 let threads: Threads | null | undefined;
+let startCount = 0;
 
 /** How many jobs that the page waits for each worker has got. One that works in the background looks here between its blocks. */
 const inboxes = new WeakMap<Worker, Int32Array>();
@@ -459,8 +462,9 @@ export async function prepareThreads(
 function startThreads({ base, columns, first, found, mask, module, numbers, painted }: KernelModule): Threads | null {
   const count = Math.min(MAX_WORKERS, (globalThis.navigator?.hardwareConcurrency ?? 1) - 1);
   if (typeof Worker === 'undefined' || count < 1) return null;
+  startCount += 1;
   let settleAll!: () => void;
-  const started: Threads = { isSettled: false, output: null, ready: [], settled: new Promise((resolve) => { settleAll = resolve; }), tables: new Set(), tallies: [] };
+  const started: Threads = { isSettled: false, output: null, ready: [], settled: new Promise((resolve) => { settleAll = resolve; }), jobs: new Set(), tallies: [] };
   const url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
   let openCount = count;
   try {
@@ -478,11 +482,11 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
         started.ready.push(worker);
         settle();
       };
-      // The rules of a page can forbid such workers. Then the page works alone.
+      // The rules of a page can forbid such workers. Then the page works alone. One that has started goes on after an error, but its job is lost.
       worker.onerror = (event) => {
         event.preventDefault();
         if (!started.ready.includes(worker)) settle();
-        for (const table of [...started.tables]) table.finish(false);
+        for (const job of [...started.jobs]) job.stop();
       };
       const inbox = new Int32Array(new SharedArrayBuffer(4));
       inboxes.set(worker, inbox);
@@ -557,6 +561,15 @@ function describeJob(
   };
 }
 
+/** Memory that all threads see. Null when there is no room for it, so that the page has to do the job. */
+function openShared(byteLength: number): SharedArrayBuffer | null {
+  try {
+    return new SharedArrayBuffer(byteLength);
+  } catch {
+    return null;
+  }
+}
+
 /** Without an `id`, the workers do not answer. */
 function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | null {
   const { from, output, program: { tally }, results, rows, table, tallies, to } = job;
@@ -569,11 +582,14 @@ function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | nu
   const outputLength = output === undefined ? 0 : output.isScattered ? output.out.length : getOutputLength(output, to - from);
   if (output !== undefined && !isShared(output.out)) {
     const byteLength = outputLength * output.out.BYTES_PER_ELEMENT;
-    if (threads.output === null || threads.output.byteLength < byteLength) threads.output = new SharedArrayBuffer(byteLength);
+    if (threads.output === null || threads.output.byteLength < byteLength) threads.output = openShared(byteLength);
+    if (threads.output === null) return null;
     const out = new TYPES[typeOf(output.out)]!(threads.output as unknown as ArrayBuffer, 0, outputLength) as BlockOutput['out'];
     sharedOutput = { ...output, at: 0, out };
   }
-  const sharedTable = table && new Int32Array(new SharedArrayBuffer(table.byteLength));
+  const tableMemory = table && openShared(table.byteLength);
+  if (tableMemory === null) return null;
+  const sharedTable = tableMemory && new Int32Array(tableMemory);
   const message = { ...describeJob(kernels, { ...job, output: sharedOutput }, table?.length), job: id, table: sharedTable };
   const { blockCount, control, groupCount, results: sharedResults } = message;
   const helpers = threads.ready.slice(0, groupCount - 1);
@@ -658,11 +674,9 @@ export function openColorMemory(rowCount: number): Uint32Array | null {
   if (threads == null || threads.ready.length === 0) return null;
   let colors = threads.colors?.deref();
   if (colors === undefined || colors.rows.length < rowCount) {
-    try {
-      threads.colors = new WeakRef(colors = { rows: new Uint32Array(new SharedArrayBuffer(rowCount * 4)) });
-    } catch {
-      return null;
-    }
+    const memory = openShared(rowCount * 4);
+    if (memory === null) return null;
+    threads.colors = new WeakRef(colors = { rows: new Uint32Array(memory) });
   }
   return colors.rows;
 }
@@ -679,9 +693,11 @@ function takeMemory(memory: ColorMemory | undefined) {
 export function countOnThreads(kernels: KernelModule, stages: readonly TableStage[]): TableCount[] | null {
   if (threads == null || threads.ready.length === 0) return null;
   if (!stages.every(({ paint, tables }) => (paint === undefined || canShare(paint.program)) && tables.every(({ program }) => canShare(program)))) return null;
-  const { ready, tables } = threads;
+  const { jobs, ready } = threads;
   const copies = new Map<ArrayBufferView, Uint32Array>();
-  const results = stages[0]!.tables.map(({ tableLength }) => ({ id: lastJob += 1, table: new Int32Array(new SharedArrayBuffer(tableLength * 4)) }));
+  const tables = stages[0]!.tables.map(({ tableLength }) => openShared(tableLength * 4));
+  if (!tables.every((table) => table !== null)) return null;
+  const results = tables.map((table) => ({ id: lastJob += 1, table: new Int32Array(table) }));
   const messages = stages.map(({ paint, tables: tableJobs }) => ({
     paint: paint && describeJob(kernels, paint, undefined, { copies }),
     tables: tableJobs.map((job, index) => ({ ...describeJob(kernels, job, job.tableLength, { colors: paint?.output!.out, copies }), ...results[index]! })),
@@ -690,6 +706,7 @@ export function countOnThreads(kernels: KernelModule, stages: readonly TableStag
   const memory = threads.colors?.deref();
   const colors = out !== undefined && memory?.rows === out ? memory : undefined;
   let openCount = results.length;
+  let timer = setTimeout(stopThreads, MAX_JOB_MS);
   const counts = results.map(({ id, table }, index) => {
     let state: TableCount['state'] = 'running';
     let settle!: () => void;
@@ -703,14 +720,16 @@ export function countOnThreads(kernels: KernelModule, stages: readonly TableStag
         if (!isDone) stopJob(stage.tables[index]!);
         if (openCount === 0 && stage.paint) stopJob(stage.paint);
       }
-      tables.delete(entry);
+      clearTimeout(timer);
+      if (openCount > 0) timer = setTimeout(stopThreads, MAX_JOB_MS);
+      jobs.delete(job);
       awaited.delete(id);
       settle();
     };
-    const entry = { colors, finish };
-    tables.add(entry);
+    const job = { colors, stop: () => { finish(false); } };
+    jobs.add(job);
     awaited.set(id, () => { finish(true); });
-    return { cancel: () => { finish(false); }, settled, get state() { return state; }, table };
+    return { cancel: job.stop, settled, get state() { return state; }, table };
   });
   const turn = takeMemory(colors);
   ready.forEach((worker, first) => { worker.postMessage({ ...turn, first, stages: messages }); });
@@ -727,14 +746,14 @@ function stopJob({ control, groupCount }: { readonly control: Int32Array; readon
  * What they wrote so far is worth nothing then.
  */
 export function* runOnWorkers(step: { readonly phase: string } & Readonly<Record<string, unknown>>, chunkCount: number): RowWork<boolean> {
-  if (threads == null) return false;
-  const chunksAtOnce = threads.ready.length * CHUNKS_PER_WORKER;
+  const own = threads;
+  if (own == null || own.ready.length === 0) return false;
+  const chunksAtOnce = own.ready.length * CHUNKS_PER_WORKER;
   for (let chunk = 0; chunk < chunkCount; chunk += chunksAtOnce) {
-    if (threads == null || threads.ready.length === 0) return false;
     const end = Math.min(chunkCount, chunk + chunksAtOnce);
     const control = new Int32Array(new SharedArrayBuffer(8));
     control[NEXT_GROUP] = chunk;
-    for (const worker of threads.ready) sendJob(worker, { ...step, chunkCount: end, control });
+    for (const worker of own.ready) sendJob(worker, { ...step, chunkCount: end, control });
     let known = 0;
     let deadline = 0;
     let lastLook = -Infinity;
@@ -751,6 +770,8 @@ export function* runOnWorkers(step: { readonly phase: string } & Readonly<Record
       known = doneCount;
       lastLook = now;
       yield;
+      // Another job has found out that one of them died.
+      if (threads !== own) return false;
     }
   }
   return true;
@@ -815,13 +836,15 @@ export async function mergeOnOtherThreads(
 }
 
 /** The groups that the workers have found when all parts of a job are done. Null when one of them has died, or after `signal`. */
-function waitForAnswers(job: number, started: Pick<StartedJob, 'control' | 'groupCount'>, signal?: AbortSignal): Promise<RowGroups[] | null> {
+function waitForAnswers(id: number, started: Pick<StartedJob, 'control' | 'groupCount'>, signal?: AbortSignal): Promise<RowGroups[] | null> {
   const found: RowGroups[] = [];
+  const { jobs } = threads!;
   let openCount = started.groupCount;
   return new Promise((resolve) => {
     const settle = (result: RowGroups[] | null) => {
       clearTimeout(timer);
-      awaited.delete(job);
+      jobs.delete(job);
+      awaited.delete(id);
       signal?.removeEventListener('abort', stop);
       resolve(result);
     };
@@ -829,11 +852,10 @@ function waitForAnswers(job: number, started: Pick<StartedJob, 'control' | 'grou
       stopJob(started);
       settle(null);
     };
-    const timer = setTimeout(() => {
-      stopThreads();
-      settle(null);
-    }, MAX_JOB_MS);
-    awaited.set(job, ({ doneCount, groups }) => {
+    const job = { stop };
+    const timer = setTimeout(stopThreads, MAX_JOB_MS);
+    jobs.add(job);
+    awaited.set(id, ({ doneCount, groups }) => {
       openCount -= doneCount;
       found.push(...groups);
       if (openCount === 0) settle(found);
@@ -844,9 +866,10 @@ function waitForAnswers(job: number, started: Pick<StartedJob, 'control' | 'grou
 }
 
 function stopThreads(): void {
-  for (const worker of threads?.ready ?? []) worker.terminate();
-  for (const table of [...threads?.tables ?? []]) table.finish(false);
-  threads = null;
+  const { jobs, ready } = threads!;
+  threads = startCount < MAX_STARTS ? undefined : null;
+  for (const worker of ready) worker.terminate();
+  for (const job of [...jobs]) job.stop();
 }
 
 /** The array itself, or a copy that workers can read. */

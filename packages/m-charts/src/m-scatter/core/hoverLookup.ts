@@ -2,7 +2,7 @@ import { getFirstHeatmapSourceIndices } from './heatmap.js';
 import { canSearchDirectly, findHoverRows, getHoverGrid, getHoverRows, prepareHoverRows, visitRowsInBox, type HoverBox } from './hoverGrid.js';
 import { createXyPointRef as createFastScatterPointRef } from '../../xy-plot/core/pointRef.js';
 import {
-  getPointIndexAtXOrder, getXScanRange, isScatterXSorted, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder,
+  getPointIndexAtXOrder, getXRevision, getXScanRange, isScatterXSorted, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder,
 } from './xOrder.js';
 import { resolveScatterId } from './sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
@@ -89,6 +89,7 @@ export async function createFastScatterCompactHoverIndex(
   const blockSize = clampInteger(options.blockSize ?? 256, 32, 4096);
   const requestedYBinCount = clampInteger(options.yBinCount ?? 255, 8, 255);
   const yieldInterval = Math.max(1, Math.floor(options.yieldInterval ?? 250_000)) || 250_000;
+  const revision = getXRevision(columns.x);
   const xSorted = columns.xOrder === undefined && (
     options.sortedX === true ||
     await isNondecreasingFiniteAsync(columns.x, yieldInterval)
@@ -96,8 +97,8 @@ export async function createFastScatterCompactHoverIndex(
   if (!xSorted) {
     return { compactByYKey, gridsByYKey: {}, pointCount };
   }
-  // The compact index already checked X. Reuse that result on first hover.
-  withScatterXOrder(columns, true);
+  // The compact index already checked X. Reuse that result on first hover, unless the app changed the values meanwhile.
+  if (getXRevision(columns.x) === revision) withScatterXOrder(columns, true);
 
   for (const yKey of options.yKeys ?? Object.keys(columns.y)) {
     const y = columns.y[yKey];
@@ -548,7 +549,10 @@ export function lookupFastScatterNearestPoint(
   const isDirect = isLarge && canSearchDirectly(input.columns.x, yColumn, endRow - firstRow);
   const builtGrid = isLarge && !isDirect ? getHoverGrid(input.columns, yColumn, plot.yKey) : null;
   const isEligible = input.isPointEligible && ((row: number) => input.isPointEligible!(row, plot.id));
-  const near = !isLarge || builtGrid !== null ? null : (isDirect ? null : getHoverRows(input.columns, yColumn, box)) ??
+  const prepared = isDirect ? null : getHoverRows(input.columns, yColumn, box);
+  // They were found before anybody asked which rows are eligible, so the next ones can be missing.
+  const isUsable = prepared !== null && (isEligible === undefined || prepared.rows.every(isEligible));
+  const near = !isLarge || builtGrid !== null ? null : (isUsable ? prepared : null) ??
     (isDirect || !isOrdered ? findHoverRows(input.columns, yColumn, box, firstRow, endRow, isEligible) : null);
   const hoverGrid = ownGrid ?? builtGrid?.grid;
   if (compactHover !== undefined) {

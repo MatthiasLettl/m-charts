@@ -47,7 +47,7 @@ for (const [name, styles] of Object.entries({ 'a color for each row': ramp, 'few
   } });
   const binding = { fieldByAxis: { b: 'double' }, view };
 
-  const kept = new KeptLineCounts<Int32Array>(() => Infinity);
+  const kept = new KeptLineCounts<Int32Array>();
   const take = kept.take.bind(kept);
   /** The first row to count, or null for other rows. */
   let from: number | null = null;

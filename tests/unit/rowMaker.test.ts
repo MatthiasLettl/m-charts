@@ -8,7 +8,7 @@ import { earthMaker } from '../../apps/demo/src/data/lab/earth.ts';
 import { starMaker } from '../../apps/demo/src/data/lab/galaxy.ts';
 import { homeMaker } from '../../apps/demo/src/data/lab/homes.ts';
 import { wallRideMaker } from '../../apps/demo/src/data/lab/rides.ts';
-import { COMPACT_STEP, MAX_ROWS_WITH_DRIVERS, rideRowMaker, SECONDS_PER_MINUTE } from '../../apps/demo/src/data/rideTable.ts';
+import { COMPACT_STEP, MAX_ROWS_WITH_DRIVERS, rideRowMaker, type RideRows, SECONDS_PER_MINUTE } from '../../apps/demo/src/data/rideTable.ts';
 import { rowFieldMaker } from '../../apps/demo/src/data/rowFields.ts';
 import {
   arctangent, CHUNK_ROWS, cosine, createColumns, createRandomFrom, makeRows, randomAt, type RowColumns, type RowMaker, sine, sliceColumns, splitRows,
@@ -30,9 +30,9 @@ const hash = (columns: unknown) => {
 const ROWS = 2 * CHUNK_ROWS + 4321;
 const TABLES: readonly (readonly [maker: unknown, request: unknown, sum: string | null])[] = [
   [benchmarkRowMaker, { columns: ['timeSteps', 'phase', 'accepted', 'signalSteps', 'signalValue', 'style', 'barColor', 'lineColor', 'timeMs', 'timeShare'], rows: ROWS }, '952836cd540f'],
-  [flightRowMaker, { columns: ['altitude', 'color', 'heading', 'hour', 'latitude', 'longitude', 'phase', 'raised', 'series', 'speed', 'toLatitude', 'toLongitude'], rows: ROWS }, 'a272d58ea317'],
+  [flightRowMaker, { columns: ['altitude', 'color', 'heading', 'hour', 'latitude', 'longitude', 'phase', 'raised', 'series', 'speed', 'toLatitude', 'toLongitude'], rows: ROWS }, '2b313c866b9c'],
   [rideRowMaker, { rows: ROWS }, '11971dbce7e1'],
-  [rideRowMaker, { isCompact: true, rows: ROWS }, 'dafc8cbf6f7e'],
+  [rideRowMaker, { isCompact: true, rows: ROWS }, 'e23815120229'],
   [rowFieldMaker, { rows: ROWS }, 'b7fb508a897c'],
   [taxiRowMaker, { rows: ROWS }, 'be75d178e641'],
   [earthMaker, { isDark: true, lights: ROWS - 36_000 }, null],
@@ -95,6 +95,20 @@ for (const [unknownMaker, request, sum] of TABLES) {
   for (const key of ['distance', 'fare'] as const) assert.ok(Math.abs(average(compact[key]) * COMPACT_STEP / average(full[key]) - 1) < 0.02);
   for (const key of ['driver', 'zone'] as const) assert.ok(Math.abs(average(compact[key]!) / average(full[key]!) - 1) < 0.02);
   assert.equal('driver' in rideRowMaker.getColumns({ isCompact: true, rows: MAX_ROWS_WITH_DRIVERS + 1 }), false);
+}
+
+// The rides of a table with more than 25 million rows are like the others too, and still in the order of their pickups.
+{
+  const rows = 30_000_000;
+  const { fill, starts } = rideRowMaker.start({ rows });
+  const chunk = 200;
+  const columns = createColumns(rideRowMaker.getColumns({ rows }), CHUNK_ROWS, (bytes) => new ArrayBuffer(bytes)) as unknown as Required<RideRows>;
+  fill(chunk, columns);
+  const { distance, driver, duration, fare, pickup, ride, tip, zone } = columns;
+  assert.equal(ride[0], starts[chunk]! + 1);
+  assert.ok(pickup.every((seconds, row) => (row === 0 || seconds >= pickup[row - 1]!) && Math.abs(seconds - (starts[chunk]! + row) / rows * 31 * 86_400) < 6 * 3600));
+  assert.ok(new Set(driver).size > 200 && new Set(distance).size > 1000 && new Set(zone).size === 3);
+  assert.ok(fare.every((euros, row) => euros > distance[row]! * 2 && duration[row]! > 1.5 && !(tip[row]! > euros)));
 }
 
 // Homes come in whole days.
@@ -162,14 +176,27 @@ for (let step = -400; step <= 400; step += 1) {
   assert.equal(new Set(makeRows(turbineRowMaker, { columns: ['series'], rows: 5000, turbines: FLEET_SIZE }).series).size, FLEET_SIZE);
 }
 
-// All flights are on the way for a while, with places on the earth.
+// All flights are on the way for a while, with places on the earth. High up they fly at their speed, so nothing jumps.
 {
-  const rows = 40_000;
-  const { hour, latitude, longitude, series } = makeRows(flightRowMaker, { columns: ['hour', 'latitude', 'longitude', 'series'], rows });
+  const rows = 400_000;
+  const { altitude, hour, latitude, longitude, series } = makeRows(flightRowMaker, { columns: ['altitude', 'hour', 'latitude', 'longitude', 'series'], rows });
   assert.ok(hour!.every((value, row) => row === 0 || value >= hour![row - 1]!));
   assert.ok(latitude!.every((value) => Math.abs(value) <= 90));
   assert.ok(longitude!.every((value) => Math.abs(value) <= 180));
   assert.equal(new Set(series).size, listFlights(rows).length);
+  const last = new Map<number, number>();
+  const degrees = Math.PI / 180;
+  let longest = 0;
+  for (let row = 0; row < rows; row += 1) {
+    const before = last.get(series![row]!);
+    last.set(series![row]!, row);
+    // The flight with this number turns back at once.
+    if (before === undefined || altitude![row]! < 9000 || series![row] === 3) continue;
+    const [low, high] = [latitude![before]! * degrees, latitude![row]! * degrees];
+    const along = Math.sin((high - low) / 2) ** 2 + Math.cos(low) * Math.cos(high) * Math.sin((longitude![row]! - longitude![before]!) * degrees / 2) ** 2;
+    longest = Math.max(longest, 2 * 6371 * Math.asin(Math.sqrt(along)) / (hour![row]! - hour![before]!));
+  }
+  assert.ok(longest < 1100, `${longest} km/h`);
 }
 
 // The explorer starts with lines where they say more than points.

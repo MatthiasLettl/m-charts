@@ -25,9 +25,9 @@ export class WorkRun<T extends object> {
    * Returns the result when it takes a moment only. Otherwise the work goes on
    * in the background, and `onFinish` gets the result.
    */
-  start(work: RowWork<T>, onFinish: (result: T) => void): T | null {
+  start(work: RowWork<T>, onFinish: (result: T) => void, maxMs = MAX_FRAME_WORK_MS): T | null {
     this.replace(work);
-    const result = this.continue(work, MAX_FRAME_WORK_MS);
+    const result = this.continue(work, maxMs);
     if (result === null) this.ending = this.finish(work, onFinish);
     return result;
   }

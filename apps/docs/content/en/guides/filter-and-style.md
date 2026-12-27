@@ -154,10 +154,15 @@ rows that you know as numbers and that need not be saved, `view.setRowMask(mask)
 faster:
 
 ```ts mask
-import { createRowMask } from '@matthiaslettl/m-charts';
+import { createRowMask, getSelectedRowMask } from '@matthiaslettl/m-charts';
 
 view.setRowMask(createRowMask(foundRows, view.dataset.rowCount));
 view.setRowMask(null); // shows all again
+
+// Keeps what somebody has selected last, also with millions of rows
+let selected = createRowMask([], view.dataset.rowCount);
+plot.on('selectionchange', (event) => { selected = getSelectedRowMask(event, view.dataset.rowCount); });
+keepButton.addEventListener('click', () => view.setRowMask(selected));
 ```
 
 To let the selection of one chart filter others, [link them](/guides/linked-plots/).

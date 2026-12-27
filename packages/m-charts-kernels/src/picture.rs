@@ -494,10 +494,18 @@ pub unsafe fn strokes(view: &View, strokes: &[Stroke]) {
             ..
         } = view;
         let picture = view.out.add(stride * size * channels);
+        if view.shares != 0 {
+            for from in (0..stride).step_by(FLAT_COLUMNS * 4) {
+                flat(view, strokes, from);
+            }
+        }
         for stroke in strokes {
             let color = load(stroke.color.as_ptr(), channels);
             let [left, right] = [stroke.left, stroke.right].map(|height| height * size as f32);
             let rise = right - left;
+            if view.shares != 0 && rise.abs() <= width {
+                continue;
+            }
             let mark = |x: i32, row: i32| {
                 if x >= 0 && (x as usize) < stride && row >= 0 && (row as usize) < size {
                     add(
@@ -541,6 +549,69 @@ pub unsafe fn strokes(view: &View, strokes: &[Stroke]) {
                             channels,
                             value,
                         );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Columns of pixels that `flat` draws at a time, by four. Those of all rows fit into the fastest memory of a processor.
+const FLAT_COLUMNS: usize = 8;
+
+/// Adds the lines that have one place per column, and their shares, to some columns from `from` on.
+/// A share is as wide as a row at most, apart from less than a hundredth in a last column that is only a part.
+unsafe fn flat(view: &View, strokes: &[Stroke], from: usize) {
+    unsafe {
+        let &View { size, stride, .. } = view;
+        let picture = view.out.add(stride * size * 4);
+        let [one, half] = [1.0, 0.5].map(|value| f32x4_splat(value));
+        let columns: [[v128; 4]; FLAT_COLUMNS] = core::array::from_fn(|at| {
+            let x = f32x4_add(
+                f32x4_splat((from + at * 4) as f32),
+                f32x4(0.5, 1.5, 2.5, 3.5),
+            );
+            let place = f32x4_div(x, f32x4_splat(view.width));
+            let wide = f32x4_max(place, f32x4_sub(one, place));
+            [place, wide, f32x4_mul(wide, half), f32x4_div(one, wide)]
+        });
+        for stroke in strokes {
+            let [left, right] = [stroke.left, stroke.right].map(|height| height * size as f32);
+            if (right - left).abs() > view.width {
+                continue;
+            }
+            let color = v128_load(stroke.color.as_ptr().cast());
+            let [left, rise] = [left, right - left].map(|value| f32x4_splat(value));
+            for (at, &[place, wide, half, thin]) in columns.iter().enumerate() {
+                let x = from + at * 4;
+                if x >= stride {
+                    break;
+                }
+                let marked = f32x4_add(left, f32x4_mul(rise, f32x4_min(place, one)));
+                let low = f32x4_sub(f32x4_add(left, f32x4_mul(rise, place)), half);
+                let high = f32x4_add(low, wide);
+                let first = f32x4_floor(low);
+                let next = f32x4_add(first, one);
+                let here = f32x4_mul(f32x4_sub(f32x4_min(high, next), low), thin);
+                let above = f32x4_mul(f32x4_sub(f32x4_min(high, f32x4_add(next, one)), next), thin);
+                let rows = |value: v128| {
+                    core::mem::transmute::<v128, [i32; 4]>(i32x4_trunc_sat_f32x4(value))
+                };
+                let [marked, first] = [rows(f32x4_floor(marked)), rows(first)];
+                let shares = core::mem::transmute::<[v128; 2], [[f32; 4]; 2]>([here, above]);
+                for lane in 0..(stride - x).min(4) {
+                    let at = |row: i32| (row as usize * stride + x + lane) * 4;
+                    if (marked[lane] as u32) < size as u32 {
+                        add(view.out.add(at(marked[lane])), 4, color);
+                    }
+                    let row = first[lane];
+                    if (row as u32) < size as u32 {
+                        let value = f32x4_mul(color, f32x4_splat(shares[0][lane]));
+                        add(picture.add(at(row)), 4, value);
+                    }
+                    if shares[1][lane] > 0.0 && ((row + 1) as u32) < size as u32 {
+                        let value = f32x4_mul(color, f32x4_splat(shares[1][lane]));
+                        add(picture.add(at(row + 1)), 4, value);
                     }
                 }
             }

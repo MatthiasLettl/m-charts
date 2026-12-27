@@ -800,7 +800,8 @@ plot.on('hoverchange', (hover) => {
 ```
 
 The chart marks the values and draws a vertical guide. `theme.hoverGuideColor`
-changes its color.
+changes its color. While a large table that is not sorted by X is still being put in order, a pointer waits
+for its answer until that is done. Commands such as `hoverAtPoint` answer at once.
 
 ### Legend
 
@@ -2369,10 +2370,15 @@ rows that you know as numbers and that need not be saved, `view.setRowMask(mask)
 faster:
 
 ```ts
-import { createRowMask } from '@matthiaslettl/m-charts';
+import { createRowMask, getSelectedRowMask } from '@matthiaslettl/m-charts';
 
 view.setRowMask(createRowMask(foundRows, view.dataset.rowCount));
 view.setRowMask(null); // shows all again
+
+// Keeps what somebody has selected last, also with millions of rows
+let selected = createRowMask([], view.dataset.rowCount);
+plot.on('selectionchange', (event) => { selected = getSelectedRowMask(event, view.dataset.rowCount); });
+keepButton.addEventListener('click', () => view.setRowMask(selected));
 ```
 
 To let the selection of one chart filter others, [link them](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md).
@@ -2583,6 +2589,10 @@ hits, as for a search or a filter.
 Rows are row numbers or `{ mask }` with one bit per row. Always wrap a mask: on
 its own, its words would count as row numbers. `createRowMask` and
 `rowMaskToIndices` convert between the two.
+
+With millions of selected rows, a mask is much faster than a list. `getSelectedRowMask(event, rowCount)`
+reads one from `selectionchange`, and `plot.update(selectRowMask(mask, rowCount))` marks its rows in a
+plot without a link.
 
 ### Previews
 
@@ -3741,7 +3751,7 @@ any good computer. This page is for the cases where that is not enough.
 
 Two numbers decide. **Memory:** each row takes 4 bytes per `Float32` column in your page, and
 about the same on the graphics card. Smaller types take less, and colors and sizes from
-[rules](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md) take almost nothing. **Pixels:** a large window on a high-resolution screen
+[rules](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md) take almost nothing in the page. **Pixels:** a large window on a high-resolution screen
 costs more than more rows do. Measured numbers are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), and the
 [device test](https://m-charts.matthiaslettl.com/lab) of the demo finds the limit of your own
@@ -3757,6 +3767,9 @@ const { gpu, renderer, software } = plot.getDiagnostics();
 if (software) element.textContent = 'Your browser draws without a graphics card. Very large data will be slow.';
 console.log(renderer, gpu);
 ```
+
+The charts work there too, up to about a million rows. While the view moves, lines and maps move their last
+picture, and the exact one follows a moment later.
 
 In Chrome and Edge, `chrome://gpu` shows the same. Often the setting "Use graphics
 acceleration when available" is off.
@@ -3819,11 +3832,14 @@ If your site sets a content security policy, it needs `blob:` in
 ### Hundreds of millions of rows
 
 A billion rows work in every chart but maps, which end at about 200 million. On an Apple M4 Pro, a scatter plot
-with a billion points starts within two seconds and then answers a new filter in a fraction of one. That needs a
-few things:
+with a billion points and a color by one value starts within two seconds and then answers a new filter in a
+fraction of one. That needs a few things:
 
 - **Columns of one or two bytes** in shared memory. Two `Uint16Array` for the position and one `Uint8Array` for the
   color are 5 GB for a billion rows.
+- **Simple styles in a scatter plot**, such as a color by one value. Several rules for the same rows, or sizes and
+  shapes from formulas, take up to 8 more bytes per point on the graphics card. In parallel coordinates, mixed
+  colors take 4. Lines and histograms need no memory per row for them.
 - **WebGPU**, and a graphics card with room for the same columns. WebGL2 needs 4 bytes for each value.
 - **No list of all rows.** Do not read `sourceIndices` of a large selection, which takes 4 bytes per row.
   `selectedCount` has the number, and a mask of a [link](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md) takes one bit per row.
@@ -4020,8 +4036,8 @@ its old search is dropped.
 ### Little on top
 
 The library has no framework, no layout engine and no animations. It creates a few elements,
-and one chart with gestures and axes adds between 40 and 130 KB, compressed, to your page. Your app draws
-the rest with its own means.
+and one chart with gestures and axes adds between 130 and 250 KB, compressed, to your page. About 50 KB of
+that are the WebAssembly, which all charts share. Your app draws the rest with its own means.
 
 Where the limits are is shown in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), including
@@ -4079,6 +4095,43 @@ A table draws text on a normal canvas. It needs neither, takes no `renderer`, an
 All charts look the same with both. Smoothed edges can differ slightly, and so can colors by a rule, by one of 256
 steps. With more than a million rows that are sorted by X and have their own colors, the points
 [on top](https://m-charts.matthiaslettl.com/docs/guides/scatter.md#what-to-expect-with-many-points) are the same, but others can show between them.
+
+### Who does what
+
+The graphics card draws every chart except tables, and does what it can do with rows that it already has. The
+processor does everything whose result the page needs at once. It works in WebAssembly, with
+[all cores](https://m-charts.matthiaslettl.com/docs/guides/speed.md#use-all-processor-cores) from about a million rows on.
+
+| Chart | Graphics card | Processor |
+| --- | --- | --- |
+| Scatter | Leaves out points that others cover, and mixes colors, sizes and shapes from rules. With WebGPU, also rectangles and lassos in the background, from 100,000 rows on | Hover, blocking selections |
+| Heatmap, bubbles | With WebGPU, counts from about a million rows on | Counts otherwise |
+| Lines | Only draws | Finds the lowest and highest value per pixel column, what other lines cover, and the styles of what shows |
+| Map | Only draws | Finds what is in view and what others cover, and the styles of what shows |
+| Histogram | With WebGPU, counts from about 4 million rows on | Counts otherwise. Also with bars in many colors, or if the column has one or two bytes per value and all cores can read it |
+| Parallel coordinates | With WebGPU, counts lines and their colors from 200,000 rows on, finds the line under the pointer from 100,000 and the rows of a brush from a million | All of that otherwise |
+| Table | Nothing | Everything, on a normal canvas |
+
+These are the reasons:
+
+- **Filters, formulas and sorting** are always on the processor. Hover, selections, tables and your own code need the
+  visible rows at once, and an answer from the graphics card only comes with one of the next pictures. Shaders also
+  calculate with [32-bit numbers](https://www.w3.org/TR/WGSL/#floating-point-types) at most, while formulas use 64 bits,
+  as JavaScript does. Colors from rules are the exception. They only have 256 steps, so the graphics card works them
+  out itself where that is exact enough.
+- **Counting** pays off on the graphics card when the rows are there already and only a few numbers come back. With
+  fewer rows, the processor is done before the answer would arrive.
+- **Lines and maps** need only a few of the rows for a picture. Summaries and a spatial order lead the processor to
+  them in a few milliseconds, while a graphics card would have to read all rows each time.
+
+If something is missing, the numbers stay the same, and only the speed changes:
+
+| Without | What happens |
+| --- | --- |
+| WebGPU | WebGL2 draws the same, and the processor counts and selects |
+| A graphics card | The browser draws with the processor. The charts notice that and draw less at a time, see [speed](https://m-charts.matthiaslettl.com/docs/guides/speed.md#is-the-graphics-card-used-at-all) |
+| Shared memory | One core does the work of the processor, in slices between two pictures |
+| WebAssembly | JavaScript does it |
 
 ### Who counts
 
@@ -5960,6 +6013,8 @@ Options of `setSelection`:
 | `createRowMask(rows, rowCount)` | One bit per row |
 | `countRowMask(mask)` | How many rows are marked |
 | `rowMaskToIndices(mask)` | Their row numbers |
+| `selectRowMask(mask, rowCount)` | The rows as an option for `plot.update` of any chart |
+| `getSelectedRowMask(event, rowCount)` | The rows of a `selectionchange` event of any chart |
 
 ---
 

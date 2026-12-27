@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from './ClientPipelinePanel';
-import type { ClientDataPredicate, ClientDataViewInstance, ClientDataViewState, ClientStyleRule, ClientDataExpression } from '@matthiaslettl/m-charts';
-import { useClientViewState } from '../state/demoClientView';
+import {
+  rowMaskToIndices, type ClientDataExpression, type ClientDataPredicate, type ClientDataViewInstance, type ClientDataViewState, type ClientStyleRule, type RowMask,
+} from '@matthiaslettl/m-charts';
+import { findRange, keepRows, MAX_LISTED_ROWS, removeKeptRows, useClientViewState } from '../state/demoClientView';
 import { findRule, getNumberedRuleId, getRuleId } from '../state/ruleIds.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getWorkbenchTexts } from '../intl/texts/workbench.ts';
@@ -23,8 +25,6 @@ const STYLE_NOTES = {
   parallel: 'Color and opacity style the lines for each source row. Apply adds a rule over the selected base. Later matching rules override only the checked channels.',
   table: 'Color and opacity style whole rows of the table. Apply adds a rule over the selected base. Later matching rules override only the checked channels.',
 } as const;
-/** The rule lists its rows one by one. With more of them the page would stop for many seconds. */
-const MAX_LISTED_RIDES = 2_000_000;
 /** What the buttons of the panel refer to. */
 const GENERATED_FIELDS = {
   category: { field: 'group', values: [0, 1] },
@@ -46,12 +46,14 @@ const RIDE_FIELDS = {
   texts: { category: 'Keep airport rides', colors: 'One color per zone', flag: 'Keep rides with a tip' },
 } as const;
 
-export function ClientViewControls({ view, selectedSourceIndices, selectedCount, resolveSelectedSourceIndices, onApplied, chart, uploads, sourceDomains, textFieldKeys = [], transformedDomains }: {
+export function ClientViewControls({ view, selection, selectedCount, onApplied, onKeepRows, chart, uploads, sourceDomains, textFieldKeys = [], transformedDomains }: {
   view: ClientDataViewInstance;
-  selectedSourceIndices: ArrayLike<number>;
-  selectedCount?: number;
-  resolveSelectedSourceIndices?: () => ArrayLike<number>;
+  /** The selected rows, or a function for a chart that only looks them up when an action needs them. */
+  selection: RowMask | null | (() => RowMask | null);
+  selectedCount: number;
   onApplied?: (action: ClientPipelineAction) => void;
+  /** For a page that hides the rows itself when a rule cannot list them all. */
+  onKeepRows?: (selected: RowMask, isInside: boolean) => void;
   chart: 'histogram' | 'line' | 'map' | 'parallel' | 'table';
   sourceDomains?: Readonly<Record<string, { min: number; max: number }>>;
   /** Fields with texts. The panel reads values of the others to find out. */
@@ -70,15 +72,9 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
   const [filterStage, setFilterStage] = useState<'source' | 'transformed'>('source');
   const rangeFields = filterStage === 'transformed' ? evaluation.fields : sourceFields;
   const defaultRange = useMemo(() => {
-    const values = rangeFields[field]?.values;
-    const domain = (filterStage === 'transformed' ? transformedDomains : sourceDomains)?.[field];
-    let low = domain?.min ?? Infinity; let high = domain?.max ?? -Infinity;
-    // The range is only a suggestion, so a million of the values are enough.
-    if (domain === undefined && values) for (let i = 0, step = Math.max(1, Math.floor(values.length / 1_000_000)); i < values.length; i += step) {
-      const value = values[i];
-      if (typeof value === 'number' && Number.isFinite(value)) { low = Math.min(low, value); high = Math.max(high, value); }
-    }
-    if (!Number.isFinite(low)) return ['0', '1'] as const;
+    const domain = (filterStage === 'transformed' ? transformedDomains : sourceDomains)?.[field] ?? findRange(rangeFields[field]?.values);
+    if (domain === null || !Number.isFinite(domain.min)) return ['0', '1'] as const;
+    const { max: high, min: low } = domain;
     return [String(Number((low + (high - low) * 0.25).toPrecision(6))), String(Number((low + (high - low) * 0.75).toPrecision(6)))] as const;
   }, [field, rangeFields, filterStage, sourceDomains, transformedDomains]);
   const [ranges, setRanges] = useState<Record<string, [string, string]>>({});
@@ -131,19 +127,23 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
   const nextId = (prefix: string) => getNumberedRuleId(view, prefix, state.revision + 1);
   const valid = (...values: string[]) => values.every((v) => v.trim() !== '' && Number.isFinite(Number(v)));
   const reset = () => view.replaceState({ ...view.exportState(), filters: [], transformations: [], styles: [], sourceStyleMode: 'preserve' });
-  const selectionCount = selectedCount ?? selectedSourceIndices.length;
   const keepSelection = useCallback((inside: boolean) => {
-    if (pending || selectionCount === 0) return;
+    if (pending || selectedCount === 0) return;
+    const selected = typeof selection === 'function' ? selection() : selection;
+    if (selected !== null && selectedCount > MAX_LISTED_ROWS) {
+      if (onKeepRows === undefined) keepRows(view, selected, inside);
+      else onKeepRows(selected, inside);
+      onApplied?.('selection');
+      return;
+    }
     void apply(() => {
-      if (chart === 'table' && selectionCount > MAX_LISTED_RIDES) throw new Error(t('Too many rows for a rule. Use “Only selected rows” above the table instead.'));
-      // Histogram membership is deferred until an action needs exact source rows.
-      const values = Array.from(resolveSelectedSourceIndices?.() ?? selectedSourceIndices, (row) => row + rowField.first);
+      const values = selected === null ? [] : Array.from(rowMaskToIndices(selected), (row) => row + rowField.first);
       if (values.length === 0) throw new Error(t('The selection has no available source rows. Select rows again.'));
       view.addFilter({ id: getNumberedRuleId(view, 'selection', view.getState().revision + 1), predicate: {
         op: inside ? 'in' : 'notIn', field: rowField.field, values,
       } });
     }, 'selection');
-  }, [apply, chart, pending, resolveSelectedSourceIndices, rowField, selectedSourceIndices, selectionCount, t, view]);
+  }, [apply, onApplied, onKeepRows, pending, rowField, selection, selectedCount, t, view]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.altKey || event.repeat || (event.target instanceof HTMLElement && event.target.closest('input, select, textarea, [contenteditable="true"]'))) return;
@@ -156,7 +156,7 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
   }, [keepSelection]);
   const items = (kind: 'filters' | 'styles' | 'transformations') => {
     const action = kind === 'transformations' ? 'transformation' : kind === 'styles' ? 'style' : 'filter';
-    return <ClientViewItemList items={state[kind]}
+    return <ClientViewItemList items={state[kind]} view={kind === 'filters' ? view : undefined}
       onToggle={(id, enabled) => { void apply(() => view.replaceState({ ...view.exportState(), [kind]: view.getState()[kind].map((item) => item.id === id ? { ...item, enabled } : item) }), action); }}
       onMove={(id, direction) => { void apply(() => {
         const ordered = [...view.getState()[kind]]; const index = ordered.findIndex((item) => item.id === id); const other = index + direction;
@@ -167,7 +167,7 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
       onRemove={(id) => { void apply(() => view.replaceState({ ...view.exportState(), [kind]: view.getState()[kind].filter((item) => item.id !== id) }), action); }} />;
   };
   return <ClientPipelinePanel state={state} visibleRows={evaluation.metrics.activeRowCount}
-    pending={pending} error={error} onReset={() => { void apply(reset, 'reset'); }}
+    pending={pending} error={error} onReset={() => { removeKeptRows(view); void apply(reset, 'reset'); }}
     fieldControl={<label>{t('Numeric field')}<select aria-label={t('Client numeric field')} value={field} onChange={(event) => setFieldChoice(event.target.value)}>
       {numericFields.map((key) => <option key={key}>{key}</option>)}
     </select></label>}
@@ -184,8 +184,8 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
         <button type="button" data-testid="client-filter-boolean" onClick={() => apply(() => upsertFilter({ id: chart === 'table' ? 'tip' : 'reference', predicate: flag }))}>{t(texts.flag)}</button>
       </div>
       <div className="button-row scatter-client-view-actions">
-        <button type="button" data-testid="client-filter-selection-inside" disabled={selectionCount === 0} onClick={() => keepSelection(true)} title="Alt+I">{t('Keep inside · remove outside')}</button>
-        <button type="button" data-testid="client-filter-selection-outside" disabled={selectionCount === 0} onClick={() => keepSelection(false)} title="Alt+O">{t('Keep outside · remove inside')}</button>
+        <button type="button" data-testid="client-filter-selection-inside" disabled={selectedCount === 0} onClick={() => keepSelection(true)} title="Alt+I">{t('Keep inside · remove outside')}</button>
+        <button type="button" data-testid="client-filter-selection-outside" disabled={selectedCount === 0} onClick={() => keepSelection(false)} title="Alt+O">{t('Keep outside · remove inside')}</button>
       </div>
       {textFields.length > 0 && <div>
         <label>{t('Text field')}<select value={selectedTextField} onChange={(e) => setTextField(e.target.value)}>{textFields.map((key) => <option key={key}>{key}</option>)}</select></label>
@@ -234,10 +234,7 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
       <label>{t('Color mapping')}<select aria-label={t('Client color mapping')} value={colorMode} onChange={(e) => setColorMode(e.target.value)}><option value="group">{t(texts.colors)}</option><option value="continuous">{t('Continuous numeric gradient')}</option></select></label>
       <p className="compact-note">{t(STYLE_NOTES[chart])}</p>
       <button type="button" data-testid="client-style-preset" disabled={!colorEnabled && !opacityEnabled} onClick={() => apply(() => {
-        let low = Infinity; let high = -Infinity;
-        const values = evaluation.fields[field]!.values;
-        for (const row of evaluation.activeSourceIndices) { const v = Number(values[row]); if (Number.isFinite(v)) { low = Math.min(low, v); high = Math.max(high, v); } }
-        if (!Number.isFinite(low)) { low = 0; high = 1; }
+        const { max: high, min: low } = findRange(evaluation.fields[field]!.values, evaluation.activeMask) ?? { max: 1, min: 0 };
         const channels: ClientStyleRule['channels'] = {
           ...(colorEnabled ? { color: colorMode === 'group' ? { op: 'hashedColor' as const, field: category.field } : { op: 'continuous' as const, field, domain: [low, high > low ? high : low + 1] as const, range: ['#2855d9', '#f37252'] as const } } : {}),
           ...(opacityEnabled ? { opacity: { op: 'case' as const, branches: [{ when: flag, value: { op: 'constant' as const, value: 1 } }], fallback: { op: 'constant' as const, value: 0.35 } } } : {}),

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import {
-  createDefaultMapBindings, createDefaultMapOverlays, createMapClientDataView, createMapLibreBasemap, createMapPlot, createMapStreamingPlot,
-  stepMapSizeScale,
+  countRowMask, createDefaultMapBindings, createDefaultMapOverlays, createMapClientDataView, createMapLibreBasemap, createMapPlot, createMapStreamingPlot,
+  getSelectedRowMask, selectRowMask, stepMapSizeScale,
   type MapColumns, type MapGesturePreset, type MapLayerSpec, type MapMarker, type MapPlotInstance, type MapPlotSpec, type MapProjection,
-  type MapViewport, type StreamingViewportController,
+  type MapViewport, type RowMask, type StreamingViewportController,
 } from '@matthiaslettl/m-charts';
 
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
@@ -22,12 +22,13 @@ import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRendere
 import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
 import { createLastFrame } from '../state/lastFrame.ts';
 import { noteDrawing } from '../state/liveNumbers.ts';
+import { getFirstRows, goThroughRows, listRows } from '../state/selectedRows.ts';
 import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { getMapTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { DemoTopBar, InteractionCheatSheet } from './DemoRouteChrome.tsx';
-import { createBasemapMap, showStyle } from './map/basemaps.ts';
+import { createBasemapMap, prepareBasemapMap, showStyle } from './map/basemaps.ts';
 import { MapOverlays } from './map/MapOverlays.tsx';
 import { DEFAULT_LOOK, MAP_LAYERS, readLook, readView, writeLook, writeView, type MapHeights, type MapLayerName, type MapLook } from './map/mapUrl.ts';
 import { Choice, Slider } from './RouteControls.tsx';
@@ -38,10 +39,8 @@ import { translateAll } from '../intl/translateAll.ts';
 type MapZoom = ReturnType<typeof trackZoom<MapViewport>>;
 
 const MAX_EXPORT_ROWS = 5000;
-const NO_ROWS = new Uint32Array();
 /** Between the moves of a gesture, so that the address does not change with every frame. */
 const URL_DELAY_MS = 250;
-const LIST_DELAY_MS = 50;
 const MOVE_MS = 400;
 const FLIGHT_MS = 1200;
 /** Zurich from the north, with the Alps behind it. */
@@ -181,8 +180,9 @@ export function MMapPlotRoute() {
     return isStream && start.layers.length === 0 ? { ...start, layers: DEFAULT_LOOK.layers } : start;
   });
   const [markers, setMarkers] = useState<readonly MapMarker[]>([]);
-  const [selected, setSelected] = useState<Uint32Array>(NO_ROWS);
+  const [selected, setSelected] = useState<RowMask | null>(null);
   const [selectedCount, setSelectedCount] = useState(0);
+  const [countedFlights, setCountedFlights] = useState<{ readonly count: number; readonly found: Uint8Array; readonly rows: RowMask } | null>(null);
   const [isZoomed, setIsZoomed] = useState(false);
   const [loaded, setLoaded] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
@@ -203,6 +203,10 @@ export function MMapPlotRoute() {
   /** What the next plot starts with, for example after a change of the renderer. */
   const latest = useRef({ look, markers, selected, spec, theme, themeMode });
   useEffect(() => { latest.current = { look, markers, selected, spec, theme, themeMode }; });
+
+  useEffect(() => {
+    if (hasBasemap) prepareBasemapMap();
+  }, [hasBasemap]);
 
   useEffect(() => {
     if (isStream) return;
@@ -235,7 +239,6 @@ export function MMapPlotRoute() {
     let plot: MapPlotInstance | null = null;
     let map: MapLibreMap | null = null;
     let urlTimer = 0;
-    let listTimer = 0;
     setIsMapMissing(false);
 
     async function createPlot(): Promise<MapPlotInstance> {
@@ -258,7 +261,7 @@ export function MMapPlotRoute() {
         opacityScale: startLook.opacity,
         projection: startLook.projection,
         renderer,
-        selectedSourceIndices: startRows,
+        selectedSourceIndices: listRows(startRows),
         signal,
         sizeScale: startLook.size,
         theme: startTheme,
@@ -292,9 +295,7 @@ export function MMapPlotRoute() {
       created.on('viewportundorequest', () => zoomRef.current?.undo());
       created.on('selectionchange', (event) => {
         setSelectedCount(event.selectedCount);
-        // The list of the rows takes as long as it is. So the frame with the selection comes first.
-        window.clearTimeout(listTimer);
-        if (!isLarge) listTimer = window.setTimeout(() => setSelected(event.sourceIndices), LIST_DELAY_MS);
+        if (!isLarge) setSelected(getSelectedRowMask(event, getLoadedColumns(created, columns ?? undefined)!.x.length));
       });
       created.on('sizeadjustrequest', ({ delta, sizeScale }) => {
         setLook((current) => ({ ...current, size: stepMapSizeScale(sizeScale, delta) }));
@@ -319,7 +320,6 @@ export function MMapPlotRoute() {
     return () => {
       creation.abort();
       window.clearTimeout(urlTimer);
-      window.clearTimeout(listTimer);
       zoomRef.current = null;
       plot?.dispose();
       map?.remove();
@@ -386,42 +386,50 @@ export function MMapPlotRoute() {
   };
   const clearSelection = () => {
     plot?.commands.clearSelection();
-    setSelected(NO_ROWS);
+    setSelected(null);
     setSelectedCount(0);
     setCopied(null);
   };
-  const getColumns = useCallback(() => columns ?? (plot !== null && 'streaming' in plot
-    ? (plot as Awaited<ReturnType<typeof createMapStreamingPlot>>).streaming.getColumns() : undefined), [columns, plot]);
-  const selectedFlights = useMemo(() => {
+  const getColumns = useCallback(() => getLoadedColumns(plot, columns ?? undefined), [columns, plot]);
+  useEffect(() => {
     const series = getColumns()?.series;
-    const found = new Uint8Array(series === undefined ? 0 : flights.length);
+    if (selected === null || series === undefined) return;
+    let isCurrent = true;
+    const found = new Uint8Array(flights.length);
     let count = 0;
-    for (let index = 0; series !== undefined && index < selected.length; index += 1) {
-      const flight = series[selected[index]!]!;
-      if (found[flight] !== 0) continue;
-      found[flight] = 1;
-      count += 1;
-    }
-    return { count, found };
+    void goThroughRows(selected.length * 32, () => isCurrent, (start, end) => {
+      for (let index = start / 32; index < end / 32; index += 1) {
+        for (let word = selected[index]!; word !== 0; word &= word - 1) {
+          const flight = series[index * 32 + 31 - Math.clz32(word & -word)]!;
+          if (found[flight] !== 0) continue;
+          found[flight] = 1;
+          count += 1;
+        }
+      }
+    }).then((isDone) => { if (isDone) setCountedFlights({ count, found, rows: selected }); });
+    return () => { isCurrent = false; };
   }, [flights, getColumns, selected]);
-  const selectWholeFlights = () => {
+  const selectedFlights = countedFlights?.rows === selected ? countedFlights : null;
+  const selectWholeFlights = async () => {
     const series = getColumns()?.series;
-    if (plot === null || series === undefined) return;
-    const next = new Uint32Array(series.length);
-    let count = 0;
-    for (let row = 0; row < series.length; row += 1) if (selectedFlights.found[series[row]!] === 1) next[count++] = row;
-    const sourceIndices = next.slice(0, count);
-    plot.update({ selectedSourceIndices: sourceIndices });
-    setSelected(sourceIndices);
-    setSelectedCount(count);
+    if (plot === null || series === undefined || selectedFlights === null) return;
+    const { found, rows: before } = selectedFlights;
+    const next = new Uint32Array(Math.ceil(series.length / 32));
+    const isDone = await goThroughRows(series.length, () => latest.current.selected === before, (start, end) => {
+      for (let row = start; row < end; row += 1) next[row >>> 5]! |= found[series[row]!]! << (row & 31);
+    });
+    if (!isDone) return;
+    plot.update(selectRowMask(next, series.length));
+    setSelected(next);
+    setSelectedCount(countRowMask(next));
   };
   const copyRows = async () => {
     const source = getColumns();
-    if (source === undefined) return;
-    const text = createCsv(source, selected.subarray(0, MAX_EXPORT_ROWS), (flight) => flights[flight]?.name ?? '');
+    if (source === undefined || selected === null) return;
+    const text = createCsv(source, getFirstRows(selected, MAX_EXPORT_ROWS), (flight) => flights[flight]?.name ?? '');
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(selected.length);
+      setCopied(selectedCount);
     } catch {
       setCopied('failed');
     }
@@ -585,12 +593,12 @@ export function MMapPlotRoute() {
               <h2>{t('Current selection')}</h2>
               <dl className="selection-grid">
                 <div><dt>{t('Selected rows')}</dt><dd data-testid="map-selected-count">{selectedCount === 0 ? t('none') : t.number(selectedCount)}</dd></div>
-                {isLarge ? null : <div><dt>{t('Flights')}</dt><dd data-testid="map-selected-flights">{selected.length === 0 ? t('none') : t.number(selectedFlights.count)}</dd></div>}
+                {isLarge ? null : <div><dt>{t('Flights')}</dt><dd data-testid="map-selected-flights">{selectedCount === 0 ? t('none') : selectedFlights === null ? '…' : t.number(selectedFlights.count)}</dd></div>}
               </dl>
               {isLarge ? null : (
                 <>
-                  <button className="secondary-link" disabled={selected.length === 0} onClick={selectWholeFlights} type="button">{t('Select the whole flights')}</button>
-                  <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>
+                  <button className="secondary-link" disabled={selectedCount === 0 || selectedFlights === null} onClick={() => void selectWholeFlights()} type="button">{t('Select the whole flights')}</button>
+                  <button className="secondary-link" disabled={selectedCount === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>
                 </>
               )}
               <button className="secondary-link" disabled={selectedCount === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
@@ -610,7 +618,8 @@ export function MMapPlotRoute() {
               <ClientViewControls
                 chart="map"
                 onApplied={(action) => { if (action === 'reset' || action === 'selection' || action === 'import') clearSelection(); }}
-                selectedSourceIndices={selected}
+                selectedCount={selectedCount}
+                selection={selected}
                 view={clientView.view}
               />
             )}
@@ -652,6 +661,12 @@ const getTryItems = (gestures: MapGesturePreset, t: MapTexts) => [
     label: t('Touch'),
   },
 ];
+
+/** Also the ones that a stream has loaded so far. */
+function getLoadedColumns(plot: MapPlotInstance | null, columns: MapColumns | undefined): MapColumns | undefined {
+  return columns ?? (plot !== null && 'streaming' in plot
+    ? (plot as Awaited<ReturnType<typeof createMapStreamingPlot>>).streaming.getColumns() : undefined);
+}
 
 function createCsv({ ids, series, x, y }: MapColumns, rows: Uint32Array, getName: (series: number) => string): string {
   const keys = ['latitude', 'altitude', 'heading', 'speed'];

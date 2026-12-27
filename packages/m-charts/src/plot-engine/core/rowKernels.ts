@@ -398,6 +398,8 @@ export function createLineCounter(): LineCounter | null {
   };
 }
 
+export const countsLinesOnThreads = (lines: LineCounting, rowCount: number): boolean => prepare(lines)?.usesThreads(rowCount) ?? false;
+
 /** Rows whose colors are in memory at a time, which takes 128 MB. */
 const STAGE_ROWS = 2 ** 25;
 

@@ -1,4 +1,4 @@
-// Shaders are text for JavaScript, so a bundler leaves their comments and indentation in. They stay in `src`,
+// Shaders and the code of the workers are text for JavaScript, so a bundler leaves their comments and indentation in. They stay in `src`,
 // but no page has to load them. Empty lines stay as well, since the line numbers of errors and source maps count them.
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -18,7 +18,7 @@ for (const entry of await readdir('dist', { recursive: true, withFileTypes: true
     if (ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
       const start = node.getStart(file), text = source.slice(start, node.end);
       if (text.includes('\n') && isShader(text)) {
-        parts.push(source.slice(at, start), text.replace(/\n[ \t]*\/\/[^\n`$]*(?=\n)/gu, '\n').replace(/\n[ \t]+/gu, '\n'));
+        parts.push(source.slice(at, start), text.replace(/\n[ \t]*(?:\/\/[^\n`$]*|\/\*(?:(?!\*\/)[^\n`$])*\*\/)(?=\n)/gu, '\n').replace(/\n[ \t]+/gu, '\n'));
         at = node.end;
       }
     }
@@ -31,4 +31,4 @@ for (const entry of await readdir('dist', { recursive: true, withFileTypes: true
   saved += source.length - result.length;
   await writeFile(path, result);
 }
-console.log(`shaders: ${(saved / 1024).toFixed(0)} KiB of comments and indentation left out`);
+console.log(`shaders and workers: ${(saved / 1024).toFixed(0)} KiB of comments and indentation left out`);

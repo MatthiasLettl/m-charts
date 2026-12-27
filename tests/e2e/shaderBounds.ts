@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { findUnusedConstants } from '../shaderConstants.js';
 
 /**
  * Counts what compute shaders read or write beyond the end of a storage buffer. A browser may end a shader there,
@@ -11,6 +12,7 @@ export async function watchShaderBounds(page: Page) {
     const watched: { buffer: GPUBuffer; device: GPUDevice; layout: GPUBindGroupLayout }[] = [];
     /** Where shaders use buffers. */
     const places: string[] = [];
+    const stages: { code: string; constants: string[]; entryPoint: string }[] = [];
 
     /** Ends of brackets, braces and so on. */
     const findEnd = (code: string, start: number, [open, close]: string) => {
@@ -80,7 +82,10 @@ fn checkIndex(index: u32, length: u32, id: u32) -> u32 {
     for (const name of ['createComputePipeline', 'createComputePipelineAsync']) {
       wrap(device, name, (original) => function (this: GPUDevice, options: GPUComputePipelineDescriptor) {
         const { buffer, layout } = getWatched(this);
-        const module = this.createShaderModule({ code: check(codes.get(options.compute.module)!) });
+        const code = codes.get(options.compute.module)!;
+        const { constants, entryPoint } = options.compute;
+        if (entryPoint !== undefined) stages.push({ code, constants: Object.keys(constants ?? {}), entryPoint });
+        const module = this.createShaderModule({ code: check(code) });
         const own = options.layout === 'auto' ? null : layouts.get(options.layout)!;
         const empty = own && Array.from({ length: GROUP - own.length }, () => this.createBindGroupLayout({ entries: [] }));
         const pipeline = original.call(this, {
@@ -117,11 +122,15 @@ fn checkIndex(index: u32, length: u32, id: u32) -> u32 {
     });
     (window as unknown as { __readShaderBounds(): Promise<object> }).__readShaderBounds = async () => {
       await Promise.all([...closed, ...watched.map(read)]);
-      return { checked: places.length, outside: counts };
+      return { checked: places.length, outside: counts, stages };
     };
   });
 }
 
-/** How many places were checked, and how often each of them was outside. */
-export const readShaderBounds = (page: Page) => page.evaluate(() =>
-  (window as unknown as { __readShaderBounds(): Promise<{ checked: number; outside: Record<string, number> }> }).__readShaderBounds());
+/** How many places were checked, how often each of them was outside, and constants without a use. */
+export async function readShaderBounds(page: Page) {
+  const { stages, ...bounds } = await page.evaluate(() => (window as unknown as {
+    __readShaderBounds(): Promise<{ checked: number; outside: Record<string, number>; stages: { code: string; constants: string[]; entryPoint: string }[] }>;
+  }).__readShaderBounds());
+  return { ...bounds, unused: [...new Set(stages.flatMap(findUnusedConstants))] };
+}

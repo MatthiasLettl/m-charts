@@ -10,7 +10,7 @@ import {
 } from '../../client-data-view/core/rowList.js';
 import { createSelectionBitsInSteps, getKnownBits, type SelectionBits } from './selectionBits.js';
 import { getVisibleRows } from './visibleRows.js';
-import { checkScatterXOrder, isScatterXSorted } from './xOrder.js';
+import { checkScatterXOrder, isLongerScatterXSorted, isScatterXSorted } from './xOrder.js';
 import { boundScatterColumns } from './columnCache.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
@@ -66,7 +66,7 @@ import {
 import { ScatterWebglPoints, toGlRect, type ScatterPointLook } from './webgl/pointLayer.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from './densityOverview.js';
 import { ScatterWebglDensityLayer, type DensityOptions, type DensityPlot } from './webgl/densityLayer.js';
-import { getCutUnits, getMarkUnits, planMarks, SAMPLED_ROW_UNITS, type MarkPlan } from './markPlan.js';
+import { getCutUnits, getMarkUnits, getMixingDelayMs, planMarks, SAMPLED_ROW_UNITS, type MarkPlan } from './markPlan.js';
 import { getMarkAreaPx, sampleMarks } from './markSample.js';
 import { ScatterInteractionImages, type ImageStep, type ScatterImageContent, type ScatterPointTarget } from './webgl/interactionImages.js';
 import { WebglMarkCuts } from './webgl/markCuts.js';
@@ -331,6 +331,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private aggregationBackend: 'typescript' | 'external' = 'typescript';
   private readonly aggregationProvider = new ScatterAggregationProvider();
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
+  private readonly previewRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<object>();
   private readonly styleRun = new WorkRun<object>();
   /** Heat maps and bubbles do not show the styles of the rows, so these wait for the points. */
@@ -406,6 +407,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private selectedRows: Rows = new Uint32Array(0);
   private streamCapacity = 0;
   private isStreaming = false;
+  private mixingTimer?: number;
   private previewTimer?: number;
   private nextPreviewCount = 0;
   private widthCssPx = 0;
@@ -627,7 +629,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
         this.aggregateBuffersDirty = true;
       }
       if (heatmapPaletteChanged || pointSizeScaleChanged || themeChanged) this.aggregateColorsDirty = true;
-      if (columnsChanged || specChanged || visualizationModeChanged || aggregationChanged) this.aggregationRun.cancel();
+      if (columnsChanged || specChanged || visualizationModeChanged || aggregationChanged) {
+        this.aggregationRun.cancel();
+        this.previewRun.cancel();
+      }
       const isOtherPicture = (columnsChanged && !reuseCoordinates) || specChanged || focusedPlotChanged || navigatorChanged ||
         renderingModeChanged || overviewModeChanged || visualizationModeChanged || heatmapBinSizeChanged || aggregationChanged;
       if (
@@ -704,6 +709,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
       return;
     }
     this.completeUpload();
+    // Styles can read X and Y on the GPU, which stay where they are until the styles are there.
+    this.originRun.cancel();
     const result = this.styleRun.start(this.points.writeStyles(columns), () => {
       this.stylesMissing = false;
       this.dropImages();
@@ -762,6 +769,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (grow) this.streamCapacity = Math.max(count, capacity);
     this.originRun.cancel();
     this.styleRun.cancel();
+    isLongerScatterXSorted(columns.x, this.options.columns.x);
     const { hasOwnColor } = this.points;
     const uploadBytes = this.points.append(columns, startPoint, this.streamCapacity, !this.stylesMissing);
     // Rows without a color can change theirs when others get one.
@@ -891,11 +899,13 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
     this.disposed = true;
     this.aggregationRun.cancel();
+    this.previewRun.cancel();
     this.originRun.cancel();
     this.styleRun.cancel();
     this.selectionRun.cancel();
     this.uploadRun.cancel();
     this.sample?.points.dispose();
+    window.clearTimeout(this.mixingTimer);
     window.clearTimeout(this.previewTimer);
     window.clearTimeout(this.followEndTimer);
     window.clearTimeout(this.gestureEndTimer);
@@ -1241,7 +1251,19 @@ export class FastScatterWebglRenderer implements FastScatterController {
     images.grow(renderPlan.items, rowCount, (items, target) =>
       this.drawPointsInSteps(scene, items, target, { firstRow, getUnits: () => Number.POSITIVE_INFINITY, rowCount }));
     if (rowCount < count) this.scheduleDraw();
+    if (this.order === 'sorted' && getSortedStep(count) > 1) this.mixLater(getMixingDelayMs(this.getUnitsMs(this.getUnitsToDraw(renderPlan))));
     return true;
+  }
+
+  private mixLater(delayMs: number): void {
+    window.clearTimeout(this.mixingTimer);
+    this.mixingTimer = window.setTimeout(() => {
+      if (this.gestureActive) this.mixLater(delayMs);
+      else if (this.canGrowImage) {
+        this.dropImages();
+        this.scheduleDraw();
+      }
+    }, delayMs);
   }
 
   /** Shows the image that has the new rows. False when it does not show this view exactly. */
@@ -1467,7 +1489,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** Moves the origin of columns that are too coarse for this view. Many rows take several frames. */
   private sharpenPositions(complete: boolean): void {
-    if (this.originRun.busy && !complete) return;
+    if (!complete && (this.originRun.busy || this.styleRun.busy)) return;
     const moves = this.points.findOriginMoves(this.options.columns, this.options.viewport, { height: this.heightPx, width: this.widthPx });
     if (moves.length === 0) return;
     const work = this.points.moveOrigins(moves);
@@ -1737,6 +1759,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
     );
   }
 
+  private get order(): CoverageOrder {
+    return this.points.hasOneColor ? 'any' : isScatterXSorted(this.options.columns.x) ? 'sorted' : 'last-first';
+  }
+
   /** Decides how to draw the rows of a plot, and tells how much work that is. */
   private planMarks(
     scene: PointScene, { plotId, sharedXRange, yKey, yRange }: FastScatterSubplotRenderPlanItem, { height, width }: { readonly height: number; readonly width: number },
@@ -1746,7 +1772,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const visible = this.getVisibleRows(sharedXRange, scene.userPointSizeScale);
     const start = Math.max(visible.start, firstRow);
     const end = Math.max(start, Math.min(visible.end, rowCount));
-    const order: CoverageOrder = this.points.hasOneColor ? 'any' : isScatterXSorted(columns.x) ? 'sorted' : 'last-first';
+    const { order } = this;
     const plan = planMarks({
       canCut: () => this.markCuts?.isReady === true, count: end - start, getShown: () => estimateVisibleScatterPoints(columns, yKey, sharedXRange, yRange),
       height, largestPx: this.points.getLargestMarkPx(scene.look), opacity: scene.look.alpha * (this.points.hasOwnColor ? 1 : scene.look.defaultColor[3]),
@@ -2027,9 +2053,12 @@ export class FastScatterWebglRenderer implements FastScatterController {
       else if (!isShown) {
         const preview = createBubblePreview(this.options.columns, request);
         if (preview !== null) {
-          this.showAggregation(renderPlan, displayMode, preview);
-          // Nothing but the picture knows about the preview.
-          this.lastAggregation = null;
+          this.previewRun.start(preview, (bubbles) => {
+            this.showAggregation(this.createRenderPlan(), displayMode, bubbles);
+            // Nothing but the picture knows about the preview.
+            this.lastAggregation = null;
+            this.scheduleDraw();
+          }, 0);
         }
       }
     } else if (complete && this.aggregationRun.busy) {
@@ -2044,6 +2073,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private showAggregation(
     renderPlan: FastScatterSubplotRenderPlan, displayMode: 'bubble' | 'heatmap', aggregation: FastScatterAggregationSet | null,
   ): void {
+    this.previewRun.cancel();
     if (aggregation?.kind !== 'heatmap') this.showHeatmaps([]);
     this.hasNewBubbles = aggregation?.kind === 'bubble';
     // An image in work uses the last ones.

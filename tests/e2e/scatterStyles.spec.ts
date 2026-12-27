@@ -96,6 +96,19 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   }
 }
 
+test('webgpu shows the same points on a slow graphics card as on a fast one', async ({ page }) => {
+  test.skip(!hasGpu, 'Requires an actual WebGPU adapter.');
+  await page.setViewportSize({ height: 400, width: 800 });
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
+  const result = await page.evaluate(async (fixture) => (await import(fixture)).compareSpeeds(), fixture);
+  for (const [name, { colors, largestStep, slowParts }] of Object.entries<Record<string, number>>(result)) {
+    expect(largestStep, name).toBe(0);
+    expect(colors, name).toBeGreaterThan(10);
+    expect(slowParts, name).toBeGreaterThan(0);
+  }
+});
+
 test('webgpu tells about rows without memory and shows the next ones', async ({ page }) => {
   test.skip(!hasGpu, 'Requires an actual WebGPU adapter.');
   await page.setViewportSize({ height: 400, width: 800 });

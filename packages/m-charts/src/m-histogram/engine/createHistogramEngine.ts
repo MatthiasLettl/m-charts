@@ -6,7 +6,9 @@ import {
   toDisposable,
   type Disposable,
 } from '../../plot-engine/core/index.js';
+import { addRowMask, extendWithRows, getRows, listRows, RowList } from '../../client-data-view/core/rowList.js';
 import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
+import { runNow } from '../../plot-engine/core/rowWork.js';
 import {
   createDefaultHistogramViewport,
   createHistogramLayout,
@@ -924,8 +926,15 @@ export function createHistogramEngine(
       return emitter.on(event, handler);
     },
     update(partialOptions: Partial<HistogramPlotOptions>) {
-      applyUpdate(partialOptions, partialOptions.selectedSourceIndices === undefined ? undefined
-        : { isRepeated: false, rows: readSelectedRows(partialOptions.selectedSourceIndices, state.selectedRows) });
+      const rows = getRows(partialOptions, 'selectedSourceIndices');
+      // The state has its own rows, and a copy of the options would list them.
+      const changes = extendWithRows({}, partialOptions);
+      delete changes.selectedSourceIndices;
+      const rowCount = (partialOptions.columns ?? state.options.columns)?.ids.length;
+      applyUpdate(changes, rows === undefined ? undefined : {
+        isRepeated: false,
+        rows: rows instanceof RowList && rows.rowCount === rowCount ? readMaskedRows(rows, state.selectedRows) : readSelectedRows(listRows(rows), state.selectedRows),
+      });
     },
     use(binding: HistogramBinding) {
       if (disposed) {
@@ -1791,7 +1800,9 @@ function reconcileState(
       viewport: provisionalViewport,
     });
   }
+  // Reading heights that nobody has set would count all rows at once.
   const viewport = resized && partialOptions.viewport === undefined ? fitViewportToBinSizes(previous, nextState)
+    : partialOptions.viewport === undefined && nextState.aggregation === previous.aggregation ? previous.viewport
     : normalizeHistogramViewport(partialOptions.viewport ?? previous.viewport, fitViewport(nextState.aggregation, createDefaultHistogramViewport));
   nextState = {
     ...nextState,
@@ -2080,6 +2091,13 @@ function readSelectedRows(sourceIndices: Uint32Array | readonly number[], known?
   return known?.isListedAs(sourceIndices) ? known : SelectedRows.fromList(normalizeSourceIndices(sourceIndices));
 }
 
+/** Rows that an application selects as a mask. */
+function readMaskedRows({ count, mask }: RowList, known: SelectedRows): SelectedRows {
+  if (count === 0) return SelectedRows.none;
+  const rows = SelectedRows.fromMask(mask, count);
+  return known.equals(rows) ? known : rows;
+}
+
 type SelectionRowFields = Pick<
   HistogramSelectionEvent, 'sampleIds' | 'selectedSourceCount' | 'sourceIndices' | 'sourceIndicesAvailable' | 'sourceIndicesStatus'
 >;
@@ -2087,13 +2105,13 @@ type SelectionRowFields = Pick<
 /** What an event says about its rows. They are looked up when somebody reads them. */
 function describeRows(rows: SelectedRows, columns: HistogramPlotOptions['columns']): SelectionRowFields & { readonly sampleIds: readonly string[] } {
   const getSampleIds = once(() => materializeSampleIds(rows.getFirst(DEFAULT_SELECTION_SAMPLE_SIZE), columns));
-  return {
+  return addRowMask({
     get sampleIds() { return getSampleIds(); },
     selectedSourceCount: rows.count,
     get sourceIndices() { return rows.getList(); },
     sourceIndicesAvailable: true,
     sourceIndicesStatus: 'available',
-  };
+  }, () => runNow(rows.findMask()));
 }
 
 function resolveSelectionSourceCount(

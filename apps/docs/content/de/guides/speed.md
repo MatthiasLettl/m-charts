@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: 23b110c62c75
+source: b441dbe13bdd
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
@@ -18,7 +18,7 @@ auf jedem guten Rechner. Diese Seite ist für die Fälle, in denen das nicht rei
 
 Zwei Zahlen entscheiden. **Speicher:** Jede Zeile braucht 4 Byte pro `Float32`-Spalte in deiner Seite und
 etwa noch einmal so viel auf der Grafikkarte. Kleinere Typen brauchen weniger, und Farben und Größen aus
-[Regeln](/guides/filter-and-style/) fast nichts. **Pixel:** Ein großes Fenster auf einem hochauflösenden
+[Regeln](/guides/filter-and-style/) in der Seite fast nichts. **Pixel:** Ein großes Fenster auf einem hochauflösenden
 Bildschirm kostet mehr als zusätzliche Zeilen. Gemessene Zahlen stehen in den
 [Messungen](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), und der
 [Gerätetest](https://m-charts.matthiaslettl.com/lab) der Demo findet die Grenze deines eigenen Rechners.
@@ -29,6 +29,9 @@ Das ist der häufigste Grund für langsame Diagramme auf sonst guten Rechnern: E
 Maschinen und manche Firmenlaptops zeichnen mit dem Prozessor.
 
 ::code{name="software"}
+
+Auch dort funktionieren die Diagramme, bis etwa eine Million Zeilen. Während sich die Ansicht bewegt,
+verschieben Linien und Karten ihr letztes Bild, und das genaue folgt einen Moment später.
 
 In Chrome und Edge zeigt `chrome://gpu` dasselbe. Oft ist die Einstellung „Grafikbeschleunigung verwenden,
 falls verfügbar“ aus.
@@ -85,11 +88,14 @@ Setzt deine Seite eine Content Security Policy, braucht diese `blob:` in
 ## Hunderte Millionen Zeilen
 
 Eine Milliarde Zeilen schafft jedes Diagramm außer der Karte, die bei etwa 200 Millionen endet. Auf einem Apple
-M4 Pro ist ein Streudiagramm mit einer Milliarde Punkten nach weniger als zwei Sekunden da. Einen neuen Filter zeigt
-es dann in einem Bruchteil davon. Dafür braucht es ein paar Dinge:
+M4 Pro ist ein Streudiagramm mit einer Milliarde Punkten, gefärbt nach einem Wert, in weniger als zwei Sekunden
+da. Einen neuen Filter zeigt es dann in einem Bruchteil davon. Dafür braucht es ein paar Dinge:
 
 - **Spalten mit einem oder zwei Bytes** in gemeinsamem Speicher. Zwei `Uint16Array` für den Ort und ein `Uint8Array`
   für die Farbe sind bei einer Milliarde Zeilen 5 GB.
+- **Einfache Styles im Streudiagramm**, etwa eine Farbe nach einem Wert. Mehrere Regeln für dieselben Zeilen oder
+  Größen und Formen aus Formeln brauchen bis zu 8 Byte mehr pro Punkt auf der Grafikkarte. In Parallelkoordinaten
+  brauchen gemischte Farben 4 Byte. Linien und Histogramme brauchen dafür keinen Speicher pro Zeile.
 - **WebGPU** und eine Grafikkarte, auf der dieselben Spalten noch einmal Platz haben. WebGL2 braucht 4 Byte pro Wert.
 - **Keine Liste aller Zeilen.** Lies bei einer großen Auswahl nicht `sourceIndices`, denn das kostet 4 Byte pro Zeile.
   Die Zahl steht in `selectedCount`, und die Maske einer [Verknüpfung](/guides/linked-plots/) braucht ein Bit pro Zeile.

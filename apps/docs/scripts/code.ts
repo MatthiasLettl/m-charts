@@ -34,6 +34,7 @@ const NAMES: Readonly<Record<string, string>> = {
   filterButton: 'HTMLElement',
   histogram: `${LIBRARY}.HistogramPlotInstance`,
   host: 'HTMLElement',
+  keepButton: 'HTMLElement',
   legend: 'HTMLElement',
   line: `${LIBRARY}.LinePlotInstance`,
   link: `${LIBRARY}.PlotLink`,

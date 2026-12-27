@@ -1,7 +1,7 @@
 ---
 title: Linien und Flächen
 description: Zeichne Zeitreihen mit Millionen Zeilen, mehrere Linien pro Diagramm, Lücken, Strichmuster und gefüllte Flächen.
-source: 764d523dd920
+source: f919fad8dee0
 ---
 
 `createLinePlot` zeichnet Linien über einer gemeinsamen X-Achse. Spalten, Gesten, Befehle und
@@ -73,7 +73,8 @@ dieser Stelle. Genau das braucht ein Tooltip für eine Zeitreihe:
 ::code{name="hover"}
 
 Das Diagramm markiert die Werte und zeichnet eine senkrechte Hilfslinie. `theme.hoverGuideColor`
-ändert ihre Farbe.
+ändert ihre Farbe. Solange eine große Tabelle, die nicht nach X sortiert ist, noch geordnet wird, wartet der
+Zeiger mit seiner Antwort darauf. Befehle wie `hoverAtPoint` antworten sofort.
 
 ## Legende
 

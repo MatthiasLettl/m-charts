@@ -17,7 +17,7 @@ any good computer. This page is for the cases where that is not enough.
 
 Two numbers decide. **Memory:** each row takes 4 bytes per `Float32` column in your page, and
 about the same on the graphics card. Smaller types take less, and colors and sizes from
-[rules](/guides/filter-and-style/) take almost nothing. **Pixels:** a large window on a high-resolution screen
+[rules](/guides/filter-and-style/) take almost nothing in the page. **Pixels:** a large window on a high-resolution screen
 costs more than more rows do. Measured numbers are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), and the
 [device test](https://m-charts.matthiaslettl.com/lab) of the demo finds the limit of your own
@@ -33,6 +33,9 @@ const { gpu, renderer, software } = plot.getDiagnostics();
 if (software) element.textContent = 'Your browser draws without a graphics card. Very large data will be slow.';
 console.log(renderer, gpu);
 ```
+
+The charts work there too, up to about a million rows. While the view moves, lines and maps move their last
+picture, and the exact one follows a moment later.
 
 In Chrome and Edge, `chrome://gpu` shows the same. Often the setting "Use graphics
 acceleration when available" is off.
@@ -95,11 +98,14 @@ If your site sets a content security policy, it needs `blob:` in
 ## Hundreds of millions of rows
 
 A billion rows work in every chart but maps, which end at about 200 million. On an Apple M4 Pro, a scatter plot
-with a billion points starts within two seconds and then answers a new filter in a fraction of one. That needs a
-few things:
+with a billion points and a color by one value starts within two seconds and then answers a new filter in a
+fraction of one. That needs a few things:
 
 - **Columns of one or two bytes** in shared memory. Two `Uint16Array` for the position and one `Uint8Array` for the
   color are 5 GB for a billion rows.
+- **Simple styles in a scatter plot**, such as a color by one value. Several rules for the same rows, or sizes and
+  shapes from formulas, take up to 8 more bytes per point on the graphics card. In parallel coordinates, mixed
+  colors take 4. Lines and histograms need no memory per row for them.
 - **WebGPU**, and a graphics card with room for the same columns. WebGL2 needs 4 bytes for each value.
 - **No list of all rows.** Do not read `sourceIndices` of a large selection, which takes 4 bytes per row.
   `selectedCount` has the number, and a mask of a [link](/guides/linked-plots/) takes one bit per row.

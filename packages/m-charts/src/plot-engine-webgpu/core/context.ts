@@ -60,6 +60,9 @@ export async function leaseWebgpuContext(options: WebgpuContextOptions): Promise
       throw new Error('The canvas could not create a WebGPU context.');
     }
 
+    // The host of a plot can still be hidden. Browsers refuse a canvas without a size.
+    options.canvas.width ||= 1;
+    options.canvas.height ||= 1;
     const format = gpu.getPreferredCanvasFormat();
     canvasContext.configure({
       alphaMode: options.alphaMode ?? 'opaque',

@@ -98,6 +98,8 @@ export class GpuCounter implements CountElsewhere {
   forget(): void {
     for (const column of this.columns.values()) release(column);
     this.columns.clear();
+    if (this.classes !== null) release(this.classes.column);
+    this.classes = null;
     for (const mask of this.masks) if (mask !== undefined) mask.rows = new Uint32Array(0);
   }
 
@@ -106,8 +108,6 @@ export class GpuCounter implements CountElsewhere {
     clearTimeout(this.settleTimer);
     this.forget();
     for (const mask of this.masks.splice(0)) mask?.buffer.destroy();
-    if (this.classes !== null) release(this.classes.column);
-    this.classes = null;
   }
 
   async count(
@@ -130,6 +130,9 @@ export class GpuCounter implements CountElsewhere {
     const found = planFound(cells.starts.length, classCount || 1);
     if (found.marked > MAX_PLACES) return null;
     const codes = classes === null ? null : await this.uploadClasses(classes, values.length, classCount);
+    /** Data can be replaced while this waits. */
+    const isOld = () => this.isDisposed || column.rows === null || codes?.rows === null;
+    if (isOld()) return null;
 
     const { device } = this.context;
     const format = getNumberFormat(values);
@@ -140,11 +143,11 @@ export class GpuCounter implements CountElsewhere {
     };
     const steps = codes === null ? ['count'] as const : format.bits === 64 ? ['count', 'low', 'row'] as const : ['count', 'row'] as const;
     const pipelines = await Promise.all(steps.map((step) => this.getPipeline({ ...variant, step })));
-    if (this.isDisposed || column.rows === null) return null;
+    if (isOld()) return null;
 
     const shown = mask && await this.uploadMask(0, mask, values.length);
     const marked = marks && await this.uploadMask(1, marks, values.length);
-    if (this.isDisposed || column.rows === null) return null;
+    if (isOld()) return null;
     const temporary: GPUBuffer[] = [];
     const create = (size: number, usage: number, data?: BufferSource) => {
       const buffer = device.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST });

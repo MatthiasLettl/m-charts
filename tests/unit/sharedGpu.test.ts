@@ -13,7 +13,12 @@ const adapter = { features: new Set(), limits, requestDevice: async (descriptor?
   return device;
 } } as unknown as GPUAdapter;
 const canvas = {
-  getContext: () => ({ configure() {}, unconfigure() {} }),
+  // The host of a plot can still be hidden when it starts.
+  width: 0,
+  height: 0,
+  getContext() {
+    return { configure: () => { assert.ok(this.width > 0 && this.height > 0, 'Browsers refuse a canvas without a size.'); }, unconfigure() {} };
+  },
 } as unknown as HTMLCanvasElement;
 const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 Object.defineProperty(globalThis, 'navigator', {

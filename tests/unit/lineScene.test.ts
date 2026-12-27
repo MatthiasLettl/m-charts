@@ -453,6 +453,25 @@ for (const next of [Float64Array.of(1, 2, 3, 4), Float64Array.of(1, 2, 4, 3)]) {
   }
 }
 
+// The selected rows of a large table are found over several frames, and until then the lines are there without them.
+{
+  const count = 1_000_000;
+  const x = Float64Array.from({ length: count }, (_, row) => row / count * 10);
+  const createSelected = () => {
+    const scene = createScene({ x, y: { a: x } });
+    Object.assign(scene, { countPoints: () => Infinity });
+    scene.getFrame();
+    const mask = new Uint32Array(count / 32).fill(-1, count / 64, count / 64 + count / 320);
+    scene.update({ selectedSourceIndices: new RowList(mask, count) });
+    return scene;
+  };
+  const scene = createSelected();
+  const sizes: number[] = [];
+  for (let frame = 0; frame === 0 || scene.isCoarse; frame += 1) sizes.push(scene.getFrame(0).views[0]!.contents.length);
+  assert.ok(sizes.length > 10 && sizes[0] === 1 && sizes.at(-1) === 2, sizes.join());
+  assert.equal(JSON.stringify(readLines(scene.getFrame())), JSON.stringify(readLines(createSelected().getFrame())));
+}
+
 /** Rows in the wrong order, which take a while to sort. */
 const LARGE = 200_000;
 const largeColumns = (count = LARGE) => ({

@@ -59,8 +59,9 @@ function brushKey({ brushes, buffers }: LineRows): string {
 
 /** Fewer rows are counted again as fast as their counts are copied. */
 const MIN_KEPT_ROWS = 2 ** 18;
-/** So many changed rows are read and counted in a millisecond, and so many take a few milliseconds, colored ones much longer. */
-const CHANGED_ROWS_PER_MS = 200_000;
+/** All cores together count all rows in less time than the page counts more than one changed row in so many. */
+const THREAD_CHANGED_ROWS = 32;
+/** So many changed rows take a few milliseconds, colored ones much longer. */
 const QUICK_ROWS = 2 ** 18;
 const QUICK_COLORED_ROWS = 2 ** 16;
 /** The same for a shader. */
@@ -98,9 +99,10 @@ type LineChange = { before: CountedRows; change: RowMaskChange | null; count?: n
 export class KeptLineCounts<T> {
   private readonly kept = new Map<string, KeptCounts<T>>();
 
-  /** `countMs` estimates how long it takes to count all rows again. With `isShader`, nobody needs to list the changed rows. */
+  /** `usesThreads` tells whether all cores would count the rows again. With `isShader`, nobody needs to list the changed rows. */
   constructor(
-    private readonly countMs: (request: LineCountRequest) => number, private readonly release: (counts: T) => void = () => undefined, private readonly isShader = false,
+    private readonly usesThreads: (request: LineCountRequest) => boolean = () => false, private readonly release: (counts: T) => void = () => undefined,
+    private readonly isShader = false,
   ) {}
 
   /** Whether the next brush or the next rows can go on from these counts. */
@@ -181,7 +183,8 @@ export class KeptLineCounts<T> {
       return count * 2 < request.layer.count ? { before: entry, change: null, count } : null;
     }
     const change = getRowMaskChange(entry.mask, buffers.activeMask);
-    return change !== null && change.count / CHANGED_ROWS_PER_MS < this.countMs(request) ? { before: entry, change } : null;
+    if (change === null || change.count * THREAD_CHANGED_ROWS > entry.rowCount && this.usesThreads(request)) return null;
+    return { before: entry, change };
   }
 
   private remove(key: string): void {

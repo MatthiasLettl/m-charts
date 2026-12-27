@@ -91,26 +91,50 @@ async function findWebgpuObstacle(gpu: GPU): Promise<Error | undefined> {
 }
 
 /** With fewer rows, one core has read a column before the other ones are awake. */
-const MIN_ROWS_TO_WAIT = 2 ** 25;
+const MIN_ROWS_TO_WAIT = 2 ** 23;
 
 /** All cores help with the first look at the columns, if they are in shared memory. */
-async function prepareColumns(source: object | undefined): Promise<void> {
+async function prepareColumns(source: object | undefined, minRowsToWait: number): Promise<void> {
   const columns = Object.values(source ?? {}).flatMap((value: unknown) =>
     ArrayBuffer.isView(value) ? [value] : typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.values(value) as unknown[] : [])
     .filter((value) => ArrayBuffer.isView(value)) as Uint8Array[];
   const isPrepared = prepareRowKernels(columns);
-  if (columns.some(({ length }) => length >= MIN_ROWS_TO_WAIT)) await isPrepared;
+  if (columns.some(({ length }) => length >= minRowsToWait)) await isPrepared;
+}
+
+// These functions stay as long as their plot. Inside of an async function, Safari and Firefox would also keep what that one got, here the first columns.
+
+function describeWebgpu<T extends Plot & Ready>(plot: T) {
+  return Object.assign(plot, {
+    renderer: 'webgpu' as const,
+    getDiagnostics: () => {
+      const { aggregationBackend, gpu, software } = plot.getWebgpuDiagnostics();
+      return { renderer: 'webgpu' as const, aggregationBackend, gpu, software };
+    },
+  });
+}
+
+function describeWebgl2<T extends Plot>(plot: T, fallback: { fallbackReason?: string }) {
+  const ready = Promise.resolve();
+  return Object.assign(plot, {
+    renderer: 'webgl2' as const, interactive: ready, ready,
+    ...fallback,
+    getDiagnostics: () => ({
+      renderer: 'webgl2' as const, aggregationBackend: plot.getAggregationDiagnostics?.()?.backend,
+      ...plot.getGpuInfo?.(), ...fallback,
+    }),
+  });
 }
 
 /** Decide once, before the caller can attach bindings or append a second batch. */
 export async function mountPlot<T extends Plot>(
-  { renderer = 'auto', signal }: RendererOptions, columns: object | undefined,
+  { minRowsToWait = MIN_ROWS_TO_WAIT, renderer = 'auto', signal }: RendererOptions & { readonly minRowsToWait?: number }, columns: object | undefined,
   webgpu: () => T & Ready,
   webgl2: () => T | Promise<T>,
 ): Promise<T & RendererInfo> {
   validateRenderer(renderer);
   signal?.throwIfAborted();
-  const isPrepared = prepareColumns(columns);
+  const isPrepared = prepareColumns(columns, minRowsToWait);
   if (renderer !== 'auto') await untilAborted(isPrepared, signal);
   let failure: unknown;
   if (renderer !== 'webgl2') {
@@ -131,14 +155,7 @@ export async function mountPlot<T extends Plot>(
         await untilAborted(Promise.all([plot.interactive, plot.ready]), signal);
         signal?.throwIfAborted();
         checkStartup(plot);
-        const gpu = plot;
-        return Object.assign(gpu, {
-          renderer: 'webgpu' as const,
-          getDiagnostics: () => {
-            const { aggregationBackend, gpu: name, software } = gpu.getWebgpuDiagnostics();
-            return { renderer: 'webgpu' as const, aggregationBackend, gpu: name, software };
-          },
-        });
+        return describeWebgpu(plot);
       } catch (error) {
         plot?.dispose();
         signal?.throwIfAborted();
@@ -154,17 +171,7 @@ export async function mountPlot<T extends Plot>(
     plot = mounted instanceof Promise ? await mounted : mounted;
     checkStartup(plot);
     signal?.throwIfAborted();
-    const ready = Promise.resolve();
-    const gl = plot;
-    const fallback = renderer === 'auto' ? { fallbackReason: failure instanceof Error ? failure.message : String(failure) } : {};
-    return Object.assign(gl, {
-      renderer: 'webgl2' as const, interactive: ready, ready,
-      ...fallback,
-      getDiagnostics: () => ({
-        renderer: 'webgl2' as const, aggregationBackend: gl.getAggregationDiagnostics?.()?.backend,
-        ...gl.getGpuInfo?.(), ...fallback,
-      }),
-    });
+    return describeWebgl2(plot, renderer === 'auto' ? { fallbackReason: failure instanceof Error ? failure.message : String(failure) } : {});
   } catch (error) {
     plot?.dispose();
     signal?.throwIfAborted();

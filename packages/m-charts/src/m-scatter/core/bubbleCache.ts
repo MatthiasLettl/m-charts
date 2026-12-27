@@ -1,6 +1,6 @@
 import { getRowsCount, type Rows } from '../../client-data-view/core/rowList.js';
 import { waitFor, type RowWork } from '../../plot-engine/core/rowWork.js';
-import { getRowMaskCount } from '../../client-data-view/core/rowMask.js';
+import { countMaskedRows } from '../../client-data-view/core/rowMask.js';
 import { filterBubblePlaces, findBubblePlaces, type BubblePlaces, type RepeatedRowFinder } from './bubblePlaces.js';
 import { canCullOnGpu, measureBubbles, type AllBubbles } from './bubbleLayer.js';
 import {
@@ -153,7 +153,7 @@ export class BubbleCache {
       all = yield* findBubblePlaces({ x }, yValues, repeated);
       knownPlaces.set(yKey, all);
     }
-    return activeMask === undefined || getRowMaskCount(activeMask) === x.length ? all : yield* filterBubblePlaces(all, activeMask, x, yValues);
+    return activeMask === undefined || countMaskedRows(activeMask, x.length) === x.length ? all : yield* filterBubblePlaces(all, activeMask, x, yValues);
   }
 }
 

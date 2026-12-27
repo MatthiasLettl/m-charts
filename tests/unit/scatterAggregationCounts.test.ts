@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   buildFastScatterBubbleAggregation, buildFastScatterHeatmapAggregation, collectFastScatterAggregationTransferables, countBubbleAggregation,
-  getFastScatterBubbleAggregateMembershipSpan, getFastScatterHeatmapCellMembershipSpan,
+  getFastScatterBubbleAggregateMembershipSpan, getFastScatterHeatmapCellMembershipSpan, getFirstBubbleSourceIndices,
 } from '../../packages/m-charts/src/m-scatter/core/aggregation.js';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.js';
 import { BubbleCache } from '../../packages/m-charts/src/m-scatter/core/bubbleCache.js';
@@ -456,4 +456,15 @@ for (const isSorted of [false, true]) {
     assert.ok(kernel!.totalAggregateCount > 4 * kernel!.aggregateCount);
     assert.deepEqual(kernel, loop);
   }
+}
+
+// One sample of a bubble is its lowest source index, and rows after the end of a mask are hidden.
+{
+  const x = new Float64Array(33);
+  const count = (columns: Partial<FastScatterPointColumns>) => finish(countBubbleAggregation({ ids: [], x, y: { y: x }, ...columns } as FastScatterPointColumns, {
+    mode: 'bubble', subplots: [{ plotHeightPx: 10, plotId: 'y', plotWidthPx: 10, yKey: 'y', yRange: { max: 1, min: -1 } }], xRange: { max: 1, min: -1 },
+  }, 1_000)).subplots[0]!;
+  const mapped = count({ sourceIndex: Uint32Array.from(x, (_, row) => 99 - row), activeMask: Uint32Array.of(0b11_1110, 0) });
+  assert.deepEqual([0, 1, 2].map((limit) => [...getFirstBubbleSourceIndices(mapped, 0, limit)]), [[], [94], [94, 95]]);
+  assert.deepEqual(getFastScatterBubbleAggregateMembershipSpan(count({ activeMask: Uint32Array.of(3) }), 0), { count: 2, maxSourceIndex: 1, minSourceIndex: 0, offset: 0 });
 }

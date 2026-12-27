@@ -1,5 +1,6 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { getClientViewFilterMask } from '../../client-data-view/core/controller.js';
+import { extendWithRows } from '../../client-data-view/core/rowList.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { evaluateHistogramClientView, type HistogramClientViewBinding } from '../core/clientView.js';
 import { resolveHistogramRendererTheme } from '../core/renderer.js';
@@ -59,7 +60,11 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
         getHistogramLinkAccess(plot).update({ ...changes, columns: evaluation.columns, spec },
           highlight === null ? undefined : { isRepeated: true, rows: getVisibleRows(highlight, evaluation.activeMask) });
       });
-      plot.update = ({ columns: nextColumns, spec: nextSpec, aggregation, ...mutable }) => {
+      plot.update = (options) => {
+        const { aggregation, columns: nextColumns, spec: nextSpec } = options;
+        // A copy would list the rows of a mask.
+        const mutable = extendWithRows({}, options);
+        for (const key of ['aggregation', 'columns', 'spec'] as const) delete mutable[key];
         if (nextColumns !== undefined && nextColumns !== columns) {
           throw new TypeError('Histogram source columns are immutable while clientView is attached; recreate the view and plot for a new dataset.');
         }
@@ -74,9 +79,9 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
         if (mutable.theme !== undefined && mutable.theme !== theme) {
           theme = mutable.theme;
           evaluation = evaluate();
-          update({ ...mutable, columns: evaluation.columns, spec });
+          update(extendWithRows(mutable, { columns: evaluation.columns, spec }));
         } else {
-          update(nextSpec === undefined ? mutable : { ...mutable, spec });
+          update(nextSpec === undefined ? mutable : extendWithRows(mutable, { spec }));
         }
       };
       plot.use(() => clientView.view.on('change', () => {

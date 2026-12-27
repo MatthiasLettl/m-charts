@@ -1,7 +1,7 @@
 ---
 title: WebGPU und WebGL2
 description: Auf welchem Weg ein Diagramm zeichnet, wie es sich entscheidet, und wann du selbst entscheiden solltest.
-source: 0c171bf91bba
+source: 767fe762d17a
 ---
 
 Browser bieten zwei Wege zur Grafikkarte.
@@ -48,6 +48,43 @@ Alle Diagramme sehen mit beiden gleich aus. Geglättete Kanten können minimal a
 und zwar um eine von 256 Stufen. Bei mehr als einer Million Zeilen, die nach X sortiert sind und eigene Farben
 haben, sind die Punkte [ganz oben](/guides/scatter/#was-dich-bei-vielen-punkten-erwartet) dieselben, aber dazwischen
 können andere durchscheinen.
+
+## Wer was macht
+
+Die Grafikkarte zeichnet jedes Diagramm außer Tabellen und übernimmt, was sie mit den Zeilen erledigen kann, die sie
+schon hat. Der Prozessor macht alles, dessen Ergebnis die Seite sofort braucht. Er rechnet in WebAssembly, ab etwa
+einer Million Zeilen mit [allen Kernen](/guides/speed/#alle-prozessorkerne-nutzen).
+
+| Diagramm | Grafikkarte | Prozessor |
+| --- | --- | --- |
+| Streudiagramm | Lässt Punkte weg, die andere verdecken, und mischt Farben, Größen und Formen aus Regeln. Mit WebGPU auch Rechtecke und Lassos im Hintergrund, ab 100.000 Zeilen | Hover, blockierende Auswahl |
+| Heatmap, Blasen | Zählt mit WebGPU ab etwa einer Million Zeilen | Zählt sonst |
+| Linien | Zeichnet nur | Findet pro Pixelspalte den kleinsten und größten Wert, was andere Linien verdecken, und die Styles von dem, was zu sehen ist |
+| Karte | Zeichnet nur | Findet, was im Bild ist und was andere verdecken, und die Styles von dem, was zu sehen ist |
+| Histogramm | Zählt mit WebGPU ab etwa 4 Millionen Zeilen | Zählt sonst. Auch bei Balken mit vielen Farben oder wenn die Spalte ein oder zwei Bytes pro Wert hat und alle Kerne sie lesen können |
+| Parallelkoordinaten | Zählt mit WebGPU ab 200.000 Zeilen Linien und ihre Farben, findet ab 100.000 die Linie unter dem Zeiger und ab einer Million die Zeilen eines Brushs | Macht das alles sonst |
+| Tabelle | Nichts | Alles, auf einem normalen Canvas |
+
+Das sind die Gründe:
+
+- **Filter, Formeln und Sortieren** laufen immer auf dem Prozessor. Hover, Auswahl, Tabellen und dein eigener Code
+  brauchen die sichtbaren Zeilen sofort, und eine Antwort der Grafikkarte kommt erst mit einem der nächsten Bilder.
+  Shader rechnen außerdem höchstens mit [32-Bit-Zahlen](https://www.w3.org/TR/WGSL/#floating-point-types), Formeln
+  dagegen mit 64 Bit wie JavaScript. Eine Ausnahme sind Farben aus Regeln. Sie haben nur 256 Stufen, deshalb rechnet
+  die Grafikkarte sie dort selbst aus, wo das genau genug ist.
+- **Zählen** lohnt sich auf der Grafikkarte, wenn die Zeilen schon dort sind und nur wenige Zahlen zurückkommen. Bei
+  weniger Zeilen ist der Prozessor fertig, bevor die Antwort da wäre.
+- **Linien und Karten** brauchen für ein Bild nur wenige der Zeilen. Zusammenfassungen und eine räumliche Ordnung
+  führen den Prozessor in wenigen Millisekunden dorthin, während eine Grafikkarte jedes Mal alle Zeilen lesen müsste.
+
+Fehlt etwas davon, bleiben die Zahlen gleich, und nur das Tempo ändert sich:
+
+| Ohne | Was passiert |
+| --- | --- |
+| WebGPU | WebGL2 zeichnet dasselbe, und der Prozessor zählt und wählt aus |
+| Grafikkarte | Der Browser zeichnet mit dem Prozessor. Die Diagramme merken das und zeichnen weniger auf einmal, siehe [Geschwindigkeit](/guides/speed/#wird-die-grafikkarte-überhaupt-genutzt) |
+| Gemeinsamen Speicher | Ein Kern macht die Arbeit des Prozessors, in kleinen Schritten zwischen zwei Bildern |
+| WebAssembly | JavaScript übernimmt |
 
 ## Wer zählt
 

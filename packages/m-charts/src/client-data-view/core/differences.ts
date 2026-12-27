@@ -50,12 +50,16 @@ export function calculateDifferences(
   const orderFields = order === undefined ? [] : [order];
   const allFields = [...partFields, ...orderFields];
   const share = allFields.length === 0 ? 1 : getRowMaskCount(activeMask) / rowCount;
-  if (share < FEW_ROWS || isFirstUse(partFields.length, allFields, cache) && share < MOST_ROWS) return calculateOnce(fields, activeMask, cache, rowCount);
+  // Rows without parts that are in order already need no sorting.
+  const isOrdered = () => order === undefined || isInOrder(order);
+  if (share < FEW_ROWS || isFirstUse(partFields.length, allFields, cache) && share < MOST_ROWS && !(partFields.length === 0 && isOrdered())) {
+    return calculateOnce(fields, activeMask, cache, rowCount);
+  }
   const codedParts = derive(cache, 'parts', partFields, () => findParts(partFields, cache, rowCount));
   // A kernel needs the rows of many parts one part after the other.
   const isGrouped = codedParts === null || codedParts.count > MAX_KERNEL_PARTS;
   const { rows, ...parts } = isGrouped ? derive(cache, `order in ${partFields.length} parts`, allFields, () => orderParts(partFields, orderFields, cache, rowCount))
-    : { ...codedParts, rows: derive(cache, 'order', orderFields, () => order === undefined || isInOrder(order) ? null : sortByFields(orderFields, 0, cache, rowCount).rows) };
+    : { ...codedParts, rows: derive(cache, 'order', orderFields, () => isOrdered() ? null : sortByFields(orderFields, 0, cache, rowCount).rows) };
   const { codes, count } = parts;
   const isForward = direction === 'forward';
   const missing = missingValue === 'zero' ? 0 : NaN;

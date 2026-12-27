@@ -167,6 +167,8 @@ export class ParallelLineField<T extends LineTable, I> {
   private readonly sources = new WeakMap<T, LineSource>();
   /** Time for counting or drawing the rows since the last change. */
   countMs = 0;
+  /** How long the last good picture took. */
+  private fineMs = 0;
 
   constructor(private readonly backend: LineBackend<T, I>, private bins?: number) {}
 
@@ -331,7 +333,7 @@ export class ParallelLineField<T extends LineTable, I> {
           const same = fits && drawn.source === source;
           // Newer rows can have the table of earlier ones, whose picture is there already.
           if (same && table?.version === layer.version) Object.assign(drawn, { exact: matches && drawn.fine, version: layer.version });
-          const hasTime = fineDraws === 0 || performance.now() - started < FINE_MS;
+          const hasTime = fineDraws === 0 || performance.now() - started + this.fineMs < FINE_MS;
           const fine = lines ? !hurry || !layer.styled : matches && !hurry && coarse === 1 && fineDraws < limit && hasTime;
           // The rows of before are still there, and the good picture of the new ones comes with the next task.
           if (source === null || (fits && !fine && !hasTime && !rushes[index])) complete &&= fits;
@@ -348,6 +350,7 @@ export class ParallelLineField<T extends LineTable, I> {
               this.counted.add(`${a.name}\n${b.name}`);
               this.countMs += performance.now() - drawnAt;
             }
+            if (!lines && fine) this.fineMs = performance.now() - drawnAt;
             slot.drawn = { a: a.range, b: b.range, exact: matches && fine, fine, source, version: layer.version, viewKey };
           }
           if (slot.drawn?.version !== layer.version) current = false;
@@ -517,7 +520,10 @@ export class ParallelLineField<T extends LineTable, I> {
         const slot = this.slot(this.slotKey(index, pair), index);
         const needed = this.neededSteps(slot, layer, pair);
         if (needed === null) continue;
-        const request = { a: needed.a, axisA: a.name, axisB: b.name, b: needed.b, layer, motion: needed.motion };
+        // An axis that moves with every frame would never get a table if each step started a new one.
+        const underWay = needed.motion ? this.aside?.known.find((known) =>
+          known.motion && known.layer === layer && known.axisA === a.name && known.axisB === b.name) : undefined;
+        const request = underWay ?? { a: needed.a, axisA: a.name, axisB: b.name, b: needed.b, layer, motion: needed.motion };
         const create = (kind: Task<T, I>['kind'], share?: number): Task<T, I> => ({
           a: a.range, axes: [a.name, b.name], b: b.range, grid: this.grid, isShort: layer.grows === true || this.countsSoon(request),
           kind, layer, slot, task: (kind === 'rest' ? this.takeEarlier(request) : null) ?? this.backend.count({ ...request, share }),

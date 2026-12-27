@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { ClientDataViewInstance, ClientDataViewState, ClientDataViewEvaluation } from '@matthiaslettl/m-charts';
+import { hasKeptRows, removeKeptRows } from '../state/demoClientView.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getWorkbenchTexts } from '../intl/texts/workbench.ts';
 
@@ -51,14 +52,17 @@ export function ClientPipelinePanel({ state, visibleRows, pending, error, onRese
   </section>;
 }
 
-export function ClientViewItemList({ items, onToggle, onMove, onRemove }: {
+export function ClientViewItemList({ items, onToggle, onMove, onRemove, view }: {
   items: readonly { readonly id: string; readonly op?: string; readonly enabled?: boolean }[];
   onToggle: (id: string, enabled: boolean) => void;
   onMove: (id: string, direction: number) => void;
   onRemove: (id: string) => void;
+  /** Lists the rows that this view keeps without a rule. */
+  view?: ClientDataViewInstance;
 }) {
   const t = useTexts(getWorkbenchTexts);
-  if (items.length === 0) return <p className="compact-note">{t('No rules applied.')}</p>;
+  const hasRows = view !== undefined && hasKeptRows(view);
+  if (items.length === 0 && !hasRows) return <p className="compact-note">{t('No rules applied.')}</p>;
   return <ul className="scatter-client-view-items">{items.map((item, index) => <li key={item.id}>
     <label><input type="checkbox" checked={item.enabled !== false} onChange={(event) => onToggle(item.id, event.target.checked)} /><span>{item.id}{item.op === undefined ? '' : ` · ${item.op}`}</span></label>
     <div className="button-row">
@@ -66,7 +70,10 @@ export function ClientViewItemList({ items, onToggle, onMove, onRemove }: {
       <button type="button" aria-label={t('Move {$name} down', { name: item.id })} disabled={index === items.length - 1} onClick={() => onMove(item.id, 1)}>↓</button>
       <button type="button" aria-label={t('Remove {$name}', { name: item.id })} onClick={() => onRemove(item.id)}>{t('Remove')}</button>
     </div>
-  </li>)}</ul>;
+  </li>)}{hasRows && <li>
+    <span title={t('Too many rows for a rule, so a saved state does not contain them.')}>{t('Rows you picked')}</span>
+    <div className="button-row"><button type="button" aria-label={t('Remove {$name}', { name: t('Rows you picked') })} onClick={() => removeKeptRows(view)}>{t('Remove')}</button></div>
+  </li>}</ul>;
 }
 
 export function ClientPipelineState({ view, state, metrics, filename, onImport, uploads }: {

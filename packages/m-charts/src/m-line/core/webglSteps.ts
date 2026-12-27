@@ -130,6 +130,8 @@ export class WebglSteps {
     } else if (isAll || countSegments(frame.draws) * this.segmentMs < RESTING_STEP_MS) {
       return this.drawLines(frame);
     } else {
+      // Another size of the canvas needs all lines again.
+      if (this.work !== null && !this.fitsTarget()) this.endWork();
       const { work } = this;
       const isFirst = isCoarse && this.shown === null;
       if (work !== null && !isMoving && !isFirst && !isSameLines(frame, work.frame) &&
@@ -373,14 +375,19 @@ export class WebglSteps {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
+  private fitsTarget(): boolean {
+    const { gl: { drawingBufferHeight, drawingBufferWidth }, target } = this;
+    return target?.height === drawingBufferHeight && target.width === drawingBufferWidth;
+  }
+
   /** Smooth edges like those of the canvas need as many samples. */
   private bindTarget(): void {
-    const { gl, target } = this;
-    const [height, width] = [gl.drawingBufferHeight, gl.drawingBufferWidth];
-    if (target?.width === width && target.height === height) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    const { gl } = this;
+    if (this.fitsTarget()) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.target!.framebuffer);
       return;
     }
+    const [height, width] = [gl.drawingBufferHeight, gl.drawingBufferWidth];
     this.deleteTarget();
     const [color, depth, framebuffer] = [gl.createRenderbuffer(), gl.createRenderbuffer(), gl.createFramebuffer()];
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

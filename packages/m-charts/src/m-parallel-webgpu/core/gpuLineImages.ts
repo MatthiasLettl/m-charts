@@ -3,7 +3,7 @@ import { continues } from '../../plot-engine/core/appendedRows.js';
 import { createLineCounter, MIN_KERNEL_ROWS, type LineCounter } from '../../plot-engine/core/rowKernels.js';
 import { BrushSelection } from '../../m-parallel/core/brushSelection.js';
 import { boundParallelBuffers, KeptLineCounts, showsAllRows, type CountedRows } from '../../m-parallel/core/keptLineCounts.js';
-import { countActiveRows, cpuCountMs, CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from '../../m-parallel/core/lineCounting.js';
+import { countActiveRows, countsOnThreads, cpuCountMs, CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from '../../m-parallel/core/lineCounting.js';
 import { isNumericColumn } from '../../m-parallel/core/columnRange.js';
 import { LINE_BLOCK_1, LINE_BLOCK_2, lineCrowd, lineSumScale, type LineComposite } from '../../m-parallel/core/lineDrawing.js';
 import {
@@ -78,10 +78,10 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   private readonly empty: GPUTexture;
   private encoder: GPUCommandEncoder | null = null;
   private framesBehind = 0;
-  private readonly cpuCounts = new KeptLineCounts<Int32Array>(({ layer }) => cpuCountMs(layer));
+  private readonly cpuCounts = new KeptLineCounts<Int32Array>(countsOnThreads);
   /** Memory for the table that the CPU counts at the moment. */
   private counter: LineCounter | null | undefined;
-  private readonly gpuCounts = new KeptLineCounts<GPUBuffer>(({ layer }) => layer.buffers.recordCount / this.rowsPerMs, (buffer) => this.releaseCounts(buffer), true);
+  private readonly gpuCounts = new KeptLineCounts<GPUBuffer>(undefined, (buffer) => this.releaseCounts(buffer), true);
   private readonly masks: { bits: RowMask; buffer: GPUBuffer; version: number | undefined }[] = [];
   private readonly pipelines: GpuLinePipelines;
   private rowsPerMs = 1_000_000;

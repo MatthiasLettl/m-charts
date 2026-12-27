@@ -102,6 +102,10 @@ Rows are row numbers or `{ mask }` with one bit per row. Always wrap a mask: on
 its own, its words would count as row numbers. `createRowMask` and
 `rowMaskToIndices` convert between the two.
 
+With millions of selected rows, a mask is much faster than a list. `getSelectedRowMask(event, rowCount)`
+reads one from `selectionchange`, and `plot.update(selectRowMask(mask, rowCount))` marks its rows in a
+plot without a link.
+
 ## Previews
 
 Linked plots follow a gesture while it runs. Histograms count ranges on one
