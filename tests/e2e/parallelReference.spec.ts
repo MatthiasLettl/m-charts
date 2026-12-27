@@ -104,7 +104,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(errors).toEqual([]);
       const { selected, selectedCount } = result;
       expect(selected).toBeGreaterThan(rows / 100);
-      expect(result).toMatchObject({ cancelled: 0, committed: 0, events: [{ count: selected, rows: selected }], selectedCount: selected });
+      expect(result).toMatchObject({ cancelled: 0, committed: 0, events: [{ count: selected, rows: selected }], kept: 0, none: 0, selectedCount: selected });
       expect(selectedCount).toBe(selected);
       expect(result.changed).toBeGreaterThan(0.2);
       expect(result.dragged).toBeLessThan(0.001);

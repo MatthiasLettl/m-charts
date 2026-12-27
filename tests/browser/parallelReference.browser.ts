@@ -632,6 +632,13 @@ export async function compareDraggedBrushes(
     plot.commands.commitBrushIntervals(first);
     await wait();
     const committed = read(plot);
+    // A preview without a brush shows what committing it would, and only until it is cancelled.
+    plot.commands.previewBrushIntervals({});
+    await wait();
+    const none = read(plot);
+    plot.commands.cancelBrushPreview();
+    await wait();
+    const kept = read(plot);
     plot.commands.previewBrushIntervals(last);
     await wait();
     const other = read(plot);
@@ -641,7 +648,7 @@ export async function compareDraggedBrushes(
     return {
       events,
       cancelled: farPixels(cancelled, without), changed: farPixels(dragged, without), committed: farPixels(read(plot), expected),
-      dragged: farPixels(dragged, committed), other: farPixels(other, expected),
+      dragged: farPixels(dragged, committed), kept: farPixels(kept, committed), none: farPixels(none, without), other: farPixels(other, expected),
       selected: plot.commands.getStateSnapshot().selection.selectedCount, selectedCount,
     };
   } finally {

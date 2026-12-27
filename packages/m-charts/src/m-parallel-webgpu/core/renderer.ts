@@ -579,6 +579,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
 
   private createBrushedLayer(brushes: ParallelBrushIntervals): Omit<LineRows, 'version'> | null {
     const { buffers } = this;
+    // No brush marks no rows.
+    if (normalizeParallelBrushIntervals(brushes, buffers.axisOrder).length === 0) return null;
     if (buffers.recordCount < GPU_BRUSH_ROWS) return createMarkedLayer(buffers, getMarkedRows(selectParallelRecordIdsByBrushes(buffers, brushes)));
     return { brushes, buffers, count: this.rows[0]!.count, styled: false };
   }

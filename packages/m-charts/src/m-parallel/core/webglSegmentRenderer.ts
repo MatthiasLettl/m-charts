@@ -317,11 +317,12 @@ export class ParallelWebgl2SegmentRenderer {
     this.isFollowing = true;
     for (let shown: ParallelBrushIntervals | null = null; this.previewed !== null && this.previewed !== shown;) {
       shown = this.previewed;
-      const selection = new BrushSelection(this.buffers, shown);
-      while (!selection.run(performance.now() + SELECTION_MS)) await yieldToPage();
+      // No brush marks no rows.
+      const selection = this.brushActive ? new BrushSelection(this.buffers, shown) : null;
+      while (selection?.run(performance.now() + SELECTION_MS) === false) await yieldToPage();
       if (this.previewed === null || this.disposed) break;
       // Also rows of a brush that has moved on, so that a drag without a pause has pictures.
-      this.previewedRows = getMarkedRows(selection.result);
+      this.previewedRows = selection === null ? MarkedRows.list(new Uint32Array(0)) : getMarkedRows(selection.result);
       this.markLayer(2);
       this.loop?.refresh();
       await yieldToPage();
