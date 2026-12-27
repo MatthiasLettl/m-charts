@@ -1817,7 +1817,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         });
         let hasLevels = false;
         for (const phase of phases) {
-          const { levelCount: coveredLevelCount } = coverage.beginPhase(phase, this.points.coverageUnit);
+          const { levelCount: coveredLevelCount } = coverage.beginPhase({ ...phase, hidesPixels: true }, this.points.coverageUnit);
           hasLevels ||= phase.isRefreshed;
           const isCut = usesCuts && phase.isAbove;
           if (isCut) this.markCuts!.bind();

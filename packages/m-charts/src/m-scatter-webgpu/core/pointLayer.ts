@@ -116,6 +116,7 @@ export class ScatterPointLayer {
     });
     this.cullPipelines = new ScatterRowPipelines(device, FAST_SCATTER_WEBGPU_CULL_SHADER, 'cullMarks', [this.cullLayout, this.coverage.cullLayout]);
     this.drawPipeline = device.createRenderPipeline({
+      depthStencil: WebgpuCoverage.depthStencil,
       fragment: {
         entryPoint: 'pointFragment', module,
         targets: [{
@@ -172,7 +173,7 @@ export class ScatterPointLayer {
     steps.push(...phases.map((phase, index): ScatterPointStep => ({
       encode: (encoder) => {
         if (cut && phase.isAbove) coverage.encodeMarks(encoder, index === 0, (pass) => cut.draw(pass, index), true);
-        else coverage.encodePhase(encoder, index, phase, { cull, cullPipeline, draw, levelCount });
+        else coverage.encodePhase(encoder, index, phase, { cull, cullPipeline, draw, hidesPixels: true, levelCount });
       },
       phase,
     })));
