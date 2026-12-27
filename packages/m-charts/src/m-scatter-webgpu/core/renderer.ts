@@ -43,8 +43,8 @@ import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
-import { createScatteredPhases, createSortedPhases, iterateCoveragePhases, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
-import { getCutUnits, getMarkUnits, planMarks, SAMPLED_ROW_UNITS } from '../../m-scatter/core/markPlan.js';
+import { createScatteredPhases, createSortedPhases, getSortedStep, iterateCoveragePhases, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
+import { getCutUnits, getMarkUnits, getMixingDelayMs, planMarks, SAMPLED_ROW_UNITS } from '../../m-scatter/core/markPlan.js';
 import { getScatterPipelines, type ScatterPipelines } from './pipelines.js';
 import {
   encodeFastScatterWebgpuRange,
@@ -82,6 +82,7 @@ import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
 import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { ScatterPointStyles } from './pointStyles.js';
+import { addWork, NO_WORK, usualSpeed, WorkSpeed, type Work } from './workSpeed.js';
 import { hasOwnColors, hasOwnForms } from '../../m-scatter/core/pointStyles.js';
 import { getStylePainting, hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import type {
@@ -116,6 +117,7 @@ interface PlotResources {
   plotId: string;
   selectedBindGroup: GPUBindGroup;
   selectedUniformBuffer: GPUBuffer;
+  readonly speed: WorkSpeed;
   uniformBuffer: GPUBuffer;
   y: EncodedColumn;
   sourceY: EncodedColumn;
@@ -226,12 +228,8 @@ const UPLOAD_CHUNK_POINTS = 262_144;
 const UPLOAD_FLUSH_CHUNKS = 16;
 const MAX_UPLOAD_STAGING_BYTES =
   UPLOAD_FLUSH_CHUNKS * UPLOAD_CHUNK_POINTS * 4;
-/** Rows of a frame that are in work at once. */
-const PHASE_ROWS = { max: 2 ** 24, min: 2 ** 18 } as const;
 /** More of the largest marks would take longer than an image of the screen. */
 const FIRST_PHASE_MARKS = 65_536;
-/** Even the largest marks come in parts of so many. */
-const MIN_MARKS = 2_048;
 /** The GPU gets about this much of a frame at once, so that cached frames can come in between. */
 const EXACT_SLICE_MS = 16;
 /** The same during a gesture, which needs a cached frame for each image of the screen. */
@@ -275,8 +273,8 @@ function calculateWebgpuBufferRequirements(pointCapacity: number): { requiredBuf
 /** A frame with all points. It can take several turns of the GPU. */
 interface ExactFrame {
   encoder: GPUCommandEncoder;
-  /** Of the commands that the GPU does not have yet. */
-  work: Work;
+  /** All steps that the GPU does not have yet. */
+  part: FrameStep;
   /** Whether it only adds rows to the last frame. */
   readonly isGrowing: boolean;
   /** Whether the view has moved on since the frame began. */
@@ -285,47 +283,22 @@ interface ExactFrame {
   /** The time that the GPU may take at once. */
   readonly sliceMs: number;
   timing?: WebgpuTimestampFrame | null;
-  /** Of the step that `steps` adds next. */
-  nextWork: Work;
+  /** What `steps` adds next. */
+  nextStep: FrameStep | null;
   selected?: SelectedLayer | null;
-  /** Yields the work of the next step before it adds the commands. */
-  readonly steps: Generator<Work, void, undefined>;
+  /** Yields the next step before it adds the commands. */
+  readonly steps: Generator<FrameStep, void, undefined>;
   readonly viewport: FastScatterViewport;
 }
 
-/** Marks count in the units of `markPlan.ts`, and rows are those that shaders go through. */
-type WorkKind = 'bubble' | 'mark' | 'row';
-type Work = Readonly<Partial<Record<WorkKind, number>>>;
-
-const WORK_KINDS = ['bubble', 'mark', 'row'] as const;
-const NO_WORK: Work = {};
-/** How long the GPU takes for one of them. Learned from the frames of all plots. */
-const workMs: Record<WorkKind, number> = { bubble: 2e-5, mark: 4e-6, row: 4e-6 };
-const WORK_MS_LIMITS = {
-  bubble: { max: 1.5e-4, min: 1e-6 }, mark: { max: 1e-4, min: 2e-7 }, row: { max: 1e-4, min: 1e-7 },
-} as const satisfies Record<WorkKind, { readonly max: number; readonly min: number }>;
-/** Other costs hide the one of the work in shorter frames. */
-const MIN_LEARNED_WORK: Record<WorkKind, number> = { bubble: 32_768, mark: 1_000_000, row: 1_000_000 };
-
-const getWorkMs = (work: Work): number => WORK_KINDS.reduce((sum, kind) => sum + (work[kind] ?? 0) * workMs[kind], 0);
-const addWork = (first: Work, second: Work): Work =>
-  ({ bubble: (first.bubble ?? 0) + (second.bubble ?? 0), mark: (first.mark ?? 0) + (second.mark ?? 0), row: (first.row ?? 0) + (second.row ?? 0) });
-
-function learnWorkMs(durationMs: number, work: Work): void {
-  if (WORK_KINDS.reduce((sum, kind) => sum + (work[kind] ?? 0) / MIN_LEARNED_WORK[kind], 0) < 1) return;
-  const expectedMs = getWorkMs(work);
-  for (const kind of WORK_KINDS) {
-    const share = (work[kind] ?? 0) * workMs[kind] / expectedMs;
-    const { max, min } = WORK_MS_LIMITS[kind];
-    workMs[kind] = Math.min(max, Math.max(min, workMs[kind] * (1 + share * (durationMs / expectedMs - 1) / 2)));
-  }
+/** Work for the GPU, and how fast it gets through it. */
+interface FrameStep {
+  readonly speed: WorkSpeed;
+  readonly work: Work;
 }
 
-/** Rows for the GPU at once, so that they take about this long. */
-const getMaxPhaseRows = (sliceMs: number) => Math.round(Math.min(PHASE_ROWS.max, Math.max(PHASE_ROWS.min, sliceMs / workMs.row)));
-/** The same for marks that nothing hides. */
-const getMaxMarks = (sliceMs: number, units: number) => Math.round(Math.min(PHASE_ROWS.max, Math.max(MIN_MARKS, sliceMs / (workMs.row + units * workMs.mark))));
-const getMaxBubbles = (sliceMs: number) => Math.max(MIN_LEARNED_WORK.bubble, Math.floor(sliceMs / workMs.bubble));
+const NO_STEP: FrameStep = { speed: usualSpeed, work: NO_WORK };
+const getStepMs = ({ speed, work }: FrameStep): number => speed.getMs(work);
 
 interface CachedFrameSnapshot {
   /** Whether it shows points of `rowCount` rows, and more of them can go on top. */
@@ -367,6 +340,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private readonly aggregationBackendPreference: FastScatterWebgpuAggregationBackend;
   private readonly aggregationProvider = new ScatterAggregationProvider();
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
+  private readonly previewRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<ReadonlyMap<ColumnMove, EncodedColumn>>();
   private readonly selectionRun = new WorkRun<SelectionBits>();
   private animationFrame = 0;
@@ -405,7 +379,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private lastExactGpuMs: number | undefined;
   private lastVisibleRange = { end: 0, start: 0 };
   /** What the last frame of points took. */
-  private lastWork: Work = NO_WORK;
+  /** The rows in the view of the last frame with all points, and the work for it. */
+  private lastFrame: { readonly rowsInView: number; readonly steps: readonly FrameStep[] } = { rowsInView: 0, steps: [] };
   private options: FastScatterControllerOptions;
   private pendingDraw = false;
   /** The last frame waits to be moved until the GPU has shown an earlier view. */
@@ -434,45 +409,35 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private totalSourceUploadBytes = 0;
   private sourceBufferBuildCount = 0;
   private clientViewResourceTask: Promise<void> | null = null;
+  /** Set while a new device takes the place of a lost one. */
+  private restoreTask: Promise<void> | null = null;
+  private readonly rendererOptions: Pick<
+    FastScatterWebgpuRendererOptions, 'canvas' | 'dataDomain' | 'indexedStyle' | 'lifecycle' | 'packedStyles' | 'pointCapacity' | 'requestTimestampQuery' | 'sharedGpu'
+  >;
+  /** The rows of a client view without its styles and formulas. */
   private sourceColumns: FastScatterPointColumns;
   private resolveFirstFrame!: () => void;
   private resolveInteractiveFrame!: () => void;
 
-  constructor(private readonly rendererOptions: FastScatterWebgpuRendererOptions) {
-    const {
-      canvas: _canvas,
-      aggregationBackend: _aggregationBackend,
-      dataDomain: _dataDomain,
-      indexedStyle: _indexedStyle,
-      initialClientView: _initialClientView,
-      lifecycle: _lifecycle,
-      packedStyles: _packedStyles,
-      pointCapacity: _pointCapacity,
-      requestTimestampQuery: _requestTimestampQuery,
-      sharedGpu: _sharedGpu,
-      sourceColumns: _sourceColumns,
-      ...options
-    } = rendererOptions;
-    void _canvas;
+  constructor({
+    aggregationBackend, canvas, dataDomain, indexedStyle, initialClientView, lifecycle, packedStyles, pointCapacity, requestTimestampQuery, sharedGpu,
+    sourceColumns, ...options
+  }: FastScatterWebgpuRendererOptions) {
+    // All of them would keep the first rows after others have replaced them.
+    this.rendererOptions = { canvas, dataDomain, indexedStyle, lifecycle, packedStyles, pointCapacity, requestTimestampQuery, sharedGpu };
     scatterGpuSelections.set(this, (request) => this.#selectRows(request));
     heatmapRowFinders.set(this, (yKey, { columns: { x: { length: rowCount }, x: xValues }, end, grid, start, yValues }, isMarked) => {
       const known = this.#getCountColumns(yKey, xValues, yValues);
       return known && findCellRowsWithGpu(known.device, grid, isMarked, { end, rowCount, start, x: known.x, y: known.y }, known.isCurrent)
         .catch(() => null);
     });
-    this.aggregationBackendPreference = _aggregationBackend ?? 'auto';
-    void _dataDomain;
-    void _indexedStyle;
-    this.clientViewEvaluation = _initialClientView ?? null;
-    void _lifecycle;
-    void _packedStyles;
-    this.pointCapacity = normalizePointCapacity(_pointCapacity, options.columns.x.length);
-    void _requestTimestampQuery;
-    void _sharedGpu;
-    this.sourceColumns = _sourceColumns ?? options.columns;
-    this.options = _initialClientView === undefined
+    this.aggregationBackendPreference = aggregationBackend ?? 'auto';
+    this.clientViewEvaluation = initialClientView ?? null;
+    this.pointCapacity = normalizePointCapacity(pointCapacity, options.columns.x.length);
+    this.sourceColumns = sourceColumns ?? options.columns;
+    this.options = initialClientView === undefined
       ? options
-      : { ...options, columns: _initialClientView.interactionColumns };
+      : { ...options, columns: initialClientView.interactionColumns };
     this.firstFrameComplete = new Promise<void>((resolve) => {
       this.resolveFirstFrame = resolve;
     });
@@ -537,12 +502,18 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           options.visualizationMode ?? previous.visualizationMode,
         ) === 'heatmap');
     this.options = extendWithRows(previous, options);
+    if (this.clientViewEvaluation === null) this.sourceColumns = this.options.columns;
     this.rendererOptions.canvas.dataset.renderer =
       `webgpu-${normalizeFastScatterVisualizationMode(this.options.visualizationMode)}`;
 
     if (selectionChanged) this.aggregationProvider.forgetSelection();
     if (aggregateDataChanged) this.aggregateDirty = true;
-    if (countsObsolete) this.aggregationRun.cancel();
+    if (countsObsolete) {
+      this.aggregationRun.cancel();
+      this.previewRun.cancel();
+    }
+    // Counts read the columns as they are.
+    if (!this.showsPoints) this.originRun.cancel();
     if (aggregateVisualChanged) this.aggregateVisualDirty = true;
 
     if (rebuild && this.context !== null) {
@@ -576,9 +547,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
   }
 
-  /** @internal The change of a client view has to be on the GPU before other rows come. */
+  /** @internal The change of a client view or a new device has to be ready before other rows come. */
   settle(): Promise<void> | null {
-    return this.clientViewResourceTask?.catch(() => undefined) ?? null;
+    return this.restoreTask ?? this.clientViewResourceTask?.catch(() => undefined) ?? null;
   }
 
   async appendData({
@@ -832,8 +803,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.getExpectedFrameMs() <= MAX_FOLLOWING_FRAME_MS;
   }
 
+  /** As long as the last frame, or less when fewer rows are in view by now. */
   private getExpectedFrameMs(): number {
-    return getWorkMs(this.lastWork);
+    const { rowsInView, steps } = this.lastFrame;
+    return steps.reduce((sum, step) => sum + getStepMs(step), 0) * Math.min(1, this.countRowsInView() / Math.max(1, rowsInView));
+  }
+
+  private countRowsInView(): number {
+    const { end, start } = getVisibleRows(this.options.columns.x, this.options.viewport.x, this.gpu?.xSorted ?? false);
+    return end - start;
   }
 
   /** Renews the cached frame during a gesture that has moved too far away from it. */
@@ -841,7 +819,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const isPoints = this.showsPoints;
     if (
       this.exactFrame !== null || this.inFlightExactFrameCount > 0 || this.streamingAppendPending ||
-      (isPoints && Math.max(this.getExpectedFrameMs(), this.options.columns.x.length * workMs.row * this.options.spec.plots.length) > MAX_GESTURE_FRAME_MS) ||
+      (isPoints && Math.max(this.getExpectedFrameMs(), usualSpeed.getMs({ row: this.countRowsInView() * this.options.spec.plots.length })) > MAX_GESTURE_FRAME_MS) ||
       !isCachedViewOutdated(this.options.viewport, viewport, overscan)
     ) return;
     this.drawExactFrame(GESTURE_SLICE_MS);
@@ -1431,6 +1409,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           const composed = await ScatterPointStyles.compose(gpu.sourceStyles, evaluation);
           computedStyles = composed;
         } else {
+          // The columns must stay where they are until the styles are there. No frame moves them meanwhile.
+          this.originRun.cancel();
           const floats = new Map([gpu.sourceX, ...gpu.plots.map(({ sourceY }) => sourceY)]
             .filter(({ encoding: { offset, scale }, values }) => values instanceof Float32Array && offset === 0 && scale === 1).map(({ buffer, values }) => [values as unknown, buffer]));
           computedStyles = await ScatterPointStyles.fromColumns(
@@ -1664,13 +1644,13 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       encoder: context.device.createCommandEncoder({ label: 'm-scatter-webgpu/frame' }),
       isBehind: false,
       isGrowing: this.canGrowFrame(),
-      nextWork: NO_WORK,
+      nextStep: null,
       // The other modes count only the rows in view.
       overscan: !isPoints ? 1 : Math.min(isFollowing ? MOVING_OVERSCAN : INTERACTION_CACHE_OVERSCAN, getMaxOverscan(context.device, canvas)),
       sliceMs: isFollowing ? GESTURE_SLICE_MS : sliceMs,
       steps: this.encodeExactFrame(() => frame, context, gpu),
       viewport: this.options.viewport,
-      work: NO_WORK,
+      part: NO_STEP,
     };
     this.exactFrame = frame;
     this.continueExactFrame(context, frame);
@@ -1750,24 +1730,29 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private continueExactFrame(context: LeasedWebgpuContext, frame: ExactFrame): void {
     while (this.partsInWork < MAX_PARTS_IN_WORK || this.canceledFrameCount >= MAX_RESIZED_FRAMES) {
       do {
-        frame.work = addWork(frame.work, frame.nextWork);
+        const { nextStep: next, part } = frame;
+        if (next !== null) frame.part = { speed: next.speed, work: addWork(part.work, next.work) };
         const step = frame.steps.next();
         if (step.done === true) return;
-        frame.nextWork = step.value;
-      } while (getWorkMs(frame.work) === 0 || getWorkMs(frame.work) + getWorkMs(frame.nextWork) <= frame.sliceMs);
+        frame.nextStep = step.value;
+      } while (getStepMs(frame.part) === 0 || (
+        frame.nextStep.speed === frame.part.speed && getStepMs(frame.part) + getStepMs(frame.nextStep) <= frame.sliceMs
+      ));
       this.submitExactFrame(context, frame);
       this.watchPart(context, frame);
-      frame.work = NO_WORK;
+      frame.part = NO_STEP;
     }
   }
 
   /** Learns how long the GPU takes for this work, and gives it more work after that. */
-  private watchPart(context: LeasedWebgpuContext, { work }: ExactFrame, onDone?: () => void): void {
+  private watchPart(context: LeasedWebgpuContext, { part: { speed, work } }: ExactFrame, onDone?: () => void): void {
     const submittedAt = performance.now();
     this.partsInWork += 1;
     void waitForGpuWork(context.device.queue).then(() => {
       const now = performance.now();
-      learnWorkMs(now - Math.max(submittedAt, this.gpuIdleAt), work);
+      const durationMs = now - Math.max(submittedAt, this.gpuIdleAt);
+      usualSpeed.learn(durationMs, work);
+      if (speed !== usualSpeed) speed.learn(durationMs, work);
       this.gpuIdleAt = now;
     }, () => undefined).then(() => {
       this.partsInWork -= 1;
@@ -1786,7 +1771,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   private *encodeExactFrame(
     getFrame: () => ExactFrame, context: LeasedWebgpuContext, gpu: GpuResources,
-  ): Generator<Work, void, undefined> {
+  ): Generator<FrameStep, void, undefined> {
     const frame = getFrame();
     const { options } = this;
     const canvas = this.canvasSize;
@@ -1837,6 +1822,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       : { end: rowsInView.end, start: Math.min(rowsInView.end, Math.max(rowsInView.start, this.cacheSnapshot!.rowCount)) };
     const visibleCount = visibleRange.end - visibleRange.start;
     const rowsInViewCount = rowsInView.end - rowsInView.start;
+    const order = gpu.styles.hasOneColor ? 'any' : gpu.xSorted ? 'sorted' : 'last-first';
     this.lastVisibleRange = rowsInView;
     const timingMetadata = { cpuDurationMs: 0, drawCalls: 0, visibleCount: rowsInViewCount };
     const timingFrame = this.gpuTimer?.beginFrame((gpuDurationMs) => {
@@ -1944,11 +1930,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         ...visibleRange,
         color: gpu.styles.getTint(theme.defaultPointColor),
         hasColors: !gpu.styles.hasOneColor,
-        maxRows: getMaxPhaseRows(frame.sliceMs),
+        maxRows: usualSpeed.getMaxRows(frame.sliceMs),
         mix: [red / 255, green / 255, blue / 255, Math.min(1, Math.max(0, theme.colorMixAmount ?? 0))],
       });
       for (const { encode, rows } of steps) {
-        yield { row: rows };
+        yield { speed: usualSpeed, work: { row: rows } };
         encode(frame.encoder, startWrites);
         startWrites = undefined;
       }
@@ -1995,7 +1981,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const sizeScale = userPointSizeScale * this.devicePixelRatio;
     const lookOpacity = normalizeFastScatterOpacityScale(options.opacityScale) * (theme.alphaScaleMultiplier ?? 1) *
       (gpu.styles.hasOwnColor ? 1 : theme.defaultPointColor[3] / 255);
-    this.lastWork = { row: rowsInViewCount * gpu.plots.length };
+    this.lastFrame = { rowsInView: this.countRowsInView(), steps: [{ speed: usualSpeed, work: { row: rowsInViewCount * gpu.plots.length } }] };
     let quickWork = NO_WORK;
 
     for (const [plotIndex, plot] of gpu.plots.entries()) {
@@ -2083,12 +2069,12 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
             yRange: { min: yRange.min - aggregatePlot.instances.origin.y, max: yRange.max - aggregatePlot.instances.origin.y },
           });
           const { bindGroup, instances: { count } } = aggregatePlot;
-          const maxCount = visualizationMode === 'bubble' ? getMaxBubbles(frame.sliceMs) : count;
+          const maxCount = visualizationMode === 'bubble' ? usualSpeed.getMaxBubbles(frame.sliceMs) : count;
           for (let first = 0; first < count; first += maxCount) {
             const size = Math.min(maxCount, count - first);
             if (count > maxCount) {
               closePass();
-              yield visualizationMode === 'bubble' ? { bubble: size } : { row: size };
+              yield { speed: usualSpeed, work: visualizationMode === 'bubble' ? { bubble: size } : { row: size } };
             }
             const target = openPass(rect);
             target.setBindGroup(0, bindGroup);
@@ -2105,7 +2091,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         continue;
       }
       if (visibleCount === 0) continue;
-      const order = gpu.styles.hasOneColor ? 'any' : gpu.xSorted ? 'sorted' : 'last-first';
       const largestPx = Math.max(1, gpu.styles.maxPointSize * sizeScale);
       const getLayer = () => gpu.pointLayer ??= new ScatterPointLayer(context.device, gpu.bindGroupLayout, gpu.shaderModule);
       const plan = planMarks({
@@ -2114,7 +2099,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         rowCount: options.columns.x.length, sample, scale: sizeScale, selectedCount: gpu.selectedCount, width: rect.widthCssPx,
       });
       const { areaPx, cuts, firstMarks, share, sortedStep, usesCoverage } = plan;
-      this.lastWork = addWork(plotIndex === 0 ? NO_WORK : this.lastWork, { mark: plan.drawnUnits, row: plan.searchedRows });
+      const { rowsInView: lastRows, steps: lastSteps } = this.lastFrame;
+      this.lastFrame = {
+        rowsInView: lastRows,
+        steps: [...(plotIndex === 0 ? [] : lastSteps), { speed: plot.speed, work: { mark: plan.drawnUnits, row: plan.searchedRows } }],
+      };
       for (const selectedPass of gpu.selectedCount > 0 ? [false, true] : [false]) {
         const uniforms = selectedPass ? plot.selectedUniformBuffer : plot.uniformBuffer;
         if (!usesCoverage) {
@@ -2122,14 +2111,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
             writePlotUniforms(context.device, uniforms, createPointUniforms(plot, yRange, plotCanvas, true));
           }
           const units = getMarkUnits(selectedPass ? areaPx * Math.min(1, gpu.selectedCount / visibleCount) : areaPx);
-          const maxCount = getMaxMarks(frame.sliceMs, units);
+          const maxCount = usualSpeed.getMaxMarks(frame.sliceMs, units);
           for (let first = 0; first < visibleCount; first += maxCount) {
             const count = Math.min(maxCount, visibleCount - first);
             quickWork = addWork(quickWork, { mark: count * units });
             // Plots with few rows share a pass.
-            if (getWorkMs(quickWork) > frame.sliceMs / 4) {
+            if (usualSpeed.getMs(quickWork) > frame.sliceMs / 4) {
               closePass();
-              yield quickWork;
+              yield { speed: usualSpeed, work: quickWork };
               quickWork = NO_WORK;
             }
             const target = openPass(rect, selectedPass);
@@ -2152,12 +2141,13 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           indexedPass: true,
           pointIndexBase: 0,
         });
-        const maxRows = getMaxPhaseRows(frame.sliceMs);
+        const { speed } = plot;
+        const maxRows = speed.getMaxRows(frame.sliceMs);
         const markShare = selectedPass ? share * gpu.selectedCount / options.columns.x.length : share;
         const { end, start } = visibleRange;
         const usesCuts = cuts !== null && !selectedPass;
         const units = usesCuts ? getCutUnits(cuts, areaPx) : getMarkUnits(areaPx * markShare);
-        const maxTopRows = getMaxMarks(frame.sliceMs, units);
+        const maxTopRows = speed.getMaxMarks(frame.sliceMs, units);
         const passOrder = selectedPass ? 'any' : order;
         const phases: readonly CoverageWordPhase[] = isGrowing || passOrder === 'last-first'
           // Rows right before the first one are out of view, except for those that the last frame has.
@@ -2165,11 +2155,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
               firstMarks, getMaxRows: (isCovered) => isCovered ? maxRows : maxTopRows, order: passOrder, share: markShare,
             })]
           : passOrder === 'any' ? createScatteredPhases(start, end, { firstMarks, maxRows, share: markShare })
-            : createSortedPhases(start, end, { maxRows, maxTopRows, rowCount: options.columns.x.length });
+            : createSortedPhases(start, end, { firstMarks, maxRows, maxTopRows, rowCount: options.columns.x.length, share: markShare });
         const layer = getLayer();
         const steps = layer.prepare({
           buffers: getPointBuffers(gpu, plot),
-          ...(usesCuts && { cuts: { end, marks: cuts, maxSampledRows: getMaxMarks(frame.sliceMs, SAMPLED_ROW_UNITS), sortedStep, start } }),
+          ...(usesCuts && { cuts: { end, marks: cuts, maxSampledRows: speed.getMaxMarks(frame.sliceMs, SAMPLED_ROW_UNITS), sortedStep, start } }),
           height: imageHeight,
           maxRadiusPx: gpu.styles.maxPointSize * sizeScale * (selectedPass ? 1.65 : 1) + (selectedPass ? 3 : 0),
           phases,
@@ -2179,9 +2169,12 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         let hasLevels = false;
         for (const { encode, phase, sampledRows = 0 } of steps) {
           hasLevels ||= phase?.isRefreshed === true;
-          yield phase === null ? { mark: sampledRows * SAMPLED_ROW_UNITS }
-            : hasLevels ? { mark: imageWidth * imageHeight * PHASE_UNITS_PER_PX, row: phase.count }
-              : { mark: phase.count * units, ...(!usesCuts && { row: phase.count }) };
+          yield {
+            speed,
+            work: phase === null ? { mark: sampledRows * SAMPLED_ROW_UNITS }
+              : hasLevels ? { mark: imageWidth * imageHeight * PHASE_UNITS_PER_PX, row: phase.count }
+                : { mark: phase.count * units, ...(!usesCuts && { row: phase.count }) },
+          };
           encode(frame.encoder);
           drawCalls += 1;
         }
@@ -2219,13 +2212,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.scheduleDraw();
     }
     globalThis.clearTimeout(this.restTimer);
-    if (frame.overscan === MOVING_OVERSCAN) {
-      // The next gesture needs larger margins.
+    const isMixed = isGrowing && order === 'sorted' && getSortedStep(rowCount) > 1;
+    if (isMixed || frame.overscan === MOVING_OVERSCAN) {
+      // The next gesture needs larger margins, and new rows their place in the order.
       this.restTimer = globalThis.setTimeout(() => {
         if (this.disposed || this.exactFrame !== null) return;
+        if (isMixed) this.stopGrowing();
         this.exactRequested = true;
         this.scheduleDraw();
-      }, MOVING_INTERVAL_MS * 1.5);
+      }, isMixed ? getMixingDelayMs(usualSpeed.getMs({ row: rowsInViewCount * gpu.plots.length })) : MOVING_INTERVAL_MS * 1.5);
     }
     globalThis.clearTimeout(this.releaseTimer);
     this.releaseTimer = globalThis.setTimeout(() => {
@@ -2378,10 +2373,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       else if (this.shownRects === null) {
         const preview = createBubblePreview(this.options.columns, request);
         if (preview !== null) {
-          this.showAggregation(device, gpu, mode, plotRects, preview);
-          // Nothing but the picture knows about the preview.
-          this.aggregation = null;
-          this.showsPreview = true;
+          this.previewRun.start(preview, (bubbles) => {
+            if (this.disposed || this.gpu !== gpu) return;
+            this.showAggregation(device, gpu, mode, plotRects, bubbles);
+            // Nothing but the picture knows about the preview.
+            this.aggregation = null;
+            this.showsPreview = true;
+            this.exactRequested = true;
+            this.scheduleDraw();
+          }, 0);
         }
       }
     } else if (complete && isBusy) {
@@ -2397,6 +2397,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     plotRects: readonly FastScatterPlotRect[], aggregation: FastScatterAggregationSet | null,
   ): void {
     const rebuildStartedAt = performance.now();
+    this.previewRun.cancel();
     // A frame in work still needs the buffers that go now.
     this.cancelExactFrame();
     const previous = this.aggregatePlots;
@@ -2541,6 +2542,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   private deleteAggregateResources(): void {
     this.aggregationRun.cancel();
+    this.previewRun.cancel();
     this.deleteAggregatePlotResources();
     this.aggregation = null;
     this.aggregatedMode = null;
@@ -2822,13 +2824,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.gpu = null;
     lifecycle?.onContextLost?.(info);
     if (info.reason !== 'destroyed') {
-      void this.initialize().then(
+      const task = this.initialize().then(
         () => {
           if (lifecycle === undefined) this.emitMetrics({ phase: 'context-restored' });
           lifecycle?.onContextRestored?.();
         },
         (error: unknown) => lifecycle?.onError?.(error),
-      );
+      ).finally(() => { if (this.restoreTask === task) this.restoreTask = null; });
+      this.restoreTask = task;
     }
   }
 
@@ -3217,6 +3220,7 @@ async function createGpuResources(
       plotId: plot.id,
       selectedBindGroup: createScatterPointGroup(device, bindGroupLayout, selectedUniformBuffer, buffers),
       selectedUniformBuffer,
+      speed: new WorkSpeed(usualSpeed),
       uniformBuffer,
       y,
       sourceY: y,

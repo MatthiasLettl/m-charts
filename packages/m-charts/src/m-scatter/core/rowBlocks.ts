@@ -42,7 +42,7 @@ function copyValues(values: ArrayLike<number>, target: Float64Array, start: numb
 function hideRows(values: Float64Array, activeMask: Uint32Array, start: number, end: number): void {
   for (let row = start; row < end;) {
     const word = activeMask[row >>> 5] ?? 0;
-    const next = Math.min(end, (row | 31) + 1);
+    const next = Math.min(end, row - row % 32 + 32);
     if (word === 0xffff_ffff) row = next;
     for (; row < next; row += 1) if ((word & (1 << (row & 31))) === 0) values[row - start] = Number.NaN;
   }

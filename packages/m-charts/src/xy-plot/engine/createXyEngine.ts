@@ -163,8 +163,9 @@ export function createXyEngine<
   // The range of X for the navigator. Finding it takes a pass over the column.
   let xDomain = options.dataDomain?.x ?? null;
   let isDomainGiven = options.dataDomain !== undefined;
-  /** The column whose range is on its way. */
-  let measuredX: ArrayLike<number> | null = null;
+  /** Goes up with every change that can lead to another range, so that a measurement from before is dropped. */
+  let domainRevision = 0;
+  let measuredRevision = -1;
   const getXDomain = () => xDomain ??= runNow(findXyDomainX(optionsState.columns));
   const context: XyChartContext<Options, Renderer> = {
     emit: (event, payload) => emitter.emit(event as keyof XyEngineEvents, payload as never),
@@ -1538,6 +1539,7 @@ export function createXyEngine<
       )) {
         isDomainGiven = partialOptions.dataDomain !== undefined;
         xDomain = partialOptions.dataDomain?.x ?? null;
+        domainRevision += 1;
       }
       if (isSelected && !hasSameRows(previousRows, nextRows)) {
         activeSelectionFilters = [];
@@ -1667,12 +1669,11 @@ export function createXyEngine<
       return;
     }
     if (xDomain === null && optionsState.columns.x.length > MAX_ROWS_AT_ONCE) {
-      const { x } = optionsState.columns;
-      if (measuredX === x) return;
-      measuredX = x;
-      const isCurrent = () => !disposed && xDomain === null && optionsState.columns.x === x;
+      const revision = domainRevision;
+      if (measuredRevision === revision) return;
+      measuredRevision = revision;
+      const isCurrent = () => !disposed && xDomain === null && domainRevision === revision;
       void runInSlices(findXyDomainX(optionsState.columns), isCurrent).then((found) => {
-        if (measuredX === x) measuredX = null;
         if (found === null || !isCurrent()) return;
         xDomain = found;
         refreshNavigatorOverlay();

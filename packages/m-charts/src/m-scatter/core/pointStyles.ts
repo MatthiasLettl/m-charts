@@ -110,12 +110,12 @@ export function getFormStyle(columns: StyleColumns): RowStyle | null {
   ];
   if (shape?.op !== 'constant' || rotation === null || size === null) return null;
   if (rotation.op === 'constant' && size.op === 'constant') {
-    return { op: 'constant', value: packForm(shape.value, toFloat(rotation.value), toFloat(size.value)) };
+    return { op: 'constant', value: packForm(toFloat(shape.value), toFloat(rotation.value), toFloat(size.value)) };
   }
   if (rotation.op === 'constant' && size.op === 'ramp') {
     // Without a clamp, only the rows tell the largest size.
     if (!size.ramp.isClamped || !('numbers' in size.ramp.to)) return null;
-    return { ...size, base: packForm(shape.value, toFloat(rotation.value), toFloat(size.base)) };
+    return { ...size, base: packForm(toFloat(shape.value), toFloat(rotation.value), toFloat(size.base)) };
   }
   const values = rotation.op === 'codes' ? rotation.values : size.op === 'codes' ? size.values : null;
   const readCode = (style: RowStyle) => style.op === 'constant' ? () => style.value
@@ -124,7 +124,7 @@ export function getFormStyle(columns: StyleColumns): RowStyle | null {
   if (values === null || readRotation === null || readSize === null) return null;
   const { length } = (rotation.op === 'codes' ? rotation : size as Extract<RowStyle, { op: 'codes' }>).palette;
   return {
-    op: 'codes', palette: Uint32Array.from({ length }, (_, code) => packForm(shape.value, toFloat(readRotation(code)), toFloat(readSize(code)))),
+    op: 'codes', palette: Uint32Array.from({ length }, (_, code) => packForm(toFloat(shape.value), toFloat(readRotation(code)), toFloat(readSize(code)))),
     values,
   };
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   estimateVisibleScatterPoints, resolveScatterDensityOverview,
 } from '../../packages/m-charts/src/m-scatter/core/densityOverview.js';
+import { invalidateScatterXOrder } from '../../packages/m-charts/src/m-scatter/core/xOrder.js';
 
 const rowCount = 2_000_000;
 const x = Float32Array.from({ length: rowCount }, (_, row) => (row % 1000) / 1000);
@@ -28,5 +29,10 @@ assert.equal(resolve('points'), null);
 assert.equal(resolve('density')!.active, true);
 assert.equal(resolve('density', half)!.active, false, 'single points show below the limit');
 assert.ok(resolve('density')!.fullCounts[0]! > 16);
+
+// A chart tells when an app writes other values into the same arrays.
+y.fill(2);
+invalidateScatterXOrder(x);
+assert.equal(resolve('density')!.visibleCount, 0);
 
 console.log('scatter density overview tests passed');

@@ -43,6 +43,13 @@ export function isXSorted(values: XColumns['x'], start = 0): boolean {
   return isSorted;
 }
 
+/** `values` starts with all of `previous`, so only its other rows can change the answer. */
+export function isLongerXSorted(values: XColumns['x'], previous: XColumns['x']): boolean {
+  if (isXSorted(previous)) return isXSorted(values, previous.length);
+  unsorted.add(values);
+  return false;
+}
+
 /** Finds the answer of `isXSorted` with pauses, before somebody needs it at once. */
 export function* checkXOrder(values: XColumns['x']): RowWork<boolean> {
   if (values.length <= CHECK_ROWS || projections.has(values) || unsorted.has(values)) return isXSorted(values);

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createBubblePreview } from '../../packages/m-charts/src/m-scatter/core/bubblePreview.js';
+import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import type { FastScatterAggregationRequest } from '../../packages/m-charts/src/m-scatter/core/types.js';
 
 const ROWS = 2_000_000;
@@ -24,7 +25,7 @@ function createColumns(rowCount = ROWS) {
 test('a preview of the bubbles estimates the counts from a sample', ({ mock }) => {
   // The time for the sample must not run out on a busy computer.
   mock.method(performance, 'now', () => 0);
-  const [subplot] = createBubblePreview(createColumns(), request)!.subplots;
+  const [subplot] = runNow(createBubblePreview(createColumns(), request)!).subplots;
   const countAt = (x: number) => subplot!.counts[subplot!.centerX.indexOf(x)]!;
   // The pattern in the order of the rows must not favor one of the places.
   for (const x of [1, 2]) assert.ok(Math.abs(countAt(x) / (ROWS / 4) - 1) < 0.02, `${countAt(x)} rows at ${x}`);
@@ -36,7 +37,7 @@ test('a preview of the bubbles estimates the counts from a sample', ({ mock }) =
 test('a preview of the bubbles still covers the whole chart when its time is over at once', ({ mock }) => {
   let now = 0;
   mock.method(performance, 'now', () => now += 1_000);
-  const [subplot] = createBubblePreview(createColumns(), request)!.subplots;
+  const [subplot] = runNow(createBubblePreview(createColumns(), request)!).subplots;
   for (const x of [1, 2]) assert.ok(Math.abs(subplot!.counts[subplot!.centerX.indexOf(x)]! / (ROWS / 4) - 1) < 0.2);
   const alone = subplot!.centerX.filter((x) => x >= 3);
   assert.ok(alone.length > 300 && alone.length < 700);
@@ -46,7 +47,7 @@ test('a preview of the bubbles still covers the whole chart when its time is ove
 test('a preview of the bubbles leaves out hidden rows', () => {
   // Only the first of four rows.
   const activeMask = new Uint32Array(Math.ceil(ROWS / 32)).fill(0x1111_1111);
-  const [subplot] = createBubblePreview({ ...createColumns(), activeMask }, request)!.subplots;
+  const [subplot] = runNow(createBubblePreview({ ...createColumns(), activeMask }, request)!).subplots;
   assert.deepEqual([...subplot!.centerX], [1]);
 });
 
@@ -54,4 +55,11 @@ test('there is no preview for few rows, heat maps and selections', () => {
   assert.equal(createBubblePreview(createColumns(1_000), request), null);
   assert.equal(createBubblePreview(createColumns(), { ...request, heatBinPx: 8, mode: 'heatmap' }), null);
   assert.equal(createBubblePreview(createColumns(), { ...request, selectedSourceIndices: Uint32Array.of(1) }), null);
+});
+
+test('a preview of the bubbles pauses while it reads the sample, and while it counts', () => {
+  const work = createBubblePreview(createColumns(), request)!;
+  let steps = 0;
+  while (!work.next().done) steps += 1;
+  assert.ok(steps > 130, `${steps} steps`);
 });

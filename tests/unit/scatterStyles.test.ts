@@ -118,6 +118,9 @@ for (const [name, styles, op] of [
   ['a scale', [rule({ rotation: constant(1), size: { ...colorByMass, range: [2, 12] } })], 'ramp'],
   ['a scale without a clamp', [rule({ size: { ...colorByMass, clamp: false, range: [2, 12] } })], undefined],
   ['shapes', [rule({ shape: { ...opacityByKind, values: { a: 1, b: 2 } }, size: constant(5) })], undefined],
+  ['a shape', [rule({ shape: constant(3) })], 'constant'],
+  ['a shape and categories', [rule({ shape: constant(1), size: { ...opacityByKind, values: { a: 3, b: 9 } } })], 'codes'],
+  ['a shape and a scale', [rule({ shape: constant(4), size: { ...colorByMass, range: [2, 12] } })], 'ramp'],
 ] as const) {
   const columns = evaluate(styles);
   const style = getFormStyle(columns);
@@ -131,7 +134,7 @@ for (const [name, styles, op] of [
   assert.deepEqual(packed, expected, `${name}: packed`);
   if (style === null) continue;
   assert.ok(getLargestSize(style) >= largest && getLargestSize(style) <= largest * 1.01, name);
-  if (style.op !== 'ramp') assert.deepEqual(runStyle(style, true), expected, name);
+  if (style.op !== 'ramp') assert.equal(runStyle(style, true).findIndex((form, row) => form !== expected[row]), -1, name);
   else {
     const sizes = runStyle(style, true);
     for (let row = 0; row < count; row += 1) {
