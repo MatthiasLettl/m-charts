@@ -32,7 +32,7 @@ function summarize({ nodes, samples = [], timeDeltas = [] }: { nodes: { callFram
   const times = new Map<string, number>();
   samples.forEach((id, index) => {
     const names: string[] = [];
-    for (let at: number | undefined = id; at !== undefined && names.length < 4; at = parent.get(at)) {
+    for (let at: number | undefined = id; at !== undefined && names.length < Number(list('depth', '4')[0]); at = parent.get(at)) {
       const { functionName, lineNumber } = byId.get(at)!.callFrame;
       if (functionName !== '(root)') names.push(`${functionName || 'anonymous'}:${lineNumber + 1}`);
     }
