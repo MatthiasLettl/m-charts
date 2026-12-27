@@ -4,7 +4,7 @@ export type NumberColumn =
   | BigInt64Array | Float32Array | Float64Array | Int8Array | Int16Array | Int32Array
   | Uint8Array | Uint8ClampedArray | Uint16Array | Uint32Array;
 
-/** Longer arrays get longer in place, where the page may share memory. Browsers allow about a hundred of them. */
+/** Longer arrays get longer in place. Browsers allow about a hundred of them. */
 const MIN_MEMORY_BYTES = 2 ** 25;
 /** An array of its own cannot be longer in most browsers. */
 const MAX_ARRAY_BYTES = 2 ** 31 - 2 ** 16;
@@ -25,10 +25,10 @@ const show = <T extends NumberColumn>(like: T, buffer: ArrayBufferLike): T =>
   new (like.constructor as new (buffer: ArrayBufferLike, start: number, length: number) => T)(buffer, 0, Math.floor(buffer.byteLength / like.BYTES_PER_ELEMENT));
 
 /** A room for `length` numbers, and for many more in shared memory, whose earlier views stay valid when it grows. */
-function createRoom<T extends NumberColumn>(like: T, length: number): Room<T> {
+function createRoom<T extends NumberColumn>(like: T, length: number, isInternal: boolean): Room<T> {
   const bytes = length * like.BYTES_PER_ELEMENT;
-  // All cores can read shared memory. A page that may not share it could no longer send such a column to a worker.
-  if (bytes >= MIN_MEMORY_BYTES && (bytes > MAX_ARRAY_BYTES || typeof SharedArrayBuffer !== 'undefined')) {
+  // All cores can read shared memory. An application could not send such a column to a worker if its page may not share it.
+  if (bytes >= MIN_MEMORY_BYTES && (isInternal || bytes > MAX_ARRAY_BYTES || typeof SharedArrayBuffer !== 'undefined')) {
     const pages = Math.ceil(bytes / PAGE_BYTES);
     const maximum = Math.min(MAX_PAGES, pages * 16);
     try {
@@ -51,15 +51,19 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
   readonly width: number;
   private copied = 0;
   private isExpected: boolean;
+  private readonly isInternal: boolean;
   private last: T | null = null;
   private length = 0;
   private longer: Room<T> | null = null;
   private room: Room<T>;
 
-  /** `isExpected` says that the source announced this many rows, so that nothing prepares for more. */
-  constructor(like: T, rows: number, { isExpected = false, width = 1 }: { readonly isExpected?: boolean; readonly width?: number } = {}) {
+  /** `isExpected` says that the source announced this many rows, so that nothing prepares for more, and `isInternal` that applications do not get the column. */
+  constructor(like: T, rows: number, { isExpected = false, isInternal = false, width = 1 }: {
+    readonly isExpected?: boolean; readonly isInternal?: boolean; readonly width?: number;
+  } = {}) {
     this.isExpected = isExpected;
-    this.room = createRoom(like, rows * width);
+    this.isInternal = isInternal;
+    this.room = createRoom(like, rows * width, isInternal);
     this.width = width;
   }
 
@@ -115,7 +119,7 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
     // What the caller writes again has to be copied again.
     this.copied = Math.min(this.copied, kept);
     if (this.isExpected || length * 2 <= this.room.end) return;
-    this.longer ??= createRoom(this.room.values, this.room.end * 2);
+    this.longer ??= createRoom(this.room.values, this.room.end * 2, this.isInternal);
     this.copyUntil(this.longer, Math.max(this.copied, Math.min(kept, this.copied + added * 2)));
   }
 
@@ -134,7 +138,7 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
     let next = Math.max(1, values.length) * 2;
     while (next < length) next *= 2;
     if (this.longer === null || this.longer.values.length < length) {
-      this.longer = createRoom(values, next);
+      this.longer = createRoom(values, next, this.isInternal);
       this.copied = 0;
     }
     this.copyUntil(this.longer, this.length);
@@ -160,7 +164,7 @@ const columns = new WeakMap<NumberColumn, GrowingColumn>();
 export function extendColumn<T extends NumberColumn>(values: T, length: number, kept = values.length): T {
   let column = columns.get(values) as GrowingColumn<T> | undefined;
   if (column?.rowCount !== values.length) {
-    column = new GrowingColumn(values, length);
+    column = new GrowingColumn(values, length, { isInternal: true });
     column.append(values);
   }
   const next = column.resize(length, kept);

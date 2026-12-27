@@ -73,6 +73,23 @@ for (let round = 0; round < 200; round += 1) {
   }
   assert.ok(long !== null && count > long.length * 1.5);
 }
+// Where a page may not share memory, applications still get columns that they can send to a worker. What the library keeps for itself grows in place.
+{
+  const shared = Object.getOwnPropertyDescriptor(globalThis, 'SharedArrayBuffer')!;
+  Object.defineProperty(globalThis, 'SharedArrayBuffer', { ...shared, value: undefined });
+  try {
+    const column = new GrowingColumn(new Float32Array(0), 2 ** 23);
+    column.append(new Float32Array(3));
+    assert.ok(column.view().buffer instanceof ArrayBuffer);
+    const own = extendColumn(new Float32Array(3), 2 ** 23);
+    assert.ok(!(own.buffer instanceof ArrayBuffer));
+    assert.equal(extendColumn(own, 2 ** 24).buffer.byteLength >= 2 ** 26, true);
+    own[1] = 7;
+    assert.equal(extendColumn(own, 2 ** 23 + 1)[1], 7);
+  } finally {
+    Object.defineProperty(globalThis, 'SharedArrayBuffer', shared);
+  }
+}
 {
   const list = new PartList<string>();
   for (let part = 0; part < 5; part += 1) list.append(Array.from({ length: 30_000 }, (_, index) => `${part}:${index}`));
