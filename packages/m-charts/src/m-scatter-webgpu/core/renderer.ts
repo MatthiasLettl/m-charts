@@ -43,7 +43,7 @@ import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
-import { createScatteredPhases, createSortedPhases, getSortedStep, iterateCoveragePhases, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
+import { createCoveragePhases, createScatteredPhases, createSortedPhases, getSortedStep, splitCoveragePhase, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
 import { getCutUnits, getMarkUnits, getMixingDelayMs, planMarks, SAMPLED_ROW_UNITS } from '../../m-scatter/core/markPlan.js';
 import { getScatterPipelines, type ScatterPipelines } from './pipelines.js';
 import {
@@ -230,6 +230,8 @@ const MAX_UPLOAD_STAGING_BYTES =
   UPLOAD_FLUSH_CHUNKS * UPLOAD_CHUNK_POINTS * 4;
 /** More of the largest marks would take longer than an image of the screen. */
 const FIRST_PHASE_MARKS = 65_536;
+/** Colors are rounded where a phase ends, so this must not depend on the speed of the GPU. */
+const MAX_PHASE_ROWS = 2 ** 24;
 /** The GPU gets about this much of a frame at once, so that cached frames can come in between. */
 const EXACT_SLICE_MS = 16;
 /** The same during a gesture, which needs a cached frame for each image of the screen. */
@@ -2161,29 +2163,32 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         const passOrder = selectedPass ? 'any' : order;
         const phases: readonly CoverageWordPhase[] = isGrowing || passOrder === 'last-first'
           // Rows right before the first one are out of view, except for those that the last frame has.
-          ? [...iterateCoveragePhases(isGrowing ? start : start - start % 32, end, {
-              firstMarks, getMaxRows: (isCovered) => isCovered ? maxRows : maxTopRows, order: passOrder, share: markShare,
-            })]
-          : passOrder === 'any' ? createScatteredPhases(start, end, { firstMarks, maxRows, share: markShare })
-            : createSortedPhases(start, end, { firstMarks, maxRows, maxTopRows, rowCount: options.columns.x.length, share: markShare });
+          ? createCoveragePhases(isGrowing ? start : start - start % 32, end, { firstMarks, maxRows: MAX_PHASE_ROWS, order: passOrder, share: markShare })
+          : passOrder === 'any' ? createScatteredPhases(start, end, { firstMarks, maxRows: MAX_PHASE_ROWS, share: markShare })
+            : createSortedPhases(start, end, { firstMarks, maxRows: MAX_PHASE_ROWS, rowCount: options.columns.x.length, share: markShare });
+        let isCovered = false;
+        const parts = phases.flatMap((phase) => {
+          isCovered ||= phase.isRefreshed;
+          return [...splitCoveragePhase(phase, () => isCovered ? maxRows : maxTopRows)];
+        });
         const layer = getLayer();
         const steps = layer.prepare({
           buffers: getPointBuffers(gpu, plot),
           ...(usesCuts && { cuts: { end, marks: cuts, maxSampledRows: speed.getMaxMarks(frame.sliceMs, SAMPLED_ROW_UNITS), sortedStep, start } }),
           height: imageHeight,
           maxRadiusPx: gpu.styles.maxPointSize * sizeScale * (selectedPass ? 1.65 : 1) + (selectedPass ? 3 : 0),
-          phases,
+          parts,
           uniforms,
           width: imageWidth,
         });
         let hasLevels = false;
-        for (const { encode, phase, sampledRows = 0 } of steps) {
-          hasLevels ||= phase?.isRefreshed === true;
+        for (const { encode, part, sampledRows = 0 } of steps) {
+          hasLevels ||= part?.isRefreshed === true;
           yield {
             speed,
-            work: phase === null ? { mark: sampledRows * SAMPLED_ROW_UNITS }
-              : hasLevels ? { mark: imageWidth * imageHeight * PHASE_UNITS_PER_PX, row: phase.count }
-                : { mark: phase.count * units, ...(!usesCuts && { row: phase.count }) },
+            work: part === null ? { mark: sampledRows * SAMPLED_ROW_UNITS }
+              : hasLevels ? { mark: part.isLast || part.isRefreshed ? imageWidth * imageHeight * PHASE_UNITS_PER_PX : 0, row: part.count }
+                : { mark: part.count * units, ...(!usesCuts && { row: part.count }) },
           };
           encode(frame.encoder);
           drawCalls += 1;

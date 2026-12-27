@@ -68,6 +68,18 @@ for (const [start, end, maxRows, share] of [...ranges.slice(1), [40, 3_000_017, 
   }
   assert.ok(seen.every((times, row) => times === (row < start - start % 32 ? 0 : 1)));
 }
+// Their parts have the same rows in the same order, whatever their size.
+for (const phase of [...createScatteredPhases(40, 1_000_017, { firstMarks: 65_536, maxRows: 2 ** 24 }), ...createSortedPhases(40, 1_100_017, { maxRows: 2 ** 24, rowCount: 1_100_017 })]) {
+  const getRows = ({ count, run = 0xffff_ffff, start: first, step, stride = 0 }: typeof phase) =>
+    Int32Array.from({ length: count }, (_, index) => first + (Math.floor((index >>> 5) / run) * stride + (index >>> 5) % run * step) * 32 + (index & 31) * step);
+  const rows = Buffer.from(getRows(phase).buffer);
+  for (const maxRows of [1, 50_000, Infinity]) {
+    const parts = [...splitCoveragePhase(phase, () => maxRows)];
+    assert.ok(Buffer.concat(parts.map((part) => Buffer.from(getRows(part).buffer))).equals(rows));
+    assert.ok(parts.every(({ count, start }) => count <= Math.max(maxRows, COVERAGE_BLOCK_ROWS, (phase.run ?? 0) * 32) && (phase.run === undefined || start % 32 === 0)));
+    assert.deepEqual(parts.map(({ isRefreshed }) => isRefreshed), parts.map((_, index) => index === 0 && phase.isRefreshed));
+  }
+}
 const scattered = createScatteredPhases(0, 100_000_000, { maxRows: 2 ** 23 });
 assert.ok(scattered.length < 20);
 assert.ok(scattered.every(({ stride }) => stride! % 2 === 1), 'Patterns with a power of two do not hide rows from a phase');
@@ -98,7 +110,7 @@ const rowCount = 3_000_017;
 const getWordPlaces = (start: number, end: number, maxRows: number) => {
   const places: number[] = [];
   let top: number[] = [];
-  for (const { count, isAbove, isRefreshed, run = 0xffff_ffff, skippedRow = 0, skippedStep = Infinity, start: first, step, stride = 1 } of createSortedPhases(start, end, { maxRows, maxTopRows: maxRows / 4, rowCount })) {
+  for (const { count, isAbove, isRefreshed, run = 0xffff_ffff, skippedRow = 0, skippedStep = Infinity, start: first, step, stride = 1 } of createSortedPhases(start, end, { maxRows, rowCount })) {
     assert.ok(count > 0 && count <= maxRows && first % 32 === 0 && isAbove === !isRefreshed);
     const rows: number[] = [];
     for (let index = count - 1; index >= 0; index -= 1) {

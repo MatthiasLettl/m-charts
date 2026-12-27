@@ -6,6 +6,7 @@ import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scat
 import { ScatterWebglPoints } from '../../packages/m-charts/src/m-scatter/core/webgl/pointLayer.ts';
 import { WebgpuMarkCuts } from '../../packages/m-charts/src/m-scatter-webgpu/core/markCuts.ts';
 import { ScatterPointStyles } from '../../packages/m-charts/src/m-scatter-webgpu/core/pointStyles.ts';
+import { WorkSpeed } from '../../packages/m-charts/src/m-scatter-webgpu/core/workSpeed.ts';
 import { evaluateXyClientView } from '../../packages/m-charts/src/xy-plot/core/clientView.ts';
 
 type Words = Record<'colors' | 'forms', Uint32Array>;
@@ -281,6 +282,35 @@ export async function compareModeChanges(renderer: 'webgl2' | 'webgpu', rows: nu
     result[`own columns after a ${mode}`] = await comparePictures();
     charts.forEach(removeChart);
   }
+  return result;
+}
+
+/** Compares the points of a GPU that seems to be slow with those of a fast one. */
+export async function compareSpeeds() {
+  const result: Record<string, PictureComparison & { slowParts: number }> = {};
+  const { getMaxMarks, getMaxRows } = WorkSpeed.prototype;
+  try {
+    for (const [name, rows, hasStyle, isSorted] of [['any order', 300_000, true, false], ['one color', 300_000, false, false], ['the order of X', 1_200_000, true, true]] as const) {
+      const { columns, createChart, createView } = createCharts('webgpu', rows);
+      if (isSorted) columns.x.sort();
+      const charts = [];
+      let slowParts = 0;
+      for (const [place, limit] of [20_000, 2 ** 24].entries()) {
+        WorkSpeed.prototype.getMaxMarks = WorkSpeed.prototype.getMaxRows = () => {
+          slowParts += Number(place === 0);
+          return limit;
+        };
+        const view = createView();
+        if (hasStyle) view.addStyle(createStyle('#20ff40'));
+        const chart = await createChart(place, view, 'points');
+        if (!hasStyle) chart.update({ opacityScale: 0.05 });
+        charts.push(chart);
+        await settle();
+      }
+      result[name] = { ...await comparePictures(), slowParts };
+      charts.forEach(removeChart);
+    }
+  } finally { Object.assign(WorkSpeed.prototype, { getMaxMarks, getMaxRows }); }
   return result;
 }
 

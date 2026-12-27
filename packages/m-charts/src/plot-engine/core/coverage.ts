@@ -65,19 +65,19 @@ export interface CoveragePhase {
   readonly step: number;
 }
 
-/** What is drawn at once of a phase. */
-export interface CoveragePhasePart extends CoveragePhase {
-  readonly isLast: boolean;
-  /** Whether it goes on with the part before it. */
-  readonly isNext: boolean;
-}
-
 /** The same for whole words of rows. Each phase takes `run` words after every `stride` ones. */
 export interface CoverageWordPhase extends CoveragePhase {
   readonly run?: number;
   /** One of the rows that `skippedStep` leaves out, unless it is the first one. */
   readonly skippedRow?: number;
   readonly stride?: number;
+}
+
+/** What is drawn at once of a phase. */
+export interface CoveragePhasePart extends CoverageWordPhase {
+  readonly isLast: boolean;
+  /** Whether it goes on with the part before it. */
+  readonly isNext: boolean;
 }
 
 interface CoverageOptions {
@@ -170,11 +170,15 @@ export function* iterateCoveragePhases(
  * Splits a phase into parts, in the order of its rows. Colors are rounded where a phase ends,
  * so only the parts may depend on the speed of the GPU. Then the image is always the same.
  */
-export function* splitCoveragePhase(phase: CoveragePhase, getMaxRows: () => number): Generator<CoveragePhasePart, void> {
+export function* splitCoveragePhase(phase: CoverageWordPhase, getMaxRows: () => number): Generator<CoveragePhasePart, void> {
+  const { run, step, stride = 0 } = phase;
+  const runRows = (run ?? 0) * WORD_ROWS;
   for (let row = 0; row < phase.count;) {
-    const count = Math.min(floorToBlocks(getMaxRows()), phase.count - row);
+    const most = run === undefined ? floorToBlocks(getMaxRows()) : Math.max(1, Math.floor(getMaxRows() / runRows)) * runRows;
+    const count = Math.min(most, phase.count - row);
     yield {
-      ...phase, count, isLast: row + count === phase.count, isNext: row > 0, isRefreshed: phase.isRefreshed && row === 0, start: phase.start + row * phase.step,
+      ...phase, count, isLast: row + count === phase.count, isNext: row > 0, isRefreshed: phase.isRefreshed && row === 0,
+      start: phase.start + (run === undefined ? row * step : row / runRows * stride * WORD_ROWS),
     };
     row += count;
   }
@@ -223,15 +227,13 @@ export function createScatteredPhases(
  * depends on all rows, so that each row keeps its place in this order in every view.
  */
 export function createSortedPhases(
-  start: number, end: number, { firstMarks = 0, maxRows, maxTopRows = maxRows, rowCount, share = 1 }: Omit<CoverageOptions, 'order'> & {
-    readonly maxRows: number; readonly maxTopRows?: number; readonly rowCount: number;
-  },
+  start: number, end: number, { firstMarks = 0, maxRows, rowCount, share = 1 }: Omit<CoverageOptions, 'order'> & { readonly maxRows: number; readonly rowCount: number },
 ): CoverageWordPhase[] {
   const step = getSortedStep(rowCount);
   // Rows before the start are out of view.
   const first = start - start % Math.max(step, WORD_ROWS);
   const topRows = Math.ceil((end - first) / step);
-  const topLimit = Math.max(COVERAGE_BLOCK_ROWS, Math.floor(maxTopRows));
+  const topLimit = Math.max(COVERAGE_BLOCK_ROWS, Math.floor(maxRows));
   const phases: CoverageWordPhase[] = [];
   for (let row = 0; row < topRows; row += topLimit) {
     phases.push({ count: Math.min(topLimit, topRows - row), isAbove: true, isRefreshed: false, start: first + row * step, step });
