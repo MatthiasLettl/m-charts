@@ -138,12 +138,15 @@ pub fn keep_finite(numbers: &Numbers, mask: &mut Mask, rows: usize) {
     let numbers = lanes(numbers);
     for (at, word) in mask[..rows.div_ceil(32)].iter_mut().enumerate() {
         if *word != 0 {
-            let two = |place: usize| unsafe {
-                is_finite(v128_load(numbers.add(at * 16 + place)))
-            };
+            let two = |place: usize| unsafe { is_finite(v128_load(numbers.add(at * 16 + place))) };
             let half = |place: usize| {
                 let four = |place: usize| join(two(place), two(place + 1));
-                pack(four(place), four(place + 2), four(place + 4), four(place + 6))
+                pack(
+                    four(place),
+                    four(place + 2),
+                    four(place + 4),
+                    four(place + 6),
+                )
             };
             *word &= half(0) | half(8) << 16;
         }
