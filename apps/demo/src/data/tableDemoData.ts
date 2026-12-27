@@ -2,7 +2,7 @@ import type { TableColumns, TableColumnSpec, TablePlotSpec, TableStreamSource } 
 
 import type { TableTexts } from '../intl/texts/table.ts';
 import { loadRows, makeRowChunks } from './loadRows.ts';
-import { RIDE_DRIVERS, RIDE_ZONES, type RideRequest, rideRowMaker, type RideRows, RIDES_START_MS } from './rideTable.ts';
+import { LARGE_RIDE_COLUMNS, RIDE_DRIVERS, RIDE_ZONES, type RideRequest, rideRowMaker, type RideRows, RIDES_START_MS } from './rideTable.ts';
 import { sliceColumns } from './rowMaker.ts';
 
 /** After the stored rides, a few new ones arrive at a time. */
@@ -25,8 +25,8 @@ export const createRideAxes = (t: TableTexts): NonNullable<TableColumns['axisByC
 });
 
 /** `render` fills the column for details, and `getMutedColor` follows the theme of the page. */
-export const createRideSpec = (t: TableTexts, render: NonNullable<TableColumnSpec['render']>, getMutedColor: () => string): TablePlotSpec => ({
-  columns: [
+export const createRideSpec = (t: TableTexts, render: NonNullable<TableColumnSpec['render']>, getMutedColor: () => string, isLarge = false): TablePlotSpec => ({
+  columns: ([
     { key: 'ride', label: t('Ride'), pinned: true },
     { id: 'info', pinned: true, render, width: 36 },
     { key: 'pickup' },
@@ -36,14 +36,15 @@ export const createRideSpec = (t: TableTexts, render: NonNullable<TableColumnSpe
     { bar: true, key: 'duration', label: t('Duration'), unit: 'min', width: 110 },
     { bar: true, key: 'fare', label: t('Fare'), unit: '€', width: 110 },
     { bar: true, cellStyle: (tip) => (tip === 0 ? { color: getMutedColor() } : undefined), key: 'tip', label: t('Tip'), unit: '€', width: 100 },
-  ],
+  ] satisfies TableColumnSpec[]).filter(({ key }) => !isLarge || (LARGE_RIDE_COLUMNS as readonly (string | undefined)[]).includes(key)),
 });
 
 /** All rides at once. */
-export const loadRides = (request: RideRequest, signal: AbortSignal): Promise<RideRows> => loadRows(rideRowMaker, request, signal);
+export const loadRides = (request: RideRequest, signal: AbortSignal, onProgress?: (share: number) => void): Promise<RideRows> =>
+  loadRows(rideRowMaker, request, signal, { onProgress });
 
 export const createRideColumns = (rides: RideRows, t: TableTexts): TableColumns =>
-  ({ axisByColumn: createRideAxes(t), rowCount: rides.ride.length, values: { ...rides } });
+  ({ axisByColumn: createRideAxes(t), rowCount: rides.pickup.length, values: { ...rides } });
 
 /** The same rides batch by batch, the last ones slowly like a live feed. */
 export function createRideBatches({ rows }: RideRequest, signal: AbortSignal, t: TableTexts): TableStreamSource['batches'] {
@@ -52,11 +53,11 @@ export function createRideBatches({ rows }: RideRequest, signal: AbortSignal, t:
       const axisByColumn = createRideAxes(t);
       let count = 0;
       for await (const rides of makeRowChunks(rideRowMaker, { rows: rows + LIVE_ROWS }, signal)) {
-        for (let start = 0; start < rides.ride.length;) {
+        for (let start = 0; start < rides.pickup.length;) {
           const isLive = count >= rows;
           if (isLive) await new Promise((resolve) => setTimeout(resolve, LIVE_PAUSE_MS));
           signal.throwIfAborted();
-          const end = Math.min(rides.ride.length, start + (isLive ? 1 + Math.floor(Math.random() * 6) : rows - count));
+          const end = Math.min(rides.pickup.length, start + (isLive ? 1 + Math.floor(Math.random() * 6) : rows - count));
           yield { columns: { axisByColumn, values: sliceColumns(rides, start, end) } };
           count += end - start;
           start = end;

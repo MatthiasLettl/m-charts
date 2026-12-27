@@ -7,6 +7,10 @@ const put = (key: string, value: string) => writeUrl((params) => {
   else params.set(key, value);
 });
 
+export const TABLE_PARAM = 'table';
+export const readTableDataset = (params: URLSearchParams): 'live' | 'people' | 'rides' =>
+  (params.get(TABLE_PARAM) === 'people' ? 'people' : params.get('webgpuData') === 'stream-local' ? 'live' : 'rides');
+
 export const readGestures = (params: URLSearchParams): TableGesturePreset => (params.get('gestures') === 'tables' ? 'tables' : 'charts');
 export const writeGestures = (preset: TableGesturePreset) => put('gestures', preset === 'charts' ? '' : preset);
 

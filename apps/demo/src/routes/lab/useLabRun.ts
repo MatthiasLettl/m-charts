@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { RendererInfo } from '@matthiaslettl/m-charts';
 
-import { createFrameMeter, type FrameMeter } from './frameMeter.ts';
+import { createFrameMeter, type FrameMeter } from '../../state/frameMeter.ts';
 
 export type PlotInfo = Pick<ReturnType<RendererInfo['getDiagnostics']>, 'fallbackReason' | 'gpu' | 'renderer' | 'software'>;
 

@@ -37,7 +37,7 @@ const TABLES: readonly (readonly [maker: unknown, request: unknown, sum: string 
   [earthMaker, { isDark: true, lights: ROWS - 36_000 }, null],
   [starMaker, { rows: ROWS }, null],
   [wallRideMaker, { rows: ROWS }, null],
-  [turbineRowMaker, { columns: ['expected', 'gearbox', 'outside', 'power', 'sinceStart', 'time', 'wind'], rows: ROWS, turbines: 1 }, 'f17a3e85459c'],
+  [turbineRowMaker, { columns: ['expected', 'gearbox', 'outside', 'power', 'time', 'timeSteps', 'wind'], rows: ROWS, turbines: 1 }, '1b9483bc8a10'],
   [turbineRowMaker, { columns: ['gearbox', 'power', 'series', 'time', 'wind'], rows: ROWS, turbines: FLEET_SIZE }, '749f29b74101'],
 ];
 for (const [unknownMaker, request, sum] of TABLES) {

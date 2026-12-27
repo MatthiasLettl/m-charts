@@ -12,10 +12,11 @@ import {
   type FastScatterWebgpuStreamSource,
 } from '@matthiaslettl/m-charts';
 
-import { benchmarkRowMaker, getCoarseTimeMs, getTimeSteps, LOOK_COLORS, MAX_POINT_SIZE, SIGNAL_RANGE, SIGNAL_STEP, TIME_ORIGIN_NS, TIME_STEP_MS } from './benchmarkRows.ts';
+import { benchmarkRowMaker, getCoarseTimeMs, getTimeSteps, MAX_POINT_SIZE, SIGNAL_RANGE, SIGNAL_STEP, TIME_ORIGIN_NS, TIME_STEP_MS } from './benchmarkRows.ts';
 import { type BenchmarkBatch, type BenchmarkStreamOptions, openBenchmarkStream } from './benchmarkStream.ts';
 import { type BenchmarkTables, getRange, loadBenchmarkTables, nameRows } from './benchmarkTables.ts';
 import { createLazyIndexedArray } from './identity.ts';
+import { getLargeViewOptions } from './largeRows.ts';
 import { loadRows } from './loadRows.ts';
 import type { MixedTableRecord } from './mixedTableFixtures.ts';
 
@@ -181,13 +182,8 @@ export async function loadLargeScatterColumns(rows: number, signal: AbortSignal,
   };
 }
 
-/** Colors and filters of a table that is too large for a panel with fields of its own. */
-export const createLargeScatterView = (columns: FastScatterPointColumns, look: Uint8Array) => createFastScatterClientDataView({
-  columns,
-  datasetKey: 'scatter-large-demo',
-  fields: { look: { kind: 'numeric', values: look } },
-  state: { styles: [{ channels: { color: { field: 'look', op: 'categorical', values: Object.fromEntries(LOOK_COLORS.entries()) } }, id: 'look' }] },
-});
+export const createLargeScatterView = (columns: FastScatterPointColumns, look: Uint8Array) =>
+  createFastScatterClientDataView({ columns, ...getLargeViewOptions('scatter', { coarseTime: { kind: 'numeric', values: columns.x }, look: { kind: 'numeric', values: look } }) });
 
 export async function openScatterStream(options: BenchmarkStreamOptions): Promise<{
   readonly firstBatch: FastScatterWebgpuStreamBatch;

@@ -9,14 +9,17 @@ import {
 } from '@matthiaslettl/m-charts';
 
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
+import { FormulaPanel } from '../components/FormulaPanel.tsx';
+import { LargeFilters } from '../components/LargeFilters.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { FLIGHTS_START_MS, listFlights, RAISED_FACTOR } from '../data/flights.ts';
-import { createFlightBatches, loadFlightColumns } from '../data/mapDemoData.ts';
+import { ALTITUDE_STYLES, createFlightBatches, loadCompactFlightColumns, loadFlightColumns } from '../data/mapDemoData.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
-import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
+import { type DemoClientFields, loadDemoClientFields, useClientViewState, useDisposeClientView } from '../state/demoClientView.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
-import { getDemoSizes, parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
+import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
+import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { getMapTheme } from '../theme/plotTheme.ts';
@@ -24,7 +27,7 @@ import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { DemoTopBar, InteractionCheatSheet } from './DemoRouteChrome.tsx';
 import { createBasemapMap, showStyle } from './map/basemaps.ts';
 import { MapOverlays } from './map/MapOverlays.tsx';
-import { DEFAULT_LOOK, MAP_LAYERS, readLook, readView, writeLook, writeView, type MapHeights, type MapLook } from './map/mapUrl.ts';
+import { DEFAULT_LOOK, MAP_LAYERS, readLook, readView, writeLook, writeView, type MapHeights, type MapLayerName, type MapLook } from './map/mapUrl.ts';
 import { Choice, Slider } from './RouteControls.tsx';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getMapTexts, type MapTexts } from '../intl/texts/map.ts';
@@ -97,14 +100,16 @@ const SHORTCUT_GROUPS = {
   ],
 } as const;
 
-interface Request { readonly isStream: boolean; readonly rows: number }
+interface Request { readonly isLarge: boolean; readonly isStream: boolean; readonly rows: number }
 interface Mounted { readonly map: MapLibreMap | null; readonly plot: MapPlotInstance; readonly renderer: ResolvedDemoRenderer }
 
-function readRequest(params: URLSearchParams): Request {
-  return {
-    isStream: params.get('webgpuData') === 'stream-local',
-    rows: parseDemoRows(params),
-  };
+/** With a billion positions, the coordinates alone would take 8 GB in the page and again on the graphics card. */
+const MAX_LARGE_ROWS = 250_000_000;
+const isStreamed = (params: URLSearchParams) => params.get('webgpuData') === 'stream-local';
+
+function readRequest(params: URLSearchParams, largeSizes: readonly number[]): Request {
+  const rows = parseDemoRows(params, undefined, largeSizes);
+  return { isLarge: isLargeSize(rows), isStream: isStreamed(params), rows };
 }
 
 /** The whole world, as large as the page allows. */
@@ -118,10 +123,14 @@ function getHome(host: HTMLElement, projection: MapProjection): MapViewport {
 const track = (plot: MapPlotInstance, home: MapViewport, start: MapViewport, onZoom: (zoomed: boolean) => void) =>
   trackZoom<MapViewport>(home, start, (view) => plot.commands.setViewport(view, 'programmatic', 'commit', { durationMs: MOVE_MS }), onZoom);
 
+/** A line between so many positions would be the same picture and take far longer. */
+const LARGE_LAYERS: readonly MapLayerName[] = ['positions'];
+/** Longitude, latitude and the colors. */
+const LARGE_ROW_BYTES = [4, 4, 4];
 const HEIGHT_KEYS: Readonly<Record<MapHeights, string | undefined>> = { ground: undefined, raised: 'raised', real: 'altitude' };
 
 /** Four layers over the same rows. Hidden ones stay in the spec, so their colors and order never change. */
-function createSpec({ basemap, heights, layers }: Pick<MapLook, 'basemap' | 'heights' | 'layers'>, themeMode: ThemeMode): MapPlotSpec {
+function createSpec({ basemap, heights, layers }: Pick<MapLook, 'basemap' | 'heights' | 'layers'>, themeMode: ThemeMode, isLarge: boolean): MapPlotSpec {
   const altitudeKey = HEIGHT_KEYS[heights];
   const ink = themeMode === 'dark' ? [212, 212, 216, 255] as const : [63, 63, 70, 255] as const;
   const shared = { yKey: 'latitude', ...(altitudeKey !== undefined && { altitudeKey }) };
@@ -133,7 +142,8 @@ function createSpec({ basemap, heights, layers }: Pick<MapLook, 'basemap' | 'hei
       color: ink, endXKey: 'toLongitude', endYKey: 'toLatitude', id: 'routes', label: 'Direct routes', opacity: 0.35, rowStyles: false, type: 'segment', width: 1, yKey: 'latitude',
     },
   };
-  return { layers: ['routes', 'paths', 'headings', 'positions'].map((name) => ({ ...all[name]!, visible: layers.some((layer) => layer === name) })) };
+  // The others need columns that a large table does not have.
+  return { layers: (isLarge ? LARGE_LAYERS : ['routes', 'paths', 'headings', 'positions']).map((name) => ({ ...all[name]!, visible: layers.some((layer) => layer === name) })) };
 }
 
 const formatPlace = ({ x, y }: { readonly x: number; readonly y: number }, t: MapTexts) =>
@@ -144,7 +154,8 @@ export function MMapPlotRoute() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
-  const [{ isStream, rows }] = useState(() => readRequest(searchParams));
+  const largeSizes = useLargeSizes(!isStreamed(searchParams) && renderer !== 'webgl2', MAX_LARGE_ROWS);
+  const [{ isLarge, isStream, rows }] = useState(() => readRequest(searchParams, largeSizes));
   const flights = useMemo(() => listFlights(rows), [rows]);
   /** Other rows start the page anew, see `DataPage`. The view, the look and the theme stay. */
   const openRequest = (change: (params: URLSearchParams) => void) => {
@@ -155,7 +166,8 @@ export function MMapPlotRoute() {
 
   const hostRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<MapZoom | null>(null);
-  const [data, setData] = useState<{ readonly columns: MapColumns; readonly fields: DemoClientFields } | null>(null);
+  const [data, setData] = useState<{ readonly columns: MapColumns; readonly fields?: DemoClientFields } | null>(null);
+  const [share, setShare] = useState<number | null>(null);
   const columns = data?.columns ?? null;
   const [mounted, setMounted] = useState<Mounted | null>(null);
   const [gpu, setGpu] = useState<DemoGpu | null>(null);
@@ -167,6 +179,7 @@ export function MMapPlotRoute() {
   });
   const [markers, setMarkers] = useState<readonly MapMarker[]>([]);
   const [selected, setSelected] = useState<Uint32Array>(NO_ROWS);
+  const [selectedCount, setSelectedCount] = useState(0);
   const [isZoomed, setIsZoomed] = useState(false);
   const [loaded, setLoaded] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
@@ -175,13 +188,14 @@ export function MMapPlotRoute() {
   /** How many rows the visitor copied. */
   const [copied, setCopied] = useState<number | 'failed' | null>(null);
 
-  // A stream has no column with raised heights.
-  const heights = isStream && look.heights === 'raised' ? 'real' : look.heights;
-  const { basemap, gestures, layers, projection, terrain } = look;
+  // Streams and compact columns have no raised heights.
+  const heights = (isStream || isLarge) && look.heights === 'raised' ? 'real' : look.heights;
+  const { basemap, gestures, projection, terrain } = look;
+  const layers = isLarge ? LARGE_LAYERS : look.layers;
   const hasBasemap = basemap !== 'none';
   // Pictures from above are dark in both themes.
   const mapMode = basemap === 'satellite' ? 'dark' : themeMode;
-  const spec = useMemo(() => createSpec({ basemap, heights, layers }, mapMode), [basemap, heights, layers, mapMode]);
+  const spec = useMemo(() => createSpec({ basemap, heights, layers }, mapMode, isLarge), [basemap, heights, isLarge, layers, mapMode]);
   const theme = useMemo(() => getMapTheme(mapMode), [mapMode]);
   /** What the next plot starts with, for example after a change of the renderer. */
   const latest = useRef({ look, markers, selected, spec, theme, themeMode });
@@ -190,18 +204,25 @@ export function MMapPlotRoute() {
   useEffect(() => {
     if (isStream) return;
     const loading = new AbortController();
-    Promise.all([loadFlightColumns(rows, loading.signal), loadDemoClientFields(rows, loading.signal)]).then(([columns, fields]) => {
-      if (!loading.signal.aborted) setData({ columns, fields });
-    }, (error: unknown) => {
-      if (!loading.signal.aborted) setState({ message: String(error), status: 'error' });
+    const { signal } = loading;
+    const load = async () => {
+      if (isLarge) return { columns: await loadLargeRows(rows, LARGE_ROW_BYTES, () => loadCompactFlightColumns(rows, signal, setShare)) };
+      const [columns, fields] = await Promise.all([loadFlightColumns(rows, signal), loadDemoClientFields(rows, signal)]);
+      return { columns, fields };
+    };
+    load().then((next) => { if (!signal.aborted) setData(next); }, (error: unknown) => {
+      if (!signal.aborted) setState({ message: error instanceof Error ? error.message : String(error), status: 'error' });
     });
     return () => loading.abort();
-  }, [isStream, rows]);
+  }, [isLarge, isStream, rows]);
 
   const clientView = useMemo(() => (data === null ? undefined : {
-    view: createMapClientDataView({ ...data, asyncEvaluator: createDemoAsyncEvaluator(), datasetKey: 'map-demo' }),
-  }), [data]);
+    view: createMapClientDataView({ ...data, datasetKey: 'map-demo', ...(isLarge && { state: { styles: ALTITUDE_STYLES } }) }),
+  }), [data, isLarge]);
   useDisposeClientView(clientView?.view);
+  const styles = useClientViewState(clientView?.view)?.styles ?? [];
+  /** A rule of the visitor colors the marks by something else. */
+  const hasOwnColors = styles.some(({ channels, enabled, id }) => enabled !== false && channels.color !== undefined && !ALTITUDE_STYLES.some((style) => style.id === id));
 
   useEffect(() => {
     const host = hostRef.current;
@@ -265,7 +286,11 @@ export function MMapPlotRoute() {
         urlTimer = window.setTimeout(() => writeView(zoomRef.current?.get() === undefined ? null : event.viewport), URL_DELAY_MS);
       });
       created.on('viewportundorequest', () => zoomRef.current?.undo());
-      created.on('selectionchange', ({ sourceIndices }) => setSelected(sourceIndices));
+      created.on('selectionchange', (event) => {
+        setSelectedCount(event.selectedCount);
+        // A list of the rows would take as long as it is.
+        if (!isLarge) setSelected(event.sourceIndices);
+      });
       created.on('sizeadjustrequest', ({ delta, sizeScale }) => {
         setLook((current) => ({ ...current, size: stepMapSizeScale(sizeScale, delta) }));
       });
@@ -273,7 +298,10 @@ export function MMapPlotRoute() {
         if (phase === 'commit') setMarkers((current) => current.map((item) => (item.id === marker.id ? marker : item)));
       });
       created.on('renderstatechange', ({ message, state: status }) => setState({ message, status }));
-      created.on('metrics', (event) => { if (event.phase === 'render') setLastFrame(event); });
+      created.on('metrics', (event) => {
+        noteDrawing(event);
+        if (event.phase === 'render') setLastFrame(event);
+      });
       setMounted({ map, plot: created, renderer: created.renderer });
       setGpu(created.getDiagnostics());
       setStreaming(getStreamingViewport(created));
@@ -295,7 +323,7 @@ export function MMapPlotRoute() {
       setLoaded(0);
       setState({ status: 'loading' });
     };
-  }, [clientView, columns, hasBasemap, isStream, renderer, rows]);
+  }, [clientView, columns, hasBasemap, isLarge, isStream, renderer, rows]);
 
   const plot = mounted?.plot ?? null;
   // A stream keeps the spec it starts with.
@@ -353,6 +381,7 @@ export function MMapPlotRoute() {
   const clearSelection = () => {
     plot?.commands.clearSelection();
     setSelected(NO_ROWS);
+    setSelectedCount(0);
     setCopied(null);
   };
   const getColumns = useCallback(() => columns ?? (plot !== null && 'streaming' in plot
@@ -370,6 +399,7 @@ export function MMapPlotRoute() {
     const sourceIndices = next.slice(0, count);
     plot.update({ selectedSourceIndices: sourceIndices });
     setSelected(sourceIndices);
+    setSelectedCount(count);
   };
   const copyRows = async () => {
     const source = getColumns();
@@ -398,6 +428,7 @@ export function MMapPlotRoute() {
         gpu={gpu}
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={mounted?.renderer ?? null}
+        rows={rowCount || null}
         title="m-map"
         variant={isStream ? t('Streaming') : t('One table')}
       />
@@ -412,7 +443,7 @@ export function MMapPlotRoute() {
                   data-record-count={rowCount}
                   data-render-state={state.status}
                   data-renderer={mounted === null ? undefined : `${mounted.renderer}-map`}
-                  data-selected-count={selected.length}
+                  data-selected-count={selectedCount}
                   data-testid="map-route-host"
                   ref={hostRef}
                   role="application"
@@ -420,13 +451,13 @@ export function MMapPlotRoute() {
                 />
                 {plot === null ? null : (
                   <MapOverlays
-                    flights={flights} getColumns={getColumns} gestures={gestures} hasAltitudes={layers.includes('paths') || layers.includes('positions')}
+                    flights={flights} getColumns={getColumns} gestures={gestures} hasAltitudes={!hasOwnColors && (layers.includes('paths') || layers.includes('positions'))}
                     onGestures={(next: MapGesturePreset) => changeLook({ gestures: next })} plot={plot}
                   />
                 )}
-                {state.status === 'loading' && state.message === undefined ? <div className="histogram-fast-render-status" role="status">{t('Loading {$count :number} rows', { count: rows })}</div> : null}
+                {state.status === 'loading' && state.message === undefined ? <div className="histogram-fast-render-status" role="status">{t('Loading {$count :number} rows', { count: rows })}{share === null ? null : ` · ${t.number(share, { maximumFractionDigits: 0, style: 'percent' })}`}</div> : null}
                 {isMapMissing && state.status !== 'error' ? <div className="histogram-fast-render-status" role="status">{t('The map did not load. The data shows without it.')}</div> : null}
-                {state.status === 'error' ? <div className="histogram-fast-render-error" role="alert">{state.message ?? t('The map could not start.')}</div> : null}
+                {state.status === 'error' ? <div className="histogram-fast-render-error" role="alert">{state.message === undefined ? t('The map could not start.') : t.known(state.message)}</div> : null}
               </div>
             </div>
           </section>
@@ -446,7 +477,7 @@ export function MMapPlotRoute() {
               <Choice
                 label={t('Rows')}
                 onChange={(value) => openRequest((params) => params.set(ROWS_PARAM, value))}
-                options={getDemoSizes().map((count) => [String(count), t.compact(count)])}
+                options={[...getDemoSizes(), ...largeSizes].map((count) => [String(count), t.compact(count)])}
                 testId="map-rows"
                 value={String(rows)}
               />
@@ -454,8 +485,10 @@ export function MMapPlotRoute() {
                 <div><dt>{t('Rows')}</dt><dd data-testid="map-row-count">{rowCount === 0 ? t('loading') : t.number(rowCount)}</dd></div>
                 <div><dt>{t('Flights')}</dt><dd>{t.number(flights.length)}</dd></div>
               </dl>
-              <p className="compact-note">{t('Made-up flights between real airports, one position about every half minute or more often.')}</p>
+              <p className="compact-note">{t('Made-up flights between real airports, one position about every half minute or more often.')}{isLarge ? ` ${t('Compact columns: place, height and flight in twelve bytes.')}` : null}</p>
             </section>
+            {clientView === undefined ? null : <FormulaPanel chart="map" rows={rows} view={clientView.view} />}
+            {clientView === undefined || !isLarge ? null : <LargeFilters chart="map" view={clientView.view} />}
             <section className="control-section">
               <h2>{t('Map')}</h2>
               <Choice
@@ -497,7 +530,7 @@ export function MMapPlotRoute() {
                 {MAP_LAYERS.map(([name, label]) => (
                   <label className="flex items-center gap-2 pointer-coarse:min-h-9" key={name}>
                     <input
-                      checked={layers.includes(name)} disabled={isStream} type="checkbox"
+                      checked={layers.includes(name)} disabled={isStream || isLarge} type="checkbox"
                       onChange={({ target }) => changeLook({ layers: MAP_LAYERS.map(([key]) => key).filter((key) => (key === name ? target.checked : layers.includes(key))) })}
                     />
                     {t(label)}
@@ -511,7 +544,7 @@ export function MMapPlotRoute() {
                   <Choice
                     label={t('Altitude')}
                     onChange={(value) => changeLook({ heights: value as MapHeights })}
-                    options={[['ground', t('Ground')], ['real', t('Real')], ['raised', t('{$count} times', { count: String(RAISED_FACTOR) })]]}
+                    options={[['ground', t('Ground')], ['real', t('Real')], ...(isLarge ? [] : [['raised', t('{$count} times', { count: String(RAISED_FACTOR) })] as const])]}
                     testId="map-heights"
                     value={heights}
                   />
@@ -537,12 +570,16 @@ export function MMapPlotRoute() {
             <section className="control-section">
               <h2>{t('Current selection')}</h2>
               <dl className="selection-grid">
-                <div><dt>{t('Selected rows')}</dt><dd data-testid="map-selected-count">{selected.length === 0 ? t('none') : t.number(selected.length)}</dd></div>
-                <div><dt>{t('Flights')}</dt><dd data-testid="map-selected-flights">{selected.length === 0 ? t('none') : t.number(selectedFlights.size)}</dd></div>
+                <div><dt>{t('Selected rows')}</dt><dd data-testid="map-selected-count">{selectedCount === 0 ? t('none') : t.number(selectedCount)}</dd></div>
+                {isLarge ? null : <div><dt>{t('Flights')}</dt><dd data-testid="map-selected-flights">{selected.length === 0 ? t('none') : t.number(selectedFlights.size)}</dd></div>}
               </dl>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={selectWholeFlights} type="button">{t('Select the whole flights')}</button>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
+              {isLarge ? null : (
+                <>
+                  <button className="secondary-link" disabled={selected.length === 0} onClick={selectWholeFlights} type="button">{t('Select the whole flights')}</button>
+                  <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>
+                </>
+              )}
+              <button className="secondary-link" disabled={selectedCount === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
               <p className="histogram-fast-export-status" role="status">
                 {copied === null ? '' : copied === 'failed' ? t('The browser did not allow copying.')
                   : copied > MAX_EXPORT_ROWS ? t('Copied the first {$count :number} rows as CSV.', { count: MAX_EXPORT_ROWS })
@@ -555,7 +592,7 @@ export function MMapPlotRoute() {
               <button className="secondary-link" disabled={plot === null} onClick={addMarker} type="button">{t('Add a pin')}</button>
               <button className="secondary-link" disabled={markers.length === 0} onClick={() => setMarkers([])} type="button">{t('Remove all pins')}</button>
             </section>
-            {clientView === undefined ? null : (
+            {clientView === undefined || isLarge ? null : (
               <ClientViewControls
                 chart="map"
                 onApplied={(action) => { if (action === 'reset' || action === 'selection' || action === 'import') clearSelection(); }}

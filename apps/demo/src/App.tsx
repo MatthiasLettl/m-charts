@@ -6,7 +6,7 @@ import { NOT_FOUND_TITLE, PAGES, SITE_URL } from './pageMeta.ts';
 import { OverviewPage } from './routes/OverviewPage.tsx';
 import {
   ExplorerPage, LabPage, MHistogramPackageFixture, MHistogramPlotRoute, MLinePlotRoute, MMapPlotRoute, MParallelPackageFixture,
-  MParallelPlotRoute, MScatterPackageFixture, MScatterPlotRoute, MTablePlotRoute, NotFoundPage,
+  MParallelPlotRoute, MScatterPackageFixture, MScatterPlotRoute, MTablePage, NotFoundPage,
 } from './routes/pages.tsx';
 import { AGGREGATION_BACKEND_PARAM } from './state/aggregationBackend.ts';
 
@@ -65,7 +65,7 @@ function LegacyRendererRedirect({
 /** Starts a chart page anew when it shall show other rows, without loading the document again. */
 function DataPage({ children }: { children: ReactNode }) {
   const params = new URLSearchParams(useLocation().search);
-  const key = ['points', 'tables', 'turbines', 'webgpuData', 'histMode', AGGREGATION_BACKEND_PARAM].map((name) => params.get(name)).join();
+  const key = ['points', 'table', 'tables', 'turbines', 'webgpuData', 'histMode', AGGREGATION_BACKEND_PARAM].map((name) => params.get(name)).join();
   return <Fragment key={key}>{children}</Fragment>;
 }
 
@@ -90,7 +90,7 @@ export default function App() {
           <Route path="/m-map" element={<DataPage><MMapPlotRoute /></DataPage>} />
           <Route path="/m-parallel" element={<DataPage><MParallelPlotRoute /></DataPage>} />
           <Route path="/m-parallel-fixture" element={<MParallelPackageFixture />} />
-          <Route path="/m-table" element={<DataPage><MTablePlotRoute /></DataPage>} />
+          <Route path="/m-table" element={<DataPage><MTablePage /></DataPage>} />
           <Route path="/m-histogram" element={<DataPage><MHistogramPlotRoute /></DataPage>} />
           <Route path="/m-histogram-fixture" element={<MHistogramPackageFixture />} />
           {/* Old links keep working. Earlier releases had a page for linked charts and one route per renderer. */}

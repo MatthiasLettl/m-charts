@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 
 import { createRowMask, rowMaskToIndices, type PlotLink, type RowMask } from '@matthiaslettl/m-charts';
 import type { TableColumn } from '../../apps/demo/src/data/explorerTable.ts';
+import { createRowFinder } from '../../apps/demo/src/routes/explorer/rowFinder.ts';
 import { createSelection } from '../../apps/demo/src/routes/explorer/selection.ts';
 
 let frame: FrameRequestCallback | null = null;
@@ -17,7 +18,7 @@ const area = (max: number) => ({ id: 'scatter', x: { key: 'x', max, min: 0 } });
 function create(rowCount: number, visible: RowMask | null = null) {
   const column = { key: 'x', values: Float64Array.from({ length: rowCount }, (_, row) => row) } as unknown as TableColumn;
   const link = { getRowMask: () => visible, on: () => () => {} } as unknown as PlotLink;
-  const selection = createSelection({ columns: [column], link, rowCount });
+  const selection = createSelection({ findRows: createRowFinder([column], rowCount), link, rowCount });
   const marks: number[] = [];
   selection.show((rows) => { marks.push(rows.length); });
   return { marks, selection };
@@ -74,6 +75,28 @@ function create(rowCount: number, visible: RowMask | null = null) {
   selection.show((rows, getAll) => { shown.push([...rows], [...getAll()]); });
   selection.commit(area(3), 'replace');
   assert.deepEqual(shown, [[1, 2], [0, 1, 2, 3]]);
+}
+
+{
+  // An area of a map can reach over the antimeridian, and one over several worlds has every place.
+  const x = { key: 'x', values: Float32Array.from([-179, -90, 0, 90, 179]) } as unknown as TableColumn;
+  const y = { key: 'y', values: Float32Array.from([0, 0, 0, 0, 0]) } as unknown as TableColumn;
+  const link = { getRowMask: () => null, on: () => () => {} } as unknown as PlotLink;
+  const selection = createSelection({ findRows: createRowFinder([x, y], 5), link, rowCount: 5 });
+  const find = (min: number, max: number, isFree = false) => {
+    const points = [{ x: min, y: -1 }, { x: max, y: -1 }, { x: max, y: 1 }, { x: min, y: 1 }];
+    selection.commit({ id: 'map', ...(isFree && { points }), x: { key: 'x', max, min, turn: 360 }, y: { key: 'y', max: 1, min: -1 } }, 'replace');
+    return [...rowMaskToIndices(selection.getRows() ?? new Uint32Array(1))];
+  };
+  for (const isFree of [false, true]) {
+    assert.deepEqual(find(170, 190, isFree), [0, 4]);
+    assert.deepEqual(find(-460, -260, isFree), [1, 2, 3]);
+    assert.deepEqual(find(-400, 400, isFree), [0, 1, 2, 3, 4]);
+    assert.deepEqual(find(350, 380, isFree), [2]);
+  }
+  // Bars do not contain their upper end.
+  selection.commit({ id: 'histogram', x: { isOpen: true, key: 'x', max: 90, min: 0 } }, 'replace');
+  assert.deepEqual([...rowMaskToIndices(selection.getRows()!)], [2]);
 }
 
 console.log('Explorer selection tests passed');

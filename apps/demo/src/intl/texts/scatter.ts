@@ -137,6 +137,9 @@ export const getScatterTexts = createTexts({
   'unchanged {$value}': 'unverändert {$value}',
   'Idle + Ramp phases': 'Phasen Leerlauf und Anlauf',
   'Accepted only': 'Nur angenommene',
+  'Above 9 km': 'Über 9 km',
+  'Below 3 km': 'Unter 3 km',
+  'North of the equator': 'Nördlich des Äquators',
   'Rows made so far': 'Bisher erzeugte Zeilen',
   'One chart with compact columns: two bytes for the time, two for the value and one for the color. Times are rounded to {$minutes :number} minutes.':
     'Ein Diagramm mit kompakten Spalten: zwei Bytes für die Zeit, zwei für den Wert und eins für die Farbe. Zeiten sind auf {$minutes :number} Minuten gerundet.',

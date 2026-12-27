@@ -12,20 +12,30 @@ const RATED_KW = 3000;
 /** Shares of the month. */
 const NO_DATA = [0.36, 0.4] as const;
 const STANDSTILL = [0.62, 0.7] as const;
+const COARSE_STEP_MS = SPAN_MS / 65_535;
+/** Browsers allow about 2 GB for one shared array, so more rows have two bytes for the time. */
+export const hasCoarseTime = (rows: number) => rows * 4 >= 2 ** 31;
 /** Single readings that only a chart of all rows shows. */
 const PEAKS = [0.12, 0.47, 0.83] as const;
 
+/** One step of the columns with two bytes per row. */
+export const TURBINE_STEPS = { gearbox: 0.005, power: 0.1, wind: 0.001 } as const;
 const TURBINE_COLUMN_TYPES = {
+  /** Since the first row, in steps of `COARSE_STEP_MS`. */
+  coarseTime: 'u16',
   expected: 'f32',
   gearbox: 'f32',
+  gearboxSteps: 'u16',
   outside: 'f32',
   power: 'f32',
+  powerSteps: 'u16',
   /** Turbine of each row. */
   series: 'u8',
-  /** Milliseconds since the first row. */
-  sinceStart: 'f64',
   time: 'f64',
+  /** Milliseconds since the first row, which take half the memory. */
+  timeSteps: 'u32',
   wind: 'f32',
+  windSteps: 'u16',
 } as const satisfies Record<string, ColumnType>;
 type TurbineColumn = keyof typeof TURBINE_COLUMN_TYPES;
 
@@ -112,6 +122,7 @@ export const turbineRowMaker: RowMaker<TurbineRequest, TurbineRows> = {
     const places = new Uint32Array(CHUNK_ROWS);
     const parts = new Float32Array(CHUNK_ROWS);
     const bits = new Uint32Array(CHUNK_ROWS);
+    const exact = new Float32Array(CHUNK_ROWS);
 
     /** `shift` picks the byte of the random bits, so that the measurements do not go up and down together. */
     const measure = (target: Float32Array, table: Float32Array, reach: number, shift: number) => {
@@ -129,7 +140,7 @@ export const turbineRowMaker: RowMaker<TurbineRequest, TurbineRows> = {
         const first = starts[chunk]!;
         const count = starts[chunk + 1]! - first;
         const random = createRandomFrom(SEED, 20_000_000 + first);
-        const { series, sinceStart, time } = columns;
+        const { coarseTime, series, time, timeSteps } = columns;
         for (let index = 0, step = Math.floor(first / turbines), turbine = first - step * turbines; index < count; index += 1) {
           const at = step / steps * MOMENTS;
           const moment = Math.floor(at);
@@ -137,7 +148,8 @@ export const turbineRowMaker: RowMaker<TurbineRequest, TurbineRows> = {
           parts[index] = at - moment;
           bits[index] = random() * 4_294_967_296;
           if (time !== undefined) time[index] = START_MS + step * stepMs;
-          if (sinceStart !== undefined) sinceStart[index] = step * stepMs;
+          if (timeSteps !== undefined) timeSteps[index] = step * stepMs;
+          if (coarseTime !== undefined) coarseTime[index] = step * stepMs / COARSE_STEP_MS;
           if (series !== undefined) series[index] = turbine;
           if (turbine === turbines - 1) {
             turbine = 0;
@@ -145,20 +157,25 @@ export const turbineRowMaker: RowMaker<TurbineRequest, TurbineRows> = {
           } else turbine += 1;
         }
         MEASUREMENTS.forEach((key, place) => {
-          const target = columns[key];
-          if (target === undefined) return;
+          const steps = key === 'expected' || key === 'outside' ? undefined : columns[`${key}Steps`];
+          if (columns[key] === undefined && steps === undefined) return;
+          const target = columns[key] ?? exact.subarray(0, count);
           measure(target, month[key], NOISE[key], Math.max(0, place - 1) * 8);
+          if (turbines === 1 && key === 'gearbox') {
+            PEAKS.forEach((share, peak) => {
+              const index = Math.floor(share * rows) - first;
+              if (index >= 0 && index < count) target[index] = 116 + peak * 4;
+            });
+          }
+          if (steps !== undefined) {
+            const step = TURBINE_STEPS[key as keyof typeof TURBINE_STEPS];
+            for (let index = 0; index < count; index += 1) steps[index] = Math.max(0, target[index]! / step + 0.5);
+          }
           if (turbines > 1) return;
-          // Rows without values are a gap in the lines.
+          // Rows without values are a gap in the lines. Compact columns have no room for it.
           const [from, to] = NO_DATA.map((share) => Math.min(count, Math.max(0, Math.ceil(share * rows) - first)));
           target.fill(Number.NaN, from, to);
         });
-        if (turbines === 1 && columns.gearbox !== undefined) {
-          PEAKS.forEach((share, peak) => {
-            const index = Math.floor(share * rows) - first;
-            if (index >= 0 && index < count) columns.gearbox![index] = 116 + peak * 4;
-          });
-        }
       },
     };
   },
@@ -183,6 +200,20 @@ export const createTurbineViewport = (): LineViewport => ({
   x: { max: START_MS + SPAN_MS, min: START_MS },
   yByPlot: { power: { max: 4400, min: -400 }, temperature: { max: 160, min: -20 }, wind: { max: 30, min: 0 } },
 });
+
+type CompactKey = keyof typeof TURBINE_STEPS;
+/** The same for compact columns, whose times and values count steps. */
+export function getCompactTimeFormat(rows: number): TableColumn & { readonly origin: number; readonly scale: number } {
+  const scale = hasCoarseTime(rows) ? COARSE_STEP_MS : 1;
+  return { ...TIME_FORMAT, domain: { max: SPAN_MS / scale, min: 0 }, origin: START_MS, scale };
+}
+export const COMPACT_FORMATS: Readonly<Record<string, TableColumn>> =
+  Object.fromEntries((Object.keys(TURBINE_STEPS) as CompactKey[]).map((key) => [key, { ...TURBINE_FORMATS[key]!, scale: TURBINE_STEPS[key] }]));
+export function createCompactViewport(rows: number): LineViewport {
+  const { yByPlot: { power, temperature, wind } } = createTurbineViewport();
+  const toSteps = ({ max, min }: { readonly max: number; readonly min: number }, key: CompactKey) => ({ max: max / TURBINE_STEPS[key], min: min / TURBINE_STEPS[key] });
+  return { x: getCompactTimeFormat(rows).domain, yByPlot: { power: toSteps(power!, 'power'), temperature: toSteps(temperature!, 'gearbox'), wind: toSteps(wind!, 'wind') } };
+}
 
 const FLEET_NOTES = ['gearbox runs hot', 'low output', 'long standstill'] as const;
 
@@ -224,7 +255,9 @@ export function createTurbineSpec(
       ],
     },
   ];
-  return { plots: plots.map((plot) => ({ ...plot, lines: plot.lines.filter(({ yKey }) => !hidden.has(yKey)) })), xLabel };
+  return {
+    plots: plots.map((plot) => ({ ...plot, lines: plot.lines.filter(({ yKey }) => !hidden.has(yKey)) })).filter(({ lines }) => lines.length > 0), xLabel,
+  };
 }
 
 const TURBINE_NAMES = ['Turbine A', 'Turbine B', 'Turbine C'];
@@ -238,11 +271,11 @@ export const TURBINE_SAMPLE: SampleTable<TurbineRequest, TurbineRows> = {
     x: 'time',
     y: 'power',
   },
-  describe({ gearbox, outside, power, series, sinceStart, wind }) {
-    const number = (key: string, min: number, max: number, values: Float32Array): TableColumn => ({ ...TURBINE_FORMATS[key]!, domain: { max, min }, values });
+  describe({ gearbox, outside, power, series, timeSteps, wind }) {
+    const number = (key: string, min: number, max: number, values: Float32Array): TableColumn => ({ ...TURBINE_FORMATS[key]!, domain: { max, min }, missing: 0, values });
     return {
       columns: [
-        { ...TIME_FORMAT, domain: { max: SPAN_MS, min: 0 }, label: 'Time', origin: START_MS, values: sinceStart! },
+        { ...TIME_FORMAT, domain: { max: SPAN_MS, min: 0 }, label: 'Time', missing: 0, origin: START_MS, values: timeSteps! },
         number('wind', 0, 25, wind!),
         number('power', 0, 3000, power!),
         number('gearbox', 0, 120, gearbox!),
@@ -252,6 +285,6 @@ export const TURBINE_SAMPLE: SampleTable<TurbineRequest, TurbineRows> = {
       name: 'Wind turbines', rowCount: series!.length, rowsLabel: 'simulated readings',
     };
   },
-  getRequest: (rows) => ({ columns: ['gearbox', 'outside', 'power', 'series', 'sinceStart', 'wind'], rows, turbines: TURBINE_NAMES.length }),
+  getRequest: (rows) => ({ columns: ['gearbox', 'outside', 'power', 'series', 'timeSteps', 'wind'], rows, turbines: TURBINE_NAMES.length }),
   maker: turbineRowMaker,
 };

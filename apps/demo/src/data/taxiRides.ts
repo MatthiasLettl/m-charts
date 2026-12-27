@@ -70,7 +70,7 @@ export const TAXI_SAMPLE: SampleTable<{ readonly rows: number }, TaxiRows> = {
   },
   describe({ distance, duration, fare, hour, tip, zone }) {
     const number = (key: string, label: string, unit: string, max: number, values: Float32Array): TableColumn =>
-      ({ decimals: 2, domain: { max, min: 0 }, key, kind: 'number', label, unit, values });
+      ({ decimals: 2, domain: { max, min: 0 }, key, kind: 'number', label, missing: 0, unit, values });
     return {
       columns: [
         number('hour', 'Hour', 'h', 24, hour),

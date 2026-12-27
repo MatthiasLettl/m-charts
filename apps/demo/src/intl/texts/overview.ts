@@ -95,6 +95,8 @@ export const getOverviewTexts = createTexts({
   'Areas': 'Flächen',
   'Globe': 'Globus',
   'Zurich in 3D': 'Zürich in 3D',
+  'Search names': 'Namen suchen',
+  'Formulas': 'Formeln',
   'Pre-aggregated bars': 'Fertige Balken',
   'Streaming': 'Streaming',
   'Server stream': 'Server-Stream',

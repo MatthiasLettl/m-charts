@@ -2,7 +2,7 @@ import { createDefaultScatterBindings, createScatterPlot, type DefaultScatterBin
 
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { animate, easeInOut, fitSpan, getFarthestSpan, getFlightPlace, prefersReducedMotion, stayInSky, toPlace, toViewport, type Place } from './camera.ts';
-import type { FrameMeter } from './frameMeter.ts';
+import type { FrameMeter } from '../../state/frameMeter.ts';
 import { reportLoss, type LabTools } from './useLabRun.ts';
 
 /** Room that scatter plots keep free for their axes, in CSS pixels. */

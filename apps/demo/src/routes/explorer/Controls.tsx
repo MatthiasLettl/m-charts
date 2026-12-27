@@ -87,7 +87,7 @@ export function Controls({ dragMode, onDragModeChange, wheelIsFree }: {
         variant="ghost"
       >
         <CircleHelp aria-hidden="true" />
-        <span className="max-[22rem]:sr-only">{t('Controls')}</span>
+        <span className="max-[25rem]:sr-only">{t('Controls')}</span>
       </Popover>
     </div>
   );

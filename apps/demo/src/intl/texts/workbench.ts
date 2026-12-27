@@ -69,6 +69,8 @@ export const workbenchGerman = {
     'Streamt mehrere Tabellen. Worker erzeugen die Zeilen in Stapeln.',
   'Cancel': 'Abbrechen',
   'Loading {$count :number} rows': '{$count :number} Zeilen werden geladen',
+  'This device does not have the memory for so many rows. Choose a smaller dataset.':
+    'Dieses Gerät hat nicht genug Speicher für so viele Zeilen. Wähle einen kleineren Datensatz.',
 
   // Aggregation
   'Aggregation backend': 'Zusammenfassen mit',

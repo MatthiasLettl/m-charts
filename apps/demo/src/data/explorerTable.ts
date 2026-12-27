@@ -25,9 +25,11 @@ export interface TableColumn {
    * precision, which cannot tell apart large values that are close together.
    */
   readonly origin?: number;
+  /** How much one step of the values is worth, for compact columns. */
+  readonly scale?: number;
   readonly unit?: string;
   /** One value per row. Missing numbers and times are NaN. */
-  readonly values: Float32Array | Float64Array | Uint8Array;
+  readonly values: Float32Array | Float64Array | Uint8Array | Uint32Array;
 }
 
 export interface ExplorerTable {
@@ -138,8 +140,10 @@ function formatTime(epochMs: number, step: number, span: number): string {
 }
 
 /** A tick label with as many digits as the visible range needs. */
-export function formatTick(column: TableColumn, position: number, { max, min }: Range, locale: string): string {
-  if (column.kind === 'category') return column.categories?.[Math.round(position)] ?? '';
+export function formatTick(column: TableColumn, place: number, range: Range, locale: string): string {
+  if (column.kind === 'category') return column.categories?.[Math.round(place)] ?? '';
+  const { scale = 1 } = column;
+  const [position, max, min] = [place * scale, range.max * scale, range.min * scale];
   const step = Math.max((max - min) / 4, Number.MIN_VALUE);
   const origin = column.origin ?? 0;
   const value = origin + position;
@@ -159,7 +163,7 @@ export function formatTick(column: TableColumn, position: number, { max, min }: 
 export function formatValue(column: TableColumn, position: number, locale: string): string | null {
   if (column.kind === 'category') return column.categories?.[position] ?? null;
   if (!Number.isFinite(position)) return null;
-  const value = (column.origin ?? 0) + position;
+  const value = (column.origin ?? 0) + position * (column.scale ?? 1);
   if (column.kind === 'time' && Math.abs(value) <= MAX_DATE_MS) {
     return new Date(value).toISOString().replace('T', ' ').replace(/(:00)?\.000Z$|Z$/u, '');
   }
