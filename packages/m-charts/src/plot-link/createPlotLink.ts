@@ -11,10 +11,10 @@ import {
 import { disposeAll, toDisposable, type Disposable } from '../plot-engine/core/disposable.js';
 import { createEmitter, type Unsubscribe } from '../plot-engine/core/emitter.js';
 import { createLatestRafScheduler } from '../plot-engine/core/scheduler.js';
-import { yieldToPage } from '../plot-engine/core/rowWork.js';
+import { runInSlices, yieldToPage, type RowWork } from '../plot-engine/core/rowWork.js';
 import { PreviewFrames } from './previewFrames.js';
 import {
-  getLinkAdapter, objectKey, type LinkAdapter, type LinkDimension, type LinkGesture, type LinkRange, type LinkTile,
+  getLinkAdapter, objectKey, type LinkAdapter, type LinkDimension, type LinkGesture, type LinkRange, type LinkSteps, type LinkTile,
 } from '../client-data-view/core/linkAdapter.js';
 
 /**
@@ -136,6 +136,16 @@ interface PreviewGesture extends Omit<LinkGesture, 'kind'> {
   readonly kind: PlotLinkSelectionKind;
 }
 
+/** The steps of the rows on one column. */
+interface StepColumn {
+  readonly key: string;
+  /** Null while `work` looks them up. */
+  rows: LinkSteps | null;
+  /** Finds the rows of a few steps. Undefined until a gesture asks for it, and null while it waits for the steps. */
+  search?: CellSearch | null;
+  readonly work: RowWork<LinkSteps>;
+}
+
 /** Plots with fewer rows follow every gesture, unless the limit is lower. */
 const ALWAYS_PREVIEW_ROWS = 10_000_000;
 /** Four bytes each. One tile may use half of it. */
@@ -169,7 +179,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   /** The selections with the running gesture. */
   let preview: { readonly gesture: PreviewGesture; readonly selections: ReadonlyMap<string, RowMask> } | null = null;
   /** The column that the running gesture moves on. */
-  let steps: { readonly key: string; readonly rows: Int16Array | Int32Array; search: CellSearch | null } | null = null;
+  let steps: StepColumn | null = null;
   /** Rows that the running gesture needs besides its range. */
   let required: { readonly key: string; readonly rows: RowMask } | null = null;
   /** The running preview. */
@@ -342,10 +352,11 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       always = own && intersect([own, others]);
       base = intersect([filter, others]);
     }
+    const column = openSteps(dimension);
     const tile = adapter.tiles!.createTile({
       always: always && intersect([always, filter]),
       base: intersect([base, required?.rows()]),
-      dimension: { ...dimension, createSteps: () => getSteps(dimension).rows },
+      dimension: { ...dimension, createSteps: () => readSteps(column) },
       maxCellCount: MAX_TILE_CELLS / 2,
     });
     let cells = tile?.cellCount ?? 0;
@@ -373,12 +384,40 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     if (current !== null && !scheduler.pending) scheduler.schedule(current);
   }
 
-  function getSteps({ createSteps, key }: LinkDimension): NonNullable<typeof steps> {
-    if (steps?.key !== key) {
+  function openSteps(dimension: LinkDimension): StepColumn {
+    if (steps?.key !== dimension.key) {
       steps?.search?.dispose();
-      steps = { key, rows: createSteps(), search: null };
+      steps = { key: dimension.key, rows: null, work: dimension.createSteps() };
     }
     return steps;
+  }
+
+  /** Several plots can wait for the same steps. Each of them moves the work on. */
+  function* readSteps(column: StepColumn): RowWork<LinkSteps> {
+    while (column.rows === null) {
+      const { done, value } = column.work.next();
+      if (done) column.rows = value;
+      else yield;
+    }
+    return column.rows;
+  }
+
+  /** Groups the rows by their step while the page keeps working. */
+  async function openSearch(column: StepColumn, stepCount: number): Promise<void> {
+    column.search = null;
+    try {
+      const rows = await runInSlices(readSteps(column), () => steps === column);
+      if (rows === null || steps !== column) return;
+      column.search = createCellSearch(rowCount, {
+        cellCount: stepCount,
+        readCells(start, count, out) {
+          for (let index = 0; index < count; index += 1) {
+            const step = rows[start + index]!;
+            out[index] = step < 0 ? stepCount : step;
+          }
+        },
+      });
+    } catch (error) { reportError(error, 'previewed'); }
   }
 
   function readRows(gesture: PreviewGesture): RowMask {
@@ -392,20 +431,12 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     { dimension, required: condition, steps: runs }: NonNullable<LinkGesture['range']>,
     { matches, partialSteps }: NonNullable<NonNullable<LinkGesture['range']>['exact']>,
   ): RowMask | null {
-    const column = getSteps(dimension);
-    const { stepCount } = dimension;
-    const cells = new Uint8Array(stepCount);
+    const column = openSteps(dimension);
+    if (column.search === undefined) void openSearch(column, dimension.stepCount);
+    if (column.search == null) return null;
+    const cells = new Uint8Array(dimension.stepCount);
     for (const [start, end] of runs) cells.fill(CELL_INSIDE, start, end);
     for (const step of partialSteps) cells[step] = CELL_EDGE;
-    column.search ??= createCellSearch(rowCount, {
-      cellCount: stepCount,
-      readCells(start, count, out) {
-        for (let index = 0; index < count; index += 1) {
-          const step = column.rows[start + index]!;
-          out[index] = step < 0 ? stepCount : step;
-        }
-      },
-    });
     const rows = column.search.find({ cells, testRows: createRowsTest(matches) });
     if (rows === null) return null;
     if (condition === undefined) return rows;

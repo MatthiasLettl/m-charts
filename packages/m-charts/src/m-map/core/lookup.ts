@@ -262,7 +262,6 @@ function findStroke(
   const visit = (
     row: number, x0: number, y0: number, x1: number, y1: number, visitPieces: (projection: StrokeProjection, visit: () => boolean) => boolean,
   ) => {
-    const radius = looks.getWidth(row) / 2 * sizeScale;
     for (const { projection, shift } of projections) {
       const fromX = ((x0 - camera.originX) | 0) + shift;
       const fromY = y0 - camera.originY;
@@ -272,6 +271,7 @@ function findStroke(
       if (ends?.isCurved !== true && ((fromX < area.minX && toX < area.minX) || (fromX > area.maxX && toX > area.maxX) ||
           (fromY < area.minY && toY < area.minY) || (fromY > area.maxY && toY > area.maxY))) continue;
       count += 1;
+      const radius = looks.getWidth(row) / 2 * sizeScale;
       visitPieces(projection, () => {
         const { ax, ay, bx, by } = projection;
         const share = getClosestShare(x, y, ax, ay, bx, by);

@@ -144,7 +144,8 @@ for (const renderer of RENDERERS) {
   test(`${renderer} shows many points at once and ends with the same picture as without a sample`, async ({ page }) => {
     const { early, first, last, late, total } = await call(page, 'openLarge', renderer, false);
     expect(first.coarse).toBe(true);
-    expect(first.drawnPoints).toBe(total / 2);
+    // As many as get their colors in time.
+    expect([total / 2, total / 4, total / 8]).toContain(first.drawnPoints);
     expect(last).toMatchObject({ coarse: false, drawnPoints: total });
     expect(early).toEqual(late);
     expect(early.hover).toBeGreaterThanOrEqual(0);

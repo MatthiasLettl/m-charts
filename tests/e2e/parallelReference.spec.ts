@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
+import { isolatePage } from './isolatePage.ts';
 
 const fixture = `/@fs${resolve('tests/browser/parallelReference.browser.ts')}`;
 const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
@@ -112,6 +113,30 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(errors).toEqual([]);
       expect(result.painted).toBeGreaterThan(0.2);
       expect(result.far).toBeLessThan(0.001);
+    });
+  }
+
+  for (const fails of [false, true]) {
+    test(`${renderer} parallel plots draw the same from columns in shared memory${fails ? ' when the threads fail' : ''}`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
+      await isolatePage(page);
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareSharedColumns(options),
+        { fixture, options: { fails, renderer } });
+      expect(errors).toEqual([]);
+      expect(result.painted).toBeGreaterThan(0.2);
+      expect(result.unsharedTables).toBe(0);
+      if (renderer === 'webgl2') {
+        expect(result.tables).toBeGreaterThan(0);
+        expect(result.different).toBe(0);
+      } else {
+        // The graphics card counts the lines, and adds the real ones in any order. A few values are one step off in every run.
+        expect(result.most).toBeLessThanOrEqual(1);
+        expect(result.different).toBeLessThan(100);
+      }
     });
   }
 

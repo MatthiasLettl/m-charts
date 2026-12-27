@@ -180,6 +180,26 @@ const start = () => {
   images.dispose();
 }
 
+// A filtered table gets its image before it has an order, and keeps it afterwards.
+{
+  const activeMask = new Uint32Array(Math.ceil(total / 32)).fill(0x7fff_ffff);
+  const scene = new MapScene(
+    { columns: { ...slice(total), activeMask }, spec: resolveMapSpec({ layers: [{ id: 'all', type: 'point', yKey: 'lat' }] }) },
+    { viewport: { center: { x: 0, y: 0 }, zoom: 3 } },
+  );
+  scene.resize(800, 600, 1);
+  const { backend, images, ready } = start();
+  const done = ready();
+  assert.ok(images.apply(scene.getFrame(false), atRest).hasSamples);
+  await done;
+  assert.ok(!images.apply(scene.getFrame(false), atRest).hasSamples && !scene.areOrdersSettled());
+  scene.finishOrders();
+  const frame = scene.getFrame(false);
+  assert.ok((frame.parts[0] as MapPointPart).flags !== null && !images.apply(frame, atRest).hasSamples);
+  assert.deepEqual([backend.images.length, backend.images[0]!.isDisposed], [1, false]);
+  images.dispose();
+}
+
 // Lines stay between the points of the layers around them, and a hovered row or a selection keeps the image of the layers.
 {
   const layer = { altitudeKey: 'ground', type: 'point', yKey: 'lat' } as const;

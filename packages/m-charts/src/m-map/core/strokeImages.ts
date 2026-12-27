@@ -4,6 +4,8 @@ import { equalValues, getPartKey } from './pointImages.js';
 import type { MapFrame, MapImage, MapStrokePart } from './scene.js';
 
 const MIN_STEP_POINTS = 16_384;
+/** Without a GPU. The next frame has to wait for the steps before it. */
+const SOFTWARE_STEP_POINTS = 2048;
 /** The page needs a few milliseconds for so many. */
 const MAX_STEP_POINTS = 262_144;
 /** The GPU works on a step for about this long, so that a gesture never has to wait for long. */
@@ -34,6 +36,7 @@ interface Work {
 export class StrokeImages {
   private images: readonly { readonly group: Group; readonly image: MapImage }[] = [];
   private releaseTimer: ReturnType<typeof setTimeout> | undefined;
+  private minStepPoints = MIN_STEP_POINTS;
   private stepPoints = MAX_STEP_POINTS / 2;
   private work: Work | null = null;
 
@@ -53,7 +56,8 @@ export class StrokeImages {
         parts.push(first);
         continue;
       }
-      const isSame = (part: MapFrame['parts'][number] | undefined): part is MapStrokePart => part?.kind === 'stroke' && part.points === first.points;
+      const isSame = (part: MapFrame['parts'][number] | undefined): part is MapStrokePart =>
+        part?.kind === 'stroke' && part.points === first.points && part.haloColor === first.haloColor;
       while (isSame(frame.parts[to])) to += 1;
       const own = frame.parts.slice(from, to).filter(isSame);
       const group: Group = { keys: own.map((part) => getPartKey(frame, part, [part.points.version])), parts: own };
@@ -75,6 +79,11 @@ export class StrokeImages {
       void this.run(this.work);
     }
     return { frame: { ...frame, parts }, hasSamples: missing !== undefined };
+  }
+
+  /** The processor does the work of the GPU. */
+  useSoftware(): void {
+    this.minStepPoints = this.stepPoints = SOFTWARE_STEP_POINTS;
   }
 
   dispose(): void {
@@ -110,7 +119,7 @@ export class StrokeImages {
         const durationMs = at - finishedAt;
         finishedAt = at;
         // The last step can be too short to tell.
-        if (durationMs > STEP_MS * 1.5) this.stepPoints = Math.max(MIN_STEP_POINTS, this.stepPoints * 0.6);
+        if (durationMs > STEP_MS * 1.5) this.stepPoints = Math.max(this.minStepPoints, this.stepPoints * 0.6);
         else if (durationMs < STEP_MS && strokes.count > this.stepPoints / 2) this.stepPoints = Math.min(MAX_STEP_POINTS, this.stepPoints * 1.5);
         return durationMs;
       }));
@@ -126,7 +135,9 @@ export class StrokeImages {
 
   private drawStep({ frame, group }: Work, strokes: MapStrokePart): void {
     const runs = [0, strokes.count - 1];
-    const draws = group.parts.map(({ copy }) => ({ part: { ...strokes, copy }, runs }));
+    const draws = group.parts.map(({ copy, haloColor, haloPx }) => (
+      { part: { ...strokes, copy, haloColor, haloPx, ...(haloColor !== null && { opacity: 1 }) }, runs }
+    ));
     // The place in the frame tells which part is in front.
     this.backend.drawMovingImageStep({ ...frame, parts: draws.map(({ part }) => part) }, { count: strokes.count, draws, kind: 'stroke' }, 'strokes');
   }

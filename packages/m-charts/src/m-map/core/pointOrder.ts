@@ -9,6 +9,7 @@ import type { MapPositions } from './mercator.js';
 import type { PointSource } from './pointCulling.js';
 import { encodePositions } from './positions.js';
 import { RowFlags, type RowArea } from './rowFlags.js';
+import { createRowScan, createTableGround, measureLongitudes, visitScan, type PointTable } from './rowScan.js';
 import {
   BLOCK_ROWS, createBlocks, createPlaceBlocks, createSampledOrder, fillBlocks, fillPlaceBlocks, findBlocks, getSampleSteps, hasPosition, pickInGroup,
   type Blocks, type SampledOrder,
@@ -75,7 +76,7 @@ export interface DrawnRows {
   readonly rows: Uint32Array;
   /** By area. */
   readonly runs: readonly Runs[];
-  /** Null for a sample. */
+  /** Null for a sample with all rows, and when its rows have no columns. */
   readonly source: PointSource | null;
   /** X and Y by position. */
   readonly values: MapRowValues;
@@ -101,7 +102,7 @@ export interface PositionColumns {
   readonly y: ArrayLike<number>;
 }
 
-type RowVisitor = (row: number, x: number, y: number) => void;
+export type RowVisitor = (row: number, x: number, y: number) => void;
 
 /**
  * The rows with a position in the order in which the GPU draws them. Every
@@ -115,6 +116,8 @@ type RowVisitor = (row: number, x: number, y: number) => void;
  * that needs more than that finishes the order at once.
  */
 export class PointOrder {
+  /** Of the rows that something has looked at. */
+  private longitudes: PointTable['longitudes'] = { max: -Infinity, min: Infinity, rowCount: 0 };
   /** Another object as soon as other rows show. It stays the same when they only get another position. */
   contents: object = {};
   /** Changes when rows get another position in the order, also when it takes the place of a sample. */
@@ -165,6 +168,12 @@ export class PointOrder {
   /** Positions of all rows in the order of the table, which only strokes need. */
   get positions(): MapPositions {
     return this.encode(this.rowCount);
+  }
+
+  /** For scans of all rows, which need no order. Null for small tables and without columns. */
+  get table(): PointTable | null {
+    const { columns, longitudes, mask, rowCount } = this;
+    return columns === null || rowCount <= MAX_DIRECT_ROWS ? null : { ...columns, longitudes, mask };
   }
 
   /** Rows by position in this order. */
@@ -320,7 +329,7 @@ export class PointOrder {
       kept: null,
       rows: this.rows,
       runs,
-      source: { blocks: this.blocks, places: this.places },
+      source: { blocks: this.blocks, places: this.places, table: null },
       values: this.values,
       weight: 2 ** steps,
     };
@@ -400,6 +409,14 @@ export class PointOrder {
         const end = Math.min(length, blocks[index + 1]! * BLOCK_ROWS);
         for (let position = blocks[index]! * BLOCK_ROWS; position < end; position += 1) visit(order[position]!, places[position * 2]!, places[position * 2 + 1]!);
       }
+      return;
+    }
+    const { table } = this;
+    if (table !== null && ends === undefined) {
+      for (const work = measureLongitudes(table); work.next().done !== true;);
+      const { grid, turns } = createTableGround(area, originX, originY, table);
+      grid.cells.fill(1);
+      if (turns.length > 0) for (const work = visitScan(table, createRowScan(table, undefined, grid, turns), visit); work.next().done !== true;);
       return;
     }
     const { count, valid, x, y } = this.positions;
@@ -699,7 +716,8 @@ export class PointOrder {
     }
     this.version += 1;
     return {
-      allRuns: null, flags: null, isDraft: true, kept: null, rows: picked, runs: [length === 0 ? [] : [0, length]], source: null, weight,
+      allRuns: null, flags: null, isDraft: true, kept: null, rows: picked, runs: [length === 0 ? [] : [0, length]], weight,
+      source: columns === null || weight === 1 ? null : { blocks: this.blocks, places: this.places, table: this.table },
       values: createRowValues(2, length, (start, size, out) => out.set(words32.subarray(start * 2, (start + size) * 2))),
     };
   }

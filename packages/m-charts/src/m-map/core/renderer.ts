@@ -1,4 +1,5 @@
 import type { Rows } from '../../client-data-view/core/rowList.js';
+import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import type { XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
 import type { MapCameraState } from './camera.js';
@@ -86,6 +87,12 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     this.scene = new MapScene({ ...options, spec: resolveMapSpec(spec) }, camera);
   }
 
+  /** Without a graphics card frames have fewer marks, and the steps of an image are smaller. */
+  protected useSoftware({ software }: GpuInfo): void {
+    if (software !== true) return;
+    for (const own of [this.scene, this.images, this.moving, this.strokeImages]) own.useSoftware();
+  }
+
   /** Whether there is a GPU to draw with. */
   protected abstract canDraw(): boolean;
   /** Draws and returns null when the renderer is not ready. */
@@ -94,6 +101,8 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   /** @internal Brings some rows of a part to the GPU before a frame needs them, see `PART_ROWS`. */
   abstract uploadRows(source: MapPointPart, part: number, first: number, count: number): void;
   /** @internal See `PointImageBackend`. */
+  prepareImage?(parts: readonly MapPointPart[]): Promise<void>;
+  /** @internal */
   abstract beginImage(frame: MapFrame, options: { readonly levelCount: number; readonly maxReachPx: number }): void;
   /** @internal */
   abstract drawImageStep(frame: MapFrame, step: PointImageStep): void;

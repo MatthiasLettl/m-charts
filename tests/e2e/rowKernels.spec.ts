@@ -1,14 +1,9 @@
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
+import { isolatePage } from './isolatePage.ts';
 
 test.beforeEach(async ({ page }) => {
-  // Browsers only share memory between threads on isolated pages.
-  await page.route('**/*', async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({
-      headers: { ...response.headers(), 'cross-origin-embedder-policy': 'require-corp', 'cross-origin-opener-policy': 'same-origin' }, response,
-    });
-  });
+  await isolatePage(page);
   await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
   expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
 });
@@ -68,4 +63,14 @@ test('a histogram starts with the counts of other threads, and later sees change
     async (fixture) => (await import(fixture)).startLongHistogram('webgl2'), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
   );
   expect(results).toEqual([63, 255].map((max) => ({ counts: [rowCount, rowCount], maxima: [max, max] })));
+});
+
+test('linked charts get the same steps from all cores as from a loop', async ({ page }) => {
+  const result: Record<string, { found: number; threads: boolean; wrong: number }> = await page.evaluate(
+    async (fixture) => (await import(fixture)).compareLinkSteps(1_100_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  const entries = Object.entries(result);
+  expect(entries.filter(([, { threads, wrong }]) => !threads || wrong > 0)).toEqual([]);
+  expect(entries.filter(([, { found }]) => found > 0).length).toBeGreaterThan(25);
+  expect(entries).toHaveLength(35);
 });

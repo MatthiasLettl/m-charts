@@ -7,7 +7,7 @@ import { createParallelClientDataView, evaluateParallelClientView } from '../../
 import { CpuLineCount, countActiveRows, gatherLines, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { createRowGrid, createRowSteps, readLineColors } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
 import { readColumnRange, type NumericColumn } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
-import { createPalette, getPaintedRows } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.ts';
+import { createPalette, getPaintedRows, getStoredColors } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.ts';
 import { getOnlyColumn } from '../../packages/m-charts/src/plot-engine/core/paintedColumns.ts';
 import { createColumnPacker, createStoredColumn } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
 import { createLineCounter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
@@ -115,8 +115,10 @@ for (const [name, styles] of Object.entries(rules)) {
         buffers: { ...buffers, activeMask }, count: rows?.length ?? countActiveRows(activeMask, count), styled: true, version: 1, ...(rows ? { rows } : {}),
       };
       const request = { a: steps[0]!, axisA: 'a', axisB: 'b', b: steps[1]!, layer, motion: false };
-      const counters = [lineCounter, null].map((counter) => {
-        const lineCount = new CpuLineCount(request, counter);
+      // With more than two axes, all colors are painted before the first count.
+      const more = { ...request, layer: { ...layer, buffers: { ...layer.buffers, axisCount: 3 } } };
+      const counters = [[request, lineCounter], [more, lineCounter], [request, null]].map(([lines, counter]) => {
+        const lineCount = new CpuLineCount(lines as typeof request, counter as typeof lineCounter | null);
         while (!lineCount.run(0));
         return { heavy: lineCount.heavy, table: lineCount.table.slice() };
       });
@@ -134,6 +136,7 @@ for (const [name, styles] of Object.entries(rules)) {
     assert.deepEqual(lines[0], lines[1], `${name}, lines of ${kind} rows`);
   }
 
+  assert.deepEqual(getStoredColors(painted.styleBuffers), packed, `${name}, stored colors`);
   // An app can still read it.
   Object.defineProperty(painted.styleBuffers, 'color', lazyColor);
   assert.deepEqual(painted.styleBuffers!.color, color, name);

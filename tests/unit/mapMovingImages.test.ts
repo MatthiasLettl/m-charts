@@ -84,8 +84,16 @@ class FakeBackend implements MovingImageBackend {
   }
 }
 
-const pause = (ms: number) => new Promise((done) => { setTimeout(done, ms); });
+/** Only a pause takes time, so that a busy computer does not look like a slow GPU. */
+let clock = 0;
+const wait = (ms: number) => new Promise<void>((done) => { setTimeout(done, ms); });
+const pause = async (ms: number) => {
+  await wait(ms);
+  clock += ms;
+};
 const frames = globalThis.requestAnimationFrame;
+const readClock = performance.now;
+performance.now = () => clock;
 Object.assign(globalThis, { requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => { callback(performance.now()); }, 1) });
 const total = 200_000;
 const columns = {
@@ -129,8 +137,8 @@ try {
   assert.ok((first.parts[0] as MapImagePart).parts.length > 1);
   move(scene, 1);
   assert.equal(imageOf(images.getFrame(scene)), front, 'the last image stays until the next one is ready');
-  const deadline = performance.now() + 20_000;
-  while (backend.images.length < 2 && performance.now() < deadline) await pause(20);
+  const deadline = Date.now() + 20_000;
+  while (backend.images.length < 2 && Date.now() < deadline) await wait(20);
   const [, second] = backend.images;
   assert.ok(second!.steps.length > 3 && front.isDisposed);
   for (const kind of ['point', 'stroke'] as const) {
@@ -154,12 +162,13 @@ try {
   // A fast image ends it, such as after zooming in.
   backend.delayMs = 0;
   images.getFrame(scene);
-  while (backend.images.length < 3 && performance.now() < deadline) await pause(20);
-  await pause(20);
+  while (backend.images.length < 3 && Date.now() < deadline) await wait(20);
+  await wait(20);
   assert.ok(images.getFrame(scene) === null && backend.images.every(({ isDisposed }) => isDisposed));
   images.dispose();
 } finally {
   Object.assign(globalThis, { requestAnimationFrame: frames });
+  performance.now = readClock;
 }
 
 console.log('map moving image tests passed');

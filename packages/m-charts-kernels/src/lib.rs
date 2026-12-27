@@ -22,6 +22,7 @@ mod path;
 mod peaks;
 mod polygon;
 mod scan;
+mod strokes;
 mod summary;
 mod texts;
 mod values;
@@ -225,6 +226,46 @@ fn combine(left: &mut Mask, right: &Mask, rows: usize, op: impl Fn(u32, u32) -> 
     for (word, other) in left.iter_mut().zip(right).take(rows.div_ceil(32)) {
         *word = op(*word, *other);
     }
+}
+
+/// Has to follow the last rows of a table of colored lines, see `small_table`.
+///
+/// # Safety
+/// `table` has room for the sums of `cells` cells and the small ones behind them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn finish_lines(table: *mut u32, cells: usize) {
+    unsafe { lines::widen_table(table, cells) };
+}
+
+/// Whether at most `limit` cells of a table have lines.
+///
+/// # Safety
+/// `table` has `cells` cells with `channels` counts.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn has_few_cells(
+    table: *const u32,
+    cells: usize,
+    channels: usize,
+    limit: usize,
+) -> bool {
+    unsafe { lines::has_few_cells(table, cells, channels, limit) }
+}
+
+/// Adds up the lines `from` to `to` of a table, see `lines::sum`.
+///
+/// # Safety
+/// `table` has at least `to` lines with `width` cells, and `heavy` has room for all that it can hold.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sum_lines(
+    table: *mut u32,
+    width: usize,
+    channels: usize,
+    from: usize,
+    to: usize,
+    threshold: u32,
+    heavy: *mut lines::Heavy,
+) {
+    unsafe { lines::sum(table, width, channels, from..to, threshold, &mut *heavy) };
 }
 
 /// Runs a program over the rows of one block. Returns how many rows the last mask marks.
@@ -457,10 +498,16 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 }
                 KEEP_NEAR => {
                     let search = &*(op.c as *const near::Search);
-                    let mut nearest = near::Nearest { square: f64::INFINITY, row: 0, pair: 0 };
+                    let mut nearest = near::Nearest {
+                        square: f64::INFINITY,
+                        row: 0,
+                        pair: 0,
+                    };
                     if !is_empty(&masks[depth - 1], rows) {
                         let mut columns = [core::ptr::null(); near::AXES];
-                        search.slots().for_each(|(axis, slot)| columns[axis] = column(slot));
+                        search
+                            .slots()
+                            .for_each(|(axis, slot)| columns[axis] = column(slot));
                         nearest = near::keep(columns, search, rows, &mut masks[depth - 1]);
                     }
                     FOUND[1] = nearest.square;
@@ -736,6 +783,31 @@ pub unsafe extern "C" fn hide(
     ready: usize,
 ) -> usize {
     unsafe { hide::hide(&*view, left, &mut *boxes, ready) }
+}
+
+/// See `strokes::cull`.
+///
+/// # Safety
+/// `pixels` and `ways` have to point to a whole `strokes::Pixels` and `strokes::Ways`, with room for `count` rows.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cull(
+    pixels: *mut strokes::Pixels,
+    ways: *mut strokes::Ways,
+    count: usize,
+    is_next: u32,
+    is_complete: u32,
+    kept_layers: u32,
+) -> usize {
+    unsafe {
+        strokes::cull(
+            &mut *pixels,
+            &mut *ways,
+            count,
+            is_next == 1,
+            is_complete == 1,
+            kept_layers,
+        )
+    }
 }
 
 /// Marks rows from `first` on, see `texts::find`.
