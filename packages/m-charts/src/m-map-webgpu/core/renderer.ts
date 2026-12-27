@@ -1,5 +1,5 @@
 import {
-  createMapBuffer, PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, UploadedRows, visitParts, type MapBuffer, type MapRowValues,
+  createMapBuffer, getPartWords, PART_FLAG_WORDS, PART_ROWS, STROKE_WORDS, UploadedRows, visitParts, type MapBuffer, type MapRowValues,
 } from '../../m-map/core/buffers.js';
 import type { MovingImagePurpose, MovingImageStep } from '../../m-map/core/movingImages.js';
 import type { PointImageStep } from '../../m-map/core/pointImages.js';
@@ -456,6 +456,7 @@ export class MapWebgpuRenderer extends MapRenderer {
       };
     }
     const { buffer, uploaded } = target;
+    const partWords = getPartWords();
     uploaded.complete(firstRow, rowCount, length, (first, count) => {
       source.write(part * PART_ROWS + first, count, partWords);
       device.queue.writeBuffer(buffer, first * size * 4, partWords, 0, count * size);

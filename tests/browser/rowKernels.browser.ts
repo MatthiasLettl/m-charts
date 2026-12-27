@@ -4,6 +4,7 @@ import { createClientDataView, type ClientDataField, type ClientDataTransformati
 import { createColumnSource } from '../../packages/m-charts/src/m-table/core/columns.ts';
 import { filterOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
 import { getOrderedNumbers, sortRows } from '../../packages/m-charts/src/m-table/core/sort.ts';
+import { countSeries, findLineRows, type LineRows } from '../../packages/m-charts/src/m-line/core/lineRows.ts';
 import type { TableColumnKind } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/aggregation.ts';
 import type { HistogramColumns } from '../../packages/m-charts/src/m-histogram/core/index.ts';
@@ -343,6 +344,51 @@ export async function compareSorts(rowCount: number) {
     result[`${name}${isDescending ? ' descending' : ''}${rows ? ' some' : ''}`] = { isSame, ms };
   }
   return result;
+}
+
+/** Puts the rows of many lines in order on all cores and on one. */
+export async function compareLineOrders(rowCount: number) {
+  const random = (row: number) => Math.imul(row + 1, 0x9e3779b1) >>> 0;
+  const partRows = 90_007;
+  const parts = (row: number) => 13 - Math.floor(row / partRows);
+  const inTurn = (row: number) => row % 700;
+  const late = rowCount - 200;
+  const tables: Record<string, readonly [x: (row: number) => number, series?: (row: number) => number]> = {
+    'backwards at the end': [(row) => row === late ? 0 : row, parts],
+    'in turn': [(row) => row >> 9, inTurn],
+    'in turn without some positions': [(row) => row % 1009 === 0 ? NaN : row, inTurn],
+    'no order': [(row) => random(row) >>> 8, inTurn],
+    'no order and one line': [(row) => row % 4001 === 0 ? -Infinity : row % 4003 === 0 ? NaN : random(row) >>> 8],
+    'one after the other': [(row) => row % partRows, parts],
+    'one part too many': [(row) => row, (row) => row > late ? 13 : parts(row)],
+    'some without a position': [(row) => row === late ? NaN : row, parts],
+  };
+  const create = (Memory: typeof ArrayBuffer, [readX, readSeries]: (typeof tables)[string]) => {
+    const [x, series] = [new Float64Array(new Memory(rowCount * 8)), new Uint16Array(new Memory(rowCount * 2))];
+    for (let row = 0; row < rowCount; row += 1) x[row] = readX(row);
+    if (readSeries !== undefined) for (let row = 0; row < rowCount; row += 1) series[row] = readSeries(row);
+    return { ids: [], x, y: {}, ...(readSeries && { series }) };
+  };
+  const SharedMemory = SharedArrayBuffer as unknown as typeof ArrayBuffer;
+  createRowRunner({ max: 9e6, min: 1e5, op: 'range', values: new Float64Array(new SharedMemory(rowCount * 8)) })!.run(0, rowCount);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const toLines = ({ ends, order, starts, x }: LineRows) => Array.from(starts, (start, code) => {
+    const own = { rows: order?.subarray(start, ends[code]) ?? Uint32Array.from({ length: ends[code]! - start }, (_, index) => start + index), x: (x as Float64Array).subarray(start, ends[code]) };
+    return own;
+  });
+  const isSame = (left: ArrayLike<number>, right: ArrayLike<number>) => left.length === right.length && Array.prototype.every.call(left, (value, index) => value === right[index]);
+  return Object.fromEntries(Object.entries(tables).map(([name, table]) => {
+    const [one, all] = [ArrayBuffer, SharedMemory].map((Memory) => {
+      const columns = create(Memory, table);
+      const startedAt = performance.now();
+      const rows = runNow(findLineRows(columns, countSeries(columns)));
+      return { lines: toLines(rows), ms: Math.round(performance.now() - startedAt), order: rows.order };
+    }) as [{ lines: ReturnType<typeof toLines>; ms: number; order: Uint32Array | null }, { lines: ReturnType<typeof toLines>; ms: number; order: Uint32Array | null }];
+    return [name, {
+      hasOrder: all.order !== null, isSame: one.lines.length === all.lines.length && one.lines.every((line, code) => isSame(line.rows, all.lines[code]!.rows) && isSame(line.x, all.lines[code]!.x)),
+      isShared: all.order === null || isShared(all.order), oneThreadMs: one.ms, threadsMs: all.ms,
+    }];
+  }));
 }
 
 /** Sorts the columns of a table on all cores and on one. */

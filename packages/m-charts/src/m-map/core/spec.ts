@@ -1,5 +1,6 @@
-import { SERIES_COLORS, SERIES_COLORS_DARK } from '../../xy-plot/core/seriesColors.js';
 import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
+import { SERIES_COLORS, SERIES_COLORS_DARK } from '../../xy-plot/core/seriesColors.js';
+import { getColumnRange } from './columnRange.js';
 import type {
   MapColor, MapColumns, MapLayerSpec, MapLayerType, MapLegendItem, MapPlotSpec, MapSeriesSpec, MapTheme,
 } from './types.js';
@@ -87,11 +88,10 @@ export function validateMapColumns(columns: MapColumns, { layers }: ResolvedMapS
   }
 }
 
-/** @internal Codes count the paths, so an ID in this column would ask for billions of them. */
-export function countSeries(series: ArrayLike<number> | undefined, known = 1, start = 0): number {
-  if (series === undefined) return 1;
-  let count = known;
-  for (let row = start; row < series.length; row += 1) if (series[row]! >= count) count = series[row]! + 1;
+/** @internal Codes count the paths, so an ID in this column would ask for billions of them. The rows before `start` have `known` series. */
+export function countSeries(columns: MapColumns, known = 1, start = 0): number {
+  if (columns.series === undefined) return 1;
+  const count = Math.max(known, getColumnRange(columns, columns.series, start).max + 1);
   if (count > MAX_SERIES) throw new RangeError(`Series codes must be below ${MAX_SERIES}, found ${count - 1}.`);
   return count;
 }
@@ -127,7 +127,7 @@ const TYPE_LABELS: Record<MapLayerType, string> = { line: 'Path', point: 'Points
 export function getMapLegend(
   spec: ResolvedMapSpec, columns: MapColumns, colors: readonly MapColor[],
 ): MapLegendItem[] {
-  const seriesCount = columns.series === undefined ? 0 : countSeries(columns.series);
+  const seriesCount = columns.series === undefined ? 0 : countSeries(columns);
   return spec.layers.flatMap((layer, index): MapLegendItem[] => {
     if (layer.visible === false) return [];
     const label = layer.label ?? TYPE_LABELS[layer.type];

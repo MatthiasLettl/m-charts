@@ -114,6 +114,50 @@ test('another renderer keeps the rows, the zoom, the filter and the selection', 
   }
 });
 
+/** Pixels that differ visibly. The page itself rounds a few of them differently each time. */
+const countDifferent = (page: Page, left: string, right: string) => page.evaluate(async (pictures) => {
+  const [a, b] = await Promise.all(pictures.map(async (picture) => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${picture}`)).blob());
+    const context = new OffscreenCanvas(image.width, image.height).getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    return context.getImageData(0, 0, image.width, image.height).data;
+  }));
+  return a!.reduce((count, value, index) => count + Number(Math.abs(value - b![index]!) > 16), 0);
+}, [left, right]);
+
+test('lines without instances, as for a computer without a GPU, look the same', async ({ page }) => {
+  test.skip(!hardware, 'Has no instances to compare with.');
+  await page.setViewportSize({ height: 900, width: 1440 });
+  const takeLooks = async (query: string) => {
+    await open(page, query);
+    // The image of many lines follows.
+    await page.waitForTimeout(1500);
+    const all = await look(page);
+    // The lines stay as they are for a moving pointer.
+    await page.keyboard.down('Shift');
+    await page.mouse.move(...await at(page, 1, 0.5, 0.5));
+    await page.mouse.move(...await at(page, 1, 0.52, 0.5), { steps: 3 });
+    await expect.poll(async () => await look(page) === all, query).toBe(false);
+    await page.mouse.move(2, 2);
+    await page.keyboard.up('Shift');
+    await page.waitForTimeout(500);
+    return [all, await look(page)];
+  };
+  const queries = ['renderer=webgl2', 'renderer=webgl2&turbines=50'];
+  const expected: string[][] = [];
+  for (const query of queries) expected.push(await takeLooks(query));
+  await page.addInitScript(() => {
+    const { getParameter } = WebGL2RenderingContext.prototype;
+    WebGL2RenderingContext.prototype.getParameter = function (name: number): unknown {
+      return name === this.RENDERER ? 'SwiftShader' : getParameter.call(this, name);
+    };
+    WebGL2RenderingContext.prototype.drawArraysInstanced = () => { throw new Error('There are instances.'); };
+  });
+  for (const [index, query] of queries.entries()) {
+    for (const [step, own] of (await takeLooks(query)).entries()) expect(await countDifferent(page, own, expected[index]![step]!), query).toBe(0);
+  }
+});
+
 for (const renderer of RENDERERS) {
   test(`${renderer} draws 50 turbines and names their lines`, async ({ page }) => {
     // A browser without a GPU needs seconds for each image.

@@ -52,14 +52,20 @@ function findChange(previous: RowMask, next: RowMask): RowMaskChange | null {
   const limit = Math.min(MAX_CHANGED_ROWS, next.length * 32 * MAX_CHANGED_SHARE);
   // Comparing all rows of large masks takes a while. A filter often changes far more than the limit.
   if (estimateRowMaskChange(previous, next) > limit * 2) return null;
-  const [added, removed] = [createDifference(next, previous), createDifference(previous, next)];
+  // Most steps of a brush only change rows close to its ends.
+  let first = 0;
+  let end = next.length;
+  while (first < end && previous[first] === next[first]) first += 1;
+  while (end > first && previous[end - 1] === next[end - 1]) end -= 1;
+  const [before, after] = [previous.subarray(first, end), next.subarray(first, end)];
+  const [added, removed] = [createDifference(after, before), createDifference(before, after)];
   const count = added.count() + removed.count();
   if (count > limit) return null;
   const lists: { added?: Uint32Array; removed?: Uint32Array } = {};
   return {
     count,
-    get added() { return lists.added ??= rowMaskToIndices(added.mask()); },
-    get removed() { return lists.removed ??= rowMaskToIndices(removed.mask()); },
+    get added() { return lists.added ??= rowMaskToIndices(added.mask(), first); },
+    get removed() { return lists.removed ??= rowMaskToIndices(removed.mask(), first); },
   };
 }
 

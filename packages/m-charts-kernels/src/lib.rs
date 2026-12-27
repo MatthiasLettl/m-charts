@@ -26,6 +26,7 @@ mod scan;
 mod strokes;
 mod summary;
 mod texts;
+mod touch;
 mod values;
 
 use core::arch::wasm32::*;
@@ -822,6 +823,24 @@ pub unsafe extern "C" fn cull(
             kept_layers,
         )
     }
+}
+
+/// See `touch::measure`.
+///
+/// # Safety
+/// `ways` has to point to a whole `touch::Touch`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn measure_touch(ways: *mut touch::Touch) {
+    unsafe { touch::measure(&mut *ways) }
+}
+
+/// See `touch::touch`.
+///
+/// # Safety
+/// `ways` has to point to a whole `touch::Touch`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn touch(ways: *mut touch::Touch, count: usize) {
+    unsafe { touch::touch(&mut *ways, count) }
 }
 
 /// Marks rows from `first` on, see `texts::find`.

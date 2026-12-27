@@ -1,6 +1,6 @@
 import { getRowStyle, type RowStyle } from '../../client-data-view/core/rowStyles.js';
 import {
-  createRowPainter, MIN_KERNEL_ROWS, type FormPainting, type KernelRamp, type PaintSteps, type RowPainting,
+  createRowPainter, MIN_KERNEL_ROWS, type FormPainting, type KernelRamp, type RowPainting,
 } from '../../plot-engine/core/rowKernels.js';
 import { getStyleColumnKey, getStylePainting, type XyStyleColumn } from '../../xy-plot/core/styleColumns.js';
 import { writeInBlocks, type WriteRows } from './rampValues.js';
@@ -169,7 +169,7 @@ function fade(color: number, opacity: number): number {
 const AS_NUMBERS: KernelRamp = { isClamped: true, span: 255, start: 0, to: { max: 255, min: 0, numbers: [0, 255] } };
 
 /** What gives the rows their style, or null for columns that only a loop can read. */
-function getPaintSteps(columns: RowColumns, key: XyStyleColumn, fallback: number): PaintSteps | null {
+function getPaintSteps(columns: RowColumns, key: XyStyleColumn, fallback: number): RowPainting | null {
   if (!hasColumn(columns, key)) return { base: fallback, paints: [] };
   const painting = getStylePainting(columns, key);
   if (painting !== undefined) return painting;
@@ -179,16 +179,14 @@ function getPaintSteps(columns: RowColumns, key: XyStyleColumn, fallback: number
   if (values.length < length * (isPacked ? 4 : 1)) return null;
   if (key === 'shape') return { base: 0, paints: [{ op: 'ramp', ramp: AS_NUMBERS, rows: { op: 'all' }, values }] };
   if (values.byteOffset % 4 !== 0) return null;
-  return { base: new Uint32Array(values.buffer, values.byteOffset, length), paints: [] };
+  return { base: new Uint32Array(values.buffer, values.byteOffset, length), isBaseRedFirst: isPacked, paints: [] };
 }
 
 /** How the rows get the colors of `createColorPacker`, or null. */
 export function getColorPainting(columns: RowColumns): RowPainting | null {
   const color = getPaintSteps(columns, 'color', 0xffff_ffff);
   const fade = getPaintSteps(columns, 'opacity', toBits(1));
-  // Only a column of the app can have bytes.
-  const isBaseRedFirst = getStylePainting(columns, 'color') === undefined && columns.color instanceof Uint8Array;
-  return color && fade && { ...color, isBaseRedFirst, isRedFirst: true, ...(hasColumn(columns, 'opacity') && { fade }) };
+  return color && fade && { ...color, isRedFirst: true, ...(hasColumn(columns, 'opacity') && { fade }) };
 }
 
 /** How the rows get the forms of `createFormPacker`, or null. */

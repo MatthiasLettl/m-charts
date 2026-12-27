@@ -15,8 +15,9 @@ const globals = new Set(Reflect.ownKeys(globalThis));
 for (const testFile of testFiles) {
   const path = join(testDir, testFile);
   // Keep the 16 ms first-hover budget independent of garbage collection
-  // from the TypeScript compiler programs loaded by the API checks.
-  if (testFile === 'scatterFastHoverLookup.test.ts') {
+  // from the TypeScript compiler programs loaded by the API checks. The other
+  // one looks at what happens when a page loads the library.
+  if (testFile === 'scatterFastHoverLookup.test.ts' || testFile === 'importMemory.test.ts') {
     execFileSync(process.execPath, ['--import', 'tsx', path], { stdio: 'inherit' });
   } else {
     await import(pathToFileURL(path).href);

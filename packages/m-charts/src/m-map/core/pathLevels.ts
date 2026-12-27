@@ -20,7 +20,7 @@ const PREVIEW_WINDOW_ROWS = 1_000_000;
 /** To start again takes as long as this many blocks. */
 const WINDOW_GAP = 8;
 /** Time for the strokes of a view before it shows others for now. */
-const DIRECT_MS = 20;
+const DIRECT_MS = 10;
 /** The same when the view moves on before they are ready. */
 const NEXT_MS = 4;
 /** The first scale of a view up to the horizon, which finer ones follow near the camera. */
@@ -36,6 +36,8 @@ const MAX_CULLED_ROWS = 12_000_000;
 const MAX_CULLED_LEVELS = 3;
 /** Rows that stand for a large table until it is ready. */
 const DRAFT_ROWS = 300_000;
+/** With fewer visible ones among the rows of a sample, others have to join them. */
+const MIN_PICKED_SHARE = 1 / 8;
 /** A level that leaves out fewer rows is not worth its memory. */
 const MIN_REDUCTION = 1.5;
 /** The coarsest squares, with a size of a quarter of the world. */
@@ -47,6 +49,8 @@ export interface PathCover {
   readonly counts: Uint8Array;
   /** How many of them are in front, or `NO_WAY`. */
   readonly ranks: Uint8Array;
+  /** How many ways have each rank. */
+  readonly sizes: Uint32Array;
 }
 
 /** The rows that a path needs at one scale. */
@@ -374,13 +378,17 @@ class CullJob extends LevelJob {
     const { count, culler, kept, view: { shift } } = this;
     if (this.merged === null) {
       kept.sort((left, right) => right.from - left.from);
-      this.merged = { cover: { counts: new Uint8Array(count), ranks: new Uint8Array(count) }, rows: new LevelRows(null, count) };
+      this.merged = { cover: { counts: new Uint8Array(count), ranks: new Uint8Array(count), sizes: new Uint32Array(NO_WAY + 1) }, rows: new LevelRows(null, count) };
     }
-    const { cover: { counts, ranks }, rows } = this.merged;
+    const { cover: { counts, ranks, sizes }, rows } = this.merged;
     for (const end = rows.count + MERGED_ROWS; kept.length > 0 && rows.count < end;) {
       const part = kept.pop()!;
       ranks.set(part.ranks, rows.count);
-      for (let index = 0; index < part.ranks.length; index += 1) counts[rows.count + index] = part.ranks[index] === NO_WAY ? 0 : culler!.getCount(part.pixels[index]!);
+      for (let index = 0; index < part.ranks.length; index += 1) {
+        const rank = part.ranks[index]!;
+        sizes[rank]! += 1;
+        counts[rows.count + index] = rank === NO_WAY ? 0 : culler!.getCount(part.pixels[index]!);
+      }
       rows.addAll(part);
     }
     rows.bound();
@@ -521,7 +529,8 @@ export class PathLevels {
   /** Does some work at once. What is left follows in steps, but only for a view at rest. */
   private run(job: LevelJob, { isPreview }: PathView, rowCount: number): boolean {
     if (this.isDirect || (isPreview && rowCount <= PREVIEW_WINDOW_ROWS)) job.finish();
-    else if (!isPreview && !job.run(job.isStarted ? NEXT_MS : DIRECT_MS)) this.needed = [...this.needed, job];
+    // Far more rows are never done in time.
+    else if (!isPreview && (rowCount > DIRECT_ROWS || !job.run(job.isStarted ? NEXT_MS : DIRECT_MS))) this.needed = [...this.needed, job];
     return job.level !== null;
   }
 
@@ -656,7 +665,34 @@ export class PathLevels {
 
   /** An even sample of the rows of all paths. */
   getDraft(): PathLevel {
-    if (this.draft !== null) return this.draft;
+    return this.draft ??= (this.table.isReady ? this.pickPlaces() : null) ?? this.pickTableRows();
+  }
+
+  /** From the rows that are together already. Null when a filter leaves few of them. */
+  private pickPlaces(): PathLevel | null {
+    const { connectsGaps, mask, table } = this;
+    const { order, places: { valid, x, y }, rowCount, starts } = table;
+    const size = Math.max(1, Math.ceil(rowCount / DRAFT_ROWS));
+    const groups = Math.ceil(rowCount / size);
+    const out = new LevelRows(null, groups);
+    let last = -1;
+    let path = 0;
+    for (let group = 0; group < groups; group += 1) {
+      const place = Math.min(rowCount - 1, group * size + pickInGroup(group, size));
+      for (; place >= starts[path + 1]!; path += 1) last = -1;
+      const row = table.getRow(place);
+      if (!hasPosition(valid, place) || (mask !== undefined && !hasPosition(mask, row))) {
+        if (!connectsGaps) last = -1;
+        continue;
+      }
+      const isNext = last >= 0 && (connectsGaps || order !== null || mask === undefined || isFull(mask, last, row));
+      out.add(isNext ? row : row + STROKE_START, x[place]!, y[place]!);
+      last = row;
+    }
+    return size > 1 && out.count < groups * MIN_PICKED_SHARE ? null : out.finish(MAX_SHIFT);
+  }
+
+  private pickTableRows(): PathLevel {
     const { mask, table: { columns: { points, series, seriesCount }, rowCount } } = this;
     let rows = mask === undefined ? pickRows(rowCount, DRAFT_ROWS) : pickMaskRows(mask, rowCount, DRAFT_ROWS);
     let isGrouped = true;
@@ -678,7 +714,7 @@ export class PathLevels {
       out.add(isNext ? row : row + STROKE_START, x[index]!, y[index]!);
       last = row;
     }
-    return this.draft = out.finish(MAX_SHIFT);
+    return out.finish(MAX_SHIFT);
   }
 }
 

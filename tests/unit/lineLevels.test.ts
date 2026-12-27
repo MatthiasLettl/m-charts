@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 
 import { LineLevels, NO_POSITION } from '../../packages/m-charts/src/m-line/core/lineLevels.ts';
 import {
-  appendLineRows, appendLineValues, createActiveBits, createLineRows, createLineValues, createStreamedRows, findNearPosition, findPosition,
-  findRowPosition, moveLineValues, type LineRows, type LineValues,
+  appendLineRows, appendLineValues, countSeries, createActiveBits, createLineRows, createLineValues, createStreamedRows, findLineRows,
+  findNearPosition, findPosition, findRowPosition, moveLineValues, sampleLineRows, type LineRows, type LineValues,
 } from '../../packages/m-charts/src/m-line/core/lineRows.ts';
+import { ROWS_PER_STEP } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 import { isSortedXRange } from '../../packages/m-charts/src/xy-plot/core/xOrder.ts';
 import type { LineColumns } from '../../packages/m-charts/src/m-line/core/types.ts';
+
+/** Bits that are there already. */
+const toReader = (bits: Uint32Array | null) => bits && ((start: number, end: number) => bits.subarray(start / 32, Math.ceil(end / 32)));
 
 let state = 7;
 const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
@@ -109,8 +113,10 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
       assert.deepEqual([levels.min, levels.max], [lowest, highest]);
       // Another filter only reads what it changes.
       const next = active === null ? mask.slice() : null;
-      levels.replaceActive(next);
-      plain.replaceActive(next);
+      // Nobody has read the bits of the one before.
+      levels.replaceActive(() => null);
+      levels.replaceActive(toReader(next));
+      plain.replaceActive(toReader(next));
       for (const [start, end] of [[0, count], [9_000, 9_700], [40_000, 90_000], [77_777, count]] as const) {
         levels.find(start, end);
         plain.find(start, end);
@@ -167,6 +173,39 @@ for (const Type of [Uint8Array, Int16Array, Uint32Array, Float32Array, Float64Ar
   }
 }
 
+// Filters that change often are only read where somebody looks, and new rows can come in between.
+for (const hasOrder of [false, true]) {
+  const total = 300_000;
+  const order = hasOrder ? Uint32Array.from({ length: total }, (_, position) => position ^ 5).filter((row) => row < total) : null;
+  const y = Float64Array.from({ length: total }, (_, row) => row % 40_000 === 77 ? Number.NaN : random());
+  const read = (count: number) => createLineValues(y, { ends: Uint32Array.of(count), order, size: count, starts: Uint32Array.of(0), x: y });
+  const createReader = (count: number, mask: Uint32Array | undefined) => (start: number, end: number) => createActiveBits(read(count), order, mask, start, end);
+  let count = 100_000;
+  const levels = new LineLevels(read(count).values, count, null, createReader(count, undefined));
+  for (let round = 0; round < 60; round += 1) {
+    const mask = round % 9 === 0 ? undefined : Uint32Array.from({ length: Math.ceil(total / 32) }, (_, word) =>
+      word % 2_000 < 900 ? 0 : word % 3_000 < 1_500 ? 0xffff_ffff : Math.floor(random() * 2 ** 32));
+    levels.replaceActive(createReader(count, mask));
+    if (round % 5 === 4 && count < total) {
+      const from = count;
+      count = Math.min(total, from + 1 + Math.floor(random() * 60_000));
+      levels.update(read(count).values, count, from, count, createActiveBits(read(count), order, mask, from, count), createReader(count, mask));
+    }
+    if (round % 3 === 0) continue;
+    const fresh = new LineLevels(read(count).values, count, createActiveBits(read(count), order, mask, 0, count));
+    if (round % 4 === 0) while (!levels.prepare(0, count, 0));
+    for (let check = 0; check < 20; check += 1) {
+      const start = Math.floor(random() * count);
+      const end = Math.min(count, start + Math.floor(random() ** 3 * count));
+      assert.deepEqual([levels.isActive(start), levels.last(start, end), levels.first(start, end), levels.firstMissing(start, end)],
+        [fresh.isActive(start), fresh.last(start, end), fresh.first(start, end), fresh.firstMissing(start, end)]);
+      levels.find(start, end);
+      fresh.find(start, end);
+      assert.deepEqual([levels.min, levels.max], [fresh.min, fresh.max]);
+    }
+  }
+}
+
 const base = { ids: [], y: {} };
 assert.deepEqual(createLineRows({ ...base, x: Float64Array.of(1, 2, 3) }), {
   ends: Uint32Array.of(3), order: null, size: 3, starts: Uint32Array.of(0), x: Float64Array.of(1, 2, 3),
@@ -186,6 +225,33 @@ for (const x of [Float64Array.of(5, 4, 1, 2, 0), Float64Array.of(1, 2, 5, 4, 0),
   const rowsBySeries = [0, 1, 2, 3].map((code) => Array.from(order!.subarray(starts[code], ends[code])));
   assert.deepEqual(rowsBySeries, [0, 1, 2, 3].map((code) => Array.from(x.keys())
     .filter((row) => series[row] === code && Number.isFinite(x[row])).sort((left, right) => x[left]! - x[right]!)));
+}
+// Many rows are put in order in small steps. Until then, some of them from everywhere show all lines.
+for (const seriesCount of [1, 40]) {
+  const count = 300_000;
+  const x = Float64Array.from({ length: count }, (_, row) => row % 50_021 === 3 ? Number.NaN : Math.floor(random() * 1e6));
+  const series = seriesCount === 1 ? undefined : Uint16Array.from({ length: count }, (_, row) => row % seriesCount);
+  const columns: LineColumns = { ...base, x, ...(series && { series }) };
+  const work = findLineRows(columns, countSeries(columns));
+  let stepCount = 0;
+  while (work.next().done !== true) stepCount += 1;
+  assert.ok(stepCount > 5 * count / ROWS_PER_STEP);
+  for (const { ends, order, size, starts, x: sorted } of [createLineRows(columns), sampleLineRows(columns, countSeries(columns))]) {
+    const isSample = size <= 2 ** 16;
+    assert.deepEqual([starts.length, ends[seriesCount - 1]], [seriesCount, isSample ? size : count - 6]);
+    if (isSample) assert.ok(size > 65_500);
+    else assert.equal(size, count - 6);
+    assert.equal(new Set(order).size, order!.length);
+    for (let code = 0; code < seriesCount; code += 1) {
+      const own = ends[code]! - starts[code]!;
+      if (own < 0.8 * size / seriesCount || own > 1.2 * size / seriesCount) assert.fail(`${own} rows of line ${code}`);
+      for (let position = starts[code]!; position < ends[code]!; position += 1) {
+        const row = order![position]!;
+        if ((series?.[row] ?? 0) !== code || sorted[position] !== x[row]) assert.fail(`position ${position}`);
+        if (position > starts[code]! && (x[order![position - 1]!]! > x[row]! || x[order![position - 1]!] === x[row] && order![position - 1]! > row)) assert.fail(`order at ${position}`);
+      }
+    }
+  }
 }
 assert.throws(
   () => createLineRows({ ...base, series: Uint32Array.of(4_000_000_000), x: Float64Array.of(1) }),
