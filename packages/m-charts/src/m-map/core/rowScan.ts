@@ -1,7 +1,7 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { createRowRunner, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { isTyped } from './mapKernels.js';
-import { isPolar, unitsToLat, unitsToLon, WORLD_UNITS } from './mercator.js';
+import { unitsToLat, unitsToLon, unpackPoles, WORLD_UNITS } from './mercator.js';
 import type { PositionColumns, RowVisitor } from './pointOrder.js';
 import { encodePositions } from './positions.js';
 import { hasPosition } from './spatialOrder.js';
@@ -90,7 +90,8 @@ export function createTableGround(area: UnitArea | null, originX: number, origin
   const minX = (area?.minX ?? -WORLD_UNITS / 2) - MARGIN;
   const maxX = Math.min(area?.maxX ?? Infinity, minX + WORLD_UNITS) + 2 * MARGIN;
   const [minY, maxY] = area === null ? [-originY, WORLD_UNITS - originY] : [area.minY - MARGIN, area.maxY + MARGIN];
-  const toLatitude = (y: number) => (isPolar(y) ? Math.sign(WORLD_UNITS / 2 - y) * 90 : unitsToLat(y));
+  // The last steps have everything up to a pole.
+  const toLatitude = (y: number) => (y <= 0 ? 90 : y >= WORLD_UNITS - 1 ? -90 : unitsToLat(unpackPoles(y)));
   const [west, east] = [unitsToLon(originX + minX), unitsToLon(originX + maxX)];
   // Rows at the poles and at the antimeridian are close to the end of the grid.
   const grid = new DegreeGrid(west, toLatitude(originY + maxY) - EPSILON, east, toLatitude(originY + minY) + EPSILON);
