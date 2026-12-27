@@ -17,6 +17,8 @@ import type { HistogramRange } from './types.js';
 
 /** Rows of one step, a multiple of those of a kernel. */
 const ROWS_PER_MARK = 1 << 20;
+/** Who needs a few rows of a bin often finds them among the first ones. */
+const MIN_ROWS_PER_READ = 1 << 16;
 /** A sample takes about a millisecond. Many parts find values that are only in some places. */
 const SAMPLE_PARTS = 64;
 const ROWS_PER_SAMPLE_PART = 1 << 13;
@@ -678,9 +680,21 @@ export class BinRows {
 
   /** Rows of a bin that the mask shows. */
   read(bin: number, mask: RowMask | null, { isOrdered, limit }: ReadOptions): Uint32Array {
-    const rows = rowMaskToIndices(runNow(this.mark(new Set([bin]), mask)));
-    if (!isOrdered) return rows.length > limit ? rows.slice(0, limit) : rows;
-    return limit * 32 < rows.length ? findFirstRows(rows, this.values, limit) : sortRows(rows, this.values).slice(0, limit);
+    const { grid, means, values } = this;
+    let first: Uint32Array = new Uint32Array(0);
+    let size = limit === Infinity ? values.length : MIN_ROWS_PER_READ;
+    for (let start = 0; start < values.length; start += size, size = Math.min(ROWS_PER_MARK, size * 2)) {
+      // Only smaller values than the largest one so far can still be among the first.
+      const max = first.length < limit ? grid.max : isOrdered ? getPrevious(values[first.at(-1)!]!) : -Infinity;
+      const part = new BinRows(values.subarray(start, start + size), { ...grid, max }, means);
+      if (!createBinCells(part.grid, values)?.bins.includes(bin)) break;
+      const word = start / 32;
+      const found = rowMaskToIndices(runNow(part.mark(new Set([bin]), mask && mask.subarray(word, word + Math.ceil(part.values.length / 32)))), word);
+      const rows = first.length === 0 ? found : joinRows(first, found);
+      first = isOrdered ? sortRows(rows, values) : rows;
+      if (first.length > limit) first = first.slice(0, limit);
+    }
+    return first;
   }
 
   /** Rows of all bins, one bin after the other. */
@@ -912,18 +926,11 @@ function getPrevious(value: number): number {
   return -getNext(-value);
 }
 
-/** The first `limit` rows by value. */
-function findFirstRows(rows: Uint32Array, values: NumberColumn, limit: number): Uint32Array {
-  const first: number[] = [];
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index]!;
-    const value = values[row]!;
-    if (first.length === limit && !(value < values[first[limit - 1]!]!)) continue;
-    let at = first.length === limit ? limit - 1 : first.length;
-    for (; at > 0 && values[first[at - 1]!]! > value; at -= 1) first[at] = first[at - 1]!;
-    first[at] = row;
-  }
-  return Uint32Array.from(first);
+function joinRows(left: Uint32Array, right: Uint32Array): Uint32Array {
+  const rows = new Uint32Array(left.length + right.length);
+  rows.set(left);
+  rows.set(right, left.length);
+  return rows;
 }
 
 function stackColors({ counts, firstRows, firstValues }: BinCounts, { classes, palette }: RowColors, binCount: number): readonly BinStack[] {
