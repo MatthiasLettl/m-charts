@@ -12,7 +12,7 @@ import { createHistogramRowBins } from '../../packages/m-charts/src/m-histogram/
 import { createAxisSteps, cutAxis } from '../../packages/m-charts/src/m-parallel/engine/linkAdapter.ts';
 import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
 import {
-  countLinesAside, createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, prepareRowKernels, writeRows, type LineCounter, type LineCounting,
+  countLinesAside, createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, encodeRows, KERNEL_ROWS, prepareRowKernels, writeRows, type LineCounter, type LineCounting,
   type KernelNumbers, type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { hasThreads, isShared } from '../../packages/m-charts/src/plot-engine/core/rowKernelThreads.ts';
@@ -294,6 +294,21 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   const [oneCodes, allCodes] = [new Uint8Array(rowCount), new Uint8Array(rowCount)];
   const encode = ({ codes }: typeof plain): RowWriting => ({ codes: Uint8Array, number: { op: 'column', values: codes }, rows: { op: 'all' } });
   const counts = [writeRows(encode(plain), rowCount, oneCodes)!.count, writeRows(encode(shared), rowCount, allCodes)!.count];
+  const palette = Uint32Array.from(new Set(plain.codes), (code) => code * 0x0101_0101);
+  const colors = Array.from([ArrayBuffer, SharedArrayBuffer], (Memory) => new Uint32Array(new Memory(rowCount * 4) as ArrayBuffer));
+  colors.forEach((values) => { for (let row = 0; row < rowCount; row += 1) values[row] = plain.codes[row]! * 0x0101_0101; });
+  const encoded = colors.map((base) => {
+    const out = new Uint8Array(rowCount);
+    const time = performance.now();
+    const end = encodeRows({ base, paints: [] }, palette, 0, rowCount, out);
+    // The last color of the first block that has it is not known here.
+    const early = encodeRows({ base, paints: [] }, palette.subarray(0, -1), 0, rowCount, new Uint8Array(rowCount));
+    return { early, end, ms: performance.now() - time, out };
+  });
+  result.encoded = {
+    isSame: encoded.every(({ early, end, out }) => end === rowCount && early === encoded[0]!.early && early! < rowCount && out.every((code, row) => palette[code] === colors[0]![row])),
+    oneThreadMs: encoded[0]!.ms, threadsMs: encoded[1]!.ms,
+  };
   result.numbers = {
     isSame: oneNumbers.every((value, row) => Object.is(value, allNumbers[row])) && counts.every((count) => count === rowCount) &&
       oneCodes.every((code, row) => code === allCodes[row] && code === plain.codes[row]),

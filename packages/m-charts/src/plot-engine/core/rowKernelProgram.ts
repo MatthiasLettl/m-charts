@@ -218,6 +218,13 @@ export interface RowSplitting {
   readonly rows: RowKernel;
 }
 
+/** Gives each row the place of its color in `palette`, in 8 bits, and counts the rows whose color is not there. */
+export interface RowEncoding {
+  readonly encoded: RowPainting;
+  /** At most 256 different colors. */
+  readonly palette: Uint32Array;
+}
+
 /** Counts how often each number of a column of 8 or 16 bits occurs, from the smallest number of its type on. */
 export interface NumberCounting {
   readonly counted: Int8Array | Int16Array | Uint8Array | Uint16Array;
@@ -331,7 +338,7 @@ export interface LineSearch {
 
 export type BlockKernel =
   | FormPainting | KindCounting | LineCounting | LineSearch | NumberCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowGrouping | RowKernel
-  | RowPacking | RowPainting | RowSplitting | RowSubtraction | RowSummary | RowWriting;
+  | RowEncoding | RowPacking | RowPainting | RowSplitting | RowSubtraction | RowSummary | RowWriting;
 
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
@@ -397,6 +404,7 @@ const COUNT_LINES = 41;
 const KEEP_NEAR = 50;
 const SAVE = 51;
 const RECALL = 52;
+const ENCODE = 53;
 const SPLIT_ROWS = 90;
 const MOVE_VALUES = 91;
 /** Where a table of counts is, from the start of its program. */
@@ -795,6 +803,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     if (known === undefined) return [...steps, { a, code: FIND_ENDS, table }];
     return [...steps, { a, b: columns.push({ blockLength: getKnownParts(parts) * 2, shift: 0, values: known }) - 1, code: SUBTRACT_ROWS, table }];
   };
+  const encode = ({ encoded, palette }: RowEncoding): Step[] => [...paintAll(encoded), { code: ENCODE, table: createCodesTable(palette) }];
   const countKinds = ({ codes, kindCount, kinds }: KindCounting): Step[] => {
     const table = new Uint8Array(codes instanceof Uint8Array ? 1 << 8 : 1 << 16).fill(kindCount);
     table.set(kinds);
@@ -813,7 +822,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
   };
   const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
   const steps = 'op' in kernel ? write(kernel) : 'difference' in kernel ? subtractRows(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
-    'summary' in kernel ? [...calculate(kernel.summary), { code: SUMMARIZE }] : 'kinds' in kernel ? countKinds(kernel) :
+    'summary' in kernel ? [...calculate(kernel.summary), { code: SUMMARIZE }] : 'kinds' in kernel ? countKinds(kernel) : 'encoded' in kernel ? encode(kernel) :
     'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] :
     'cells' in kernel ? 'colors' in kernel ? group(kernel) : tally(kernel) : 'moved' in kernel ? splitRows(kernel) :
     'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? writeNumbers(kernel) :
@@ -891,6 +900,19 @@ function createCodeTable(values: Uint8Array | Uint16Array, marks: Uint8Array): U
   }
   const table = new Uint32Array(0x1_0000 / 32);
   marks.forEach((mark, code) => { table[code >>> 5]! |= mark << (code & 31); });
+  return toBytes(table);
+}
+
+/** Open addressing, as in `paint.rs`: the colors of all places, and then one more than the code of each of them. */
+function createCodesTable(palette: Uint32Array): Uint8Array {
+  const slots = 1024;
+  const table = new Uint32Array(slots * 2);
+  palette.forEach((color, code) => {
+    let slot = Math.imul(color, 0x9e37_79b1) >>> 15 & slots - 1;
+    while (table[slots + slot] !== 0) slot = slot + 1 & slots - 1;
+    table[slot] = color;
+    table[slots + slot] = code + 1;
+  });
   return toBytes(table);
 }
 

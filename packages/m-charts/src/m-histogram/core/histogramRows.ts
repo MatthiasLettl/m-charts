@@ -296,9 +296,10 @@ export class HistogramRows {
     const earlier = this.earlier?.colors;
     const known = earlier && earlier.format === colorFormat && continues(color, earlier.source) ? earlier.result : undefined;
     // More rows never have fewer colors.
+    const painting = paintPackedColors(color, colorFormat, this.rowCount);
     const encoded = known && isMany(known) ? null
-      : encodeColors(this.rowCount, (start, target) => readPackedColors(color, colorFormat, start, target), known);
-    const result: EncodedColors | ManyColors = encoded ?? { painting: paintPackedColors(color, colorFormat, this.rowCount), read: (row: number) => readPackedColorAtRow(color, colorFormat, row) };
+      : encodeColors(this.rowCount, (start, target) => readPackedColors(color, colorFormat, start, target), known, painting);
+    const result: EncodedColors | ManyColors = encoded ?? { painting, read: (row: number) => readPackedColorAtRow(color, colorFormat, row) };
     if (known && isMany(known)) markAppended(result, known);
     this.colors = { format: colorFormat, result, source: color };
     return result;

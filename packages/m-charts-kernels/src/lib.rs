@@ -154,6 +154,7 @@ const COUNT_LINES: u32 = 41;
 const KEEP_NEAR: u32 = 50;
 const SAVE: u32 = 51;
 const RECALL: u32 = 52;
+const ENCODE: u32 = 53;
 const SPLIT_ROWS: u32 = 90;
 const MOVE_VALUES: u32 = 91;
 
@@ -631,6 +632,10 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     scan::range(values, values::F64, op.min, op.max, rows, &mut masks[depth]);
                     trim(&mut masks[depth], rows);
                     depth += 1;
+                }
+                ENCODE => {
+                    let codes = &*(op.c as *const paint::Codes);
+                    FOUND[0] = f64::from(paint::encode(&mut PAINTED.0, codes, rows));
                 }
                 // Both work on the last number.
                 KEEP => numbers::keep(&mut numbers[0], &masks[depth - 1], rows),
