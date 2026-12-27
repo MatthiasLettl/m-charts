@@ -16,7 +16,7 @@ export interface SortOptions {
 }
 
 /** From here on, workers sort some of the rows faster than one thread. */
-const MIN_SORT_ROWS = 2 ** 18;
+export const MIN_SORT_ROWS = 2 ** 18;
 
 /**
  * Sorts rows by a number on all cores but the one of the page. Rows with equal numbers keep their order, and rows without
@@ -66,18 +66,23 @@ function* sortNumbers(
   }
   if (isSorted) return null;
 
-  // The first and the last keys are for infinite and missing numbers.
-  const isWhole = exact !== null ? Math.max(max, -min) <= 2 ** 53 : !(values instanceof Float32Array || values instanceof Float64Array) && finiteCount === count;
-  const isExact = isWhole && max - min <= 2 ** 32 - 5;
-  const isFull = isWhole && !isExact && max - min < 2 ** 32;
-  const passes = isExact ? Math.max(1, Math.ceil(Math.log2(max - min + 5) / DIGIT_BITS)) : 3;
-  const last = 2 ** Math.min(32, passes * DIGIT_BITS) - 1;
+  // Whole numbers are their own keys, from the smallest one on. For others, the first and the last key are for infinite and missing ones.
+  const range = max - min;
+  const isWhole = range < 2 ** 32 &&
+    (exact !== null ? Math.max(max, -min) <= 2 ** 53 : !(values instanceof Float32Array || values instanceof Float64Array) && finiteCount === count);
+  const passes = isWhole ? Math.max(1, Math.ceil(Math.log2(range + 1) / DIGIT_BITS)) : 3;
+  const last = isWhole ? range : 2 ** 32 - 1;
   // Keeps the distance between the largest and between the smallest numbers there are within the range of a number.
-  const unit = max - min === Infinity ? 0.25 : max - min < 1e-290 ? 2 ** 300 : 1;
-  const scale = isExact || !(max > min) ? 1 : (last - 4) / (max * unit - min * unit);
-  let [keys, nextKeys, order, nextOrder] = Array.from({ length: 4 }, () => createSharedArray(Uint32Array, count, values.length)) as [Uint32Array, Uint32Array, Uint32Array, Uint32Array];
+  const unit = range === Infinity ? 0.25 : range < 1e-290 ? 2 ** 300 : 1;
+  const scale = max > min ? (last - 4) / (max * unit - min * unit) : 1;
+  const createKeys = () => createSharedArray<Uint16Array | Uint32Array>(isWhole && range < 2 ** 16 ? Uint16Array : Uint32Array, count, values.length);
+  const createOrder = () => createSharedArray(Uint32Array, count, values.length);
   const places = createSharedArray(Uint32Array, chunkCount * DIGITS, values.length);
-  if (!(yield* runOnWorkers({ ...column, isFull, keys, last, low: min * unit, places, phase: 'keys', scale, unit }, chunkCount))) return undefined;
+  let keys = createKeys();
+  if (!(yield* runOnWorkers({ ...column, isWhole, keys, last, low: min * unit, places, phase: 'keys', scale, unit }, chunkCount))) return undefined;
+  let spareKeys: typeof keys | null = null;
+  let order!: Uint32Array;
+  let spareOrder: Uint32Array | null = null;
   for (let pass = 0; pass < passes; pass += 1) {
     const shift = pass * DIGIT_BITS;
     if (pass > 0 && !(yield* runOnWorkers({ chunkRows: CHUNK_ROWS, count, keys, phase: 'count', places, shift }, chunkCount))) return undefined;
@@ -94,13 +99,17 @@ function* sortNumbers(
       isSame ||= place - first === count;
     }
     if (isSame && pass > 0) continue;
+    // After the last pass, only equal keys of other numbers need another look.
+    const nextKeys: typeof keys | null = isWhole && pass === passes - 1 ? null : spareKeys ?? createKeys();
+    const nextOrder: Uint32Array = spareOrder ?? createOrder();
     if (!(yield* runOnWorkers({
       chunkRows: CHUNK_ROWS, count, keys, nextKeys, nextOrder, order: pass === 0 ? rows : order, phase: 'move', places, shift,
     }, chunkCount))) return undefined;
-    [keys, nextKeys, order, nextOrder] = [nextKeys, keys, nextOrder, order];
+    [spareOrder, order] = [pass === 0 ? null : order, nextOrder];
+    if (nextKeys !== null) [spareKeys, keys] = [keys, nextKeys];
     yield;
   }
-  if (isExact || isFull) return order;
+  if (isWhole) return order;
 
   // Numbers that share a key are next to each other now. The workers sort the short runs of them, and list the others.
   const runs = createSharedArray(Uint32Array, 1 + 2 * Math.ceil(count / MIN_RUN), values.length);
