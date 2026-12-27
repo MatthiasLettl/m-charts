@@ -16,8 +16,8 @@ export const FULL_WEIGHT = 255;
 /** Kernels read this many cells at once. */
 const LANES = 16;
 
-/** Points that can wait for `coverPoints`. */
-export const MAX_STAGED = 4096;
+/** Points that can wait for `coverPoints`. Many points of a wide line would take several milliseconds at once. */
+export const MAX_STAGED = 512;
 /** The code of a row without neighbors, in place of the one of a dash pattern. */
 export const DOT_CODE = 4;
 

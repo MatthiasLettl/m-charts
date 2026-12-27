@@ -15,6 +15,8 @@ const STREAM_PREVIEW_MS = 150;
 const STREAM_PREVIEW_SHARE = 0.1;
 /** Share of a frame for preparing lines, so that gestures, streams and the page stay smooth. */
 const MOVING_BUDGET = 0.6;
+/** Looks and filters can change many times in a row, and the page has its own work each time. */
+const CHANGED_BUDGET_MS = 10;
 /** Nobody sees a frame less when nothing moves. */
 const RESTING_BUDGET_MS = 14;
 /** A GPU that takes longer for a frame of a gesture gets fewer of the lines behind the others. */
@@ -272,7 +274,8 @@ export abstract class LineRenderer implements XyRendererLike {
       if (!this.hasSize) return;
       const startedAt = performance.now();
       const isMoving = this.isGesture || startedAt - this.appendedAt < 2 * STREAM_PREVIEW_MS;
-      const deadline = startedAt + (this.lastFrame === null ? FIRST_BUDGET_MS : isMoving ? MOVING_BUDGET * this.frameMs : RESTING_BUDGET_MS);
+      const deadline = startedAt + (this.lastFrame === null ? FIRST_BUDGET_MS : isMoving ? MOVING_BUDGET * this.frameMs
+        : this.needsDraw ? CHANGED_BUDGET_MS : RESTING_BUDGET_MS);
       const isGpuBehind = this.isGpuBehind();
       this.setDrawShare(frameAt, isGpuBehind);
       const { steps } = this;

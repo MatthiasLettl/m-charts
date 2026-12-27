@@ -1,3 +1,4 @@
+import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { DOT_CODE, MAX_STAGED, type LineCover } from './lineCover.js';
 import { NO_POSITION, type LineLevels } from './lineLevels.js';
 import type { LineColor, LineDash } from './types.js';
@@ -80,6 +81,10 @@ export interface LineRowStyle {
   readRows?(rows: Uint32Array, colors: Uint32Array, widths: Float32Array): void;
 }
 
+/** Pixel columns and rows that are added in a fraction of a millisecond. */
+const STEP_COLUMNS = 128;
+const STEP_ROWS = 512;
+
 /** Points whose styles are read at once. */
 const PENDING_POINTS = 4096;
 const pendingPositions = new Uint32Array(PENDING_POINTS);
@@ -110,6 +115,7 @@ const MIN_DASH_WIDTH_PX = 2;
 
 /** Growing list of points that is uploaded as it is. */
 export class LinePoints {
+  /** Without the points of a line that is not finished. */
   count = 0;
   floats = new Float32Array(0);
   /** Whether a line has a dash pattern, which takes a larger shader. */
@@ -151,6 +157,7 @@ export class LinePoints {
   /** Points that wait for the cover. */
   private stagedCount = 0;
   private styleWord = 0;
+  private writtenCount = 0;
   private x = 0;
   private y = 0;
 
@@ -160,7 +167,7 @@ export class LinePoints {
   ) {}
 
   reset(): void {
-    this.count = 0;
+    this.count = this.writtenCount = 0;
     this.hasDashes = false;
     this.isOpaque = true;
     this.maxWidthPx = 0;
@@ -207,6 +214,12 @@ export class LinePoints {
 
   /** Adds the visible part of one line. */
   addLine(run: LineRun): void {
+    runNow(this.addRun(run));
+    this.finishLine();
+  }
+
+  /** Adds some rows of a line, which shows them after `finishLine`. Other lists may get points during the pauses. */
+  *addRun(run: LineRun): RowWork<void> {
     const { columnCount, columnStarts, connectGaps, end, levels, seriesEnd, seriesStart, start } = run;
     this.run = run;
     this.area = run.area;
@@ -220,9 +233,16 @@ export class LinePoints {
     if (columnStarts === null) {
       for (let position = start; position < end; position += 1) {
         if (levels.isActive(position)) this.visit(position, false);
+        if ((position - start) % STEP_ROWS !== STEP_ROWS - 1) continue;
+        this.addPending();
+        yield;
       }
     } else {
       for (let column = 0; column < columnCount; column += 1) {
+        if (column % STEP_COLUMNS === STEP_COLUMNS - 1) {
+          this.addPending();
+          yield;
+        }
         const from = columnStarts[column]!;
         const to = columnStarts[column + 1]!;
         if (from === to) continue;
@@ -244,7 +264,8 @@ export class LinePoints {
   finishLine(): void {
     if (this.stagedCount > 0) this.addShown();
     this.stagedCount = 0;
-    this.cover!.finishLine();
+    this.cover?.finishLine();
+    this.count = this.writtenCount;
   }
 
   /** Points that `addDots` will add. */
@@ -270,6 +291,7 @@ export class LinePoints {
   addMark(x: number, y: number, x2: number, y2: number, color: number, style: number): void {
     this.write(x, y, color, style, 0);
     this.write(x2, y2, color, 0, 0);
+    this.count = this.writtenCount;
   }
 
   /**
@@ -297,7 +319,7 @@ export class LinePoints {
     const { parts, run: { levels } } = this;
     let count = 0;
     for (let start = levels.first(from, to); start !== NO_POSITION;) {
-      if (count === MAX_PARTS || this.count >= MAX_POINTS) {
+      if (count === MAX_PARTS || this.writtenCount >= MAX_POINTS) {
         parts[0] = from;
         parts[1] = to;
         return 1;
@@ -457,9 +479,9 @@ export class LinePoints {
     const cover = this.cover!;
     cover.coverPoints(this.stagedCount);
     const { lists: { dots, found }, dotCount, foundCount } = cover;
-    const at = this.count * LINE_POINT_WORDS;
-    this.count += foundCount;
-    while (this.count * LINE_POINT_WORDS > this.floats.length) this.grow();
+    const at = this.writtenCount * LINE_POINT_WORDS;
+    this.writtenCount += foundCount;
+    while (this.writtenCount * LINE_POINT_WORDS > this.floats.length) this.grow();
     this.floats.set(found.subarray(0, foundCount * LINE_POINT_WORDS), at);
     const words = new Uint32Array(dots.buffer, dots.byteOffset, dots.length);
     for (let dot = 0; dot < dotCount * 4; dot += 4) this.dots.push(dots[dot]!, dots[dot + 1]!, words[dot + 2]!, words[dot + 3]!);
@@ -507,7 +529,7 @@ export class LinePoints {
   }
 
   private write(x: number, y: number, color: number, style: number, distance: number): void {
-    const at = this.count * LINE_POINT_WORDS;
+    const at = this.writtenCount * LINE_POINT_WORDS;
     if (at + LINE_POINT_WORDS > this.floats.length) this.grow();
     const { floats, words } = this;
     floats[at] = x;
@@ -517,7 +539,7 @@ export class LinePoints {
     if (color >>> 24 !== 255) this.isOpaque = false;
     // Close to the start of the pattern, since the GPU has few digits.
     floats[at + 4] = this.period === 0 ? 0 : distance % this.period;
-    this.count += 1;
+    this.writtenCount += 1;
   }
 
   private grow(): void {

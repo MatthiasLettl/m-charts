@@ -441,4 +441,50 @@ for (const isFollowing of [false, true]) {
   }
 }
 
+// A few long lines take several frames, too. Until then nobody sees half of one, and no subplot waits for the others.
+for (const looks of ['same', 'own'] as const) {
+  const count = 200_000;
+  const createY = (gap: number) => Float32Array.from({ length: count }, (_, row) => row % 5_000 < gap ? Number.NaN : noise());
+  const columns: LineColumns = {
+    ids: [], x: Float64Array.from({ length: count }, (_, row) => row / count * 10), y: { a: createY(0), b: createY(40) },
+    ...(looks === 'own' && { color: Uint32Array.from({ length: count }, (_, row) => (row * 7_919 << 8 | 160) >>> 0), width: Float32Array.from({ length: count }, (_, row) => 1 + row % 5) }),
+  };
+  const spec = resolveLineSpec({ plots: ['p', 'q', 'r'].map((id) => ({ id, label: id, lines: [{ yKey: 'a' }, { yKey: 'b' }] })), xLabel: 'X' });
+  const getViewport = (step: number) => ({ x: range(4 - step / 80, 2 + step / 40), yByPlot: { p: range(0, 10), q: range(2, 6), r: range(-1, 12) } });
+  const options = { columns, navigatorCssPx: 0, spec, viewport: getViewport(0) };
+  const scene = new LineScene(options);
+  scene.resize(2_400, heightPx, 2_400);
+  scene.getFrame();
+  const shown = new Map<number, Set<LineDraw['points']>>();
+  let coarseCount = 0;
+  const check = () => {
+    const { draws } = scene.getFrame(performance.now(), true);
+    if (scene.isCoarse) coarseCount += 1;
+    for (const { count: drawn, first, kind, points, scissor } of draws) {
+      if (kind !== 'line') continue;
+      assert.equal(points.words[(first + drawn) * 5 - 2], 0, 'The last line has an end.');
+      shown.set(scissor.y, (shown.get(scissor.y) ?? new Set()).add(points));
+    }
+  };
+  for (let step = 1; step <= 240; step += 1) {
+    scene.update({ viewport: getViewport(step) });
+    check();
+  }
+  assert.equal(shown.size, 3);
+  for (const lists of shown.values()) assert.ok(lists.size > 2, `${lists.size} pictures of a subplot`);
+  assert.equal(coarseCount, 240);
+  // Every point is the same as without pauses.
+  const other = new LineScene(options);
+  other.resize(2_400, heightPx, 2_400);
+  other.getFrame();
+  for (const own of [scene, other]) own.update({ viewport: { ...getViewport(0), x: range(4, 2) } });
+  for (let frame = 0; frame === 0 || scene.isCoarse; frame += 1) {
+    assert.ok(frame < 1_000);
+    check();
+  }
+  const [inSteps, atOnce] = [scene, other].map((own) => Buffer.concat(own.getFrame().draws.filter(({ kind }) => kind === 'line')
+    .map(({ count: drawn, first, points }) => Buffer.from(points.words.slice(first * 5, (first + drawn) * 5).buffer))));
+  assert.ok(inSteps!.length > 1_000 && inSteps!.equals(atOnce!), `Long lines with ${looks} looks are the same in steps.`);
+}
+
 console.log('line picture tests passed');

@@ -34,7 +34,9 @@ export const DEFAULT_LINE_THEME: Required<LineTheme> = {
 };
 
 /** So few points are prepared for every frame. Others stay on the GPU while the view moves. */
-const MAX_FRAME_POINTS = 16_000;
+const MAX_FRAME_POINTS = 4000;
+/** At least for the first frame of a picture without an older one. Missing lines would be worse than one long frame. */
+const FIRST_PICTURE_MS = 30;
 /** Prepared beside the view, as a share of its width, so that a pan finds it. */
 const MARGIN_X = 0.3;
 const SELECTION_HALO_CSS_PX = 2;
@@ -107,6 +109,8 @@ interface LineEntryGroup {
 
 /** Pictures of one part of a subplot. */
 interface LinePictures {
+  /** Whether the last one took more than a frame. */
+  isLate: boolean;
   /** Whether the next one had to start again since the last one was ready. */
   isRestarted: boolean;
   /** The next one, which is not ready. */
@@ -581,6 +585,7 @@ export class LineScene {
 
   private buildFrame(deadline: number, isMoving: boolean): void {
     const { points } = this;
+    const startedAt = performance.now();
     const theme = { ...DEFAULT_LINE_THEME, ...this.options.theme };
     const areas = this.getAreas();
     const draws: LineDraw[] = [];
@@ -606,6 +611,7 @@ export class LineScene {
       parts = ['lines'];
     } else this.outdatedSince = null;
     points.reset();
+    let pictureCount = areas.filter(({ area }) => area !== null).length * parts.length;
     for (const { area, id } of areas) {
       if (area === null) continue;
       const scissor = { height: area.bottom - area.top, width: area.right - area.left, x: area.left, y: area.top };
@@ -619,7 +625,11 @@ export class LineScene {
         const baselinePx = getBaseline(area, this.options.areaBaseline ?? 0);
         if (isPrepared) {
           const pictures = this.getPictures(part, id);
-          if (!this.preparePicture(part, id, pictures, area, deadline, isMoving)) this.isIncomplete = true;
+          // Every subplot gets its share of the time, or the last ones would stand still.
+          const now = performance.now();
+          const end = pictures.shown === null && pictures.next === null && part === 'lines' ? Math.max(deadline, startedAt + FIRST_PICTURE_MS) : deadline;
+          if (!this.preparePicture(part, id, pictures, area, now + (end - now) / pictureCount, isMoving)) this.isIncomplete = true;
+          pictureCount -= 1;
           draws.push(...this.getPictureDraws(pictures, area, baselinePx));
           continue;
         }
@@ -632,7 +642,9 @@ export class LineScene {
       points.addDots();
       add(firstDot, points.count, 'mark');
       views.push({
-        area, background: [mixBackground(red, 0), mixBackground(green, 1), mixBackground(blue, 2)], contents: parts.map((part) => this.getContent(part, id)), id,
+        area, background: [mixBackground(red, 0), mixBackground(green, 1), mixBackground(blue, 2)], id,
+        // The selected rows may not be found yet.
+        contents: parts.flatMap((part) => this.contents.get(`${part}:${id}`) ?? []),
       });
     }
     this.hoverDirty = true;
@@ -714,7 +726,7 @@ export class LineScene {
   private getPictures(part: LinePart, plotId: string): LinePictures {
     const key = `${part}:${plotId}`;
     let pictures = this.pictures.get(key);
-    if (pictures === undefined) this.pictures.set(key, pictures = { isRestarted: false, next: null, shown: null, wide: null });
+    if (pictures === undefined) this.pictures.set(key, pictures = { isLate: false, isRestarted: false, next: null, shown: null, wide: null });
     return pictures;
   }
 
@@ -744,10 +756,24 @@ export class LineScene {
         pictures.next = null;
         pictures.isRestarted = true;
       }
-      pictures.next ??= new LinePicture(content, area, this.getDashLooks(content, area));
-      if (!pictures.next.prepare(area, 0, deadline)) return false;
+      const isNew = pictures.next === null;
+      const next = pictures.next ??= new LinePicture(content, area, this.getDashLooks(content, area));
+      // Following a view that gets wider and wider could take forever, so a picture only covers the one that it was made for.
+      const isReady = isMoving && !isNew ? next.prepare(next.area, 0, deadline) : next.prepare(area, isMoving ? this.getRoom(pictures, area) : 0, deadline);
+      if (!isReady) {
+        pictures.isLate = true;
+        return false;
+      }
+      pictures.isLate = !isNew;
       this.showNext(pictures);
     }
+  }
+
+  /** What a view that gets wider shows at its edges while the next picture is on its way, unless an older one reaches further. */
+  private getRoom({ isLate, shown, wide }: LinePictures, { left, right, xScale }: LineArea): number {
+    const roomPx = MARGIN_X * (right - left);
+    const isWide = [shown, wide].some((picture) => picture !== null && picture.getWidth() * xScale > right - left + 2 * roomPx);
+    return isLate && !isWide ? roomPx : 0;
   }
 
   /** Pictures from before the last rows only have to prepare the part with these rows. */
