@@ -40,6 +40,8 @@ let isMeasuring = false;
 let action: Step | null = null;
 let move: Step | null = null;
 let isAwaitingFrame = false;
+/** When the page could last react. */
+let lastFree = 0;
 
 function readIsOn(): boolean {
   try {
@@ -74,7 +76,7 @@ export function noteDrawing(drawing: Drawing, chart?: string) {
   // The screen shows the picture with the next frame.
   requestAnimationFrame((at) => {
     isAwaitingFrame = false;
-    numbers = { ...numbers, blockedMs: step.blockedMs, stepMs: Math.max(0, at - step.at) };
+    numbers = { ...numbers, blockedMs: Math.max(step.blockedMs, performance.now() - lastFree), stepMs: Math.max(0, at - step.at) };
   });
 }
 
@@ -91,12 +93,12 @@ export function startLiveNumbers(): () => void {
   }
   // A page that can react answers this chain every few milliseconds.
   const { port1, port2 } = new MessageChannel();
-  let last = performance.now();
+  lastFree = performance.now();
   let timer = 0;
   port1.onmessage = () => {
     const now = performance.now();
-    for (const step of [action, move]) if (step !== null) step.blockedMs = Math.max(step.blockedMs, now - last);
-    last = now;
+    for (const step of [action, move]) if (step !== null) step.blockedMs = Math.max(step.blockedMs, now - lastFree);
+    lastFree = now;
     timer = window.setTimeout(() => port2.postMessage(null));
   };
   port2.postMessage(null);
