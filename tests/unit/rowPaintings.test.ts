@@ -90,8 +90,11 @@ assert.ok(numbers.every((value, row) => value === (shape!.assigned[row] === 0 ? 
 const ownShapes = Uint8Array.from(list(() => random() * 5));
 const columns = { ids: list(String), shape: ownShapes, x: a, xKey: 'a', y: { b } };
 const view = createXyClientDataView({ columns, fields: { kind: dataset.fields.kind! }, state: { styles: shapeRules } });
+const painted = view.evaluate().styles.shape!;
+const own = { assigned: painted.assigned, values: painted.values };
+const fail = { get: () => assert.fail('A chart that paints rows needs no styles of all rows.') };
+Object.defineProperties(painted, { assigned: fail, values: fail });
 const shapes = evaluateXyClientView({ view }, columns).renderColumns.shape!;
-const own = view.evaluate().styles.shape!;
 assert.ok(shapes instanceof Uint8Array && shapes.every((value, row) => value === (own.assigned[row] === 0 ? ownShapes[row] : own.values[row])));
 
 // Forms are the same as the ones of the packer for single marks.

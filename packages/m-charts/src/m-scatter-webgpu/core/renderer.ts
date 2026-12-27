@@ -84,7 +84,7 @@ import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
 import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { ScatterPointStyles } from './pointStyles.js';
-import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
+import { getStylePainting, hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import type {
   FastScatterWebgpuAggregationBackend,
   FastScatterWebgpuDiagnostics,
@@ -3931,16 +3931,14 @@ function validatePointColumns(columns: FastScatterPointColumns, spec: FastScatte
       throw new Error(`Fast scatter y column "${plot.yKey}" must contain ${pointCount} values.`);
     }
   }
-  if (columns.color instanceof Uint8Array && columns.color.length !== pointCount * 4) {
-    throw new Error('Fast scatter rgba8 color columns must contain four bytes per point.');
-  }
-  for (const [name, values] of [
-    ['opacity', columns.opacity],
-    ['rotation', columns.rotation],
-    ['shape', columns.shape],
-    ['size', columns.size],
-    ['sourceIndex', columns.sourceIndex],
-  ] as const) {
+  for (const name of ['color', 'opacity', 'rotation', 'shape', 'size', 'sourceIndex'] as const) {
+    // A view writes its styles for all rows as soon as something reads them.
+    if (name !== 'sourceIndex' && getStylePainting(columns, name) !== undefined) continue;
+    const values = columns[name];
+    if (name === 'color') {
+      if (!(values instanceof Uint8Array) || values.length === pointCount * 4) continue;
+      throw new Error('Fast scatter rgba8 color columns must contain four bytes per point.');
+    }
     if (values !== undefined && values.length !== pointCount) {
       throw new Error(`Fast scatter ${name} column must contain ${pointCount} values.`);
     }

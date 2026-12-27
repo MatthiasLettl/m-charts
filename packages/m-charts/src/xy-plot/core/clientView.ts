@@ -365,8 +365,7 @@ function createShapePainting(source: Uint8Array | undefined, computed: ClientCom
 }
 
 function mergeShapeChannel(
-  source: Uint8Array | undefined, { assigned, values }: ClientComputedStyleChannel<Uint8Array>, count: number, painting: RowPainting | undefined,
-  first: Uint8Array | undefined,
+  source: Uint8Array | undefined, computed: ClientComputedStyleChannel<Uint8Array>, count: number, painting: RowPainting | undefined, first: Uint8Array | undefined,
 ): Uint8Array {
   const from = getFirstRow(first);
   const painted = writePainting(painting, count, from);
@@ -378,6 +377,7 @@ function mergeShapeChannel(
   }
   if (source !== undefined) output.set(source.subarray(from, count), from);
   else if (first !== undefined) output.fill(0, from);
+  const { assigned, values } = computed;
   for (let index = from; index < count; index += 1) {
     if (assigned[index] !== 0) output[index] = values[index] ?? 0;
   }
