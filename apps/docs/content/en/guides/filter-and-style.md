@@ -174,7 +174,8 @@ create the view, and it rejects rules for other data.
 
 ## Without blocking the page
 
-A change takes a moment with millions of rows. A worker keeps the page responsive:
+Most changes take a few milliseconds, also with millions of rows, so you rarely need this. If many rules for
+many rows take longer, a worker keeps the page responsive:
 
 ```ts worker
 import { createClientDataViewWorkerEvaluator, createScatterClientDataView } from '@matthiaslettl/m-charts';

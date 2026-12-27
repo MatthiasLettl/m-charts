@@ -37,11 +37,6 @@ export interface FastScatterAggregateAxisRange {
   readonly min: number;
 }
 
-export interface FastScatterBubbleAggregateAxisBounds {
-  readonly x: FastScatterAggregateAxisRange;
-  readonly y: FastScatterAggregateAxisRange;
-}
-
 export interface FastScatterHeatmapCellAxisBounds {
   readonly cellIndex: number;
   readonly x: FastScatterAggregateAxisRange;
@@ -333,35 +328,6 @@ export function getFirstBubbleSourceIndices(
   return aggregation.sourceIndices.subarray(
     offset, offset + Math.min(limit, aggregation.membershipCounts[aggregateIndex] ?? 0),
   );
-}
-
-export function getFastScatterBubbleAggregateAxisBounds(
-  aggregation: FastScatterBubbleSubplotAggregation,
-  aggregateIndex: number,
-): FastScatterBubbleAggregateAxisBounds | null {
-  if (aggregateIndex < 0 || aggregateIndex >= aggregation.aggregateCount) {
-    return null;
-  }
-
-  const centerX = aggregation.centerX[aggregateIndex];
-  const centerY = aggregation.centerY[aggregateIndex];
-
-  if (!Number.isFinite(centerX) || !Number.isFinite(centerY)) {
-    return null;
-  }
-
-  return {
-    x: {
-      center: centerX,
-      max: centerX,
-      min: centerX,
-    },
-    y: {
-      center: centerY,
-      max: centerY,
-      min: centerY,
-    },
-  };
 }
 
 export function getFastScatterHeatmapCellAxisBounds(

@@ -174,18 +174,25 @@ function mergeGroups({ control, job, lists, parts }) {
   let size = 0;
   for (let list = Atomics.add(control, 0, 1); list < lists.length; list = Atomics.add(control, 0, 1)) {
     doneCount += 1;
-    const found = lists[list].flatMap((cell) => parts.map(({ bounds, cellCount, groups }) => groups.subarray(bounds[cell], bounds[cell + cellCount])));
+    let known = new Uint8Array(0);
+    const found = lists[list].flatMap((cell) => parts.map(({ bounds, cellCount, groups, isMerged }) => {
+      const part = groups.subarray(bounds[cell], bounds[cell + cellCount]);
+      if (isMerged && part.length > known.length) known = part;
+      return part;
+    }));
     const length = found.reduce((sum, { length }) => sum + length, 0);
-    const count = length / ${GROUP_BYTES};
-    if (count === 0) continue;
-    const bits = 33 - Math.clz32(count);
-    const own = reserve(base + length * 2 + 4 * 2 ** bits);
-    let at = base;
-    for (const groups of found) {
-      own.set(groups, at);
-      at += groups.length;
+    if (length === 0) continue;
+    const added = length - known.length;
+    const bits = 33 - Math.clz32(added / ${GROUP_BYTES});
+    const own = reserve(base + length + added + 4 * 2 ** bits);
+    own.set(known, base);
+    let at = base + known.length;
+    for (const part of found) {
+      if (part === known) continue;
+      own.set(part, at);
+      at += part.length;
     }
-    const end = base + exports.merge_groups(base, count, at, at + length, bits) * ${GROUP_BYTES};
+    const end = base + exports.merge_groups(base, known.length / ${GROUP_BYTES}, length / ${GROUP_BYTES}, at, at + added, bits) * ${GROUP_BYTES};
     merged.push(own.slice(base, end));
     starts[lists[list][0]] = size / ${GROUP_BYTES};
     size += end - base;
@@ -197,7 +204,7 @@ function mergeGroups({ control, job, lists, parts }) {
     all.set(groups, at);
     at += groups.length;
   }
-  postMessage({ doneCount, groups: [pack(all, starts, ends)], job });
+  postMessage({ doneCount, groups: [{ ...pack(all, starts, ends), isMerged: true }], job });
 }
 function pack(bytes, starts, ends) {
   const cellCount = ends.length;

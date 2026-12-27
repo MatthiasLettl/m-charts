@@ -27,8 +27,7 @@ const batch = {
 };
 ```
 
-Collect values for a moment instead of sending each on its own. Five batches per second
-look smooth and leave time for everything else.
+Batches can have any size. The chart puts together what arrives between two pictures.
 
 ## 2. The chart
 

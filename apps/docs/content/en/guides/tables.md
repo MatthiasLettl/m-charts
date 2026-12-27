@@ -1,11 +1,11 @@
 ---
 title: Tables
-description: Scroll, sort, select and zoom up to 25 million rows, with the gestures and links of the charts.
+description: Scroll, sort, select and zoom hundreds of millions of rows, with the gestures and links of the charts.
 ---
 
 `createTablePlot` shows rows and columns with the values of the other charts. It has
-their data format, gestures, commands and events, and stays fluid with 25 million
-rows. Zoom out until all rows fit, and the text turns into bars and colors.
+their data format, gestures, commands and events, and stays fluid with hundreds of
+millions of rows. Zoom out until all rows fit, and the text turns into bars and colors.
 
 ::example{name="table"}
 
@@ -364,7 +364,8 @@ and has larger targets for fingers.
 - After a sort, the table looks at a sample of the rows to estimate which values are in view, and
   finds their rows in one pass. The idea comes from
   [Floyd and Rivest](https://doi.org/10.1145/360680.360691) (1975). The order of all rows follows in the
-  background, with a radix sort in steps of 8 ms.
+  background, with a radix sort. Above about 500 million rows, a list of all rows would not fit into the memory
+  of a browser, so the table goes on looking for the rows in view.
 - A selection is one bit per row. It only becomes a list when you read `sourceIndices`.
 - The overview reads prepared summaries of 128 rows each, for every column. They
   are made in the background once you zoom out, in at most 5 ms per frame.

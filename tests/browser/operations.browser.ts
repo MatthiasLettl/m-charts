@@ -1,7 +1,7 @@
 import {
   createHistogramClientDataView, createHistogramPlot, createLineClientDataView, createLinePlot, createMapClientDataView, createMapPlot,
   createParallelClientDataView, createParallelPlot, createParallelPlotBuffers, createPlotLink, createScatterClientDataView, createScatterPlot, createSharedGpu, createTableClientDataView,
-  createTablePlot, type ResolvedPlotRenderer,
+  createTablePlot, type ClientDataViewState, type ResolvedPlotRenderer,
 } from '@matthiaslettl/m-charts';
 import { createHost, createIds, frame } from './dataCore.browser';
 
@@ -40,6 +40,43 @@ function toPositions({ x, y }: { x: Float32Array; y: Float32Array }): void {
     y[row] = 35 + 25 * y[row]!;
   }
 }
+
+/** An angle and a kind for each row, besides the columns of the chart. */
+function createLooks(rowCount: number, isShared: boolean) {
+  const create = (bytes: number) => (isShared ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes)) as ArrayBuffer;
+  const angle = new Float32Array(create(rowCount * 4));
+  const kind = new Uint8Array(create(rowCount));
+  for (let row = 0; row < rowCount; row += 1) {
+    const random = Math.imul(row ^ (row >>> 15), 0x2c1b_3c6d) >>> 0;
+    angle[row] = random / 2 ** 32 * 360;
+    kind[row] = random & 7;
+  }
+  return { angle: { kind: 'numeric' as const, values: angle }, kind: { kind: 'categorical' as const, values: kind } };
+}
+
+const field = (name: string) => ({ field: name, op: 'field' as const });
+const literal = (value: number) => ({ op: 'literal' as const, value });
+const byKind = <Value extends number | string>(values: readonly Value[]) => ({ field: 'kind', op: 'categorical' as const, values: Object.fromEntries(values.map((value, kind) => [kind, value])) });
+
+/** Three filters, two formulas, and a color, size, shape, opacity and direction of its own for every row. */
+const STYLED: Pick<ClientDataViewState, 'filters' | 'styles' | 'transformations'> = {
+  filters: [
+    { id: 'angle', predicate: { field: 'angle', max: 340, min: 10, op: 'between' } },
+    { id: 'kinds', predicate: { field: 'kind', op: 'in', values: [0, 1, 2, 3, 5, 6] } },
+    { id: 'formula', predicate: { comparison: 'gt', left: { left: field('z'), op: 'add', right: field('turn') }, op: 'compare', right: literal(0.3) }, stage: 'transformed' },
+  ],
+  styles: [
+    { channels: {
+      color: { domain: [0.1, 1.2], field: 'radius', op: 'continuous', range: ['#3b82f6', '#e11d48'] }, opacity: { domain: [0, 1], field: 'z', op: 'continuous', range: [0.3, 1] },
+      rotation: { domain: [0, 360], field: 'angle', op: 'continuous', range: [0, 2 * Math.PI] }, shape: byKind([0, 1, 2, 3, 4, 0, 1, 2]), size: { domain: [0, 1], field: 'turn', op: 'continuous', range: [2, 9] },
+    }, id: 'all' },
+    { channels: { color: byKind(['#16a34a', '#f59e0b', '#7c3aed', '#0ea5e9', '#dc2626', '#111827', '#db2777', '#65a30d']) }, id: 'kind', when: { field: 'angle', max: 90, min: 0, op: 'between' } },
+  ],
+  transformations: [
+    { factor: 1 / 360, id: 'turn', input: 'angle', offset: 0, op: 'affine', output: 'turn' },
+    { expression: { input: { left: { left: field('turn'), op: 'multiply', right: field('turn') }, op: 'add', right: { left: field('z'), op: 'multiply', right: field('z') } }, op: 'sqrt' }, id: 'radius', op: 'calculate', output: 'radius' },
+  ],
+};
 
 const TRACKS = 1000;
 
@@ -157,8 +194,10 @@ async function drag(move: (step: number) => void, follower?: { on(event: 'change
 
 /** Every step of working with one chart, or with three linked ones. */
 export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: OperationsMode = 'points', isShared = false,
-  linkOptions: Partial<Parameters<typeof createPlotLink>[0]> = {}) {
+  linkOptions: Partial<Parameters<typeof createPlotLink>[0]> = {}, isStyled = false) {
   const { x, y, z } = createOperationColumns(rowCount, isShared);
+  const looks = isStyled ? createLooks(rowCount, isShared) : undefined;
+  const state = isStyled ? STYLED : undefined;
   const ids = createIds(rowCount);
   const pictures = { first: 0, isCoarse: false, last: 0 };
   const onMetrics = () => {
@@ -199,7 +238,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
 
   const createScatter = async () => {
     const columns = { ids, x, y: { y } };
-    const view = createScatterClientDataView({ columns, fields: { z: { kind: 'numeric', values: z } } });
+    const view = createScatterClientDataView({ columns, fields: { ...looks, z: { kind: 'numeric', values: z } }, state });
     const plot = await createScatterPlot(createHost(...size), {
       axisMode: 'xy', clientView: { view }, columns, mode: 'select', onMetrics, renderer, sharedGpu, visualizationMode: mode as 'points',
       spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' }, viewport: { x: unit, yByPlot: { y: unit } },
@@ -210,7 +249,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
   const createHistogram = async () => {
     const parameters = [{ domain: unit, key: 'z', kind: 'numeric' as const, label: 'Z' }];
     const columns = { ids, parameters, valuesByParameter: { z } };
-    const view = createHistogramClientDataView({ columns, fields: { x: { kind: 'numeric', values: x } } });
+    const view = createHistogramClientDataView({ columns, fields: { ...looks, x: { kind: 'numeric', values: x } }, state });
     const plot = await createHistogramPlot(createHost(...size), {
       clientView: { view }, columns, onMetrics, renderer, sharedGpu,
       spec: { mode: 'histogram', parameters, subplots: [{ id: 'z', label: 'Z', parameterKey: 'z' }] },
@@ -222,7 +261,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     const axisOrder = ['x', 'y', 'z', ...Array.from({ length: axisCount - 3 }, (_, axis) => `axis ${axis}`)];
     const valuesByAxis = Object.fromEntries(axisOrder.map((axis, index) => [axis, index < 3 ? [x, y, z][index]! : [x, y, z][index % 3]!.slice().reverse()]));
     const buffers = createParallelPlotBuffers({ axisOrder, ids, valuesByAxis });
-    const view = createParallelClientDataView({ buffers });
+    const view = createParallelClientDataView({ buffers, fields: looks, state });
     const plot = await createParallelPlot(createHost(...size), { buffers, clientView: { view }, onMetrics, renderer, sharedGpu });
     plots.push(plot);
     return { plot, view };
@@ -288,7 +327,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       const series = mode === 'tracks' ? toTracks({ x, y, z }) : undefined;
       if (series === undefined) toPositions({ x, y });
       const columns = { ids, series, x, y: { y } };
-      const view = createMapClientDataView({ columns, fields: { z: { kind: 'numeric', values: z } } });
+      const view = createMapClientDataView({ columns, fields: { ...looks, z: { kind: 'numeric', values: z } }, state });
       const whole = { center: { x: 10, y: 48.5 }, zoom: 3.6 };
       let plot!: Awaited<ReturnType<typeof createMapPlot>>;
       await run('start', async () => {
@@ -315,7 +354,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     } else if (chart === 'line') {
       const { series, times } = createTimes(rowCount, mode, isShared);
       const columns = { ids, series, x: times, y: { y } };
-      const view = createLineClientDataView({ columns, fields: { z: { kind: 'numeric', values: z } } });
+      const view = createLineClientDataView({ columns, fields: { ...looks, z: { kind: 'numeric', values: z } }, state });
       let plot!: Awaited<ReturnType<typeof createLinePlot>>;
       await run('start', async () => {
         plot = await createLinePlot(createHost(...size), {
@@ -340,8 +379,8 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('unfilter', () => view.removeFilter('z'));
       await run('color', () => view.addStyle(rule));
     } else if (chart === 'table') {
-      const columns = { values: { x, y, z } };
-      const view = createTableClientDataView({ columns });
+      const columns = { values: { ...(looks && { angle: looks.angle.values, kind: looks.kind.values }), x, y, z } };
+      const view = createTableClientDataView({ columns, state });
       let plot!: Awaited<ReturnType<typeof createTablePlot>>;
       await run('start', async () => {
         plot = await createTablePlot(createHost(...size), { clientView: { view }, columns, onMetrics });

@@ -61,6 +61,8 @@ export interface StackPixels {
   /** Colors in the visible part of the bar. */
   readonly segmentCount: number;
   readonly separatorCount: number;
+  /** Lines at the side of the bar. The others go over its whole width. */
+  readonly sideLineCount: number;
 }
 
 const known = new WeakMap<BinStack, StackPixels>();
@@ -69,10 +71,11 @@ const known = new WeakMap<BinStack, StackPixels>();
  * The rectangles of a bar with more colors than pixels. A pixel shows the color
  * in its middle, so all others are left out. The picture is the same as with
  * all of them, and it stays the same when the pointer or a selection moves.
+ * The rectangles are only valid until the bar is drawn again.
  */
 export function drawStackPixels(stack: BinStack, place: BarPlace): StackPixels {
   const last = known.get(stack);
-  if (last !== undefined && isSamePlace(last.place, place)) return last;
+  if (last !== undefined && isSameHeight(last.place, place)) return moveBar(stack, last, place);
   const { bottom, pixelRatio, plotBottom, plotTop, range, top, width, x } = place;
   const rowsPerPixel = (range.max - range.min) / (plotBottom - plotTop);
   const toPixel = (rows: number) => Math.max(top, Math.min(bottom, plotBottom - (rows - range.min) / rowsPerPixel));
@@ -109,13 +112,14 @@ export function drawStackPixels(stack: BinStack, place: BarPlace): StackPixels {
     start = end;
   });
   const barCount = rects.length / 4;
-  if (width > SEPARATOR_LINE_WIDTH_CSS_PX) {
+  if (hasSideLines(place)) {
     for (const { color, end, start } of separators) {
       if (!(end < start)) continue;
       rects.push(x + width - SEPARATOR_LINE_WIDTH_CSS_PX, end, SEPARATOR_LINE_WIDTH_CSS_PX, start - end);
       colors.push(...color);
     }
   }
+  const sideLineCount = rects.length / 4 - barCount;
   for (const { color, top } of lines) {
     rects.push(x, top, width, SEPARATOR_LINE_WIDTH_CSS_PX);
     colors.push(...color);
@@ -125,15 +129,32 @@ export function drawStackPixels(stack: BinStack, place: BarPlace): StackPixels {
   const end = stack.find(range.max);
   const pixels = {
     barCount, colors: colors.view(), place, rects: rects.view(),
-    segmentCount: end - first + Number(end < stack.length && getStart(end) < range.max), separatorCount: rects.length / 4 - barCount,
+    segmentCount: end - first + Number(end < stack.length && getStart(end) < range.max), separatorCount: rects.length / 4 - barCount, sideLineCount,
   };
   known.set(stack, pixels);
   return pixels;
 }
 
-function isSamePlace({ range, ...left }: BarPlace, { range: otherRange, ...right }: BarPlace): boolean {
-  return range.min === otherRange.min && range.max === otherRange.max &&
-    (Object.keys(left) as (keyof typeof left)[]).every((key) => left[key] === right[key]);
+const hasSideLines = ({ width }: BarPlace): boolean => width > SEPARATOR_LINE_WIDTH_CSS_PX;
+
+/** Whether only the left and the right edge of the bar can have moved. */
+function isSameHeight(left: BarPlace, right: BarPlace): boolean {
+  return left.range.min === right.range.min && left.range.max === right.range.max && hasSideLines(left) === hasSideLines(right) &&
+    (['bottom', 'pixelRatio', 'plotBottom', 'plotTop', 'top'] as const).every((key) => left[key] === right[key]);
+}
+
+function moveBar(stack: BinStack, last: StackPixels, place: BarPlace): StackPixels {
+  const { width, x } = place;
+  if (last.place.x === x && last.place.width === width) return last;
+  const { barCount, rects, sideLineCount } = last;
+  for (let index = 0; index < rects.length / 4; index += 1) {
+    const isSideLine = index >= barCount && index < barCount + sideLineCount;
+    rects[index * 4] = isSideLine ? x + width - SEPARATOR_LINE_WIDTH_CSS_PX : x;
+    if (!isSideLine) rects[index * 4 + 2] = width;
+  }
+  const moved = { ...last, place };
+  known.set(stack, moved);
+  return moved;
 }
 
 export function unpackColor(packed: number): HistogramRendererColor {

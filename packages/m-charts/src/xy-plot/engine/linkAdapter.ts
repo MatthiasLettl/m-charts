@@ -27,7 +27,7 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
   readAggregates?(shape: XyLinkShape): (() => RowMask) | null;
   setHighlight(rows: RowMask | null): void;
 }): void {
-  const rowCount = getColumns().x.length;
+  const getRowCount = () => getColumns().x.length;
   if (!hasPositionalRows(getColumns().sourceIndex)) return;
 
   /** For the brush that is moving at the moment. */
@@ -55,7 +55,7 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
       search.run(search.start, search.end);
       return [search.rows];
     });
-    return found.length === 1 ? found[0]! : found.reduce((rows, next) => combineRowMasks(rows, next, 'union'), createRowMask([], rowCount));
+    return found.length === 1 ? found[0]! : found.reduce((rows, next) => combineRowMasks(rows, next, 'union'), createRowMask([], getRowCount()));
   }
 
   function findBrush(columns: XyColumns, plotId: string, yKey: string): BrushSearch {
@@ -71,13 +71,13 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
   function readSelection(event: XySelectionEvent): LinkGesture {
     const { filters, kind } = event;
     const shape = filters.at(-1);
-    const filtered = view.evaluate().metrics.activeRowCount < rowCount;
+    const filtered = view.evaluate().metrics.activeRowCount < getRowCount();
     const input = getSelectionInput(event);
     const rows = input?.rows;
     if (rows !== undefined) return { kind, known: true, rows: () => rows };
     if (!filtered || shape === undefined) {
       const { sourceIndices } = input ?? event;
-      return { kind, known: true, rows: () => createRowMask(sourceIndices, rowCount) };
+      return { kind, known: true, rows: () => createRowMask(sourceIndices, getRowCount()) };
     }
     const { plotId, points, ranges, yKey, yKeys = [yKey] } = shape;
     return { kind, rows: readShape({ plotId, points, x: ranges.x, y: ranges.y, yKeys }) };
@@ -120,11 +120,11 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
       ];
       return toDisposable(() => disposeAll(subscriptions));
     },
-    rowCount,
+    get rowCount() { return getRowCount(); },
     setHighlight,
     showSelection(rows) {
       const visible = combineRowMasks(rows, view.evaluate().activeMask, 'intersect');
-      plot.update(defineRows({}, 'selectedSourceIndices', new RowList(visible, rowCount)));
+      plot.update(defineRows({}, 'selectedSourceIndices', new RowList(visible, getRowCount())));
     },
     view,
   });

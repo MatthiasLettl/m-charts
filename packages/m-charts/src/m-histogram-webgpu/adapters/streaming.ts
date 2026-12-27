@@ -1,12 +1,12 @@
 import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
 import { GrowingFields, type ClientDataFields, type StreamClientView } from '../../client-data-view/core/growingFields.js';
+import { createUnmaskedBinding, StreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { markAppended } from '../../plot-engine/core/appendedRows.js';
-import { GrowingColumn, PartList, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
 import { pumpStream } from '../../plot-engine/core/streamPump.js';
 import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
-import { createHistogramClientDataSet, type HistogramClientViewBinding } from '../../m-histogram/core/clientView.js';
+import { createHistogramClientDataSet, evaluateHistogramClientView, type HistogramClientViewBinding } from '../../m-histogram/core/clientView.js';
 import { appendToHistogramBinding } from '../../m-histogram/engine/clientBinding.js';
+import { getHistogramLinkAccess } from '../../m-histogram/engine/linkAdapter.js';
 import type { HistogramPlotInstance } from '../../m-histogram/engine/types.js';
 import {
   bindStreamingViewportInteractions,
@@ -14,13 +14,12 @@ import {
   type StreamingViewportController,
 } from '../../plot-engine/core/streamingViewport.js';
 import {
-  type HistogramColorArray,
   type HistogramColumns,
   type HistogramPlotSpec,
-  type HistogramValueColumn,
   type HistogramViewport,
 } from '../../m-histogram/core/index.js';
 import { createHistogramWebgpuPlot } from '../engine/createHistogramWebgpuPlot.js';
+import { HistogramStreamStorage } from './streamStorage.js';
 import type {
   HistogramWebgpuPlotInstance,
   HistogramWebgpuPlotOptions,
@@ -42,6 +41,8 @@ export interface HistogramWebgpuStreamSource {
   readonly batches: AsyncIterable<HistogramWebgpuStreamBatch>;
   /** Capacity/progress hint. When supplied, the final count is validated. */
   readonly expectedCount?: number;
+  /** The id of a row by its number, instead of keeping the `ids` of all batches. */
+  readonly idAt?: (sourceIndex: number) => string;
   /** Initial logical capacity hint retained across progressive prefixes. */
   readonly initialCapacity?: number;
   /** Stable parameter metadata and domains for the complete stream. */
@@ -141,7 +142,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
   let storage: HistogramStreamStorage;
   let fields: GrowingFields | undefined;
   let binding: HistogramClientViewBinding | undefined;
-  const readFields = () => createHistogramClientDataSet({ columns, fields: fields!.view() }).fields;
+  const readFields = (next: HistogramColumns) => createHistogramClientDataSet({ columns: next, fields: fields!.view(next.ids.length) }).fields;
   try {
     firstCount = validateBatch(first.columns, dataSource.spec, null);
     storage = new HistogramStreamStorage(first.columns, dataSource, firstCount);
@@ -149,10 +150,10 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
     columns = storage.getColumns();
     if (clientView !== undefined) {
       const { fieldByParameter, onListenerError, state } = clientView;
-      fields = new GrowingFields(first.fields, { capacity: storage.capacity, chart: 'histogram', isExpected: dataSource.expectedCount !== undefined });
+      fields = new GrowingFields(first.fields, { capacity: dataSource.expectedCount ?? storage.capacity, chart: 'histogram', isExpected: dataSource.expectedCount !== undefined });
       fields.check(first.fields, firstCount);
       fields.append(first.fields);
-      binding = { fieldByParameter, view: createClientDataView({ dataset: { fields: readFields(), rowCount: firstCount }, onListenerError, state }) };
+      binding = { fieldByParameter, view: createClientDataView({ dataset: { fields: readFields(columns), rowCount: firstCount }, onListenerError, state }) };
     }
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
@@ -211,29 +212,45 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
   };
   let disposed = false;
 
+  /** Settles when the last bounds are there, which can need the counts of many rows. */
+  let bounds: Promise<void> | undefined;
+  const updateBounds = () => {
+    bounds = getHistogramLinkAccess(plot).readDataViewport((viewport) => { if (!disposed) viewportTracking.updateBounds(viewport); });
+  };
   /** The longest time that a view of all rows took lately. */
   let renderMs = 0;
+  const readUnmasked = binding && createUnmaskedBinding(binding);
+  const gate = new StreamGate<HistogramColumns>({
+    flush() {
+      if (disposed) return;
+      const { mask, rowCount } = gate.take();
+      if (rowCount === columns.ids.length) return;
+      const startedAt = performance.now();
+      columns = storage.getColumns(rowCount);
+      if (binding === undefined) originalUpdate({ columns, viewport: currentViewport });
+      else {
+        appendClientViewRows(binding.view, readFields(columns), rowCount, mask);
+        appendToHistogramBinding(binding, columns, { viewport: currentViewport });
+      }
+      if (disposed) return;
+      updateBounds();
+      plot.commands.render();
+      renderMs = performance.now() - startedAt;
+    },
+    getReceivedCount: () => storage.count,
+    getShownCount: () => columns.ids.length,
+    isDisposed: () => disposed,
+    readRows(rowCount) {
+      const received = storage.getColumns(rowCount);
+      return evaluateHistogramClientView(readUnmasked!(readFields(received), rowCount), received).columns;
+    },
+  });
+  if (binding !== undefined) gate.register(plot);
   const done = (async () => {
     try {
       await plot.interactive;
       await pumpStream({
-        flush() {
-          if (disposed) return;
-          const startedAt = performance.now();
-          const next = storage.getColumns();
-          markAppended(next, columns);
-          if (next.color !== undefined) markAppended(next.color, columns.color!);
-          columns = next;
-          if (binding === undefined) originalUpdate({ columns, viewport: currentViewport });
-          else {
-            appendClientViewRows(binding.view, readFields(), columns.ids.length);
-            appendToHistogramBinding(binding, columns, { viewport: currentViewport });
-          }
-          if (disposed) return;
-          viewportTracking.updateBounds(plot.commands.getDataViewport());
-          plot.commands.render();
-          renderMs = performance.now() - startedAt;
-        },
+        flush: () => gate.flush(),
         // Bins of a new size need all rows again. The page keeps most of the time then.
         getPauseMs: () => renderMs > MAX_RENDER_MS ? renderMs * 3 : 0,
         iterator,
@@ -252,6 +269,8 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
           return count;
         },
       });
+      await gate.finish();
+      await bounds;
       if (dataSource.expectedCount !== undefined && storage.count !== dataSource.expectedCount) {
         throw new Error(
           `Streamed histogram source supplied ${storage.count} records; expected ${dataSource.expectedCount}.`,
@@ -261,6 +280,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
       onStreamProgress?.(progress);
     } finally {
       signal?.removeEventListener('abort', abortFromCaller);
+      gate.close();
       closeIterator(iterator);
     }
   })();
@@ -272,7 +292,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
       if (!abortController.signal.aborted) abortController.abort(reason);
     },
     done,
-    getColumns: () => storage.getColumns(),
+    getColumns: () => gate.isLinked ? columns : storage.getColumns(),
     getProgress: () => progress,
     ...(binding && { view: binding.view }),
   };
@@ -392,81 +412,6 @@ function validateBatch(
   return count;
 }
 
-type HistogramStreamValue = bigint | boolean | number | string | null | undefined;
-
-/** The rows of a stream. A batch costs what it has, never what is already there. */
-class HistogramStreamStorage {
-  count = 0;
-  private readonly color?: GrowingColumn<HistogramColorArray>;
-  private readonly ids = new PartList<string>();
-  /** Everything that does not belong to single rows. */
-  private readonly rest: Pick<HistogramColumns, 'colorFormat' | 'displayFields' | 'parameters'>;
-  private readonly recordIdentities?: PartList<NonNullable<HistogramColumns['recordIdentityBySourceIndex']>[number]>;
-  private readonly sourceIndex?: GrowingColumn<Uint32Array>;
-  private readonly tables?: PartList<string>;
-  private readonly values = new Map<string, GrowingColumn | PartList<HistogramStreamValue>>();
-  private rowCapacity: number;
-
-  constructor(first: HistogramColumns, { expectedCount, initialCapacity }: HistogramWebgpuStreamSource, count: number) {
-    const { color, colorFormat, displayFields, parameters, recordIdentityBySourceIndex, sourceIndex, tableBySourceIndex } = first;
-    this.rowCapacity = normalizeCapacity(initialCapacity ?? expectedCount, count);
-    const isExpected = expectedCount !== undefined && this.rowCapacity >= expectedCount;
-    const create = <T extends NumberColumn>(like: T, width = 1) => new GrowingColumn(like, this.rowCapacity, { isExpected, width });
-    for (const [key, values] of Object.entries(first.valuesByParameter)) {
-      this.values.set(key, ArrayBuffer.isView(values) ? create(values as NumberColumn) : new PartList());
-    }
-    if (color !== undefined) this.color = create(color, color.length / count);
-    if (sourceIndex !== undefined) this.sourceIndex = create(sourceIndex);
-    if (recordIdentityBySourceIndex !== undefined) this.recordIdentities = new PartList();
-    if (tableBySourceIndex !== undefined) this.tables = new PartList();
-    this.rest = {
-      ...(colorFormat !== undefined && { colorFormat }), ...(displayFields !== undefined && { displayFields }), ...(parameters !== undefined && { parameters }),
-    };
-  }
-
-  get capacity(): number {
-    while (this.rowCapacity < this.count) this.rowCapacity *= 2;
-    return this.rowCapacity;
-  }
-
-  /** Checks the types first, so that a wrong batch leaves nothing behind. */
-  append(batch: HistogramColumns): void {
-    const { color, ids, recordIdentityBySourceIndex, sourceIndex, tableBySourceIndex, valuesByParameter } = batch;
-    for (const [key, target] of this.values) {
-      const values = valuesByParameter[key];
-      if (target instanceof GrowingColumn ? !target.accepts(values) : !Array.isArray(values)) {
-        throw new Error(`Streamed histogram parameter "${key}" changed storage type.`);
-      }
-    }
-    if (this.color !== undefined && !this.color.accepts(color)) throw new Error('Streamed histogram color storage changed between batches.');
-    for (let index = 0; index < (sourceIndex?.length ?? 0); index += 1) {
-      if (sourceIndex![index] !== this.count + index) {
-        throw new Error('Streamed histogram source indices must be contiguous global row indices.');
-      }
-    }
-    for (const [key, target] of this.values) (target as { append(values: unknown): void }).append(valuesByParameter[key]);
-    this.color?.append(color!);
-    this.sourceIndex?.append(sourceIndex!);
-    this.ids.append(ids);
-    this.recordIdentities?.append(recordIdentityBySourceIndex!.map((identity, index) => ({ ...identity, sourceIndex: this.count + index })));
-    this.tables?.append(tableBySourceIndex!);
-    this.count += ids.length;
-  }
-
-  getColumns(): HistogramColumns {
-    const { color, recordIdentities, sourceIndex, tables } = this;
-    return {
-      ids: this.ids.view(),
-      valuesByParameter: Object.fromEntries([...this.values].map(([key, values]) => [key, values.view() as HistogramValueColumn])),
-      ...(color && { color: color.view() }),
-      ...this.rest,
-      ...(recordIdentities && { recordIdentityBySourceIndex: recordIdentities.view() }),
-      ...(sourceIndex && { sourceIndex: sourceIndex.view() }),
-      ...(tables && { tableBySourceIndex: tables.view() }),
-    };
-  }
-}
-
 async function readNextNonEmptyBatch(
   iterator: AsyncIterator<HistogramWebgpuStreamBatch>,
   signal: AbortSignal,
@@ -482,10 +427,6 @@ function validateCountHint(value: number | undefined, label: string): void {
   if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
     throw new Error(`Histogram stream ${label} must be a non-negative safe integer.`);
   }
-}
-
-function normalizeCapacity(hint: number | undefined, count: number): number {
-  return Math.max(count, hint ?? Math.max(1024, count));
 }
 
 function createProgress(

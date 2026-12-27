@@ -1,6 +1,7 @@
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
 import type { ClientDataFields, GrowingFields, StreamClientView } from '../../client-data-view/core/growingFields.js';
+import type { AdmittedRows } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataSet, ClientDataView } from '../../client-data-view/core/types.js';
 import { createXyClientDataSet, evaluateXyClientView, streamedViews, type XyClientViewBinding, type XyClientViewEvaluation } from '../core/clientView.js';
 import type { XyColumns } from '../core/types.js';
@@ -39,8 +40,8 @@ export class XyStreamView {
   }
 
   /** Evaluates the new rows. The chart has to get the result. Says whether the rows before them stay where they are. */
-  append(columns: XyColumns): { readonly evaluation: XyClientViewEvaluation; readonly keepsPositions: boolean } {
-    appendClientViewRows(this.view, this.read(columns).fields, columns.x.length);
+  append(columns: XyColumns, mask: AdmittedRows['mask']): { readonly evaluation: XyClientViewEvaluation; readonly keepsPositions: boolean } {
+    appendClientViewRows(this.view, this.read(columns).fields, columns.x.length, mask);
     const previous = this.evaluation;
     this.evaluation = appendToClientBinding(this.binding, columns);
     const { renderColumns: { x, y }, transformedX, transformedYKeys } = this.evaluation;
@@ -51,6 +52,6 @@ export class XyStreamView {
   }
 
   private read(columns: XyColumns): ClientDataSet {
-    return createXyClientDataSet({ columns, fields: { ...this.getOwnFields?.(columns), ...this.fields.view() } });
+    return createXyClientDataSet({ columns, fields: { ...this.getOwnFields?.(columns), ...this.fields.view(columns.x.length) } });
   }
 }

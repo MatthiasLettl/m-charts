@@ -8,8 +8,10 @@ import { isRowMarked } from '../../packages/m-charts/src/client-data-view/core/r
 import type {
   ClientDataSet, ClientDataTransformation, ClientDataView, ClientDataViewEvaluation, ClientDataViewState,
 } from '../../packages/m-charts/src/client-data-view/core/types.ts';
-import { continues } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
+import { continues, markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
 import { createReadonlyArrayView } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
+import { createXyClientDataView, evaluateXyClientView, streamedViews } from '../../packages/m-charts/src/xy-plot/core/clientView.ts';
+import type { XyColumns } from '../../packages/m-charts/src/xy-plot/core/types.ts';
 
 let seed = 3;
 const random = () => {
@@ -268,6 +270,34 @@ for (const [name, state] of Object.entries(states)) {
   assert.equal(mask.length, Math.ceil(91_000 / 32));
   view.setRowMask(null);
   assertSame(view.evaluate().activeMask, all.activeMask, 'without the row mask');
+}
+
+// Only with many rows, hidden ones have a style. Those before them get theirs then, so that a filter can show them later.
+{
+  const createColumns = (count: number): XyColumns => ({ x: numbers.subarray(0, count), y: { y: doubles.subarray(0, count) } });
+  const state = {
+    filters: [{ id: 'few', predicate: { field: 'byte', op: 'eq', value: 1 } }],
+    styles: [{ channels: { size: { domain: [0, 5], field: 'byte', op: 'continuous', range: [2, 7] } }, id: 'size' }],
+  } as unknown as Partial<ClientDataViewState>;
+  const getFields = (count: number) => ({ byte: { kind: 'numeric' as const, values: bytes.subarray(0, count) } });
+  let columns = createColumns(10_000);
+  const binding = { view: createXyClientDataView({ columns, fields: getFields(10_000), state }) };
+  streamedViews.add(binding);
+  let last = evaluateXyClientView(binding, columns).interactionColumns;
+  const kept: boolean[] = [];
+  for (const count of [20_000, 30_000, 40_000, 50_000]) {
+    const next = createColumns(count);
+    markAppended(next, columns);
+    columns = next;
+    appendClientViewRows(binding.view, { ...binding.view.dataset.fields, ...getFields(count), x: { kind: 'numeric', values: columns.x as Float32Array }, y: { kind: 'numeric', values: columns.y.y as Float64Array } }, count);
+    const { interactionColumns } = evaluateXyClientView(binding, columns);
+    kept.push(continues(interactionColumns, last));
+    // Reading them writes what the next rows are added to.
+    assert.equal(interactionColumns.size!.length, count);
+    last = interactionColumns;
+  }
+  assert.deepEqual(kept, [true, true, false, true]);
+  assertSame(last.size as Float32Array, bytes.subarray(0, 50_000).map((byte) => byte + 2), 'sizes of all rows');
 }
 
 console.log('growing view tests passed');

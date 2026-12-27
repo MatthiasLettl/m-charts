@@ -46,7 +46,9 @@ A table draws text on a normal canvas. It needs neither, takes no `renderer`, an
 | Several charts | Can [share one device](/guides/linked-plots/#share-one-gpu-device) and their columns | Each has its own |
 | Rectangles and lassos in the background | On the graphics card in scatter plots from 100,000 rows on | In slices on the processor |
 
-All charts look the same with both. Smoothed edges can differ slightly.
+All charts look the same with both. Smoothed edges can differ slightly, and so can colors by a rule, by one of 256
+steps. With more than a million rows that are sorted by X, another point can
+[lie on top](/guides/scatter/#what-to-expect-with-many-points).
 
 ## Who counts
 

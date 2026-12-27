@@ -389,6 +389,13 @@ fn getMarkedRows(word: u32) -> u32 {
   return select(marked, marked & selectedMembership[word], (uniforms.flags.z & 0x80000000u) != 0u);
 }
 
+fn getRoughCenter(pointIndex: u32) -> vec2f {
+  let ranges = uniforms.ranges;
+  let scale = uniforms.plotAndScales.xy / max(ranges.yw - ranges.xz, vec2f(1e-30));
+  let place = (vec2f(readX(pointIndex), readY(pointIndex)) - ranges.xz) * scale;
+  return uniforms.canvasAndOrigin.zw + vec2f(place.x, uniforms.plotAndScales.y - place.y);
+}
+
 fn isVisibleMark(pointIndex: u32) -> bool {
   let position = getPosition(pointIndex);
   if (!hasPosition(position)) { return false; }

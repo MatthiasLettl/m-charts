@@ -1,7 +1,7 @@
 ---
 title: Daten laden
 description: Mach aus JSON, CSV, Parquet oder einem Datenbankergebnis die Spalten, die ein Diagramm liest.
-source: 7421f4b67b4d
+source: 4e053616a8f9
 ---
 
 Die Diagramme laden selbst nichts. Sie lesen typisierte Arrays, eines pro Spalte, und jedes Format kann

@@ -122,8 +122,10 @@ export class ScatterPointLayer {
     const { coverage, device } = this;
     const cullPipeline = this.cullPipelines.get(getPointConstants(buffers));
     // Turned marks reach further than their size.
-    const levelCount = getCoverageLevels(maxRadiusPx * 2 * Math.SQRT2 + 2);
-    coverage.prepare(width, height, levelCount, phases);
+    const reachPx = Math.max(1, maxRadiusPx) * 1.4143;
+    // The tiles test a square that is larger than any mark.
+    const levelCount = getCoverageLevels(reachPx * 2 + 12);
+    coverage.prepare(width, height, levelCount, phases, reachPx);
     const cull = createScatterPointGroup(device, this.cullLayout, uniforms, buffers, CULL_BINDINGS);
     const marks = createScatterPointGroup(device, this.pointLayout, uniforms, buffers, undefined, coverage.rows);
     const draw = (pass: GPURenderPassEncoder) => {

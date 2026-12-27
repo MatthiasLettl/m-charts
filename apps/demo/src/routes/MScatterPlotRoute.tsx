@@ -557,7 +557,7 @@ export function MScatterPlotRoute() {
   const schemaFixture = useMemo(() => resolveScatterFastSchemaUrls(searchParams), [searchParams]);
   const hasRowsParam = searchParams.has(ROWS_PARAM);
   const largeSizes = useLargeSizes(webgpuStreamKind === null && tableMode === 'single' && requestedRenderer !== 'webgl2');
-  const webgpuPointCount = useMemo(() => parseDemoRows(searchParams, undefined, largeSizes), [largeSizes, searchParams]);
+  const webgpuPointCount = useMemo(() => parseDemoRows(searchParams, largeSizes), [largeSizes, searchParams]);
   const isLarge = isLargeSize(webgpuPointCount);
   const xMode = useMemo(
     () => webgpuStreamKind === null && !isLarge

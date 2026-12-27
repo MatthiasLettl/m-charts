@@ -116,15 +116,14 @@ export class XyStreamStorage {
     return words;
   }
 
-  /** The rows from `start` on, without a copy of their numbers. */
-  getColumns(start = 0): XyStreamColumns {
+  /** The rows from `start` to `end`, without a copy of their numbers. */
+  getColumns(start = 0, end = this.count): XyStreamColumns {
     const { axisByColumn: axes, ids, options: { idAt }, recordIdentities, tables, xKey } = this;
-    const count = this.count - start;
-    const show = (columns: NumberColumns) => Object.fromEntries([...columns].map(([key, column]) => [key, column.view(start)]));
-    const x = this.x.view(start);
+    const show = (columns: NumberColumns) => Object.fromEntries([...columns].map(([key, column]) => [key, column.view(start, end)]));
+    const x = this.x.view(start, end);
     const y = show(this.y);
     const columns = show(this.columns);
-    const color = this.color?.view(start);
+    const color = this.color?.view(start, end);
     const axisByColumn = axes && Object.fromEntries(Object.entries(axes).map(([key, axis]) => {
       const values = key === xKey ? x : y[key];
       return [key, values === undefined || axis.kind !== 'datetime-ns' ? axis : {
@@ -132,7 +131,7 @@ export class XyStreamStorage {
       }];
     }));
     return {
-      ids: ids?.view(start) ?? createLazyStringArray(count, (index) => idAt!(start + index)),
+      ids: ids?.view(start, end) ?? createLazyStringArray(end - start, (index) => idAt!(start + index)),
       x,
       y,
       ...columns,
@@ -140,8 +139,8 @@ export class XyStreamStorage {
       ...(axisByColumn && { axisByColumn }),
       ...(xKey !== undefined && { xKey }),
       ...(color && { color, colorFormat: color instanceof Uint8Array ? 'rgba8' : 'rgba32' }),
-      ...(recordIdentities && { recordIdentityBySourceIndex: recordIdentities.view(start) }),
-      ...(tables && { tableBySourceIndex: tables.view(start) }),
+      ...(recordIdentities && { recordIdentityBySourceIndex: recordIdentities.view(start, end) }),
+      ...(tables && { tableBySourceIndex: tables.view(start, end) }),
     } as XyStreamColumns;
   }
 

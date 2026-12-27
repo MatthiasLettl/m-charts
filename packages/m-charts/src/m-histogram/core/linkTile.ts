@@ -1,10 +1,11 @@
 import { objectKey, type LinkSteps, type LinkTile, type LinkTileRequest } from '../../client-data-view/core/linkAdapter.js';
 import { createLinkSteps, NO_STEP } from '../../client-data-view/core/linkSteps.js';
 import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { createReadonlyArrayView } from '../../plot-engine/core/growingColumn.js';
 import type { NumberKernel, RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import {
-  copyHistogramSubplot, createBinGrid, createCategoryBinRows, createContinuousBinPlan, getReadyBins,
+  copyHistogramSubplot, createBinGrid, createCategoryBinPlan, createCategoryBinRows, createContinuousBinPlan, getReadyBins,
 } from './aggregation.js';
 import { isCategoryParameter, measureHistogramDomain, normalizeRange } from './aggregationPlanner.js';
 import { getHistogramRows, type HistogramRows } from './histogramRows.js';
@@ -84,6 +85,35 @@ export function findHistogramBinRows(
   const rows = getHistogramRows(columns);
   const { grid, values } = getBinnedValues(rows, parameter, subplot);
   return runNow(new BinRows(values, grid, rows.means).select(bins, null, 0).findMask())!;
+}
+
+/**
+ * Finds the rows of some bins as they are now, also when the range of the
+ * parameter or the numbers of its categories change later. A stream can ask
+ * for its rows from `first` on.
+ */
+export function createBinSearch(
+  now: HistogramColumns, parameter: HistogramParameterSpec, subplot: HistogramBinLayout, bins: ReadonlySet<number>,
+): (columns: HistogramColumns, first?: number) => RowMask {
+  const { key } = parameter;
+  const selected = !isCategoryParameter(parameter) ? null
+    : new Set(createCategoryBinPlan(parameter).categories.flatMap(({ value }, bin) => bins.has(bin) ? [value] : []));
+  const domain = selected !== null ? undefined
+    : parameter.domain ?? measureHistogramDomain(getHistogramRows(now), parameter).range;
+  return (columns, first = 0) => {
+    const values = columns.valuesByParameter[key]!;
+    const rows = first === 0 ? columns : {
+      ids: [],
+      valuesByParameter: {
+        [key]: ArrayBuffer.isView(values) ? values.subarray(first) : createReadonlyArrayView(values.length - first, (row) => values[first + row]),
+      },
+    };
+    if (selected === null) return findHistogramBinRows(rows, { ...parameter, domain }, subplot, bins);
+    const { categories = parameter.categories } = columns.parameters?.find((own) => own.key === key) ?? {};
+    const current = { ...parameter, categories };
+    const places = createCategoryBinPlan(current).categories.flatMap(({ value }, bin) => selected.has(value) ? [bin] : []);
+    return findHistogramBinRows(rows, current, subplot, new Set(places));
+  };
 }
 
 /** Changes with everything that assigns rows to bins, but not with the counts. */

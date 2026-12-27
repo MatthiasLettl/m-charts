@@ -1,3 +1,4 @@
+import { getStreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { createLinkSteps, NO_STEP } from '../../client-data-view/core/linkSteps.js';
 import { createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
@@ -11,7 +12,7 @@ import {
 import {
   normalizeParallelBrushIntervals, type ParallelActiveBrushInterval, type ParallelBrushIntervals, type ParallelBuffers,
 } from '../core/index.js';
-import { BrushSelection } from '../core/brushSelection.js';
+import { BrushSelection, findNewBrushedRows } from '../core/brushSelection.js';
 import { isNumericColumn } from '../core/columnRange.js';
 import { MarkedRows } from '../core/markedRows.js';
 import { getParallelInternals, isExplicitParallelSelection } from './createParallelEngine.js';
@@ -28,14 +29,14 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
   repeatsBrushes(): boolean;
   setHighlight(rows: RowMask | null): void;
 }): { selectBrushesAgain(): void } {
-  const rowCount = getBuffers().recordCount;
+  const getRowCount = () => getBuffers().recordCount;
 
   const normalize = (intervals: ParallelBrushIntervals) =>
     normalizeParallelBrushIntervals(intervals, getBuffers().axisOrder);
 
   /** Rows inside a brush on every brushed axis, also rows that are hidden at the moment. */
   function findRows(brushes: readonly ParallelActiveBrushInterval[]): RowMask {
-    if (brushes.length === 0) return new Uint32Array(Math.ceil(rowCount / 32));
+    if (brushes.length === 0) return new Uint32Array(Math.ceil(getRowCount() / 32));
     const intervals: Record<string, ParallelActiveBrushInterval[]> = {};
     for (const brush of brushes) (intervals[brush.parameter] ??= []).push(brush);
     const selection = new BrushSelection(getBuffers(), intervals);
@@ -89,6 +90,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
         ? undefined
         : { ...getRange(axis, brushes), exact: createExactTest(axis, dragged), steps: mergeSteps(dragged, getSteps(axis)) },
       rows: () => findRows(brushes),
+      selectNew: (first, rowCount) => findNewBrushedRows(getStreamGate<ParallelBuffers>(plot)!.readRows(rowCount), brushes, first),
     };
   }
 
@@ -130,7 +132,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     const { sourceIndices } = event;
     if (isExplicitParallelSelection(event)) {
       commandRows = sourceIndices;
-      history.add({ kind: 'replace', known: true, rows: () => createRowMask(sourceIndices, rowCount) }, false);
+      history.add({ kind: 'replace', known: true, rows: () => createRowMask(sourceIndices, getRowCount()) }, false);
     } else if (commandRows !== undefined && !isVisibleLinkedRows(sourceIndices) && !equalRows(sourceIndices, commandRows)) {
       commandRows = undefined;
       history.reset();
@@ -169,10 +171,10 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
       ];
       return toDisposable(() => disposeAll(subscriptions));
     },
-    rowCount,
+    get rowCount() { return getRowCount(); },
     setHighlight,
     showSelection(rows) {
-      showRows(MarkedRows.linked(rows, view.evaluate().activeMask, rowCount));
+      showRows(MarkedRows.linked(rows, view.evaluate().activeMask, getRowCount()));
       commandRows = undefined;
       history.reset();
     },

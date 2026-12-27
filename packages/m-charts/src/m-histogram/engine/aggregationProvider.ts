@@ -42,6 +42,7 @@ interface Preparation {
 export class AutoHistogramAggregationProvider implements HistogramAggregationProvider {
   private buildCount = 0;
   private readonly cache = new Map<HistogramSubplotId, CachedSubplot>();
+  private readonly countCache = new Map<HistogramSubplotId, CachedSubplot>();
   private counters: HistogramBuildCounters = { countedRows: 0, reusedSubplots: 0 };
   private lastBuildMs = 0;
   private lastPending: PendingCounts | null = null;
@@ -84,6 +85,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     const result = buildHistogramBins(columns, request, {
       binSizes: createBinSizeLookup(request.binSizes, this.binSizeScope === 'parameter'),
       cache: this.cache,
+      countCache: this.countCache,
       isNewData: this.lastRows !== null && this.lastRows !== rows,
       isWasm: this.requestedBackend !== 'typescript',
       preparedState: state,
@@ -98,7 +100,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
 
   dispose(): void {
     this.means.isDisposed = true;
-    this.cache.clear();
+    this.clearCaches();
     this.preparation = null;
   }
 
@@ -114,6 +116,11 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
       setupBytes: this.setupBytes,
       setupMs: this.setupMs,
     };
+  }
+
+  private clearCaches(): void {
+    this.cache.clear();
+    this.countCache.clear();
   }
 
   private getPreparation(columns: HistogramColumns, parameters: readonly HistogramParameterSpec[]): Preparation {
@@ -134,7 +141,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     const schema = JSON.stringify(parameters);
     if (!isSameData) {
       if (!isLonger) {
-        this.cache.clear();
+        this.clearCaches();
         if (known !== null && histogramIndexKey(columns) === columns) this.means.elsewhere?.forget();
       } else if (this.lastRows === known.rows) this.lastRows = rows;
       registerHistogramRows(columns, rows);

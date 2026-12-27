@@ -22,17 +22,49 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(results['rules 1'].bytesPerRow).toBeLessThan(0.5);
   });
 
-  test(`${renderer} shows points with the styles that changed while it showed something else`, async ({ page }) => {
+  for (const isSorted of [false, true]) test(`${renderer} leaves out only marks that others cover${isSorted ? ', also with rows sorted by X' : ''}`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
-    await page.setViewportSize({ height: 400, width: 800 });
+    const errors: string[] = [];
+    page.on('console', (message) => { if (message.type() !== 'log') errors.push(message.text()); });
+    await page.setViewportSize({ height: 400, width: 400 });
     await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
     await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
-    const result = await page.evaluate(
-      async ({ fixture, renderer }) => (await import(fixture)).compareModeChanges(renderer, 300_000), { fixture, renderer },
+    const different = await page.evaluate(
+      async ({ fixture, isSorted, renderer }) => (await import(fixture)).compareWithTopRows(renderer, isSorted ? 1_200_000 : 300_000, isSorted), { fixture, isSorted, renderer },
     );
-    for (const [mode, { colors, different }] of Object.entries<{ colors: number; different: number }>(result)) {
-      expect(different, mode).toBe(0);
-      expect(colors, mode).toBeGreaterThan(300);
-    }
+    expect(Object.values(different)).toEqual(Object.values(different).map(() => 0));
+    expect(errors).toEqual([]);
   });
+
+  for (const [title, run, rows, largestStep] of [
+    ['shows points with the styles that changed while it showed something else', 'compareModeChanges', 300_000, 0],
+    // Enough rows that some of them are shown first, also instead of others. How many are drawn at once depends on the time,
+    // and points that show through by less than half a step are left out.
+    ['shows all rows after changes while they were on their way', 'compareEarlyChanges', 8_400_000, 1],
+    ['shows arrays that have other values than before', 'compareRefilledColumns', 100_000, 0],
+    ['shows whole numbers with a sign where floats are', 'compareSignedColumns', 3_001, 1],
+  ] as const) {
+    test(`${renderer} ${title}`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+      await page.setViewportSize({ height: 400, width: 800 });
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
+      const result = await page.evaluate(async ({ fixture, renderer, rows, run }) => (await import(fixture))[run](renderer, rows), { fixture, renderer, rows, run });
+      for (const [name, { colors, largestStep: step }] of Object.entries<{ colors: number; largestStep: number }>(result)) {
+        expect(step, name).toBeLessThanOrEqual(largestStep);
+        expect(colors, name).toBeGreaterThan(run === 'compareModeChanges' ? 300 : 1);
+      }
+    });
+  }
 }
+
+test('webgpu tells about rows without memory and shows the next ones', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+  await page.setViewportSize({ height: 400, width: 800 });
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
+  const { colors, largestStep, states } = await page.evaluate(async (fixture) => (await import(fixture)).updateWithoutMemory(10_000), fixture);
+  expect(states).toEqual(['No memory left.', 'ready']);
+  expect(largestStep).toBe(0);
+  expect(colors).toBeGreaterThan(1);
+});

@@ -218,19 +218,20 @@ Mountains and buildings never hide your data, since the plot lies above the map.
 
 - **Points.** Up to 3 million points per layer are drawn at once. Above that, you
   first see an even sample, and as soon as the view rests the plot adds all other
-  rows within a moment. Hover and selection always use all rows, and every selected
+  rows within a moment. Points that others cover completely are left out, which changes
+  nothing in the picture. Hover and selection always use all rows, and every selected
   point shows.
-- **Paths.** Rows that are less than a pixel away from the one before are left
-  out, since nobody could see them. The plot prepares these levels while it is idle.
-  Until one is ready you see a coarser one for a moment. Above about 1 million
-  visible rows, corners of a few pixels are left out as well, and above 4 million
-  or when many paths are very short, you see an even sample of the ways between rows.
+- **Paths.** At rest, every way between two rows shows, except those that others hide and
+  steps of less than half a pixel. The first picture has the ways in front, and the rest
+  follows, up to a few seconds later if one path with 100 million rows crosses the whole map.
+  The page stays usable in the meantime.
 - **Directions and direct routes.** Up to 500,000 per layer are drawn one by one,
   and fewer when they are long curves or cross a globe. Above that, the plot draws
   an even sample, also at rest. Hover and selection use all rows here too.
 - **While the view moves,** a slow graphics card gets fewer points. When that is not enough on a flat
   map without heights, the plot moves its last picture and draws the next one in short steps. At the
-  edges, new places then follow a moment later.
+  edges, new places then follow a moment later. Without a graphics card, a moving map shows a small
+  part of its marks, and the full picture follows once it rests.
 
 The [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#maps)
 have measurements up to 100 million rows.

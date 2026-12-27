@@ -124,15 +124,11 @@ export function selectWebgpuFeatures(adapter: GPUAdapter, timestampQuery: boolea
 }
 
 function requestDevice(adapter: GPUAdapter, options: WebgpuContextOptions): Promise<GPUDevice> {
-  const { requiredBufferSize, requiredStorageBufferBindingSize } = options;
+  const { maxBufferSize, maxStorageBufferBindingSize } = adapter.limits;
   return adapter.requestDevice({
     requiredFeatures: selectWebgpuFeatures(adapter, options.requestTimestampQuery === true),
-    requiredLimits: {
-      ...(requiredBufferSize === undefined ? {} : { maxBufferSize: requiredBufferSize }),
-      ...(requiredStorageBufferBindingSize === undefined
-        ? {}
-        : { maxStorageBufferBindingSize: requiredStorageBufferBindingSize }),
-    },
+    // Later data may have more rows than the first.
+    requiredLimits: { maxBufferSize, maxStorageBufferBindingSize },
   });
 }
 

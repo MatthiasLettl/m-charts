@@ -5,7 +5,7 @@ import { getSourceColumn } from './fieldDecoding.js';
 import { createClientDataFingerprint } from './fingerprint.js';
 import { createEvaluation, extendEvaluation } from './evaluation.js';
 import { createCachedClientDataViewEvaluator } from './evaluator.js';
-import { assertRowMask, combineRowMasks, getRowMaskCount, isLinkedRowMask, isPreviewRowMask, markLinkedRowMask, rowMaskLength, type RowMask } from './rowMask.js';
+import { assertRowMask, combineRowMasks, getRowMaskCount, GrowingRowMask, isLinkedRowMask, isPreviewRowMask, markLinkedRowMask, rowMaskLength, type RowMask } from './rowMask.js';
 import type {
   ClientDataSet,
   ClientDataView,
@@ -25,15 +25,18 @@ const viewAccess = new WeakMap<ClientDataView, {
   getFilterMask(): RowMask;
   releaseRowMask(mask: RowMask | null): void;
   /** Adds the rows of a stream. */
-  append(fields: ClientDataSet['fields'], rowCount: number): ClientDataViewEvaluation;
+  append(fields: ClientDataSet['fields'], rowCount: number, mask?: RowMask | null): ClientDataViewEvaluation;
 }>();
 
 /**
  * @internal The fields have new rows behind the ones that the view has already. Only these are evaluated, unless a
- * transformation needs all of them. Nobody gets an event, as the state stays the same. A row mask hides new rows.
+ * transformation needs all of them. Nobody gets an event, as the state stays the same. A row mask hides new rows, unless
+ * `mask` replaces it with one that only differs in them.
  */
-export function appendClientViewRows(view: ClientDataView, fields: ClientDataSet['fields'], rowCount: number): ClientDataViewEvaluation {
-  return viewAccess.get(view)!.append(fields, rowCount);
+export function appendClientViewRows(
+  view: ClientDataView, fields: ClientDataSet['fields'], rowCount: number, mask?: RowMask | null,
+): ClientDataViewEvaluation {
+  return viewAccess.get(view)!.append(fields, rowCount, mask);
 }
 
 /** @internal Rows that pass the view's own filters, without its row mask. */
@@ -58,6 +61,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
   let rowMask: RowMask | null = null;
   /** The same rows, with room for the ones that a stream has added since. */
   let longRowMask: RowMask | null = null;
+  let shownMask = new GrowingRowMask('intersect');
   /** Masked evaluations and the results of the view's own state behind them. */
   const unmasked = new WeakMap<ClientDataViewEvaluation, ClientDataViewEvaluation>();
   let mutationSequence = 0;
@@ -81,7 +85,8 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     const { fields, metrics, revision, styles } = evaluation;
     // Without own filters, linked views have one mask and share what changes in it.
     const activeMask = isLinkedRowMask(longRowMask) && metrics.activeRowCount === dataset.rowCount
-      ? longRowMask : combineRowMasks(evaluation.activeMask, longRowMask, 'intersect');
+      ? longRowMask
+      : isStream ? shownMask.combine([evaluation.activeMask, longRowMask], dataset.rowCount) : combineRowMasks(evaluation.activeMask, longRowMask, 'intersect');
     if (isPreviewRowMask(longRowMask)) markLinkedRowMask(activeMask, true);
     const masked = createEvaluation({
       activeMask, fields, metrics: { ...metrics, activeRowCount: getRowMaskCount(activeMask) }, revision, styles,
@@ -355,6 +360,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       if (mask !== null) assertRowMask(mask, dataset.rowCount);
       const known = [rowMask, longRowMask] as const;
       rowMask = longRowMask = mask;
+      shownMask = new GrowingRowMask('intersect');
       try { commit(state, 'filter', 'replace', undefined, 'local', false); }
       catch (error) { [rowMask, longRowMask] = known; throw error; }
     },
@@ -392,11 +398,12 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     },
   };
   viewAccess.set(view, {
-    append(fields, rowCount) {
+    append(fields, rowCount, mask) {
       if (disposed) throw new Error('Client data view is disposed.');
       isStream = true;
       dataset = { ...dataset, fields, rowCount };
-      if (longRowMask !== null) longRowMask = extendColumn(longRowMask, rowMaskLength(rowCount));
+      if (mask !== undefined) rowMask = longRowMask = mask;
+      else if (longRowMask !== null) longRowMask = extendColumn(longRowMask, rowMaskLength(rowCount));
       const previous = cachedEvaluation;
       const evaluation = evaluator.append(dataset, state);
       cachedEvaluation = withRowMask(evaluation);

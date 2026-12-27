@@ -37,18 +37,3 @@ export function createFastScatterMeasurementReferenceFromHover(
     canvasPoint: hover.canvasPoint,
   };
 }
-
-export function createFastScatterAggregateMeasurementReferenceFromHover(
-  hover: FastScatterAggregateHoverHit,
-): FastScatterAggregateMeasurementReference {
-  return {
-    aggregateKind: hover.aggregateKind,
-    axis: hover.axis,
-    canvasPoint: hover.canvasPoint,
-    count: hover.count,
-    membership: hover.membership,
-    plotId: hover.plotId,
-    sampleIds: hover.sampleIds,
-    yKey: hover.yKey,
-  };
-}

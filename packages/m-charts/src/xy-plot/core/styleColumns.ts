@@ -22,7 +22,8 @@ export function defineStyleColumn<T extends StyleValues>(
 ): void {
   const { length } = columns.x;
   const known = first && Object.getOwnPropertyDescriptor(first, keys[0]!)?.get;
-  let written = known && writtenValues.get(known)?.() as T | undefined;
+  // Without a painting, hidden rows have no style that others could follow.
+  let written = known && paintings.has(known) === (painting !== undefined) ? writtenValues.get(known)?.() as T | undefined : undefined;
   let get = () => written?.length === length ? written : written = write(written);
   writtenValues.set(get, () => written);
   if (painting !== undefined) {
@@ -69,7 +70,13 @@ export function renameSizeToWidth(columns: XyColumns): XyColumns {
   return Object.defineProperties({}, { ...others, ...(size && { width: size }) }) as XyColumns;
 }
 
+const STYLE_COLUMNS = ['color', 'opacity', 'rotation', 'rotationRadians', 'shape', 'size', 'width'] as const;
+
 export function hasSameStyles(left: StyledColumns, right: StyledColumns): boolean {
-  return (['color', 'opacity', 'rotation', 'rotationRadians', 'shape', 'size', 'width'] as const)
-    .every((key) => getStyleColumnKey(left, key) === getStyleColumnKey(right, key));
+  return STYLE_COLUMNS.every((key) => getStyleColumnKey(left, key) === getStyleColumnKey(right, key));
+}
+
+/** Whether hidden rows have a style in both, or in neither of them. Only a painting gives them one. */
+export function hasStylesAlike(left: StyledColumns, right: StyledColumns): boolean {
+  return STYLE_COLUMNS.every((key) => (getStylePainting(left, key) === undefined) === (getStylePainting(right, key) === undefined));
 }

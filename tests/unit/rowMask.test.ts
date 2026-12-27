@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 
 import { createClientDataView, type ClientDataAsyncEvaluator } from '../../packages/m-charts/src/client-data-view/index.ts';
 import { evaluateClientDataView } from '../../packages/m-charts/src/client-data-view/core/evaluator.ts';
-import { getClientViewFilterMask } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
+import { appendClientViewRows, getClientViewFilterMask } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
+import { continues } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
+import { extendColumn } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
 import {
-  assertRowMask, combineRowMasks, countRowMask, createFullRowMask, createRowMask, rowMaskToIndices,
+  assertRowMask, combineRowMasks, countRowMask, createFullRowMask, createRowMask, getRowMaskCount, GrowingRowMask, rowMaskToIndices,
 } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 
 for (const rowCount of [0, 1, 31, 32, 33, 100]) {
@@ -27,6 +29,36 @@ assert.deepEqual([...rowMaskToIndices(combineRowMasks(left, right, 'subtract'))]
     assert.deepEqual(combine('intersect'), first!.map((word, at) => word & (other[at] ?? 0)));
     assert.deepEqual(combine('union'), first!.map((word, at) => word | (other[at] ?? 0)));
     assert.deepEqual(combine('subtract'), first!.map((word, at) => word & ~(other[at] ?? 0)));
+  }
+}
+// The masks of a stream together have the same rows as if they were combined at once.
+for (const operation of ['intersect', 'union'] as const) {
+  let seed = 1;
+  const random = () => { seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 1; return (seed >>> 8) / 2 ** 24; };
+  const combined = new GrowingRowMask(operation);
+  const lists: number[][] = [[], [], []];
+  let parts = lists.map(() => new Uint32Array(0));
+  let last: Uint32Array | null = null;
+  for (let rowCount = 0, step = 0; step < 60; step += 1) {
+    const from = rowCount;
+    rowCount += Math.floor(random() * [3, 40, 9_000][step % 3]!);
+    const isOther = step % 20 === 19;
+    parts = parts.map((part, index) => {
+      if (isOther) lists[index] = [];
+      for (let row = isOther ? 0 : from; row < rowCount; row += 1) if (random() < 0.7) lists[index]!.push(row);
+      const all = createRowMask(lists[index]!, rowCount);
+      if (isOther) return all;
+      const next = extendColumn(part, all.length, from >>> 5);
+      next.set(all.subarray(from >>> 5), from >>> 5);
+      return next;
+    });
+    const mask = combined.combine(parts, rowCount);
+    const expected = lists.map((rows) => createRowMask(rows, rowCount)).reduce((all, next) => combineRowMasks(all, next, operation));
+    assert.deepEqual([...mask], [...expected]);
+    assert.equal(getRowMaskCount(mask), countRowMask(expected));
+    assert.equal(combined.combine(parts, rowCount), mask);
+    if (last !== null) assert.equal(continues(mask, last), !isOther);
+    last = mask;
   }
 }
 assert.throws(() => createRowMask([100], 100), TypeError);
@@ -69,6 +101,24 @@ assert.deepEqual([...view.evaluate().activeSourceIndices], [0, 1, 3]);
 }
 view.setRowMask(null);
 assert.equal(view.evaluate().metrics.activeRowCount, 5);
+// New rows go on from the ones that a filter and a mask show together.
+{
+  const values = Float64Array.from({ length: 300 }, (_, row) => row % 7);
+  const getFields = (rowCount: number) => ({ v: { kind: 'numeric' as const, values: values.subarray(0, rowCount) } });
+  const stream = createClientDataView({ dataset: { fields: getFields(100), rowCount: 100 }, state: { filters: [{ id: 'min', predicate: { field: 'v', op: 'gte', value: 2 } }] } });
+  const isShown = (row: number) => row % 7 >= 2 && row % 3 !== 0;
+  let shown = createRowMask(Array.from({ length: 100 }, (_, row) => row).filter((row) => row % 3 !== 0), 100);
+  appendClientViewRows(stream, getFields(100), 100, shown);
+  for (const rowCount of [110, 128, 300]) {
+    const before = stream.evaluate().activeMask;
+    const all = createRowMask(Array.from({ length: rowCount }, (_, row) => row).filter((row) => row % 3 !== 0), rowCount);
+    shown = extendColumn(shown, all.length, 3);
+    shown.set(all.subarray(3), 3);
+    const { activeMask, activeSourceIndices } = appendClientViewRows(stream, getFields(rowCount), rowCount, shown);
+    assert.deepEqual([...activeSourceIndices], Array.from({ length: rowCount }, (_, row) => row).filter(isShown));
+    if (rowCount > 110) assert.equal(continues(activeMask, before), true);
+  }
+}
 // Without a filter, charts get the mask that they know already.
 {
   const { activeMask } = view.evaluate();

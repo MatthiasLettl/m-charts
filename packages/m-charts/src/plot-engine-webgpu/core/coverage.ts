@@ -12,8 +12,14 @@ struct CoveragePhase {
   run: u32,
   // Rows from one run of words to the next one.
   stride: u32,
+  // How far the largest mark reaches from its center.
+  reach: f32,
+  tileLayer: u32,
 };
 `;
+
+/** Pixels of a tile next to and above each other. */
+const TILE_PX = 8;
 
 /** The first one of 32 rows of the phase. */
 const FIRST_ROW_WGSL = /* wgsl */ `
@@ -53,7 +59,10 @@ fn isCovered(center: vec2f, radius: f32) -> bool {
 /**
  * Goes in front of a shader that defines `fn getMarkedRows(word: u32) -> u32` for 32
  * rows at once, and for each of the marked ones `fn isVisibleMark(row: u32) -> bool`,
- * which may call `isCovered`. Uses the bindings of group 1.
+ * which may call `isCovered`, and `fn getRoughCenter(row: u32) -> vec2f`, which may be
+ * a quarter of a pixel off. Most rows of large plots lie in a tile that is covered so far
+ * around that not even the largest mark could show. They need nothing but their center.
+ * Uses the bindings of group 1.
  */
 export const COVERAGE_CULL_WGSL = /* wgsl */ `
 ${PHASE_WGSL}
@@ -63,9 +72,18 @@ ${PHASE_WGSL}
 @group(1) @binding(3) var<storage, read_write> blockCounts: array<u32>;
 
 var<workgroup> blockCount: atomic<u32>;
+var<workgroup> firstRows: array<u32, ${WORDS_PER_BLOCK}>;
+var<workgroup> marked: array<u32, ${WORDS_PER_BLOCK}>;
+/** Rows whose tile is not covered. */
+var<workgroup> open: array<atomic<u32>, ${WORDS_PER_BLOCK}>;
 
 ${FIRST_ROW_WGSL}
 ${createCoverageTest('phase.levelCount')}
+fn isInCoveredTile(row: u32) -> bool {
+  let tile = vec2u(clamp(getRoughCenter(row) * ${1 / TILE_PX}, vec2f(0.0), vec2f(textureDimensions(coveredLevels)) * vec2f(${32 / TILE_PX}.0, ${1 / TILE_PX}) - 0.01));
+  return (textureLoad(coveredLevels, vec2u(tile.x >> 5u, tile.y), phase.tileLayer, 0).r & (1u << (tile.x & 31u))) != 0u;
+}
+
 @compute @workgroup_size(${WORDS_PER_BLOCK})
 fn cullMarks(
   @builtin(global_invocation_id) invocation: vec3u,
@@ -73,19 +91,33 @@ fn cullMarks(
   @builtin(workgroup_id) block: vec3u,
 ) {
   let first = invocation.x * 32u;
-  var word = 0u;
+  let start = getFirstRow(invocation.x);
+  let hasWords = phase.step == 1u && (phase.start & 31u) == 0u;
+  var rest = 0u;
   if (first < phase.count) {
-    let start = getFirstRow(invocation.x);
-    let hasWords = phase.step == 1u && (start & 31u) == 0u;
-    var rest = 0xffffffffu >> (32u - min(32u, phase.count - first));
+    rest = 0xffffffffu >> (32u - min(32u, phase.count - first));
     if (hasWords) { rest &= getMarkedRows(start >> 5u); }
-    while (rest != 0u) {
-      let bit = countTrailingZeros(rest);
-      rest &= rest - 1u;
-      let row = start + bit * phase.step;
-      if (!hasWords && (getMarkedRows(row >> 5u) & (1u << (row & 31u))) == 0u) { continue; }
-      if (isVisibleMark(row)) { word |= 1u << bit; }
+  }
+  if (phase.levelCount != 0u) {
+    firstRows[local] = start;
+    marked[local] = rest;
+    workgroupBarrier();
+    // Neighbors read rows next to each other. That is twice as fast as a word for each of them.
+    for (var row = local; row < ${COVERAGE_BLOCK_ROWS}u; row += ${WORDS_PER_BLOCK}u) {
+      let bit = row & 31u;
+      if ((marked[row >> 5u] & (1u << bit)) != 0u && !isInCoveredTile(firstRows[row >> 5u] + bit * phase.step)) {
+        atomicOr(&open[row >> 5u], 1u << bit);
+      }
     }
+    workgroupBarrier();
+    rest = atomicLoad(&open[local]);
+  }
+  var word = 0u;
+  for (; rest != 0u; rest &= rest - 1u) {
+    let bit = countTrailingZeros(rest);
+    let row = start + bit * phase.step;
+    if (!hasWords && (getMarkedRows(row >> 5u) & (1u << (row & 31u))) == 0u) { continue; }
+    if (isVisibleMark(row)) { word |= 1u << bit; }
   }
   visibleBits[invocation.x] = word;
   atomicAdd(&blockCount, countOneBits(word));
@@ -181,6 +213,23 @@ fn nextLevel(@builtin(global_invocation_id) place: vec3u) {
 }
 `;
 
+const TILE_WGSL = /* wgsl */ `
+${PHASE_WGSL}
+@group(0) @binding(0) var<uniform> phase: CoveragePhase;
+@group(0) @binding(1) var covered: texture_storage_2d<r32uint, write>;
+@group(0) @binding(2) var coveredLevels: texture_2d_array<u32>;
+${createCoverageTest('phase.levelCount')}
+@compute @workgroup_size(8, 8)
+fn markTiles(@builtin(global_invocation_id) place: vec3u) {
+  var word = 0u;
+  for (var bit = 0u; bit < 32u; bit += 1u) {
+    let center = (vec2f(vec2u(place.x * 32u + bit, place.y)) + 0.5) * ${TILE_PX}.0;
+    if (isCovered(center, phase.reach + ${TILE_PX / 2 + 0.25})) { word |= 1u << bit; }
+  }
+  textureStore(covered, place.xy, vec4u(word));
+}
+`;
+
 const IMAGE_WGSL = /* wgsl */ `
 @group(0) @binding(0) var source: texture_2d<f32>;
 
@@ -217,6 +266,7 @@ interface Images {
   readonly layer: WebgpuCoverageImage;
   /** One for each level after the first one, which reads the result instead. */
   readonly levelGroups: readonly GPUBindGroup[];
+  /** The last layer has the tiles. */
   readonly levels: GPUTexture;
   result: WebgpuCoverageImage | null;
   /** For vertex shaders with `createCoverageTest`. */
@@ -259,6 +309,8 @@ export class WebgpuCoverage {
   private readonly mergePipeline: GPURenderPipeline;
   private phases: GPUBuffer | null = null;
   private readonly sumPipeline: GPUComputePipeline;
+  private tileGroup: GPUBindGroup | null = null;
+  private readonly tilePipeline: GPUComputePipeline;
   private warmLevel = 0;
 
   constructor(private readonly device: GPUDevice) {
@@ -294,6 +346,18 @@ export class WebgpuCoverage {
       device.createComputePipeline({ compute: { entryPoint, module: listModule }, label: entryPoint, layout: listPipelineLayout });
     this.sumPipeline = createListPipeline('sumBlocks');
     this.listPipeline = createListPipeline('listRows');
+    this.tilePipeline = device.createComputePipeline({
+      compute: { module: device.createShaderModule({ code: TILE_WGSL, label: 'coverage tiles' }) }, label: 'coverage tiles',
+      layout: device.createPipelineLayout({
+        bindGroupLayouts: [device.createBindGroupLayout({
+          entries: [
+            phase, { binding: 1, storageTexture: { format: 'r32uint' }, visibility: COMPUTE },
+            { binding: 2, texture: { sampleType: 'uint', viewDimension: '2d-array' }, visibility: COMPUTE },
+          ],
+          label: 'coverage tiles',
+        })],
+      }),
+    });
     this.imageModule = device.createShaderModule({ code: IMAGE_WGSL, label: 'coverage image' });
     this.mergePipeline = this.createImagePipeline('copyImage', LAYER_FORMAT, { dstFactor: 'one', srcFactor: 'one-minus-dst-alpha' });
   }
@@ -309,8 +373,8 @@ export class WebgpuCoverage {
     return this.lists!.rows;
   }
 
-  /** Prepares an image. Each phase uses at most `maxRows` rows, and marks have at most `levelCount` levels. */
-  prepare(width: number, height: number, levelCount: number, phases: readonly CoverageWordPhase[]): void {
+  /** Prepares an image. No mark reaches further than `reachPx` from its center, and they need at most `levelCount` levels. */
+  prepare(width: number, height: number, levelCount: number, phases: readonly CoverageWordPhase[], reachPx: number): void {
     const { device } = this;
     this.prepareImage(width, height, levelCount);
     const rows = Math.max(COVERAGE_BLOCK_ROWS, ...phases.map(({ count }) => count));
@@ -326,19 +390,24 @@ export class WebgpuCoverage {
       this.phases = device.createBuffer({ label: 'coverage phases', size: size * 2, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM });
       this.cullGroup = null;
       this.listGroup = null;
+      this.tileGroup = null;
     }
     const words = new Uint32Array(size / 4);
+    const reaches = new Float32Array(words.buffer);
+    const tileLayer = this.images!.levels.depthOrArrayLayers - 1;
     let hasLevels = false;
     phases.forEach(({ count, isRefreshed, run = 0xffff_ffff, start, step, stride = 0 }, index) => {
       hasLevels ||= isRefreshed;
-      words.set([start, count, hasLevels ? levelCount : 0, step, run, stride * 32], index * PHASE_BYTES / 4);
+      const at = index * PHASE_BYTES / 4;
+      words.set([start, count, hasLevels ? levelCount : 0, step, run, stride * 32, 0, tileLayer], at);
+      reaches[at + 6] = reachPx;
     });
     device.queue.writeBuffer(this.phases, 0, words);
   }
 
   /** The same without a list of rows, for `encodeMarks`. */
   prepareImage(width: number, height: number, levelCount: number): void {
-    if (this.images === null || this.images.width !== width || this.images.height !== height || this.images.levels.depthOrArrayLayers <= levelCount) {
+    if (this.images === null || this.images.width !== width || this.images.height !== height || this.images.levels.depthOrArrayLayers <= levelCount + 1) {
       this.destroyImages();
       this.images = this.createImages(width, height, levelCount + 1);
       this.cullGroup = null;
@@ -369,7 +438,13 @@ export class WebgpuCoverage {
     const offsets = [index * PHASE_BYTES];
     const blocks = Math.ceil(count / COVERAGE_BLOCK_ROWS);
     const compute = encoder.beginComputePass({ label: 'coverage cull' });
-    if (isRefreshed) this.dispatchLevels(compute, levelCount);
+    if (isRefreshed) {
+      this.dispatchLevels(compute, levelCount);
+      const { height, width } = this.images!;
+      compute.setPipeline(this.tilePipeline);
+      compute.setBindGroup(0, this.getTileGroup(), offsets);
+      compute.dispatchWorkgroups(Math.ceil(width / TILE_PX / 32 / 8), Math.ceil(height / TILE_PX / 8));
+    }
     compute.setPipeline(cullPipeline);
     compute.setBindGroup(0, cull);
     compute.setBindGroup(1, this.getCullGroup(), offsets);
@@ -512,7 +587,7 @@ export class WebgpuCoverage {
   private createImages(width: number, height: number, levelCount: number): Images {
     const { device } = this;
     const levels = device.createTexture({
-      format: 'r32uint', label: 'coverage levels', size: [Math.ceil(width / 32), height, levelCount],
+      format: 'r32uint', label: 'coverage levels', size: [Math.ceil(width / 32), height, levelCount + 1],
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
     });
     return {
@@ -558,6 +633,19 @@ export class WebgpuCoverage {
     });
   }
 
+  private getTileGroup(): GPUBindGroup {
+    const { levels } = this.images!;
+    const tileLayer = levels.depthOrArrayLayers - 1;
+    return this.tileGroup ??= this.device.createBindGroup({
+      entries: [
+        { binding: 0, resource: { buffer: this.phases!, size: 32 } },
+        { binding: 1, resource: createLevelView(levels, tileLayer) },
+        { binding: 2, resource: levels.createView({ arrayLayerCount: tileLayer, dimension: '2d-array' }) },
+      ],
+      layout: this.tilePipeline.getBindGroupLayout(0),
+    });
+  }
+
   private getListGroup(): GPUBindGroup {
     const { blockCounts, drawArguments, rows, visibleBits } = this.lists!;
     return this.listGroup ??= this.device.createBindGroup({
@@ -576,6 +664,7 @@ export class WebgpuCoverage {
     this.images = null;
     this.cullGroup = null;
     this.firstLevelGroup = null;
+    this.tileGroup = null;
   }
 
   private destroyLists(): void {

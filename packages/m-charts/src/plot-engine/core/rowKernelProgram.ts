@@ -1,3 +1,5 @@
+import { SharedNumbers } from './sharedNumbers.js';
+
 /**
  * What the kernels in `packages/m-charts-kernels` can do, and how a description
  * of it becomes a program for them.
@@ -380,8 +382,8 @@ const GROUP = 47;
 const PACK = 40;
 const COUNT_LINES = 41;
 const KEEP_NEAR = 50;
-const STORE_NUMBERS = 51;
-const LOAD_NUMBERS = 52;
+const SAVE = 51;
+const RECALL = 52;
 /** Where a table of counts is, from the start of its program. */
 export const TABLE_AT = 2 ** 20;
 /** Behind the sums of colored lines is room for smaller ones, as in `lines.rs`. */
@@ -479,35 +481,20 @@ const toBytes = (values: ArrayBufferView): Uint8Array => new Uint8Array(values.b
 
 const isIn = <T extends string>(names: readonly T[], op: string): op is T => (names as readonly string[]).includes(op);
 
-/** Which calculations a program needs more than once. */
-interface Repeats {
-  /** Calculations with the same number are the same. */
-  readonly ids: Map<unknown, number>;
-  /** How often each one is needed again. */
-  readonly counts: Map<number, number>;
-  /** Places for numbers that the calculations do not use themselves, once these are known. */
-  places?: readonly number[];
-}
-
 /** Null for more columns or levels than a program can have, or for cells that are too close to each other. */
 export function compile(kernel: BlockKernel, base: number): KernelProgram | null {
-  const repeats: Repeats = { counts: new Map(), ids: new Map() };
-  const program = compileSteps(kernel, base, repeats);
-  // The second program keeps results that the first one calculates again.
-  return program !== null && repeats.counts.size > 0 && repeats.places!.length > 0 ? compileSteps(kernel, base, repeats) : program;
+  const shared = new SharedNumbers();
+  const program = translate(kernel, base, shared);
+  // Only the whole program tells what it calculates several times, and how many places its stack leaves for that.
+  return program !== null && shared.plan(MAX_NUMBERS) ? translate(kernel, base, shared) : program;
 }
 
-function compileSteps(kernel: BlockKernel, base: number, repeats: Repeats): KernelProgram | null {
-  const { counts, ids, places } = repeats;
-  /** The results that are known at this step, and where they are. */
-  let stored = new Map<number, number>();
-  let isRepeated = false;
+function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): KernelProgram | null {
   const columns: ProgramColumn[] = [];
   let measureCount = 0;
   let depth = 0;
   let deepest = 0;
   let numberDepth = 0;
-  let deepestNumber = 0;
   let isPossible = true;
   const slot = (values: KernelColumn, shift = 0): number => {
     const known = columns.findIndex((column) => column.values === values && column.shift === shift);
@@ -520,62 +507,17 @@ function compileSteps(kernel: BlockKernel, base: number, repeats: Repeats): Kern
   };
   const pushNumber = () => {
     numberDepth += 1;
-    deepestNumber = Math.max(deepestNumber, numberDepth);
-  };
-  const getId = (key: unknown): number => {
-    let id = ids.get(key);
-    if (id === undefined) ids.set(key, id = ids.size);
-    return id;
-  };
-  const known = new Map<NumberKernel, number | null>();
-  /** Null for calculations that are never kept. */
-  const identify = (node: NumberKernel): number | null => {
-    let id = known.get(node);
-    if (id !== undefined) return id;
-    if (node.op === 'column') id = getId(node.values);
-    else if (node.op === 'number') id = getId(Object.is(node.value, -0) ? '-0' : String(node.value));
-    else if (node.op === 'pick' || node.op === 'elapsed') id = null;
-    else {
-      const parts = 'number' in node ? [identify(node.number)] : node.numbers.map(identify);
-      const more = node.op === 'lookup' ? getId(node.table) : node.op === 'epoch' ? node.origin : '';
-      id = parts.includes(null) ? null : getId(`${node.op} ${parts.join(' ')} ${more}`);
-    }
-    known.set(node, id);
-    return id;
-  };
-  /** Some blocks leave these steps out, so that nothing after them can use their results. */
-  const skippable = <T>(write: () => T): T => {
-    const before = new Set(stored.keys());
-    const result = write();
-    stored = new Map([...stored].filter(([id]) => before.has(id)));
-    return result;
+    shared.reach(numberDepth);
   };
   const calculate = (node: NumberKernel): Step[] => {
-    const id = node.op === 'column' || node.op === 'number' || isRepeated ? null : identify(node);
-    if (id === null) return calculateNew(node);
-    const place = stored.get(id);
-    if (places === undefined) {
-      if (place === undefined) stored.set(id, 0);
-      else {
-        counts.set(id, (counts.get(id) ?? 0) + 1);
-        isRepeated = true;
-      }
-      const steps = calculateNew(node);
-      if (place !== undefined) isRepeated = false;
-      return steps;
+    const place = shared.recall(node);
+    if (place !== null) {
+      pushNumber();
+      return [{ a: place, code: RECALL }];
     }
-    const left = counts.get(id) ?? 0;
-    if (place === undefined) {
-      const steps = calculateNew(node);
-      const free = left > 0 ? places.find((other) => ![...stored.values()].includes(other)) : undefined;
-      if (free === undefined) return steps;
-      stored.set(id, free);
-      return [...steps, { a: free, code: STORE_NUMBERS }];
-    }
-    counts.set(id, left - 1);
-    if (left === 1) stored.delete(id);
-    pushNumber();
-    return [{ a: place, code: LOAD_NUMBERS }];
+    const steps = calculateNew(node);
+    const kept = shared.keep(node);
+    return kept === null ? steps : [...steps, { a: kept, code: SAVE }];
   };
   const calculateNew = (node: NumberKernel): Step[] => {
     if (node.op === 'column' || node.op === 'number') {
@@ -649,7 +591,7 @@ function compileSteps(kernel: BlockKernel, base: number, repeats: Repeats): Kern
       }
       case 'places': {
         const steps = write(node.arg);
-        const last = [...skippable(() => paintAll(node.places)), { code: KEEP_PLACES, table: toBytes(node.marks) }];
+        const last = shared.skip(() => [...paintAll(node.places), { code: KEEP_PLACES, table: toBytes(node.marks) }]);
         return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
       }
       case 'polygon': return [
@@ -663,7 +605,7 @@ function compileSteps(kernel: BlockKernel, base: number, repeats: Repeats): Kern
       case 'or': {
         if (node.args.length === 0) return push({ a: Number(node.op === 'and'), code: FILL });
         const first = write(node.args[0]!);
-        const rest = skippable(() => node.args.slice(1).map((arg) => {
+        const rest = shared.skip(() => node.args.slice(1).map((arg) => {
           const steps = write(arg);
           depth -= 1;
           return steps;
@@ -679,13 +621,12 @@ function compileSteps(kernel: BlockKernel, base: number, repeats: Repeats): Kern
   const paint = (node: CellPaint | RowPaint): Step[] => {
     if (node.op === 'formula') {
       const rows = write(node.rows);
-      const hasAll = node.rows.op === 'all';
-      const number = hasAll ? calculate(node.number) : skippable(() => calculate(node.number));
+      const paintNumbers = () => [...calculate(node.number), { code: PAINT_NUMBERS, table: createRampTable(node.ramp) }];
+      const isWhole = node.rows.op === 'all';
+      const last = isWhole ? paintNumbers() : shared.skip(paintNumbers);
       depth -= 1;
       numberDepth -= 1;
-      return [
-        ...rows, ...(hasAll ? [] : [{ a: number.length + 1, code: SKIP_NONE }]), ...number, { code: PAINT_NUMBERS, table: createRampTable(node.ramp) },
-      ];
+      return [...rows, ...(isWhole ? [] : [{ a: last.length, code: SKIP_NONE }]), ...last];
     }
     const rows = node.op === 'ramp'
       ? write({ args: [node.rows, { max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: node.values }], op: 'and' })
@@ -783,7 +724,8 @@ function compileSteps(kernel: BlockKernel, base: number, repeats: Repeats): Kern
     const isWhole = difference instanceof BigInt64Array;
     new Float64Array(table.buffer).set([missing]);
     new Uint32Array(table.buffer, 8).set([count, codes?.BYTES_PER_ELEMENT ?? 0, Number(isForward), Number(isWhole), Number(isGrouped)]);
-    const steps = [...write(rows), ...(isWhole ? [{ a: slot(difference), code: BITS_OF }] : calculate(difference))];
+    const values = isWhole ? [{ a: slot(difference), code: BITS_OF }] : calculate(difference);
+    const steps = [...write(rows), ...values];
     const a = codes === undefined ? 0 : slot(codes);
     if (known === undefined) return [...steps, { a, code: FIND_ENDS, table }];
     return [...steps, { a, b: columns.push({ blockLength: getKnownParts(parts) * 2, shift: 0, values: known }) - 1, code: SUBTRACT_ROWS, table }];
@@ -811,9 +753,7 @@ function compileSteps(kernel: BlockKernel, base: number, repeats: Repeats): Kern
     'cells' in kernel ? 'colors' in kernel ? group(kernel) : tally(kernel) : 'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? writeNumbers(kernel) :
     'paints' in kernel ? paintRows(kernel) : 'axes' in kernel ? findLines(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) :
     'counted' in kernel ? countNumbers(kernel) : countLines(kernel);
-  if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
-
-  repeats.places ??= Array.from({ length: MAX_NUMBERS - deepestNumber }, (_, index) => MAX_NUMBERS - 1 - index);
+  if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || shared.deepest > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
 
   // Tables follow the steps, each at a multiple of 16 bytes.
   let size = steps.length * OP_BYTES;

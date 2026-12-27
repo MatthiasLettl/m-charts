@@ -10,7 +10,6 @@ import {
   materializeFastScatterHeatmapCellSourceIndices,
 } from '../../packages/m-charts/src/m-scatter/core/index.ts';
 import {
-  getFastScatterBubbleAggregateAxisBounds,
   getFastScatterBubbleAggregateMembershipSpan,
   getFastScatterHeatmapCellAxisBounds,
   getFastScatterHeatmapCellMembershipSpan,
@@ -82,10 +81,6 @@ assert.deepEqual(getFastScatterBubbleAggregateMembershipSpan(bubbleA!, 1), {
   maxSourceIndex: 4,
   minSourceIndex: 1,
   offset: 1,
-});
-assert.deepEqual(getFastScatterBubbleAggregateAxisBounds(bubbleA!, 1), {
-  x: { center: 1, max: 1, min: 1 },
-  y: { center: 10, max: 10, min: 10 },
 });
 assert.deepEqual(
   Array.from({ length: bubbleA?.aggregateCount ?? 0 }, (_, aggregateIndex) =>

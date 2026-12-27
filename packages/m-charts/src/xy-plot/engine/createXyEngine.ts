@@ -92,14 +92,14 @@ const MAX_ROWS_AT_ONCE = 2 ** 22;
 const SAMPLE_SIZE = 5;
 type AppendedXyData = XyRendererAppendOptions & { readonly dataDomain: XyDataDomain };
 
-const appendHandlers = new WeakMap<XyPlotInstance, (read: () => AppendedXyData) => Promise<void>>();
+const appendHandlers = new WeakMap<XyPlotInstance, (read: () => AppendedXyData | null) => Promise<void>>();
 const finishAppendHandlers = new WeakMap<XyPlotInstance, () => Promise<void>>();
 
 /**
  * @internal Streaming adapter handoff; not part of the public plot contract. `read` is called once the renderer is done
- * with earlier changes, so that nothing comes between its rows and the picture.
+ * with earlier changes, so that nothing comes between its rows and the picture. Null leaves the plot as it is.
  */
-export async function appendXyEngineData(plot: XyPlotInstance, read: () => AppendedXyData): Promise<void> {
+export async function appendXyEngineData(plot: XyPlotInstance, read: () => AppendedXyData | null): Promise<void> {
   const append = appendHandlers.get(plot);
   if (append === undefined) throw new Error('This plot does not accept streamed data.');
   await append(read);
@@ -294,6 +294,11 @@ export function createXyEngine<
     const generation = ++rendererGeneration;
     const isCurrentGeneration = () => !disposed && generation === rendererGeneration;
     backend.assertAvailable?.(optionsState);
+    // A canvas that gets its size later waits for everything that the renderer has given to the GPU by then.
+    const { height, width } = getHostLayoutRect();
+    const pixelRatio = globalThis.devicePixelRatio || 1;
+    if (canvas.width !== Math.floor(width * pixelRatio)) canvas.width = Math.floor(width * pixelRatio);
+    if (canvas.height !== Math.floor(height * pixelRatio)) canvas.height = Math.floor(height * pixelRatio);
     renderer = backend.createRenderer(buildRendererOptions(), optionsState, {
       onContextLost(detail) {
         if (!isCurrentGeneration()) return;
@@ -1598,7 +1603,9 @@ export function createXyEngine<
   appendHandlers.set(instance, async (read) => {
     for (let work = renderer?.settle?.(); work; work = renderer?.settle?.()) await work;
     if (disposed) return;
-    const { dataDomain: nextDomain, ...added } = read();
+    const data = read();
+    if (data === null) return;
+    const { dataDomain: nextDomain, ...added } = data;
     const { columns } = added;
     if (renderer?.appendData !== undefined) {
       await renderer.appendData(added);
@@ -1663,9 +1670,10 @@ export function createXyEngine<
       const { x } = optionsState.columns;
       if (measuredX === x) return;
       measuredX = x;
-      void runInSlices(findXyDomainX(optionsState.columns), () => !disposed && xDomain === null && optionsState.columns.x === x).then((found) => {
+      const isCurrent = () => !disposed && xDomain === null && optionsState.columns.x === x;
+      void runInSlices(findXyDomainX(optionsState.columns), isCurrent).then((found) => {
         if (measuredX === x) measuredX = null;
-        if (found === null) return;
+        if (found === null || !isCurrent()) return;
         xDomain = found;
         refreshNavigatorOverlay();
       });
