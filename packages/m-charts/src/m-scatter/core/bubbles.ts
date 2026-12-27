@@ -563,9 +563,10 @@ export class BubbleRows {
 
   /** The lowest source indices of a bubble, or null if only the list of its rows tells. */
   getFirst(aggregate: number, limit: number): Uint32Array | null {
-    const count = Math.min(limit, this.bubbles.counts[aggregate]!);
+    const total = this.bubbles.counts[aggregate]!;
+    if (total > 1 && !this.hasAscendingSource()) return null;
+    const count = Math.min(limit, total);
     if (count <= 1) return Uint32Array.from({ length: count }, () => this.toSource(this.bubbles.firstRows[aggregate]!));
-    if (!this.hasAscendingSource()) return null;
     return Uint32Array.from(this.findRows(aggregate, count, false), (row) => this.toSource(row));
   }
 
@@ -612,7 +613,7 @@ export class BubbleRows {
       if (runner?.run(start, end).markedCount === 0) continue;
       for (let index = 0; index < end - start && rows.length < limit; index += 1) {
         const row = isLast ? end - 1 - index : start + index;
-        if (x[row] === xValue && yValues[row] === yValue && ((activeMask?.[row >>> 5] ?? -1) & (1 << (row & 31))) !== 0) rows.push(row);
+        if (x[row] === xValue && yValues[row] === yValue && (activeMask === undefined || (activeMask[row >>> 5]! & (1 << (row & 31))) !== 0)) rows.push(row);
       }
     }
     return rows;

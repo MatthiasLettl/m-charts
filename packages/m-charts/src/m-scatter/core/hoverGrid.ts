@@ -28,6 +28,9 @@ const MAX_DIRECT_ROWS_ON_THREADS = 2 ** 27;
 /** A grid needs four bytes per row. With more rows, a kernel finds those near the pointer for every hover. */
 const MAX_GRID_ROWS = 2 ** 27;
 
+/** Up to so many rows are compared with each new one, so that only one of those at the same place stays. */
+const MAX_COMPARED_ROWS = 32;
+
 /** The rows of one step that a kernel found. */
 let marks: Uint32Array | undefined;
 
@@ -176,26 +179,32 @@ function* findNearestRows(
   // Rows this close to the best one stay, because the lookup rounds in another way.
   const slack = 1e-6 + 2 ** -48 * Math.max(Math.abs(xCenter) / xReach, Math.abs(yCenter) / yReach);
   if (!Number.isFinite(slack)) return yield* findRowsInBox(x, yValues, box, from, to);
-  const near: { readonly distance: number; readonly row: number }[] = [];
+  let near: { readonly distance: number; row: number }[] = [];
+  let maxCount = MAX_COMPARED_ROWS;
   let best = 1;
-  let bestRow = -1;
   for (let start = from - from % 32, step = STEP_ROWS, end; start < to; start = end) {
     end = start + step;
     const reach = Math.min(1, best + slack);
-    const rows = yield* findRowsInBox(x, yValues, {
+    const rows = yield* findRowsInBox(x, yValues, reach === 1 ? box : {
       x: { max: xCenter + reach * xReach, min: xCenter - reach * xReach }, y: { max: yCenter + reach * yReach, min: yCenter - reach * yReach },
     }, Math.max(from, start), Math.min(to, end), step);
     step = rows.length < FEW_ROWS ? Math.min(MAX_STEP_ROWS, step * 2) : STEP_ROWS;
     for (const row of rows) {
       if (activeMask !== undefined && (activeMask[row >>> 5]! & (1 << (row & 31))) === 0) continue;
-      // Of rows at the same place, the first one is shown.
-      if (sourceIndex === undefined && x[row] === x[bestRow] && yValues[row] === yValues[bestRow]) continue;
+      // Of rows at the same place, the one with the lowest source index is shown, and the first one of those.
+      const same = maxCount > MAX_COMPARED_ROWS ? undefined : near.find((other) => x[other.row] === x[row] && yValues[other.row] === yValues[row]);
+      if (same !== undefined) {
+        if (sourceIndex !== undefined && sourceIndex[row]! < sourceIndex[same.row]! && isShown?.(row) !== false) same.row = row;
+        continue;
+      }
       const distance = Math.hypot((x[row]! - xCenter) / xReach, (yValues[row]! - yCenter) / yReach);
       if (distance > best + slack || isShown?.(row) === false) continue;
+      best = Math.min(best, distance);
+      if (near.length === maxCount) {
+        near = near.filter((other) => other.distance <= best + slack);
+        maxCount = Math.max(maxCount, 2 * near.length);
+      }
       near.push({ distance, row });
-      if (distance >= best) continue;
-      best = distance;
-      bestRow = row;
     }
   }
   return near.filter(({ distance }) => distance <= best + slack).map(({ row }) => row);

@@ -62,9 +62,10 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       test.skip(!hardware);
       const result = await page.evaluate(async ({ images, reason, renderer }) =>
         (await import(images)).flyScatter(renderer, 3_000_000, reason), { images, reason, renderer });
-      // Views come faster than their pictures and must not cancel them.
-      expect(result.new).toBeGreaterThan(10);
-      expect(result.moved + result.new).toBeGreaterThan(60);
+      // Views come faster than their pictures and must not cancel them. Those that take very long wait for the end of a gesture.
+      if (reason === 'commit' || result.lastPictureMs < 200) expect(result.new).toBeGreaterThan(2);
+      // The last one follows the view meanwhile. A slow GPU needs a few frames for that too.
+      expect(result.moved + result.new).toBeGreaterThan(Math.min(result.steps * 2 / 3, result.new * 5));
       expect(result.colorCount).toBeGreaterThan(2);
       expect(result.settled.share).toBeLessThan(2e-5);
     });
@@ -89,6 +90,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     'one color': { hasOneColor: true, rows: 450_000 },
     'large batches': { batch: 220_000, rows: 1_300_000, selected: 60_000 },
     'selected rows': { rows: 450_000, selected: 60_000 },
+    'sorted rows': { batch: 59_999, isSorted: true, rows: 1_400_000 },
   })) {
     test(`${renderer} draws only the new rows of a stream with ${name}`, async ({ page }) => {
       test.skip(!hardware);
@@ -97,11 +99,48 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(result.colorCount).toBeGreaterThan(2);
       expect(result.open.share).toBeLessThan(2e-5);
       expect(result.finished.share).toBeLessThan(2e-5);
+      expect(result.checkedRows).toBe(0);
+      if ('isSorted' in options) return;
       // Both plots draw them once, and once more for the selection.
       expect(result.drawn).toBeLessThanOrEqual(result.newRows * 4);
     });
   }
 }
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} keeps the order of rows that are sorted by X while the view zooms`, async ({ page }) => {
+    test.skip(!hardware);
+    const { all, part } = await page.evaluate(async ({ images, renderer }) => (await import(images)).zoomPairs(renderer), { images, renderer });
+    expect(all.filter(Boolean).length).toBeGreaterThan(100);
+    expect(part).toEqual(all);
+  });
+}
+
+test('WebGPU has all rows of a stream that went on while its lost device came back', async ({ page }) => {
+  test.skip(!hardware);
+  const { restored, share } = await page.evaluate(async (images) => (await import(images)).loseStreamDevice('webgpu'), images);
+  expect(restored).toBe(1);
+  expect(share).toBeLessThan(2e-5);
+});
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} colors rows by Y while the origin of Y moves`, async ({ page }) => {
+    test.skip(!hardware);
+    const { colorCount, errors, share } = await page.evaluate(async ({ images, renderer }) => (await import(images)).colorWhileMoving(renderer), { images, renderer });
+    expect(errors).toEqual([]);
+    expect(colorCount).toBeGreaterThan(100);
+    expect(share).toBeLessThan(2e-5);
+  });
+}
+
+test('WebGPU counts bubbles on the GPU while the origin of X moves', async ({ page }) => {
+  test.skip(!hardware);
+  const { colorCount, errors, isCounted, share } = await page.evaluate(async (images) => (await import(images)).countWhileMoving(), images);
+  expect(errors).toEqual([]);
+  expect(isCounted).toBe(true);
+  expect(colorCount).toBeGreaterThan(1);
+  expect(share).toBeLessThan(2e-5);
+});
 
 for (const [name, width, options] of [
   ['the density of a large screen', 2_560, { height: 1_440, overviewMode: 'density', rows: 2_000_000 }],

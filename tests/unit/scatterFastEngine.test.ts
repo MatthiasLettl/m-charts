@@ -1188,6 +1188,19 @@ closeLast();
   assert.equal(largest.at(-1), 95);
   await appears();
   assert.equal(largest.at(-1), 21);
+  // Nor may values that the app replaced in the same array.
+  const refilled = createColumns(40);
+  many.update({ columns: refilled });
+  refilled.x[count - 1] = 10;
+  many.update({ columns: { ...refilled } });
+  await appears();
+  assert.equal(largest.at(-1), 11);
+  // Nor the range of an axis that the app replaced for the same array.
+  const described = createColumns(10);
+  many.update({ columns: described });
+  many.update({ columns: { ...described, axisByColumn: { x: { domain: { max: 100, min: 0 }, encodedScale: 1, kind: 'numeric' } } } as typeof described });
+  await appears();
+  assert.equal(largest.at(-1), 105);
   many.update({ columns: createColumns(4) });
   many.dispose();
 }
