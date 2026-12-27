@@ -1,7 +1,7 @@
 ---
 title: Filter, berechnete Felder und Aussehen
 description: Filtere Zeilen, berechne neue Felder und gestalte nach Regeln, alles im Browser und ohne die Quelldaten anzufassen.
-source: 85952a8db567
+source: 050639546b7c
 ---
 
 Eine **Datenansicht**, im Code *client data view*, sitzt zwischen deinen Spalten und einem Diagramm. Sie
@@ -31,8 +31,9 @@ anlegst:
 | Tabelle | `createTableClientDataView` | Die Spalten |
 
 Eine Datenansicht gehört zu einem festen Satz Zeilen. Für neue Zeilen legst du eine neue Datenansicht
-und ein neues Diagramm an. Ein [Live-Diagramm](/guides/streaming/) und Balken, die du selbst gezählt
-hast, nehmen keine.
+und ein neues Diagramm an. Ein
+[Live-Diagramm](/guides/streaming/#live-zeilen-filtern-umrechnen-und-gestalten) legt für seine
+wachsenden Zeilen selbst eine an, und Balken, die du selbst gezählt hast, nehmen keine.
 
 ## Filtern
 

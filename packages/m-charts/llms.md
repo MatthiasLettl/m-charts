@@ -2236,7 +2236,8 @@ const plot = await createScatterPlot(host, { ...options, clientView: { view }, c
 | Table | `createTableClientDataView` | The columns |
 
 A view belongs to one set of rows. For new rows, create a new view and a new chart. A
-[live chart](https://m-charts.matthiaslettl.com/docs/guides/streaming.md) and bars that you counted yourself take no view.
+[live chart](https://m-charts.matthiaslettl.com/docs/guides/streaming.md#filter-compute-and-style-live-rows) makes a view for its growing rows
+itself, and bars that you counted yourself take none.
 
 ### Filter
 
@@ -2974,11 +2975,34 @@ const plot = await createScatterStreamingPlot(host, {
 Categories get their place on the axis in the order of their first appearance, unless
 the schema lists them.
 
-### What does not work while rows arrive
+### Filter, compute and style live rows
 
-A live chart takes no [client data view](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md) and no link to other
-charts. When loading is done, `plot.streaming.getColumns()` returns all rows, or `getBuffers()`
-for parallel coordinates. Create a normal chart with them if you need filters.
+A live chart makes its own [client data view](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md) if you pass `clientView`. New
+rows go through the same filters, formulas and styles as the ones before them:
+
+```ts
+const plot = await createScatterStreamingPlot(host, {
+  clientView: {
+    state: {
+      filters: [{ id: 'fast', predicate: { op: 'gte', field: 'speed', value: 20 } }],
+      styles: [{ id: 'look', channels: { color: { op: 'hashedColor', field: 'driver' } } }],
+    },
+  },
+  dataSource, mode: 'zoom', axisMode: 'xy',
+});
+plot.streaming.view?.updateFilter('fast', { id: 'fast', predicate: { op: 'gte', field: 'speed', value: 40 } });
+```
+
+Columns that the chart does not draw come with the batches as `fields`, each time the same ones:
+`{ columns, fields: { speed: { kind: 'numeric', values: speeds } } }`. `plot.streaming.view` changes the
+rules at any time, and only that goes through all rows. A new batch only costs what it brings, except for
+differences between rows, which follow the order of all of them.
+
+### Link the charts afterwards
+
+A live chart cannot be [linked](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md) to others. When loading is done,
+`plot.streaming.getColumns()` returns all rows, or `getBuffers()` for parallel coordinates. Create
+normal charts with them.
 
 ---
 

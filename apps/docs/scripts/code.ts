@@ -26,6 +26,7 @@ const NAMES: Readonly<Record<string, string>> = {
   bars: `${LIBRARY}.HistogramColumns`,
   buffers: `${LIBRARY}.ParallelBuffers`,
   count: 'number',
+  dataSource: `${LIBRARY}.ScatterStreamSource`,
   distance: 'Float32Array',
   drivers: 'string[]',
   element: 'HTMLElement',
