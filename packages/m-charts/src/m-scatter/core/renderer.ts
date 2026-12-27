@@ -226,6 +226,8 @@ const SOFTWARE_BUBBLE_MS = 5e-4;
 const NEXT_IMAGE_DELAY_MS = 150;
 /** A complete frame that keeps the GPU or the CPU busy for longer is slow. */
 const SLOW_FRAME_MS = 20;
+/** A gesture has to wait for its first image, which takes longer in parts. */
+const MAX_FIRST_IMAGE_MS = 60;
 /** Less work for new rows of a stream is done at once. */
 const MIN_GROWN_UNITS = 5_000_000;
 /** Time between two looks at work of the GPU. */
@@ -375,6 +377,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private lastCompleteFrame = { at: 0, durationMs: 0 };
   /** How long the GPU took for each unit of work of the last bubbles. */
   private bubbleUnitMs = 0;
+  private lastBubbleUnitMs = Number.POSITIVE_INFINITY;
   /** Whether no image shows the last bubbles yet. */
   private hasNewBubbles = false;
   /** The image that is in work or was drawn last. */
@@ -1168,13 +1171,13 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.prepareAggregate(renderPlan, 'bubble', false);
       if (!this.hasNewBubbles) return;
     }
-    this.hasNewBubbles = false;
     this.startBubbleImage(renderPlan, images, MOVING_MARGIN);
     this.continueImage();
   }
 
   private startBubbleImage(renderPlan: FastScatterSubplotRenderPlan, images: ScatterInteractionImages, margin: number): void {
     this.imageStart = null;
+    this.hasNewBubbles = false;
     images.start(renderPlan.items, this.widthPx, this.heightPx,
       (items, target) => this.drawBubblesInSteps(items, target, { getUnits: () => images.getUnits('bubbles') }),
       { rowCount: this.options.columns.x.length }, margin);
@@ -1194,7 +1197,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }
 
   private learnBubbleSpeed(durationMs: number): void {
-    this.bubbleUnitMs = durationMs / Math.max(MIN_LEARNED_UNITS, this.bubbleUnits);
+    const measured = durationMs / Math.max(MIN_LEARNED_UNITS, this.bubbleUnits);
+    // Other work can hold up a single frame. A slow GPU needs as long for the next one.
+    this.bubbleUnitMs = Math.min(measured, this.lastBubbleUnitMs);
+    this.lastBubbleUnitMs = measured;
   }
 
   /** Work for a bubble of a single row. Larger ones grow at the same rate. */
@@ -1452,31 +1458,40 @@ export class FastScatterWebglRenderer implements FastScatterController {
    */
   private drawInParts(renderPlan: FastScatterSubplotRenderPlan): boolean {
     const hasImage = this.images?.matches(renderPlan.items) === true;
-    if (this.partialFrame !== null && this.images?.building === true) {
-      // The rows that a stream added in the meantime come with the next frame.
-      if (this.isStreaming) return true;
-      // A gesture has nothing to move before the first image is there.
-      if (this.gestureActive && !hasImage) {
-        this.partialFrame.isOutdated = true;
-        return true;
-      }
-    }
+    if (this.waitsForImage(renderPlan)) return true;
     this.cancelPartialFrame();
     const isBubble = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'bubble';
     // Browsers show nothing new until the GPU is done, and may tell too late that it is not. So frames must not pile up.
     const waitMs = this.gestureActive ? 0 : getExpectedMs(this.framesInWork);
-    const isSlow = isBubble ? waitMs + this.getBubblesMs() > SLOW_FRAME_MS
+    const isSlow = isBubble ? waitMs + this.getBubblesMs() > (this.gestureActive && !hasImage ? MAX_FIRST_IMAGE_MS : SLOW_FRAME_MS)
       : (waitMs > QUICK_FRAME_MS || this.exceedsFrameBudget) && waitMs + this.getUnitsMs(this.getUnitsToDraw(renderPlan)) > SLOW_FRAME_MS;
     // Only images have a layer for the selection of a stream.
     if (
       !(isSlow || (!isBubble && this.isStreaming && this.selectedPointCount > 0)) || (this.gestureActive && hasImage) || this.easterEggPlayback !== null
     ) return false;
     const margin = this.gestureActive ? MOVING_MARGIN : 0;
-    if (isBubble) this.withImages((images) => this.startBubbleImage(renderPlan, images, margin));
-    else this.startImage(renderPlan, margin);
+    if (isBubble) {
+      // The end of a count would cancel the image again, which then never gets done while the view moves.
+      if (this.gestureActive && this.aggregationRun.busy) {
+        this.aggregationRun.cancel();
+        this.aggregateBuffersDirty = true;
+      }
+      this.withImages((images) => this.startBubbleImage(renderPlan, images, margin));
+    } else this.startImage(renderPlan, margin);
     if (this.images?.building !== true) return false;
     this.partialFrame = { at: performance.now(), columns: this.options.columns, renderPlan, viewport: this.options.viewport };
     this.continueImage();
+    return true;
+  }
+
+  /** Whether the canvas stays as it is until the image in work is done. */
+  private waitsForImage(renderPlan: FastScatterSubplotRenderPlan): boolean {
+    if (this.partialFrame === null || this.images?.building !== true) return false;
+    // The rows that a stream added in the meantime come with the next frame.
+    if (this.isStreaming) return true;
+    // A gesture has nothing to move before the first image is there.
+    if (!this.gestureActive || this.images.matches(renderPlan.items)) return false;
+    this.partialFrame.isOutdated = true;
     return true;
   }
 
@@ -1545,6 +1560,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const aggregateMode =
       visualizationMode === 'points' ? null : visualizationMode;
     // The canvas keeps what it shows until the first result is there.
+    if (aggregateMode === 'bubble' && partialFrame === null && !complete && !this.isStreaming && this.waitsForImage(renderPlan)) return;
     if (aggregateMode !== null && !this.prepareAggregate(renderPlan, aggregateMode, complete)) return;
     if (aggregateMode !== 'heatmap' && partialFrame === null) {
       if (aggregateMode === null) {
