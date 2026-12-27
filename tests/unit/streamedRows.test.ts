@@ -13,7 +13,7 @@ import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../package
 import { KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
 import { CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
-import { GrowingColumn, PartList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
+import { extendColumn, GrowingColumn, PartList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
 
 let seed = 5;
 const random = () => {
@@ -38,6 +38,19 @@ for (const isExpected of [false, true]) {
     assert.deepEqual([...column.view()], all);
     assert.deepEqual([...column.view(100)], all.slice(100 * width));
     assert.ok(column.capacity * width >= all.length && column.capacity * width < Math.max(all.length, longest) * 2 + 10 * width);
+  }
+}
+// The last word of a mask changes when the next rows arrive, whatever the size of the parts is.
+for (let round = 0; round < 200; round += 1) {
+  let words = Uint32Array.from({ length: 1 + Math.floor(random() * 40) }, () => random() * 2 ** 32);
+  const all = [...words];
+  for (let step = 0; step < 8; step += 1) {
+    const kept = Math.max(0, all.length - Math.floor(random() * 5));
+    all.length = kept;
+    all.push(...Array.from({ length: words.length - kept + Math.floor(random() * 30) }, () => Math.floor(random() * 2 ** 32)));
+    words = extendColumn(words, all.length, kept);
+    words.set(all.slice(kept), kept);
+    assert.deepEqual([...words], all);
   }
 }
 // A long column stays where it is, also for views from before.
