@@ -5,7 +5,7 @@ import {
   type NumberCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM } from './rowKernelsBinary.js';
-import { createArrayLike, createSharedArray, isShared, prepareThreads, runOnOtherThreads, runOnThreads } from './rowKernelThreads.js';
+import { createArrayLike, createSharedArray, isShared, prepareThreads, runOnOtherThreads, runOnThreads, usesThreads } from './rowKernelThreads.js';
 
 export {
   BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, SUMMARY_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries,
@@ -348,6 +348,7 @@ export interface NumberCounter {
   count(from: number, to: number): Int32Array;
   /** See `RowCounter`. Nothing overwrites this result. */
   countLater(from: number, to: number): Promise<Int32Array | null>;
+  usesThreads(rowCount: number): boolean;
 }
 
 /** Null when this browser needs the slower way. */
@@ -366,6 +367,7 @@ export function createNumberCounter(counting: NumberCounting): NumberCounter | n
       const table = new Int32Array(length);
       return await run.later(from, to, { table }) && table;
     },
+    usesThreads: run.usesThreads,
   };
 }
 
@@ -405,6 +407,8 @@ export interface RowCounter {
   count(from: number, to: number): RowCounts;
   /** Other threads count while the page does something else. Null when they cannot do it. */
   countLater(from: number, to: number): Promise<RowCounts | null>;
+  /** Whether all cores count so many rows at once. */
+  usesThreads(rowCount: number): boolean;
 }
 
 /** Null when this browser or this counting needs the slower way. */
@@ -430,6 +434,7 @@ export function createRowCounter(counting: RowCounting): RowCounter | null {
   };
   return run && {
     count: (from, to) => add(run(from, to).tallies),
+    usesThreads: run.usesThreads,
     async countLater(from, to) {
       const job = await run.later(from, to);
       return job && add(job.tallies);
@@ -558,6 +563,8 @@ export interface BlockRunner {
   /** Leaves everything to other threads. Null when they cannot do it. */
   later(from: number, to: number, places?: JobPlaces): Promise<BlockResults | null>;
   readonly columns: readonly ArrayBufferView[];
+  /** Whether all cores take part in so many rows at once. */
+  usesThreads(rowCount: number): boolean;
 }
 
 /** Null when this browser or this kernel needs the slower way. */
@@ -578,6 +585,7 @@ export function prepare(kernel: BlockKernel, engine = getKernels()): BlockRunner
   };
   return Object.assign(run, {
     columns: program.columns.map(({ values }) => values),
+    usesThreads: (rowCount: number) => usesThreads(program, rowCount),
     async later(from: number, to: number, places?: JobPlaces) {
       const job = createJob(from, to, places);
       return await runOnOtherThreads(engine, job) ? job : null;

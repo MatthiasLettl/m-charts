@@ -1,7 +1,8 @@
 import { objectKey, type LinkTile, type LinkTileRequest } from '../../client-data-view/core/linkAdapter.js';
 import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
-import type { RowKernel } from '../../plot-engine/core/rowKernels.js';
-import { runNow } from '../../plot-engine/core/rowWork.js';
+import { MIN_KERNEL_ROWS, writeRows, type NumberKernel, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
+import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import {
   copyHistogramSubplot, createBinGrid, createCategoryBinRows, createContinuousBinPlan, getReadyBins,
 } from './aggregation.js';
@@ -21,7 +22,8 @@ const MAX_COLOR_COUNT = 64;
 
 /** Up to this many rows are counted at once, which takes some milliseconds. More of them take turns with the page. */
 const MAX_ROWS_AT_ONCE = 1 << 20;
-const ROWS_PER_STEP = 1 << 18;
+/** Has the bits of -1. */
+const NO_BIN = 0xffff;
 
 type RowBins = Int16Array | Int32Array;
 
@@ -46,9 +48,23 @@ export function createHistogramRowBins(
 ): RowBins {
   const rows = getHistogramRows(columns);
   const { grid, values } = getBinnedValues(rows, parameter, subplot);
-  const bins = subplot.bins.length < 0x7fff ? new Int16Array(values.length) : new Int32Array(values.length);
+  const bins = createArrayLike<RowBins>(subplot.bins.length < 0x7fff ? Int16Array : Int32Array, values.length, values);
+  if (rows.means.usesKernels && values.length >= MIN_KERNEL_ROWS && bins instanceof Int16Array && writeBins(values, grid, bins)) return bins;
   assignBins(values, grid, rows.means.usesKernels, (block, firstRow) => bins.set(block, firstRow));
   return bins;
+}
+
+/** The calculation of `findBin`, with -1 for all rows without a bin. False when this browser needs the slower way. */
+function writeBins(values: NumberColumn, { binCount, firstBin, last, max, min, origin, size }: BinGrid, bins: Int16Array): boolean {
+  const number = (value: number): NumberKernel => ({ op: 'number', value });
+  const calculate = (op: 'coalesce' | 'divide' | 'subtract', left: NumberKernel, right: number): NumberKernel => ({ numbers: [left, number(right)], op });
+  const inRange = (from: number, to: number, inside: NumberKernel, otherwise: NumberKernel): NumberKernel =>
+    ({ number: inside, op: 'pick', otherwise, rows: { max: to, min: from, op: 'range', values } });
+  const position = calculate('divide', calculate('subtract', { op: 'column', values }, origin), size);
+  const bin = calculate('subtract', { number: position, op: 'floor' }, firstBin);
+  const known = calculate('coalesce', { number: bin, op: 'lookup', table: Float64Array.from({ length: binCount }, (_, index) => index) }, NO_BIN);
+  const all = last === last ? inRange(last, last, number(binCount - 1), known) : known;
+  return writeRows({ codes: Uint16Array, number: inRange(min, max, all, number(NO_BIN)), rows: { op: 'all' } }, bins.length, new Uint16Array(bins.buffer)) !== null;
 }
 
 function getBinnedValues(
@@ -133,16 +149,14 @@ export function createHistogramTile(
       },
     };
   };
-  let countInput: ReturnType<typeof createInput> | null = null;
-  let countedRows = 0;
   /** The first `width` cells are for the rows that always count, and those after them for the steps, each with the steps before it. */
   const sums = new Uint32Array(cellCount);
-  const add = (
+  function* add(
     { grid, offset, values }: { readonly grid: BinGrid; readonly offset: number; readonly values: NumberColumn },
-    classes: RowColors, mask: RowMask | null, channel: number, to: number,
-  ) => {
+    classes: RowColors, mask: RowMask | null, channel: number,
+  ): RowWork<void> {
     const channels = classes.palette.length / (stepCount + 2);
-    const { counts } = runNow(countBins(values, grid, { colors: classes, marks: null, mask }, rows.means.usesKernels, [[countedRows, to]]));
+    const { counts } = yield* countBins(values, grid, { colors: classes, marks: null, mask }, rows.means.usesKernels);
     for (let place = 0; place < counts.length; place += 1) {
       const count = counts[place]!;
       if (count === 0) continue;
@@ -152,23 +166,19 @@ export function createHistogramTile(
       const bin = Math.floor(place / classes.palette.length);
       sums[(step > stepCount ? 0 : step) * width + offset + bin * channelCount + channel + place % channels]! += count;
     }
-  };
-  const work = () => {
-    countInput ??= createInput();
-    // Each step also adds all cells, so more of them need larger steps.
-    const end = countedRows + (rowCount <= MAX_ROWS_AT_ONCE ? rowCount : Math.max(ROWS_PER_STEP, Math.ceil(cellCount / 32) * 32));
-    for (const grid of countInput.grids) {
-      const to = Math.min(end, grid.values.length);
-      add(grid, countInput.classes, countInput.mask, 0, to);
-      if (countInput.selected !== null) add(grid, countInput.selected.classes, countInput.selected.mask, colorCount, to);
+  }
+  function* countAll(): RowWork<void> {
+    const { classes, grids, mask, selected: marked } = createInput();
+    yield;
+    for (const grid of grids) {
+      yield* add(grid, classes, mask, 0);
+      if (marked !== null) yield* add(grid, marked.classes, marked.mask, colorCount);
     }
-    countedRows = end;
-    if (end < rowCount) return false;
-    countInput = null;
     for (let cell = width * 2; cell < sums.length; cell += 1) sums[cell]! += sums[cell - width]!;
-    return true;
-  };
-  const isReady = rowCount <= MAX_ROWS_AT_ONCE && work();
+  }
+  const work = countAll();
+  const isReady = rowCount <= MAX_ROWS_AT_ONCE;
+  if (isReady) runNow(work);
 
   const { palette } = colors;
   return {
