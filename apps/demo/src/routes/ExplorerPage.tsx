@@ -68,21 +68,34 @@ const hasSameUnits = (before: FileTable, after: FileTable) => before.columns.eve
   return column !== undefined && column.origin === origin && column.categories?.join('\n') === categories?.join('\n');
 });
 
+/** What the charts of a file show and how. */
+interface Look { readonly charts: ChartColumns; readonly mode: XyMode }
+
+function suggestLook(table: FileTable): Look {
+  const charts = suggestCharts(table);
+  const [x, y, color] = [charts.x, charts.y, charts.color].map((key) => table.columns.find((column) => column.key === key));
+  return { charts, mode: suitsLines(x!, y!, color ?? null) ? 'line' : 'points' };
+}
+
+function hasColumns({ columns }: FileTable, { axes, color, histograms, x, y }: ChartColumns): boolean {
+  const keys = new Set(columns.map(({ key }) => key));
+  return [...axes, ...histograms, x, y, ...(color === null ? [] : [color])].every((key) => keys.has(key));
+}
+
 /** Charts of many rows take a while. Until they are ready, charts of fewer rows cover them. */
-interface Layer {
+interface Layer extends Look {
   readonly id: number;
   /** Whether nobody needs to use the charts, as all rows follow in a moment. */
   readonly isSample: boolean;
+  /** What somebody did with the charts. Layers whose values mean the same share it. */
+  readonly keeper: ChartsKeeper;
   readonly table: FileTable;
 }
 interface Opened {
   /** Null for a file of the visitor. */
   readonly address: string | null;
-  readonly charts: ChartColumns;
-  readonly keeper: ChartsKeeper;
   /** The one on top, and the next one, which takes its place when its charts are ready. */
   readonly layers: readonly [Layer] | readonly [Layer, Layer];
-  readonly mode: XyMode;
   /** All rows so far. */
   readonly table: FileTable;
 }
@@ -139,21 +152,16 @@ export function ExplorerPage() {
   /** Shows the rows of a file, or more of them. */
   const show = useCallback((table: FileTable, address: string | null, isFirst: boolean) => {
     setOpened((before) => {
-      const layer: Layer = { id: (before?.layers.at(-1)!.id ?? 0) + 1, isSample: false, table };
+      const id = (before?.layers.at(-1)!.id ?? 0) + 1;
       if (!isFirst && before !== null) {
-        const keys = new Set(table.columns.map(({ key }) => key));
-        const { axes, color, histograms, x, y } = before.charts;
+        const [top] = before.layers;
         // Later rows can turn a column into one that no chart can show.
-        const charts = [...axes, ...histograms, x, y, ...(color === null ? [] : [color])].every((key) => keys.has(key)) ? before.charts : suggestCharts(table);
-        const keeper = hasSameUnits(before.table, table) ? before.keeper : new Map();
-        return { ...before, charts, keeper, layers: [before.layers[0], layer], table };
+        const { charts, mode } = hasColumns(table, top.charts) ? top : suggestLook(table);
+        const keeper = hasSameUnits(top.table, table) ? top.keeper : new Map();
+        return { ...before, layers: [top, { charts, id, isSample: false, keeper, mode, table }], table };
       }
-      const charts = suggestCharts(table);
-      const [x, y, color] = [charts.x, charts.y, charts.color].map((key) => table.columns.find((column) => column.key === key));
       const sample = sampleRows(table);
-      return {
-        address, charts, keeper: new Map(), layers: [sample === null ? layer : { ...layer, isSample: true, table: sample }], mode: suitsLines(x!, y!, color ?? null) ? 'line' : 'points', table,
-      };
+      return { address, layers: [{ ...suggestLook(table), id, isSample: sample !== null, keeper: new Map(), table: sample ?? table }], table };
     });
     if (!isFirst) return;
     setDrawn(null);
@@ -232,9 +240,16 @@ export function ExplorerPage() {
   const finishLayer = useCallback((done: Layer) => setOpened((before) => {
     if (before === null) return before;
     const [top, next] = before.layers;
-    if (next === done) return { ...before, layers: [next] };
-    return top === done && top.isSample && next === undefined ? { ...before, layers: [top, { id: top.id + 1, isSample: false, table: before.table }] } : before;
+    if (next?.id === done.id) return { ...before, layers: [next] };
+    return top.id === done.id && top.isSample && next === undefined ? { ...before, layers: [top, { ...top, id: top.id + 1, isSample: false, table: before.table }] } : before;
   }), []);
+  /** What somebody picks also counts for the rows on their way, if these have the columns. */
+  const changeLook = (look: Partial<Look>) => setOpened((before) => {
+    if (before === null) return null;
+    const [top, next] = before.layers;
+    const changed = { ...top, ...look };
+    return { ...before, layers: next === undefined ? [changed] : [changed, hasColumns(next.table, changed.charts) ? { ...next, ...look } : next] };
+  });
 
   const table = useMemo(() => translateSample(sample, t), [sample, t]);
   const { mode } = SAMPLES[sampleId];
@@ -324,15 +339,15 @@ export function ExplorerPage() {
     <div className={index === 0 && opened.layers.length > 1 ? 'z-10 bg-background' : undefined} inert={index > 0 || layer.isSample} key={layer.id}>
       <FileCharts
         {...shared}
-        charts={opened.charts}
+        charts={layer.charts}
         isOnTop={index === 0}
-        keeper={opened.keeper}
+        keeper={layer.keeper}
         key={renderer}
         layer={layer}
-        onChartsChange={(next) => setOpened({ ...opened, charts: next })}
-        onModeChange={(next) => setOpened((before) => before && { ...before, mode: next })}
+        onChartsChange={(charts) => changeLook({ charts })}
+        onModeChange={(mode) => changeLook({ mode })}
         onReady={finishLayer}
-        startMode={opened.mode}
+        startMode={layer.mode}
         status={layer.isSample ? t('Drawing all {$count :number} {$rows}…', { count: opened.table.rowCount, rows: t.known(opened.table.rowsLabel) }) : null}
       />
     </div>
@@ -391,7 +406,7 @@ function FileCharts({ layer, onReady, ...props }: Omit<ComponentProps<typeof Exp
   onReady: (layer: Layer) => void;
 }) {
   const t = useTexts(getExplorerTexts);
-  const table = useMemo(() => translateFile(layer.table, t), [layer, t]);
+  const table = useMemo(() => translateFile(layer.table, t), [layer.table, t]);
   const finish = useCallback(() => onReady(layer), [layer, onReady]);
   return <ExplorerCharts {...props} onReady={finish} quickFilters={NO_FILTERS} size={null} table={table} />;
 }

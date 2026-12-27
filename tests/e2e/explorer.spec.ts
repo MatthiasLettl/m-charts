@@ -642,6 +642,31 @@ test('a file on a server shows its first rows while the rest is on its way', asy
   }
 });
 
+test('later rows of a file can take a column away and bring another one', async ({ page }) => {
+  // In the second half every place is another text, which no chart can show. The weight starts after the 3.9 MB that show first,
+  // but within the 4.2 MB that decide what a column holds.
+  const { close, host, sendRest } = await serveHalves('id,tip,weight,place,note', (row) =>
+    `${1_000_000 + row},${10 + row % 80},${row < 120_500 ? '' : row % 31},${row < 200_000 ? ['a', 'b'][row % 2] : `text ${row}`},the same every time`);
+  const errors: string[] = [];
+  page.on('pageerror', ({ message }) => errors.push(message));
+  try {
+    await page.goto(`/explorer?renderer=webgl2&points=5000&file=http://${host}/my%2520rides.csv`);
+    await expect(page.getByTestId('linked-count')).toHaveText([/^\d+,\d{3} of \d+,\d{3} rows/u], { timeout: 25_000 });
+    await ready(page);
+    await expect(page.getByLabel('Color', { exact: true })).toHaveValue('c3');
+    await expect(page.getByTestId('explorer-file')).toContainText('repeated values: weight.');
+    sendRest();
+    await expect(page.getByTestId('linked-count')).toHaveText(['400,000 of 400,000 rows'], { timeout: 25_000 });
+    await ready(page);
+    await expect(page.getByTestId('explorer-file')).toContainText('repeated values: place.');
+    await expect(page.getByLabel('Color', { exact: true })).toHaveValue('');
+    await expect(page.getByLabel('Vertical axis')).toHaveValue('c2');
+    expect(errors).toEqual([]);
+  } finally {
+    close();
+  }
+});
+
 test.describe('on a phone', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } });
 
