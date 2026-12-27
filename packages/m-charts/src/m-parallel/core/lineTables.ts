@@ -8,7 +8,7 @@ import {
   type ParallelBuffers,
   type ParallelCompactNumericView,
 } from './buffers.js';
-import { getPaintedRows } from './paintedStyles.js';
+import { getPaintedRows, getStoredColors } from './paintedStyles.js';
 
 /**
  * Counts of the lines between two neighboring axes, like the pairwise 2D
@@ -216,6 +216,8 @@ export function readLineColors(
 ): { colors: Uint32Array; shift: number } | null {
   const { styleBuffers } = buffers;
   if (styleBuffers === undefined) return null;
+  const stored = getStoredColors(styleBuffers);
+  if (stored !== undefined) return { colors: stored, shift: 0 };
   const painted = getPaintedRows(styleBuffers);
   if (painted !== undefined) {
     const [colors, shift] = [scratch(), from & ~31];

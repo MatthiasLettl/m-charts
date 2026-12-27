@@ -346,6 +346,9 @@ const COUNT_LINES = 41;
 const KEEP_NEAR = 46;
 /** Where a table of lines is, counted from the start of its program. */
 export const LINE_TABLE_AT = 2 ** 20;
+/** Behind the sums of colors is room for smaller ones, as in `lines.rs`. */
+export const getTableBytes = (length: number, isColored: boolean): number => length * (isColored ? 6 : 4);
+
 const STEPS_BYTES = 48;
 export const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array] as const;
 const F32 = 6;
@@ -395,6 +398,8 @@ export interface KernelProgram {
   readonly zoned: readonly { readonly at: number; readonly step: ZonedStep }[];
   /** The counts of a `RowCounting` or `PlaceCounting`, in bytes from its first step. */
   readonly tally?: { readonly end: number; readonly start: number };
+  /** Counts colored lines, which need room for a second table and `finish_lines` in the end. */
+  readonly isColored: boolean;
 }
 
 type ZonedStep = Pick<Extract<RowKernel, { readonly op: 'range' }>, 'max' | 'min'> & { readonly zones: KernelZones };
@@ -667,7 +672,7 @@ export function compile(
   if (!isPossible) return null;
   const tallyAt = tables.at(-1)!;
   return {
-    bytes, columns, foundCount: 1 + measureCount * 3, opCount: steps.length,
+    bytes, columns, foundCount: 1 + measureCount * 3, isColored: 'colors' in kernel && kernel.colors !== undefined, opCount: steps.length,
     tally: 'cells' in kernel
       ? { end: tallyAt + TALLY_BYTES + planTally(kernel).end, start: tallyAt + TALLY_BYTES }
       : 'rows' in kernel && 'places' in kernel

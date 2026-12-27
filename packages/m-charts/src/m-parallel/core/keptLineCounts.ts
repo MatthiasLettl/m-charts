@@ -58,9 +58,10 @@ function brushKey({ brushes, buffers }: LineRows): string {
 
 /** Fewer rows are counted again as fast as their counts are copied. */
 const MIN_KEPT_ROWS = 2 ** 18;
-/** So many changed rows are read and counted in a millisecond, and so many take less than a frame. */
+/** So many changed rows are read and counted in a millisecond, and so many take a few milliseconds, colored ones much longer. */
 const CHANGED_ROWS_PER_MS = 200_000;
-const QUICK_ROWS = 2 ** 20;
+const QUICK_ROWS = 2 ** 18;
+const QUICK_COLORED_ROWS = 2 ** 16;
 /** The same for a shader. */
 const QUICK_SHADER_ROWS = 2 ** 24;
 /** Bytes per row that the counts may take while nothing changes. */
@@ -112,12 +113,12 @@ export class KeptLineCounts<T> {
       [buffers.rawValuesByAxis[axisA], buffers.rawValuesByAxis[axisB]].every((column) => column === undefined || ArrayBuffer.isView(column));
   }
 
-  /** Whether there are earlier counts with only a few rows to change. */
-  has(request: LineCountRequest): boolean {
+  /** Whether there are earlier counts with at most this many rows to change, only a few unless given. */
+  has(request: LineCountRequest, limit = this.isShader ? QUICK_SHADER_ROWS : request.layer.styled ? QUICK_COLORED_ROWS : QUICK_ROWS): boolean {
     const entry = this.kept.get(pairKey(request));
     if (entry === undefined || !this.follows(request)) return false;
     const change = this.changeSince(entry, request);
-    return change !== null && ('from' in change || (change.change === null ? (change.count ?? 0) <= QUICK_SHADER_ROWS : change.change.count <= QUICK_ROWS));
+    return change !== null && ('from' in change || (change.change?.count ?? change.count ?? 0) <= limit);
   }
 
   /**

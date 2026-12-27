@@ -1,10 +1,10 @@
 import { mixBits } from '../../plot-engine/core/mixBits.js';
-import { createRowRunner, MIN_KERNEL_ROWS, type LineCounter, type LineCounting } from '../../plot-engine/core/rowKernels.js';
-import { isShared } from '../../plot-engine/core/rowKernelThreads.js';
+import { countLinesAside, createRowRunner, MIN_KERNEL_ROWS, type LineCounter, type LineCounting } from '../../plot-engine/core/rowKernels.js';
+import { isShared, type TableCount } from '../../plot-engine/core/rowKernelThreads.js';
 import type { ParallelBrushIntervals, ParallelBuffers } from './buffers.js';
 import { isNumericColumn } from './columnRange.js';
 import { createRowMask, getRowMaskCount, getRowMaskIndices, rowMaskLength } from '../../client-data-view/core/rowMask.js';
-import { boundParallelBuffers, type KeptLineCounts } from './keptLineCounts.js';
+import { boundParallelBuffers, sameSteps, type KeptLineCounts } from './keptLineCounts.js';
 import {
   countLines,
   createLookup,
@@ -18,12 +18,11 @@ import {
   readLineValues,
   sumLineTable,
   type AxisSteps,
-  type HeavyCells,
   type LineRange,
   type RowGrid,
 } from './lineTables.js';
 import { intersectRows, type MarkedRows } from './markedRows.js';
-import { getPaintedRows, paintListedRows } from './paintedStyles.js';
+import { getPaintedRows, getStoredColors, openColorStore, paintListedRows, type ColorStore } from './paintedStyles.js';
 
 /** Rows between two looks at the clock, about a fifth of a millisecond. */
 const ROWS_PER_STEP = 65_536;
@@ -34,10 +33,16 @@ const CELLS_PER_STEP = 262_144;
 /** Fewer marked rows are read one by one from a list. */
 const LISTED_ROWS = 2 ** 17;
 
-/** Kernels count about this many rows, for estimates. */
-export const CPU_ROWS_PER_MS = 600_000;
+/** Kernels count about this many rows, for estimates, and colored ones take longer. */
+const CPU_ROWS_PER_MS = 600_000;
+const COLORED_ROWS_PER_MS = 200_000;
 /** A sample has runs of this many rows. Single rows from all over the columns would take much longer to read. */
 const SAMPLE_RUN = 4096;
+
+/** About how long the page takes to count all lines of a layer between two axes. */
+export function cpuCountMs({ buffers: { recordCount }, styled }: LineRows): number {
+  return recordCount / (styled ? COLORED_ROWS_PER_MS : CPU_ROWS_PER_MS);
+}
 
 /** Rows a layer draws: all active ones, or a list without duplicates. */
 export interface LineRows {
@@ -92,12 +97,15 @@ interface RowPass {
 export class CpuLineCount {
   readonly channels: 1 | 4;
   readonly colorShift: number;
-  readonly heavy: HeavyCells;
+  /** The cells as in `HeavyCells`, once the table is complete. */
+  readonly heavy: { cells: Uint32Array; threshold: number };
   readonly height: number;
   readonly table: Int32Array;
   /** What an opaque line adds to its cell, less for a line that stands for others too. */
   readonly unit: number;
   readonly width: number;
+  /** What the loop finds, see `sumLineTable`. */
+  private readonly heavyCells: number[] = [];
   /** Counts of an earlier brush that this one goes on from. */
   private counts: Int32Array | undefined;
   private nextLine = 0;
@@ -111,10 +119,14 @@ export class CpuLineCount {
   private countRows: ((from: number, to: number) => void) | null = null;
   private step = ROWS_PER_STEP;
   private places: Uint32Array | undefined;
+  /** Gets the colors of all rows before the first count. */
+  private readonly store: ColorStore | undefined;
   private readonly sample: { from: number; total: number }[] | undefined;
 
-  /** A `counter` has the memory for one table at a time. */
-  constructor(private readonly request: LineCountRequest, private readonly counter?: LineCounter | null, private readonly kept?: KeptLineCounts<Int32Array>) {
+  /** A `counter` has the memory for one table at a time. Without `aside`, no other thread has counted the rows already. */
+  constructor(
+    private readonly request: LineCountRequest, private readonly counter?: LineCounter | null, private readonly kept?: KeptLineCounts<Int32Array>, aside?: Int32Array,
+  ) {
     this.channels = request.layer.styled ? 4 : 1;
     this.colorShift = this.channels === 4 ? lineColorShift(request.layer.buffers.recordCount) : 0;
     const total = lineRowTotal(request.layer);
@@ -122,19 +134,26 @@ export class CpuLineCount {
     const share = this.sample === undefined ? 1 : this.sample.length * SAMPLE_RUN / total;
     const unit = this.channels === 4 ? 255 / 2 ** this.colorShift : 1;
     this.unit = unit * share;
-    this.heavy = { cells: [], threshold: heavyThreshold(request.layer.count * share, request.motion, unit) };
+    this.heavy = { cells: new Uint32Array(0), threshold: heavyThreshold(request.layer.count * share, request.motion, unit) };
     this.width = lineTableSize(request.a);
     this.height = lineTableSize(request.b);
-    const length = this.width * this.height * this.channels;
-    this.table = counter?.clear(length) ?? new Int32Array(length);
+    const cellCount = this.width * this.height;
+    this.table = counter?.clear(cellCount, this.channels) ?? new Int32Array(cellCount * this.channels);
+    if (aside === undefined) {
+      if (counter && this.sample === undefined && !kept?.has(request, Infinity)) this.store = openLayerColors(request);
+      return;
+    }
+    this.counts = aside;
+    this.passes = [];
   }
 
   get started(): boolean {
-    return this.passes !== undefined;
+    return this.passes !== undefined || this.store !== undefined;
   }
 
   /** Works until `deadline`, at least one step. Returns whether the table is complete. */
   run(deadline: number): boolean {
+    if (this.store !== undefined && !this.store.run(deadline)) return false;
     this.passes ??= this.plan();
     for (; this.nextPass < this.passes.length; this.nextPass++, this.nextRow = 0) {
       const pass = this.passes[this.nextPass]!;
@@ -144,18 +163,21 @@ export class CpuLineCount {
         if (performance.now() >= deadline) return false;
       }
     }
-    if (this.nextLine === 0 && this.kept?.follows(this.request)) {
-      if (this.counts === undefined) this.counts = this.table.slice();
-      else this.table.set(this.counts);
-      this.kept.keep(this.request, this.counts, this.counts.byteLength);
+    if (this.nextLine === 0) {
+      if (this.countRows !== null) this.counter!.finish();
+      if (this.counts !== undefined) this.table.set(this.counts);
+      if (this.kept?.follows(this.request)) this.kept.keep(this.request, this.counts ??= this.table.slice(), this.table.byteLength);
     }
-    if (this.nextLine === 0 && hasFewCells(this.table, this.channels, heavyCellLimit(this.request.motion))) this.heavy.threshold = 1;
+    const limit = heavyCellLimit(this.request.motion);
+    if (this.nextLine === 0 && (this.counter?.hasFewCells(limit) ?? hasFewCells(this.table, this.channels, limit))) this.heavy.threshold = 1;
     while (this.nextLine < this.height) {
       const to = Math.min(this.height, this.nextLine + Math.ceil(CELLS_PER_STEP / (this.width * this.channels)));
-      sumLineTable(this.table, this.width, this.channels, this.nextLine, to, this.heavy);
+      if (this.counter) this.counter.sum(this.width, this.nextLine, to, this.heavy.threshold);
+      else sumLineTable(this.table, this.width, this.channels, this.nextLine, to, { cells: this.heavyCells, threshold: this.heavy.threshold });
       this.nextLine = to;
       if (to < this.height && performance.now() >= deadline) return false;
     }
+    this.heavy.cells = this.counter?.takeHeavyCells() ?? Uint32Array.from(this.heavyCells);
     return true;
   }
 
@@ -224,6 +246,63 @@ export class CpuLineCount {
   }
 }
 
+export interface AsideCounts {
+  /** Settles as soon as one more request is ready. */
+  readonly news: Promise<void> | null;
+  readonly open: ReadonlySet<LineCountRequest>;
+  readonly ready: LineCountRequest | null;
+}
+
+/** Tables that other threads count while the page goes on, all pairs of axes side by side. */
+export class AsideLineCounts {
+  private running: { readonly count: TableCount; readonly request: LineCountRequest; readonly store: ColorStore | undefined }[] = [];
+
+  /** Goes on with these requests only, and starts the ones that are new. The page has to count those that are neither open nor ready. */
+  update(requests: readonly LineCountRequest[]): AsideCounts {
+    const find = (request: LineCountRequest) => this.running.find((entry) => isSameRequest(entry.request, request));
+    const wanted = new Set(requests.map(find));
+    for (const entry of this.running) if (!wanted.has(entry)) entry.count.cancel();
+    this.running = this.running.filter((entry) => wanted.has(entry));
+    let store: ColorStore | undefined;
+    const added = requests.slice(0, MAX_ASIDE).filter((request) => find(request) === undefined).flatMap((request) => {
+      const { a, axisA, b, layer } = request;
+      const { recordCount } = layer.buffers;
+      if (listedRows(layer) !== undefined || layer.series !== undefined || recordCount !== requests[0]!.layer.buffers.recordCount) return [];
+      const colors = openLayerColors(request);
+      store ??= colors;
+      const lines = createKernelLines(request, lineMask(layer, axisA), layer.styled ? lineColorShift(recordCount) : 0, colors);
+      return lines === null ? [] : [{ length: lineTableSize(a) * lineTableSize(b) * (layer.styled ? 4 : 1), lines, request }];
+    });
+    if (added.length > 0) {
+      const paint = store === undefined || store.isComplete ? undefined : { out: store.colors, painting: store.painting };
+      const counts = countLinesAside(added, requests[0]!.layer.buffers.recordCount, paint) ?? [];
+      counts.forEach((count, index) => { this.running.push({ count, request: added[index]!.request, store }); });
+    }
+    const open = new Set(requests.filter((request) => find(request)?.count.state === 'running'));
+    return {
+      news: open.size === 0 ? null : Promise.race(this.running.filter(({ count }) => count.state === 'running').map(({ count }) => count.settled)),
+      open, ready: requests.find((request) => find(request)?.count.state === 'done') ?? null,
+    };
+  }
+
+  /** The counts of a request that is ready. */
+  take(request: LineCountRequest): Int32Array | undefined {
+    const at = this.running.findIndex((entry) => entry.count.state === 'done' && isSameRequest(entry.request, request));
+    if (at < 0) return undefined;
+    const [{ count, store }] = this.running.splice(at, 1) as [(typeof this.running)[number]];
+    store?.complete();
+    return count.table;
+  }
+}
+
+/** More tables at a time would only take memory. */
+const MAX_ASIDE = 12;
+
+function isSameRequest(left: LineCountRequest, right: LineCountRequest): boolean {
+  return left.layer === right.layer && left.axisA === right.axisA && left.axisB === right.axisB && left.share === right.share &&
+    sameSteps(left.a, right.a) && sameSteps(left.b, right.b);
+}
+
 /** Rows that lie evenly all over the data, but not at the same place of each stretch, as rows can repeat after a few. */
 function sampleRuns(total: number, share: number): { from: number; total: number }[] {
   const count = Math.max(1, Math.floor(total * Math.min(1, share) / SAMPLE_RUN));
@@ -234,10 +313,19 @@ function sampleRuns(total: number, share: number): { from: number; total: number
   });
 }
 
-function createKernelLines({ a, axisA, axisB, b, layer }: LineCountRequest, mask: Uint32Array | undefined, shift: number): LineCounting | null {
+/** Colors of all rows for a layer with several pairs of axes, or undefined if they do not pay off. */
+function openLayerColors({ layer: { buffers, count, masks, rows, styled } }: LineCountRequest): ColorStore | undefined {
+  const isWorthIt = styled && rows === undefined && masks === undefined && buffers.axisCount > 2 && count * 2 > buffers.recordCount;
+  return isWorthIt ? openColorStore(buffers.styleBuffers, buffers.recordCount) : undefined;
+}
+
+/** A `store` will have the colors when the lines are counted. */
+function createKernelLines(
+  { a, axisA, axisB, b, layer }: LineCountRequest, mask: Uint32Array | undefined, shift: number, store?: ColorStore,
+): LineCounting | null {
   const { buffers, styled } = layer;
   const [valuesA, valuesB] = [buffers.rawValuesByAxis[axisA], buffers.rawValuesByAxis[axisB]];
-  const colors = styled ? getPaintedRows(buffers.styleBuffers)?.painting ?? getPackedColors(buffers) : undefined;
+  const colors = styled ? store?.colors ?? getPackedColors(buffers) ?? getPaintedRows(buffers.styleBuffers)?.painting ?? null : undefined;
   if (!isNumericColumn(valuesA) || !isNumericColumn(valuesB) || colors === null) return null;
   return {
     a: { ...createLookup(a), values: valuesA }, b: { ...createLookup(b), values: valuesB },
@@ -299,7 +387,7 @@ function createValueReader(buffers: ParallelBuffers, axis: string): (row: number
 
 /** The colors of rows from all over the data. */
 function readListedColors(buffers: ParallelBuffers, rows: Uint32Array): Uint32Array {
-  const painted = getPaintedRows(buffers.styleBuffers);
+  const painted = getStoredColors(buffers.styleBuffers) === undefined ? getPaintedRows(buffers.styleBuffers) : undefined;
   if (painted !== undefined) return paintListedRows(painted.painting, rows);
   const packed = getPackedColors(buffers);
   if (packed !== null) return rows.map((row) => packed[row]!);
@@ -309,6 +397,8 @@ function readListedColors(buffers: ParallelBuffers, rows: Uint32Array): Uint32Ar
 
 /** All colors as they are in memory, or null if they have to be put together. */
 function getPackedColors(buffers: ParallelBuffers): Uint32Array | null {
+  const stored = getStoredColors(buffers.styleBuffers);
+  if (stored !== undefined) return stored;
   if (getPaintedRows(buffers.styleBuffers) !== undefined) return null;
   const scratch = new Uint32Array(0);
   const colors = readLineColors(buffers, 0, 0, () => scratch)?.colors;

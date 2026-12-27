@@ -1,4 +1,4 @@
-import { checkZones, getOutputLength, KERNEL_ROWS, TYPES, typeOf, type BlockOutput } from './rowKernelProgram.js';
+import { checkZones, getOutputLength, getTableBytes, KERNEL_ROWS, TYPES, typeOf, type BlockOutput } from './rowKernelProgram.js';
 import type { BlockJob, KernelModule } from './rowKernels.js';
 
 /**
@@ -16,6 +16,8 @@ const MIN_ROWS = 1 << 20;
 const MIN_ROWS_PER_CELL = 2;
 /** A thread takes this many blocks at once. */
 const GROUP_BLOCKS = 8;
+/** The same for a thread that joins others, whose rows are not that many times slower to count. */
+const MIN_JOINED_ROWS_PER_CELL = 0.5;
 /** Parts of a table of lines that threads add to one after the other. */
 const TABLE_PARTS = 64;
 const MAX_WORKERS = 15;
@@ -25,8 +27,10 @@ const MAX_WAIT_MS = 1000;
 /** The counters of a job in shared memory. */
 const NEXT_GROUP = 0;
 const DONE_GROUPS = 1;
+/** Not zero once nobody needs the table any more. */
+const CANCELLED = 2;
 /** One for each part of a table that a thread adds to at the moment. */
-const LOCKS = 2;
+const LOCKS = 3;
 
 /**
  * The same loop as in `rowKernels.ts`. It is a text, as a library cannot know
@@ -42,9 +46,24 @@ onmessage = ({ data }) => {
     postMessage(0);
     return;
   }
-  const { bytes, columns, control, foundCount, from, groupCount, opCount, output, results, rows, stride, table, tableAt, tally, to, zoned } = data;
-  const { base, exports: { memory, run } } = kernels;
-  const missing = (table ? tableAt + table.byteLength : base + bytes.byteLength) - memory.buffer.byteLength;
+  if (!data.jobs) runJob(data);
+  // Every thread starts with another table, so that few of them have to be added to each other.
+  else for (let index = 0; index < data.jobs.length; index += 1) {
+    const job = data.jobs[(data.first + index) % data.jobs.length];
+    const { after, control, groupCount, id, table } = job;
+    const next = Atomics.load(control, ${NEXT_GROUP});
+    if (next > 0 && (groupCount - next) * ${GROUP_BLOCKS * KERNEL_ROWS} < table.length * ${MIN_JOINED_ROWS_PER_CELL}) continue;
+    if (after) {
+      runJob(after);
+      while (Atomics.load(after.control, ${DONE_GROUPS}) < after.groupCount && !Atomics.load(control, ${CANCELLED}));
+    }
+    runJob(job);
+    if (Atomics.load(control, ${DONE_GROUPS}) === groupCount) postMessage(id);
+  }
+};
+function runJob({ bytes, columns, control, foundCount, from, groupCount, isColored, opCount, output, results, rows, stride, table, tableAt, tableBytes, tally, to, zoned }) {
+  const { base, exports: { finish_lines, memory, run } } = kernels;
+  const missing = (table ? tableAt + tableBytes : base + bytes.byteLength) - memory.buffer.byteLength;
   if (missing > 0) memory.grow(Math.ceil(missing / 65536));
   const { buffer } = memory;
   const own = new Uint8Array(buffer);
@@ -69,7 +88,7 @@ onmessage = ({ data }) => {
   let doneCount = 0;
   let part = 0;
   for (let group = Atomics.add(control, ${NEXT_GROUP}, 1); group < groupCount; group = Atomics.add(control, ${NEXT_GROUP}, 1)) {
-    if (counts && doneCount === 0) counts.fill(0);
+    if (counts && doneCount === 0) new Uint8Array(buffer, tableAt, tableBytes).fill(0);
     doneCount += 1;
     part = group;
     for (let block = group * ${GROUP_BLOCKS}; block < Math.min(blockCount, (group + 1) * ${GROUP_BLOCKS}); block += 1) {
@@ -89,7 +108,8 @@ onmessage = ({ data }) => {
     tally.out.set(own.subarray(base + tally.start, base + tally.end));
     Atomics.add(control, ${DONE_GROUPS}, doneCount);
   }
-  if (!table || doneCount === 0) return;
+  if (!table || doneCount === 0 || Atomics.load(control, ${CANCELLED})) return;
+  if (isColored) finish_lines(tableAt, table.length / 4);
   // Every thread starts at another part.
   const size = Math.ceil(table.length / ${TABLE_PARTS});
   const left = new Set(Array.from({ length: ${TABLE_PARTS} }, (_, index) => (index + part * 7) % ${TABLE_PARTS}));
@@ -102,7 +122,7 @@ onmessage = ({ data }) => {
     }
   }
   Atomics.add(control, ${DONE_GROUPS}, doneCount);
-};
+}
 // As in \`rowKernels.ts\`.
 function gatherRows(values, shift, start, end, rows, out) {
   if (shift === 0) {
@@ -126,6 +146,8 @@ interface Threads {
   readonly settled: Promise<void>;
   /** For marks and colors on their way to memory that is not shared. */
   output: SharedArrayBuffer | null;
+  /** Tables that the workers count while the page goes on, by their numbers. */
+  readonly tables: Map<number, { finish(isDone: boolean): void }>;
 }
 
 let threads: Threads | null | undefined;
@@ -177,7 +199,7 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
   const count = Math.min(MAX_WORKERS, (globalThis.navigator?.hardwareConcurrency ?? 1) - 1);
   if (typeof Worker === 'undefined' || count < 1) return null;
   let settleAll!: () => void;
-  const started: Threads = { output: null, ready: [], settled: new Promise((resolve) => { settleAll = resolve; }) };
+  const started: Threads = { output: null, ready: [], settled: new Promise((resolve) => { settleAll = resolve; }), tables: new Map() };
   const url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
   let openCount = count;
   try {
@@ -189,14 +211,19 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
         URL.revokeObjectURL(url);
         settleAll();
       };
-      worker.onmessage = () => {
+      worker.onmessage = ({ data }: MessageEvent<number>) => {
+        if (data > 0) {
+          started.tables.get(data)?.finish(true);
+          return;
+        }
         started.ready.push(worker);
         settle();
       };
       // The rules of a page can forbid such workers. Then the page works alone.
       worker.onerror = (event) => {
         event.preventDefault();
-        settle();
+        if (!started.ready.includes(worker)) settle();
+        for (const table of [...started.tables.values()]) table.finish(false);
       };
       worker.postMessage({ base, columns, first, found, mask, module, numbers, painted });
     }
@@ -210,16 +237,14 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
 export function runOnThreads(
   kernels: KernelModule, job: BlockJob, createLoop: (job: BlockJob) => (firstBlock: number, endBlock: number) => void,
 ): BlockJob | null {
-  const { from, output, program: { bytes, columns, foundCount, opCount, tally, zoned }, results, rows, stride, table, tallies, to } = job;
+  const { from, output, program: { columns, tally }, results, rows, table, tallies, to } = job;
   if (to - from < Math.max(MIN_ROWS, (table?.length ?? 0) * MIN_ROWS_PER_CELL) || !columns.every(({ shift, values }) => shift === 5 || isShared(values)) ||
     !columns.some(({ values }) => isShared(values)) || rows !== undefined && !isShared(rows)) return null;
   if (threads === undefined) threads = startThreads(kernels);
   if (threads === null || threads.ready.length === 0) return null;
 
-  const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
-  const groupCount = Math.ceil(blockCount / GROUP_BLOCKS);
-  const control = new Int32Array(new SharedArrayBuffer((LOCKS + TABLE_PARTS) * 4));
-  const sharedResults = new Float64Array(new SharedArrayBuffer(results.byteLength));
+  const message = shareJob(job);
+  const { blockCount, control, groupCount, results: sharedResults, table: sharedTable } = message;
   let sharedOutput = output;
   const outputLength = output === undefined ? 0 : output.isScattered ? output.out.length : getOutputLength(output, to - from);
   if (output !== undefined && !isShared(output.out)) {
@@ -228,28 +253,10 @@ export function runOnThreads(
     const out = new TYPES[typeOf(output.out)]!(threads.output as unknown as ArrayBuffer, 0, outputLength) as BlockOutput['out'];
     sharedOutput = { ...output, at: 0, out };
   }
-  const sharedTable = table && new Int32Array(new SharedArrayBuffer(table.byteLength));
-  const message = {
-    bytes,
-    columns: columns.map(({ blockLength, shift, values }) => {
-      if (isShared(values)) return { at: 0, blockLength, shift, type: typeOf(values), values };
-      const at = rows === undefined ? from >>> shift : 0;
-      const end = rows === undefined ? Math.ceil(to / 2 ** shift) : values.length;
-      return { at, shift, type: typeOf(values), values: copyToSharedMemory((values as Uint32Array).subarray(at, end)) };
-    }),
-    control, foundCount, from, groupCount, opCount, output: sharedOutput && { ...sharedOutput, type: typeOf(sharedOutput.out) },
-    results: sharedResults, rows, stride, table: sharedTable, tableAt: table?.byteOffset, to,
-    zoned: zoned.map(({ at, step }) => ({
-      at,
-      verdicts: Uint8Array.from({ length: blockCount }, (_, block) => {
-        const start = from + block * KERNEL_ROWS;
-        return rows !== undefined ? 1 : checkZones(step, start, Math.min(to, start + KERNEL_ROWS));
-      }),
-    })),
-  };
   const helpers = threads.ready.slice(0, groupCount - 1);
   const counted = tally ? helpers.map(() => new Uint8Array(new SharedArrayBuffer(tally.end - tally.start))) : [];
-  helpers.forEach((worker, index) => { worker.postMessage({ ...message, tally: tally && { ...tally, out: counted[index] } }); });
+  const sentOutput = sharedOutput && { ...sharedOutput, type: typeOf(sharedOutput.out) };
+  helpers.forEach((worker, index) => { worker.postMessage({ ...message, output: sentOutput, tally: tally && { ...tally, out: counted[index] } }); });
 
   const run = createLoop({ ...job, output: sharedOutput, results: sharedResults });
   const isOwn = new Uint8Array(groupCount);
@@ -263,6 +270,7 @@ export function runOnThreads(
   while (Atomics.load(control, DONE_GROUPS) < groupCount) {
     if (performance.now() < deadline) continue;
     for (const worker of threads.ready) worker.terminate();
+    for (const { finish } of [...threads.tables.values()]) finish(false);
     threads = null;
     if (table === undefined) return null;
     // The own rows are in the table already.
@@ -276,6 +284,89 @@ export function runOnThreads(
     output.out.set(sharedOutput!.out, output.at);
   }
   return job;
+}
+
+/** What every worker needs to know. `copies` has the parts of columns that are in shared memory by now. */
+function shareJob(
+  { from, program: { bytes, columns, foundCount, isColored, opCount, zoned }, results, rows, stride, table, to }: BlockJob, copies = new Map<ArrayBufferView, Uint32Array>(),
+) {
+  const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
+  const groupCount = Math.ceil(blockCount / GROUP_BLOCKS);
+  const share = (values: Uint32Array, at: number, end: number) => {
+    let copy = copies.get(values);
+    if (copy === undefined) copies.set(values, copy = copyToSharedMemory(values.subarray(at, end)));
+    return copy;
+  };
+  return {
+    blockCount, bytes,
+    columns: columns.map(({ blockLength, shift, values }) => {
+      if (isShared(values)) return { at: 0, blockLength, shift, type: typeOf(values), values };
+      const at = rows === undefined ? from >>> shift : 0;
+      const end = rows === undefined ? Math.ceil(to / 2 ** shift) : values.length;
+      return { at, shift, type: typeOf(values), values: share(values as Uint32Array, at, end) };
+    }),
+    control: new Int32Array(new SharedArrayBuffer((LOCKS + TABLE_PARTS) * 4)), foundCount, from, groupCount, isColored, opCount,
+    results: new Float64Array(new SharedArrayBuffer(results.byteLength)), rows, stride,
+    table: table && new Int32Array(new SharedArrayBuffer(table.byteLength)), tableAt: table?.byteOffset,
+    tableBytes: table && getTableBytes(table.length, isColored), to,
+    zoned: zoned.map(({ at, step }) => ({
+      at,
+      verdicts: Uint8Array.from({ length: blockCount }, (_, block) => {
+        const start = from + block * KERNEL_ROWS;
+        return rows !== undefined ? 1 : checkZones(step, start, Math.min(to, start + KERNEL_ROWS));
+      }),
+    })),
+  };
+}
+
+/** A table that workers count while the page goes on. */
+export interface TableCount {
+  cancel(): void;
+  /** Settles when `state` changes. */
+  readonly settled: Promise<void>;
+  readonly state: 'done' | 'failed' | 'running';
+  readonly table: Int32Array;
+}
+
+let tableNumber = 0;
+
+export interface TableJob extends Omit<BlockJob, 'table' | 'tallies'> {
+  /** Where a thread counts its rows, and how many numbers a table has. */
+  readonly tableAt: number;
+  readonly tableLength: number;
+}
+
+/** Counts one table for each job, all of them side by side, once `first` is done. Null when the page has to do it. */
+export function countOnThreads(jobs: readonly TableJob[], first?: Omit<BlockJob, 'tallies'>): TableCount[] | null {
+  if (threads == null || threads.ready.length === 0) return null;
+  if (![...jobs, ...(first ? [first] : [])].every(({ program: { columns } }) => columns.every(({ shift, values }) => shift === 5 || isShared(values)))) return null;
+  const { ready, tables } = threads;
+  const copies = new Map<ArrayBufferView, Uint32Array>();
+  const after = first && { ...shareJob({ ...first, tallies: [] }, copies), output: { ...first.output!, type: typeOf(first.output!.out) } };
+  const messages = jobs.map(({ tableAt, tableLength, ...job }) => ({
+    ...shareJob({ ...job, tallies: [] }, copies), after, id: tableNumber += 1, table: new Int32Array(new SharedArrayBuffer(tableLength * 4)), tableAt,
+    tableBytes: getTableBytes(tableLength, job.program.isColored),
+  }));
+  const counts = messages.map(({ control, groupCount, id, table }) => {
+    let state: TableCount['state'] = 'running';
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => { settle = resolve; });
+    const finish = (isDone: boolean) => {
+      if (state !== 'running') return;
+      if (!isDone) {
+        // Whoever still counts for it stops after these blocks.
+        Atomics.store(control, CANCELLED, 1);
+        Atomics.store(control, NEXT_GROUP, groupCount);
+      }
+      state = isDone ? 'done' : 'failed';
+      tables.delete(id);
+      settle();
+    };
+    tables.set(id, { finish });
+    return { cancel: () => { finish(false); }, settled, get state() { return state; }, table };
+  });
+  ready.forEach((worker, index) => { worker.postMessage({ first: index, jobs: messages }); });
+  return counts;
 }
 
 function copyToSharedMemory(values: Uint32Array): Uint32Array {

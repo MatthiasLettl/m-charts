@@ -1,11 +1,11 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
-  checkZones, compile, getKnownParts, getOutputLength, KERNEL_ROWS, LINE_TABLE_AT, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
+  checkZones, compile, getKnownParts, getOutputLength, getTableBytes, KERNEL_ROWS, LINE_TABLE_AT, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
   type BlockKernel, type BlockOutput, type FormPainting, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting, type LineSearch, type PlaceCounting, type RowCounting, type RowKernel,
   type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
-import { createSharedArray, prepareThreads, runOnThreads } from './rowKernelThreads.js';
+import { countOnThreads, createSharedArray, prepareThreads, runOnThreads, type TableCount, type TableJob } from './rowKernelThreads.js';
 
 export {
   BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelRamp,
@@ -267,10 +267,23 @@ export function createRowPacker(steps: KernelSteps): RowPacker | null {
   };
 }
 
+export const MAX_HEAVY_CELLS = 2 ** 16;
+
 /** Counts lines in the memory of its own module, so that a table stays there from step to step. */
 export interface LineCounter {
   /** A table without lines. The one before is gone. */
-  clear(length: number): Int32Array;
+  clear(cellCount: number, channels: 1 | 4): Int32Array;
+  /** Completes the table after its last rows. */
+  finish(): void;
+  /** Whether at most `limit` cells have lines. */
+  hasFewCells(limit: number): boolean;
+  /**
+   * Turns counts into sums over all entries to the lower left, for the lines `from` to `to`, one part of the table after the other.
+   * At most `MAX_HEAVY_CELLS` cells with `threshold` lines or more stay out of them.
+   */
+  sum(width: number, from: number, to: number, threshold: number): void;
+  /** The number of each of these cells, followed by its counts. */
+  takeHeavyCells(): Uint32Array;
   /** Adds the rows from `from`, a multiple of 32, to `to`. Null for colors with too many rules. */
   prepare(lines: LineCounting): ((from: number, to: number) => void) | null;
 }
@@ -281,18 +294,59 @@ export function createLineCounter(): LineCounter | null {
   if (module === undefined) return null;
   const engine = createKernels(module);
   const at = engine.base + LINE_TABLE_AT;
+  const { finish_lines: finishLines, has_few_cells: hasFewCells, sum_lines: sumLines } = engine.exports as Record<string, (...args: number[]) => number>;
   let table = new Int32Array(0);
+  let channels = 1;
+  let heavyAt = 0;
   return {
-    clear(length) {
-      reserve(engine, at + length * 4);
-      table = new Int32Array(engine.memory.buffer, at, length);
-      return table.fill(0);
+    clear(cellCount, channelCount) {
+      channels = channelCount;
+      heavyAt = at + getTableBytes(cellCount * channels, channels === 4);
+      reserve(engine, heavyAt + 4 + MAX_HEAVY_CELLS * 5 * 4);
+      // Also the number of heavy cells.
+      new Uint8Array(engine.memory.buffer, at, heavyAt + 4 - at).fill(0);
+      return table = new Int32Array(engine.memory.buffer, at, cellCount * channels);
+    },
+    finish() {
+      if (channels === 4) finishLines!(at, table.length / 4);
+    },
+    hasFewCells: (limit) => hasFewCells!(at, table.length / channels, channels, limit) === 1,
+    sum: (width, from, to, threshold) => { sumLines!(at, width, channels, from, to, Math.ceil(threshold), heavyAt); },
+    takeHeavyCells() {
+      const [count] = new Uint32Array(engine.memory.buffer, heavyAt, 1);
+      return new Uint32Array(engine.memory.buffer, heavyAt + 4, count! * (channels + 1)).slice();
     },
     prepare(lines) {
       const run = prepare(lines, engine);
       return run && ((from, to) => { run(from, to, { table }); });
     },
   };
+}
+
+/**
+ * Counts these lines of all rows while the page goes on, one table for each. `paint` writes the colors of all rows first, which
+ * the lines can use then. Null when the page has to do it.
+ */
+export function countLinesAside(
+  tables: readonly { readonly length: number; readonly lines: LineCounting }[], rowCount: number,
+  paint?: { readonly out: Uint32Array; readonly painting: RowPainting },
+): TableCount[] | null {
+  const engine = getKernels();
+  if (engine === null) return null;
+  const plan = (kernel: BlockKernel) => {
+    const program = compile(kernel, engine.base);
+    if (program === null) return null;
+    const stride = 1 + program.foundCount;
+    return { from: 0, program, results: new Float64Array(Math.ceil(rowCount / KERNEL_ROWS) * stride), stride, to: rowCount };
+  };
+  const first = paint && plan(paint.painting);
+  const jobs: TableJob[] = [];
+  for (const { length, lines } of tables) {
+    const job = plan(lines);
+    if (job === null) return null;
+    jobs.push({ ...job, tableAt: engine.base + LINE_TABLE_AT, tableLength: length });
+  }
+  return first === null ? null : countOnThreads(jobs, first && { ...first, output: { at: 0, out: paint!.out, place: 'painted' } });
 }
 
 export interface LineFinder {
