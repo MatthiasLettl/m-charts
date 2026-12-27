@@ -19,13 +19,17 @@ pub struct Group {
     first_row: u32,
 }
 
+/// Several of these can share a table, so that one pass over the rows counts the cells of several columns.
 #[repr(C)]
 pub struct Groups {
     pub cells: Cells,
     slots: *mut Group,
+    /// How many places of the table are in use.
+    used: *mut u32,
     /// The table has two to the power of this many places.
     bits: u32,
-    used: u32,
+    /// Comes before the cells of this column.
+    first_cell: u32,
 }
 
 #[inline(always)]
@@ -72,7 +76,7 @@ impl Group {
 pub unsafe fn add(
     values: *const u8,
     kind: u32,
-    groups: &mut Groups,
+    groups: &Groups,
     (first_row, rows): (u32, usize),
     mask: &Mask,
     colors: &Painted,
@@ -80,6 +84,7 @@ pub unsafe fn add(
     let found = unsafe { find(values, kind, &groups.cells, rows, mask) };
     let wide = widen(values, kind, rows, 0);
     let last = (1usize << groups.bits) - 1;
+    let mut used = unsafe { *groups.used };
     for (word, &bits) in mask[..rows.div_ceil(32)].iter().enumerate() {
         for_bits(bits, |bit| unsafe {
             let row = word * 32 + bit;
@@ -87,7 +92,7 @@ pub unsafe fn add(
             if cell == 0 {
                 return;
             }
-            let key = u64::from(cell) << 32 | u64::from(*colors.get_unchecked(row));
+            let key = u64::from(groups.first_cell + cell) << 32 | u64::from(*colors.get_unchecked(row));
             let value = *wide.add(row);
             let first_row = first_row + row as u32;
             let mut at = hash(key, groups.bits);
@@ -108,18 +113,19 @@ pub unsafe fn add(
                         count: 1,
                         first_row,
                     };
-                    groups.used += 1;
+                    used += 1;
                     return;
                 }
                 at = (at + 1) & last;
             }
         });
     }
-    groups.used
+    unsafe { *groups.used = used };
+    used
 }
 
 /// Moves all groups to `out`, one cell after the other. `starts` tells where each cell starts, with two more places than cells.
-pub unsafe fn split(groups: &mut Groups, starts: &mut [u32], out: *mut Group) {
+pub unsafe fn split(groups: &Groups, starts: &mut [u32], out: *mut Group) {
     let slots = unsafe { core::slice::from_raw_parts_mut(groups.slots, 1 << groups.bits) };
     let cell_of = |group: &Group| (group.key >> 32) as usize;
     starts.fill(0);
@@ -137,7 +143,7 @@ pub unsafe fn split(groups: &mut Groups, starts: &mut [u32], out: *mut Group) {
             group.key = 0;
         }
     }
-    groups.used = 0;
+    unsafe { *groups.used = 0 };
 }
 
 const MARK_BITS: u32 = 16;

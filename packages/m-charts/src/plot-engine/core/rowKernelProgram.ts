@@ -200,8 +200,11 @@ export interface RowCounting {
 
 /** Counts rows by the cell of their value and by their color, however many colors there are. See `rowGroups.ts`. */
 export interface RowGrouping {
-  readonly cells: KernelCells;
+  /** For each column that is counted in this pass. The cells of the second one follow those of the first one. */
+  readonly cells: readonly KernelCells[];
   readonly colors: RowPainting;
+  /** With only a few rows in all, a small table is enough. */
+  readonly rowCount?: number;
   readonly rows: RowKernel;
 }
 
@@ -401,7 +404,7 @@ const PLACES_BYTES = 16;
 const GROUPS_BYTES = 72;
 /** A group of rows with the same color in a cell: the first value in 64 bits, the color, the cell, the count and the first row. */
 export const GROUP_BYTES = 24;
-/** A table with two to the power of this many places stays in the caches of most processors. */
+/** A table for one column, with two to the power of this many places, stays in the caches of most processors. */
 const GROUP_BITS = 17;
 /** Starts that one place of a guide can have. Each of them costs a step for every row. */
 const MAX_CELL_STEPS = 32;
@@ -463,13 +466,20 @@ export interface GroupTable {
   readonly starts: number;
 }
 
-function planGroups(at: number, cellCount: number): GroupTable {
-  const size = 2 ** GROUP_BITS;
-  const limit = size / 4 * 3 - KERNEL_ROWS;
-  const out = TABLE_AT + size * GROUP_BYTES;
-  const starts = out + (limit + KERNEL_ROWS) * GROUP_BYTES;
+function planGroups(at: number, grouping: RowGrouping): GroupTable {
+  const { cells, rowCount = Infinity } = grouping;
+  const size = 2 ** getGroupBits(grouping);
+  const cellCount = cells.reduce((sum, { starts }) => sum + starts.length, 0);
+  const groupsPerBlock = Math.min(rowCount, KERNEL_ROWS) * cells.length;
+  const limit = size / 4 * 3 - groupsPerBlock;
+  // Behind the table is the number of its groups.
+  const out = TABLE_AT + size * GROUP_BYTES + 16;
+  const starts = out + (limit + groupsPerBlock) * GROUP_BYTES;
   return { at, cellCount, end: starts + (cellCount + 2) * 4, limit, out, starts };
 }
+
+const getGroupBits = ({ cells: { length }, rowCount = Infinity }: RowGrouping): number =>
+  Math.min(GROUP_BITS + Math.ceil(Math.log2(length)), Math.ceil(Math.log2(rowCount * length / 3 * 4 + 1)));
 
 type ZonedStep = Pick<Extract<RowKernel, { readonly op: 'range' }>, 'max' | 'min'> & { readonly zones: KernelZones };
 
@@ -677,14 +687,19 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     }];
     return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
   };
-  const group = ({ cells, colors, rows }: RowGrouping): Step[] => {
-    const table = createCellsTable(cells, GROUPS_BYTES);
-    isPossible &&= table !== null;
-    if (table !== null) new Uint32Array(table.buffer, CELLS_BYTES, 2).set([base + TABLE_AT, GROUP_BITS]);
+  const group = (grouping: RowGrouping): Step[] => {
+    const { cells, colors, rows } = grouping;
+    const bits = getGroupBits(grouping);
     const steps = write(rows);
-    const last: Step[] = [...paintAll(colors), {
-      a: slot(cells.values), b: typeOf(cells.values), code: GROUP, pointers: CELLS_POINTERS, table: table ?? undefined,
-    }];
+    const last = paintAll(colors);
+    let firstCell = 0;
+    for (const column of cells) {
+      const table = createCellsTable(column, GROUPS_BYTES);
+      isPossible &&= table !== null;
+      if (table !== null) new Uint32Array(table.buffer, CELLS_BYTES, 4).set([base + TABLE_AT, base + TABLE_AT + 2 ** bits * GROUP_BYTES, bits, firstCell]);
+      last.push({ a: slot(column.values), b: typeOf(column.values), code: GROUP, pointers: CELLS_POINTERS, table: table ?? undefined });
+      firstCell += column.starts.length;
+    }
     return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
   };
   const countPlaces = ({ places, rows }: PlaceCounting): Step[] => {
@@ -789,7 +804,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
   const tallyAt = tables.at(-1)!;
   return {
     bytes, columns, foundCount: 1 + measureCount * 3,
-    groups: isGrouping ? planGroups(tables.at(-1)!, kernel.cells.starts.length) : undefined,
+    groups: isGrouping ? planGroups(tables.at(-1)!, kernel) : undefined,
     isColored: 'width' in kernel && 'colors' in kernel && kernel.colors !== undefined, opCount: steps.length,
     tally: 'cells' in kernel && !isGrouping
       ? { end: tallyAt + TALLY_BYTES + planTally(kernel).end, start: tallyAt + TALLY_BYTES }

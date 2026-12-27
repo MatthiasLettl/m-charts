@@ -7,6 +7,7 @@ import {
 import { countBins } from '../../packages/m-charts/src/m-histogram/core/binCounts.ts';
 import type { CountElsewhere } from '../../packages/m-charts/src/m-histogram/core/binRows.ts';
 import type { HistogramAggregationSet, HistogramColumns, HistogramRange } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { registerHistogramProjection } from '../../packages/m-charts/src/m-histogram/core/histogramRows.ts';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
@@ -141,6 +142,62 @@ for (const usesKernels of [true, false]) {
   assert.ok(!isPending(shown));
   assert.ok(provider.build(colorful, { ...move(18), needsOnlyCounts: true }).subplots[0] === shown.subplots[0]);
   provider.dispose();
+}
+
+// Other rows or colors in the same bars: an estimate tells what changes until the counts are there, and leaves all other bars where they are.
+{
+  const paint = (factor: number) => Uint32Array.from({ length: rowCount }, (_, row) => (Math.imul(row % 50_000, factor) << 8 | 0xff) >>> 0);
+  const hide = (share: number) => createRowMask(Array.from({ length: rowCount }, (_, row) => row).filter((row) => !(values[row]! >= 20 && values[row]! < 40 && row % 10 < share)), rowCount);
+  const request: HistogramBuildRequest = { canWait: true, plotSpec };
+  const summarize = (bins: ReturnType<typeof readBins>) => bins.map(({ stack, totalCount }) => [totalCount, stack.length, stack[0], stack.at(-1)]);
+  for (const [first, second, usesKernels] of [[paint(6113), paint(7129), true], [color, color.map((value) => value ^ 0xff00), false]] as const) {
+    const provider = new AutoHistogramAggregationProvider('auto', 'subplot', usesKernels);
+    // The same numbers for all of them, as in a client view.
+    const project = (changes: Partial<HistogramColumns>): HistogramColumns => {
+      const projected: HistogramColumns = { ...columns, color: first, colorFormat: 'rgba32', ...changes };
+      registerHistogramProjection(projected);
+      return projected;
+    };
+    const data = project({});
+    const start = provider.build(data, request);
+    assert.equal(await getPendingCounts(start)!.wait(() => true), true);
+    const known = readBins(start);
+
+    const activeMask = hide(5);
+    const filtered = project({ activeMask });
+    const pending = getPendingCounts(provider.build(filtered, request))!;
+    const estimate = pending.estimate.subplots[0]!.bins;
+    const expected = buildPlain(filtered, request);
+    estimate.forEach((bin, index) => {
+      assert.equal(bin.stack.at(-1)?.endCount ?? 0, bin.totalCount);
+      if (known[index]!.totalCount === expected[index]!.totalCount) assert.deepEqual([bin.totalCount, bin.stack.length], [known[index]!.totalCount, known[index]!.stack.length], 'other bars stay');
+      else assert.ok(Math.abs(bin.totalCount - expected[index]!.totalCount) < known[index]!.totalCount * 0.1, `${bin.totalCount} instead of ${expected[index]!.totalCount}`);
+    });
+    assert.equal(await pending.wait(() => true), true);
+    assert.deepEqual(summarize(readBins(provider.build(filtered, request))), summarize(expected));
+
+    // Other colors move no bar.
+    const painted = project({ activeMask, color: second });
+    const repainted = getPendingCounts(provider.build(painted, request))!;
+    assert.deepEqual(repainted.estimate.subplots[0]!.bins.map(({ totalCount }) => totalCount), expected.map(({ totalCount }) => totalCount));
+    const colors = new Set(second);
+    for (const { stack } of repainted.estimate.subplots[0]!.bins) assert.ok(stack.length > 0 && stack.every(({ color }) => colors.has(color)));
+
+    // A gesture only waits for its last step, and can come back to one that it has left.
+    const steps = [6, 7, 8].map((share) => project({ activeMask: hide(share), color: second }));
+    steps.push(steps[1]!);
+    let current = 0;
+    const results = await Promise.all(steps.map(async (step, index) => {
+      await new Promise((resolve) => { setTimeout(resolve, index * 5); });
+      current = index;
+      return getPendingCounts(provider.build(step, request))!.wait(() => current === index);
+    }));
+    assert.deepEqual(results, [false, false, false, true]);
+    const last = provider.build(steps[3]!, request);
+    assert.ok(!isPending(last));
+    assert.deepEqual(summarize(readBins(last)), summarize(buildPlain(steps[3]!, request)));
+    provider.dispose();
+  }
 }
 
 // Another place can count, and the processor does it when that fails.

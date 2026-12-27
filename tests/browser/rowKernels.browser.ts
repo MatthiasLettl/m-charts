@@ -15,7 +15,7 @@ import {
   type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { hasThreads, isShared } from '../../packages/m-charts/src/plot-engine/core/rowKernelThreads.ts';
-import { createRowGrouper } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
+import { createRowGrouper, type GroupedRows } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 import { sortColumn, type SortNumbers } from '../../packages/m-charts/src/plot-engine/core/sortThreads.ts';
 
@@ -206,22 +206,50 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   };
   result.later.isSame &&= await byNumber(plain.codes).countLater(0, rowCount) === null;
 
-  // Thousands of colors in each cell. More rows can follow, also after a count on this thread.
-  const group = ({ colors, x }: typeof plain) => {
-    const starts = Float64Array.from({ length: 9 }, (_, cell) => cell * 2 ** 21);
-    return createRowGrouper({ cells: { starts, values: x }, colors: { base: colors, paints: [] }, rows: { mask, op: 'mask' } }, [[1], [2, 3], [4], [5], [6], [7], [8]])!;
+  // Thousands of colors in each cell of two columns, alone and in one pass. More rows can follow, also after a count on this thread.
+  const group = ({ codes, colors, x }: typeof plain, names: string) => {
+    const columns = {
+      codes: { cells: { starts: Float64Array.of(0, 20, 40), values: codes }, lists: [[1], [2]] },
+      x: { cells: { starts: Float64Array.from({ length: 9 }, (_, cell) => cell * 2 ** 21), values: x }, lists: [[1], [2, 3], [4], [5], [6], [7], [8]] },
+    };
+    return createRowGrouper({ colors: { base: colors, paints: [] }, rows: { mask, op: 'mask' } }, names.split(' ').map((name) => columns[name as 'codes' | 'x']))!;
   };
   const half = KERNEL_ROWS * 40;
-  const oneGrouper = group(plain);
+  const readLists = (groups: readonly GroupedRows[]) => groups.flatMap(({ lists }) => lists);
   const startedAt = performance.now();
-  const grouped = runNow(oneGrouper.group([[0, rowCount]])).lists;
+  const grouped = readLists(runNow(group(plain, 'x codes').group([[0, rowCount]])));
   const oneThreadMs = performance.now() - startedAt;
-  const threaded = (await group(shared).groupLater(0, rowCount))!.lists;
+  const threaded = readLists((await group(shared, 'x codes').groupLater(0, rowCount))!);
   const threadsMs = performance.now() - startedAt - oneThreadMs;
-  const followed = (await group(shared).groupLater(half, rowCount, runNow(oneGrouper.group([[0, half]])).parts))!.lists;
+  const known = runNow(group(plain, 'x codes').group([[0, half]])).map(({ parts }) => parts);
+  const followed = [
+    readLists((await group(shared, 'x codes').groupLater(half, rowCount, known))!),
+    readLists((await Promise.all(['x', 'codes'].map((name, index) => group(shared, name).groupLater(half, rowCount, [known[index]!])))).flatMap((groups) => groups!)),
+    readLists(runNow(group(plain, 'x codes').group([[half, rowCount]], (await group(shared, 'x codes').groupLater(0, half))!.map(({ parts }) => parts)))),
+  ];
+  // The page can need the other threads in between, and can stop a count that nobody needs any more.
+  let isCounting = true;
+  const quiet = group(shared, 'x codes').groupLater(0, rowCount).finally(() => { isCounting = false; });
+  const markAll = (columns: typeof plain) => {
+    const rows = new Uint32Array(Math.ceil(rowCount / 32));
+    createRowRunner(kernels.combined!(columns))!.run(0, rowCount, rows);
+    return rows;
+  };
+  const marked = markAll(plain);
+  let isMarkedAlike = true;
+  while (isCounting) {
+    isMarkedAlike &&= isSame(markAll(shared), marked);
+    await new Promise((resolve) => { setTimeout(resolve); });
+  }
+  followed.push(readLists((await quiet)!));
+  const stop = new AbortController();
+  const stopped = group(shared, 'x codes').groupLater(0, rowCount, undefined, stop.signal);
+  setTimeout(() => { stop.abort(); }, 2);
+  isMarkedAlike &&= await stopped === null && await group(shared, 'x codes').groupLater(0, rowCount, undefined, stop.signal) === null;
+  const alone = ['x', 'codes'].flatMap((name) => readLists(runNow(group(plain, name).group([[0, rowCount]]))));
   result.groups = {
-    isSame: grouped.length === 7 && grouped.every((list, index) => list.length > 6 * 10_000 &&
-      [threaded, followed].every((lists) => lists[index]!.length === list.length && isSame(list, lists[index]!))),
+    isSame: isMarkedAlike && grouped.length === 9 && grouped.every((list, index) => list.length > 6 * 10_000 &&
+      [alone, threaded, ...followed].every((lists) => lists[index]!.length === list.length && isSame(list, lists[index]!))),
     oneThreadMs, threadsMs,
   };
 

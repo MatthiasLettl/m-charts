@@ -450,7 +450,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     count::tally(column(op.a), op.b, tally, rows, shown, marked, classes);
                 }
                 GROUP => {
-                    let groups = &mut *(op.c as *mut groups::Groups);
+                    let groups = &*(op.c as *const groups::Groups);
                     let (rows, shown) = ((FIRST_ROW, rows), &masks[depth - 1]);
                     let used = groups::add(column(op.a), op.b, groups, rows, shown, &PAINTED.0);
                     FOUND[0] = f64::from(used);

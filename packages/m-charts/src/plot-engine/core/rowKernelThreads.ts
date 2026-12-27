@@ -17,9 +17,11 @@ import { TEXT_SOURCE } from './textSource.js';
 
 /** With fewer rows, a single thread is done before the other ones wake up. */
 export const MIN_THREAD_ROWS = 1 << 20;
+/** The same for rows that are grouped by their colors, which take much longer. */
+const MIN_GROUPED_ROWS = 1 << 18;
 /** Adding the tables of all threads takes as long as counting some rows per cell. */
 const MIN_ROWS_PER_CELL = 2;
-/** A thread takes this many blocks at once. */
+/** A thread takes this many blocks at once, and only one when their rows are grouped. */
 const GROUP_BLOCKS = 8;
 /** A thread that joins others in the background still has to count this many rows per number of its table. */
 const MIN_JOINED_ROWS_PER_CELL = 0.5;
@@ -36,6 +38,8 @@ const MAX_PAUSE_MS = 200;
 const CHUNKS_PER_WORKER = 4;
 /** The same for a job that the page does not wait for. */
 const MAX_JOB_MS = 20_000;
+/** After this time, a worker looks whether the page waits for something else. */
+const MAX_QUIET_MS = 1;
 
 /** The counters of a job in shared memory. */
 const NEXT_GROUP = 0;
@@ -51,11 +55,34 @@ const LOCKS = 3;
  */
 const WORKER_SOURCE = `
 const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array];
-let kernels, load;
+let kernels, quietKernels;
+let quietWork = Promise.resolve();
+const open = (module) => {
+  const own = { ...module };
+  own.exports = new WebAssembly.Instance(module.module, { host: { exp: Math.exp, load: (slot) => own.load(slot), log: Math.log, log10: Math.log10, pow: Math.pow } }).exports;
+  return own;
+};
+const runNow = (work) => { while (!work.next().done); };
+const { port1, port2 } = new MessageChannel();
+const readMessages = () => new Promise((resolve) => {
+  port1.onmessage = resolve;
+  port2.postMessage(0);
+});
+// Work of the page that cannot wait comes in between, so this one has a module of its own.
+const runQuietly = (start) => {
+  quietWork = quietWork.then(async () => {
+    const work = start(quietKernels ??= open(kernels));
+    let startedAt = performance.now();
+    while (!work.next().done) {
+      if (performance.now() - startedAt < ${MAX_QUIET_MS}) continue;
+      await readMessages();
+      startedAt = performance.now();
+    }
+  }).catch((error) => { setTimeout(() => { throw error; }); });
+};
 onmessage = ({ data }) => {
   if (data.module) {
-    const { exports } = new WebAssembly.Instance(data.module, { host: { exp: Math.exp, load: (slot) => load(slot), log: Math.log, log10: Math.log10, pow: Math.pow } });
-    kernels = { ...data, exports };
+    kernels = open(data);
     postMessage(0);
     return;
   }
@@ -67,8 +94,9 @@ onmessage = ({ data }) => {
     }
     return;
   }
-  if (data.lists) return mergeGroups(data);
-  if (!data.stages) return runJob(data);
+  if (data.lists) return runQuietly((own) => mergeGroups(data, own));
+  if (data.job) return runQuietly((own) => runJob(data, own));
+  if (!data.stages) return runNow(runJob(data, kernels));
   try {
     countTables(data);
   } finally {
@@ -84,7 +112,7 @@ function countTables({ first, previous, stages }) {
     if (paint) {
       // The colors of all stages are in the same memory.
       if (stage > 0) waitUntil(() => stages[stage - 1].tables.every(isOver));
-      runJob(paint);
+      runNow(runJob(paint, kernels));
       waitUntil(() => isOver(paint));
     }
     // Every thread starts with another table, so that few of them have to be added to each other.
@@ -93,15 +121,15 @@ function countTables({ first, previous, stages }) {
       const { control, groupCount, id, table } = job;
       const next = Atomics.load(control, ${NEXT_GROUP});
       if (next > 0 && (groupCount - next) * ${GROUP_BLOCKS * KERNEL_ROWS} < table.length * ${MIN_JOINED_ROWS_PER_CELL}) continue;
-      runJob(job);
+      runNow(runJob(job, kernels));
       if (stage === stages.length - 1 && Atomics.load(control, ${DONE_GROUPS}) === groupCount) postMessage({ doneCount: groupCount, groups: [], job: id });
     }
   }
 }
-function runJob(data) {
-  const { bytes, columns, control, end: memoryEnd, foundCount, from, groupCount, groups, isColored, job, opCount, output, results, rows, stride, table, tableAt, tally, to, zoned } = data;
+function* runJob(data, kernels) {
+  const { blocksAtOnce, bytes, columns, control, end: memoryEnd, foundCount, from, groupCount, groups, isColored, job, opCount, output, results, rows, stride, table, tableAt, tally, to, zoned } = data;
   const { base, exports: { finish_lines, run, split_groups } } = kernels;
-  const own = reserve(memoryEnd);
+  const own = reserve(kernels, memoryEnd);
   const { buffer } = own;
   const splits = [];
   const split = () => {
@@ -117,7 +145,7 @@ function runJob(data) {
   // As in \`getOutputLength\`.
   const lengthOf = (rows) => output.blockLength ? Math.ceil(rows / ${KERNEL_ROWS}) * output.blockLength : Math.ceil(rows / (output.place === 'mask' ? 32 : 1));
   let start, end;
-  load = (slot) => {
+  kernels.load = (slot) => {
     const { at, blockLength, shift, values } = columns[slot];
     if (blockLength) {
       const first = (start - from) / ${KERNEL_ROWS} * blockLength;
@@ -134,7 +162,7 @@ function runJob(data) {
     if (groups && doneCount === 0) own.fill(0, base + ${TABLE_AT}, base + groups.out);
     doneCount += 1;
     part = group;
-    for (let block = group * ${GROUP_BLOCKS}; block < Math.min(blockCount, (group + 1) * ${GROUP_BLOCKS}); block += 1) {
+    for (let block = group * blocksAtOnce; block < Math.min(blockCount, (group + 1) * blocksAtOnce); block += 1) {
       start = from + block * ${KERNEL_ROWS};
       end = Math.min(to, start + ${KERNEL_ROWS});
       for (const { at, verdicts } of zoned) own[at] = verdicts[block];
@@ -147,25 +175,27 @@ function runJob(data) {
       else if (output) output.out.set(written.subarray(0, lengthOf(end - start)), output.at + lengthOf(block * ${KERNEL_ROWS}));
     }
     if (!table && !tally) Atomics.add(control, ${DONE_GROUPS}, 1);
+    yield;
   }
+  if (Atomics.load(control, ${CANCELLED}) !== 0) return;
   if (tally && doneCount > 0) {
     tally.out.set(own.subarray(base + tally.start, base + tally.end));
     Atomics.add(control, ${DONE_GROUPS}, doneCount);
   }
-  if (table && doneCount > 0 && Atomics.load(control, ${CANCELLED}) === 0) {
+  if (table && doneCount > 0) {
     if (isColored) finish_lines(tableAt, table.length / 4);
     addTable(table, counts, control, part, doneCount);
   }
   if (groups && doneCount > 0) split();
   if (job) postMessage({ doneCount, groups: splits, job });
 }
-function reserve(end) {
+function reserve(kernels, end) {
   const { memory } = kernels.exports;
   const missing = end - memory.buffer.byteLength;
   if (missing > 0) memory.grow(Math.ceil(missing / 65536));
   return new Uint8Array(memory.buffer);
 }
-function mergeGroups({ control, job, lists, parts }) {
+function* mergeGroups({ control, job, lists, parts }, kernels) {
   const { base, exports } = kernels;
   const { cellCount } = parts[0];
   const [starts, ends] = [new Uint32Array(cellCount), new Uint32Array(cellCount)];
@@ -184,7 +214,7 @@ function mergeGroups({ control, job, lists, parts }) {
     if (length === 0) continue;
     const added = length - known.length;
     const bits = 33 - Math.clz32(added / ${GROUP_BYTES});
-    const own = reserve(base + length + added + 4 * 2 ** bits);
+    const own = reserve(kernels, base + length + added + 4 * 2 ** bits);
     own.set(known, base);
     let at = base + known.length;
     for (const part of found) {
@@ -197,6 +227,7 @@ function mergeGroups({ control, job, lists, parts }) {
     starts[lists[list][0]] = size / ${GROUP_BYTES};
     size += end - base;
     ends[lists[list][0]] = size / ${GROUP_BYTES};
+    yield;
   }
   const all = new Uint8Array(size);
   let at = 0;
@@ -320,8 +351,8 @@ export const usesThreads = (program: KernelProgram, rowCount: number): boolean =
 const canShare = ({ columns }: KernelProgram): boolean => columns.every(({ shift, values }) => shift === 5 || isShared(values));
 
 const isForThreads = (program: KernelProgram, rowCount: number): boolean => {
-  const { columns, tally } = program;
-  return rowCount >= MIN_THREAD_ROWS && (tally === undefined || tally.end - tally.start <= MAX_TALLY_BYTES) &&
+  const { columns, groups, tally } = program;
+  return rowCount >= (groups === undefined ? MIN_THREAD_ROWS : MIN_GROUPED_ROWS) && (tally === undefined || tally.end - tally.start <= MAX_TALLY_BYTES) &&
     canShare(program) && columns.some(({ values }) => isShared(values));
 };
 
@@ -334,10 +365,10 @@ export function mayHaveThreads(values: ArrayBufferView): boolean {
 const MAX_START_MS = 150;
 
 /** Starts the workers before the first job for these columns. Resolves when they can help, or at once when they never will. */
-export async function prepareThreads(columns: Iterable<unknown>, getModule: () => KernelModule | null): Promise<void> {
+export async function prepareThreads(columns: Iterable<unknown>, getModule: () => KernelModule | null, minRows = MIN_THREAD_ROWS): Promise<void> {
   if (threads === undefined) {
     let isUseful = false;
-    for (const values of columns) isUseful ||= ArrayBuffer.isView(values) && isShared(values) && (values as Uint8Array).length >= MIN_THREAD_ROWS;
+    for (const values of columns) isUseful ||= ArrayBuffer.isView(values) && isShared(values) && (values as Uint8Array).length >= minRows;
     const module = isUseful ? getModule() : null;
     if (module === null) return;
     threads = startThreads(module);
@@ -401,13 +432,14 @@ function describeJob(
   tableLength?: number, { colors, copies }: { readonly colors?: ArrayBufferView; readonly copies?: Map<ArrayBufferView, Uint32Array> } = {},
 ) {
   const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
+  const blocksAtOnce = groups === undefined ? GROUP_BLOCKS : 1;
   const share = (values: Uint32Array) => {
     let copy = copies!.get(values);
     if (copy === undefined) copies!.set(values, copy = toShared(values));
     return copy;
   };
   return {
-    blockCount,
+    blockCount, blocksAtOnce,
     // One copy for all of them.
     bytes: toShared(bytes),
     columns: columns.map(({ blockLength, shift, values }) => {
@@ -419,7 +451,7 @@ function describeJob(
     }),
     control: new Int32Array(new SharedArrayBuffer((LOCKS + TABLE_PARTS) * 4)),
     end: base + (tableLength === undefined ? groups?.end ?? bytes.byteLength : TABLE_AT + getTableBytes(tableLength, isColored)),
-    foundCount, from, groupCount: Math.ceil(blockCount / GROUP_BLOCKS), groups, isColored, opCount, output: output && { ...output, type: typeOf(output.out) },
+    foundCount, from, groupCount: Math.ceil(blockCount / blocksAtOnce), groups, isColored, opCount, output: output && { ...output, type: typeOf(output.out) },
     results: new Float64Array(new SharedArrayBuffer(results.byteLength)), rows, stride, tableAt: base + TABLE_AT, to,
     zoned: zoned.map(({ at, step }) => ({
       at,
@@ -613,13 +645,13 @@ export function* runOnWorkers(step: { readonly phase: string } & Readonly<Record
   return true;
 }
 
-/** The page stays free in the meantime. False when it has to do the job. */
-export async function runOnOtherThreads(kernels: KernelModule, job: BlockJob): Promise<boolean> {
-  await prepareThreads(job.program.columns.map(({ values }) => values), () => kernels);
+/** The page stays free in the meantime. False when it has to do the job, or after `signal`. */
+export async function runOnOtherThreads(kernels: KernelModule, job: BlockJob, signal?: AbortSignal): Promise<boolean> {
+  await prepareThreads(job.program.columns.map(({ values }) => values), () => kernels, job.program.groups && MIN_GROUPED_ROWS);
   lastJob += 1;
   const id = lastJob;
   const started = startJob(kernels, job, id);
-  const groups = started && await waitForAnswers(id, started.groupCount);
+  const groups = started && await waitForAnswers(id, started, signal);
   if (groups === null) return false;
   started!.finish();
   job.groups.push(...groups);
@@ -627,23 +659,30 @@ export async function runOnOtherThreads(kernels: KernelModule, job: BlockJob): P
 }
 
 /** Merges the groups of some cells for each list, see `rowGroups.ts`. Null when the page has to do it. */
-export async function mergeOnOtherThreads(lists: readonly (readonly number[])[], parts: readonly RowGroups[]): Promise<readonly RowGroups[] | null> {
+export async function mergeOnOtherThreads(
+  lists: readonly (readonly number[])[], parts: readonly RowGroups[], signal?: AbortSignal,
+): Promise<readonly RowGroups[] | null> {
   if (!threads || threads.ready.length === 0 || !parts.every(({ groups }) => isShared(groups))) return null;
   lastJob += 1;
-  const control = new Int32Array(new SharedArrayBuffer(4));
-  for (const worker of threads.ready.slice(0, lists.length)) worker.postMessage({ control, job: lastJob, lists, parts });
-  return waitForAnswers(lastJob, lists.length);
+  const job = { control: new Int32Array(new SharedArrayBuffer(LOCKS * 4)), groupCount: lists.length };
+  for (const worker of threads.ready.slice(0, lists.length)) worker.postMessage({ control: job.control, job: lastJob, lists, parts });
+  return waitForAnswers(lastJob, job, signal);
 }
 
-/** The groups that the workers have found when all parts of a job are done, or null when one of them has died. */
-function waitForAnswers(job: number, partCount: number): Promise<RowGroups[] | null> {
+/** The groups that the workers have found when all parts of a job are done. Null when one of them has died, or after `signal`. */
+function waitForAnswers(job: number, started: Pick<StartedJob, 'control' | 'groupCount'>, signal?: AbortSignal): Promise<RowGroups[] | null> {
   const found: RowGroups[] = [];
-  let openCount = partCount;
+  let openCount = started.groupCount;
   return new Promise((resolve) => {
     const settle = (result: RowGroups[] | null) => {
       clearTimeout(timer);
       awaited.delete(job);
+      signal?.removeEventListener('abort', stop);
       resolve(result);
+    };
+    const stop = () => {
+      stopJob(started);
+      settle(null);
     };
     const timer = setTimeout(() => {
       stopThreads();
@@ -654,6 +693,8 @@ function waitForAnswers(job: number, partCount: number): Promise<RowGroups[] | n
       found.push(...groups);
       if (openCount === 0) settle(found);
     });
+    signal?.addEventListener('abort', stop);
+    if (signal?.aborted) stop();
   });
 }
 

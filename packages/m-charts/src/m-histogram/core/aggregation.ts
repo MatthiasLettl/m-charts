@@ -4,11 +4,12 @@ import {
   type HistogramAggregationPreparedState, type HistogramCalculatedDomain,
 } from './aggregationPlanner.js';
 import { hasRow } from './binCounts.js';
-import { estimateBins, type KnownBins } from './binEstimate.js';
+import { estimateBins, estimateChange, type KnownBins } from './binEstimate.js';
 import type { BinGrid } from './binGrid.js';
-import { BinRows, createCategoryGrid, type BinCounting, type BinRequest, type CountedBins, type ReadOptions } from './binRows.js';
+import { BinRows, createCategoryGrid, type BinCounting, type BinRequest, type BinSample, type CountedBins, type ReadOptions } from './binRows.js';
 import { resolveHistogramContinuousBinSize } from './binSizePolicy.js';
 import { createStackedBin, getBinStack, type BinStack } from './binStack.js';
+import { isMany } from './colorClasses.js';
 import { HistogramRows } from './histogramRows.js';
 import { copyFields, once } from './lazyFields.js';
 import type { SelectedRows } from './selectedRows.js';
@@ -110,6 +111,8 @@ interface SubplotResult {
   readonly subplot: HistogramSubplotBins;
 }
 
+/** About two frames. */
+const MAX_WAIT_MS = 32;
 const WHOLE_RANGE: HistogramRange = { max: Infinity, min: -Infinity };
 
 /** @internal The last counts of a subplot. Most changes only need some of them again. */
@@ -117,9 +120,10 @@ export interface CachedSubplot extends SubplotResult {
   /** The bars before, for estimates while the counts of these are missing. */
   before: CachedSubplot | null;
   readonly counting: BinCounting;
-  /** What the bars probably look like while their counts are missing. */
-  readonly estimate: readonly HistogramBin[] | null;
   readonly filter: SubplotFilter;
+  /** What the bars probably look like while their counts are missing. Null if these are there, or if they do not take long. */
+  readonly getEstimate: () => readonly HistogramBin[] | null;
+  readonly getSample: () => BinSample;
   /** The bars of the widest view so far, for estimates next to the last ones and for the way back. */
   overview: CachedSubplot | null;
   readonly plan: SubplotPlan;
@@ -255,6 +259,14 @@ export function buildHistogramBins(
     get metrics() { return sumMetrics(results.map((result) => result.metrics)); },
     mode: 'histogram', pointCount: columns.ids.length, subplots: results.map(({ subplot }) => subplot),
   };
+  // One look at the rows is enough for the colors of all subplots.
+  rows.means.shown = isMany(filter.colors) ? [...new Set(cached.map(({ plan }) => plan.bins))] : undefined;
+  for (const result of cached) {
+    result.getEstimate();
+    if (!result.counting.isDone) continue;
+    result.before = null;
+    void result.subplot.bins;
+  }
   rows.means.elsewhere?.prepare(cached.map(({ plan }) => plan.bins.values));
   const missing = cached.filter(({ counting }) => !counting.isDone);
   if (missing.length === 0) return { ...aggregation };
@@ -266,7 +278,8 @@ function createPendingCounts(
   aggregation: HistogramAggregationSet, cached: readonly CachedSubplot[], missing: readonly CachedSubplot[],
 ): PendingCounts {
   const subplots = aggregation.subplots.map((subplot) => {
-    const { estimate: bins, plan } = cached.find((result) => result.subplot.subplotId === subplot.subplotId) ?? {};
+    const { getEstimate, plan } = cached.find((result) => result.subplot.subplotId === subplot.subplotId) ?? {};
+    const bins = getEstimate?.();
     return bins ? copyHistogramSubplot(subplot, plan!.isMeasured ? { bins } : { bins, domain: undefined }) : subplot;
   });
   const estimate: HistogramAggregationSet = {
@@ -304,7 +317,8 @@ function updateSubplot(
   const alike = [known, known?.overview].find((other) => other?.plan.key === plan.key && isSameParameter(other.plan.parameter, plan.parameter));
   const same = alike?.rows === rows ? alike : undefined;
   if (alike && !same) plan.bins.extend(alike.plan.bins);
-  const isSameCount = same?.filter.mask === filter.mask && same.filter.colors === filter.colors && same.filter.marks === filter.marks;
+  const isSameCount = same?.filter.mask === filter.mask && same.filter.colors === filter.colors && same.filter.marks === filter.marks &&
+    !same.counting.isCancelled;
   if (isSameCount && same.filter.sourceIndex === filter.sourceIndex && equalLists(same.filter.hovered, filter.hovered) &&
     (!isAvailable || same.subplot.sourceIndicesAvailable)) {
     counters.reusedSubplots += 1;
@@ -313,7 +327,12 @@ function updateSubplot(
   // Bins of before may already know their rows.
   const current = same?.plan ?? plan;
   const counting = isSameCount ? same.counting : current.bins.count(filter);
-  if (known?.rows === rows && known.plan.key !== plan.key) rows.means.movedAt = performance.now();
+  const isLongWait = (rows.means.waitedMs ?? 0) > MAX_WAIT_MS;
+  if (known?.rows === rows) {
+    if (known.plan.key !== plan.key) rows.means.movedAt = performance.now();
+    // Quick counts are the next pictures of a gesture. For long ones there is an estimate, and only the last one matters.
+    else if (isLongWait && (known.filter.colors !== filter.colors || known.filter.mask !== filter.mask)) known.counting.cancel();
+  }
   // Only bars of the same column tell something about the new ones.
   const isSameColumn = known?.plan.parameter.key === plan.parameter.key && (known.plan.key === plan.key || (known.plan.visible && plan.visible));
   // During a long gesture, some of the bars before never got their counts.
@@ -322,12 +341,18 @@ function updateSubplot(
   const overview = last?.overview && isWider(last.overview, last) ? last.overview : last;
   // Older bars are no longer needed.
   if (overview !== null) overview.overview = null;
-  if (!canWait || !current.bins.isLongCount(filter)) counting.read();
-  const estimate = counting.isDone ? null : last?.plan.key === current.key ? last.subplot.bins
-    : estimateSubplot(current, filter, [last, overview]);
+  const getSample = same && isSameCount ? same.getSample : once(() => current.bins.sample(filter));
+  const getEstimate = once(() => {
+    if (!canWait || !current.bins.isLongCount(filter)) counting.read();
+    if (counting.isDone) return null;
+    if (last?.plan.key !== current.key) return estimateSubplot(current, filter, getSample, [last, overview]);
+    // New rows of a stream and quick counts are there before anyone misses them.
+    if (!isLongWait || current.bins.hasEarlier(filter)) return last.subplot.bins;
+    return estimateChange(last.subplot.bins, last.getSample(), getSample(), last.filter.colors === filter.colors);
+  });
   // A count that has not started yet has lost its turn.
   const before = counting.isDone || !isSameColumn ? null : known.counting.isStarted ? known : known.before;
-  const draft = { before, counting, estimate, filter, overview, plan: current, rows };
+  const draft = { before, counting, filter, getEstimate, getSample, overview, plan: current, rows };
   return Object.assign(createSubplotResult(draft, subplot, isAvailable, isSameCount ? undefined : counters), draft);
 }
 
@@ -338,12 +363,14 @@ function isSameParameter(left: HistogramParameterSpec, right: HistogramParameter
 }
 
 /** A sample of the rows fills the parts of the view that no bars have shown yet. */
-function estimateSubplot({ bins, describe, visible = WHOLE_RANGE }: SubplotPlan, filter: SubplotFilter, known: readonly (CachedSubplot | null)[]): readonly HistogramBin[] {
+function estimateSubplot(
+  { bins, describe, visible = WHOLE_RANGE }: SubplotPlan, filter: SubplotFilter, getSample: () => BinSample, known: readonly (CachedSubplot | null)[],
+): readonly HistogramBin[] {
   const whole = bins.findWholeBars(filter);
   if (whole !== null) return whole.map((stack, bin) => createWholeBin(describe(bin), stack, visible));
   const bars = known.filter((other) => other !== null).map(getKnownBins);
   if (!bars.some(({ visible: { max, min } }) => min <= visible.min && max >= visible.max)) {
-    const { counted: { counts, marked, stacks }, rowsPerSample } = bins.sample(filter);
+    const { counts, marked, rowsPerSample, stacks } = getSample();
     bars.push({
       bins: Array.from(counts, (totalCount, bin) => createStackedBin({ descriptor: describe(bin), selectedCount: marked?.[bin] ?? 0, totalCount }, stacks?.[bin])),
       rowsPerSample, visible,
@@ -356,7 +383,7 @@ function estimateSubplot({ bins, describe, visible = WHOLE_RANGE }: SubplotPlan,
 function createWholeBin(descriptor: HistogramBinDescriptor, stack: BinStack, visible: HistogramRange): HistogramBin {
   const { max, min } = descriptor;
   const share = (Math.min(max, visible.max) - Math.max(min, visible.min)) / (max - min);
-  const shown = share < 1 ? stack.estimatePart(Math.max(0, share)) : stack;
+  const shown = share < 1 ? stack.resize(Math.max(0, share) * stack.rowCount) : stack;
   return createStackedBin({ descriptor, selectedCount: 0, totalCount: shown.rowCount }, shown);
 }
 
@@ -415,7 +442,6 @@ function createSubplotResult(
       },
     };
   });
-  if (counting.isDone) readResult();
   const toSourceIndices = (rows: Uint32Array) => {
     const { sourceIndex } = filter;
     if (sourceIndex !== undefined) for (let index = 0; index < rows.length; index += 1) rows[index] = sourceIndex[rows[index]!] ?? rows[index]!;

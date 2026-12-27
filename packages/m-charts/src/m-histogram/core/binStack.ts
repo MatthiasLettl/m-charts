@@ -51,9 +51,11 @@ export class BinStack {
     return new BinStack(groups);
   }
 
-  /** What a part of the bar probably looks like. */
-  estimatePart(share: number): BinStack {
+  /** What the bar probably looks like with another number of rows. */
+  resize(rowCount: number): BinStack {
+    if (rowCount === this.rowCount || this.length === 0) return this;
     const { sample } = this;
+    const share = rowCount / this.rowCount;
     const groups = new Uint32Array(sample.length * GROUP_WORDS);
     let end = 0;
     sample.forEach(({ color, count }, index) => {

@@ -667,8 +667,8 @@ type JobPlaces = Pick<BlockJob, 'output' | 'rows' | 'table'>;
 
 export interface BlockRunner {
   (from: number, to: number, places?: JobPlaces): BlockResults;
-  /** Leaves everything to other threads. Null when they cannot do it. */
-  later(from: number, to: number, places?: JobPlaces): Promise<BlockResults | null>;
+  /** Leaves everything to other threads. Null when they cannot do it, or after `signal`. */
+  later(from: number, to: number, places?: JobPlaces, signal?: AbortSignal): Promise<BlockResults | null>;
   readonly columns: readonly ArrayBufferView[];
   /** Whether all cores take part in so many rows at once. */
   usesThreads(rowCount: number): boolean;
@@ -693,9 +693,9 @@ export function prepare(kernel: BlockKernel, engine = getKernels()): BlockRunner
   return Object.assign(run, {
     columns: program.columns.map(({ values }) => values),
     usesThreads: (rowCount: number) => usesThreads(program, rowCount),
-    async later(from: number, to: number, places?: JobPlaces) {
+    async later(from: number, to: number, places?: JobPlaces, signal?: AbortSignal) {
       const job = createJob(from, to, places);
-      return await runOnOtherThreads(engine, job) ? job : null;
+      return await runOnOtherThreads(engine, job, signal) ? job : null;
     },
   });
 }
