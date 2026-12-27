@@ -79,6 +79,17 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(together).toBeCloseTo(apart, 3);
   });
 
+  // Many rows of a list become a mask.
+  for (const rows of [50, 2_000_000]) {
+    test(`${renderer} parallel plots notice other rows in an array they know, with ${rows} rows`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware || rows > 50 && !hardware);
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareRefilledRows(options), { fixture, options: { renderer, rows } });
+      const right = { changes: true, isRight: true };
+      expect(result).toEqual({ setPreselectedSourceIndices: right, setSelectedSourceIndices: right });
+    });
+  }
+
   // The CPU finds the rows of a dragged brush for fewer rows, a shader for more.
   for (const [rows, filters, compact] of [[300_000, false], [1_200_000, false], [1_200_000, true], [1_200_000, true, true]] as const) {
     const name = `${rows} rows of ${compact ? 'compact columns in ' : ''}a brush while it is dragged${filters ? ' next to a filter' : ''}`;

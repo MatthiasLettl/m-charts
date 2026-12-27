@@ -6,9 +6,10 @@ import { calculateDifferences } from '../../packages/m-charts/src/client-data-vi
 import { datetimeBigInt, finiteNumeric } from '../../packages/m-charts/src/client-data-view/core/expressions.ts';
 import { createColumnCache } from '../../packages/m-charts/src/client-data-view/core/fieldAccess.ts';
 import { compareValues } from '../../packages/m-charts/src/client-data-view/core/predicates.ts';
-import { createFullRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { createFullRowMask, createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import type { ClientDataField, ClientDataTransformation } from '../../packages/m-charts/src/client-data-view/core/types.ts';
 import { createClientDataView } from '../../packages/m-charts/src/client-data-view/index.ts';
+import { createReadonlyArrayView } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
 import { KERNEL_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 let seed = 11;
@@ -87,8 +88,9 @@ for (const rowCount of [700, KERNEL_ROWS * 3 + 99]) {
         direction: (index + input.length) % 2 === 0 ? 'backward' : 'forward', id: 'change', input, missingValue: index % 3 === 0 ? 'zero' : 'null', op: 'difference', output: 'change', ...options,
       };
       const view = createClientDataView({ dataset: { fields, rowCount }, state: { transformations: [transformation] } });
-      for (const isFiltered of [false, true]) {
-        if (isFiltered) view.addFilter({ id: 'filter', predicate: { field: 'group', op: 'gt', value: 9 } });
+      // All rows, most of them, and a few.
+      for (const op of [null, 'gt', 'eq'] as const) {
+        if (op !== null) view.addFilter({ id: op, predicate: { field: 'group', op, value: op === 'gt' ? 9 : 12 } });
         const { activeSourceIndices, fields: { change } } = view.evaluate();
         const expected = calculate(transformation, fields, Array.from(activeSourceIndices), rowCount);
         const at = expected.findIndex((value, row) => !Object.is(value + 0, (change!.values[row] as number) + 0));
@@ -108,6 +110,49 @@ for (const rowCount of [700, KERNEL_ROWS * 3 + 99]) {
   const second = add(200, add(100));
   add(300, second);
   assert.deepEqual([...add(300, second)], [...add(300)]);
+}
+
+/** All of these differences in one view, which remembers the order and the parts of its rows. */
+function check(fields: Record<string, ClientDataField>, differences: readonly Partial<Difference>[]): void {
+  const rowCount = fields.input!.values.length;
+  const transformations = differences.map((options, index): Difference =>
+    ({ direction: 'backward', id: `${index}`, input: 'input', op: 'difference', output: `change ${index}`, ...options }));
+  const evaluation = createClientDataView({ dataset: { fields, rowCount }, state: { transformations } }).evaluate();
+  for (const transformation of transformations) {
+    const expected = calculate(transformation, fields, Array.from({ length: rowCount }, (_, row) => row), rowCount);
+    const actual = evaluation.fields[transformation.output]!.values;
+    const at = expected.findIndex((value, row) => !Object.is(value + 0, (actual[row] as number) + 0));
+    assert.equal(at, -1, `${JSON.stringify(transformation)} row ${at}: ${String(actual[at])} instead of ${expected[at]}`);
+  }
+}
+{
+  const rows = Array.from({ length: KERNEL_ROWS }, (_, row) => row);
+  const input: ClientDataField = { kind: 'numeric', values: Float64Array.from(rows) };
+  // The same columns as two parts, and as one part and an order.
+  check({
+    a: { kind: 'numeric', values: Float64Array.from(rows, (row) => row % 3000) }, b: { kind: 'numeric', values: Float64Array.from(rows, (row) => Number(row < 3000)) }, input,
+  }, [{ partitionBy: ['a', 'b'] }, { orderBy: 'b', partitionBy: ['a'] }]);
+  // One array has another order as numbers than as texts.
+  const values = Uint16Array.from(rows, (row) => row * 7 % 300);
+  check({ input, number: { kind: 'numeric', values }, text: { kind: 'categorical', values } }, [{ orderBy: 'number' }, { orderBy: 'text' }]);
+}
+// Infinite values do not come first or last, and large integers round before anything else happens.
+for (const values of [Float64Array.of(-Infinity, -1, 1), Float64Array.of(-1, 1, Infinity), BigInt64Array.of(2n ** 53n + 1n, 2n ** 53n, 5n)]) {
+  check({ input: { kind: 'numeric', values: Float64Array.of(10, 20, 40) }, order: { kind: 'numeric', values: values as unknown as readonly bigint[] } }, [{ orderBy: 'order' }]);
+}
+
+// The order of a few rows does not need the ones that a filter hides.
+{
+  const rowCount = 100_000;
+  const active = Uint32Array.from({ length: 40 }, (_, index) => index * 2_311);
+  let reads = 0;
+  const watch = (kind: ClientDataField['kind'], read: (row: number) => number | string): ClientDataField =>
+    ({ kind, values: createReadonlyArrayView(rowCount, (row) => { reads += 1; return read(row); }) });
+  const mask = createRowMask(active, rowCount);
+  const fields = { input: watch('numeric', (row) => row), order: watch('numeric', (row) => row * 7_919 % 1_009), part: watch('categorical', (row) => `part ${row % 3}`) };
+  const values = calculateDifferences({ direction: 'backward', input: fields.input, order: fields.order, parts: [fields.part] }, mask, createColumnCache(), rowCount);
+  assert.ok(reads < 40 * 100, `${reads} values were read`);
+  assert.deepEqual(values, calculate({ direction: 'backward', id: '', input: 'input', op: 'difference', orderBy: 'order', output: '', partitionBy: ['part'] }, fields, [...active], rowCount));
 }
 
 console.log('Differences passed.');

@@ -118,6 +118,12 @@ for (const [start, end] of [[0, rowCount], [700_001, 2_500_000], [2_999_000, row
   assert.equal(all.length, end - start);
   assert.deepEqual(all, getWordPlaces(0, rowCount, 2 ** 30).filter(isInside), 'A row has the same rows above it in every view');
 }
+// Rows before the start can be in the picture of a stream already, so no phase draws them again.
+for (const [start, end] of [[1_000_001, 1_300_001], [1_300_001, 1_300_003], [2_999_999, 3_000_000]] as const) {
+  const rows = createCoveragePhases(start, end, { maxRows: 2 ** 16, order: 'sorted', rowCount: end })
+    .flatMap(({ count, start: first, step }) => Array.from({ length: count }, (_, index) => first + index * step)).sort((left, right) => left - right);
+  assert.deepEqual([rows[0], rows.at(-1), rows.length, new Set(rows).size], [start, end - 1, end - start, end - start]);
+}
 // Both kinds of phases put the same rows on top.
 const [topPhase] = createSortedPhases(0, 1_000_000_000, { maxRows: 2 ** 24, rowCount: 1_000_000_000 });
 const [topRows] = createCoveragePhases(0, 1_000_000_000, { maxRows: 2 ** 24, order: 'sorted' });

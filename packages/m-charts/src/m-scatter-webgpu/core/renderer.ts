@@ -1666,7 +1666,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       isGrowing: this.canGrowFrame(),
       nextWork: NO_WORK,
       // The other modes count only the rows in view.
-      overscan: !isPoints ? 1 : isFollowing ? MOVING_OVERSCAN : INTERACTION_CACHE_OVERSCAN,
+      overscan: !isPoints ? 1 : Math.min(isFollowing ? MOVING_OVERSCAN : INTERACTION_CACHE_OVERSCAN, getMaxOverscan(context.device, canvas)),
       sliceMs: isFollowing ? GESTURE_SLICE_MS : sliceMs,
       steps: this.encodeExactFrame(() => frame, context, gpu),
       viewport: this.options.viewport,
@@ -2692,8 +2692,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     width: number,
     height: number,
   ): void {
-    const cacheWidth = Math.max(1, Math.ceil(width * INTERACTION_CACHE_OVERSCAN));
-    const cacheHeight = Math.max(1, Math.ceil(height * INTERACTION_CACHE_OVERSCAN));
+    const overscan = getMaxOverscan(device, { height, width });
+    const cacheWidth = Math.max(1, Math.ceil(width * overscan));
+    const cacheHeight = Math.max(1, Math.ceil(height * overscan));
     if (gpu.cacheWidth === cacheWidth && gpu.cacheHeight === cacheHeight) return;
     destroySelectedLayer(this.cacheSnapshot?.selected);
     gpu.cacheTexture.destroy();
@@ -3973,6 +3974,10 @@ function cloneViewport(viewport: FastScatterViewport): FastScatterViewport {
     ),
   };
 }
+
+/** Large screens leave less room for margins, as a texture ends at the limit of the device. */
+const getMaxOverscan = ({ limits }: GPUDevice, { height, width }: { readonly height: number; readonly width: number }): number =>
+  Math.max(1, Math.min(INTERACTION_CACHE_OVERSCAN, (limits.maxTextureDimension2D - 1) / Math.max(1, height, width)));
 
 /** The place of a plot in the cached frame, with whole pixels around it, so that the frame fits the canvas pixel by pixel. */
 function addMargins(rect: DeviceRect, overscan: number): DeviceRect {

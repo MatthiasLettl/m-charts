@@ -65,6 +65,7 @@ and how to
 | --- | --- |
 | Measurements | `Float32Array`. It has about seven digits, which is more than a screen shows. |
 | Times in milliseconds, coordinates | `Float64Array`. `Float32Array` would round times to minutes. |
+| Times in nanoseconds | `BigInt64Array`, see [Categories and dates](/guides/axes-and-overlays/#categories-and-dates). |
 | Categories, up to 256 | `Uint8Array` with codes, and the names separately. |
 | Yes or no | `Uint8Array` with 0 and 1. |
 | Missing | `NaN` in the float arrays. |

@@ -84,9 +84,15 @@ fn isTiny(word: u32, mode: u32) -> bool {
   return mode == 0u && (word & 0x7f800000u) == 0u && (word & 0x7fffffu) != 0u;
 }
 
+// Row numbers need no word. Their buffer is the one of Y, which can have fewer words.
+fn getXWord(row: u32) -> u32 {
+  if (params.x.mode == 3u) { return 0u; }
+  return xValues[row >> select(params.x.mode, 3u - params.x.mode, params.x.mode > 0u)];
+}
+
 // Rows that are too close to an edge go to the list.
 fn findCell(row: u32) -> u32 {
-  let xWord = xValues[row >> select(params.x.mode, 3u - params.x.mode, params.x.mode > 0u)];
+  let xWord = getXWord(row);
   let yWord = yValues[row >> select(params.y.mode, 3u - params.y.mode, params.y.mode > 0u)];
   if (!isFinite(xWord, params.x.mode) || !isFinite(yWord, params.y.mode)) { return NONE; }
   let column = findBin(readWord(xWord, row, params.x.mode), params.x, 0u);

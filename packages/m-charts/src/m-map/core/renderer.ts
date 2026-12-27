@@ -301,6 +301,9 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
       const strokes = this.strokeImages.apply(points.frame, { isComplete, isPreview: isMoving || this.scene.isCoarse });
       ({ frame } = strokes);
       hasSamples = points.hasSamples || strokes.hasSamples;
+      // The last image of a gesture has more marks than a sample.
+      const last = hasSamples && !isMoving ? this.moving.getFrame(this.scene, sceneFrame.parts as readonly MapPart[]) : null;
+      if (last !== null) [frame, this.isMoved] = [last, true];
     }
     const metrics = this.drawFrame(frame);
     if (metrics === null) return;

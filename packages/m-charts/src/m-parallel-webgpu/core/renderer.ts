@@ -28,7 +28,7 @@ import {
   resolveParallelRepresentativeRecordCount,
 } from '../../m-parallel/core/density.js';
 import { addInspectedRows, inspectParallelColumns, type ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
-import { countVisibleRows, createMarkedLayer, hasSameLines, markLongerLayer, type LineRows } from '../../m-parallel/core/lineCounting.js';
+import { countVisibleRows, createMarkedLayer, hasSameLines, hasSameMarks, markLongerLayer, type LineRows } from '../../m-parallel/core/lineCounting.js';
 import { createLineComposite } from '../../m-parallel/core/lineDrawing.js';
 import { ParallelLineField } from '../../m-parallel/core/lineField.js';
 import { LineFieldLoop } from '../../m-parallel/core/lineFieldLoop.js';
@@ -407,7 +407,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   drawHoverGroup(canvas: HTMLCanvasElement, rows: MarkedRows, color: readonly number[]): boolean {
     const hit = this.hits.get(rows);
     const { gpu } = this;
-    if (hit === undefined || gpu === null || hit.gpu !== gpu || hit.version !== this.version) return false;
+    if (hit === undefined || gpu === null || hit.gpu !== gpu || hit.version !== this.version || !gpu.images.fitsRows(this.buffers.recordCount)) return false;
     gpu.inspection.drawGroup(
       canvas, gpu.pages.pages, gpu.images.rowMask(this.rows[0]!), this.buffers.recordCount, this.buffers.axisCount, rows, hit.preparedVersion, color);
     return true;
@@ -550,7 +550,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     this.setRows(0, {
       buffers, count: countVisibleRows(buffers), styled: buffers.styleBuffers !== undefined, version: 0,
     });
-    for (const layer of [1, 2]) if (this.marked[layer] !== null || this.previewed !== null) this.markLayer(layer);
+    for (const layer of [1, 2]) if (this.marked[layer] !== null || this.previewed !== null) this.markLayer(layer, false, true);
     this.gpu?.field.setAxes(buffers, this.viewports);
   }
 
@@ -563,8 +563,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     this.gpu?.loop.refresh();
   }
 
-  /** `isLonger` says that a stream has only added rows. */
-  private markLayer(layer: number, isLonger = false): void {
+  /** `isLonger` says that a stream has only added rows, and `isNew` that they belong to other data. */
+  private markLayer(layer: number, isLonger = false, isNew = false): void {
     const { buffers: { activeMask }, filters: { [layer]: filter }, rows: { [layer]: previous } } = this;
     this.filters[layer] = activeMask;
     const marked = this.marked[layer];
@@ -572,6 +572,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     const rows = brushes !== undefined ? this.createBrushedLayer(brushes) : marked == null ? null : createMarkedLayer(this.buffers, marked);
     // The end of a drag changes nothing.
     if (brushes !== undefined && rows?.brushes !== undefined && this.showsBrushes(brushes)) return;
+    if (!isNew && hasSameMarks(previous!, rows)) return;
     if (isLonger) markLongerLayer(rows, previous!, activeMask, filter);
     this.setRows(layer, rows && { ...rows, version: 0 });
   }
@@ -600,7 +601,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   /** Whether 16 bits per value place each line within half a pixel. */
   private inspectsOnGpu({ axisPosition, maxDistancePx, plotHeightPx, plotWidthPx }: ParallelInspectionQuery): boolean {
     const { buffers, gpu, viewports } = this;
-    if (gpu === null || !gpu.pages.ready || gpu.pages.clamped || buffers.recordCount < GPU_HOVER_ROWS) return false;
+    if (gpu === null || !gpu.pages.ready || gpu.pages.clamped || buffers.recordCount < GPU_HOVER_ROWS || !gpu.images.fitsRows(buffers.recordCount)) return false;
     const { count, start } = resolveParallelWebgpuHoverPairRange(buffers.axisCount, axisPosition, maxDistancePx, plotWidthPx);
     return buffers.axisOrder.slice(start, start + count + 1).every((axis) => {
       const viewport = viewports[axis];
