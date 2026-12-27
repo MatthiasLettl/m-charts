@@ -436,45 +436,33 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private clientViewResourceTask: Promise<void> | null = null;
   /** Set while a new device takes the place of a lost one. */
   private restoreTask: Promise<void> | null = null;
+  private readonly rendererOptions: Pick<
+    FastScatterWebgpuRendererOptions, 'canvas' | 'dataDomain' | 'indexedStyle' | 'lifecycle' | 'packedStyles' | 'pointCapacity' | 'requestTimestampQuery' | 'sharedGpu'
+  >;
+  /** The rows of a client view without its styles and formulas. */
   private sourceColumns: FastScatterPointColumns;
   private resolveFirstFrame!: () => void;
   private resolveInteractiveFrame!: () => void;
 
-  constructor(private readonly rendererOptions: FastScatterWebgpuRendererOptions) {
-    const {
-      canvas: _canvas,
-      aggregationBackend: _aggregationBackend,
-      dataDomain: _dataDomain,
-      indexedStyle: _indexedStyle,
-      initialClientView: _initialClientView,
-      lifecycle: _lifecycle,
-      packedStyles: _packedStyles,
-      pointCapacity: _pointCapacity,
-      requestTimestampQuery: _requestTimestampQuery,
-      sharedGpu: _sharedGpu,
-      sourceColumns: _sourceColumns,
-      ...options
-    } = rendererOptions;
-    void _canvas;
+  constructor({
+    aggregationBackend, canvas, dataDomain, indexedStyle, initialClientView, lifecycle, packedStyles, pointCapacity, requestTimestampQuery, sharedGpu,
+    sourceColumns, ...options
+  }: FastScatterWebgpuRendererOptions) {
+    // All of them would keep the first rows after others have replaced them.
+    this.rendererOptions = { canvas, dataDomain, indexedStyle, lifecycle, packedStyles, pointCapacity, requestTimestampQuery, sharedGpu };
     scatterGpuSelections.set(this, (request) => this.#selectRows(request));
     heatmapRowFinders.set(this, (yKey, { columns: { x: { length: rowCount }, x: xValues }, end, grid, start, yValues }, isMarked) => {
       const known = this.#getCountColumns(yKey, xValues, yValues);
       return known && findCellRowsWithGpu(known.device, grid, isMarked, { end, rowCount, start, x: known.x, y: known.y }, known.isCurrent)
         .catch(() => null);
     });
-    this.aggregationBackendPreference = _aggregationBackend ?? 'auto';
-    void _dataDomain;
-    void _indexedStyle;
-    this.clientViewEvaluation = _initialClientView ?? null;
-    void _lifecycle;
-    void _packedStyles;
-    this.pointCapacity = normalizePointCapacity(_pointCapacity, options.columns.x.length);
-    void _requestTimestampQuery;
-    void _sharedGpu;
-    this.sourceColumns = _sourceColumns ?? options.columns;
-    this.options = _initialClientView === undefined
+    this.aggregationBackendPreference = aggregationBackend ?? 'auto';
+    this.clientViewEvaluation = initialClientView ?? null;
+    this.pointCapacity = normalizePointCapacity(pointCapacity, options.columns.x.length);
+    this.sourceColumns = sourceColumns ?? options.columns;
+    this.options = initialClientView === undefined
       ? options
-      : { ...options, columns: _initialClientView.interactionColumns };
+      : { ...options, columns: initialClientView.interactionColumns };
     this.firstFrameComplete = new Promise<void>((resolve) => {
       this.resolveFirstFrame = resolve;
     });

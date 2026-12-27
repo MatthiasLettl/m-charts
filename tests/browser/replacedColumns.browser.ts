@@ -1,5 +1,5 @@
 import {
-  createHistogramPlot, createLinePlot, createParallelPlot, createParallelPlotBuffers, createTablePlot, type ResolvedPlotRenderer,
+  createHistogramPlot, createLinePlot, createParallelPlot, createParallelPlotBuffers, createScatterPlot, createTablePlot, type ResolvedPlotRenderer,
 } from '@matthiaslettl/m-charts/plots';
 
 const createIds = (count: number) => Array.from({ length: count }, (_, row) => String(row));
@@ -26,6 +26,12 @@ const charts = {
   parallel: {
     create: (host: HTMLElement, columns: object, renderer: ResolvedPlotRenderer) => createParallelPlot(host, { ...columns, renderer } as never),
     read: (a: Float64Array, b: Float64Array) => ({ buffers: createParallelPlotBuffers({ axisOrder: ['a', 'b'], ids: createIds(a.length), valuesByAxis: { a, b } }) }),
+  },
+  scatter: {
+    create: (host: HTMLElement, columns: object, renderer: ResolvedPlotRenderer) => createScatterPlot(host, {
+      ...columns, axisMode: 'xy', mode: 'pan', renderer, spec: { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' }, viewport: { x: range, yByPlot: { b: range } },
+    } as never),
+    read: (a: Float64Array, b: Float64Array) => ({ columns: { ids: createIds(a.length), x: a, y: { b } } }),
   },
   table: {
     create: (host: HTMLElement, columns: object, renderer: ResolvedPlotRenderer) => createTablePlot(host, { ...columns, renderer, spec: { columns: [{ key: 'a' }, { key: 'b' }] } } as never),
