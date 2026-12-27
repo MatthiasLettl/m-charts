@@ -1,6 +1,8 @@
 import { getRowMaskCount, rowMaskLength, setRowMaskCount, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import { listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import type { ParallelBrushIntervals } from './buffers.js';
 
 /** Fewer marked rows are read one by one from a list. */
@@ -23,6 +25,11 @@ export class MarkedRows {
 
   static list(rows: Uint32Array): MarkedRows {
     return new MarkedRows(rows.length, () => rows);
+  }
+
+  /** The rows of an option, which can also be hidden ones. */
+  static given(rows: Rows, rowCount: number): MarkedRows {
+    return rows instanceof RowList && rows.rowCount === rowCount ? new MarkedRows(rows.count, rows.read, rows.mask) : MarkedRows.list(listRows(rows));
   }
 
   /** The rows of a linked selection that the plot shows at the moment. */
@@ -73,7 +80,7 @@ export function hasSameRows(left: MarkedRows | null | undefined, right: MarkedRo
 
 /** Rows of both masks. Without the second one, the first one stays as it is. */
 export function intersectRows(mask: RowMask, activeMask: RowMask | undefined, rowCount: number): { count: number; mask: RowMask } {
-  const both = new Uint32Array(rowMaskLength(rowCount));
+  const both = createSharedArray(Uint32Array, rowMaskLength(rowCount), rowCount);
   const runner = rowCount < MIN_KERNEL_ROWS ? null : createRowRunner({ args: (activeMask ? [mask, activeMask] : [mask]).map((rows) => ({ mask: rows, op: 'mask' })), op: 'and' });
   if (runner !== null) {
     const count = runner.run(0, rowCount, both).markedCount;

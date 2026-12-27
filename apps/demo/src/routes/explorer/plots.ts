@@ -111,7 +111,7 @@ function finishXy(
   plot.on('viewportundorequest', zoom.undo);
   plot.on('layoutchange', boxes.move);
   followDrags(plot, boxes);
-  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
+  const unmark = selection.show((rows) => plot.update(rows));
   const setXyControls = bindControls(controls, (next) => plot.use(createBindings(getScatterOptions(next))));
   let latest = controls;
   // A free shape selects, also while a drag zooms otherwise.
@@ -292,7 +292,7 @@ export async function createMap(host: HTMLElement, setup: PlotSetup, x: TableCol
     onDetails(hover === null ? null : { count: hover.stackCount, row: hover.point.sourceIndex, type: 'rows' });
   });
   followDrags(plot, boxes);
-  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
+  const unmark = selection.show((rows) => plot.update(rows));
   const setMapControls = bindControls(controls, (next) => plot.use(createDefaultMapBindings(getMapOptions(next))));
   let latest = controls;
   const applyControls = () => setMapControls(isLassoKeyHeld() ? { ...latest, drag: 'select' } : latest);
@@ -447,7 +447,7 @@ export async function createHistogram(
   plot.on('viewportundorequest', zoom.undo);
   plot.on('binsizeadjustrequest', ({ delta }) => onStep(delta < 0 ? -1 : 1));
   followDrags(plot, boxes);
-  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
+  const unmark = selection.show((rows) => plot.update(rows));
   const setControls = bindControls(controls, (next) => plot.use(createDefaultHistogramBindings(getHistogramOptions(next))));
   // As many labels as fit, between round steps.
   const fitTicks = () => {
@@ -595,7 +595,7 @@ export async function createParallel(
   });
   plot.on('axisviewportpreview', boxes.move);
   plot.on('layoutchange', boxes.move);
-  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
+  const unmark = selection.show((rows) => plot.update(rows));
   return {
     connect: (link) => link.connect(id, plot),
     dispose() {

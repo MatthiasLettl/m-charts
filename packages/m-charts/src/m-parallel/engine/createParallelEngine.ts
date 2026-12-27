@@ -9,6 +9,7 @@ import {
   type Disposable,
   type InputModifiers,
 } from '../../plot-engine/core/index.js';
+import { addRowMask, extendWithRows, getRows } from '../../client-data-view/core/rowList.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
 import { addBrushedRows, getMarkedRows } from '../core/brushSelection.js';
@@ -157,7 +158,7 @@ export function createParallelEngine(
   /** The canvases that wait for the graphics card. It gives each one back on its own. */
   const lostCanvases = new Set<HTMLCanvasElement>();
   let optionsState = normalizeOptions(options);
-  let selected = MarkedRows.list(optionsState.selectedSourceIndices);
+  let selected = readSelectedRows(options, options.buffers.recordCount) ?? MarkedRows.list(new Uint32Array(0));
   let renderer: EngineRenderer | null = null;
   let hoverRenderer: ParallelFastHoverRendererLike | null = null;
   let renderState: ParallelFastRenderState = 'idle';
@@ -498,7 +499,7 @@ export function createParallelEngine(
     options: { scheduleVisualUpdate: boolean },
   ): void {
     const rows = selected = getMarkedRows(selectionResult);
-    emitter.emit('selectionchange', {
+    emitter.emit('selectionchange', addRowMask({
       activeBrushes: selectionResult.activeBrushes,
       brushIntervals: selectionBrushIntervals,
       computeMs,
@@ -511,7 +512,7 @@ export function createParallelEngine(
       source,
       sourceIndexCreationMs: selectionResult.sourceIndexCreationMs ?? null,
       get sourceIndices() { return rows.rows; },
-    });
+    }, () => rows.mask));
     if (options.scheduleVisualUpdate) {
       scheduleSelectedVisualUpdate();
     }
@@ -558,7 +559,7 @@ export function createParallelEngine(
     // A brush that is still being dragged selects nothing yet.
     const committed = committedBrushIntervals ?? brushIntervals;
     const committedBrushes = getActiveBrushes(committed, optionsState.buffers);
-    const event: ParallelFastSelectionChangeEvent = {
+    const event: ParallelFastSelectionChangeEvent = addRowMask({
       activeBrushes: committedBrushes,
       brushIntervals: committed,
       computeMs: 0,
@@ -568,7 +569,7 @@ export function createParallelEngine(
       source,
       sourceIndexCreationMs: null,
       get sourceIndices() { return rows.rows; },
-    };
+    }, () => rows.mask);
     if (explicit) explicitSelections.add(event);
     emitter.emit('selectionchange', event);
   }
@@ -1429,7 +1430,7 @@ export function createParallelEngine(
     },
     update(
       partialOptions: Partial<ParallelFastPlotOptions>,
-      nextSelected = partialOptions.selectedSourceIndices && MarkedRows.list(partialOptions.selectedSourceIndices),
+      nextSelected = readSelectedRows(partialOptions, (partialOptions.buffers ?? optionsState.buffers).recordCount),
     ) {
       if (disposed) {
         return;
@@ -1437,7 +1438,7 @@ export function createParallelEngine(
       selected = nextSelected ?? selected;
       const previousBuffers = optionsState.buffers;
       const previousPreserveDrawingBuffer = optionsState.preserveDrawingBuffer;
-      optionsState = normalizeOptions({ ...optionsState, ...partialOptions });
+      optionsState = normalizeOptions(extendWithRows(optionsState, partialOptions));
       if (
         optionsState.buffers !== previousBuffers ||
         optionsState.preserveDrawingBuffer !== previousPreserveDrawingBuffer
@@ -1649,7 +1650,15 @@ export function createParallelEngine(
   return instance;
 }
 
-function normalizeOptions(options: ParallelFastPlotOptions): RequiredOptions {
+function readSelectedRows(options: Partial<ParallelFastPlotOptions>, rowCount: number): MarkedRows | undefined {
+  const rows = getRows(options, 'selectedSourceIndices');
+  return rows && MarkedRows.given(rows, rowCount);
+}
+
+function normalizeOptions(given: ParallelFastPlotOptions): RequiredOptions {
+  // The engine has these rows, and a copy would list them.
+  const options = extendWithRows({}, given);
+  delete options.selectedSourceIndices;
   return {
     ...options,
     baseCanvasClassName: options.baseCanvasClassName ?? DEFAULT_BASE_CANVAS_CLASS,
@@ -1668,7 +1677,6 @@ function normalizeOptions(options: ParallelFastPlotOptions): RequiredOptions {
     preselectedOverlayEnabled: options.preselectedOverlayEnabled ?? false,
     preselectedSourceIndices:
       options.preselectedSourceIndices ?? options.buffers.preselectedSourceIndices,
-    selectedSourceIndices: options.selectedSourceIndices ?? new Uint32Array(0),
     selectedVisualUpdateDelayMs: Math.max(0, normalizeFinite(options.selectedVisualUpdateDelayMs, 0)),
     deferSelectionUntilRenderer: options.deferSelectionUntilRenderer ?? false,
     rendererKind: options.rendererKind ?? 'webgl2-segments',
@@ -1938,7 +1946,6 @@ type RequiredOptions = Omit<
   | 'preserveDrawingBuffer'
   | 'preselectedOverlayEnabled'
   | 'preselectedSourceIndices'
-  | 'selectedSourceIndices'
   | 'selectedVisualUpdateDelayMs'
   | 'deferSelectionUntilRenderer'
   | 'rendererKind'
@@ -1958,7 +1965,6 @@ type RequiredOptions = Omit<
   preserveDrawingBuffer: boolean;
   preselectedOverlayEnabled: boolean;
   preselectedSourceIndices: Uint32Array;
-  selectedSourceIndices: Uint32Array;
   selectedVisualUpdateDelayMs: number;
   deferSelectionUntilRenderer: boolean;
   rendererKind: import('./parallelEvents.js').ParallelFastRendererKind;

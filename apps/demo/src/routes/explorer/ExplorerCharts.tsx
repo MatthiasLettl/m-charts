@@ -112,7 +112,8 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
     }
     return { findRows, link, selection };
   });
-  const { count: selectedCount } = useSyncExternalStore(selection.subscribe, selection.get);
+  // The number changes with every step of a drag, and only the bar shows it.
+  const hasSelection = useSyncExternalStore(selection.subscribe, () => selection.get().count !== null);
   const [details] = useState(createDetailsStore);
   const [dragMode, setDragMode] = useState<DragMode>(before?.dragMode ?? 'zoom');
   const pageScrolls = usePageScrolls();
@@ -262,7 +263,7 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
   return (
     <main
       // The selection bar must not cover the end of the page.
-      className={cn('flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4', selectedCount !== null && 'max-lg:pb-20!')}
+      className={cn('flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4', hasSelection && 'max-lg:pb-20!')}
       data-charts={ready ? 'ready' : 'pending'}
     >
       <h1 className="sr-only">{t('Explore data with m-charts')}</h1>
@@ -289,7 +290,7 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
         <div className="flex items-center justify-between gap-2 max-md:sticky max-md:top-0 max-md:z-20 max-md:-mx-3 max-md:-my-1 max-md:border-b max-md:border-border max-md:bg-background/95 max-md:px-3 max-md:py-2 max-md:backdrop-blur md:contents">
           <Controls dragMode={dragMode} onDragModeChange={setDragMode} wheelIsFree={!pageScrolls} />
           <Filters
-            canClear={active.size > 0 || hasWindow || selectedCount !== null}
+            canClear={active.size > 0 || hasWindow || hasSelection}
             disabled={isEmpty}
             filters={quickFilters.map((filter) => ({
               id: filter.id, isOn: active.has(filter.id), label: filter.label, toggle: () => toggleQuickFilter(filter),
@@ -392,9 +393,7 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
                 <RowsSwitch mode={rowsMode} onChange={setRowsMode} />
                 {showsColor ? null : colorChoice}
               </div>
-              {selectedCount === null ? null : (
-                <SelectionBar count={selectedCount} onClear={selection.clear} onLimit={showOnlySelected} ref={selectionBarRef} />
-              )}
+              <SelectionBar onLimit={showOnlySelected} ref={selectionBarRef} selection={selection} />
               <div className="flex items-center gap-1 max-sm:ml-auto">
                 <span className="contents" ref={setResetSlot} />
                 {isTable ? null : (

@@ -1,7 +1,7 @@
 import { readWebglGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { createLineCounter, hasRowKernels, MIN_KERNEL_ROWS, type LineCounter } from '../../plot-engine/core/rowKernels.js';
 import { QUAD_CORNER_GLSL, READ_RECORD_GLSL, WebglRecords } from '../../plot-engine/core/webglRecords.js';
-import { AsideLineCounts, cpuCountMs, CpuLineCount, gatherLines, type AsideCounts, type LineCountRequest, type LineRows } from './lineCounting.js';
+import { AsideLineCounts, countsOnThreads, cpuCountMs, CpuLineCount, gatherLines, type AsideCounts, type LineCountRequest, type LineRows } from './lineCounting.js';
 import { KeptLineCounts } from './keptLineCounts.js';
 import type { LineBackend, LineCountTask, LinePicture, LineTable, LineView } from './lineField.js';
 import { LINE_LAYERS } from './lineField.js';
@@ -361,7 +361,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   /** Time for the pictures of this frame in full size, and whether those of an earlier frame took too long. */
   private paintMs = 0;
   private paintsLate = false;
-  private readonly keptCounts = new KeptLineCounts<Int32Array>(({ layer }) => cpuCountMs(layer));
+  private readonly keptCounts = new KeptLineCounts<Int32Array>(countsOnThreads);
   private readonly aside = new AsideLineCounts();
   /** Memory for the table that is counted at the moment. */
   private counter: LineCounter | null | undefined;

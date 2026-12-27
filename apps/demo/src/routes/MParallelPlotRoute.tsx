@@ -50,6 +50,7 @@ import {
   adaptScatterBenchmarkForParallelFast,
   createDefaultParallelAxes,
   createDefaultParallelBindings,
+  getSelectedRowMask,
   createParallelClientDataView,
   createParallelDomBrushHitTest,
   createParallelPlot,
@@ -82,6 +83,7 @@ import {
   type ParallelWebgpuPlotInstance,
   type ParallelWebgpuStreamProgress,
   type ParallelWebgpuStreamSource,
+  type RowMask,
 } from '@matthiaslettl/m-charts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import {
@@ -99,6 +101,7 @@ import {
 } from '../state/parallelViewSearchParams.ts';
 import { FormulaPanel } from '../components/FormulaPanel.tsx';
 import { noteDrawing } from '../state/liveNumbers.ts';
+import { createLiveValue, type LiveValue, useCalmState, useLiveValue } from '../state/liveValue.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { getParallelFastTheme } from '../theme/plotTheme.ts';
@@ -110,6 +113,7 @@ import { DatasetControls } from '../components/DatasetControls.tsx';
 import { LargeFilters } from '../components/LargeFilters.tsx';
 import { describeRouteVariant, parseStreamKind } from '../state/demoRouteMeta.ts';
 import { isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes, useRowCheck } from '../state/demoRows.ts';
+import { getFirstRows, listRows, NO_ROWS } from '../state/selectedRows.ts';
 import { loadSecondaryRows, PRIMARY_TABLE } from '../data/benchmarkTables.ts';
 import { getLargeViewOptions } from '../data/largeRows.ts';
 import { loadLargeParallelData, loadParallelData, openParallelStream, type ParallelData } from '../data/parallelData.ts';
@@ -139,7 +143,6 @@ type ParallelFastDatasetLoadState =
 
 type LoadedScatterFastFixture = Awaited<ReturnType<typeof loadScatterFastFixture>>;
 
-const NO_ROWS = new Uint32Array(0);
 
 interface ParallelFastTableMetadata {
   tableCount: number;
@@ -376,19 +379,20 @@ export function MParallelPlotRoute() {
   const [bufferState, setBufferState] = useState<ParallelFastBufferState>({
     status: 'idle',
   });
-  const [diagnostics, setDiagnostics] = useState<ParallelFastDiagnostics>(() =>
+  const [diagnostics, setDiagnostics, setDiagnosticsCalmly] = useCalmState<ParallelFastDiagnostics>(() =>
     createEmptyParallelFastDiagnostics(),
   );
-  const [selectionState, setSelectionState] = useState<ParallelFastSelectionState>(
+  const [selectionState, setSelectionState, setSelectionStateCalmly] = useCalmState<ParallelFastSelectionState>(
     () => createEmptyParallelFastSelectionState(),
   );
   const [preselectedOverlayEnabled, setPreselectedOverlayEnabled] = useState(false);
-  const [inspectionState, setInspectionState] =
-    useState<ParallelFastInspectionState | null>(null);
-  const [parallelOverlays, setParallelOverlays] = useState<
-    readonly ParallelFastOverlayDescriptor[]
-  >([]);
-  const [axisViewportState, setAxisViewportState] = useState<{
+  const [inspectionState, setInspectionState, setInspectionStateCalmly] =
+    useCalmState<ParallelFastInspectionState | null>(null);
+  const [overlayValues] = useState(() => createLiveValue<OverlayValues>({ axisViewports: null, overlays: [] }));
+  const showOverlays = useCallback((overlays: readonly ParallelFastOverlayDescriptor[]) => {
+    overlayValues.set({ ...overlayValues.get(), overlays });
+  }, [overlayValues]);
+  const [axisViewportState, setAxisViewportState, setAxisViewportStateCalmly] = useCalmState<{
     buffers: ParallelBuffers | null;
     viewports: ParallelAxisViewports;
   }>({ buffers: null, viewports: {} });
@@ -404,14 +408,12 @@ export function MParallelPlotRoute() {
   const selectionStateRef = useRef(selectionState);
   const inspectionStateRef = useRef(inspectionState);
   const chartHandleRef = useRef<ParallelFastRoutePlotHandle | null>(null);
-  const [clientUploads, setClientUploads] = useState<{ sourceUploadBytes: number; viewUploadBytes: number }>();
-  const [clientSelectedIndices, setClientSelectedIndices] = useState<Uint32Array>(new Uint32Array(0));
-  const selectedSourceIndicesRef = useRef<Uint32Array<ArrayBufferLike>>(
-    new Uint32Array(0),
-  );
+  const [clientUploads, , setClientUploads] = useCalmState<{ sourceUploadBytes: number; viewUploadBytes: number } | undefined>(undefined);
+  const [selectedRows, setSelectedRows] = useState<RowMask | null>(null);
+  const selectedRowsRef = useRef<RowMask | null>(null);
   const selectedIdsCacheRef = useRef<{
     ids: readonly string[];
-    sourceIndices: Uint32Array;
+    rows: RowMask | null;
   } | null>(null);
   const componentActiveRef = useRef(true);
 
@@ -440,11 +442,13 @@ export function MParallelPlotRoute() {
       nextAxisViewports: ParallelAxisViewports,
       phase: 'preview' | 'commit',
     ) => {
-      setAxisViewportState({
+      const isPreview = phase === 'preview';
+      overlayValues.set({ ...overlayValues.get(), axisViewports: isPreview ? nextAxisViewports : null });
+      (isPreview ? setAxisViewportStateCalmly : setAxisViewportState)({
         buffers: readyBuffers,
         viewports: nextAxisViewports,
       });
-      if (phase !== 'commit' || readyBuffers === null) return;
+      if (isPreview || readyBuffers === null) return;
 
       const currentParams = new URLSearchParams(window.location.search);
       const nextParams = serializeParallelAxisViewportsSearchParams(
@@ -456,7 +460,7 @@ export function MParallelPlotRoute() {
         setSearchParams(nextParams, { replace: true });
       }
     },
-    [readyBuffers, setSearchParams],
+    [overlayValues, readyBuffers, setAxisViewportState, setAxisViewportStateCalmly, setSearchParams],
   );
 
   const updatePreselectedOverlayEnabled = useCallback((enabled: boolean) => {
@@ -465,7 +469,7 @@ export function MParallelPlotRoute() {
       ...currentDiagnostics,
       preselectedOverlayEnabled: enabled,
     }));
-  }, []);
+  }, [setDiagnostics]);
   const lineOpacityScale = useMemo(
     () => parseLineOpacityScaleSearchParam(searchParams),
     [searchParams],
@@ -579,10 +583,6 @@ export function MParallelPlotRoute() {
   }, [selectionState]);
 
   useEffect(() => {
-    inspectionStateRef.current = inspectionState;
-  }, [inspectionState]);
-
-  useEffect(() => {
     lineOpacityScaleRef.current = lineOpacityScale;
   }, [lineOpacityScale]);
 
@@ -685,6 +685,7 @@ export function MParallelPlotRoute() {
     webgpuPointCount,
     webgpuStreaming,
     webgpuStreamingKind,
+    setDiagnostics,
   ]);
 
   useEffect(() => {
@@ -763,7 +764,7 @@ export function MParallelPlotRoute() {
     return () => {
       isActive = false;
     };
-  }, [datasetState, tableMode]);
+  }, [datasetState, tableMode, setDiagnostics]);
 
   const handleRendererMetricsChange = (event: ParallelFastRendererMetricsEvent) => {
     noteDrawing(event);
@@ -772,7 +773,7 @@ export function MParallelPlotRoute() {
       sourceUploadBytes: clientDiagnostics.sourceUploadBytes,
       viewUploadBytes: clientDiagnostics.viewUploadBytes,
     });
-    setDiagnostics((currentDiagnostics) => ({
+    setDiagnosticsCalmly((currentDiagnostics) => ({
       ...currentDiagnostics,
       densityBlendMode:
         event.densityBlendMode ?? currentDiagnostics.densityBlendMode,
@@ -887,22 +888,18 @@ export function MParallelPlotRoute() {
   );
 
   const handleParallelSelectionChange = useCallback(
-    (event: ParallelFastSelectionChangeEvent, source: string) => {
+    (event: ParallelFastSelectionChangeEvent, source: string, rowCount: number) => {
       if (!readyBuffers) {
         return;
       }
 
       const commitStartedAt = performance.now();
-      // A list of the rows of a large table would take as long as it is.
-      const sourceIndices = isLarge ? NO_ROWS : event.sourceIndices;
-      const selectedSampleIds = sampleParallelSelectedIdsFromSourceIndices(
-        readyBuffers,
-        sourceIndices,
-        6,
-      );
+      const rows = isLarge ? null : getSelectedRowMask(event, rowCount);
+      const firstRows = rows === null ? NO_ROWS : getFirstRows(rows, 8);
+      const selectedSampleIds = sampleParallelSelectedIdsFromSourceIndices(readyBuffers, firstRows, 6);
 
-      selectedSourceIndicesRef.current = sourceIndices;
-      setClientSelectedIndices(sourceIndices);
+      selectedRowsRef.current = rows;
+      setSelectedRows(rows);
       selectedIdsCacheRef.current = null;
 
       setSelectionState((currentSelectionState) => ({
@@ -925,7 +922,7 @@ export function MParallelPlotRoute() {
         selectionFreshness: 'exact',
         source: event.source,
         sourceIndexCreationMs: event.sourceIndexCreationMs,
-        sourceIndexSample: Array.from(sourceIndices.slice(0, 8)),
+        sourceIndexSample: Array.from(firstRows),
       }));
       setDiagnostics((currentDiagnostics) => ({
         ...currentDiagnostics,
@@ -937,7 +934,7 @@ export function MParallelPlotRoute() {
         selectionFreshness: 'exact',
       }));
     },
-    [isLarge, readyBuffers],
+    [isLarge, readyBuffers, setDiagnostics, setSelectionState],
   );
 
   const showBrushIntervals = useCallback(
@@ -951,18 +948,18 @@ export function MParallelPlotRoute() {
         readyBuffers.axisOrder,
       );
 
-      setSelectionState((currentSelectionState) => ({
+      setSelectionStateCalmly((currentSelectionState) => ({
         ...currentSelectionState,
         activeBrushes,
         brushIntervals: nextBrushIntervals,
         selectionFreshness,
       }));
-      setDiagnostics((currentDiagnostics) => ({
+      setDiagnosticsCalmly((currentDiagnostics) => ({
         ...currentDiagnostics,
         selectionFreshness,
       }));
     },
-    [readyBuffers],
+    [readyBuffers, setDiagnosticsCalmly, setSelectionStateCalmly],
   );
 
   const handleClearSelection = useCallback(() => {
@@ -995,7 +992,7 @@ export function MParallelPlotRoute() {
     const exportStartedAt = performance.now();
     const exportText = serializeParallelSelectedRecordsForExport(
       readyBuffers,
-      selectedSourceIndicesRef.current,
+      listRows(selectedRowsRef.current),
     );
     const exportSerializationMs = performance.now() - exportStartedAt;
     const exportBlob = new Blob([exportText], { type: 'text/plain;charset=utf-8' });
@@ -1009,7 +1006,7 @@ export function MParallelPlotRoute() {
       ...currentDiagnostics,
       exportSerializationMs,
     }));
-  }, [readyBuffers, selectionState.selectedCount]);
+  }, [readyBuffers, selectionState.selectedCount, setDiagnostics]);
 
   const handleBrushIntervalsPreview = useCallback(
     (nextBrushIntervals: ParallelBrushIntervals) => showBrushIntervals(nextBrushIntervals, 'stale'),
@@ -1043,22 +1040,16 @@ export function MParallelPlotRoute() {
         active: isPlotInteractionGateActive(plotInteractionGate),
       }),
       getSelectedIds: () => {
-        const selectedSourceIndices = selectedSourceIndicesRef.current;
+        const rows = selectedRowsRef.current;
         const cachedSelection = selectedIdsCacheRef.current;
 
-        if (cachedSelection?.sourceIndices === selectedSourceIndices) {
+        if (cachedSelection?.rows === rows && cachedSelection !== null) {
           return cachedSelection.ids;
         }
 
         const startedAt = performance.now();
-        const ids = materializeParallelSelectedIds(
-          readyBuffers,
-          selectedSourceIndices,
-        );
-        selectedIdsCacheRef.current = {
-          ids,
-          sourceIndices: selectedSourceIndices,
-        };
+        const ids = materializeParallelSelectedIds(readyBuffers, listRows(rows));
+        selectedIdsCacheRef.current = { ids, rows };
         setDiagnostics((currentDiagnostics) => ({
           ...currentDiagnostics,
           selectedIdMaterializationMs: performance.now() - startedAt,
@@ -1103,6 +1094,7 @@ export function MParallelPlotRoute() {
         if (handle) {
           handle.setInspection(nextInspection, 0);
         } else {
+          inspectionStateRef.current = nextInspection;
           setInspectionState(nextInspection);
         }
         setDiagnostics((currentDiagnostics) => ({
@@ -1114,7 +1106,7 @@ export function MParallelPlotRoute() {
         const startedAt = performance.now();
         const exportText = serializeParallelSelectedRecordsForExport(
           readyBuffers,
-          selectedSourceIndicesRef.current,
+          listRows(selectedRowsRef.current),
         );
         const ms = performance.now() - startedAt;
         setDiagnostics((currentDiagnostics) => ({
@@ -1168,6 +1160,8 @@ export function MParallelPlotRoute() {
     readyBuffers,
     updatePreselectedOverlayEnabled,
     updateLineOpacityScale,
+    setDiagnostics,
+    setInspectionState,
   ]);
 
   return (
@@ -1258,21 +1252,22 @@ export function MParallelPlotRoute() {
                         <MParallelInspectionOverlay
                           axisViewports={axisViewports}
                           getBuffers={() => clientDisplayBuffers ?? readyBuffers}
-                          getOverlays={() => parallelOverlays}
+                          values={overlayValues}
                         />
                       }
                       brushIntervals={selectionState.brushIntervals}
                       getBuffers={() => readyBuffers}
                       getInspection={() => inspectionState}
                       lineOpacityScale={lineOpacityScale}
-                      onSelectionChange={(event, source) => {
-                        handleParallelSelectionChange(event, source);
+                      onSelectionChange={(event, source, rowCount) => {
+                        handleParallelSelectionChange(event, source, rowCount);
                       }}
                       onBrushIntervalsCancel={handleBrushIntervalsCancel}
                       onBrushIntervalsPreview={handleBrushIntervalsPreview}
                       onInspectionChange={(inspection, resolveMs, lookupSource) => {
-                        setInspectionState(inspection);
-                        setDiagnostics((currentDiagnostics) => ({
+                        inspectionStateRef.current = inspection;
+                        setInspectionStateCalmly(inspection);
+                        setDiagnosticsCalmly((currentDiagnostics) => ({
                           ...currentDiagnostics,
                           hoverLookupSource: lookupSource,
                           hoverResolveMs: resolveMs,
@@ -1290,7 +1285,7 @@ export function MParallelPlotRoute() {
                         );
                       }}
                       onMetricsChange={handleRendererMetricsChange}
-                      onOverlaysChange={setParallelOverlays}
+                      onOverlaysChange={showOverlays}
                       preserveDrawingBuffer={shouldPreserveWebglDrawingBufferForE2e()}
                       preselectedOverlayEnabled={preselectedOverlayEnabled}
                       selectedHighlightCount={selectionState.selectedCount}
@@ -1471,12 +1466,12 @@ export function MParallelPlotRoute() {
                 )}
               </div>
             </section>
-            {clientViewBinding && largeFields === undefined && <ClientViewControls chart="parallel" sourceDomains={readyBuffers?.domainsByAxis} transformedDomains={clientDisplayBuffers?.domainsByAxis} view={clientViewBinding.view} selectedSourceIndices={clientSelectedIndices}
+            {clientViewBinding && largeFields === undefined && <ClientViewControls chart="parallel" sourceDomains={readyBuffers?.domainsByAxis} transformedDomains={clientDisplayBuffers?.domainsByAxis} view={clientViewBinding.view} selectedCount={selectionState.selectedCount} selection={selectedRows}
               uploads={clientUploads}
               onApplied={(action) => {
                 if (action === 'reset' || action === 'selection' || action === 'import') {
                   handleClearSelection();
-                  setClientSelectedIndices(new Uint32Array(0));
+                  setSelectedRows(null);
                 }
                 if (action === 'reset' || action === 'transformation' || action === 'import') chartHandleRef.current?.resetAxisViewports();
               }} />}
@@ -1803,6 +1798,7 @@ function MParallelEngineChart({
   onSelectionChange: (
     event: ParallelFastSelectionChangeEvent,
     source: string,
+    rowCount: number,
   ) => void;
   onBrushIntervalsCancel: (brushIntervals: ParallelBrushIntervals) => void;
   onBrushIntervalsPreview: (brushIntervals: ParallelBrushIntervals) => void;
@@ -2111,7 +2107,7 @@ function MParallelEngineChart({
               ? 'double-click-remove'
             : 'brush');
         pendingBrushCommitSourceRef.current = null;
-        callbacksRef.current.onSelectionChange(event, source);
+        callbacksRef.current.onSelectionChange(event, source, streamingPlot?.streaming.getBuffers().recordCount ?? initialOptions.buffers.recordCount);
       });
       const unsubscribeInspection = plot.on('inspectionchange', (event) => {
         callbacksRef.current.onInspectionChange(
@@ -2210,17 +2206,6 @@ function MParallelEngineChart({
   useEffect(() => {
     plotRef.current?.update({ selectedVisualUpdateDelayMs });
   }, [selectedVisualUpdateDelayMs]);
-
-  useEffect(() => {
-    const plot = plotRef.current;
-    if (plot === null) {
-      return;
-    }
-    if (areParallelFastInspectionsEqual(plot.commands.getStateSnapshot().inspection, inspection)) {
-      return;
-    }
-    plot.update({ inspection });
-  }, [inspection]);
 
   const plotReadyForInteraction =
     renderState.status === 'ready' ||
@@ -2339,24 +2324,30 @@ function PlotLoadingOverlay({
   );
 }
 
+interface OverlayValues {
+  /** While a gesture moves or zooms them. */
+  readonly axisViewports: ParallelAxisViewports | null;
+  readonly overlays: readonly ParallelFastOverlayDescriptor[];
+}
+
 function MParallelInspectionOverlay({
   axisViewports,
   getBuffers,
-  getOverlays,
+  values,
 }: {
   axisViewports: ParallelAxisViewports;
   getBuffers: () => ParallelBuffers;
-  getOverlays: () => readonly ParallelFastOverlayDescriptor[];
+  values: LiveValue<OverlayValues>;
 }) {
   const t = useTexts(getParallelTexts);
   // The package axes draw guides, ticks and brushes. The demo adds only the
   // inspection markers on top, aligned to the same plot rectangle.
-  const inspection =
-    getOverlays().find((overlay) => overlay.kind === 'inspection')?.inspection ?? null;
+  const live = useLiveValue(values);
+  const inspection = live.overlays.find((overlay) => overlay.kind === 'inspection')?.inspection ?? null;
   if (inspection === null) return null;
   return (
     <div className="parallel-fast-inspection-overlay" data-testid="parallel-fast-inspection-overlay">
-      {renderParallelInspectionMarkers(axisViewports, getBuffers(), inspection, t)}
+      {renderParallelInspectionMarkers(live.axisViewports ?? axisViewports, getBuffers(), inspection, t)}
     </div>
   );
 }
@@ -2764,34 +2755,6 @@ function shouldEnableParallelFastBrushHooksForE2e(): boolean {
   return (
     new URL(window.location.href).searchParams.get('__e2eParallelFastBrushHook') ===
     '1'
-  );
-}
-
-function areParallelFastInspectionsEqual(
-  left: ParallelFastInspectionState | null,
-  right: ParallelFastInspectionState | null,
-): boolean {
-  if (left === right) {
-    return true;
-  }
-  if (left === null || right === null) {
-    return false;
-  }
-  return (
-    left.activeAxis === right.activeAxis &&
-    left.activeAxisValue === right.activeAxisValue &&
-    left.distancePx === right.distancePx &&
-    left.id === right.id &&
-    left.normalizedAxisValue === right.normalizedAxisValue &&
-    left.projectedAxisPosition === right.projectedAxisPosition &&
-    left.projectedNormalizedValue === right.projectedNormalizedValue &&
-    left.record?.id === right.record?.id &&
-    left.record?.sourceIndex === right.record?.sourceIndex &&
-    left.record?.table === right.record?.table &&
-    left.recordIndex === right.recordIndex &&
-    left.segmentEndAxis === right.segmentEndAxis &&
-    left.segmentStartAxis === right.segmentStartAxis &&
-    left.source === right.source
   );
 }
 

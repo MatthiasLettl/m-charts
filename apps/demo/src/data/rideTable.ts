@@ -1,4 +1,4 @@
-import { type COLUMN_TYPES, type ColumnType, createNormal, createRandomFrom, type RowMaker, splitRows } from './rowMaker.ts';
+import { type COLUMN_TYPES, type ColumnType, createColumns, createNormal, createRandomFrom, type RowMaker, splitRows } from './rowMaker.ts';
 
 /** Made-up taxi rides for the table, in the order in which they started. The same rows always have the same values. */
 export interface RideRequest {
@@ -49,7 +49,43 @@ const SEED = 20_261;
 /** No ride takes more random numbers. */
 const NUMBERS_PER_RIDE = 16;
 
+/** Larger tables take their rides from a day with `RIDES_OF_DAY`, as making each of their own would take ten times as long. */
+const MAX_OWN_RIDES = 25_000_000;
+const RIDES_OF_DAY = 1 << 18;
+
 const round = (value: number) => Math.round(value * 100) / 100;
+
+/** The rides from `first` on, of a table with so many `rows` in so many `days`. */
+function fillRides(batch: AllRideRows, first: number, rows: number, days: number) {
+  const random = createRandomFrom(SEED, first * NUMBERS_PER_RIDE);
+  const normal = createNormal(random);
+  let hour = 0;
+  for (let row = 0; row < batch.pickup.length; row += 1) {
+    const at = (first + row + random()) / rows * days;
+    const day = Math.floor(at);
+    const share = at - day;
+    if (share < STARTED[hour]!) hour = 0;
+    while (share >= STARTED[hour + 1]!) hour += 1;
+    const rush = RUSH[hour]!;
+    const pick = random();
+    const zone = pick < 0.68 ? 0 : pick < 0.86 ? 1 : 2;
+    const distance = zone === 0 ? 0.6 + Math.abs(normal()) * 3.2 : zone === 1 ? 7 + Math.abs(normal()) * 7 : 23 + normal() * 1.6;
+    const speed = SPEEDS[zone]! * (1.25 - 0.22 * rush) * (0.85 + random() * 0.3);
+    const duration = 1.5 + distance / speed * 60;
+    const isNight = hour < 5 || hour >= 22;
+    // Airport rides have a fixed price for most drivers.
+    const fare = zone === 2 && random() < 0.7 ? 59 : (3.9 + distance * 2.1 + duration * 0.35) * (isNight ? 1.25 : 1);
+    batch.ride[row] = first + row + 1;
+    batch.pickup[row] = (day * 24 + hour + (share - STARTED[hour]!) / (STARTED[hour + 1]! - STARTED[hour]!)) * 3600;
+    batch.driver[row] = Math.floor(random() * RIDE_DRIVERS.length);
+    batch.zone[row] = zone;
+    batch.distance[row] = round(distance);
+    batch.duration[row] = round(duration);
+    batch.fare[row] = round(fare);
+    // About one of a hundred rides has no entry.
+    batch.tip[row] = random() < 0.01 ? Number.NaN : random() < 0.24 ? 0 : round(Math.max(0, fare * (0.12 + normal() * 0.045)));
+  }
+}
 
 /** The rows fill one month, whatever their number. */
 export const rideRowMaker: RowMaker<RideRequest, RideRows> = {
@@ -58,43 +94,31 @@ export const rideRowMaker: RowMaker<RideRequest, RideRows> = {
   kind: 'rides',
   start({ isCompact, rows }) {
     const starts = splitRows(rows);
+    if (!isCompact && rows <= MAX_OWN_RIDES) return { fill: (chunk, batch) => fillRides(batch as AllRideRows, starts[chunk]!, rows, DAYS), starts };
+    const day = createColumns(RIDE_COLUMN_TYPES, RIDES_OF_DAY, (bytes) => new ArrayBuffer(bytes)) as unknown as AllRideRows;
+    fillRides(day, 0, RIDES_OF_DAY, 1);
+    const toSteps = (values: Float32Array) => (isCompact ? Uint16Array.from(values, (value) => Math.round(value / COMPACT_STEP)) : values);
+    const [distances, fares] = [toSteps(day.distance), toSteps(day.fare)];
     const secondsPerStep = isCompact ? SECONDS_PER_MINUTE : 1;
-    const divisor = isCompact ? 1 : 100;
     return {
       starts,
-      fill(chunk, batch) {
+      fill(chunk, { distance, driver, duration, fare, pickup, ride, tip, zone }) {
         const first = starts[chunk]!;
-        const random = createRandomFrom(SEED, first * NUMBERS_PER_RIDE);
-        const normal = createNormal(random);
-        let hour = 0;
-        for (let row = 0; row < batch.pickup.length; row += 1) {
-          const at = (first + row + random()) / rows * DAYS;
-          const day = Math.floor(at);
-          const share = at - day;
-          if (share < STARTED[hour]!) hour = 0;
-          while (share >= STARTED[hour + 1]!) hour += 1;
-          const rush = RUSH[hour]!;
-          const pick = random();
-          const zone = pick < 0.68 ? 0 : pick < 0.86 ? 1 : 2;
-          const distance = zone === 0 ? 0.6 + Math.abs(normal()) * 3.2 : zone === 1 ? 7 + Math.abs(normal()) * 7 : 23 + normal() * 1.6;
-          const speed = SPEEDS[zone]! * (1.25 - 0.22 * rush) * (0.85 + random() * 0.3);
-          const duration = 1.5 + distance / speed * 60;
-          const isNight = hour < 5 || hour >= 22;
-          // Airport rides have a fixed price for most drivers.
-          const fare = zone === 2 && random() < 0.7 ? 59 : (3.9 + distance * 2.1 + duration * 0.35) * (isNight ? 1.25 : 1);
-          if (batch.ride !== undefined) batch.ride[row] = first + row + 1;
-          batch.pickup[row] = (day * 24 + hour + (share - STARTED[hour]!) / (STARTED[hour + 1]! - STARTED[hour]!)) * 3600 / secondsPerStep;
-          const driver = Math.floor(random() * RIDE_DRIVERS.length);
-          if (batch.driver !== undefined) batch.driver[row] = driver;
-          batch.zone[row] = zone;
-          batch.distance[row] = Math.round(distance * 100) / divisor;
-          if (batch.duration !== undefined) batch.duration[row] = round(duration);
-          batch.fare[row] = Math.round(fare * 100) / divisor;
-          // Compact rides have no tip. Without it they are made in 60% of the time.
-          if (batch.tip === undefined) continue;
-          // About one of a hundred rides has no entry.
-          const tip = random() < 0.01 ? Number.NaN : random() < 0.24 ? 0 : round(Math.max(0, fare * (0.12 + normal() * 0.045)));
-          batch.tip[row] = tip;
+        for (let index = 0; index < pickup.length; index += 1) {
+          const row = first + index;
+          const at = row / rows * DAYS;
+          const date = Math.floor(at);
+          const place = Math.floor((at - date) * RIDES_OF_DAY);
+          // One of 4096 rides that started at about the same time. Steps of the golden ratio lead to another one for each row.
+          const source = place + (Math.imul(row, 0x9e37_79b1) >>> 20) & RIDES_OF_DAY - 1;
+          pickup[index] = (date * 86_400 + day.pickup[place]!) / secondsPerStep;
+          distance[index] = distances[source]!;
+          fare[index] = fares[source]!;
+          zone[index] = day.zone[source]!;
+          if (driver !== undefined) driver[index] = day.driver[source]!;
+          if (ride !== undefined) ride[index] = row + 1;
+          if (duration !== undefined) duration[index] = day.duration[source]!;
+          if (tip !== undefined) tip[index] = day.tip[source]!;
         }
       },
     };

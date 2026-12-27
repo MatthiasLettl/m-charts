@@ -2,12 +2,13 @@ import { X } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  countRowMask, createDefaultTableBindings, createPlotLink, createRowMask, createSharedGpu, createTablePlot, createTableStreamingPlot,
+  countRowMask, createDefaultTableBindings, createPlotLink, createSharedGpu, createTablePlot, createTableStreamingPlot, getSelectedRowMask,
   type ClientDataViewInstance, type RowMask, type StreamingViewportController, type TableCell, type TableColumnState, type TableGesturePreset, type TablePlotInstance, type TableViewport,
 } from '@matthiaslettl/m-charts';
 
 import { ClientViewControls, type ClientPipelineAction } from '../components/ClientViewControls.tsx';
 import { FormulaPanel } from '../components/FormulaPanel.tsx';
+import { LastFrameTime } from '../components/LastFrameNumbers.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { MAX_ROWS_WITH_DRIVERS, RIDE_ZONES, type RideRows } from '../data/rideTable.ts';
@@ -20,6 +21,8 @@ import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, useLargeSizes } from '../state/demoRows.ts';
 import { getRuleId } from '../state/ruleIds.ts';
+import { listRows, narrowRows } from '../state/selectedRows.ts';
+import { createLastFrame } from '../state/lastFrame.ts';
 import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
@@ -41,7 +44,6 @@ import {
   type RowColorChoice,
 } from './table/tableUrl.ts';
 
-const NO_ROWS = new Uint32Array();
 const ROW_HEIGHT = 28;
 /** Bars that mark the selected rows count all rows again. With more of them, a click would have to wait for that. */
 const MAX_MARKED_ROWS = 1_000_000;
@@ -83,7 +85,6 @@ const DataPanel = memo(ClientViewControls);
 /** The colors of more rows would need an array that is too large for browsers, for formulas as well. */
 const MAX_COLORED_ROWS = 250_000_000;
 interface Request { readonly isLarge: boolean; readonly isLive: boolean; readonly rows: number }
-interface Drawn { readonly orderMs?: number; readonly renderMs?: number }
 
 const isLiveRequest = (params: URLSearchParams) => readTableDataset(params) === 'live';
 
@@ -129,7 +130,7 @@ export function MTablePlotRoute() {
   const [filters, setFilters] = useState<RideFilters>(NO_FILTERS);
   /** What the button "Only selected rows" keeps. */
   const [keptRows, setKeptRows] = useState<RowMask | null>(null);
-  const [selected, setSelected] = useState<Uint32Array>(NO_ROWS);
+  const [selected, setSelected] = useState<RowMask | null>(null);
   const [selectedCount, setSelectedCount] = useState(0);
   const [visibleCount, setVisibleCount] = useState(0);
   const [rowHeight, setRowHeight] = useState(ROW_HEIGHT);
@@ -140,7 +141,8 @@ export function MTablePlotRoute() {
   const [menu, setMenu] = useState<TableCell | null>(null);
   const [loaded, setLoaded] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
-  const [drawn, setDrawn] = useState<Drawn>({});
+  const [lastFrame] = useState(createLastFrame);
+  const [lastOrder] = useState(createLastFrame);
   const [goTo, setGoTo] = useState('');
   const [isMissing, setIsMissing] = useState(false);
   const [copied, setCopied] = useState<{ count: number; truncated: boolean } | 'failed' | 'hidden' | null>(null);
@@ -178,12 +180,13 @@ export function MTablePlotRoute() {
     let plot: TablePlotInstance | null = null;
     let urlTimer = 0;
     const params = new URLSearchParams(window.location.search);
+    const getRides = () => rides ?? (plot as Awaited<ReturnType<typeof createTableStreamingPlot>>).streaming.getColumns().values as unknown as RideRows;
     const showInfo = (target: RideInfoTarget | null) => {
       if (target === null) {
         setInfo(null);
         return;
       }
-      const values = rides ?? (plot as Awaited<ReturnType<typeof createTableStreamingPlot>>).streaming.getColumns().values as unknown as RideRows;
+      const values = getRides();
       // The numbers of the table, with the transformations of the panel.
       const fields = view?.evaluate().fields;
       const read = (key: keyof RideNumbers) => Number((fields?.[key]?.values ?? values[key]!)[target.row]);
@@ -193,7 +196,7 @@ export function MTablePlotRoute() {
     const columnIds = spec.columns.map(({ id, key }) => id ?? key!);
     const options = {
       checkboxes: latest.current.checkboxes, columnLayout: readColumns(params, columnIds), label: t('Table of taxi rides'), locale: t.locale,
-      selectAllLabel: t('Select all rows'), selectedSourceIndices: latest.current.selected,
+      selectAllLabel: t('Select all rows'), selectedSourceIndices: listRows(latest.current.selected),
       signal, sort: readSort(params, columnIds),
     };
     const create = (): Promise<TablePlotInstance> => {
@@ -224,8 +227,7 @@ export function MTablePlotRoute() {
       created.on('viewportundorequest', () => zoomRef.current?.undo());
       created.on('selectionchange', (event) => {
         setSelectedCount(event.selectedCount);
-        // A list of the rows would take as long as it is.
-        if (!isLarge) setSelected(event.sourceIndices);
+        if (!isLarge) setSelected(getSelectedRowMask(event, getRides().pickup.length));
         setCopied(null);
       });
       created.on('sortchange', ({ sort }) => {
@@ -250,8 +252,8 @@ export function MTablePlotRoute() {
         const { durationMs, phase } = event;
         noteDrawing(event, 'table');
         if (durationMs === undefined) return;
-        if (phase === 'render') setDrawn((before) => ({ ...before, renderMs: durationMs }));
-        if (phase === 'order') setDrawn((before) => ({ ...before, orderMs: durationMs }));
+        if (phase === 'render') lastFrame.set({ durationMs });
+        if (phase === 'order') lastOrder.set({ durationMs });
       });
       group?.link.connect('table', created, { filters: false });
       setVisibleCount(commands.getLayout().rowCount);
@@ -275,7 +277,7 @@ export function MTablePlotRoute() {
       // Nobody kept the selection of so many rows.
       if (isLarge) setSelectedCount(0);
     };
-  }, [group, isLarge, isLive, rides, rows, t, view]);
+  }, [group, isLarge, isLive, lastFrame, lastOrder, rides, rows, t, view]);
 
   useEffect(() => {
     const bindings = table?.use(createDefaultTableBindings({ gestures: { 'right-click': 'event' }, preset: gestures }));
@@ -375,6 +377,9 @@ export function MTablePlotRoute() {
     if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
     if (action === 'import') setImportCount((count) => count + 1);
   }, [clearSelection]);
+  const keepSelected = useCallback((rows: RowMask, isInside: boolean) => {
+    if (rides !== null) setKeptRows((before) => narrowRows(before, rows, rides.pickup.length, isInside));
+  }, [rides]);
   const homeColumns = createRideSpec(t, () => undefined, () => '', rides).columns;
   const rowCount = isLive ? loaded : rides?.pickup.length ?? 0;
   const isOverview = rowHeight < TEXT_ROW_HEIGHT;
@@ -400,7 +405,7 @@ export function MTablePlotRoute() {
                     <RideHistogram
                       column={column} group={group} key={column.key}
                       onReady={(plot) => setDrawnBy({ gpu: plot.getDiagnostics(), renderer: plot.renderer })}
-                      onSelect={selectRange} selected={rowCount <= MAX_MARKED_ROWS ? selected : NO_ROWS}
+                      onSelect={selectRange} selected={rowCount <= MAX_MARKED_ROWS ? selected : null}
                     />
                   )))}
                 </div>
@@ -412,9 +417,9 @@ export function MTablePlotRoute() {
                 {isSorting ? <span className="text-muted-foreground" role="status">{t('Sorting…')}</span> : null}
                 {isLive || isLarge ? null : (
                   <Button
-                    className="h-7 px-2.5" disabled={selected.length === 0}
+                    className="h-7 px-2.5" disabled={selectedCount === 0}
                     onClick={() => {
-                      setKeptRows(createRowMask(selected, rowCount));
+                      setKeptRows(selected);
                       clearSelection();
                     }}
                     size="sm" variant="outline"
@@ -560,7 +565,7 @@ export function MTablePlotRoute() {
                     : t('Copied {$count :number} rows. Paste them into a spreadsheet.', { count: copied.count })}
               </p>
             </section>
-            {view === null || isLarge ? null : <DataPanel chart="table" onApplied={finishRule} selectedSourceIndices={selected} view={view} />}
+            {view === null || isLarge ? null : <DataPanel chart="table" onApplied={finishRule} onKeepRows={keepSelected} selectedCount={selectedCount} selection={selected} view={view} />}
             <section className="control-section">
               <details className="control-disclosure route-advanced-diagnostics">
                 <summary><h2>{t('Advanced diagnostics')}</h2></summary>
@@ -574,8 +579,8 @@ export function MTablePlotRoute() {
                       </>
                     )}
                     <div><dt>{t('Row height')}</dt><dd>{`${t.number(rowHeight, { maximumSignificantDigits: 3 })} px`}</dd></div>
-                    <div><dt>{t('Time per frame')}</dt><dd data-testid="table-render-ms">{drawn.renderMs === undefined ? t('pending') : `${t.fixed(drawn.renderMs, 1)} ms`}</dd></div>
-                    <div><dt>{t('Time for the last order')}</dt><dd data-testid="table-order-ms">{drawn.orderMs === undefined ? t('pending') : `${t.fixed(drawn.orderMs, 0)} ms`}</dd></div>
+                    <LastFrameTime frame={lastFrame} label={t('Time per frame')} testId="table-render-ms" />
+                    <LastFrameTime digits={0} frame={lastOrder} label={t('Time for the last order')} testId="table-order-ms" />
                   </dl>
                 </div>
               </details>

@@ -8,6 +8,7 @@ import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
+import { createLiveValue, type LiveValue, useLiveValue } from '../../state/liveValue.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { getLineTheme } from '../../theme/plotTheme.ts';
@@ -55,7 +56,7 @@ export function LinesExperiment() {
   const { homes: count, steps } = (isSmall ? SMALL_SIZES : SIZES)[size];
   const [opacity, setOpacity] = useState(OPACITY[size]);
   const [shows, setShows] = useLabParam('show', ['all', 'strange'] as const);
-  const [hover, setHover] = useState<{ readonly home: number; readonly hour: number; readonly power: number } | null>(null);
+  const [hovered] = useState(() => createLiveValue<HoveredHome | null>(null));
   const formatRef = useRef<(axis: string, value: number) => string>((_, value) => String(value));
   useEffect(() => {
     formatRef.current = (axis, value) => (axis === 'x' ? formatClock(value) : t('{$value} kW', { value: t.number(value, { maximumFractionDigits: 2 }) }));
@@ -82,7 +83,7 @@ export function LinesExperiment() {
     });
     reportLoss(plot, fail);
     plot.on('viewportundorequest', () => plot.commands.setViewport(VIEWPORT, 'programmatic'));
-    plot.on('hoverchange', (event) => setHover(event === null ? null : { home: rows.home[event.point.sourceIndex]!, hour: rows.hour[event.point.sourceIndex]!, power: rows.power[event.point.sourceIndex]! }));
+    plot.on('hoverchange', (event) => hovered.set(event === null ? null : { home: rows.home[event.point.sourceIndex]!, hour: rows.hour[event.point.sourceIndex]!, power: rows.power[event.point.sourceIndex]! }));
     const axes = createDefaultLineAxes({ formatTick: ({ axis, value }) => formatRef.current(axis, value), yTickCount: 4, yTitle: false });
     plot.use(axes);
     const stopFitting = fitTicks(host, axes, 7);
@@ -95,7 +96,7 @@ export function LinesExperiment() {
       dispose() {
         stopFitting();
         plot.dispose();
-        setHover(null);
+        hovered.set(null);
       },
       info: plot.getDiagnostics(), plot, redrawAxes: axes.redraw, rows,
       setLook(next) {
@@ -104,14 +105,13 @@ export function LinesExperiment() {
         plot.update({ spec: describe(next) });
       },
     };
-  }, [count, renderer, size, steps, themeMode]);
+  }, [count, hovered, renderer, size, steps, themeMode]);
   const session = useLabRun(create);
   const { hostRef, run } = session;
   useSteeringKeys(hostRef, useMemo(() => (run === null ? null : steer(run.plot)), [run]));
   // The numbers follow the language.
   useEffect(() => { run?.redrawAxes(); }, [run, t]);
   useEffect(() => { run?.setLook({ opacity, shows }); }, [opacity, run, shows]);
-  const habit = hover === null || run === null ? null : HABITS[getHabit(hover.home, count)]!;
   return (
     <Stage
       busy={t('Reading {$count :number} electricity meters…', { count })}
@@ -124,13 +124,7 @@ export function LinesExperiment() {
           <LabSlider format={(value) => t.number(value / 100, { style: 'percent' })} label={t('Opacity of each line')} max={60} min={1} onChange={setOpacity} step={1} testId="lab-opacity" value={opacity} />
           <LabChoice label={t('Highlight')} onChange={setShows} options={[['all', t('the habits')], ['strange', t('the strange ones')]]} testId="lab-highlight" value={shows} />
           <p className="m-0 flex h-5 w-full items-center gap-2 text-[0.8125rem] leading-5 max-[90rem]:cramped:-order-1 max-sm:h-auto max-sm:min-h-10 max-sm:items-start text-muted-foreground tabular-nums min-[90rem]:ml-auto min-[90rem]:h-9 min-[90rem]:w-auto" data-testid="lab-home">
-            {hover === null || habit === null ? t('Tap or point at a line') : (
-              <>
-                <span aria-hidden="true" className="size-2 shrink-0 rounded-full max-sm:mt-1.5" style={{ background: `rgb(${getColor(themeMode, habit).join(' ')})` }} />
-                <span className="whitespace-nowrap text-foreground">{t('Home {$home :number}', { home: hover.home + 1 })}</span>
-                <span>{t(HABIT_NAMES[habit])} · <span className="whitespace-nowrap">{formatClock(hover.hour)} · {t('{$value} kW', { value: t.number(hover.power, { maximumFractionDigits: 2, minimumFractionDigits: 2 }) })}</span></span>
-              </>
-            )}
+            <HoveredLine count={count} home={hovered} themeMode={themeMode} />
           </p>
         </>
       )}
@@ -158,6 +152,23 @@ export function LinesExperiment() {
         <DragShape plot={run?.plot ?? null} />
       </div>
     </Stage>
+  );
+}
+
+interface HoveredHome { readonly home: number; readonly hour: number; readonly power: number }
+
+/** It changes with each move of the pointer. */
+function HoveredLine({ count, home, themeMode }: { count: number; home: LiveValue<HoveredHome | null>; themeMode: ThemeMode }) {
+  const t = useTexts(getLabTexts);
+  const hover = useLiveValue(home);
+  if (hover === null) return t('Tap or point at a line');
+  const habit = HABITS[getHabit(hover.home, count)]!;
+  return (
+    <>
+      <span aria-hidden="true" className="size-2 shrink-0 rounded-full max-sm:mt-1.5" style={{ background: `rgb(${getColor(themeMode, habit).join(' ')})` }} />
+      <span className="whitespace-nowrap text-foreground">{t('Home {$home :number}', { home: hover.home + 1 })}</span>
+      <span>{t(HABIT_NAMES[habit])} · <span className="whitespace-nowrap">{formatClock(hover.hour)} · {t('{$value} kW', { value: t.number(hover.power, { maximumFractionDigits: 2, minimumFractionDigits: 2 }) })}</span></span>
+    </>
   );
 }
 

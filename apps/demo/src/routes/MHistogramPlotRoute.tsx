@@ -12,6 +12,7 @@ import {
   formatHistogramAxisTitle,
   formatHistogramAxisValue,
   formatHistogramBinRange,
+  getSelectedRowMask,
   type AggregationBackend,
   type ClientDataField,
   type HistogramAggregationDiagnostics,
@@ -73,6 +74,7 @@ import {
 import { LANGUAGE_PARAM_NAME } from '../intl/language.ts';
 import { FormulaPanel } from '../components/FormulaPanel.tsx';
 import { noteDrawing } from '../state/liveNumbers.ts';
+import { createLiveValue, type LiveValue, useCalmState, useLiveValue } from '../state/liveValue.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { createHistogramRendererTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -357,29 +359,41 @@ export function MHistogramPlotRoute() {
     status: 'loading',
   });
   const [rendererState, setRendererState] = useState<RendererState>({ status: 'idle' });
-  const [metrics, setMetrics] = useState<HistogramMetricsEvent | null>(null);
-  const [aggregationDiagnostics, setAggregationDiagnostics] =
-    useState<HistogramAggregationDiagnostics | null>(null);
-  const [plotDiagnostics, setPlotDiagnostics] =
-    useState<ReturnType<HistogramPlotInstance['getDiagnostics']> | null>(null);
+  const [metrics, , setMetricsCalmly] = useCalmState<HistogramMetricsEvent | null>(null);
+  const [aggregationDiagnostics, setAggregationDiagnostics, setAggregationDiagnosticsCalmly] =
+    useCalmState<HistogramAggregationDiagnostics | null>(null);
+  const [plotDiagnostics, setPlotDiagnostics, setPlotDiagnosticsCalmly] =
+    useCalmState<ReturnType<HistogramPlotInstance['getDiagnostics']> | null>(null);
   const aggregationBackendActive = plotDiagnostics?.aggregationBackend;
   const [streamProgress, setStreamProgress] =
     useState<HistogramStreamProgress | null>(null);
   const streamedColumnsRef = useRef<HistogramColumns | null>(null);
   const [selection, setSelection] = useState<HistogramSelectionEvent | null>(null);
-  const [measurement, setMeasurement] = useState<HistogramMeasurementEvent | null>(
-    null,
-  );
-  const [snapshot, setSnapshot] = useState<HistogramStateSnapshot | null>(null);
+  const [overlayValues] = useState(() => createLiveValue(NO_OVERLAYS));
+  const [measurement, setMeasurementNow, setMeasurementCalmly] = useCalmState<HistogramMeasurementEvent | null>(null);
+  const [snapshot, setSnapshotNow, setSnapshotCalmly] = useCalmState<HistogramStateSnapshot | null>(null);
+  const setMeasurement = useCallback((next: HistogramMeasurementEvent | null) => {
+    overlayValues.set({ ...overlayValues.get(), measurement: next });
+    setMeasurementNow(next);
+  }, [overlayValues, setMeasurementNow]);
+  const setSnapshot = useCallback((next: HistogramStateSnapshot | null) => {
+    overlayValues.set({ ...overlayValues.get(), snapshot: next });
+    setSnapshotNow(next);
+  }, [overlayValues, setSnapshotNow]);
+  /** The overlays follow at once, and the rest of the page when there is time. */
+  const followPlot = useCallback((next: Partial<OverlayValues> & { readonly snapshot: HistogramStateSnapshot }) => {
+    overlayValues.set({ ...overlayValues.get(), ...next });
+    if (next.measurement !== undefined) setMeasurementCalmly(next.measurement);
+    setSnapshotCalmly(next.snapshot);
+  }, [overlayValues, setMeasurementCalmly, setSnapshotCalmly]);
   const hover = snapshot?.hover ?? null;
-  const [overlays, setOverlays] = useState<readonly HistogramOverlayDescriptor[]>([]);
   const [exportStatus, setExportStatus] = useState<string | { readonly copied: number } | { readonly downloaded: number }>('No export yet.');
   const [pendingBinSizeBySubplot, setPendingBinSizeBySubplot] = useState<
     Readonly<Record<HistogramSubplotId, PendingHistogramBinSizeState>>
   >({});
   const [lastBinSizeCycle, setLastBinSizeCycle] =
     useState<HistogramBinSizeCycleMetrics | null>(null);
-  const [viewportSyncDiagnostics, setViewportSyncDiagnostics] = useState<{
+  const [viewportSyncDiagnostics, setViewportSyncDiagnostics, setViewportSyncDiagnosticsCalmly] = useCalmState<{
     lastViewportApplySource: HistogramViewportApplySource | null;
     lastViewportWriteSeq: number | null;
     viewportCommitSeq: number;
@@ -551,7 +565,7 @@ export function MHistogramPlotRoute() {
         viewportCommitSeq: viewportCommitSeqRef.current,
       });
     },
-    [],
+    [setViewportSyncDiagnostics],
   );
 
   useEffect(() => {
@@ -623,9 +637,9 @@ export function MHistogramPlotRoute() {
 
   const handleMetrics = useCallback((event: HistogramMetricsEvent) => {
     noteDrawing(event);
-    setMetrics(event);
+    setMetricsCalmly(event);
     metricsHistoryRef.current = [...metricsHistoryRef.current.slice(-63), event];
-  }, []);
+  }, [setMetricsCalmly]);
 
   useEffect(() => {
     let isActive = true;
@@ -695,6 +709,8 @@ export function MHistogramPlotRoute() {
     tableMode,
     webgpuPointCount,
     webgpuStreamingKind,
+    setMeasurement,
+    setSnapshot,
   ]);
 
   const clientViewBinding = useMemo<HistogramClientViewBinding | undefined>(() => {
@@ -839,6 +855,7 @@ export function MHistogramPlotRoute() {
       clearPendingBinSizeState,
       recordLastBinSizeCycle,
       updatePendingBinSizeState,
+      setSnapshot,
     ],
   );
 
@@ -956,6 +973,7 @@ export function MHistogramPlotRoute() {
       recordRouteWrittenViewport,
       setSearchParams,
       updatePendingBinSizeState,
+      setSnapshot,
     ],
   );
 
@@ -1068,11 +1086,8 @@ export function MHistogramPlotRoute() {
         handleMetrics(event);
         readAggregationDiagnostics(plot);
       }),
-      plot.on('hoverchange', () => setSnapshot(plot.commands.getStateSnapshot())),
-      plot.on('measurementchange', (event) => {
-        setMeasurement(event);
-        setSnapshot(plot.commands.getStateSnapshot());
-      }),
+      plot.on('hoverchange', () => followPlot({ snapshot: plot.commands.getStateSnapshot() })),
+      plot.on('measurementchange', (measurement) => followPlot({ measurement, snapshot: plot.commands.getStateSnapshot() })),
       plot.on('selectionchange', (event) => {
         setSelection(event);
         setSnapshot(plot.commands.getStateSnapshot());
@@ -1085,23 +1100,17 @@ export function MHistogramPlotRoute() {
           return;
         }
         if (phase === 'preview') {
-          setSnapshot((current) =>
-            current === null
-              ? plot.commands.getStateSnapshot()
-              : {
-                  ...current,
-                  viewport,
-                },
-          );
+          const { snapshot: current } = overlayValues.get();
+          followPlot({ snapshot: current === null ? plot.commands.getStateSnapshot() : { ...current, viewport } });
           return;
         }
         const updatedSnapshot = plot.commands.getStateSnapshot();
-        setSnapshot(updatedSnapshot);
+        followPlot({ snapshot: updatedSnapshot });
         if (phase === 'commit') {
           viewportCommitSeqRef.current += 1;
           const applySource = lastViewportApplySourceRef.current ?? 'engine';
           lastViewportApplySourceRef.current = null;
-          setViewportSyncDiagnostics({
+          setViewportSyncDiagnosticsCalmly({
             lastViewportApplySource: applySource,
             lastViewportWriteSeq: lastRouteWrittenViewportSeqRef.current,
             viewportCommitSeq: viewportCommitSeqRef.current,
@@ -1113,12 +1122,9 @@ export function MHistogramPlotRoute() {
           }
         }
       }),
-      plot.on('overlaychange', (event) => {
-        setOverlays(event.overlays);
-        setSnapshot(plot.commands.getStateSnapshot());
-      }),
+      plot.on('overlaychange', ({ overlays }) => followPlot({ overlays, snapshot: plot.commands.getStateSnapshot() })),
       plot.on('activeplotchange', () => setSnapshot(plot.commands.getStateSnapshot())),
-      plot.on('cursorchange', () => setSnapshot(plot.commands.getStateSnapshot())),
+      plot.on('cursorchange', () => followPlot({ snapshot: plot.commands.getStateSnapshot() })),
       plot.on('binsizeadjustrequest', (event) => {
         if (
           histMode !== 'histogram' ||
@@ -1183,7 +1189,7 @@ export function MHistogramPlotRoute() {
     });
     // A new plot starts without measurements or descriptor overlays.
     setMeasurement(null);
-    setOverlays(plot.commands.getOverlays());
+    overlayValues.set({ ...overlayValues.get(), overlays: plot.commands.getOverlays() });
     const carriedDescriptors = carried?.event?.binDescriptors ?? [];
     if (clearedDuringStartup()) {
       // "Clear selection" ran while this plot was starting; drop what it was created with.
@@ -1251,8 +1257,8 @@ export function MHistogramPlotRoute() {
     });
 
     function readAggregationDiagnostics(plot: HistogramPlotInstance): void {
-      setAggregationDiagnostics(plot.getAggregationDiagnostics?.() ?? null);
-      setPlotDiagnostics(plot.getDiagnostics());
+      setAggregationDiagnosticsCalmly(plot.getAggregationDiagnostics?.() ?? null);
+      setPlotDiagnosticsCalmly(plot.getDiagnostics());
     }
 
     function writeViewportToUrl(
@@ -1364,40 +1370,16 @@ export function MHistogramPlotRoute() {
     if (plot === null || datasetState.status !== 'loaded') {
       return;
     }
-    // A new streaming plot starts from the options it was created with.
-    // Re-sending the viewport would pin it before the stream has grown, so only
-    // apply options that changed while the plot was starting.
-    const newPlot = updatedPlotVersionRef.current !== plotVersion;
+    // A new plot has the options it was created with, also its rows. Only the ones that changed while it was starting are left.
+    const created = updatedPlotVersionRef.current === plotVersion ? null : createdOptionsRef.current;
     updatedPlotVersionRef.current = plotVersion;
-    if (newPlot && datasetState.streamingSource !== undefined) {
-      const created = createdOptionsRef.current;
-      const changed = {
-        ...(created?.binSizes !== binSizes ? { binSizes } : {}),
-        ...(created?.focusedSubplotId !== focusedSubplotId ? { focusedSubplotId } : {}),
-        ...(created?.theme !== histogramTheme ? { theme: histogramTheme } : {}),
-      };
-      if (Object.keys(changed).length > 0) {
-        plot.update(changed);
-        setSnapshot(plot.commands.getStateSnapshot());
-        plot.commands.render();
-      }
-      return;
-    }
-    const currentSnapshot = plot.commands.getStateSnapshot();
-    const preserveViewport = areHistogramBinSizeStatesEqual(
-      currentSnapshot.binSizes,
-      binSizes,
-    );
-    plot.update({
-      binSizes,
-      ...(histMode === 'bar' ? { aggregation: datasetState.aggregation } : {}),
-      ...(datasetState.streamingSource === undefined
-        ? { columns: datasetState.columns, spec: datasetState.spec }
-        : {}),
-      focusedSubplotId,
-      theme: histogramTheme,
-      ...(preserveViewport ? { viewport: currentSnapshot.viewport } : {}),
-    });
+    const changed = {
+      ...(created?.binSizes !== binSizes ? { binSizes } : {}),
+      ...(created?.focusedSubplotId !== focusedSubplotId ? { focusedSubplotId } : {}),
+      ...(created?.theme !== histogramTheme ? { theme: histogramTheme } : {}),
+    };
+    if (Object.keys(changed).length > 0) plot.update(changed);
+    else if (datasetState.streamingSource !== undefined) return;
     const updatedSnapshot = plot.commands.getStateSnapshot();
     lastCommittedViewportRef.current = updatedSnapshot.viewport;
     setSnapshot(updatedSnapshot);
@@ -1410,9 +1392,9 @@ export function MHistogramPlotRoute() {
     binSizes,
     datasetState,
     focusedSubplotId,
-    histMode,
     histogramTheme,
     plotVersion,
+    setSnapshot,
   ]);
 
   useEffect(() => {
@@ -1425,7 +1407,7 @@ export function MHistogramPlotRoute() {
       mode: selectionMode,
     });
     setSnapshot(plot.commands.getStateSnapshot());
-  }, [datasetState.status, interactionAxis, plotVersion, selectionMode]);
+  }, [datasetState.status, interactionAxis, plotVersion, selectionMode, setSnapshot]);
 
   const syncedPlotVersionRef = useRef(0);
   const streamingDataset =
@@ -1499,6 +1481,7 @@ export function MHistogramPlotRoute() {
     plotVersion,
     streamingDataset,
     viewportSearchKey,
+    setSnapshot,
   ]);
 
   // Reading the counts of millions of rows before they are there stops the page, so only the open panel and tests do it.
@@ -1648,8 +1631,8 @@ export function MHistogramPlotRoute() {
     };
     window.__histogramFastRouteStateTestHook = () => readDiagnostics().routeState;
     window.__histogramFastSelectionTestHook = () => selection;
-    window.__histogramFastHoverTestHook = () => hover;
-    window.__histogramFastMeasurementTestHook = () => measurement;
+    window.__histogramFastHoverTestHook = () => overlayValues.get().snapshot?.hover ?? null;
+    window.__histogramFastMeasurementTestHook = () => overlayValues.get().measurement;
     return () => {
       delete window.__histogramFastBenchmarkTestHook;
       delete window.__histogramFastRouteStateTestHook;
@@ -1662,9 +1645,8 @@ export function MHistogramPlotRoute() {
     datasetState,
     focusedSubplotId,
     histMode,
-    hover,
-    measurement,
     metrics,
+    overlayValues,
     queueBinSizeUpdate,
     readDiagnostics,
     recordLastBinSizeCycle,
@@ -1672,6 +1654,7 @@ export function MHistogramPlotRoute() {
     cancelPendingViewportWrite,
     setSearchParams,
     selection,
+    setSnapshot,
   ]);
 
   const updateSearchParam = useCallback(
@@ -1699,7 +1682,7 @@ export function MHistogramPlotRoute() {
         setSnapshot(plot.commands.getStateSnapshot());
       }
     },
-    [setSearchParams],
+    [setSearchParams, setSnapshot],
   );
 
   // Other rows start the page anew, see `DataPage`.
@@ -1799,7 +1782,7 @@ export function MHistogramPlotRoute() {
       }
       return nextParams;
     });
-  }, [cancelPendingViewportReconcile, cancelPendingViewportWrite, clientViewBinding, setSearchParams]);
+  }, [cancelPendingViewportReconcile, cancelPendingViewportWrite, clientViewBinding, setSearchParams, setSnapshot]);
 
   const handleRouteLevelMiddleUndo = useCallback(() => {
     window.setTimeout(() => {
@@ -1940,16 +1923,11 @@ export function MHistogramPlotRoute() {
                 }}
                 ref={hostRef}
               />
-              {snapshot !== null ? (
-                <HistogramRouteOverlays
-                  hover={hover}
-                  measurement={measurement}
-                  overlays={overlays}
-                  pendingBinSizeBySubplot={pendingBinSizeBySubplot}
-                  spec={datasetState.status === 'loaded' ? datasetState.spec : null}
-                  snapshot={snapshot}
-                />
-              ) : null}
+              <HistogramRouteOverlays
+                pendingBinSizeBySubplot={pendingBinSizeBySubplot}
+                spec={datasetState.status === 'loaded' ? datasetState.spec : null}
+                values={overlayValues}
+              />
               {datasetState.status === 'loading' ? (
                 <div className="histogram-fast-render-status">
                   {t('Loading histogram data')}{datasetState.share === undefined ? null : ` ${t.number(datasetState.share, { maximumFractionDigits: 0, style: 'percent' })}`}
@@ -2240,13 +2218,14 @@ export function MHistogramPlotRoute() {
                 : 'copied' in exportStatus ? t('Copied {$count :number} selected IDs.', { count: exportStatus.copied })
                   : t('Downloaded {$count :number} selected records.', { count: exportStatus.downloaded })}</p>
             </section>
-            {clientViewBinding && !isLarge && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? []}
-              selectedCount={selection?.selectedSourceCount ?? 0}
-              resolveSelectedSourceIndices={() => {
+            {clientViewBinding && !isLarge && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selectedCount={selection?.selectedSourceCount ?? 0}
+              selection={() => {
                 const plot = plotRef.current;
                 // A replacement plot (e.g. after a renderer switch) holds the rows without a gesture to materialize.
-                return plot?.commands.materializeSelectionSourceIndices()?.sourceIndices ??
-                  plot?.commands.getStateSnapshot().selectedSourceIndices ?? [];
+                return plot && getSelectedRowMask(
+                  plot.commands.materializeSelectionSourceIndices() ?? { sourceIndices: plot.commands.getStateSnapshot().selectedSourceIndices },
+                  clientViewBinding.view.dataset.rowCount,
+                );
               }}
               onApplied={(action) => {
               if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
@@ -2295,25 +2274,24 @@ export function MHistogramPlotRoute() {
   );
 }
 
-function HistogramRouteOverlays(props: {
-  hover: HistogramHoverEvent | null;
-  measurement: HistogramMeasurementEvent | null;
-  overlays: readonly HistogramOverlayDescriptor[];
+interface OverlayValues {
+  readonly measurement: HistogramMeasurementEvent | null;
+  readonly overlays: readonly HistogramOverlayDescriptor[];
+  readonly snapshot: HistogramStateSnapshot | null;
+}
+const NO_OVERLAYS: OverlayValues = { measurement: null, overlays: [], snapshot: null };
+
+function HistogramRouteOverlays({ pendingBinSizeBySubplot, spec, values }: {
   pendingBinSizeBySubplot: Readonly<
     Record<HistogramSubplotId, PendingHistogramBinSizeState>
   >;
   spec: HistogramPlotSpec | null;
-  snapshot: HistogramStateSnapshot;
+  values: LiveValue<OverlayValues>;
 }) {
   const t = useTexts(getHistogramTexts);
-  const {
-    hover,
-    measurement,
-    overlays,
-    pendingBinSizeBySubplot,
-    snapshot,
-    spec,
-  } = props;
+  const { measurement, overlays, snapshot } = useLiveValue(values);
+  if (snapshot === null) return null;
+  const { hover } = snapshot;
   const { layout } = snapshot.render;
   const viewBox = `0 0 ${Math.max(1, layout.widthCssPx)} ${Math.max(1, layout.heightCssPx)}`;
   const committedShapes = overlays.flatMap((overlay) =>
@@ -2947,28 +2925,6 @@ function areHistogramViewportsApproximatelyEqual(
   return true;
 }
 
-function areHistogramBinSizeStatesEqual(
-  left: readonly HistogramBinSizeState[],
-  right: readonly HistogramBinSizeState[],
-): boolean {
-  if (left.length !== right.length) {
-    return false;
-  }
-  for (let index = 0; index < left.length; index += 1) {
-    const leftState = left[index];
-    const rightState = right[index];
-    if (
-      leftState?.subplotId !== rightState?.subplotId ||
-      leftState?.parameterKey !== rightState?.parameterKey ||
-      leftState?.mode !== rightState?.mode ||
-      leftState?.binSize !== rightState?.binSize
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function areNumbersApproximatelyEqual(left: number, right: number): boolean {
   const scale = Math.max(1, Math.abs(left), Math.abs(right));
   return Math.abs(left - right) <= scale * 1e-6;
@@ -3231,8 +3187,7 @@ function serializeHistogramSelectionCallbackPreview(
       selectedSourceCount: selection.selectedSourceCount,
       sourceIndices: {
         available: selection.sourceIndicesAvailable,
-        count: selection.sourceIndices.length,
-        sample: Array.from(selection.sourceIndices.slice(0, 8)),
+        count: selection.sourceIndicesStatus === 'pending' ? 0 : selection.selectedSourceCount,
         status: selection.sourceIndicesStatus ?? 'available',
         type: 'Uint32Array',
       },
