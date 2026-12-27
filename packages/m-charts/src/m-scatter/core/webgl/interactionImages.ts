@@ -10,9 +10,9 @@ const MAX_SCALE = 1.1;
 /** The GPU gets about this much of an image at once. A second part lets it go on until the page looks again. */
 const PART_MS = 12;
 const MAX_PARTS_IN_WORK = 2;
-const MAX_ROWS_PER_PART = 64_000_000;
-const MIN_ROWS_PER_PART = 62_500;
-const START_ROWS_PER_PART = 250_000;
+const MAX_UNITS_PER_PART = 1e9;
+const MIN_UNITS_PER_PART = 62_500;
+const START_UNITS_PER_PART = 2_000_000;
 
 const VERTEX_SHADER = `#version 300 es
 uniform vec4 u_window;
@@ -66,6 +66,12 @@ export interface ScatterImageContent {
   readonly rowCount: number;
 }
 
+/** Steps of the same kind take about as long for each of their units, such as a row or some pixels. */
+export interface ImageStep {
+  readonly kind: 'bubbles' | 'covered' | 'cut' | 'density' | 'marks';
+  readonly units: number;
+}
+
 interface Layer {
   readonly framebuffer: WebGLFramebuffer;
   readonly texture: WebGLTexture;
@@ -87,8 +93,11 @@ interface Build {
   finished: boolean;
   readonly image: Image;
   readonly plots: readonly ScatterImagePlot[];
-  readonly steps: Iterator<number, void>;
+  readonly steps: Iterator<ImageStep, void>;
 }
+
+/** Shares of what the GPU can do at once, by the kind of the steps. */
+type PartShares = Map<ImageStep['kind'], number>;
 
 /** An image that is off by less shows every point in the same pixels. */
 const MAX_SHIFT_PX = 0.02;
@@ -109,20 +118,21 @@ function expandRange(range: FastScatterRange, share: number): FastScatterRange {
  * of them while the next one is drawn step by step, a part of the rows per frame.
  */
 export class ScatterInteractionImages {
-  rowsPerPart: number;
   private back: Image | null = null;
   private build: Build | null = null;
   private front: Image | null = null;
   /** When the GPU last finished a part. */
   private idleAt = 0;
   /** What the GPU works on, also of an image that is given up. */
-  private readonly parts: { readonly at: number; readonly rows: number; readonly sync: WebGLSync }[] = [];
+  private readonly parts: { readonly at: number; readonly shares: PartShares; readonly sync: WebGLSync }[] = [];
   private readonly program: WebGLProgram;
+  private readonly startUnits: number;
+  private readonly units = new Map<ImageStep['kind'], number>();
   private readonly uniforms: Record<'background' | 'bounds' | 'image' | 'isLayer' | 'window', WebGLUniformLocation | null>;
   private readonly vertexArray: WebGLVertexArrayObject;
 
   constructor(private readonly gl: WebGL2RenderingContext, isSoftware = false) {
-    this.rowsPerPart = isSoftware ? MIN_ROWS_PER_PART : START_ROWS_PER_PART;
+    this.startUnits = isSoftware ? MIN_UNITS_PER_PART : START_UNITS_PER_PART;
     this.program = createProgram(gl, VERTEX_SHADER, FRAGMENT_SHADER).program;
     const uniform = (name: string) => gl.getUniformLocation(this.program, `u_${name}`);
     this.uniforms = {
@@ -134,6 +144,11 @@ export class ScatterInteractionImages {
 
   get building(): boolean {
     return this.build !== null;
+  }
+
+  /** How much a step can ask for. */
+  getUnits(kind: ImageStep['kind']): number {
+    return this.units.get(kind) ?? this.startUnits;
   }
 
   /** What the finished image shows, if there is one. */
@@ -198,12 +213,12 @@ export class ScatterInteractionImages {
   }
 
   /**
-   * Starts the next image around these subplots. `draw` fills it and yields the rows
-   * of every step. Its sides reach past the subplots by `margin` of their size.
+   * Starts the next image around these subplots. `draw` fills it and yields what every
+   * step asked for. Its sides reach past the subplots by `margin` of their size.
    */
   start<T extends ScatterImagePlot>(
     plots: readonly T[], width: number, height: number,
-    draw: (plots: readonly T[], target: ScatterPointTarget) => Iterator<number, void>,
+    draw: (plots: readonly T[], target: ScatterPointTarget) => Iterator<ImageStep, void>,
     content: ScatterImageContent, margin = MARGIN,
   ): void {
     this.cancelBuild();
@@ -236,7 +251,7 @@ export class ScatterInteractionImages {
 
   /** Puts the points of more rows on the finished image. */
   grow<T extends ScatterImagePlot>(
-    plots: readonly T[], rowCount: number, draw: (plots: readonly T[], target: ScatterPointTarget) => Iterator<number, void>,
+    plots: readonly T[], rowCount: number, draw: (plots: readonly T[], target: ScatterPointTarget) => Iterator<ImageStep, void>,
   ): void {
     const { front, gl } = this;
     if (front === null) return;
@@ -269,35 +284,50 @@ export class ScatterInteractionImages {
     return true;
   }
 
-  /** Learns from the finished parts how many rows the next one can have. */
+  /** Learns from the finished parts how much the next one can have. */
   private watchParts(): void {
     const { gl, parts } = this;
     const startedAt = Math.max(this.idleAt, parts[0]?.at ?? 0);
-    let rows = 0;
+    const kinds = new Set<ImageStep['kind']>();
+    let total = 0;
     while (parts.length > 0 && gl.getSyncParameter(parts[0]!.sync, gl.SYNC_STATUS) === gl.SIGNALED) {
-      rows += parts[0]!.rows;
-      gl.deleteSync(parts.shift()!.sync);
+      const { shares, sync } = parts.shift()!;
+      gl.deleteSync(sync);
+      for (const [kind, share] of shares) {
+        kinds.add(kind);
+        total += share;
+      }
     }
-    if (rows === 0) return;
+    if (kinds.size === 0) return;
     this.idleAt = performance.now();
-    const fitting = rows * PART_MS / Math.max(0.5, this.idleAt - startedAt);
-    this.rowsPerPart = Math.round(Math.min(
-      MAX_ROWS_PER_PART, this.rowsPerPart * 4, Math.max(MIN_ROWS_PER_PART, (this.rowsPerPart + fitting) / 2),
-    ));
+    const durationMs = Math.max(0.5, this.idleAt - startedAt);
+    const factor = total * PART_MS / durationMs;
+    // A small part says nothing about a large one, and one that took too long must not do so again.
+    if (factor < 1 && durationMs <= PART_MS) return;
+    for (const kind of kinds) {
+      const units = this.getUnits(kind);
+      this.units.set(kind, Math.round(Math.min(
+        MAX_UNITS_PER_PART, Math.max(MIN_UNITS_PER_PART, units * (factor < 1 ? factor : Math.min(4, (1 + factor) / 2))),
+      )));
+    }
   }
 
   private drawPart(build: Build): void {
     const { gl } = this;
-    let rows = 0;
+    const shares: PartShares = new Map();
+    let total = 0;
     gl.enable(gl.SCISSOR_TEST);
     do {
       const { done, value } = build.steps.next();
       build.finished = done === true;
-      rows += value ?? 0;
-    } while (!build.finished && rows < this.rowsPerPart / 2);
+      if (!value) continue;
+      const share = value.units / this.getUnits(value.kind);
+      shares.set(value.kind, (shares.get(value.kind) ?? 0) + share);
+      total += share;
+    } while (!build.finished && total < 0.5);
     this.endDrawing();
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (sync !== null) this.parts.push({ at: performance.now(), rows, sync });
+    if (sync !== null) this.parts.push({ at: performance.now(), shares, sync });
     gl.flush();
   }
 
@@ -351,10 +381,15 @@ export class ScatterInteractionImages {
     this.build = null;
   }
 
-  /** Call after any change besides the viewport. */
-  invalidate(): void {
-    this.cancelBuild();
+  /** Call after any change besides the viewport. The image in work can go on, though it is outdated as well. */
+  invalidate(keepsWork = false): void {
+    if (!keepsWork) this.cancelBuild();
     if (this.front !== null) this.front.plots = [];
+  }
+
+  /** The finished image can still move, but the next one is due. */
+  expire(): void {
+    if (this.front !== null) this.front.content = { ...this.front.content, canGrow: false, rowCount: -1 };
   }
 
   dispose(): void {

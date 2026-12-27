@@ -17,13 +17,16 @@ export const MIN_COVERAGE_ROWS = 200_000;
 /** Marks of the first phase. About as many cover a dense part of a plot. */
 const FIRST_PHASE_MARKS = 262_144;
 /** Larger marks are always drawn. */
-export const MAX_COVERAGE_LEVELS = 7;
+export const MAX_COVERAGE_LEVELS = 9;
 /** Phases take a multiple of this many rows, except for the last ones. */
 export const COVERAGE_BLOCK_ROWS = 2_048;
-/** WebGL reads a column of four bytes per row in steps of at most 63 rows. */
-const MAX_STEP = 32;
-/** Up to this many rows that are sorted by X are all drawn. */
+/** The first rows of `any` are at most this far apart. */
+const MAX_STEP = COVERAGE_BLOCK_ROWS;
+/** Of rows that are sorted by X, at most this many come on top in their order. */
 const MAX_SORTED_ROWS = 1_000_000;
+/** The first phase puts about so many opaque marks on top of each other in each place. */
+const FIRST_LAYERS = 32;
+const MIN_FIRST_MARKS = 2_048;
 /** Masks have a word for so many rows. */
 const WORD_ROWS = 32;
 
@@ -37,9 +40,9 @@ const WORD_ROWS = 32;
  *
  * `sorted` is for rows that are sorted by X and have colors of their own. The
  * left edge of each mark shows, as no later row lies there, so nothing could be
- * left out. That order says nothing but X again. With many rows, every 32nd one
- * therefore comes on top, then those in the middle between them, and so on. A row
- * keeps its place in this order in every view.
+ * left out. That order says nothing but X again. Up to a million rows still keep it.
+ * With more, every nth row comes on top in that order, then those in the middle
+ * between them, and so on. A row keeps its place in this order in every view.
  */
 export type CoverageOrder = 'any' | 'last-first' | 'sorted';
 
@@ -70,40 +73,67 @@ interface CoverageOptions {
   readonly share?: number;
 }
 
+/** Marks for the first phase that hide most of what lies below them, unless they are so small that more cost nothing. */
+export function getFirstMarks({ areaPx, markAreaPx, opacity }: {
+  /** Pixels of the plot. */
+  readonly areaPx: number;
+  readonly markAreaPx: number;
+  readonly opacity: number;
+}, most = FIRST_PHASE_MARKS): number {
+  // How many marks hide a place, and more of them, as they lie there by chance.
+  const layers = Math.log(1 - COVERED_ALPHA) / Math.log(1 - Math.min(COVERED_ALPHA, Math.max(0.02, opacity)));
+  return Math.round(Math.min(most, Math.max(MIN_FIRST_MARKS, Math.max(FIRST_LAYERS, layers + 4 * Math.sqrt(layers)) * areaPx / markAreaPx)));
+}
+
+/** Of rows that are sorted by X, every so many come on top. */
+export function getSortedStep(rowCount: number): number {
+  return 2 ** Math.ceil(Math.log2(Math.max(1, rowCount / MAX_SORTED_ROWS)));
+}
+
 /**
  * Splits rows into phases. Each phase only draws marks that the phases before it
- * do not cover. The limit can change while the phases are drawn.
+ * do not cover. The limit can change while the phases are drawn. It can be another
+ * one while nothing is covered, as all marks are drawn then.
  */
 export function* iterateCoveragePhases(
-  start: number, end: number, { firstMarks = FIRST_PHASE_MARKS, getMaxRows, order = 'last-first', share = 1 }: CoverageOptions & { getMaxRows(): number },
+  start: number, end: number,
+  { firstMarks = FIRST_PHASE_MARKS, getMaxRows, order = 'last-first', rowCount = end, share = 1 }: CoverageOptions & {
+    getMaxRows(isCovered: boolean): number;
+    /** For `sorted`, all rows of the plot. */
+    readonly rowCount?: number;
+  },
 ): Generator<CoveragePhase, void> {
-  const getLimit = () => Math.max(1, Math.floor(getMaxRows() / COVERAGE_BLOCK_ROWS)) * COVERAGE_BLOCK_ROWS;
-  if (order === 'sorted' && end - start <= MAX_SORTED_ROWS) {
-    for (let row = start; row < end;) {
-      const count = Math.min(getLimit(), end - row);
-      yield { count, isAbove: true, isRefreshed: false, start: row, step: 1 };
-      row += count;
-    }
-    return;
-  }
+  const getLimit = (isCovered: boolean) => Math.max(1, Math.floor(getMaxRows(isCovered) / COVERAGE_BLOCK_ROWS)) * COVERAGE_BLOCK_ROWS;
   const visibleShare = Math.min(1, Math.max(1e-6, share));
   let size = Math.ceil(firstMarks / visibleShare / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS;
   let marks = 0;
-  let step = order === 'sorted' ? MAX_STEP : 1;
+  let step = order === 'sorted' ? getSortedStep(rowCount) : 1;
   while (order === 'any' && step < MAX_STEP && (end - start) / step > size) step *= 2;
   // Rows before the start are out of view when they are sorted.
-  const first = order === 'sorted' ? start - start % MAX_STEP : start;
-  const parts: { readonly offset: number; readonly skippedStep?: number; readonly step: number }[] = [{ offset: 0, step }];
+  const first = order === 'sorted' ? start - start % step : start;
+  if (order === 'sorted') {
+    const topRows = Math.ceil((end - first) / step);
+    for (let row = 0; row < topRows;) {
+      const count = Math.min(getLimit(false), topRows - row);
+      yield { count, isAbove: true, isRefreshed: false, start: first + row * step, step };
+      row += count;
+    }
+    marks = Math.max(firstMarks, topRows * visibleShare);
+    size = Math.max(size, Math.ceil(topRows / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS);
+  }
+  const parts: { readonly offset: number; readonly skippedStep?: number; readonly step: number }[] = order === 'sorted' ? [] : [{ offset: 0, step }];
   if (order === 'any' && step > 1) parts.push({ offset: 0, skippedStep: step, step: 1 });
   // Every nth row, then those in the middle between them, and so on.
   else for (; step > 1; step /= 2) parts.push({ offset: step / 2, step });
+  let isCovered = false;
   for (const part of parts) {
     let left = Math.ceil((end - first - part.offset) / part.step);
     while (left > 0) {
-      const most = Math.min(getLimit(), size, left);
+      const isRefreshed = marks >= firstMarks / 2;
+      isCovered ||= isRefreshed;
+      const most = Math.min(getLimit(isCovered), size, left);
       // Whole blocks are left for the other phases, so that shaders can read masks by the word.
       const count = left - Math.ceil((left - most) / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS;
-      const isRefreshed = marks >= firstMarks / 2;
       if (isRefreshed) marks = 0;
       left -= count;
       yield {
@@ -118,7 +148,7 @@ export function* iterateCoveragePhases(
 
 /** All phases at once, see `iterateCoveragePhases`. */
 export function createCoveragePhases(
-  start: number, end: number, { maxRows, ...options }: CoverageOptions & { readonly maxRows: number },
+  start: number, end: number, { maxRows, ...options }: CoverageOptions & { readonly maxRows: number; readonly rowCount?: number },
 ): CoveragePhase[] {
   return [...iterateCoveragePhases(start, end, { ...options, getMaxRows: () => maxRows })];
 }

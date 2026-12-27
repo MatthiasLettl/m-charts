@@ -1,12 +1,13 @@
 import type { RowStyle } from '../../../client-data-view/core/rowStyles.js';
 import { runNow, type RowWork } from '../../../plot-engine/core/rowWork.js';
 import { COVERAGE_GLSL } from '../../../plot-engine/core/webglCoverage.js';
-import { createWebglProgram } from '../../../plot-engine/core/webglProgram.js';
+import { startWebglProgram, type PendingWebglProgram } from '../../../plot-engine/core/webglProgram.js';
 import {
   COLOR_COLUMNS, createColorPacker, createFormPacker, DEFAULT_FORM, FORM_COLUMNS, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
   getFormStyle, getLargestSize, hasColumn, hasOwnForms, hasPainting, isPackedColor, isSameColor, ROTATION_STEPS,
 } from '../pointStyles.js';
 import { boundScatterColumns } from '../columnCache.js';
+import { OPAQUE_SUM, STRIP_CELLS, type MarkCuts } from '../markCuts.js';
 import { describeColumn, findPaintColumn, getValueBytes, MAX_KEPT_BYTES, type ColumnLayer, type PaintColumn } from '../paintJob.js';
 import { RampValues, writeInBlocks } from '../rampValues.js';
 import { findLargestSize, planColors, planForms, type StylePlan } from '../stylePlan.js';
@@ -36,6 +37,11 @@ const SELECTED_UNIT = 1;
 const COVERAGE_UNIT = 2;
 const COLOR_CODES_UNIT = 3;
 const FORM_CODES_UNIT = 4;
+const CUTS_UNIT = 5;
+/** A step between rows takes at most 255 bytes. */
+const MAX_STRIDE_ROWS = 32;
+/** Browsers build a program again for every other step, so the image has only two of them. */
+const IMAGE_STRIDE_ROWS = 4;
 /** Codes are in a texture, four or two in each texel. The words for them are in its first texels. */
 const CODES_WIDTH = 8_192;
 const PALETTE_TEXELS = 65_536;
@@ -94,7 +100,12 @@ vec4 readColor(int row) {
 }
 `;
 
-// Points need one vertex per row. Squares only draw marks that are larger than the points of a GPU.
+/**
+ * Points need one vertex per row. Squares only draw marks that are larger than the points of a GPU.
+ * For the image and the bands, see `markCuts.ts`.
+ */
+type MarkForm = 'BANDS' | 'IMAGE' | 'POINTS' | 'SQUARES';
+
 const VERTEX_SHADER = `
 precision highp float;
 precision highp int;
@@ -125,7 +136,7 @@ uniform vec4 u_selectedColor;
 uniform bool u_isSelected;
 uniform int u_firstRow;
 uniform int u_step;
-// Leaves out every so many rows after the first one, unless it is 0.
+// Leaves out every so many rows after the first one, unless it is 0. Below 0, only these rows stay.
 uniform int u_skippedStep;
 uniform int u_skippedRow;
 flat out vec4 v_color;
@@ -137,18 +148,34 @@ out vec2 v_local;
 #else
 flat out vec3 v_mark;
 #endif
+#if defined(BANDS) || defined(IMAGE)
+uniform float u_cellPx;
+// How far the marks begin from their center.
+uniform float u_beginning;
+#endif
+#ifdef IMAGE
+uniform vec2 u_imagePx;
+uniform vec4 u_rungs;
+#endif
+#ifdef BANDS
+uniform highp usampler2D u_cuts;
+uniform int u_bands;
+uniform int u_margin;
+// Columns and rows of the table.
+uniform ivec2 u_cutCells;
+#endif
 ${SCATTER_MASK_GLSL}
 ${SCATTER_COLOR_GLSL}
 ${COVERAGE_GLSL}
 void main() {
-#ifdef SQUARES
-  int row = u_firstRow + gl_InstanceID * u_step;
-#else
+#ifdef POINTS
   int row = u_firstRow + gl_VertexID * u_step;
   gl_PointSize = 1.0;
+#else
+  int row = u_firstRow + gl_InstanceID * u_step;
 #endif
   gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
-  if (u_skippedStep > 0 && (row - u_skippedRow) % u_skippedStep == 0) return;
+  if (u_skippedStep != 0 && ((row - u_skippedRow) % abs(u_skippedStep) == 0) == (u_skippedStep > 0)) return;
   if ((u_hasActive && !isMarked(u_active, row)) || (u_isSelected && !isMarked(u_selected, row))) return;
   vec2 position = (vec2(a_x, a_y) - vec2(u_xRange.x, u_yRange.x)) /
     max(vec2(u_xRange.y - u_xRange.x, u_yRange.y - u_yRange.x), vec2(1e-9));
@@ -174,14 +201,53 @@ void main() {
   // A circle looks the same with every rotation.
   bool isTurned = v_shape != 0 && angle != 0.0;
   float reach = isTurned ? radius * ${TURNED_REACH.toFixed(6)} : radius;
+#if defined(POINTS) || defined(SQUARES)
   if (isCovered(center, reach)) return;
+#endif
   v_turn = isTurned ? vec2(cos(angle), sin(angle)) : vec2(1.0, 0.0);
   v_color = vec4((u_isSelected ? u_selectedColor.rgb : mix(color.rgb, u_colorMix.rgb, u_colorMix.a)) * alpha, alpha);
+#ifndef SQUARES
+  v_mark = vec3(center + u_plot.xy, radius);
+#endif
+#ifdef IMAGE
+  // The right part of a mark is on no rung.
+  vec2 low = center - reach;
+  vec2 high = vec2(min(center.x + reach, center.x - u_beginning + u_rungs.w), center.y + reach);
+  if (alpha < 0.02 || high.x <= low.x) return;
+  v_color = vec4(alpha > 0.998 ? ${OPAQUE_SUM.toFixed(1)} : -log(1.0 - alpha));
+  gl_Position = vec4(mix(low, high, vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1))) / u_imagePx * 2.0 - 1.0, 0.0, 1.0);
+  return;
+#endif
+#ifdef BANDS
+  int band = gl_VertexID / 6;
+  int corner = min(gl_VertexID % 6, 3);
+  // Two more vertices lead from each band to the next one.
+  if (gl_VertexID % 6 == 5) {
+    band += 1;
+    corner = 0;
+  }
+  float tall = 2.0 * (reach + 1.0) / float(u_bands);
+  float bottom = center.y - reach - 1.0 + float(band) * tall;
+  float top = bottom + tall;
+  // Marks at the same place must not hide each other.
+  int column = clamp(int(floor((center.x - u_beginning + 0.01) / u_cellPx)) + u_margin, 0, u_cutCells.x - 1);
+  float stripPx = u_cellPx * ${STRIP_CELLS.toFixed(1)};
+  int lastStrip = min(u_cutCells.y - 1, int(floor(top / stripPx)));
+  uint end = 0u;
+  for (int strip = max(0, int(floor(bottom / stripPx))); strip <= lastStrip; strip += 1) {
+    end = max(end, texelFetch(u_cuts, ivec2(column, strip), 0).r);
+  }
+  float away = max(0.0, max(bottom - center.y, center.y - top));
+  float side = (v_shape == 0 ? sqrt(max(0.0, radius * radius - away * away)) : reach) + 1.0;
+  float right = min(center.x + side, float(end) * u_cellPx);
+  if (end == 0u || right <= center.x - side) return;
+  center = vec2((corner & 1) == 0 ? center.x - side : right, corner < 2 ? bottom : top);
+#endif
 #ifdef SQUARES
   v_local = a_corner;
   center += mat2(v_turn.x, v_turn.y, -v_turn.y, v_turn.x) * a_corner * radius;
-#else
-  v_mark = vec3(center + u_plot.xy, radius);
+#endif
+#ifdef POINTS
   gl_PointSize = reach * 2.0 + 2.0;
 #endif
   // Points with their center outside of the view volume are not drawn at all, so it is larger than the plot.
@@ -191,6 +257,7 @@ void main() {
 
 const FRAGMENT_SHADER = `
 precision highp float;
+precision highp int;
 flat in vec4 v_color;
 flat in int v_shape;
 flat in vec2 v_turn;
@@ -199,35 +266,57 @@ in vec2 v_local;
 #else
 flat in vec3 v_mark;
 #endif
+#ifdef IMAGE
+uniform float u_cellPx;
+uniform float u_beginning;
+uniform vec4 u_rungs;
+#endif
 out vec4 outColor;
+
+// A bit for each part of the shape around this place. Every part is convex.
+int getParts(vec2 local) {
+  vec2 side = abs(local);
+  if (v_shape == 0) return dot(local, local) <= 1.0 ? 1 : 0;
+  if (v_shape == 3) {
+    vec2 head = vec2(local.x, local.y - 0.22);
+    return (dot(head, head) <= 0.3844 ? 1 : 0) + (local.y >= -1.0 && local.y <= -0.18 && side.x <= (local.y + 1.0) * 0.39 ? 2 : 0);
+  }
+  if (v_shape == 4) {
+    return (local.y >= -1.0 && local.y <= 0.2 && side.x <= 0.28 ? 1 : 0) +
+      (local.y >= 0.0 && local.y <= 1.0 && side.x <= (1.0 - local.y) * 0.82 ? 2 : 0);
+  }
+  return side.x <= 1.0 && side.y <= 1.0 && (v_shape != 2 || local.y <= 1.0 - side.x * 2.0) ? 1 : 0;
+}
+
+vec2 toLocal(vec2 offset) {
+  return vec2(dot(offset, v_turn), dot(offset, vec2(-v_turn.y, v_turn.x)));
+}
+
 void main() {
 #ifdef SQUARES
-  vec2 local = v_local;
-#else
-  vec2 offset = (gl_FragCoord.xy - v_mark.xy) / v_mark.z;
-  vec2 local = vec2(dot(offset, v_turn), dot(offset, vec2(-v_turn.y, v_turn.x)));
-#endif
-  bool visible = all(lessThanEqual(abs(local), vec2(1.0)));
-  if (v_shape == 0) {
-    visible = dot(local, local) <= 1.0;
-  } else if (v_shape == 2) {
-    visible = visible && local.y <= 1.0 - abs(local.x) * 2.0;
-  } else if (v_shape == 3) {
-    vec2 head = vec2(local.x, local.y - 0.22);
-    visible = dot(head, head) <= 0.3844 ||
-      (local.y >= -1.0 && local.y <= -0.18 && abs(local.x) <= (local.y + 1.0) * 0.39);
-  } else if (v_shape == 4) {
-    visible = (local.y >= -1.0 && local.y <= 0.2 && abs(local.x) <= 0.28) ||
-      (local.y >= 0.0 && local.y <= 1.0 && abs(local.x) <= (1.0 - local.y) * 0.82);
-  }
-  if (!visible) discard;
+  if (getParts(v_local) == 0) discard;
   outColor = v_color;
+#endif
+#if defined(BANDS) || defined(POINTS)
+  if (getParts(toLocal((gl_FragCoord.xy - v_mark.xy) / v_mark.z)) == 0) discard;
+  outColor = v_color;
+#endif
+#ifdef IMAGE
+  // The outer pixels of the cell, which are in the mark with all others if they are in the same part.
+  vec2 middle = gl_FragCoord.xy * u_cellPx - v_mark.xy;
+  float far = (u_cellPx - 1.0) * 0.5 + 0.01;
+  int parts = getParts(toLocal((middle + vec2(-far, -far)) / v_mark.z)) & getParts(toLocal((middle + vec2(far, -far)) / v_mark.z)) &
+    getParts(toLocal((middle + vec2(-far, far)) / v_mark.z)) & getParts(toLocal((middle + vec2(far, far)) / v_mark.z));
+  if (parts == 0) discard;
+  float distance = middle.x + u_cellPx * 0.5 + u_beginning;
+  outColor = v_color * vec4(lessThanEqual(vec4(distance), u_rungs));
+#endif
 }
 `;
 
 const UNIFORMS = [
-  'alpha', 'colorEnds', 'colorMix', 'colorPlace', 'colorSource', 'coveredLevelCount', 'firstRow', 'formBase', 'formSource', 'hasActive',
-  'isSelected', 'padding', 'plot', 'radius', 'selectedColor', 'sizeEnds', 'sizePlace', 'skippedRow', 'skippedStep', 'step', 'tint', 'xRange', 'yRange',
+  'alpha', 'bands', 'beginning', 'cellPx', 'colorEnds', 'colorMix', 'colorPlace', 'colorSource', 'coveredLevelCount', 'cutCells', 'firstRow', 'formBase', 'formSource',
+  'hasActive', 'imagePx', 'isSelected', 'margin', 'padding', 'plot', 'radius', 'rungs', 'selectedColor', 'sizeEnds', 'sizePlace', 'skippedRow', 'skippedStep', 'step', 'tint', 'xRange', 'yRange',
 ] as const;
 
 type StyleLookup = Extract<RowStyle, { op: 'codes' | 'ramp' }>;
@@ -307,6 +396,8 @@ export interface ScatterPointRows {
   readonly count: number;
   /** From `WebglCoverage.beginPhase`, 0 to draw all rows. */
   readonly coveredLevelCount?: number;
+  /** Draws the marks into the image of `WebglMarkCuts`, or only the parts of them that can show. */
+  readonly cuts?: MarkCuts & { readonly isImage: boolean };
   readonly isSelected: boolean;
   readonly plotId: string;
   /** The plot in the target, from its bottom left corner. */
@@ -354,14 +445,14 @@ export class ScatterWebglPoints {
   /** By plot. Those with the same Y column share it, unless they need different origins. */
   private readonly plots = new Map<string, PlotColumn>();
   private painter: WebglStylePainter | null = null;
-  private readonly points: Program;
-  private squares: Program | null = null;
+  private readonly pending = new Map<MarkForm, PendingWebglProgram>();
+  private readonly programs = new Map<MarkForm, Program>();
   private readonly x: Column;
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly isSoftware = false) {
     this.maxMarkPx = Number((gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array)[1]);
     this.maxTexture = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
-    this.points = this.createProgram(false);
+    this.getProgram('POINTS');
     this.x = { buffer: gl.createBuffer(), origin: undefined };
     this.masks = [0, 1].map(() => {
       const texture = gl.createTexture();
@@ -750,6 +841,11 @@ export class ScatterWebglPoints {
     return Math.max(1, this.maxPointSize * scale + outline) * TURNED_REACH;
   }
 
+  /** The same without the corners of turned marks. */
+  getLargestMarkPx(look: ScatterPointLook): number {
+    return Math.max(1, this.maxPointSize * getRadius(look, false)[0]);
+  }
+
   /** Radius of a mark without an own size, in pixels of the target. */
   getUsualRadiusPx(look: ScatterPointLook): number {
     const [scale, outline] = getRadius(look, false);
@@ -758,14 +854,15 @@ export class ScatterWebglPoints {
 
   /** Draws rows into the bound framebuffer. The caller sets the scissor box to the plot. */
   draw(
-    { count, coveredLevelCount = 0, isSelected, plotId, rect, skippedStep = 0, start, step = 1, xRange, yRange }: ScatterPointRows, look: ScatterPointLook,
+    { count, coveredLevelCount = 0, cuts, isSelected, plotId, rect, skippedStep = 0, start, step = 1, xRange, yRange }: ScatterPointRows, look: ScatterPointLook,
   ): void {
     const { gl } = this;
     const plot = this.plots.get(plotId);
     if (plot === undefined || count <= 0) return;
     const maxRadius = this.getMaxRadiusPx(look, isSelected);
-    const isPoint = maxRadius * 2 + 2 <= this.maxMarkPx;
-    const { program, uniforms } = isPoint ? this.points : this.squares ??= this.createProgram(true);
+    const form: MarkForm = cuts ? cuts.isImage ? 'IMAGE' : 'BANDS' : maxRadius * 2 + 2 <= this.maxMarkPx ? 'POINTS' : 'SQUARES';
+    const isPoint = form === 'POINTS';
+    const { program, uniforms } = this.getProgram(form);
     const padding = Math.ceil(maxRadius) + 1;
     const { origin: xOrigin = 0 } = this.x;
     const { origin: yOrigin = 0 } = plot;
@@ -788,23 +885,41 @@ export class ScatterWebglPoints {
     this.setFormSource(uniforms);
     this.setConstants();
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.blendFunc(gl.ONE, cuts?.isImage ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+    if (cuts) this.setCuts(uniforms, cuts);
     // Rows next to each other need no other vertex array.
     const isPlain = isPoint && step === 1;
+    const stride = cuts?.isImage ? step < IMAGE_STRIDE_ROWS ? 1 : IMAGE_STRIDE_ROWS : Math.min(step, MAX_STRIDE_ROWS);
+    const readCount = (count - 1) * (step / stride) + 1;
     gl.uniform1i(uniforms.firstRow, isPlain ? 0 : start);
-    gl.uniform1i(uniforms.step, step);
+    gl.uniform1i(uniforms.step, stride);
     gl.uniform1i(uniforms.skippedRow, start);
-    gl.uniform1i(uniforms.skippedStep, skippedStep);
+    gl.uniform1i(uniforms.skippedStep, step > stride ? -step : skippedStep);
     if (isPlain) {
       gl.bindVertexArray(plot.points);
       gl.drawArrays(gl.POINTS, start, count);
     } else if (isPoint) {
       gl.bindVertexArray(plot.stepped ??= gl.createVertexArray());
-      this.bindColumns(plot.buffer, start, step);
-      gl.drawArrays(gl.POINTS, 0, count);
+      this.bindColumns(plot.buffer, start, stride);
+      gl.drawArrays(gl.POINTS, 0, readCount);
     } else {
-      this.bindSquares(plot.squares ??= gl.createVertexArray(), plot, start, step);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+      this.bindSquares(plot.squares ??= gl.createVertexArray(), plot, start, stride);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, form === 'BANDS' ? cuts!.bands * 6 - 2 : 4, readCount);
+    }
+  }
+
+  private setCuts(uniforms: Program['uniforms'], { bands, cellPx, columns, isImage, margin, radiusPx, rows, rungsPx }: MarkCuts & { readonly isImage: boolean }): void {
+    const { gl } = this;
+    gl.uniform1f(uniforms.cellPx, cellPx);
+    gl.uniform1f(uniforms.beginning, radiusPx);
+    if (isImage) {
+      gl.uniform4f(uniforms.rungs, ...rungsPx);
+      gl.uniform2f(uniforms.imagePx, columns * cellPx, rows * cellPx);
+      gl.viewport(0, 0, columns, rows);
+    } else {
+      gl.uniform1i(uniforms.bands, bands);
+      gl.uniform1i(uniforms.margin, margin);
+      gl.uniform2i(uniforms.cutCells, columns + margin, Math.ceil(rows / STRIP_CELLS));
     }
   }
 
@@ -816,6 +931,11 @@ export class ScatterWebglPoints {
   /** Texture unit of the covered pixels for `WebglCoverage.beginPhase`. */
   get coverageUnit(): number {
     return COVERAGE_UNIT;
+  }
+
+  /** Texture unit of the table for `WebglMarkCuts`. */
+  get cutsUnit(): number {
+    return CUTS_UNIT;
   }
 
   /** What the colors of the rows are multiplied with. */
@@ -841,8 +961,8 @@ export class ScatterWebglPoints {
     this.deleteStyles();
     this.painter?.dispose();
     for (const { texture } of this.masks) gl.deleteTexture(texture);
-    gl.deleteProgram(this.points.program);
-    gl.deleteProgram(this.squares?.program ?? null);
+    for (const { program } of this.programs.values()) gl.deleteProgram(program);
+    for (const program of this.pending.values()) program.dispose();
   }
 
   /** Also binds the codes of the styles. */
@@ -887,21 +1007,40 @@ export class ScatterWebglPoints {
     if (this.forms === null || this.forms.lookup !== undefined) gl.vertexAttribI4ui(FORM, this.form, 0, 0, 0);
   }
 
-  private createProgram(hasSquares: boolean): Program {
+  /** Builds the programs for `cuts` beside the page. True once both are there. */
+  prepareCuts(): boolean {
+    const forms = (['BANDS', 'IMAGE'] as const).filter((form) => !this.programs.has(form)).map((form) => this.startProgram(form));
+    return forms.every((program) => program.isReady());
+  }
+
+  private startProgram(form: MarkForm): PendingWebglProgram {
+    let program = this.pending.get(form);
+    if (program === undefined) {
+      const head = `#version 300 es\n#define ${form}\n`;
+      this.pending.set(form, program = startWebglProgram(this.gl, head + VERTEX_SHADER, head + FRAGMENT_SHADER));
+    }
+    return program;
+  }
+
+  private getProgram(form: MarkForm): Program {
     const { gl } = this;
-    const head = `#version 300 es\n${hasSquares ? '#define SQUARES\n' : ''}`;
-    const program = createWebglProgram(gl, head + VERTEX_SHADER, head + FRAGMENT_SHADER);
+    const known = this.programs.get(form);
+    if (known !== undefined) return known;
+    const program = this.startProgram(form).finish();
+    this.pending.delete(form);
     gl.useProgram(program);
     for (const [name, unit] of [
       ['active', ACTIVE_UNIT], ['selected', SELECTED_UNIT], ['coveredLevels', COVERAGE_UNIT], ['colorCodes', COLOR_CODES_UNIT],
-      ['formCodes', FORM_CODES_UNIT],
+      ['cuts', CUTS_UNIT], ['formCodes', FORM_CODES_UNIT],
     ] as const) {
       gl.uniform1i(gl.getUniformLocation(program, `u_${name}`), unit);
     }
-    return {
+    const created = {
       program,
       uniforms: Object.fromEntries(UNIFORMS.map((name) => [name, gl.getUniformLocation(program, `u_${name}`)])) as Program['uniforms'],
     };
+    this.programs.set(form, created);
+    return created;
   }
 
   private createPlotColumn(yKey: string, origin: number | undefined): PlotColumn {
