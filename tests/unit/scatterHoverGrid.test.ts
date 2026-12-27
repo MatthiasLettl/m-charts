@@ -194,3 +194,45 @@ for (const [name, large, size] of cases) {
   assert.deepEqual([rows.length, rows[0]], [1, sourceIndex.indexOf(0)]);
   assert.deepEqual([...findHoverRows({ x }, y, box, 0, count).rows], [0]);
 }
+
+// Rows of a place that is far away do not keep the many rows at a closer one from being found as one.
+{
+  const [ring, count] = [36, 250_000];
+  const [x, y] = [new Float64Array(count).fill(0.5), new Float64Array(count).fill(0.5)];
+  for (let row = 0; row < ring; row += 1) {
+    x[row] = 0.5 + 0.05 * Math.cos(2 * Math.PI * row / ring);
+    y[row] = 0.5 + 0.05 * Math.sin(2 * Math.PI * row / ring);
+  }
+  const box = { x: { max: 0.6, min: 0.4 }, y: { max: 0.6, min: 0.4 } };
+  const first = findHoverRows({ x }, y, box, 0, count).rows;
+  assert.deepEqual([first.length, first[0]], [1, ring]);
+  // Also when the rows at both places are as close as each other, with one place after the other.
+  for (let row = ring; row < count; row += 1) x[row] = row % 2 === 0 ? 0.499 : 0.501;
+  const { rows } = findHoverRows({ x }, y, box, 0, count);
+  assert(rows.length < 1_000, `${rows.length} rows`);
+}
+
+// Other source rows change which of the rows at the same place is shown, also while there is no grid yet.
+{
+  const count = 2 ** 23 + 1;
+  const [x, y] = [new Float32Array(count).fill(9), new Float32Array(count).fill(9)];
+  x.fill(0.5, 0, 2);
+  y.fill(0.5, 0, 2);
+  // Not in order.
+  x[count - 1] = 0;
+  const viewport = { x: { max: 1, min: 0 }, yByPlot: { p: { max: 1, min: 0 } } };
+  const pointer = { maxDistanceCssPx: NEAR, pointerCssX: 440, pointerCssY: 270 };
+  const sourceIndex = Uint32Array.from({ length: count }, (_, row) => row);
+  const look = (order: Uint32Array) => lookupFastScatterNearestPoint({
+    ...pointer, columns: { ids: [], sourceIndex: order, x, y: { y } }, plotRects: [PLOT], spec: { plots: [PLOT], xLabel: 'x' }, viewport,
+  }).hit?.pointIndex;
+  const search = prepareScatterHover({ ids: [], sourceIndex, x, y: { y } }, 'y', getHoverBox(PLOT, viewport.x, viewport.yByPlot.p, pointer));
+  assert(search !== null);
+  await search;
+  assert.equal(look(sourceIndex), 0);
+  const swapped = sourceIndex.slice();
+  [swapped[0], swapped[1]] = [1, 0];
+  assert.equal(look(swapped), 1);
+}
+
+console.log('scatter hover grid tests passed');
