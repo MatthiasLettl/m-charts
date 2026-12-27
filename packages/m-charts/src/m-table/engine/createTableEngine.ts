@@ -1,6 +1,6 @@
-import { getRows, getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
+import { addRowMask, getRows, getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, countRowMask, createRowMask, equalRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
-import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import { hasPositionalRows, isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import {
   addEventListenerDisposable, brushEventNameForPhase, createEmitter, createLatestRafScheduler, createResizeLifecycle, DisposableStack, toDisposable, type Disposable,
@@ -998,10 +998,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       if (id !== undefined) sampleIds.push(id);
     }
     committedMask = kind === 'append' && committedMask !== null ? unite(committedMask, rows) : rows;
-    const event: TableSelectionEvent = {
+    const event: TableSelectionEvent = addRowMask({
       durationMs: performance.now() - startedAt, kind, plotId: TABLE_PLOT_ID, sampleIds, selectedCount: next.count,
       get sourceIndices() { return next.sourceIndices; }, tool, viewport,
-    };
+    }, () => next.mask);
     selectionInputs.set(event, { continues: ownSelections.has(instance), rows, get sourceIndices() { return own.sourceIndices; } });
     ownSelections.add(instance);
     emitSelection(event);
@@ -1406,10 +1406,14 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         ownSelections.delete(instance);
         committedMask = null;
       }
-      if (nextSelection instanceof RowList) {
+      // An application can also select rows by numbers of their own, or ones that a stream still brings.
+      if (nextSelection instanceof RowList && (isLinked || nextSelection.rowCount <= rowCount && hasPositionalRows(columns.sourceIndex))) {
         const mask = resizeRowMask(nextSelection.mask, rowCount);
         setSelection(createMaskedSelection(mask, nextSelection.count), nextSelection.count === 0 ? null : mask);
-      } else setSelection(createListedSelection(nextSelection), toMask(nextSelection));
+      } else {
+        const list = listRows(nextSelection);
+        setSelection(createListedSelection(list), toMask(list));
+      }
     } else if (before.rowCount !== rowCount || before.columns.sourceIndex !== columns.sourceIndex || (isRefilled && columns.sourceIndex !== undefined)) {
       // Without numbers of their own, rows that are gone can never come back.
       const { sourceIndices } = selection;

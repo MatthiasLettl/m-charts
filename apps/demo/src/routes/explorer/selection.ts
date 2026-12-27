@@ -1,4 +1,4 @@
-import { rowMaskToIndices, type ClientDataPredicate, type PlotLink, type RowMask } from '@matthiaslettl/m-charts';
+import { countRowMask, selectRowMask, type ClientDataPredicate, type PlotLink, type RowMask } from '@matthiaslettl/m-charts';
 import { drawsOnCpu } from '../../data/loadTable.ts';
 import type { FindRows } from './rowFinder.ts';
 
@@ -63,8 +63,10 @@ const MAX_SLOW_MS = 300;
 const MANY_ROWS = 500_000;
 /** What clearing leaves, and it also ends a running drag. */
 export const NOTHING: SelectionState = { areas: [], count: null, isReplacing: false };
-const NO_ROWS = new Uint32Array(0);
-type Mark = (rows: Uint32Array, getAll: () => Uint32Array) => void;
+/** What a chart gets for its update. */
+type MarkedRows = ReturnType<typeof selectRowMask>;
+const NO_ROWS: MarkedRows = { selectedSourceIndices: new Uint32Array(0) };
+type Mark = (rows: MarkedRows, getAll: () => MarkedRows) => void;
 
 /** Rows that pass one of the areas. Areas of charts with fewer rows also work here. */
 export function findAreas(areas: readonly Area[], findRows: FindRows, rowCount: number): RowMask {
@@ -89,13 +91,13 @@ export function createSelection({ findRows, link, rowCount }: {
   let selected: RowMask | null = null;
   /** What the charts mark: the selected rows, or the ones of a running drag. */
   let marked: RowMask | null = null;
-  let shown: { mask: RowMask; rows: Uint32Array } | null = null;
+  let shown: { count: number; mask: RowMask; rows: MarkedRows } | null = null;
   let frame = 0;
   let slowMs = 0;
   /** Marks the rows in the next charts. */
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const getAll = () => marked === null ? NO_ROWS : link.getRowMask() === null ? shown!.rows : rowMaskToIndices(marked);
+  const getAll = () => marked === null ? NO_ROWS : marked === shown!.mask ? shown!.rows : selectRowMask(marked, rowCount);
   const markAll = (inOneTask: boolean) => {
     clearTimeout(timer);
     const rows = shown?.rows ?? NO_ROWS;
@@ -105,7 +107,7 @@ export function createSelection({ findRows, link, rowCount }: {
         const mark = waiting.shift()!;
         if (!marks.has(mark)) continue;
         mark(rows, getAll);
-        if (!inOneTask && rows.length > MANY_ROWS) break;
+        if (!inOneTask && shown !== null && shown.count > MANY_ROWS) break;
       }
       if (waiting.length > 0) timer = setTimeout(markNext);
     };
@@ -114,9 +116,9 @@ export function createSelection({ findRows, link, rowCount }: {
   const set = (next: SelectionState, mask: RowMask | null | undefined, isPreview = false) => {
     if (mask !== undefined) {
       marked = mask;
-      shown = mask === null ? null : hideFiltered(mask, link.getRowMask());
+      shown = mask === null ? null : hideFiltered(mask, link.getRowMask(), rowCount);
       markAll(isPreview);
-      state = next === NOTHING ? next : { ...next, count: shown === null ? null : shown.rows.length };
+      state = next === NOTHING ? next : { ...next, count: shown === null ? null : shown.count };
     } else state = next;
     for (const listener of listeners) listener();
   };
@@ -195,9 +197,9 @@ function unite(a: RowMask, b: RowMask): RowMask {
   return a.map((word, index) => word | b[index]!);
 }
 
-function hideFiltered(mask: RowMask, visible: RowMask | null) {
+function hideFiltered(mask: RowMask, visible: RowMask | null, rowCount: number) {
   const both = visible === null ? mask : mask.map((word, index) => word & visible[index]!);
-  return { mask: both, rows: rowMaskToIndices(both) };
+  return { count: countRowMask(both), mask: both, rows: selectRowMask(both, rowCount) };
 }
 
 const isInRange = ({ isOpen = false, key, max, min }: Side): ClientDataPredicate => (isOpen

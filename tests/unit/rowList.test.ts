@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import {
-  defineRows, extendWithRows, getRows, getRowsCount, hasSameRows, RowList,
+  addRowMask, defineRows, extendWithRows, getRows, getRowsCount, getSelectedRowMask, hasSameRows, RowList, selectRowMask,
 } from '../../packages/m-charts/src/client-data-view/core/rowList.ts';
 import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { createSelectionBits, getKnownBits, SelectedRows } from '../../packages/m-charts/src/m-scatter/core/selectionBits.ts';
@@ -49,5 +49,32 @@ for (const { capacity, ids, pointCount } of [
   if (known !== null) assert.deepEqual(known, expected);
   if (capacity === pointCount) assert.deepEqual(runNow(new SelectedRows().find(rows, columns)), expected);
 }
+
+// A mask as an option is the list of its rows for everyone who reads it, no matter what happens to the mask.
+const mask = createRowMask(list, rowCount);
+const option = selectRowMask(mask, rowCount);
+mask.fill(0);
+assert.deepEqual({ ...option }, { selectedSourceIndices: list });
+assert.equal(option.selectedSourceIndices, option.selectedSourceIndices);
+assert.ok(getRows(option, 'selectedSourceIndices') instanceof RowList);
+for (const [words, count] of [[1, rowCount], [94, 2999]] as const) assert.throws(() => selectRowMask(new Uint32Array(words).fill(0xffff_ffff), count), TypeError);
+
+// The rows of an event come from where the plot has them.
+const expected = createRowMask(list, rowCount);
+let lists = 0;
+const event = { get sourceIndices() { lists += 1; return list; } };
+assert.deepEqual(getSelectedRowMask(event, rowCount), expected);
+assert.equal(lists, 1);
+addRowMask(event, () => expected.subarray(0, (list.at(-1)! >>> 5) + 1));
+const own = getSelectedRowMask(event, rowCount);
+assert.deepEqual(own, expected);
+own.fill(0);
+assert.deepEqual(getSelectedRowMask(event, rowCount), expected);
+assert.deepEqual(getSelectedRowMask(defineRows({}, 'sourceIndices', rows), rowCount), expected);
+assert.equal(lists, 1);
+assert.throws(() => getSelectedRowMask(event, 100), TypeError);
+assert.throws(() => getSelectedRowMask({ sourceIndices: list }, 100), TypeError);
+addRowMask(event, () => null);
+assert.deepEqual(getSelectedRowMask(event, rowCount), expected);
 
 console.log('row list tests passed');

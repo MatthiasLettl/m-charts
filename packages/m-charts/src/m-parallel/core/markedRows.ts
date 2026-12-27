@@ -1,5 +1,6 @@
 import { getRowMaskCount, rowMaskLength, setRowMaskCount, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import { listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelBrushIntervals } from './buffers.js';
 
@@ -23,6 +24,11 @@ export class MarkedRows {
 
   static list(rows: Uint32Array): MarkedRows {
     return new MarkedRows(rows.length, () => rows);
+  }
+
+  /** The rows of an option, which can also be hidden ones. */
+  static given(rows: Rows, rowCount: number): MarkedRows {
+    return rows instanceof RowList && rows.rowCount === rowCount ? new MarkedRows(rows.count, rows.read, rows.mask) : MarkedRows.list(listRows(rows));
   }
 
   /** The rows of a linked selection that the plot shows at the moment. */

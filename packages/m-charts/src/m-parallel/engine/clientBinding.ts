@@ -2,6 +2,7 @@ import type { ParallelBuffers } from '../core/buffers.js';
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { evaluateParallelClientView, hasMovedAxes, type ParallelClientViewBinding } from '../core/clientView.js';
 import { MarkedRows } from '../core/markedRows.js';
+import { extendWithRows, getRows } from '../../client-data-view/core/rowList.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { getParallelInternals, getParallelStreamTarget } from './createParallelEngine.js';
 import { registerParallelLink } from './linkAdapter.js';
@@ -52,20 +53,23 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
         evaluation = evaluate();
         const snapshot = plot.commands.getStateSnapshot();
         repeatsBrushes = true;
-        const { selectedSourceIndices } = mutable;
-        const selected = selectedSourceIndices ? MarkedRows.list(selectedSourceIndices)
+        const given = getRows(mutable, 'selectedSourceIndices');
+        const selected = given ? MarkedRows.given(given, buffers.recordCount)
           : highlight === null ? getSelectedRows() : MarkedRows.linked(highlight, evaluation.activeMask, buffers.recordCount);
-        try { update({
+        try { update(extendWithRows({
           ...(previewsBrushes ? {} : { brushIntervals: snapshot.brush.brushIntervals }),
           axisViewports: snapshot.axisViewports,
           inspection: null,
-          ...mutable, buffers: evaluation.buffers,
-        }, selected); } finally { repeatsBrushes = false; }
+        }, extendWithRows(mutable, { buffers: evaluation.buffers })), selected); } finally { repeatsBrushes = false; }
         const next = evaluation.buffers.rawValuesByAxis;
         // The brushes stay on the axes, so other values mean other rows.
         if (buffers.axisOrder.some((axis) => rawValuesByAxis[axis] !== next[axis])) link.selectBrushesAgain();
       };
-      plot.update = ({ buffers: next = given, ...mutable }) => {
+      plot.update = (options) => {
+        const { buffers: next = given } = options;
+        // A copy would list the rows of a mask.
+        const mutable = extendWithRows({}, options);
+        delete mutable.buffers;
         const isMoved = next !== given;
         if (isMoved) {
           if (!hasMovedAxes(next, buffers)) {
@@ -77,10 +81,11 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
         }
         if (isMoved || (mutable.theme !== undefined && mutable.theme !== theme)) {
           theme = mutable.theme ?? theme;
-          const { brushIntervals, ...others } = mutable;
+          const { brushIntervals } = mutable;
+          delete mutable.brushIntervals;
           // New brushes are a commit of their own, also next to a new theme or order.
           if (brushIntervals !== undefined) update({ brushIntervals });
-          apply(others);
+          apply(mutable);
         } else update(mutable);
       };
       plot.use(() => clientView.view.on('change', () => apply()));

@@ -1,4 +1,4 @@
-import { countRowMask, rowMaskToIndices, type RowMask } from './rowMask.js';
+import { assertRowCount, assertRowMask, countRowMask, createRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from './rowMask.js';
 
 /** The rows of a mask that no longer changes. The list of them is only written when something reads it. */
 export class RowList {
@@ -75,4 +75,34 @@ export function hasSameRows(left: Rows | undefined, right: Rows | undefined): bo
   // Equal numbers of rows leave none for the rest of a longer mask.
   for (let index = Math.min(one.length, other.length) - 1; index >= 0; index -= 1) if (one[index] !== other[index]) return false;
   return true;
+}
+
+const masksByGetter = new WeakMap<() => unknown, () => RowMask | null | undefined>();
+
+/** Tells `getSelectedRowMask` where the rows are that `sourceIndices` of this event lists. */
+export function addRowMask<T extends { readonly sourceIndices: Uint32Array }>(event: T, find: () => RowMask | null | undefined): T {
+  masksByGetter.set(Object.getOwnPropertyDescriptor(event, 'sourceIndices')!.get!, find);
+  return event;
+}
+
+/**
+ * The rows of a mask as an option, for `plot.update(selectRowMask(mask, rowCount))`. A plot marks millions of rows faster this
+ * way, because nobody has to list them. The mask can change afterwards, and one result works for several plots.
+ */
+export function selectRowMask(mask: RowMask, rowCount: number): { readonly selectedSourceIndices: Uint32Array } {
+  assertRowCount(rowCount);
+  assertRowMask(mask, rowCount);
+  return defineRows({}, 'selectedSourceIndices', new RowList(mask.slice(), rowCount));
+}
+
+/** The rows of a selection event as a mask of their own. Unlike a look at `sourceIndices`, this lists no rows that the plot has as a mask. */
+export function getSelectedRowMask(event: { readonly sourceIndices: Uint32Array }, rowCount: number): RowMask {
+  assertRowCount(rowCount);
+  const get = Object.getOwnPropertyDescriptor(event, 'sourceIndices')?.get;
+  const known = get && (listsByGetter.get(get)?.mask ?? masksByGetter.get(get)?.());
+  if (!known || known.length > rowMaskLength(rowCount)) return createRowMask(event.sourceIndices, rowCount);
+  const mask = new Uint32Array(rowMaskLength(rowCount));
+  mask.set(known);
+  assertRowMask(mask, rowCount);
+  return mask;
 }

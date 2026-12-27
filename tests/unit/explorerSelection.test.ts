@@ -20,7 +20,7 @@ function create(rowCount: number, visible: RowMask | null = null) {
   const link = { getRowMask: () => visible, on: () => () => {} } as unknown as PlotLink;
   const selection = createSelection({ findRows: createRowFinder([column], rowCount), link, rowCount });
   const marks: number[] = [];
-  selection.show((rows) => { marks.push(rows.length); });
+  selection.show((rows) => { marks.push(rows.selectedSourceIndices.length); });
   return { marks, selection };
 }
 
@@ -60,8 +60,8 @@ function create(rowCount: number, visible: RowMask | null = null) {
   const { marks, selection } = create(700_000);
   const others: string[] = [];
   const end = () => new Promise((resolve) => { setTimeout(resolve, 30); });
-  const removeSecond = selection.show((rows) => { others.push(`second ${rows.length}`); });
-  selection.show((rows) => { others.push(`third ${rows.length}`); });
+  const removeSecond = selection.show((rows) => { others.push(`second ${rows.selectedSourceIndices.length}`); });
+  selection.show((rows) => { others.push(`third ${rows.selectedSourceIndices.length}`); });
   selection.commit(area(599_999), 'replace');
   assert.deepEqual([marks, others, selection.get().count], [[600_000], [], 600_000]);
   await end();
@@ -94,7 +94,7 @@ function create(rowCount: number, visible: RowMask | null = null) {
   // A filter hides selected rows from the charts. The table gets all of them, so that a click on one row keeps the others.
   const { selection } = create(100, createRowMask([1, 2], 100));
   const shown: number[][] = [];
-  selection.show((rows, getAll) => { shown.push([...rows], [...getAll()]); });
+  selection.show((rows, getAll) => { shown.push([...rows.selectedSourceIndices], [...getAll().selectedSourceIndices]); });
   selection.commit(area(3), 'replace');
   assert.deepEqual(shown, [[1, 2], [0, 1, 2, 3]]);
 }
