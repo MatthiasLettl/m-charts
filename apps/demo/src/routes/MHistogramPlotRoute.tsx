@@ -13,6 +13,7 @@ import {
   formatHistogramAxisValue,
   formatHistogramBinRange,
   type AggregationBackend,
+  type ClientDataField,
   type HistogramAggregationDiagnostics,
   type HistogramAggregationSet,
   type HistogramBarDemoPayload,
@@ -40,7 +41,7 @@ import {
 } from '@matthiaslettl/m-charts';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
-import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView';
+import { type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView';
 import { ClientViewControls } from '../components/ClientViewControls';
 import {
   useCallback,
@@ -63,12 +64,15 @@ import {
   type ScatterFastSchemaUrls,
 } from '../data/fastPlotTableSources.ts';
 import { loadSecondaryRows, PRIMARY_TABLE } from '../data/benchmarkTables.ts';
-import { loadHistogramData, openHistogramStream } from '../data/histogramData.ts';
+import { getLargeViewOptions } from '../data/largeRows.ts';
+import { loadHistogramData, loadLargeHistogramData, openHistogramStream } from '../data/histogramData.ts';
 import {
   isInteractionAxis,
   type InteractionAxis,
 } from '../state/viewSearchParams.ts';
 import { LANGUAGE_PARAM_NAME } from '../intl/language.ts';
+import { FormulaPanel } from '../components/FormulaPanel.tsx';
+import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { createHistogramRendererTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -78,8 +82,9 @@ import {
 } from './DemoRouteChrome.tsx';
 import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
+import { LargeFilters } from '../components/LargeFilters.tsx';
 import { describeRouteVariant, parseStreamKind } from '../state/demoRouteMeta.ts';
-import { MAX_HISTOGRAM_STREAM_ROWS, parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
+import { isLargeSize, loadLargeRows, MAX_HISTOGRAM_STREAM_ROWS, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
 import { describeGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
@@ -162,12 +167,14 @@ type HistogramSelectionMode = 'select' | 'lasso';
 type HistogramViewportApplySource = 'engine' | 'external-url' | 'undo' | 'reset';
 
 type HistogramDatasetState =
-  | { status: 'loading' }
+  | { status: 'loading'; share?: number }
   | { message: string; status: 'error' }
   | {
       aggregation?: HistogramAggregationSet;
       clientFields?: DemoClientFields;
       columns?: HistogramColumns;
+      /** Fields of a table that is too large for `clientFields`. */
+      largeFields?: Readonly<Record<string, ClientDataField>>;
       loadMs: number;
       metadata: HistogramDatasetAdapterMetadata;
       recordExportAvailable: boolean;
@@ -299,10 +306,12 @@ export function MHistogramPlotRoute() {
   const histMode = useMemo(() => parseHistogramRouteMode(searchParams), [searchParams]);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
   const hasRowsParam = searchParams.has(ROWS_PARAM);
+  const largeSizes = useLargeSizes(histMode === 'histogram' && tableMode === 'single' && parseStreamKind(searchParams) === null && requestedRenderer !== 'webgl2');
   const webgpuPointCount = useMemo(
-    () => parseDemoRows(searchParams, parseStreamKind(searchParams) === null ? undefined : MAX_HISTOGRAM_STREAM_ROWS),
-    [searchParams],
+    () => parseDemoRows(searchParams, parseStreamKind(searchParams) === null ? undefined : MAX_HISTOGRAM_STREAM_ROWS, largeSizes),
+    [largeSizes, searchParams],
   );
+  const isLarge = isLargeSize(webgpuPointCount);
   const webgpuAggregationBackend = useMemo(
     () => parseAggregationBackend(searchParams),
     [searchParams],
@@ -613,6 +622,7 @@ export function MHistogramPlotRoute() {
   );
 
   const handleMetrics = useCallback((event: HistogramMetricsEvent) => {
+    noteDrawing(event);
     setMetrics(event);
     metricsHistoryRef.current = [...metricsHistoryRef.current.slice(-63), event];
   }, []);
@@ -637,6 +647,8 @@ export function MHistogramPlotRoute() {
         const isMulti = tableMode === 'multi';
         const loaded = histMode === 'bar'
           ? await loadHistogramBarDataset(startedAt)
+          : isLarge
+            ? await loadLargeHistogramDataset(startedAt, webgpuPointCount, signal, (share) => { if (isActive) setDatasetState({ share, status: 'loading' }); })
           : webgpuStreamingKind === null && !hasRowsParam && isMulti && mixedTableFixtureUrl !== null
             ? await loadHistogramMixedTableDataset(startedAt, mixedTableFixtureUrl, signal)
             : webgpuStreamingKind === null && !hasRowsParam && !isMulti && schemaFixtureDataUrl !== null && schemaFixtureUrl !== null
@@ -668,10 +680,13 @@ export function MHistogramPlotRoute() {
     return () => {
       isActive = false;
       abortController.abort();
+      // Large rows and the ones after them do not fit into the memory together.
+      if (isLarge) setDatasetState({ status: 'loading' });
     };
   }, [
     clearPendingBinSizeState,
     histMode,
+    isLarge,
     mixedTableFixtureUrl,
     recordLastBinSizeCycle,
     hasRowsParam,
@@ -683,10 +698,12 @@ export function MHistogramPlotRoute() {
   ]);
 
   const clientViewBinding = useMemo<HistogramClientViewBinding | undefined>(() => {
-    if (datasetState.status !== 'loaded' || datasetState.streamingSource !== undefined || histMode !== 'histogram' || datasetState.columns === undefined || datasetState.clientFields === undefined) return undefined;
-    const { clientFields: fields, columns } = datasetState;
+    if (datasetState.status !== 'loaded' || datasetState.streamingSource !== undefined || histMode !== 'histogram' || datasetState.columns === undefined) return undefined;
+    const { clientFields: fields, columns, largeFields } = datasetState;
+    if (largeFields !== undefined) return { view: createHistogramClientDataView({ columns, ...getLargeViewOptions('histogram', largeFields) }) };
+    if (fields === undefined) return undefined;
     return { view: createHistogramClientDataView({ columns, datasetKey: 'histogram-webgpu-demo',
-      asyncEvaluator: createDemoAsyncEvaluator(), fields }) };
+      fields }) };
   }, [datasetState, histMode]);
   useDisposeClientView(clientViewBinding?.view);
   const binSizes = useMemo(() => {
@@ -1865,6 +1882,7 @@ export function MHistogramPlotRoute() {
         gpu={resolvedRenderer === null ? null : plotDiagnostics}
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={resolvedRenderer}
+        rows={datasetState.status === 'loaded' ? datasetState.metadata.recordCount : null}
         title="m-histogram"
         variant={t(describeRouteVariant({
           barMode: histMode === 'bar',
@@ -1933,10 +1951,12 @@ export function MHistogramPlotRoute() {
                 />
               ) : null}
               {datasetState.status === 'loading' ? (
-                <div className="histogram-fast-render-status">{t('Loading histogram data')}</div>
+                <div className="histogram-fast-render-status">
+                  {t('Loading histogram data')}{datasetState.share === undefined ? null : ` ${t.number(datasetState.share, { maximumFractionDigits: 0, style: 'percent' })}`}
+                </div>
               ) : null}
               {datasetState.status === 'error' ? (
-                <div className="histogram-fast-render-error">{t.known(datasetState.message)}</div>
+                <div className="histogram-fast-render-error" role="alert">{t.known(datasetState.message)}</div>
               ) : null}
               {rendererState.status === 'error' ? (
                 <div className="histogram-fast-render-error">
@@ -1952,6 +1972,7 @@ export function MHistogramPlotRoute() {
               <div className="scatter-webgpu-dataset-controls">
                 <DatasetControls
                   chart="histogram"
+                  largeSizes={largeSizes}
                   pointCount={webgpuPointCount}
                   renderer={resolvedRenderer ?? (requestedRenderer === 'webgl2' ? 'webgl2' : 'webgpu')}
                   streamKind={webgpuStreamingKind}
@@ -1964,7 +1985,9 @@ export function MHistogramPlotRoute() {
                   <summary>{t('Dataset details')}</summary>
                   <div className="control-disclosure-body">
                     <p className="compact-note">
-                      {webgpuStreamingKind === 'function'
+                      {isLarge
+                        ? t('Compact columns: four bytes for the value and one for the phase, which also tells the color.')
+                        : webgpuStreamingKind === 'function'
                         ? t('The browser passes response.body to the incremental JSON-record decoder, maps each batch to histogram columns, and never materializes the complete HTTP payload first.')
                         : webgpuStreamingKind !== null
                         ? t('Streaming uses the same renderer, axes, aggregation, and interactions. Batches come from the shared browser-local dataset; the seeded worker is used only when no stored copy exists.')
@@ -2105,6 +2128,12 @@ export function MHistogramPlotRoute() {
                 </div>
               </dl>
             </section>
+            {clientViewBinding && datasetState.status === 'loaded' && (
+              <>
+                {datasetState.largeFields === undefined ? null : <LargeFilters chart="histogram" view={clientViewBinding.view} />}
+                <FormulaPanel chart="histogram" rows={datasetState.metadata.recordCount} view={clientViewBinding.view} />
+              </>
+            )}
             <section className="control-section">
               <h2>{t('Viewport')}</h2>
               <div className="route-viewport-controls">
@@ -2179,22 +2208,26 @@ export function MHistogramPlotRoute() {
                   </dd>
                 </div>
               </dl>
-              <button
-                className="secondary-link"
-                disabled={selection === null || selection.selectedSourceCount === 0}
-                onClick={handleCopySelectedIds}
-                type="button"
-              >
-                {t('Copy selected IDs')}
-              </button>
-              <button
-                className="secondary-link"
-                disabled={selection === null || selection.selectedSourceCount === 0}
-                onClick={handleDownloadSelectedRecords}
-                type="button"
-              >
-                {t('Download selected records')}
-              </button>
+              {isLarge ? null : (
+                <>
+                  <button
+                    className="secondary-link"
+                    disabled={selection === null || selection.selectedSourceCount === 0}
+                    onClick={handleCopySelectedIds}
+                    type="button"
+                  >
+                    {t('Copy selected IDs')}
+                  </button>
+                  <button
+                    className="secondary-link"
+                    disabled={selection === null || selection.selectedSourceCount === 0}
+                    onClick={handleDownloadSelectedRecords}
+                    type="button"
+                  >
+                    {t('Download selected records')}
+                  </button>
+                </>
+              )}
               <button
                 className="secondary-link"
                 disabled={selection === null}
@@ -2207,7 +2240,7 @@ export function MHistogramPlotRoute() {
                 : 'copied' in exportStatus ? t('Copied {$count :number} selected IDs.', { count: exportStatus.copied })
                   : t('Downloaded {$count :number} selected records.', { count: exportStatus.downloaded })}</p>
             </section>
-            {clientViewBinding && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? []}
+            {clientViewBinding && !isLarge && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? []}
               selectedCount={selection?.selectedSourceCount ?? 0}
               resolveSelectedSourceIndices={() => {
                 const plot = plotRef.current;
@@ -2548,6 +2581,13 @@ async function loadGeneratedHistogramDataset(
     loadHistogramData(rows, secondary, signal), loadDemoClientFields(rows + secondary.length, signal),
   ]);
   return { ...data, clientFields, loadMs: performance.now() - startedAt, recordExportAvailable: true, sourceFormat: 'generated', status: 'loaded' };
+}
+
+async function loadLargeHistogramDataset(
+  startedAt: number, rows: number, signal: AbortSignal, onProgress: (share: number) => void,
+): Promise<Extract<HistogramDatasetState, { status: 'loaded' }>> {
+  const data = await loadLargeRows(rows, [2, 1], () => loadLargeHistogramData(rows, signal, onProgress));
+  return { ...data, loadMs: performance.now() - startedAt, recordExportAvailable: false, sourceFormat: 'generated', status: 'loaded' };
 }
 
 async function loadHistogramSingleTableDataset(

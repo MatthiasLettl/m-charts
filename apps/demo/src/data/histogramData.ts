@@ -1,4 +1,5 @@
 import type {
+  ClientDataField,
   HistogramColumns,
   HistogramDatasetAdapterMetadata,
   HistogramParameterSpec,
@@ -6,11 +7,12 @@ import type {
   HistogramWebgpuStreamSource,
 } from '@matthiaslettl/m-charts';
 
-import { SIGNAL_RANGE } from './benchmarkRows.ts';
+import { SIGNAL_COUNTS, SIGNAL_RANGE } from './benchmarkRows.ts';
 import { type BenchmarkBatch, type BenchmarkStreamOptions, openBenchmarkStream } from './benchmarkStream.ts';
 import {
   type BenchmarkTables, describeTables, getRange, loadBenchmarkTables, nameRows, PRIMARY_TABLE, SECONDARY_TABLE,
 } from './benchmarkTables.ts';
+import { loadLargeColumns, LOOKS } from './largeRows.ts';
 import type { MixedTableRecord } from './mixedTableFixtures.ts';
 
 const COLUMNS = ['phase', 'accepted', 'signalValue', 'barColor'] as const;
@@ -72,6 +74,30 @@ export async function loadHistogramData(rows: number, secondary: readonly MixedT
   const values = await loadBenchmarkTables({ columns: getColumns(secondary), rows, secondary, signal });
   const spec = getHistogramSpec(secondary);
   return { columns: toHistogramColumns(values, spec, nameRows(rows, secondary)), metadata: describe(rows, secondary), spec };
+}
+
+/** Two charts. The time is only there for formulas. */
+export async function loadLargeHistogramData(
+  rows: number, signal: AbortSignal, onProgress: (share: number) => void,
+): Promise<HistogramData & { readonly largeFields: Readonly<Record<string, ClientDataField>> }> {
+  const { coarseTime, look, signalValue } = await loadLargeColumns(rows, signal, onProgress);
+  const parameters: HistogramParameterSpec[] = [
+    {
+      categories: LOOKS.map((label, order) => ({ encoded: order, label, order, value: String(order) })),
+      domain: { max: LOOKS.length - 0.5, min: -0.5 },
+      key: 'look',
+      kind: 'categorical',
+      label: 'Process phase',
+      sourceTables: [PRIMARY_TABLE],
+    },
+    { domain: SIGNAL_COUNTS, key: 'signalValue', kind: 'numeric', label: 'Raw signal', sourceTables: [PRIMARY_TABLE], unit: 'counts' },
+  ];
+  return {
+    columns: { ...nameRows(rows, []), parameters, valuesByParameter: { look, signalValue } },
+    largeFields: { coarseTime: { kind: 'numeric', values: coarseTime }, look: { kind: 'numeric', values: look } },
+    metadata: describe(rows, []),
+    spec: { mode: 'histogram', parameters, subplots: parameters.map(({ key, label }) => ({ id: key, label, parameterKey: key })) },
+  };
 }
 
 export async function openHistogramStream(options: BenchmarkStreamOptions): Promise<HistogramData & { readonly source: HistogramWebgpuStreamSource }> {

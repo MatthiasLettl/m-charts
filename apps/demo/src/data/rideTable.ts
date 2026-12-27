@@ -1,7 +1,11 @@
 import { type COLUMN_TYPES, type ColumnType, createNormal, createRandomFrom, type RowMaker, splitRows } from './rowMaker.ts';
 
 /** Made-up taxi rides for the table, in the order in which they started. The same rows always have the same values. */
-export interface RideRequest { readonly rows: number }
+export interface RideRequest {
+  readonly rows: number;
+  /** All columns without it. */
+  readonly columns?: readonly (keyof RideRows)[];
+}
 
 const RIDE_COLUMN_TYPES = {
   distance: 'f32',
@@ -14,7 +18,11 @@ const RIDE_COLUMN_TYPES = {
   tip: 'f32',
   zone: 'u8',
 } as const satisfies Record<string, ColumnType>;
-export type RideRows = { readonly [Key in keyof typeof RIDE_COLUMN_TYPES]: InstanceType<(typeof COLUMN_TYPES)[(typeof RIDE_COLUMN_TYPES)[Key]]> };
+type AllRideRows = { readonly [Key in keyof typeof RIDE_COLUMN_TYPES]: InstanceType<(typeof COLUMN_TYPES)[(typeof RIDE_COLUMN_TYPES)[Key]]> };
+type LargeColumn = 'distance' | 'driver' | 'fare' | 'pickup' | 'zone';
+/** Large tables have only some of the columns. */
+export type RideRows = Partial<Omit<AllRideRows, LargeColumn>> & Pick<AllRideRows, LargeColumn>;
+export const LARGE_RIDE_COLUMNS = ['pickup', 'driver', 'zone', 'distance', 'fare'] as const satisfies readonly LargeColumn[];
 
 export const RIDES_START_MS = Date.UTC(2026, 0, 1);
 export const RIDE_ZONES = ['City', 'Suburbs', 'Airport'] as const;
@@ -38,7 +46,7 @@ const round = (value: number) => Math.round(value * 100) / 100;
 /** The rows fill one month, whatever their number. */
 export const rideRowMaker: RowMaker<RideRequest, RideRows> = {
   countRows: ({ rows }) => rows,
-  getColumns: () => RIDE_COLUMN_TYPES,
+  getColumns: ({ columns }) => (columns === undefined ? RIDE_COLUMN_TYPES : Object.fromEntries(columns.map((key) => [key, RIDE_COLUMN_TYPES[key]])) as typeof RIDE_COLUMN_TYPES),
   kind: 'rides',
   start({ rows }) {
     const starts = splitRows(rows);
@@ -49,7 +57,7 @@ export const rideRowMaker: RowMaker<RideRequest, RideRows> = {
         const random = createRandomFrom(SEED, first * NUMBERS_PER_RIDE);
         const normal = createNormal(random);
         let hour = 0;
-        for (let row = 0; row < batch.ride.length; row += 1) {
+        for (let row = 0; row < batch.pickup.length; row += 1) {
           const at = (first + row + random()) / rows * DAYS;
           const day = Math.floor(at);
           const share = at - day;
@@ -64,15 +72,16 @@ export const rideRowMaker: RowMaker<RideRequest, RideRows> = {
           const isNight = hour < 5 || hour >= 22;
           // Airport rides have a fixed price for most drivers.
           const fare = zone === 2 && random() < 0.7 ? 59 : (3.9 + distance * 2.1 + duration * 0.35) * (isNight ? 1.25 : 1);
-          batch.ride[row] = first + row + 1;
+          if (batch.ride !== undefined) batch.ride[row] = first + row + 1;
           batch.pickup[row] = (day * 24 + hour + (share - STARTED[hour]!) / (STARTED[hour + 1]! - STARTED[hour]!)) * 3600;
           batch.driver[row] = Math.floor(random() * RIDE_DRIVERS.length);
           batch.zone[row] = zone;
           batch.distance[row] = round(distance);
-          batch.duration[row] = round(duration);
+          if (batch.duration !== undefined) batch.duration[row] = round(duration);
           batch.fare[row] = round(fare);
           // About one of a hundred rides has no entry.
-          batch.tip[row] = random() < 0.01 ? Number.NaN : random() < 0.24 ? 0 : round(Math.max(0, fare * (0.12 + normal() * 0.045)));
+          const tip = random() < 0.01 ? Number.NaN : random() < 0.24 ? 0 : round(Math.max(0, fare * (0.12 + normal() * 0.045)));
+          if (batch.tip !== undefined) batch.tip[row] = tip;
         }
       },
     };

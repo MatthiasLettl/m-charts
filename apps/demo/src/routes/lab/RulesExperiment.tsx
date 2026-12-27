@@ -14,7 +14,7 @@ import { useDemoRenderer } from '../../state/demoRenderer.ts';
 import { checkRows } from '../../state/demoRows.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { DragShape } from './DragShape.tsx';
-import { isNewPicture } from './frameMeter.ts';
+import { isNewPicture } from '../../state/frameMeter.ts';
 import { LabChoice, LabSlider } from './LabControls.tsx';
 import { PlotHost } from './PlotHost.tsx';
 import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky, ZOOM } from './skyPlot.ts';

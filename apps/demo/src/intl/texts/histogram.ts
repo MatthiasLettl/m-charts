@@ -6,6 +6,8 @@ export const getHistogramTexts = createTexts({
   ...recordsGerman,
   ...workbenchGerman,
 
+  'Compact columns: four bytes for the value and one for the phase, which also tells the color.':
+    'Kompakte Spalten: vier Bytes für den Wert und eines für die Phase, das auch die Farbe bestimmt.',
   'Zoom by rectangle direction': 'Rechteck ziehen und in seine Richtung zoomen',
   'Force both-axis box zoom': 'Immer beide Achsen zoomen',
   'Select bins': 'Balken auswählen',
