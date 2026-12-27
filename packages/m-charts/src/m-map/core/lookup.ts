@@ -28,7 +28,7 @@ const MAX_SEEN = 2 ** 20;
 const BATCH_ROWS = 4096;
 const batchRows = new Uint32Array(BATCH_ROWS);
 const batchPlaces = new Float64Array(BATCH_ROWS * 2);
-const batchRadii = new Float32Array(BATCH_ROWS);
+const batchRadii = new Float64Array(BATCH_ROWS);
 const batchShapes = new Float32Array(BATCH_ROWS);
 
 export interface MapLookup {

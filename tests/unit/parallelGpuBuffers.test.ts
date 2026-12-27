@@ -8,6 +8,7 @@ import { boundParallelBuffers } from '../../packages/m-charts/src/m-parallel/cor
 import { GpuLineImages } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuLineImages.ts';
 import { GpuLinePipelines } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuLinePipelines.ts';
 import { ParallelGpuPages } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
+import { findUnusedConstants } from '../shaderConstants.ts';
 
 /** Buffers of a graphics card that only exist here, and that refuse what a real one refuses. */
 
@@ -209,32 +210,23 @@ const formulas = paint([
   assert.equal(live.size, 0);
 }
 
-// Safari makes no pipeline if a constant is set that the entry point does not use, not even through another function.
+// Every constant of a pipeline is used.
 {
-  const functions = (code: string) => new Map([...code.matchAll(/^fn (\w+)[^]*?^\}/gm)].map(([text, name]) => [name!, text]));
-  const reads = (code: Map<string, string>, name: string, constant: string, seen = new Set<string>()): boolean => {
-    seen.add(name);
-    const text = code.get(name)!;
-    return new RegExp(`\\b${constant}\\b`).test(text)
-      || [...text.matchAll(/(\w+)\(/g)].some(([, called]) => code.has(called!) && !seen.has(called!) && reads(code, called!, constant, seen));
-  };
   let checked = 0;
+  const unused: string[] = [];
   const check = async (descriptor: { compute?: GPUProgrammableStage; fragment?: GPUProgrammableStage; vertex?: GPUProgrammableStage }) => {
     for (const stage of [descriptor.compute, descriptor.fragment, descriptor.vertex]) {
-      for (const constant of Object.keys(stage?.constants ?? {})) {
-        const code = functions((stage!.module as unknown as GPUShaderModuleDescriptor).code);
-        assert.ok(reads(code, stage!.entryPoint!, constant), `${stage!.entryPoint} does not use ${constant}`);
-        checked++;
-      }
+      if (stage === undefined) continue;
+      const constants = Object.keys(stage.constants ?? {});
+      const { code } = stage.module as unknown as GPUShaderModuleDescriptor;
+      unused.push(...findUnusedConstants({ code, constants, entryPoint: stage.entryPoint! }));
+      checked += constants.length;
     }
     return stub;
   };
-  const failures: unknown[] = [];
-  const create = (descriptor: GPUComputePipelineDescriptor | GPURenderPipelineDescriptor) => check(descriptor).catch((error: unknown) => { failures.push(error); });
   new GpuLinePipelines({
-    createComputePipelineAsync: create, createRenderPipelineAsync: create, createShaderModule: (descriptor: unknown) => descriptor, features: new Set(['float32-blendable']),
+    createComputePipelineAsync: check, createRenderPipelineAsync: check, createShaderModule: (descriptor: unknown) => descriptor, features: new Set(['float32-blendable']),
   } as unknown as GPUDevice).prepare(true, true);
-  await new Promise((resolve) => { setTimeout(resolve); });
-  assert.deepEqual(failures.map(String), []);
+  assert.deepEqual(unused, []);
   assert.ok(checked > 20, `${checked} constants`);
 }

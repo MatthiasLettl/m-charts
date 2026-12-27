@@ -44,7 +44,7 @@ export class WebglRecords {
     const rowCount = Math.ceil(count / COLUMNS);
     if (this.texture === null || rowCount > this.rowCount) this.resize(Math.max(rowCount, this.rowCount * 2, 1));
     else gl.bindTexture(gl.TEXTURE_2D, this.texture);
-    const fullRows = Math.floor(count / COLUMNS);
+    const fullRows = Math.floor(values.length / (COLUMNS * 4));
     if (fullRows > 0) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, COLUMNS, fullRows, format, type, values, 0);
     const rest = count - fullRows * COLUMNS;
     if (rest > 0) {

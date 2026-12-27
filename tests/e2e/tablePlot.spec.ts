@@ -324,6 +324,8 @@ test('boxes, colors and elements of the application', async ({ page }) => {
   await expect(page.getByRole('button', { exact: true, name: 'i3' })).toBeVisible();
   const owner = page.locator('[role=row][aria-rowindex="5"]');
   await expect(owner).toContainText('Name 3');
+  // Rows for screen readers follow a little later.
+  await expect(owner).toHaveAttribute('aria-owns', /./);
   await expect(page.locator(`[id="${await owner.getAttribute('aria-owns')}"]`)).toHaveText('i3');
   // A finger on a button scrolls the table, and only a tap belongs to the button.
   await call(page, 'takeLog');

@@ -350,7 +350,9 @@ export class PointOrder {
     this.prepare();
     const flags = this.getFlags(mask);
     const from = Math.floor(first / BLOCK_ROWS);
-    const blocks = findBlocks(this.getBlocks(ends).subarray(from * 4), area, originX, originY).map((block) => block + from);
+    const all = this.getBlocks(ends);
+    // The same object has its groups of blocks already.
+    const blocks = from === 0 ? findBlocks(all, area, originX, originY) : findBlocks(all.subarray(from * 4), area, originX, originY).map((block) => block + from);
     let size = 0;
     for (let index = 0; index < blocks.length; index += 2) size += (blocks[index + 1]! - blocks[index]!) * BLOCK_ROWS;
     if (flags === null) return { blocks, count: size, size };
@@ -479,12 +481,10 @@ export class PointOrder {
 
   private* run(): Generator<undefined, void> {
     if (this.origin !== null && !this.isSorted) yield* this.copyPositions(this.origin);
-    if (this.hash !== null) {
-      const { x, y } = this.columns!;
-      for (let row = 0; row < x.length; row += STEP_ROWS) {
-        addToHash(this.hash, x, y, row);
-        if (row % HASH_ROWS === 0) yield;
-      }
+    // Rows that a stream adds meanwhile end this.
+    for (let row = 0; this.hash !== null && row < this.rowCount; row += STEP_ROWS) {
+      addToHash(this.hash, this.columns!.x, this.columns!.y, row);
+      if (row % HASH_ROWS === 0) yield;
     }
     do {
       // Rows that follow meanwhile are not part of it.

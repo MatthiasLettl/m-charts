@@ -358,7 +358,7 @@ function updateSubplot(
   const overview = last?.overview && isWider(last.overview, last) ? last.overview : last;
   // Older bars are no longer needed.
   if (overview !== null) overview.overview = null;
-  const getSample = same && isSameCount ? same.getSample : once(() => current.bins.sample(filter));
+  const getSample = same && isSameCount ? same.getSample : createSampler(current.bins, filter);
   const getEstimate = once(() => {
     if (!canWait || !current.bins.isLongCount(filter)) counting.read();
     if (counting.isDone) return null;
@@ -372,6 +372,9 @@ function updateSubplot(
   const draft = { before, counting, filter, getEstimate, getSample, overview, plan: current, rows };
   return Object.assign(createSubplotResult(draft, subplot, isAvailable, isSameCount ? undefined : counters), draft);
 }
+
+/** Not in the function above, where the sample would keep all results before this one. */
+const createSampler = (bins: BinRows, filter: SubplotFilter) => once(() => bins.sample(filter));
 
 /** A client view describes its parameters anew when rows are added. The key of a plan has the domain, and the texts of times follow from their numbers. */
 function isSameParameter(left: HistogramParameterSpec, right: HistogramParameterSpec): boolean {

@@ -14,7 +14,7 @@ import type {
   ParallelFastColumns,
   ParallelWebgpuPackedPage,
 } from '../../m-parallel/core/index.js';
-import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
+import { appendClientViewRows, createStreamedClientView } from '../../client-data-view/core/controller.js';
 import { GrowingFields, type ClientDataFields, type StreamClientView } from '../../client-data-view/core/growingFields.js';
 import { createUnmaskedBinding, StreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataView } from '../../client-data-view/index.js';
@@ -147,7 +147,7 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
       fields = new GrowingFields(values, { capacity: storage.capacity, chart: 'parallel', isExpected: dataSource.expectedCount !== undefined });
       fields.check(values, storage.count);
       fields.append(values);
-      binding = { fieldByAxis, view: createClientDataView({ dataset: { fields: readFields(buffers), rowCount: storage.count }, onListenerError, state }) };
+      binding = { fieldByAxis, view: createStreamedClientView({ dataset: { fields: readFields(buffers), rowCount: storage.count }, onListenerError, state }) };
     }
     report(false);
     const mounting = mount(hostElement, { ...plotOptions, ...(binding && { clientView: binding }), buffers });
@@ -224,8 +224,7 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
           return count;
         },
       });
-      throwIfAborted(abortController.signal);
-      await gate.finish();
+      await gate.finish(abortController.signal);
       await target.settle();
       if (dataSource.expectedCount !== undefined && storage.count !== dataSource.expectedCount) {
         throw new Error(

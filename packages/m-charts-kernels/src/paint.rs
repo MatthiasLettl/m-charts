@@ -114,8 +114,10 @@ pub unsafe fn ramp(
     let number = |position: v128| limit(mix(position, 0));
     let whole_number = |position: v128| limit(round(mix(position, 0)));
     let byte = |position: v128, part: usize| {
-        let rounded = f64x2_add(mix(position, part), f64x2_splat(0.5));
-        f64x2_floor(f64x2_pmax(zero, f64x2_pmin(f64x2_splat(255.0), rounded)))
+        f64x2_pmax(
+            zero,
+            f64x2_pmin(f64x2_splat(255.0), round(mix(position, part))),
+        )
     };
     let color = |position: v128| {
         let add = |sum: v128, part: usize| {
@@ -166,10 +168,7 @@ pub fn fade(out: &mut Painted, opacities: &Painted, known: Option<&Painted>, row
                 let whole = f64x2_pmin(most, f64x2_div(alpha, known));
                 v128_bitselect(whole, most, f64x2_gt(known, zero))
             });
-            whole(f64x2_floor(f64x2_add(
-                f64x2_mul(alpha, opacity),
-                f64x2_splat(0.5),
-            )))
+            whole(round(f64x2_mul(alpha, opacity)))
         };
         let low = mix(four * 2, f64x2_convert_low_u32x4(alphas));
         let high = mix(

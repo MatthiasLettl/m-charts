@@ -6,6 +6,8 @@ const MAX_WRITTEN_ROWS = 100_000;
 const WINDOW_ROWS = 1024;
 /** Enough at once for all cores. */
 const MEASURED_ROWS = 2 ** 20;
+/** Takes a few milliseconds. */
+const MAX_OPAQUE_ROWS = 2 ** 23;
 
 /** Ranges of all rows. A painting stays the same when only a filter changes. */
 const ranges = new WeakMap<RowPainting, { readonly length: number; readonly range: readonly [min: number, max: number] }>();
@@ -41,14 +43,22 @@ export class RowStyles {
     else for (let index = 0; index < rows.length; index += 1) out[index] = this.values![rows[index]!]!;
   }
 
-  readNumbers(rows: Uint32Array, out: Float32Array): void {
-    if (this.painter !== null) this.painter.paintRows(rows, new Uint32Array(out.buffer, out.byteOffset, out.length));
-    else for (let index = 0; index < rows.length; index += 1) out[index] = this.values![rows[index]!]!;
+  readNumbers(rows: Uint32Array, out: Float32Array | Float64Array): void {
+    if (this.painter !== null) {
+      const numbers = out instanceof Float32Array ? out : new Float32Array(out.length);
+      this.painter.paintRows(rows, new Uint32Array(numbers.buffer, numbers.byteOffset, numbers.length));
+      if (numbers !== out) out.set(numbers);
+    } else for (let index = 0; index < rows.length; index += 1) out[index] = this.values![rows[index]!]!;
   }
 
-  /** No number from the row `start` on is larger, though all of them can be smaller. */
-  getLargestNumber(start = 0): number {
-    return this.getPositiveRange(start)[1];
+  /** Whether every color from the row `start` on is opaque or missing. False when that takes a look at too many rows. */
+  hasOpaqueColors(start: number): boolean {
+    const { painting } = this;
+    if (painting === undefined) return this.values !== null && areOpaque(this.values, 0, start);
+    const { base, fade, isBaseRedFirst = false, paints } = painting;
+    return fade === undefined && (typeof base === 'number' ? areOpaque([base], 0) : areOpaque(base, isBaseRedFirst ? 24 : 0, start)) &&
+      paints.every((paint) => (paint.op === 'constant' ? areOpaque([paint.value], 0) : paint.op === 'codes' ? areOpaque(paint.palette, 0)
+        : paint.op !== 'cells' && 'colors' in paint.ramp.to && paint.ramp.to.colors.every((color) => (color & 255) === 255)));
   }
 
   /** Every number above zero from the row `start` on is within this range, which can be larger than needed. Its end is zero without any. */
@@ -100,6 +110,16 @@ export class RowStyles {
     }
     return row - this.first;
   }
+}
+
+/** Whether each of these colors is opaque or missing, with their alpha behind `shift` bits. False when there are too many to look at within a frame. */
+export function areOpaque(colors: ArrayLike<number>, shift: number, start = 0): boolean {
+  if (colors.length - start > MAX_OPAQUE_ROWS) return false;
+  for (let row = start; row < colors.length; row += 1) {
+    const alpha = colors[row]! >>> shift & 255;
+    if (alpha !== 0 && alpha !== 255) return false;
+  }
+  return true;
 }
 
 function toNumber(value: number): number {

@@ -18,6 +18,7 @@ const valuesByParameter: HistogramColumns['valuesByParameter'] = {
   bytes: create(Uint8Array, () => random() * 256),
   doubles: create(Float64Array, () => random() < 0.01 ? [NaN, Infinity, -Infinity, 1e300][Math.floor(random() * 4)]! : random() * 3 - 1),
   floats: create(Float32Array, () => random() < 0.01 ? NaN : Math.round(random() * 1000) / 1000),
+  halves: create(Float64Array, () => [0.2, 0.49999999999999994, 0.5, 0.7][Math.floor(random() * 4)]!),
   kind: kinds,
   value: create(Float32Array, () => Math.round(random() * 200) / 2),
 };
@@ -37,6 +38,7 @@ const rules: Record<string, readonly Omit<ClientStyleRule, 'id'>[]> = {
   ramp: [{ channels: ramp('floats', [0, 1], ['#440154', '#fde725']) }],
   rampDown: [{ channels: ramp('doubles', [1.3, -0.7], ['#00ff80ff', '#ff108000']) }],
   rampFree: [{ channels: ramp('doubles', [0.2, 0.7], ['#30a0b0', '#a030b1'], false) }],
+  rampOfHalves: [{ channels: ramp('halves', [0, 1], ['#000000', '#010101']) }],
   rampOfBytes: [{ channels: ramp('bytes', [10, 240], ['#000000', '#ffffff']) }],
   rampOfOnePoint: [{ channels: ramp('bytes', [10, 10], ['#102030', '#ffffff']) }],
   several: [
@@ -66,6 +68,10 @@ for (const [name, styles] of Object.entries(rules)) {
       const colors = new Set(expected.flat(2).flatMap(({ stack }) => stack.map((segment) => segment.color)));
       if (name === 'nothing' && color === undefined && opacity === undefined) assert.equal(colors.size, 0);
       if (name === 'ramp') assert.ok(colors.size > 200, String(colors.size));
+      if (name === 'rampOfHalves' && color === undefined && opacity === undefined) {
+        const black = expected[0]!.flatMap(({ stack }) => stack).filter((segment) => segment.color === 0xff).reduce((sum, { count }) => sum + count, 0);
+        assert.ok(Math.abs(black / expected[0]!.reduce((sum, { totalCount }) => sum + totalCount, 0) - 0.5) < 0.05, 'the largest number below a half does not round up');
+      }
     }
   }
 }

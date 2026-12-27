@@ -43,6 +43,8 @@ const MAX_PAUSE_MS = 200;
 const CHUNKS_PER_WORKER = 4;
 /** The same for a job that the page does not wait for. */
 const MAX_JOB_MS = 20_000;
+/** A computer that was asleep or very busy gets new workers after that. */
+const MAX_STARTS = 3;
 
 /** The counters of a job in shared memory. */
 const NEXT_GROUP = 0;
@@ -214,6 +216,8 @@ function* runJob(data, kernels) {
     if (!table && !tally) Atomics.add(control, ${DONE_GROUPS}, 1);
     yield;
   }
+  // Nothing keeps the columns until the next job.
+  kernels.load = undefined;
   if (Atomics.load(control, ${CANCELLED}) !== 0) return;
   if (tally && doneCount > 0) {
     tally.out.set(own.subarray(base + tally.start, base + tally.end));
@@ -366,8 +370,8 @@ interface Threads {
   output: SharedArrayBuffer | null;
   /** Memory for the counts of each thread that nobody reads any more. Browsers give shared memory back late, so the next job uses it again. */
   tallies: readonly Uint8Array[];
-  /** Tables that the workers count while the page goes on. */
-  readonly tables: Set<{ readonly colors: ColorMemory | undefined; finish(isDone: boolean): void }>;
+  /** What the workers do while the page goes on. It ends when one of them has died. */
+  readonly jobs: Set<{ readonly colors?: ColorMemory | undefined; stop(): void }>;
   /** The browser frees it once no table needs it any more. */
   colors?: WeakRef<ColorMemory>;
 }
@@ -380,6 +384,7 @@ interface ColorMemory {
 }
 
 let threads: Threads | null | undefined;
+let startCount = 0;
 
 /** How many jobs that the page waits for each worker has got. One that works in the background looks here between its blocks. */
 const inboxes = new WeakMap<Worker, Int32Array>();
@@ -457,8 +462,9 @@ export async function prepareThreads(
 function startThreads({ base, columns, first, found, mask, module, numbers, painted }: KernelModule): Threads | null {
   const count = Math.min(MAX_WORKERS, (globalThis.navigator?.hardwareConcurrency ?? 1) - 1);
   if (typeof Worker === 'undefined' || count < 1) return null;
+  startCount += 1;
   let settleAll!: () => void;
-  const started: Threads = { isSettled: false, output: null, ready: [], settled: new Promise((resolve) => { settleAll = resolve; }), tables: new Set(), tallies: [] };
+  const started: Threads = { isSettled: false, output: null, ready: [], settled: new Promise((resolve) => { settleAll = resolve; }), jobs: new Set(), tallies: [] };
   const url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
   let openCount = count;
   try {
@@ -480,7 +486,7 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
       worker.onerror = (event) => {
         event.preventDefault();
         if (!started.ready.includes(worker)) settle();
-        for (const table of [...started.tables]) table.finish(false);
+        for (const job of [...started.jobs]) job.stop();
       };
       const inbox = new Int32Array(new SharedArrayBuffer(4));
       inboxes.set(worker, inbox);
@@ -677,7 +683,7 @@ function takeMemory(memory: ColorMemory | undefined) {
 export function countOnThreads(kernels: KernelModule, stages: readonly TableStage[]): TableCount[] | null {
   if (threads == null || threads.ready.length === 0) return null;
   if (!stages.every(({ paint, tables }) => (paint === undefined || canShare(paint.program)) && tables.every(({ program }) => canShare(program)))) return null;
-  const { ready, tables } = threads;
+  const { jobs, ready } = threads;
   const copies = new Map<ArrayBufferView, Uint32Array>();
   const results = stages[0]!.tables.map(({ tableLength }) => ({ id: lastJob += 1, table: new Int32Array(new SharedArrayBuffer(tableLength * 4)) }));
   const messages = stages.map(({ paint, tables: tableJobs }) => ({
@@ -701,14 +707,14 @@ export function countOnThreads(kernels: KernelModule, stages: readonly TableStag
         if (!isDone) stopJob(stage.tables[index]!);
         if (openCount === 0 && stage.paint) stopJob(stage.paint);
       }
-      tables.delete(entry);
+      jobs.delete(job);
       awaited.delete(id);
       settle();
     };
-    const entry = { colors, finish };
-    tables.add(entry);
+    const job = { colors, stop: () => { finish(false); } };
+    jobs.add(job);
     awaited.set(id, () => { finish(true); });
-    return { cancel: () => { finish(false); }, settled, get state() { return state; }, table };
+    return { cancel: job.stop, settled, get state() { return state; }, table };
   });
   const turn = takeMemory(colors);
   ready.forEach((worker, first) => { worker.postMessage({ ...turn, first, stages: messages }); });
@@ -725,14 +731,14 @@ function stopJob({ control, groupCount }: { readonly control: Int32Array; readon
  * What they wrote so far is worth nothing then.
  */
 export function* runOnWorkers(step: { readonly phase: string } & Readonly<Record<string, unknown>>, chunkCount: number): RowWork<boolean> {
-  if (threads == null) return false;
-  const chunksAtOnce = threads.ready.length * CHUNKS_PER_WORKER;
+  const own = threads;
+  if (own == null || own.ready.length === 0) return false;
+  const chunksAtOnce = own.ready.length * CHUNKS_PER_WORKER;
   for (let chunk = 0; chunk < chunkCount; chunk += chunksAtOnce) {
-    if (threads == null || threads.ready.length === 0) return false;
     const end = Math.min(chunkCount, chunk + chunksAtOnce);
     const control = new Int32Array(new SharedArrayBuffer(8));
     control[NEXT_GROUP] = chunk;
-    for (const worker of threads.ready) sendJob(worker, { ...step, chunkCount: end, control });
+    for (const worker of own.ready) sendJob(worker, { ...step, chunkCount: end, control });
     let known = 0;
     let deadline = 0;
     let lastLook = -Infinity;
@@ -749,6 +755,8 @@ export function* runOnWorkers(step: { readonly phase: string } & Readonly<Record
       known = doneCount;
       lastLook = now;
       yield;
+      // Another job has found out that one of them died.
+      if (threads !== own) return false;
     }
   }
   return true;
@@ -795,8 +803,10 @@ export async function groupPartsOnOtherThreads(
     ...takeMemory(threads.colors?.deref()),
   };
   for (const worker of ready) worker.postMessage(message);
-  signal?.addEventListener('abort', () => { stopJob(message.splitting); }, { once: true });
-  return waitForAnswers(lastJob, message.grouping, signal);
+  const stop = () => { stopJob(message.splitting); };
+  signal?.addEventListener('abort', stop);
+  // The signal of a chart lives longer than its jobs, and the job has the memory of all rows.
+  try { return await waitForAnswers(lastJob, message.grouping, signal); } finally { signal?.removeEventListener('abort', stop); }
 }
 
 /** Merges the groups of some cells for each list, see `rowGroups.ts`. Null when the page has to do it. */
@@ -811,13 +821,15 @@ export async function mergeOnOtherThreads(
 }
 
 /** The groups that the workers have found when all parts of a job are done. Null when one of them has died, or after `signal`. */
-function waitForAnswers(job: number, started: Pick<StartedJob, 'control' | 'groupCount'>, signal?: AbortSignal): Promise<RowGroups[] | null> {
+function waitForAnswers(id: number, started: Pick<StartedJob, 'control' | 'groupCount'>, signal?: AbortSignal): Promise<RowGroups[] | null> {
   const found: RowGroups[] = [];
+  const { jobs } = threads!;
   let openCount = started.groupCount;
   return new Promise((resolve) => {
     const settle = (result: RowGroups[] | null) => {
       clearTimeout(timer);
-      awaited.delete(job);
+      jobs.delete(job);
+      awaited.delete(id);
       signal?.removeEventListener('abort', stop);
       resolve(result);
     };
@@ -825,11 +837,10 @@ function waitForAnswers(job: number, started: Pick<StartedJob, 'control' | 'grou
       stopJob(started);
       settle(null);
     };
-    const timer = setTimeout(() => {
-      stopThreads();
-      settle(null);
-    }, MAX_JOB_MS);
-    awaited.set(job, ({ doneCount, groups }) => {
+    const job = { stop };
+    const timer = setTimeout(stopThreads, MAX_JOB_MS);
+    jobs.add(job);
+    awaited.set(id, ({ doneCount, groups }) => {
       openCount -= doneCount;
       found.push(...groups);
       if (openCount === 0) settle(found);
@@ -840,9 +851,10 @@ function waitForAnswers(job: number, started: Pick<StartedJob, 'control' | 'grou
 }
 
 function stopThreads(): void {
-  for (const worker of threads?.ready ?? []) worker.terminate();
-  for (const table of [...threads?.tables ?? []]) table.finish(false);
-  threads = null;
+  const { jobs, ready } = threads!;
+  threads = startCount < MAX_STARTS ? undefined : null;
+  for (const worker of ready) worker.terminate();
+  for (const job of [...jobs]) job.stop();
 }
 
 /** The array itself, or a copy that workers can read. */

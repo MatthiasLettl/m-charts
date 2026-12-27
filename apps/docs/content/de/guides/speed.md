@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: 23b110c62c75
+source: ab92a8ea5fe8
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
@@ -29,6 +29,9 @@ Das ist der häufigste Grund für langsame Diagramme auf sonst guten Rechnern: E
 Maschinen und manche Firmenlaptops zeichnen mit dem Prozessor.
 
 ::code{name="software"}
+
+Auch dort funktionieren die Diagramme, bis etwa eine Million Zeilen. Während sich die Ansicht bewegt,
+verschieben Linien und Karten ihr letztes Bild, und das genaue folgt einen Moment später.
 
 In Chrome und Edge zeigt `chrome://gpu` dasselbe. Oft ist die Einstellung „Grafikbeschleunigung verwenden,
 falls verfügbar“ aus.

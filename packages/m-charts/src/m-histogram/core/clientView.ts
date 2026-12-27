@@ -92,10 +92,7 @@ export function evaluateHistogramClientView(
   const knownColors = previous?.result.sourceStyleMode === sourceStyleMode && previous.fallback === fallback ? colorsByEvaluation.get(previous.result) : undefined;
   const colors = isSameSource && knownColors && previous.result.styles === evaluation.styles ? knownColors
     : createColors(evaluation, sourceStyleMode === 'preserve', source, defaultColor, first && knownColors);
-  const columns: HistogramColumns = {
-    ...source, activeMask: evaluation.activeMask, parameters, valuesByParameter, colorFormat: colors.format,
-    get color() { return colors.getColors(); },
-  };
+  const columns = addColors({ ...source, activeMask: evaluation.activeMask, parameters, valuesByParameter }, colors);
   if (colors.rows !== undefined) registerHistogramColors(columns, colors.rows);
   registerHistogramProjection(columns);
   // Few rows get no number where a filter hides them, so that a kernel can add some of those before.
@@ -106,6 +103,11 @@ export function evaluateHistogramClientView(
   colorsByEvaluation.set(result, colors);
   caches.set(binding, { evaluation, fallback, mapping, projections, result, source });
   return result;
+}
+
+/** Not in the function above, where the getter would keep the result before this one. */
+function addColors(columns: HistogramColumns, colors: ViewColors): HistogramColumns {
+  return { ...columns, colorFormat: colors.format, get color() { return colors.getColors(); } };
 }
 
 /** Without the texts of all rows, which follow from their numbers. */

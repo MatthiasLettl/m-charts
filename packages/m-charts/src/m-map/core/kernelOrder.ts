@@ -1,8 +1,9 @@
+import { getNext } from '../../plot-engine/core/numberSteps.js';
 import { KERNEL_ROWS, type KernelNumbers } from '../../plot-engine/core/rowKernelProgram.js';
 import { createRowRunner, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { BLOCK_ROWS } from './buffers.js';
 import { arena, DIGIT, DIGIT_BITS, MAX_STEPS, movedAt, SORT_ROWS, projectBlock, RECORD_WORDS, openMapKernels, writeCurves, type PositionSource } from './mapKernels.js';
-import { latToRowUnits, lonToUnits } from './mercator.js';
+import { latToRowUnits, lonToUnits, WORLD_UNITS } from './mercator.js';
 import { getSampleSteps, type SampledOrder } from './spatialOrder.js';
 
 /** Records in parts, one after the other. */
@@ -11,14 +12,9 @@ interface Slice {
   readonly starts: Uint32Array;
 }
 
-/** The smallest and largest steps of all rows, and how many rows have a position. Stops often. */
-function* measureSource({ count, isEncoded, mask, x, y }: PositionSource): Generator<undefined, { readonly bounds: readonly [number, number, number, number]; readonly total: number }> {
-  const [longitudes, latitudes] = [x as KernelNumbers, y as KernelNumbers];
-  const own: RowKernel[] = mask ? [{ mask, op: 'mask' }] : [];
-  const valid: RowKernel = isEncoded ? own[0] ?? { op: 'all' } : {
-    args: [...own, { max: 540, min: -540, op: 'range', values: longitudes }, { max: 90, min: -90, op: 'range', values: latitudes }], op: 'and',
-  };
-  const runner = createRowRunner({ arg: { arg: valid, op: 'measure', values: longitudes }, op: 'measure', values: latitudes })!;
+/** The smallest and largest value of both columns in some rows, and how many of these there are. Stops often. */
+function* measureRows(rows: RowKernel, { count, x, y }: PositionSource): Generator<undefined, readonly [minX: number, maxX: number, minY: number, maxY: number, total: number]> {
+  const runner = createRowRunner({ arg: { arg: rows, op: 'measure', values: x as KernelNumbers }, op: 'measure', values: y as KernelNumbers })!;
   let [minX, maxX, minY, maxY, total] = [Infinity, -Infinity, Infinity, -Infinity, 0];
   for (let row = 0; row < count; row += SORT_ROWS * 4) {
     const { markedCount, ranges: [byX, byY] } = runner.run(row, Math.min(count, row + SORT_ROWS * 4));
@@ -27,16 +23,36 @@ function* measureSource({ count, isEncoded, mask, x, y }: PositionSource): Gener
     total += markedCount;
     yield;
   }
+  return [minX, maxX, minY, maxY, total];
+}
+
+/** The smallest and largest steps of all rows, and how many rows have a position. */
+function* measureSource(source: PositionSource): Generator<undefined, { readonly bounds: readonly [number, number, number, number]; readonly total: number }> {
+  const { isEncoded, mask } = source;
+  const [longitudes, latitudes] = [source.x as KernelNumbers, source.y as KernelNumbers];
+  const own: RowKernel[] = mask ? [{ mask, op: 'mask' }] : [];
+  const valid: RowKernel = isEncoded ? own[0] ?? { op: 'all' } : {
+    args: [...own, { max: 540, min: -540, op: 'range', values: longitudes }, { max: 90, min: -90, op: 'range', values: latitudes }], op: 'and',
+  };
+  const [minX, maxX, minY, maxY, total] = yield* measureRows(valid, source);
   if (total === 0) return { bounds: [0, 0, 0, 0], total };
   if (isEncoded) return { bounds: [minX, maxX, minY, maxY], total };
-  return {
-    bounds: [
-      // Longitudes beyond the antimeridian are on the other side of the world.
-      ...(minX < -180 || maxX >= 180 ? [0, 0xffff_ffff] as const : [Math.floor(lonToUnits(minX)), Math.floor(lonToUnits(maxX))] as const),
-      Math.floor(latToRowUnits(maxY)), Math.floor(latToRowUnits(minY)),
-    ],
-    total,
-  };
+  let [west, east] = [Math.floor(lonToUnits(minX)), Math.floor(lonToUnits(maxX))];
+  if (west < 0 || east >= WORLD_UNITS) {
+    // Longitudes beyond the antimeridian are on the other side of the world.
+    const [first, last] = [Math.floor(west / WORLD_UNITS), Math.floor(east / WORLD_UNITS)];
+    [west, east] = [0xffff_ffff, 0];
+    for (let turn = first; turn <= last; turn += 1) {
+      const middle = turn * 360;
+      const [min, max, , , rows] = yield* measureRows({ args: [valid, { max: -getNext(-middle - 180), min: middle - 180, op: 'range', values: longitudes }], op: 'and' }, source);
+      if (rows === 0) continue;
+      const end = Math.floor(lonToUnits(max)) - turn * WORLD_UNITS;
+      // The last number before the next turn can be rounded to its start.
+      west = end === WORLD_UNITS ? 0 : Math.min(west, Math.floor(lonToUnits(min)) - turn * WORLD_UNITS);
+      east = Math.max(east, Math.min(0xffff_ffff, end));
+    }
+  }
+  return { bounds: [west, east, Math.floor(latToRowUnits(maxY)), Math.floor(latToRowUnits(minY))], total };
 }
 
 /** The same order as `createSampledOrder` in WebAssembly. Every step keeps to memory that fits into the caches of a processor. */

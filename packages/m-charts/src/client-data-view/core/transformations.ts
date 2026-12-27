@@ -131,7 +131,7 @@ const FIELD_KEYS: ReadonlySet<string> = new Set(['field', 'input', 'xField', 'yF
 
 /** Nanoseconds since 1970, rounded once to the closest number as a conversion of the exact time is. */
 function createEpochReader(field: ClientDataField): BlockReader {
-  if (isFieldDecoded(field) || field.values instanceof BigInt64Array) return createNumberReader(field);
+  if (getValueFormula(field) === undefined && (isFieldDecoded(field) || field.values instanceof BigInt64Array)) return createNumberReader(field);
   const readRow = createFieldReader(field);
   return getTimeNumbers(field)?.read ?? createRowReader((row) => datetimeBigInt(readRow(row)));
 }

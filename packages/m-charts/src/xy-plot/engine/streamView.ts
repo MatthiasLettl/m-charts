@@ -1,5 +1,5 @@
 import { continues } from '../../plot-engine/core/appendedRows.js';
-import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
+import { appendClientViewRows, createStreamedClientView } from '../../client-data-view/core/controller.js';
 import type { ClientDataFields, GrowingFields, StreamClientView } from '../../client-data-view/core/growingFields.js';
 import type { AdmittedRows } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataSet, ClientDataView } from '../../client-data-view/core/types.js';
@@ -25,7 +25,7 @@ export class XyStreamView {
     { onListenerError, state, xField, yFieldByKey }: XyStreamClientView, columns: XyColumns,
     private readonly fields: GrowingFields, private readonly getOwnFields?: (columns: XyColumns) => ClientDataFields,
   ) {
-    this.binding = { view: createClientDataView({ dataset: this.read(columns), onListenerError, state }), xField, yFieldByKey };
+    this.binding = { view: createStreamedClientView({ dataset: this.read(columns), onListenerError, state }), xField, yFieldByKey };
     streamedViews.add(this.binding);
     this.evaluation = evaluateXyClientView(this.binding, columns);
   }

@@ -1,15 +1,17 @@
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
-import { WebglRecords, WebglStrips } from '../../plot-engine/core/webglRecords.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
-import { LINE_POINT_BYTES, LINE_POINT_WORDS, type LinePoints } from './linePoints.js';
-import { isWorthKeeping, LineRenderer, type LineDrawMetrics, type LineRendererOptions } from './lineRenderer.js';
-import type { LineDraw, LineFrame } from './lineScene.js';
+import { LINE_POINT_BYTES, type LinePoints } from './linePoints.js';
+import {
+  isWorthKeeping, LineRenderer, type DrawnFrame, type LineDrawMetrics, type LineDrawTask, type LineRendererOptions,
+} from './lineRenderer.js';
+import type { LineDraw } from './lineScene.js';
 import {
   AREA_FRAGMENT_SHADER, AREA_VERTEX_SHADER, LINE_END_STEPS, LINE_FRAGMENT_SHADER, LINE_VERTEX_SHADER, MARK_END_STEPS,
   SOLID_LINE_FRAGMENT_SHADER, THIN_LINE_PX, withRecords,
 } from './shaders.js';
 import { WebglPicture } from './webglPicture.js';
+import { WebglSteps, type LineDrawSetup } from './webglSteps.js';
 
 export interface LineWebglRendererOptions extends LineRendererOptions {
   readonly preserveDrawingBuffer?: boolean;
@@ -37,9 +39,7 @@ export class LineWebglRenderer extends LineRenderer {
   private picture: WebglPicture | null = null;
   private isPictureReady = false;
   private readonly lineProgram: Program;
-  /** Only without a GPU, where every instance costs as much as a draw. The points are in textures then. */
-  private readonly records: Map<LinePoints, { readonly records: WebglRecords; version: number }> | null;
-  private readonly strips: WebglStrips;
+  protected override steps: WebglSteps | null;
   /** Signals of the frames that the GPU has not finished. */
   private pendingFrames: WebGLSync[] = [];
   private readonly vertexArray: WebGLVertexArrayObject;
@@ -54,8 +54,7 @@ export class LineWebglRenderer extends LineRenderer {
     if (gl === null) throw new Error('WebGL2 is unavailable in this browser.');
     this.gl = gl;
     const startedAt = performance.now();
-    this.records = this.getGpuInfo().software === true ? new Map() : null;
-    this.strips = new WebglStrips(gl);
+    this.steps = this.getGpuInfo().software === true ? new WebglSteps(gl, this.setUp) : null;
     this.areaProgram = this.createProgram(AREA_VERTEX_SHADER, AREA_FRAGMENT_SHADER);
     this.lineProgram = this.createProgram(LINE_VERTEX_SHADER, SOLID_LINE_FRAGMENT_SHADER);
     this.gpuTimer = createWebglGpuTimer(gl);
@@ -79,20 +78,20 @@ export class LineWebglRenderer extends LineRenderer {
     return readWebglGpuInfo(this.gl);
   }
 
-  protected drawFrame({ draws, hoverDraws }: LineFrame, hasSameLines: boolean): LineDrawMetrics | null {
-    const { gl } = this;
+  protected drawFrame(frame: DrawnFrame, task: LineDrawTask): LineDrawMetrics | null {
+    const { gl, steps } = this;
+    const { draws, hoverDraws } = frame;
     if (gl.isContextLost()) return null;
+    if (steps !== null) {
+      const startedAt = performance.now();
+      const uploadBytes = steps.draw(frame, task);
+      return { drawCalls: draws.length + hoverDraws.length, gpuDurationMs: performance.now() - startedAt, gpuTimerSupported: this.gpuTimer.supported, uploadBytes };
+    }
     const timing = this.gpuTimer.poll();
-    const startedAt = performance.now();
     for (const [points, { buffer }] of this.buffers) {
       if (!points.isReleased) continue;
       gl.deleteBuffer(buffer);
       this.buffers.delete(points);
-    }
-    for (const [points, { records }] of this.records ?? []) {
-      if (!points.isReleased) continue;
-      records.dispose();
-      this.records!.delete(points);
     }
     let uploadBytes = 0;
     for (const { points } of [...draws, ...hoverDraws]) uploadBytes += this.upload(points);
@@ -108,18 +107,16 @@ export class LineWebglRenderer extends LineRenderer {
     gl.depthFunc(gl.LESS);
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    this.drawLines(draws, hasSameLines);
+    this.drawLines(draws, task.hasSameLines);
     for (const draw of hoverDraws) this.drawPart(draw);
     gl.bindVertexArray(null);
     this.gpuTimer.end();
     const signal = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (signal !== null) this.pendingFrames.push(signal);
     gl.flush();
-    // Waits for the processor, which has no timer.
-    if (this.records !== null) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     return {
       drawCalls: draws.length + hoverDraws.length,
-      gpuDurationMs: this.records !== null ? performance.now() - startedAt : timing?.disjoint ? undefined : timing?.durationMs,
+      gpuDurationMs: timing?.disjoint ? undefined : timing?.durationMs,
       gpuTimerSupported: this.gpuTimer.supported,
       uploadBytes,
     };
@@ -140,9 +137,7 @@ export class LineWebglRenderer extends LineRenderer {
     this.gpuTimer.dispose();
     for (const { buffer } of this.buffers.values()) gl.deleteBuffer(buffer);
     this.buffers.clear();
-    for (const { records } of this.records?.values() ?? []) records.dispose();
-    this.records?.clear();
-    this.strips.dispose();
+    this.steps?.dispose();
     this.picture?.dispose();
     gl.deleteVertexArray(this.vertexArray);
     gl.deleteProgram(this.areaProgram.program);
@@ -159,41 +154,35 @@ export class LineWebglRenderer extends LineRenderer {
       return;
     }
     // Making it later would wait for the lines.
-    const isWorthIt = this.records !== null || isWorthKeeping(draws);
+    const isWorthIt = isWorthKeeping(draws);
     if (isWorthIt) this.picture ??= new WebglPicture(gl);
     for (const draw of draws) this.drawPart(draw);
-    // With a GPU, only lines that stay get one.
-    this.isPictureReady = isWorthIt && (this.records !== null || hasSameLines);
+    // Only lines that stay get one.
+    this.isPictureReady = isWorthIt && hasSameLines;
     if (this.isPictureReady) this.picture!.take();
   }
 
-  private drawPart({ baselinePx, count, first, kind, opacity, points, scissor, transform }: LineDraw): void {
+  /** Everything of a draw except its points. */
+  private readonly setUp: LineDrawSetup = ({ baselinePx, kind, opacity, scissor, transform }, { hasDashes, maxWidthPx }) => {
     const { gl } = this;
-    if (scissor.width <= 0 || scissor.height <= 0) return;
-    const { program, uniform } = kind === 'area' ? this.areaProgram : !points.hasDashes ? this.lineProgram
+    const { program, uniform } = kind === 'area' ? this.areaProgram : !hasDashes ? this.lineProgram
       : this.dashProgram ??= this.createProgram(LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER);
     gl.useProgram(program);
     gl.scissor(scissor.x, this.canvas.height - scissor.y - scissor.height, scissor.width, scissor.height);
     gl.uniform2f(uniform('u_canvas'), this.canvas.width, this.canvas.height);
     gl.uniform4f(uniform('u_transform'), transform.scaleX, transform.scaleY, transform.x, transform.y);
     gl.uniform1f(uniform('u_opacity'), opacity);
-    const steps = kind === 'area' ? 0 : getLineEndSteps(kind, points.maxWidthPx);
+    const steps = kind === 'area' ? 0 : getLineEndSteps(kind, maxWidthPx);
     if (kind === 'area') gl.uniform1f(uniform('u_baseline'), baselinePx);
     else gl.uniform1i(uniform('u_steps'), steps);
-    if (this.records !== null) {
-      const corners = kind === 'area' ? 6 : 4 * (steps + 1);
-      gl.uniform1i(uniform('u_corners'), corners);
-      this.records.get(points)!.records.bind(0);
-      const setFirst = (start: number) => gl.uniform1i(uniform('u_first'), first + start);
-      if (kind !== 'area') {
-        this.strips.draw(count - 1, corners, setFirst);
-        return;
-      }
-      setFirst(0);
-      gl.bindVertexArray(null);
-      gl.drawArrays(gl.TRIANGLES, 0, corners * (count - 1));
-      return;
-    }
+    return { corners: kind === 'area' ? 6 : 4 * (steps + 1), uniform };
+  };
+
+  private drawPart(draw: LineDraw): void {
+    const { gl } = this;
+    const { count, first, kind, points, scissor } = draw;
+    if (scissor.width <= 0 || scissor.height <= 0) return;
+    const { corners } = this.setUp(draw, points);
     gl.bindVertexArray(this.vertexArray);
     const start = first * LINE_POINT_BYTES;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.get(points)!.buffer);
@@ -202,28 +191,15 @@ export class LineWebglRenderer extends LineRenderer {
     gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, LINE_POINT_BYTES, start + 12);
     gl.vertexAttribPointer(3, 1, gl.FLOAT, false, LINE_POINT_BYTES, start + 16);
     gl.vertexAttribPointer(4, 2, gl.FLOAT, false, LINE_POINT_BYTES, start + LINE_POINT_BYTES);
-    if (kind === 'area') gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count - 1);
-    else gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4 * (steps + 1), count - 1);
+    gl.drawArraysInstanced(kind === 'area' ? gl.TRIANGLES : gl.TRIANGLE_STRIP, 0, corners, count - 1);
   }
 
   private createProgram(vertexShader: string, fragmentShader: string): Program {
-    return createProgram(this.gl, this.records === null ? vertexShader : withRecords(vertexShader), fragmentShader);
-  }
-
-  private writeRecords(target: NonNullable<LineWebglRenderer['records']>, points: LinePoints): number {
-    let entry = target.get(points);
-    if (entry === undefined) target.set(points, entry = { records: new WebglRecords(this.gl, 'The line points', true), version: -1 });
-    if (entry.version === points.version) return 0;
-    entry.version = points.version;
-    const { buffer, byteOffset } = points.getUpload();
-    entry.records.write(new Uint32Array(buffer, byteOffset, points.count * LINE_POINT_WORDS));
-    if (points.isFinal) points.dropCopy();
-    return points.count * LINE_POINT_BYTES;
+    return createProgram(this.gl, this.steps === null ? vertexShader : withRecords(vertexShader), fragmentShader);
   }
 
   /** Brings changed points to the GPU. */
   private upload(points: LinePoints): number {
-    if (this.records !== null) return this.writeRecords(this.records, points);
     const { gl } = this;
     let target = this.buffers.get(points);
     if (target === undefined) {

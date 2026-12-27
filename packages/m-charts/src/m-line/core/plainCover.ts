@@ -2,8 +2,8 @@ import { DOT_CODE, FULL_WEIGHT, GROUP_COLUMNS, NUMBER, TOLERANCE, WORD, type Cov
 
 /** Cutting a segment ends its line in the buffer, which only pays off for long ones. */
 const MIN_CUT_CELLS = 24;
-/** Slopes stay finite. */
-const MIN_UNIT = 1e-6;
+/** Slopes stay finite, and the ends of the longest lines in their place. */
+const MIN_UNIT = 1e-150;
 const WIDTH_MASK = 8191;
 const WIDTH_STEPS_PER_RADIUS = 64;
 const DASH_ALONG_X = 4;

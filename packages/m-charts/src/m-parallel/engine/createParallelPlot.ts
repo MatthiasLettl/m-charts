@@ -42,7 +42,8 @@ export function createParallelGl(
     ? { ...buffers, webglSegmentBuffers: undefined }
     : buffers;
   let renderer: ParallelWebgl2SegmentRenderer | null = null;
-  const { binResolution, directSegmentLimit, renderMode, representativeRecordLimit } = options;
+  // The functions below stay as long as the plot. All options would keep its first rows.
+  const { aggregationBackend = 'typescript', binResolution, directSegmentLimit, forceWebglUnavailable, renderMode, rendererFactory, representativeRecordLimit } = options;
   const plot = createParallelEngine(
     hostElement,
     {
@@ -63,7 +64,7 @@ export function createParallelGl(
       rendererKind: options.rendererKind ?? 'webgl2-segments',
     },
     {
-      useLegacyInspection: () => inspection === 'legacy' && !binding && !options.rendererFactory && !drawsDensity(),
+      useLegacyInspection: () => inspection === 'legacy' && !binding && !rendererFactory && !drawsDensity(),
       attachContextLifecycle(canvas, callbacks) {
         return createWebGlContextLifecycle(canvas, {
           onLost(event) {
@@ -79,7 +80,7 @@ export function createParallelGl(
           canvas, drawable(buffers, inspection === 'overlap' || drawsDensity()), rendererOptions);
       },
       rendererFactory(canvas, buffers, rendererOptions) {
-        if (options.forceWebglUnavailable) {
+        if (forceWebglUnavailable) {
           throw new Error(WEBGL_UNAVAILABLE_MESSAGE);
         }
         renderer = new ParallelWebgl2SegmentRenderer(canvas, drawable(buffers), {
@@ -93,7 +94,7 @@ export function createParallelGl(
   plot.use(() => () => { renderer = null; });
   const result = Object.assign(plot, {
     getAggregationDiagnostics: () => ({
-      backend: (options.aggregationBackend ?? 'typescript') !== 'typescript' && hasRowKernels() ? 'rust-wasm' as const : 'typescript' as const,
+      backend: aggregationBackend !== 'typescript' && hasRowKernels() ? 'rust-wasm' as const : 'typescript' as const,
     }),
     getGpuInfo: () => renderer?.getGpuInfo() ?? {},
     getDensityDiagnostics: (): ParallelWebgl2DensityDiagnostics => renderer?.getDensityDiagnostics() ?? {
