@@ -365,7 +365,9 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
   const recordCount = 2 ** 22 + 1_000;
   const values = Float32Array.from({ length: recordCount }, (_, row) => mixBits(row) / 2 ** 32);
   const large = { ...buffers, activeMask: undefined, recordCount, rawValuesByAxis: { a: values, b: values } };
-  const selection = new BrushSelection({ ...large, recordCount: recordCount - 500 }, { a: { max: 0.75, min: 0.25 } });
+  const first = { ...large, recordCount: recordCount - 500 };
+  markAppended(large, first);
+  const selection = new BrushSelection(first, { a: { max: 0.75, min: 0.25 } });
   assert.equal(selection.run(-Infinity), false);
   assert.equal(selection.run(-Infinity), true);
   const { selectedCount } = selection.result;
@@ -373,7 +375,7 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
   const expected = Array.from(values.keys()).filter((row) => row < recordCount - 500 && values[row]! >= 0.25 && values[row]! <= 0.75);
   assert.equal(selectedCount, expected.length);
   for (const rows of [marked, MarkedRows.list(Uint32Array.from(expected))]) {
-    const more = addBrushedRows(large, { a: { max: 0.75, min: 0.25 } }, { rowCount: recordCount - 500, rows })!;
+    const more = addBrushedRows(large, { a: { max: 0.75, min: 0.25 } }, first, rows)!;
     assert.deepEqual([...more.sourceIndices], Array.from(values.keys()).filter((row) => values[row]! >= 0.25 && values[row]! <= 0.75));
     const layer = createMarkedLayer(large, rows)!;
     assert.equal(layer.rows, undefined);
@@ -402,16 +404,18 @@ for (const [most, share] of [[40, 0.3], [300_000, 0.3], [300_000, 0.9], [40, 0.0
       return { buffers: { ...buffers, activeMask, rawValuesByAxis: { a: most === 40 ? watched as unknown as Float32Array : read, b: read }, recordCount } as ParallelBuffers, looked };
     };
     let rowCount = 100;
-    let known = { rowCount, rows: getMarkedRows(selectParallelRecordIdsByBrushes(until(rowCount).buffers, brush)) };
+    const { buffers: start } = until(rowCount);
+    let known = { buffers: start, rows: getMarkedRows(selectParallelRecordIdsByBrushes(start, brush)) };
     const earlier: { count: number; rows: MarkedRows }[] = [];
     for (let step = 0; rowCount < total; step++) {
       rowCount = Math.min(total, rowCount + 1 + mixBits(step) % (step % 3 === 0 ? 3 : most));
       const { buffers: next, looked } = until(rowCount);
-      const result = addBrushedRows(next, brush, known);
-      if (most === 40) assert.ok(looked.from >= (known.rowCount & ~31), `${looked.from} of ${known.rowCount}`);
+      markAppended(next, known.buffers);
+      const result = addBrushedRows(next, brush, known.buffers, known.rows);
+      if (most === 40) assert.ok(looked.from >= (known.buffers.recordCount & ~31), `${looked.from} of ${known.buffers.recordCount}`);
       const expected = Array.from(values.subarray(0, rowCount).keys()).filter((row) => values[row]! <= Math.fround(share) && (!isFiltered || (0x7bdf_7bdf >>> (row & 31) & 1) === 1));
       assert.equal(result?.selectedCount ?? known.rows.count, expected.length);
-      known = { rowCount, rows: result === null ? known.rows : getMarkedRows(result) };
+      known = { buffers: next, rows: result === null ? known.rows : getMarkedRows(result) };
       if (result === null) continue;
       assert.equal(getRowMaskCount(known.rows.mask!), expected.length);
       if (step % 4 === 0) assert.deepEqual(known.rows.rows, Uint32Array.from(expected));
@@ -427,8 +431,20 @@ for (const [most, share] of [[40, 0.3], [300_000, 0.3], [300_000, 0.9], [40, 0.0
     const { buffers: next } = until(total);
     const other = { ...next, activeMask: new Uint32Array(Math.ceil(total / 32)).fill(3) };
     const expected = Array.from(values.keys()).filter((row) => values[row]! <= Math.fround(share) && (row & 31) < 2);
-    if (isFiltered) assert.deepEqual([...addBrushedRows(other, brush, { ...known, rowCount: total - 1 })!.sourceIndices], expected);
+    if (isFiltered) assert.deepEqual([...addBrushedRows(other, brush, known.buffers, known.rows)!.sourceIndices], expected);
   }
+}
+
+// The difference to the next row is another one once there is a next row, also when the brush has as many rows as before.
+{
+  const after = (...change: number[]) => ({ ...buffers, activeMask: undefined, rawValuesByAxis: { a: Float64Array.from(change), b: new Float64Array(change.length) }, recordCount: change.length });
+  const brush = { a: { max: 0, min: 0 } };
+  const [first, next] = [after(2, 0), after(2, 3, 0)];
+  const rows = getMarkedRows(selectParallelRecordIdsByBrushes(first, brush));
+  assert.deepEqual([...rows.rows], [1]);
+  assert.deepEqual([...addBrushedRows(next, brush, first, rows)!.sourceIndices], [2]);
+  assert.deepEqual([...addBrushedRows(after(2, 0, 0), brush, first, rows)!.sourceIndices], [1, 2]);
+  assert.equal(addBrushedRows(after(2, 0, 3), brush, first, rows), null);
 }
 
 // Pages hold shares of the domain in 16 bits. Missing values and values outside of it stand out.

@@ -97,6 +97,24 @@ for (const names of [['load'], ['time', 'load'], ['load', 'time'], ['code', 'tim
   await batches.return();
   assert.ok(isCancelled && (await pending).done);
 }
+// Neither does it matter whether a part of a block is there already.
+{
+  let sent = 0;
+  let isCancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    cancel() { isCancelled = true; },
+    pull(controller) {
+      sent += 1;
+      if (sent <= 2) controller.enqueue(new Uint8Array(4));
+    },
+  }, { highWaterMark: 0 });
+  const batches = readColumnBatches(body, { columns: { load: Float32Array }, rowsPerBlock: 4 });
+  const pending = batches.next();
+  while (sent < 2) await Promise.resolve();
+  const end = batches.return();
+  assert.deepEqual(await Promise.all([pending, end]), [{ done: true, value: undefined }, { done: true, value: undefined }]);
+  assert.ok(isCancelled && !body.locked);
+}
 // Nobody holds the response afterwards.
 for (const end of ['all rows', 'some rows', 'no rows', 'an abort', 'an error']) {
   const { body } = send(end === 'an error' ? write(['load'], 1).subarray(0, 41) : write(['load'], 1), 400);

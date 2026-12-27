@@ -482,7 +482,7 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
         started.ready.push(worker);
         settle();
       };
-      // The rules of a page can forbid such workers. Then the page works alone.
+      // The rules of a page can forbid such workers. Then the page works alone. One that has started goes on after an error, but its job is lost.
       worker.onerror = (event) => {
         event.preventDefault();
         if (!started.ready.includes(worker)) settle();
@@ -694,6 +694,7 @@ export function countOnThreads(kernels: KernelModule, stages: readonly TableStag
   const memory = threads.colors?.deref();
   const colors = out !== undefined && memory?.rows === out ? memory : undefined;
   let openCount = results.length;
+  let timer = setTimeout(stopThreads, MAX_JOB_MS);
   const counts = results.map(({ id, table }, index) => {
     let state: TableCount['state'] = 'running';
     let settle!: () => void;
@@ -707,6 +708,8 @@ export function countOnThreads(kernels: KernelModule, stages: readonly TableStag
         if (!isDone) stopJob(stage.tables[index]!);
         if (openCount === 0 && stage.paint) stopJob(stage.paint);
       }
+      clearTimeout(timer);
+      if (openCount > 0) timer = setTimeout(stopThreads, MAX_JOB_MS);
       jobs.delete(job);
       awaited.delete(id);
       settle();

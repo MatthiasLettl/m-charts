@@ -662,37 +662,53 @@ export class BinRows {
 
   private *mark(bins: ReadonlySet<number>, mask: RowMask | null): RowWork<RowMask> {
     const { values } = this;
-    const length = Math.ceil(values.length / 32);
-    const cells = createBinCells(this.grid, values);
-    if (cells === null) return new Uint32Array(length);
-    const all: RowKernel = { args: [...(mask === null ? [] : [{ mask, op: 'mask' } as const]), { args: findRanges(cells, bins, values), op: 'or' }], op: 'and' };
-    const isWhole = mask === null || mask.length >= length;
-    const runner = this.means.usesKernels && isWhole ? createRowRunner(all) : null;
-    const rows = runner?.createMask(values.length) ?? new Uint32Array(length);
+    const search = this.search(bins, mask);
+    const rows = search?.runner?.createMask(values.length) ?? new Uint32Array(Math.ceil(values.length / 32));
+    if (search === null) return rows;
     for (let start = 0; start < values.length; start += ROWS_PER_MARK) {
-      const end = Math.min(values.length, start + ROWS_PER_MARK);
-      if (runner !== null) runner.run(start, end, rows);
-      else for (let row = start; row < end; row += 1) if (hasRow(mask, row) && bins.has(this.findBin(row))) rows[row >>> 5]! |= 1 << (row & 31);
+      search.mark(start, Math.min(values.length, start + ROWS_PER_MARK), rows, start / 32);
       yield;
     }
     return rows;
   }
 
+  /** Looks for the rows of some bins up to a value. Null without any. */
+  private search(bins: ReadonlySet<number>, mask: RowMask | null, max = this.grid.max) {
+    const { values } = this;
+    const grid = { ...this.grid, max };
+    const cells = createBinCells(grid, values);
+    if (!cells?.bins.some((bin) => bins.has(bin))) return null;
+    const all: RowKernel = { args: [...(mask === null ? [] : [{ mask, op: 'mask' } as const]), { args: findRanges(cells, bins, values), op: 'or' }], op: 'and' };
+    const isWhole = mask === null || mask.length >= Math.ceil(values.length / 32);
+    const runner = this.means.usesKernels && isWhole ? createRowRunner(all) : null;
+    /** Marks rows from `start` on, a multiple of 32, whose marks are zero and begin at the word `at`. */
+    const mark = (start: number, end: number, rows: Uint32Array, at: number) => {
+      if (runner !== null) runner.run(start, end, rows, at);
+      else for (let row = start; row < end; row += 1) if (hasRow(mask, row) && bins.has(classifyValue(grid, values[row]!))) rows[at + ((row - start) >>> 5)]! |= 1 << (row & 31);
+    };
+    return { mark, runner };
+  }
+
   /** Rows of a bin that the mask shows. */
   read(bin: number, mask: RowMask | null, { isOrdered, limit }: ReadOptions): Uint32Array {
-    const { grid, means, values } = this;
+    const { values } = this;
+    const bins = new Set([bin]);
     let first: Uint32Array = new Uint32Array(0);
     let size = limit === Infinity ? values.length : MIN_ROWS_PER_READ;
-    for (let start = 0; start < values.length; start += size, size = Math.min(ROWS_PER_MARK, size * 2)) {
-      // Only smaller values than the largest one so far can still be among the first.
-      const max = first.length < limit ? grid.max : isOrdered ? getPrevious(values[first.at(-1)!]!) : -Infinity;
-      const part = new BinRows(values.subarray(start, start + size), { ...grid, max }, means);
-      if (!createBinCells(part.grid, values)?.bins.includes(bin)) break;
-      const word = start / 32;
-      const found = rowMaskToIndices(runNow(part.mark(new Set([bin]), mask && mask.subarray(word, word + Math.ceil(part.values.length / 32)))), word);
+    let search = this.search(bins, mask);
+    for (let start = 0; start < values.length && search !== null; start += size, size = Math.min(ROWS_PER_MARK, size * 2)) {
+      const end = Math.min(values.length, start + size);
+      const marks = new Uint32Array(Math.ceil((end - start) / 32));
+      search.mark(start, end, marks, 0);
+      const found = rowMaskToIndices(marks, start / 32);
+      if (found.length === 0) continue;
       const rows = first.length === 0 ? found : joinRows(first, found);
       first = isOrdered ? sortRows(rows, values) : rows;
       if (first.length > limit) first = first.slice(0, limit);
+      if (first.length < limit) continue;
+      if (!isOrdered) break;
+      // Only smaller values than the largest one so far can still be among the first.
+      search = this.search(bins, mask, getPrevious(values[first.at(-1)!]!));
     }
     return first;
   }

@@ -185,8 +185,8 @@ export function createParallelEngine(
   let selectionRequestSequence = 0;
   /** The last request that a renderer has not answered yet. */
   let openSelectionRequest: number | null = null;
-  /** The rows of the brushes and how many rows of the data they come from. */
-  let brushed: { rowCount: number; rows: MarkedRows } | null = null;
+  /** The rows of the brushes and the data that they come from. */
+  let brushed: { buffers: ParallelBuffers; rows: MarkedRows } | null = null;
   let axisViewports = cloneAxisViewports(optionsState.axisViewports);
   let axisViewportPreviewOrigin: ParallelAxisViewports | null = null;
   // The committed brushes while a gesture previews other ones.
@@ -200,7 +200,7 @@ export function createParallelEngine(
     );
     activeBrushes = initialSelection.activeBrushes;
     selected = getMarkedRows(initialSelection);
-    brushed = { rowCount: optionsState.buffers.recordCount, rows: selected };
+    brushed = { buffers: optionsState.buffers, rows: selected };
   }
 
   const previousHostClassName = hostElement.className;
@@ -423,7 +423,7 @@ export function createParallelEngine(
     hasAppliedSelectedVisual = true;
     const selectionBrushIntervals = cloneBrushIntervals(nextBrushIntervals);
     const startedAt = performance.now();
-    const { recordCount } = optionsState.buffers;
+    const { buffers } = optionsState;
     const selectionResult = computeSelectionForBrushIntervals(
       selectionBrushIntervals,
     );
@@ -433,7 +433,7 @@ export function createParallelEngine(
         (result) => {
           if (disposed || requestSequence !== selectionRequestSequence) return;
           openSelectionRequest = null;
-          brushed = { rowCount: recordCount, rows: getMarkedRows(result) };
+          brushed = { buffers, rows: getMarkedRows(result) };
           commitSelectionResult(
             result,
             performance.now() - startedAt,
@@ -453,7 +453,7 @@ export function createParallelEngine(
       );
       return;
     }
-    brushed = { rowCount: recordCount, rows: getMarkedRows(selectionResult) };
+    brushed = { buffers, rows: getMarkedRows(selectionResult) };
     commitSelectionResult(
       selectionResult,
       performance.now() - startedAt,
@@ -468,15 +468,21 @@ export function createParallelEngine(
   function selectAppendedRows(): void {
     const { buffers } = optionsState;
     const intervals = committedBrushIntervals ?? brushIntervals;
-    // A renderer can still be looking, or the app has selected other rows.
-    if (openSelectionRequest === selectionRequestSequence || brushed === null || selected !== brushed.rows ||
-      brushed.rowCount >= buffers.recordCount || getActiveBrushes(intervals, buffers).length === 0) return;
+    // A renderer can still be looking.
+    if (openSelectionRequest === selectionRequestSequence || brushed === null) return;
+    if (selected !== brushed.rows || getActiveBrushes(intervals, buffers).length === 0) {
+      // The app has selected other rows, and nothing needs the data from before any more.
+      brushed = null;
+      return;
+    }
+    const { buffers: previous, rows } = brushed;
+    if (previous.recordCount >= buffers.recordCount) return;
     const startedAt = performance.now();
-    const result = addBrushedRows(buffers, intervals, brushed);
-    brushed.rowCount = buffers.recordCount;
+    const result = addBrushedRows(buffers, intervals, previous, rows);
+    brushed.buffers = buffers;
     if (result === null) return;
     brushed.rows = getMarkedRows(result);
-    markAppended(brushed.rows, selected);
+    if (continues(buffers, previous)) markAppended(brushed.rows, rows);
     commitSelectionResult(
       result, performance.now() - startedAt, cloneBrushIntervals(intervals), 'set', 'command', { scheduleVisualUpdate: false });
     hasAppliedSelectedVisual = true;

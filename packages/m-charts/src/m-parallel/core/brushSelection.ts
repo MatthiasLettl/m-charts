@@ -126,17 +126,19 @@ function createResult(activeBrushes: ParallelActiveBrushInterval[], marked: Mark
 }
 
 /**
- * The rows of a selection from when there were `rowCount` rows, and those that a stream has added since. Only looks at the
- * new ones. Null if none of them is inside of the brushes.
+ * The rows of the brushes, after a stream has added some to the `previous` buffers, where they were `rows`. If those did not
+ * change, this only looks at the new ones. Null if the brushes still have the same rows.
  */
 export function addBrushedRows(
-  buffers: ParallelBuffers, intervals: ParallelBrushIntervals, { rowCount, rows }: { rowCount: number; rows: MarkedRows },
+  buffers: ParallelBuffers, intervals: ParallelBrushIntervals, previous: ParallelBuffers, rows: MarkedRows,
 ): ParallelBrushSelectionResult | null {
   const { activeMask, recordCount } = buffers;
-  if (rows.activeMask !== undefined && !continues(activeMask ?? null, rows.activeMask)) {
-    // Another filter also hides earlier rows.
+  const { recordCount: rowCount } = previous;
+  if (!continues(buffers, previous)) {
+    // Another filter also hides earlier rows, and the difference to the next row is another one once there is a next row.
     const result = selectParallelRecordIdsByBrushes(buffers, intervals);
-    return result.selectedCount === rows.count ? null : result;
+    const known = rows.mask ?? createRowMask(rows.rows, rowCount);
+    return result.selectedCount === rows.count && getMarkedRows(result).mask!.every((word, index) => word === (known[index] ?? 0)) ? null : result;
   }
   const started = performance.now();
   const activeBrushes = normalizeParallelBrushIntervals(intervals, buffers.axisOrder);
