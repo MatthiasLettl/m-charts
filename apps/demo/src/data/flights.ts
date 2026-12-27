@@ -52,6 +52,17 @@ const HOLDING_FLIGHTS = 3;
 const TURNING_FLIGHT = HOLDING_FLIGHTS;
 /** Changes from one position to the next that count as level. */
 const LEVEL_METERS = 5;
+/**
+ * Away from airports and poles, only a few positions of a flight are exact, this share of its way apart. The ones between
+ * follow a curve and are less than 500 meters off, which makes the rows of a large table in a quarter of the time.
+ */
+const CURVE_SHARE = 0.015;
+const chooseCurve = (positions: number) => Math.min(16, Math.floor(CURVE_SHARE * positions));
+/** Flights take less time than this between an airport and the direct way. */
+const RUNWAY_HOURS = 0.25;
+const MAX_CURVE_LATITUDE = 75;
+/** Longer chunks reuse more of the exact positions. */
+const CURVES_PER_CHUNK = 4;
 
 export const MAX_ALTITUDE_METERS = 12_000;
 /** Heights are hard to see on a map of a continent. */
@@ -312,6 +323,8 @@ export const flightRowMaker: RowMaker<FlightRequest, FlightRows> = {
     const places = startsBefore.slice();
     const [numbers, first, end] = [new Uint32Array(flights), new Uint32Array(flights), new Uint32Array(flights)];
     const [plans, hours, holds, turns] = [new Float64Array(flights * PLAN_NUMBERS), new Float64Array(flights), new Float64Array(flights), new Float64Array(flights)];
+    /** Positions from one exact one to the next. */
+    const curveSteps = new Uint8Array(flights);
     unordered.forEach((plan, index) => {
       const place = places[starting[index]!]++;
       const { holdAt, turnKm } = writePlan(plans, place * PLAN_NUMBERS, index, plan);
@@ -321,6 +334,7 @@ export const flightRowMaker: RowMaker<FlightRequest, FlightRows> = {
       hours[place] = plan.hours / (counts[index]! - 1);
       holds[place] = holdAt;
       turns[place] = turnKm;
+      if (index > TURNING_FLIGHT) curveSteps[place] = chooseCurve(counts[index]!);
     });
 
     // Chunks hold whole steps, so that they need nothing from the ones before.
@@ -329,48 +343,87 @@ export const flightRowMaker: RowMaker<FlightRequest, FlightRows> = {
       changes[first[place]!]! += 1;
       changes[end[place]!]! -= 1;
     }
+    const chunkLength = chooseCurve(rows / flights) * CURVES_PER_CHUNK;
+    /** First row of each step. */
+    const stepRows = new Uint32Array(steps + 2);
     const starts = [0];
     const chunkSteps = [0];
     for (let step = 0, flying = 0, row = 0; row < rows; step += 1) {
       flying += changes[step]!;
       row += flying;
-      if (row - starts.at(-1)! < CHUNK_ROWS && row < rows) continue;
-      starts.push(Math.min(rows, row));
+      stepRows[step + 1] = row;
+      if ((row - starts.at(-1)! < CHUNK_ROWS || step + 1 - chunkSteps.at(-1)! < chunkLength) && row < rows) continue;
+      starts.push(row);
       chunkSteps.push(step + 1);
     }
 
-    const active = new Uint32Array(flights);
-    const [lastX, lastY, lastAltitude] = [new Float64Array(flights), new Float64Array(flights), new Float64Array(flights)];
     const position: Place = { altitude: 0, speed: 0, x: 0, y: 0 };
     const move = (place: number, step: number) =>
       locate(plans, place * PLAN_NUMBERS, (step - first[place]!) * hours[place]!, holds[place]!, turns[place]!, position);
-    const remember = (place: number) => {
-      lastX[place] = position.x;
-      lastY[place] = position.y;
-      lastAltitude[place] = position.altitude;
+    /** Four exact positions, each with its longitude, latitude, altitude and speed, and the curve between the middle ones. */
+    const [knots, curve] = [new Float64Array(16), new Float64Array(16)];
+    const setKnot = (knot: number, place: number, step: number) => {
+      move(place, step);
+      knots[knot * 4] = position.x;
+      knots[knot * 4 + 1] = position.y;
+      knots[knot * 4 + 2] = position.altitude;
+      knots[knot * 4 + 3] = position.speed;
     };
+    /** False where the way has corners. `isNext` when the last curve ended here. */
+    const startCurve = (place: number, step: number, isNext: boolean) => {
+      const time = (step - first[place]!) * hours[place]!;
+      const length = curveSteps[place]!;
+      const duration = length * hours[place]!;
+      if (length < 2 || time - duration < RUNWAY_HOURS || time + 2 * duration > plans[place * PLAN_NUMBERS + 3]! - RUNWAY_HOURS) return false;
+      if (isNext) knots.copyWithin(0, 4);
+      else for (let knot = 0; knot < 3; knot += 1) setKnot(knot, place, step + (knot - 1) * length);
+      setKnot(3, place, step + 2 * length);
+      if (Math.max(Math.abs(knots[5]!), Math.abs(knots[9]!)) > MAX_CURVE_LATITUDE) return false;
+      // The way may cross the date line.
+      for (const knot of [0, 8, 12]) knots[knot] = knots[4]! + wrapDegrees(knots[knot]! - knots[4]!);
+      for (let at = 0; at < 4; at += 1) {
+        const before = knots[at]!;
+        const from = knots[at + 4]!;
+        const to = knots[at + 8]!;
+        const after = knots[at + 12]!;
+        const square = (before + to) / 2 - from;
+        const cube = (after - before) / 6 + (from - to) / 2;
+        curve[at] = from;
+        curve[at + 4] = to - from - square - cube;
+        curve[at + 8] = square;
+        curve[at + 12] = cube;
+      }
+      return true;
+    };
+    const follow = (at: number, share: number) => ((curve[at + 12]! * share + curve[at + 8]!) * share + curve[at + 4]!) * share + curve[at]!;
 
     return {
       starts,
       fill(chunk, { altitude, altitudeMeters, color, heading, hour, latitude, longitude, phase, raised, series, speed, toLatitude, toLongitude }) {
         const firstStep = chunkSteps[chunk]!;
+        const endStep = chunkSteps[chunk + 1]!;
         toLatitude?.fill(Number.NaN);
         toLongitude?.fill(Number.NaN);
-        let count = 0;
-        for (let place = 0; place < startsBefore[firstStep]!; place += 1) {
-          if (end[place]! < firstStep) continue;
-          active[count++] = place;
-          move(place, firstStep - 1);
-          remember(place);
-        }
-        for (let step = firstStep, index = 0; step < chunkSteps[chunk + 1]!; step += 1) {
-          let kept = 0;
-          for (let slot = 0; slot < count; slot += 1) if (end[active[slot]!]! > step) active[kept++] = active[slot]!;
-          for (let place = startsBefore[step]!; place < startsBefore[step + 1]!; place += 1) active[kept++] = place;
-          count = kept;
-          for (let slot = 0; slot < count; slot += 1, index += 1) {
-            const place = active[slot]!;
-            move(place, step);
+        /** The next row of each step. The flights of a step come in the order in which they started. */
+        const next = stepRows.slice(firstStep, endStep);
+        const needsLast = heading !== undefined || phase !== undefined;
+        for (let place = 0; place < startsBefore[endStep]!; place += 1) {
+          const [start, stop] = [Math.max(first[place]!, firstStep), Math.min(end[place]!, endStep)];
+          if (start >= stop) continue;
+          if (needsLast && start > first[place]!) move(place, start - 1);
+          let [lastX, lastY, lastAltitude] = [position.x, position.y, position.altitude];
+          let curveStart = -1;
+          for (let step = start; step < stop; step += 1) {
+            if (curveStart < 0 || step === curveStart + curveSteps[place]!) curveStart = startCurve(place, step, curveStart >= 0) ? step : -1;
+            if (curveStart < 0) move(place, step);
+            else {
+              const share = (step - curveStart) / curveSteps[place]!;
+              position.x = wrapDegrees(follow(0, share));
+              position.y = follow(1, share);
+              position.altitude = follow(2, share);
+              position.speed = follow(3, share);
+            }
+            const index = next[step - firstStep]!++ - starts[chunk]!;
             const isFirst = step === first[place];
             const x = position.x;
             const y = position.y;
@@ -385,11 +438,11 @@ export const flightRowMaker: RowMaker<FlightRequest, FlightRows> = {
             if (series !== undefined) series[index] = numbers[place]!;
             if (heading !== undefined) {
               const angle = isFirst ? AIRPORTS[plans[place * PLAN_NUMBERS + 20]!]![4]
-                : arctangent(wrapDegrees(x - lastX[place]!) * cosine(y * DEGREES), y - lastY[place]!) / DEGREES;
+                : arctangent(wrapDegrees(x - lastX) * cosine(y * DEGREES), y - lastY) / DEGREES;
               heading[index] = angle < 0 ? angle + 360 : angle;
             }
             if (phase !== undefined) {
-              const change = isFirst ? LEVEL_METERS * 2 : position.altitude - lastAltitude[place]!;
+              const change = isFirst ? LEVEL_METERS * 2 : position.altitude - lastAltitude;
               phase[index] = change > LEVEL_METERS ? 0 : change < -LEVEL_METERS ? 2 : 1;
             }
             if (isFirst) {
@@ -397,7 +450,9 @@ export const flightRowMaker: RowMaker<FlightRequest, FlightRows> = {
               if (toLongitude !== undefined) toLongitude[index] = toX;
               if (toLatitude !== undefined) toLatitude[index] = toY;
             }
-            remember(place);
+            lastX = x;
+            lastY = y;
+            lastAltitude = position.altitude;
           }
         }
       },

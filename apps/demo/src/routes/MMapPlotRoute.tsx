@@ -28,7 +28,7 @@ import { trackZoom } from '../state/zoomSteps.ts';
 import { getMapTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { DemoTopBar, InteractionCheatSheet } from './DemoRouteChrome.tsx';
-import { createBasemapMap, showStyle } from './map/basemaps.ts';
+import { createBasemapMap, prepareBasemapMap, showStyle } from './map/basemaps.ts';
 import { MapOverlays } from './map/MapOverlays.tsx';
 import { DEFAULT_LOOK, MAP_LAYERS, readLook, readView, writeLook, writeView, type MapHeights, type MapLayerName, type MapLook } from './map/mapUrl.ts';
 import { Choice, Slider } from './RouteControls.tsx';
@@ -203,6 +203,10 @@ export function MMapPlotRoute() {
   /** What the next plot starts with, for example after a change of the renderer. */
   const latest = useRef({ look, markers, selected, spec, theme, themeMode });
   useEffect(() => { latest.current = { look, markers, selected, spec, theme, themeMode }; });
+
+  useEffect(() => {
+    if (hasBasemap) prepareBasemapMap();
+  }, [hasBasemap]);
 
   useEffect(() => {
     if (isStream) return;
