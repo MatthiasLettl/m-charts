@@ -16,8 +16,12 @@ export const BENCHMARK_COLUMN_TYPES = {
   accepted: 'u8',
   /** One color per row as `rgba32`. */
   barColor: 'u32',
+  /** In steps of `getCoarseTimeMs`, so that the time of any number of rows fits into two bytes. */
+  coarseTime: 'u16',
   /** One color per row as `rgba8`, with the opacity of the row. */
   lineColor: 'u32',
+  /** Twice the phase, and one more for accepted rows. It tells the color. */
+  look: 'u8',
   phase: 'u8',
   /** Only rows of the second table have this value and the next. */
   secondaryDrift: 'f32',
@@ -57,6 +61,10 @@ export function getTimeSteps(row: number): number {
   return row - place + ANCHORS[place]!;
 }
 
+const getCoarseRows = (rows: number) => Math.max(1, Math.ceil(rows / 65_536));
+/** One step of the coarse time. */
+export const getCoarseTimeMs = (rows: number) => getCoarseRows(rows) * TIME_STEP_MS;
+
 export const createRowId = (rows: number) => {
   const width = Math.max(6, String(Math.max(0, rows - 1)).length);
   return (row: number) => `sf-${String(row).padStart(width, '0')}`;
@@ -68,6 +76,8 @@ const STEADY = 2;
 const COOLDOWN = 3;
 const PHASE_COLORS = [0x64748b, 0x2563eb, 0x059669, 0x7c3aed];
 const REJECTED_COLORS = [0xdc2626, 0xea580c];
+/** By look, as `rgba32`. */
+export const LOOK_COLORS = PHASE_COLORS.flatMap((color) => [REJECTED_COLORS[0]!, color]).map((color) => (color << 8 | 0xff) >>> 0);
 
 /** Everything about the look of a row repeats after this many rows. */
 const STYLE_ROWS = 360;
@@ -120,6 +130,7 @@ export const benchmarkRowMaker: RowMaker<BenchmarkRequest, BenchmarkRows> = {
     };
     // The first, the middle and the last row show the ends and the middle of every style.
     const special = rows < 3 ? [] : [[0, 0], [Math.floor((rows - 1) / 2), 0.5], [rows - 1, 1]] as const;
+    const coarseRows = getCoarseRows(rows);
     const phases = new Uint8Array(CHUNK_ROWS);
     const accepted = new Uint8Array(CHUNK_ROWS);
     const paint = (column: RowColumn, table: Uint32Array, first: number, count: number) => {
@@ -134,7 +145,7 @@ export const benchmarkRowMaker: RowMaker<BenchmarkRequest, BenchmarkRows> = {
       fill(chunk, columns) {
         const first = starts[chunk]!;
         const count = starts[chunk + 1]! - first;
-        const { signalSteps, signalValue, timeMs, timeShare, timeSteps } = columns;
+        const { coarseTime, look, signalSteps, signalValue, timeMs, timeShare, timeSteps } = columns;
         let random = SEED + Math.imul(first * 3, RANDOM_STEP) | 0;
         // The wave turns by the same angle from row to row.
         const angle = Math.PI * 18 / steps;
@@ -174,11 +185,13 @@ export const benchmarkRowMaker: RowMaker<BenchmarkRequest, BenchmarkRows> = {
           if (signalSteps !== undefined) signalSteps[index] = step;
           if (signalValue !== undefined) signalValue[index] = step * SIGNAL_STEP;
           if (timeSteps !== undefined) timeSteps[index] = anchor;
+          if (coarseTime !== undefined) coarseTime[index] = anchor / coarseRows;
           if (timeMs !== undefined) timeMs[index] = anchor * TIME_STEP_MS;
           place = place === BLOCK_ROWS - 1 ? 0 : place + 1;
         }
         columns.phase?.set(count === CHUNK_ROWS ? phases : phases.subarray(0, count));
         columns.accepted?.set(count === CHUNK_ROWS ? accepted : accepted.subarray(0, count));
+        if (look !== undefined) for (let index = 0; index < count; index += 1) look[index] = phases[index]! << 1 | accepted[index]!;
         if (timeShare !== undefined) for (let index = 0; index < count; index += 1) timeShare[index] = (first + index) / steps;
         columns.secondarySignal?.fill(Number.NaN);
         columns.secondaryDrift?.fill(Number.NaN);

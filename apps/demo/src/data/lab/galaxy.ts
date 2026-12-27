@@ -1,14 +1,12 @@
-import { createRandom, sortRows } from './random.ts';
+import { CHUNK_ROWS, type RowMaker, splitRows } from '../rowMaker.ts';
+import { createChunkRandom, createRandom } from './random.ts';
 
 export interface Stars {
-  /** One color per star, for a dark and for a light sky. */
-  readonly dark: Uint32Array<ArrayBuffer>;
-  readonly light: Uint32Array<ArrayBuffer>;
-  /** Kelvin. */
-  readonly temperature: Uint16Array<ArrayBuffer>;
-  readonly size: Float32Array<ArrayBuffer>;
-  readonly x: Float32Array<ArrayBuffer>;
-  readonly y: Float32Array<ArrayBuffer>;
+  /** The temperature, which also gives the color. Odd numbers are clouds of gas, so that a star needs no further column. */
+  readonly kelvin: Uint16Array;
+  readonly size: Float32Array;
+  readonly x: Float32Array;
+  readonly y: Float32Array;
 }
 
 /** A bright star far out in an arm that turns out to be something else. */
@@ -35,12 +33,15 @@ function toRgb(kelvin: number): readonly [number, number, number] {
 }
 const pack = (red: number, green: number, blue: number, alpha: number) => (red << 24 | green << 16 | blue << 8 | alpha) >>> 0;
 
-/** Colors for 256 temperatures. The first half is stars, the second one glowing gas. */
-function createPalette(isDark: boolean): Uint32Array {
-  return Uint32Array.from({ length: 512 }, (_, index) => {
+/** All temperatures, first those of 256 stars from red to blue, and then those of the gas. */
+export const KELVIN = Uint16Array.from({ length: 512 }, (_, index) => Math.round(1300 + 7000 * ((index & 255) / 255) ** 1.5) * 2 + (index >> 8));
+
+/** Their colors as 0xRRGGBBAA. */
+export function createStarPalette(isDark: boolean): Uint32Array {
+  return Uint32Array.from(KELVIN, (kelvin, index) => {
     const share = (index & 255) / 255;
     if (index >= 256) return isDark ? pack(255, 70 + 60 * share, 130 + 60 * share, 235) : pack(190, 20 + 30 * share, 90 + 30 * share, 235);
-    const [red, green, blue] = toRgb(2600 + 14_000 * share ** 1.5);
+    const [red, green, blue] = toRgb(kelvin);
     if (isDark) {
       // More color than the eye would see, as in pictures of long exposure.
       const mean = (red + green + blue) / 3;
@@ -55,35 +56,46 @@ function createPalette(isDark: boolean): Uint32Array {
 /** Clouds of dust: smooth values from 0 to 1 that change over the given distance. */
 function createClouds(random: () => number): (x: number, y: number) => number {
   const grid = Float32Array.from({ length: 128 * 128 }, random);
-  const read = (x: number, y: number) => grid[(y & 127) << 7 | x & 127]!;
+  // This runs a few times for each of millions of stars, so it makes no arrays.
   const layer = (x: number, y: number) => {
     const [left, top] = [Math.floor(x), Math.floor(y)];
-    const [u, v] = [x - left, y - top].map((share) => share * share * (3 - 2 * share)) as [number, number];
-    const above = read(left, top) * (1 - u) + read(left + 1, top) * u;
-    const below = read(left, top + 1) * (1 - u) + read(left + 1, top + 1) * u;
-    return above * (1 - v) + below * v;
+    const u = x - left;
+    const v = y - top;
+    const right = u * u * (3 - 2 * u);
+    const lower = v * v * (3 - 2 * v);
+    const [column, next, row, below] = [left & 127, left + 1 & 127, (top & 127) << 7, (top + 1 & 127) << 7];
+    const high = grid[row | column]! * (1 - right) + grid[row | next]! * right;
+    const low = grid[below | column]! * (1 - right) + grid[below | next]! * right;
+    return high * (1 - lower) + low * lower;
   };
   return (x, y) => 0.5 * layer(x * 9, y * 9) + 0.3 * layer(x * 23 + 40, y * 23) + 0.2 * layer(x * 61, y * 61 + 70);
 }
 
-/**
- * A spiral galaxy that never changes its stars: more of them only fill the gaps between the first ones.
- * The rows come sorted by X, so that charts find a part of it at once.
- */
-export function createStars(count: number, onProgress: (share: number) => void = () => {}): Stars {
-  const random = createRandom(20_261_225);
-  const gauss = () => {
-    // Close enough to a bell curve, and faster than its formula.
-    const sum = random() + random() + random() + random();
-    return (sum - 2) * 1.732;
-  };
-  const x = new Float32Array(count);
-  const y = new Float32Array(count);
-  const size = new Float32Array(count);
-  /** Place in the palette. */
-  const tone = new Uint16Array(count);
-  const secretEvery = Math.max(2, Math.floor(Math.min(count, 1_000_000) / SECRET_STARS));
-  // Clusters lie on the arms and are where new stars light up the gas.
+const SEED = 20_261_225;
+
+/** One color for each star, for a dark or for a light sky. */
+export const starColorMaker: RowMaker<{ readonly isDark: boolean; readonly kelvin: Uint16Array }, { readonly color: Uint32Array }> = {
+  countRows: ({ kelvin }) => kelvin.length,
+  getColumns: () => ({ color: 'u32' }),
+  kind: 'star-colors',
+  start({ isDark, kelvin }) {
+    const starts = splitRows(kelvin.length);
+    const colors = new Uint32Array(KELVIN.at(-1)! + 1);
+    createStarPalette(isDark).forEach((value, index) => { colors[KELVIN[index]!] = value; });
+    return {
+      starts,
+      fill(chunk, { color }) {
+        const start = starts[chunk]!;
+        for (let row = 0; row < color.length; row += 1) color[row] = colors[kelvin[start + row]!]!;
+      },
+    };
+  },
+};
+
+/** Clusters lie on the arms and are where new stars light up the gas, others are far out. All chunks share them. */
+function createSky() {
+  const random = createRandom(SEED);
+  const gauss = createGauss(random);
   const clusters = Array.from({ length: 260 }, () => {
     const radius = 0.16 + 0.8 * random() ** 1.2;
     const arm = ARMS[random() < 0.74 ? (random() < 0.5 ? 0 : 1) : random() < 0.5 ? 2 : 3]!;
@@ -95,18 +107,45 @@ export function createStars(count: number, onProgress: (share: number) => void =
     const angle = random() * 2 * Math.PI;
     return { size: 0.002 + 0.004 * random(), x: radius * Math.cos(angle), y: radius * Math.sin(angle) * 0.9 };
   });
-  const clouds = createClouds(random);
-  let secrets = 0;
-  for (let row = 0; row < count; row += 1) {
-    if ((row & 0x3_ffff) === 0) onProgress(row / count);
+  return { clouds: createClouds(random), clusters, halo };
+}
+
+/** Close enough to a bell curve, and faster than its formula. */
+const createGauss = (random: () => number) => () => (random() + random() + random() + random() - 2) * 1.732;
+
+/** No star is further out. */
+const EDGE = 5;
+
+/**
+ * A spiral galaxy that never changes its stars: more of them only fill the gaps between the first ones.
+ * The rows come sorted by X, so that charts find a part of it at once.
+ */
+export const starMaker: RowMaker<{ readonly rows: number }, Stars> = {
+  countRows: ({ rows }) => rows,
+  getColumns: () => ({ kelvin: 'u16', size: 'f32', x: 'f32', y: 'f32' }),
+  kind: 'stars',
+  order: { key: 'x', max: EDGE, min: -EDGE },
+  start({ rows }) {
+    const sky = createSky();
+    // All of them are among the first 200,000 stars, or among the few that there are.
+    const secretEvery = Math.max(2, Math.floor(Math.min(rows, 200_000) / SECRET_STARS));
+    return { fill: (chunk, stars) => fillStars(chunk, stars, secretEvery, sky), starts: splitRows(rows) };
+  },
+};
+
+function fillStars(chunk: number, { kelvin, size, x, y }: Stars, secretEvery: number, { clouds, clusters, halo }: ReturnType<typeof createSky>): void {
+  const random = createChunkRandom(SEED + 1, chunk);
+  const gauss = createGauss(random);
+  const start = chunk * CHUNK_ROWS;
+  for (let row = 0; row < x.length; row += 1) {
     let share: number;
     let isGas = false;
     let radius: number;
     let angle = 0;
     let [px, py] = [0, 0];
-    if (row % secretEvery === 1 && secrets < SECRET_STARS) {
-      const [cx, cy, r, place, all] = findLogoPlace(secrets);
-      secrets += 1;
+    const secret = Math.floor((start + row) / secretEvery);
+    if ((start + row) % secretEvery === 1 && secret < SECRET_STARS) {
+      const [cx, cy, r, place, all] = findLogoPlace(secret);
       // Seeds of a sunflower fill a circle evenly.
       radius = r * Math.sqrt((place + 0.5) / all);
       angle = place * 2.399_963;
@@ -115,7 +154,7 @@ export function createStars(count: number, onProgress: (share: number) => void =
       x[row] = px;
       y[row] = py;
       size[row] = 1.6;
-      tone[row] = 150 + (r > 8 ? 0 : r > 3 ? 40 : 90);
+      kelvin[row] = KELVIN[150 + (r > 8 ? 0 : r > 3 ? 40 : 90)]!;
       continue;
     }
     const kind = random();
@@ -128,7 +167,7 @@ export function createStars(count: number, onProgress: (share: number) => void =
       share = 0.16 + 0.16 * random();
     } else if (kind < 0.67) {
       // The arms get wider and thinner towards the outside.
-      radius = 0.1 - 0.27 * Math.log(1 - random() * 0.965);
+      radius = 0.1 - 0.27 * Math.log(1 - random() * 0.9998);
       const pick = random();
       const arm = pick < 0.36 ? ARMS[0]! : pick < 0.72 ? ARMS[1]! : pick < 0.86 ? ARMS[2]! : ARMS[3]!;
       let spread = 0;
@@ -145,7 +184,7 @@ export function createStars(count: number, onProgress: (share: number) => void =
       share = 0.3 + 0.5 * young * random() + 0.12 * Math.min(1, radius);
     } else if (kind < 0.86) {
       // The disk between the arms.
-      radius = -0.3 * Math.log(1 - random() * 0.985);
+      radius = -0.3 * Math.log(1 - random() * 0.9995);
       angle = random() * 2 * Math.PI;
       [px, py] = [radius * Math.cos(angle), radius * Math.sin(angle)];
       share = 0.2 + 0.22 * random() + 0.1 * Math.min(1, radius);
@@ -170,7 +209,7 @@ export function createStars(count: number, onProgress: (share: number) => void =
       share = 0.2 + 0.1 * random();
     } else if (kind < 0.98) {
       // A small companion at the end of an arm.
-      radius = 0.05 * -Math.log(1 - random() * 0.995);
+      radius = 0.05 * -Math.log(1 - random() * 0.9999);
       angle = random() * 2 * Math.PI + radius * 14;
       [px, py] = [1.14 + radius * Math.cos(angle) * 1.3, -0.62 + radius * Math.sin(angle) * 0.8];
       share = 0.35 + 0.35 * random();
@@ -179,30 +218,13 @@ export function createStars(count: number, onProgress: (share: number) => void =
       [px, py] = [(random() - 0.5) * 10, (random() - 0.5) * 5];
       share = 0.12 + 0.7 * random();
     }
-    x[row] = px;
+    x[row] = Math.max(-EDGE, Math.min(EDGE, px));
     y[row] = py;
-    tone[row] = (isGas ? 256 : 0) + Math.max(0, Math.min(255, Math.round(share * 255)));
+    kelvin[row] = KELVIN[(isGas ? 256 : 0) + Math.max(0, Math.min(255, Math.round(share * 255)))]!;
     // Few stars are large.
     const brightness = random();
     size[row] = brightness > 0.9995 ? 3.2 + 2.6 * random() : brightness > 0.985 ? 1.9 + random() : 0.9 + 0.7 * random();
   }
-  onProgress(1);
-  const rows = sortRows(x);
-  const [darkPalette, lightPalette] = [createPalette(true), createPalette(false)];
-  const stars: Stars = {
-    dark: new Uint32Array(count), light: new Uint32Array(count), size: new Float32Array(count),
-    temperature: new Uint16Array(count), x: new Float32Array(count), y: new Float32Array(count),
-  };
-  for (let place = 0; place < count; place += 1) {
-    const row = rows[place]!;
-    stars.x[place] = x[row]!;
-    stars.y[place] = y[row]!;
-    stars.size[place] = size[row]!;
-    stars.dark[place] = darkPalette[tone[row]!]!;
-    stars.light[place] = lightPalette[tone[row]!]!;
-    stars.temperature[place] = 2600 + 14_000 * ((tone[row]! & 255) / 255) ** 1.5;
-  }
-  return stars;
 }
 
 /** Circle of the logo and place in it for one of its stars. */

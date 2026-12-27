@@ -7,6 +7,7 @@ import { chromium, type Browser, type Page } from '@playwright/test';
  *   pnpm benchmark:demo
  *   pnpm benchmark:demo --pages scatter-10m,explorer --renderers webgpu
  *   pnpm benchmark:demo --url https://m-charts.matthiaslettl.com
+ *   pnpm benchmark:demo --pages '/lab?experiment=rules,/explorer?sample=wind'
  *
  * A recording of the page tells when the chart is there: `firstMs` is when most of the last picture shows, and
  * `doneMs` when nothing changes any more. `blockedMs` is the longest time in which the page did not answer.
@@ -102,9 +103,15 @@ async function compare(browser: Browser, frames: readonly Frame[]) {
 
 const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'], channel: 'chromium', headless: true });
 try {
-  for (const name of list('pages', Object.keys(pages).join(','))) {
+  // The stream never rests.
+  for (const name of list('pages', Object.keys(pages).filter((page) => page !== 'lab-stream').join(','))) {
     for (const renderer of list('renderers', 'webgpu,webgl2')) {
-      const context = await browser.newContext({ deviceScaleFactor: Number(list('dpr', '2')[0]), viewport: { height: 900, width: 1440 } });
+      const path = pages[name] ?? name;
+      const context = await browser.newContext({
+        deviceScaleFactor: Number(list('dpr', '2')[0]), viewport: { height: 900, width: 1440 },
+        // Without it, the lab flies and turns for as long as it is open.
+        reducedMotion: path.startsWith('/lab') ? 'reduce' : 'no-preference',
+      });
       const throttle = Number(list('slow', '1')[0]);
       try {
         for (const visit of list('visits', 'first,again')) {
@@ -127,8 +134,7 @@ try {
           if (throttle > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: throttle });
           const errors: string[] = [];
           page.on('pageerror', (error) => errors.push(error.message));
-          const path = pages[name]!;
-          const { blocked, frames } = await record(page, `${url}${path}${path.includes('?') ? '&' : '?'}renderer=${renderer}`, name.endsWith('-100m') ? 3000 : 1200);
+          const { blocked, frames } = await record(page, `${url}${path}${path.includes('?') ? '&' : '?'}renderer=${renderer}`, /(?:-100m|=100000000)$/u.test(name) ? 3000 : 1200);
           const differences = await compare(browser, frames);
           const most = Math.max(...differences);
           const first = differences.findIndex((difference) => difference < most * 0.35);
@@ -141,7 +147,7 @@ try {
             ...(errors.length > 0 && { errors }),
           }));
           const shots = list('shots', '')[0];
-          if (shots) await page.screenshot({ path: `${shots}/${name}-${renderer}-${visit}.png` });
+          if (shots) await page.screenshot({ path: `${shots}/${name.replace(/\W+/gu, '-')}-${renderer}-${visit}.png` });
           await page.close();
         }
       } finally {

@@ -16,7 +16,9 @@ export function localizeNumber(text: string, locale: string): string {
 /** What the texts of a page know about the numbers of their language. */
 export const createFormats = (locale: string) => ({
   /** A short name for many rows, such as 5M. */
-  compact: (value: number) => localizeNumber(value >= 999_500 ? `${Number((value / 1e6).toFixed(2))}M` : `${Math.round(value / 1000)}K`, locale),
+  compact: (value: number) => localizeNumber(
+    value >= 999_995_000 ? `${Number((value / 1e9).toFixed(2))}B` : value >= 999_500 ? `${Number((value / 1e6).toFixed(2))}M` : `${Math.round(value / 1000)}K`, locale,
+  ),
   /** With exactly as many digits. */
   fixed: (value: number, digits: number) => localizeNumber(value.toFixed(digits), locale),
   label: (text: string) => localizeNumber(text, locale),

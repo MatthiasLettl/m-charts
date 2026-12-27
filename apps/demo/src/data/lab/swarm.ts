@@ -1,38 +1,59 @@
-import { createStars } from './galaxy.ts';
-import { createRandom } from './random.ts';
+import { type RowMaker } from '../rowMaker.ts';
+import { createChunkRandom } from './random.ts';
 
-/** Only what a test of the graphics card needs, since memory runs out first with 100 million rows. */
+/** Five bytes per row, since memory runs out first with hundreds of millions of them. */
 export interface Swarm {
-  readonly color: Uint32Array<ArrayBuffer>;
-  readonly x: Float32Array<ArrayBuffer>;
-  readonly y: Float32Array<ArrayBuffer>;
+  /** Every second one of the temperatures. */
+  readonly light: Uint8Array;
+  /** In steps of the grid. */
+  readonly x: Uint16Array;
+  readonly y: Uint16Array;
+}
+export interface SwarmRequest {
+  readonly rows: number;
+  /** The stars of a galaxy in the order of X. */
+  readonly seeds: { readonly light: Uint8Array; readonly x: Float32Array; readonly y: Float32Array };
 }
 
-const SEEDS = 500_000;
+/** The sky reaches from -5 to 5. In whole steps it fits into two bytes. */
+export const SWARM_GRID = { middle: 32_768, steps: 6550 } as const;
+
+/** Stars of their own. With more copies of each one, streaks would show. */
+export const countSeeds = (rows: number) => Math.min(rows, Math.max(500_000, Math.ceil(rows / 50)));
+const CHUNK_ROWS = 65_536;
+/** Any other seed than the one of the galaxy. */
+const SEED = 7;
 
 /** Fills a galaxy with any number of points. Rows between two stars stay between them, so nothing needs sorting. */
-export function createSwarm(count: number, isDark: boolean, onProgress: (share: number) => void = () => {}): Swarm {
-  const seeds = createStars(Math.min(SEEDS, count));
-  const random = createRandom(7);
-  const seedCount = seeds.x.length;
-  const source = isDark ? seeds.dark : seeds.light;
-  const x = new Float32Array(count);
-  const y = new Float32Array(count);
-  const color = new Uint32Array(count);
-  let row = 0;
-  for (let seed = 0; seed < seedCount; seed += 1) {
-    if ((seed & 0x3fff) === 0) onProgress(seed / seedCount);
-    const end = Math.floor((seed + 1) * count / seedCount);
-    const copies = end - row;
-    const [left, right] = [seeds.x[seed]!, seeds.x[Math.min(seedCount - 1, seed + 1)]!];
-    const spread = 0.002 + 0.006 * Math.abs(seeds.y[seed]!);
-    for (let copy = 0; copy < copies; copy += 1) {
-      x[row] = left + (right - left) * ((copy + random()) / copies);
-      y[row] = seeds.y[seed]! + (copy === 0 ? 0 : (random() + random() - 1) * spread);
-      color[row] = source[seed]!;
-      row += 1;
-    }
-  }
-  onProgress(1);
-  return { color, x, y };
-}
+export const swarmMaker: RowMaker<SwarmRequest, Swarm> = {
+  countRows: ({ rows }) => rows,
+  getColumns: () => ({ light: 'u8', x: 'u16', y: 'u16' }),
+  isLarge: true,
+  kind: 'swarm',
+  start({ rows, seeds }) {
+    const { middle, steps } = SWARM_GRID;
+    const seedCount = seeds.x.length;
+    const startOf = (seed: number) => Math.floor(seed * rows / seedCount);
+    const seedsPerChunk = Math.max(1, Math.round(CHUNK_ROWS * seedCount / rows));
+    const starts = Array.from({ length: Math.ceil(seedCount / seedsPerChunk) + 1 }, (_, chunk) => startOf(Math.min(seedCount, chunk * seedsPerChunk)));
+    return {
+      starts,
+      fill(chunk, { light, x, y }) {
+        const random = createChunkRandom(SEED, chunk);
+        const start = starts[chunk]!;
+        const firstSeed = chunk * seedsPerChunk;
+        for (let seed = firstSeed; seed < Math.min(seedCount, firstSeed + seedsPerChunk); seed += 1) {
+          const first = startOf(seed) - start;
+          const copies = startOf(seed + 1) - start - first;
+          const [left, right] = [seeds.x[seed]!, seeds.x[Math.min(seedCount - 1, seed + 1)]!];
+          const spread = 0.002 + 0.006 * Math.abs(seeds.y[seed]!);
+          for (let copy = 0; copy < copies; copy += 1) {
+            x[first + copy] = middle + steps * (left + (right - left) * ((copy + random()) / copies));
+            y[first + copy] = middle + steps * (seeds.y[seed]! + (copy === 0 ? 0 : (random() + random() - 1) * spread));
+            light[first + copy] = seeds.light[seed]!;
+          }
+        }
+      },
+    };
+  },
+};
