@@ -172,6 +172,16 @@ export interface FastScatterSelectedMaskBuildResult {
   selectedPointCount: number;
 }
 
+/** A frame, or the last part of an image, that the GPU got. */
+interface FrameInWork {
+  readonly at: number;
+  readonly expectedMs: number;
+  readonly learn: (durationMs: number) => void;
+  readonly sync: WebGLSync;
+}
+
+const getExpectedMs = (frames: readonly FrameInWork[]) => frames.reduce((sum, { expectedMs }) => sum + expectedMs, 0);
+
 interface PartialFrame {
   readonly at: number;
   readonly columns: FastScatterPointColumns;
@@ -208,7 +218,7 @@ const MAX_GESTURE_ROWS = 1_000_000;
 /** Less work says little about the time for more of it. */
 const MIN_LEARNED_UNITS = 500_000;
 /** A guess for the first picture, before anything is known about the graphics card. */
-const GPU_UNIT_MS = 2e-6;
+const GPU_UNIT_MS = 5e-6;
 /** A careful guess for computers without a graphics card, so that the first picture of many rows does not stop them for seconds. */
 const SOFTWARE_UNIT_MS = 2e-5;
 const SOFTWARE_BUBBLE_MS = 5e-4;
@@ -220,7 +230,7 @@ const SLOW_FRAME_MS = 20;
 const MIN_GROWN_UNITS = 5_000_000;
 /** Time between two looks at work of the GPU. */
 const GPU_POLL_MS = 4;
-const MAX_GPU_POLLS = 500;
+const MAX_GPU_WAIT_MS = 2_000;
 /** After this many canceled frames in a row, the next one is drawn to its end, and shows up although it is outdated. */
 const MAX_CANCELED_FRAMES = 1;
 /** Bubbles and heat maps are counted again this often while the viewport moves. */
@@ -372,11 +382,15 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private hasNewImage = false;
   private nextImageTimer?: number;
   private shownViewport?: FastScatterViewport;
-  /** Slow complete frames in a row during gestures. */
-  private frameProbe?: { readonly sync: WebGLSync; timer: number };
+  /** What the GPU may still work on, besides images. */
+  private readonly framesInWork: FrameInWork[] = [];
+  private framesTimer?: number;
+  /** When the GPU was seen at work for the last time, and when it was done with the last frame. */
+  private gpuBusyAt = 0;
+  private gpuDoneAt = 0;
   /** How long the GPU takes for a unit of work, see `markPlan.ts`. A guess before the first frame. */
   private msPerUnit: number;
-  private hasLearnedSpeed: boolean;
+  private learnedFrames: number;
   private readonly isSoftware: boolean;
   /** A slow complete frame that the GPU draws in parts beside the canvas. */
   private partialFrame: PartialFrame | null = null;
@@ -421,7 +435,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.textureLimit = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
     this.isSoftware = this.getGpuInfo().software === true;
     this.msPerUnit = this.isSoftware ? SOFTWARE_UNIT_MS : GPU_UNIT_MS;
-    this.hasLearnedSpeed = this.isSoftware;
+    this.learnedFrames = this.isSoftware ? 2 : 0;
     const setupStartedAt = performance.now();
     this.points = new ScatterWebglPoints(gl, this.isSoftware);
     const pointsMs = performance.now() - setupStartedAt;
@@ -891,7 +905,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       window.cancelAnimationFrame(this.animationFrame);
       this.animationFrame = 0;
     }
-    this.stopFrameProbe();
+    this.forgetFrames();
     this.partialFrame = null;
     this.images?.dispose();
 
@@ -1270,8 +1284,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
       return;
     }
     this.partialFrame = null;
-    if (this.imageStart !== null) this.learnSpeed(performance.now() - this.imageStart.at, this.imageStart.units);
-    else if (partialFrame !== null) this.learnBubbleSpeed(performance.now() - partialFrame.at);
+    // Its last part can still be in work.
+    if (this.imageStart !== null) {
+      const { at, units } = this.imageStart;
+      this.watchFrame(QUICK_FRAME_MS, (durationMs) => this.learnSpeed(durationMs, units), at);
+    } else if (partialFrame !== null) this.watchFrame(QUICK_FRAME_MS, (durationMs) => this.learnBubbleSpeed(durationMs), partialFrame.at);
     if (this.gestureActive || this.followsBrush) {
       this.hasNewImage = true;
       this.scheduleDraw();
@@ -1289,14 +1306,14 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const rows = this.options.columns.x.length * (this.selectedPointCount > 0 ? 2 : 1);
     if (rows > MAX_GESTURE_ROWS) return true;
     const areaPx = this.getMarkArea({ look: { pointScale: normalizeFastScatterPointSizeScale(this.options.pointSizeScale) * this.pixelRatio } });
-    return this.getUnitsMs(rows * getMarkUnits(areaPx)) > QUICK_FRAME_MS;
+    return this.getUnitsMs(rows * this.options.spec.plots.length * getMarkUnits(areaPx)) > QUICK_FRAME_MS;
   }
 
   /** Without memory for images every frame is complete, as with few points. */
   private withImages(action: (images: ScatterInteractionImages) => void): void {
     if (this.images === null) return;
     try {
-      action(this.images ??= new ScatterInteractionImages(this.gl, this.isSoftware));
+      action(this.images ??= new ScatterInteractionImages(this.gl, this.isSoftware, this.msPerUnit));
     } catch {
       this.images?.dispose();
       this.images = null;
@@ -1339,41 +1356,54 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
   }
 
-  /** Tells `learn` how long the GPU takes for the frame that was just drawn. */
-  private startFrameProbe(learn: (durationMs: number) => void): void {
+  /** Tells `learn` how long the GPU takes for the frame that was just drawn, or for all that it got since `at`. */
+  private watchFrame(expectedMs: number, learn: (durationMs: number) => void, at = performance.now()): void {
     const { gl } = this;
-    const sync = this.frameProbe ? null : gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (sync === null) return;
     gl.flush();
-    const startedAt = performance.now();
-    let busyMs = 0;
-    let polls = 0;
-    const check = () => {
-      const now = performance.now() - startedAt;
-      if (gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.UNSIGNALED && polls < MAX_GPU_POLLS) {
-        polls += 1;
-        busyMs = now;
-        this.frameProbe!.timer = window.setTimeout(check, GPU_POLL_MS);
-        return;
-      }
-      // The GPU finished at some time since the last look. A busy GPU can hold up this one as well.
-      learn((busyMs + now) / 2);
-      this.stopFrameProbe();
-    };
-    this.frameProbe = { sync, timer: window.setTimeout(check, GPU_POLL_MS) };
+    this.framesInWork.push({ at, expectedMs: Math.max(1, expectedMs), learn, sync });
+    this.framesTimer ??= window.setTimeout(() => this.checkFrames(), GPU_POLL_MS);
   }
 
-  private stopFrameProbe(): void {
-    if (this.frameProbe === undefined) return;
-    window.clearTimeout(this.frameProbe.timer);
-    this.gl.deleteSync(this.frameProbe.sync);
-    this.frameProbe = undefined;
+  private checkFrames(): void {
+    const { framesInWork, gl } = this;
+    const now = performance.now();
+    const isDone = ({ at, sync }: FrameInWork) =>
+      gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.UNSIGNALED || now - at > MAX_GPU_WAIT_MS;
+    const firstInWork = framesInWork.findIndex((frame) => !isDone(frame));
+    const done = framesInWork.splice(0, firstInWork === -1 ? framesInWork.length : firstInWork);
+    if (done.length > 0) {
+      const startedAt = Math.max(done[0]!.at, this.gpuDoneAt);
+      // The GPU finished at some time since the last look. A busy page can hold up this one as well.
+      this.gpuDoneAt = (Math.max(startedAt, this.gpuBusyAt) + now) / 2;
+      const expectedMs = getExpectedMs(done);
+      for (const frame of done) {
+        gl.deleteSync(frame.sync);
+        frame.learn((this.gpuDoneAt - startedAt) * frame.expectedMs / expectedMs);
+      }
+    }
+    this.gpuBusyAt = now;
+    this.framesTimer = framesInWork.length === 0 ? undefined : window.setTimeout(() => this.checkFrames(), GPU_POLL_MS);
+  }
+
+  private forgetFrames(): void {
+    window.clearTimeout(this.framesTimer);
+    this.framesTimer = undefined;
+    for (const { sync } of this.framesInWork.splice(0)) this.gl.deleteSync(sync);
   }
 
   private learnSpeed(durationMs: number, units: number): void {
-    const measured = durationMs / Math.max(MIN_LEARNED_UNITS, units);
-    this.msPerUnit = this.hasLearnedSpeed ? (this.msPerUnit + measured) / 2 : measured;
-    this.hasLearnedSpeed = true;
+    // Less work says more about the time to notice its end.
+    if (units < MIN_LEARNED_UNITS) return;
+    const measured = durationMs / units;
+    // The first frame also waits for programs and rows, so the second one replaces it.
+    this.msPerUnit = this.learnedFrames > 1 ? (this.msPerUnit + measured) / 2 : measured;
+    this.learnedFrames += 1;
+  }
+
+  private get hasLearnedSpeed(): boolean {
+    return this.learnedFrames > 0;
   }
 
   private getUnitsToDraw(renderPlan: FastScatterSubplotRenderPlan): number {
@@ -1403,8 +1433,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
     this.cancelPartialFrame();
     const isBubble = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'bubble';
-    const isSlow = isBubble ? this.getBubblesMs() > SLOW_FRAME_MS
-      : this.exceedsFrameBudget && this.getUnitsMs(this.getUnitsToDraw(renderPlan)) > SLOW_FRAME_MS;
+    // Browsers show nothing new until the GPU is done, and may tell too late that it is not. So frames must not pile up.
+    const waitMs = this.gestureActive ? 0 : getExpectedMs(this.framesInWork);
+    const isSlow = waitMs + (isBubble ? this.getBubblesMs() : this.getUnitsMs(this.getUnitsToDraw(renderPlan))) > SLOW_FRAME_MS;
     // Only images have a layer for the selection of a stream.
     if (
       !(isSlow || (!isBubble && this.isStreaming && this.selectedPointCount > 0)) || (this.gestureActive && hasImage) || this.easterEggPlayback !== null
@@ -1554,10 +1585,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
       canGrow: aggregateMode === null && densityFullCounts === null && this.selectedPointCount === 0, rowCount: pointCount,
     });
     if (aggregateMode === 'bubble' && partialFrame === null) {
-      this.startFrameProbe((durationMs) => this.learnBubbleSpeed(durationMs));
-    } else if (aggregateMode === null && partialFrame === null && (this.gestureActive || this.followsBrush || this.exceedsFrameBudget)) {
+      this.watchFrame(this.getBubblesMs(), (durationMs) => this.learnBubbleSpeed(durationMs));
+    } else if (aggregateMode === null && partialFrame === null) {
       const units = this.getUnitsToDraw(renderPlan);
-      this.startFrameProbe((durationMs) => this.learnSpeed(durationMs, units));
+      if (units >= MIN_LEARNED_UNITS) this.watchFrame(this.getUnitsMs(units), (durationMs) => this.learnSpeed(durationMs, units));
     }
     gl.flush();
     this.options.onViewportRender?.(viewport);

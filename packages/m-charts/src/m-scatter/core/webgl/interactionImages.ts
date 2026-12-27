@@ -9,10 +9,12 @@ const MARGIN = 0.25;
 const MAX_SCALE = 1.1;
 /** The GPU gets about this much of an image at once. A second part lets it go on until the page looks again. */
 const PART_MS = 12;
+/** The same while the last image moves, since each of its frames waits for both parts. */
+const MOVING_PART_MS = 8;
 const MAX_PARTS_IN_WORK = 2;
 const MAX_UNITS_PER_PART = 1e9;
 const MIN_UNITS_PER_PART = 62_500;
-const START_UNITS_PER_PART = 2_000_000;
+const MAX_START_UNITS_PER_PART = 2_000_000;
 
 const VERTEX_SHADER = `#version 300 es
 uniform vec4 u_window;
@@ -125,14 +127,17 @@ export class ScatterInteractionImages {
   private idleAt = 0;
   /** What the GPU works on, also of an image that is given up. */
   private readonly parts: { readonly at: number; readonly shares: PartShares; readonly sync: WebGLSync }[] = [];
+  private partMs = PART_MS;
   private readonly program: WebGLProgram;
   private readonly startUnits: number;
   private readonly units = new Map<ImageStep['kind'], number>();
+  /** The least that parts of the image in work could ask for. */
+  private readonly leastUnits = new Map<ImageStep['kind'], number>();
   private readonly uniforms: Record<'background' | 'bounds' | 'image' | 'isLayer' | 'window', WebGLUniformLocation | null>;
   private readonly vertexArray: WebGLVertexArrayObject;
 
-  constructor(private readonly gl: WebGL2RenderingContext, isSoftware = false) {
-    this.startUnits = isSoftware ? MIN_UNITS_PER_PART : START_UNITS_PER_PART;
+  constructor(private readonly gl: WebGL2RenderingContext, isSoftware: boolean, msPerUnit: number) {
+    this.startUnits = isSoftware ? MIN_UNITS_PER_PART : Math.max(MIN_UNITS_PER_PART, Math.min(MAX_START_UNITS_PER_PART, PART_MS / msPerUnit));
     this.program = createProgram(gl, VERTEX_SHADER, FRAGMENT_SHADER).program;
     const uniform = (name: string) => gl.getUniformLocation(this.program, `u_${name}`);
     this.uniforms = {
@@ -222,6 +227,11 @@ export class ScatterInteractionImages {
     content: ScatterImageContent, margin = MARGIN,
   ): void {
     this.cancelBuild();
+    const isMoving = margin > 0;
+    this.partMs = isMoving ? MOVING_PART_MS : PART_MS;
+    // Little covers the first marks of an image, so they take longer than the last ones of another.
+    if (isMoving) for (const [kind, units] of this.leastUnits) this.units.set(kind, units);
+    this.leastUnits.clear();
     const usedHeight = growSide(height, margin);
     const image = this.back = this.ensureImage(this.back, growSide(width, margin), usedHeight);
     image.content = content;
@@ -301,14 +311,15 @@ export class ScatterInteractionImages {
     if (kinds.size === 0) return;
     this.idleAt = performance.now();
     const durationMs = Math.max(0.5, this.idleAt - startedAt);
-    const factor = total * PART_MS / durationMs;
+    const factor = total * this.partMs / durationMs;
     // A small part says nothing about a large one, and one that took too long must not do so again.
-    if (factor < 1 && durationMs <= PART_MS) return;
+    if (factor < 1 && durationMs <= this.partMs) return;
     for (const kind of kinds) {
-      const units = this.getUnits(kind);
-      this.units.set(kind, Math.round(Math.min(
-        MAX_UNITS_PER_PART, Math.max(MIN_UNITS_PER_PART, units * (factor < 1 ? factor : Math.min(4, (1 + factor) / 2))),
-      )));
+      const units = Math.round(Math.min(
+        MAX_UNITS_PER_PART, Math.max(MIN_UNITS_PER_PART, this.getUnits(kind) * (factor < 1 ? factor : Math.min(4, (1 + factor) / 2))),
+      ));
+      this.units.set(kind, units);
+      this.leastUnits.set(kind, Math.min(units, this.leastUnits.get(kind) ?? units));
     }
   }
 
