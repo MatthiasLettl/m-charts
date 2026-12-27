@@ -124,13 +124,41 @@ for (const colored of [true, false]) {
     show(next) { shown = next; },
   }, { always: null, base: null, dimension: { createSteps: () => manySteps, key: 'steps', stepCount: 16 }, maxCellCount: 1e6 })!;
   let parts = 1;
-  while (!tile.work!()) parts += 1;
+  while (!tile.work!.next().done) parts += 1;
   assert.ok(parts > 2);
   tile.show([[2, 7]]);
   const active = new Uint32Array(Math.ceil(count / 32));
   manySteps.forEach((step, row) => { if (step >= 2 && step < 7) active[row >>> 5]! |= 1 << (row & 31); });
   assert.deepEqual(
     summarize(shown!), summarize(buildHistogramAggregation({ ...many, activeMask: active }, { plotSpec: spec })));
+}
+
+// A kernel finds the same bins as a look at each value, also next to their edges.
+{
+  const count = 40_000;
+  const numbers = [Float32Array, Float64Array, Int16Array, Uint8Array].map((Type) =>
+    Type.from({ length: count }, (_, row) => row % 101 === 0 ? NaN : row % 3 === 0 ? Math.round(random() * 120 - 10) / 10 : random() * 12 - 1));
+  for (const values of numbers) {
+    for (const [binSize, x] of [[0.1, undefined], [0.7, undefined], [0.3, { max: 7.33, min: 1.27 }], [1, { max: 10, min: 4 }]] as const) {
+      const source: HistogramColumns = { ids: { length: count } as unknown as string[], parameters: [parameters[0]!], valuesByParameter: { value: values } };
+      const spec = { parameters: [parameters[0]!], subplots: [plotSpec.subplots[0]!] };
+      const subplot = buildHistogramAggregation(source, {
+        binSizes: [{ binSize, mode: 'continuous', parameterKey: 'value', subplotId: 'value' }], plotSpec: spec,
+        viewport: x && { subplotById: { value: { x, y: { max: 1, min: 0 } } } },
+      }).subplots[0]!;
+      const bins = createHistogramRowBins(source, parameters[0]!, subplot);
+      const plain = createHistogramRowBins(source, parameters[0]!, { ...subplot, bins: Array.from({ length: 0x7fff }, (_, bin) => subplot.bins[bin] ?? subplot.bins[0]!) });
+      assert.ok(bins instanceof Int16Array && plain instanceof Int32Array);
+      const counts = new Uint32Array(subplot.bins.length);
+      let wrong = 0;
+      bins.forEach((bin, row) => {
+        if (bin !== plain[row]) wrong += 1;
+        if (bin >= 0) counts[bin]! += 1;
+      });
+      assert.equal(wrong, 0);
+      assert.deepEqual([...counts], subplot.bins.map((bin) => bin.totalCount));
+    }
+  }
 }
 
 console.log('histogram link tile tests passed');

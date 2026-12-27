@@ -1,4 +1,4 @@
-import { checkZones, getOutputLength, GROUP_BYTES, KERNEL_ROWS, TABLE_AT, TYPES, typeOf, type BlockOutput } from './rowKernelProgram.js';
+import { checkZones, getOutputLength, GROUP_BYTES, KERNEL_ROWS, TABLE_AT, TYPES, typeOf, type BlockOutput, type KernelProgram } from './rowKernelProgram.js';
 import type { BlockJob, KernelModule, RowGroups } from './rowKernels.js';
 import type { RowWork } from './rowWork.js';
 import { SORT_SOURCE } from './sortSource.js';
@@ -22,6 +22,8 @@ const GROUP_BLOCKS = 8;
 /** Parts of a table of lines that threads add to one after the other. */
 const TABLE_PARTS = 64;
 const MAX_WORKERS = 15;
+/** Every thread has counts of its own. With larger ones, a single thread counts. */
+const MAX_TALLY_BYTES = 1 << 24;
 /** A worker that takes longer has died. */
 const MAX_WAIT_MS = 1000;
 /** A longer time between two looks at the workers is not one of waiting. */
@@ -252,6 +254,15 @@ export function hasThreads(columns: readonly ArrayLike<unknown>[]): boolean {
   return threads != null && threads.ready.length > 0 && columns.every((values) => ArrayBuffer.isView(values) && isShared(values));
 }
 
+/** Whether all cores take part when a program goes through so many rows. */
+export const usesThreads = (program: KernelProgram, rowCount: number): boolean =>
+  threads != null && threads.ready.length > 0 && isForThreads(program, rowCount);
+
+/** Threads get copies of the masks, but not of the columns. */
+const isForThreads = ({ columns, tally }: KernelProgram, rowCount: number): boolean =>
+  rowCount >= MIN_THREAD_ROWS && (tally === undefined || tally.end - tally.start <= MAX_TALLY_BYTES) &&
+  columns.every(({ shift, values }) => shift === 5 || isShared(values)) && columns.some(({ values }) => isShared(values));
+
 /** The same, or it is not known yet. */
 export function mayHaveThreads(values: ArrayBufferView): boolean {
   return typeof Worker !== 'undefined' && isShared(values) && (threads === undefined || (threads !== null && (threads.ready.length > 0 || !threads.isSettled)));
@@ -322,8 +333,7 @@ interface StartedJob {
 function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | null {
   const { from, output, program: { bytes, columns, foundCount, groups, opCount, tally, zoned }, results, rows, stride, table, tallies, to } = job;
   if (groups !== undefined && id === 0) return null;
-  if (to - from < Math.max(MIN_THREAD_ROWS, (table?.length ?? 0) * MIN_ROWS_PER_CELL) || !columns.every(({ shift, values }) => shift === 5 || isShared(values)) ||
-    !columns.some(({ values }) => isShared(values)) || rows !== undefined && !isShared(rows)) return null;
+  if (to - from < (table?.length ?? 0) * MIN_ROWS_PER_CELL || !isForThreads(job.program, to - from) || rows !== undefined && !isShared(rows)) return null;
   if (threads === undefined) threads = startThreads(kernels);
   if (threads === null || threads.ready.length === 0) return null;
 

@@ -413,7 +413,7 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
     const clamped = packValues(wide, from, to - from, rowByRow);
     const packed = wide.axisOrder.map((axis) => {
       const words = new Uint32Array(Math.ceil((to - from) / 2));
-      return { clamped: createColumnPacker(wide, axis)(from, to, words), values: new Uint16Array(words.buffer, 0, to - from) };
+      return { clamped: createColumnPacker(wide.rawValuesByAxis[axis], wide.domainsByAxis[axis]!)(from, to, words), values: new Uint16Array(words.buffer, 0, to - from) };
     });
     assert.equal(packed.some((column) => column.clamped), clamped);
     packed.forEach(({ values }, axis) => assert.deepEqual(values, rowByRow.filter((_, index) => index % 4 === axis), `axis ${axis}`));
@@ -494,6 +494,16 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
 assert.deepEqual(readColumnRange(Float32Array.of(3, Number.NaN, -2, 8, 1)), { max: 8, min: -2, missing: 1 });
 assert.deepEqual(readColumnRange(Uint8Array.of(3, 1)), { max: 3, min: 1, missing: 0 });
 assert.equal(readColumnRange(Float64Array.of(3, Number.POSITIVE_INFINITY)), null);
+// Long columns of small whole numbers are read in parts, until there is nothing smaller or larger to find.
+for (const values of [new Uint16Array(9_000_000).fill(500), new Int8Array(9_000_000).fill(5)]) {
+  assert.deepEqual(readColumnRange(values), { max: values[0], min: values[0], missing: 0 });
+  values[8_999_999] = 100;
+  values[4_500_000] = 1;
+  assert.deepEqual(readColumnRange(values), { max: Math.max(100, values[0]!), min: 1, missing: 0 });
+  values[7] = values instanceof Int8Array ? -128 : 0;
+  values[5_000_000] = values instanceof Int8Array ? 127 : 65_535;
+  assert.deepEqual(readColumnRange(values), { max: values[5_000_000], min: values[7], missing: 0 });
+}
 assert.throws(() => createParallelWebgpuBuffers({
   axisOrder: ['a'], ids: ['x'], valuesByAxis: { a: Float32Array.of(Number.NEGATIVE_INFINITY) },
 }), /finite number or missing/);

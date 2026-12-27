@@ -1,15 +1,15 @@
-import { decodeBase64 } from './aggregationWasm.js';
+import { decodeBinary } from './binaryText.js';
 import {
   checkZones, compile, getKnownParts, getOutputLength, GROUP_BYTES, KERNEL_ROWS, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, SUMMARY_ROWS, TABLE_AT, TALLY_TABLES, TYPES, typeOf,
   type BlockKernel, type BlockOutput, type FormPainting, type GroupTable, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type KindCounting, type LineCounting,
-  type NumberCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowSubtraction, type RowWriting,
+  type LineSearch, type NumberCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
-import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
-import { createArrayLike, createSharedArray, isShared, prepareThreads, runOnOtherThreads, runOnThreads } from './rowKernelThreads.js';
+import { ROW_KERNELS_WASM } from './rowKernelsBinary.js';
+import { createArrayLike, createSharedArray, isShared, prepareThreads, runOnOtherThreads, runOnThreads, usesThreads } from './rowKernelThreads.js';
 
 export {
   BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, SUMMARY_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries,
-  type KernelNumbers, type KernelRamp, type KernelTimes, type KernelZones, type LineCounting, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting,
+  type KernelNumbers, type KernelRamp, type KernelTimes, type KernelZones, type LineCounting, type LineSearch, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting,
   type RowKernel, type RowPaint, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
@@ -53,7 +53,7 @@ let kernels: Kernels | null | undefined;
 function getKernels(): Kernels | null {
   if (kernels !== undefined) return kernels;
   try {
-    kernels = createKernels(new WebAssembly.Module(decodeBase64(ROW_KERNELS_WASM_BASE64)));
+    kernels = createKernels(new WebAssembly.Module(decodeBinary(ROW_KERNELS_WASM)));
   } catch {
     // An old browser, or a page whose rules do not allow WebAssembly.
     kernels = null;
@@ -99,8 +99,18 @@ export interface KernelMemory {
 /** Gives a caller `bytes` of memory until something else runs a kernel. Null when this browser needs the slower way. */
 export function openKernelMemory(bytes: number): KernelMemory | null {
   const engine = getKernels();
-  if (engine === null || !reserve(engine, engine.base + bytes)) return null;
-  engine.program = undefined;
+  if (engine !== null) engine.program = undefined;
+  return engine && getMemory(engine, bytes);
+}
+
+/** The same in a module of its own, so that nothing else writes to the memory. */
+export function createKernelMemory(bytes: number): KernelMemory | null {
+  const known = getKernels();
+  return known && getMemory(createKernels(known.module), bytes);
+}
+
+function getMemory(engine: Kernels, bytes: number): KernelMemory | null {
+  if (!reserve(engine, engine.base + bytes)) return null;
   const { base, columns, exports, mask, memory: { buffer }, numbers, painted } = engine;
   return { base, buffer, columns, exports, mask, numbers, painted };
 }
@@ -348,6 +358,7 @@ export interface NumberCounter {
   count(from: number, to: number): Int32Array;
   /** See `RowCounter`. Nothing overwrites this result. */
   countLater(from: number, to: number): Promise<Int32Array | null>;
+  usesThreads(rowCount: number): boolean;
 }
 
 /** Null when this browser needs the slower way. */
@@ -366,20 +377,51 @@ export function createNumberCounter(counting: NumberCounting): NumberCounter | n
       const table = new Int32Array(length);
       return await run.later(from, to, { table }) && table;
     },
+    usesThreads: run.usesThreads,
+  };
+}
+
+export interface LineFinder {
+  /**
+   * Marks the rows from `from`, a multiple of 32, to `to` that have a line near the point, see `RowRunner`.
+   * `nearest` is the first one of the nearest rows, and `square` the square of its distance. `pair` counts from the first axis.
+   */
+  find(from: number, to: number, out: Uint32Array): {
+    readonly count: number;
+    readonly nearest: { readonly pair: number; readonly row: number; readonly square: number } | null;
+  };
+}
+
+/** Null when this browser needs the slower way. */
+export function createLineFinder(search: LineSearch): LineFinder | null {
+  const run = prepare(search);
+  return run && {
+    find(from, to, out) {
+      const { results, stride } = run(from, to, { output: { at: from >>> 5, out, place: 'mask' } });
+      let count = 0;
+      let nearest = null;
+      for (let at = 0; at < results.length; at += stride) {
+        if (results[at] === 0) continue;
+        count += results[at]!;
+        const [square, row, pair] = results.subarray(at + 2, at + 5) as unknown as [number, number, number];
+        if (nearest === null || square < nearest.square) nearest = { pair, row, square };
+      }
+      return { count, nearest };
+    },
   };
 }
 
 /**
  * Writes a number for each row, see `RowWriting`. Returns how many of them are
  * in `rows`, and for codes how many numbers stay the same. Null when this
- * browser or this calculation needs the slower way.
+ * browser or this calculation needs the slower way. `from` is a multiple of 32.
  */
 export function writeRows(
-  writing: RowWriting, rowCount: number, out: Float64Array | Uint8Array | Uint16Array,
+  writing: RowWriting, rowCount: number, out: Float64Array | Uint8Array | Uint16Array, from = 0,
 ): { readonly count: number; readonly markedCount: number } | null {
   const run = prepare(writing);
   if (run === null) return null;
-  const { results, stride } = run(0, rowCount, { output: { at: 0, out, place: writing.codes ? 'painted' : 'numbers' } });
+  const { results, stride } = run(from, rowCount, { output: { at: from, out, place: writing.codes ? 'painted' : 'numbers' } });
   let count = 0;
   let markedCount = 0;
   for (let at = 0; at < results.length; at += stride) {
@@ -405,6 +447,8 @@ export interface RowCounter {
   count(from: number, to: number): RowCounts;
   /** Other threads count while the page does something else. Null when they cannot do it. */
   countLater(from: number, to: number): Promise<RowCounts | null>;
+  /** Whether all cores count so many rows at once. */
+  usesThreads(rowCount: number): boolean;
 }
 
 /** Null when this browser or this counting needs the slower way. */
@@ -430,6 +474,7 @@ export function createRowCounter(counting: RowCounting): RowCounter | null {
   };
   return run && {
     count: (from, to) => add(run(from, to).tallies),
+    usesThreads: run.usesThreads,
     async countLater(from, to) {
       const job = await run.later(from, to);
       return job && add(job.tallies);
@@ -558,6 +603,8 @@ export interface BlockRunner {
   /** Leaves everything to other threads. Null when they cannot do it. */
   later(from: number, to: number, places?: JobPlaces): Promise<BlockResults | null>;
   readonly columns: readonly ArrayBufferView[];
+  /** Whether all cores take part in so many rows at once. */
+  usesThreads(rowCount: number): boolean;
 }
 
 /** Null when this browser or this kernel needs the slower way. */
@@ -578,6 +625,7 @@ export function prepare(kernel: BlockKernel, engine = getKernels()): BlockRunner
   };
   return Object.assign(run, {
     columns: program.columns.map(({ values }) => values),
+    usesThreads: (rowCount: number) => usesThreads(program, rowCount),
     async later(from: number, to: number, places?: JobPlaces) {
       const job = createJob(from, to, places);
       return await runOnOtherThreads(engine, job) ? job : null;

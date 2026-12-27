@@ -142,7 +142,7 @@
   },
   "scripts": {
     "clean": "node -e \"for (const p of ['dist', '../../node_modules/.tmp/tsconfig.m-charts.tsbuildinfo']) require('node:fs').rmSync(p, { recursive: true, force: true })\"",
-    "build": "pnpm run clean && tsc -p tsconfig.json && node scripts/add-webgpu-references.mjs",
+    "build": "pnpm run clean && tsc -p tsconfig.json && node scripts/add-webgpu-references.mjs && node scripts/strip-shader-comments.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepack": "pnpm run build"
   },

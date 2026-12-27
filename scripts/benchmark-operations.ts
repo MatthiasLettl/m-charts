@@ -12,6 +12,7 @@ import { chromium, firefox, webkit } from '@playwright/test';
  *   pnpm benchmark:operations --charts line --modes points,series,unsorted
  *
  * `--shared` puts the columns into shared memory on a page that is isolated from other origins, so that all cores can test rows.
+ * `--profile` lists the functions that take the most time, and `--profile --step brushFirst` only those of one step.
  * `firstMs` is the time until the first picture, `doneMs` until the last one, `blockedMs` the longest time in which the page did not answer.
  */
 const list = (name: string, fallback: string) => {
@@ -70,13 +71,21 @@ try {
               await page.goto(url);
               const session = process.argv.includes('--profile') ? await page.context().newCDPSession(page) : undefined;
               await session?.send('Profiler.enable');
-              await session?.send('Profiler.start');
+              const [step] = list('step', '');
+              if (session && step === '') await session.send('Profiler.start');
+              if (session && step !== '') {
+                await page.exposeFunction('profileStep', async (name: string, isStart: boolean) => {
+                  if (name !== step) return;
+                  if (isStart) await session.send('Profiler.start');
+                  else console.table(summarize((await session.send('Profiler.stop')).profile));
+                });
+              }
               const result = await page.evaluate(([chart, renderer, rows, mode, shared, limit]) =>
                 (globalThis as unknown as { benchmark: typeof import('../tests/browser/operations.browser.js') })
                   .benchmark.measureOperations(chart as never, renderer as never, Number(rows), mode as never, shared === 'shared', limit === '' ? {} : { previewRowLimit: Number(limit) }),
               [chart, renderer, rows, mode, isShared ? 'shared' : '', list('preview-limit', '')[0]!])
                 .catch((error: Error) => ({ error: error.message.split('\n')[0] }));
-              if (session) console.table(summarize((await session.send('Profiler.stop')).profile));
+              if (session && step === '') console.table(summarize((await session.send('Profiler.stop')).profile));
               if (process.argv.includes('--table')) {
                 console.log(`\n${name} ${chart} ${mode} ${renderer} ${rows}`);
                 console.table(result);

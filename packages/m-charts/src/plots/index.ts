@@ -93,7 +93,7 @@ export type {
   TableAlign, TableCell, TableCellStyle, TableClientViewBinding, TableColumnKind, TableColumns, TableColumnSpec, TableColumnState, TableColumnValues,
   TableElementCell, TableFont, TableHoverEvent, TablePlotSpec, TableRowColor, TableRowRef, TableRowSet, TableSelectionEvent, TableSort, TableTheme, TableViewport,
 } from '../m-table/core/index.js';
-export type { TableStreamBatch, TableStreamingController, TableStreamProgress, TableStreamSource } from '../m-table/adapters/index.js';
+export type { TableStreamBatch, TableStreamClientView, TableStreamingController, TableStreamProgress, TableStreamSource } from '../m-table/adapters/index.js';
 export { createClientDataView, type ClientDataView } from '../client-data-view/index.js';
 
 export * from './streaming.js';

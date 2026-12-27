@@ -9,6 +9,8 @@ export interface ScatterPipelines {
   readonly compositeBindGroupLayout: GPUBindGroupLayout;
   readonly compositePipeline: GPURenderPipeline;
   readonly compositeSampler: GPUSampler;
+  /** Puts a layer on top of the cached frame. */
+  readonly layerPipeline: GPURenderPipeline;
   readonly pointPipeline: GPURenderPipeline;
   readonly shaderModule: GPUShaderModule;
 }
@@ -132,17 +134,19 @@ async function createScatterPipelines(device: GPUDevice, format: GPUTextureForma
     code: FAST_SCATTER_WEBGPU_COMPOSITE_SHADER,
     label: 'm-scatter-webgpu/composite-shader',
   });
-  const compositePipeline = device.createRenderPipeline({
+  const [compositePipeline, layerPipeline] = [undefined, {
+    alpha: { dstFactor: 'one-minus-src-alpha', srcFactor: 'one' }, color: { dstFactor: 'one-minus-src-alpha', srcFactor: 'one' },
+  } satisfies GPUBlendState].map((blend) => device.createRenderPipeline({
     fragment: {
       entryPoint: 'compositeFragment',
       module: compositeModule,
-      targets: [{ format: format }],
+      targets: [{ blend, format }],
     },
     label: 'm-scatter-webgpu/composite-pipeline',
     layout: device.createPipelineLayout({ bindGroupLayouts: [compositeBindGroupLayout] }),
     primitive: { topology: 'triangle-strip' },
     vertex: { entryPoint: 'compositeVertex', module: compositeModule },
-  });
+  })) as [GPURenderPipeline, GPURenderPipeline];
   const compositeSampler = device.createSampler({
     addressModeU: 'clamp-to-edge',
     addressModeV: 'clamp-to-edge',
@@ -157,6 +161,7 @@ async function createScatterPipelines(device: GPUDevice, format: GPUTextureForma
     compositeBindGroupLayout,
     compositePipeline,
     compositeSampler,
+    layerPipeline,
     pointPipeline,
     shaderModule,
   };

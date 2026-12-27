@@ -10,6 +10,7 @@ import {
 } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
 import { compileNumberBlocks, getElapsed, markMissing } from './numberBlocks.js';
+import { createMaskTest } from './filterRows.js';
 import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH, resolvePolygonGridSize } from './polygonGrid.js';
 import { createSourceSelection } from './sourceSelection.js';
 import { findTexts, type TextPredicate } from './textColumn.js';
@@ -138,7 +139,7 @@ function createTextTest(predicate: ValuePredicate, field: ClientDataField, { tex
   const isText = predicate.op === 'contains' || predicate.op === 'startsWith' || predicate.op === 'endsWith' ||
     ((predicate.op === 'eq' || predicate.op === 'ne') && typeof predicate.value === 'string');
   const mask = isText && field.kind === 'categorical' && !isFieldDecoded(field) ? findTexts(texts, field.values, predicate as TextPredicate) : null;
-  return mask && withKernel((start, count, out, at) => { out.set(mask.subarray(start >>> 5, (start >>> 5) + Math.ceil(count / 32)), at); }, { mask, op: 'mask' });
+  return mask && createMaskTest(mask);
 }
 
 const MAX = Number.MAX_VALUE;

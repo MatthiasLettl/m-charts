@@ -98,19 +98,20 @@ export async function selectMapRowsAsync(
 function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionShape, camera: MapCamera): Generator<undefined, RowMask> {
   const rows = new Uint32Array(Math.ceil(scene.rowCount / 32));
   if (shape.points.length < 3) return rows;
-  for (const state of scene.getLayers()) {
+  const layers = scene.getLayers();
+  for (const state of layers) {
     const isFlat = camera.globeness === 0 && state.altitudeRange[0] === 0 && state.altitudeRange[1] === 0;
     const test = shape.kind === 'ground' ? createGroundTest(shape.points, columns)
       : (isFlat ? createFlatTest(shape.points, camera, columns) : null) ?? createScreenTest(shape.points, camera, columns, state.altitudeRange);
-    if (state.path === undefined) yield* visitMarks(state, test, rows);
+    if (state.path === undefined) yield* visitMarks(state, test, rows, layers.length === 1);
     else yield* visitPath(state, state.path, test, rows);
   }
   return rows;
 }
 
-function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask): Generator<undefined, void> {
+function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, isAlone: boolean): Generator<undefined, void> {
   for (state.order.start(); !state.order.isReady; state.order.advance()) yield;
-  const { altitude, ends, order: { length, order, places } } = state;
+  const { altitude, ends, order: { length, order, places, version } } = state;
   const points = new PointBatch(test.outline, rows, length);
   const touched = findTouchedBlocks(state.order.getBlocks(ends), test);
   for (let index = 0; index < touched.length; index += 2) {
@@ -128,6 +129,7 @@ function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask): Generato
     }
   }
   points.test();
+  if (isAlone && ends === undefined && version === state.order.version) state.order.setArea({ blocks: touched.filter((_, index) => index % 2 === 0), mask: rows });
 }
 
 /** Every row belongs to the way to the next one. A row that a filter hides has none. */
@@ -190,8 +192,9 @@ function* visitPath({ altitude }: LayerData, path: PathLevels, test: ShapeTest, 
 
 /** Ways that go past rows without a position or behind a filter. */
 function* visitBridges(altitude: ArrayLike<number> | undefined, path: PathLevels, test: ShapeTest, rows: RowMask): Generator<undefined, void> {
-  let level = path.advanceTo(0);
-  for (; level === null; level = path.advanceTo(0)) yield;
+  const job = path.getScale(0);
+  for (; job.level === null; job.advance()) yield;
+  const { level } = job;
   const { count, x, y } = level;
   const touched = findTouchedBlocks(level.blocks, test);
   for (let index = 0; index < touched.length; index += 2) {

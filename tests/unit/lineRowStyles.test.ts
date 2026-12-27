@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
-import { createLineClientDataView, createLineViewSource, evaluateLineClientView } from '../../packages/m-charts/src/m-line/core/clientView.ts';
+import { createLineClientDataView, createLineViewSource } from '../../packages/m-charts/src/m-line/core/clientView.ts';
+import { evaluateXyLineView } from '../../packages/m-charts/src/xy-plot/core/clientView.ts';
 import { LineScene } from '../../packages/m-charts/src/m-line/core/lineScene.ts';
 import { resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
 import type { LineColumns } from '../../packages/m-charts/src/m-line/core/types.ts';
@@ -55,7 +56,7 @@ for (const own of [{}, { color: Uint32Array.from({ length: count }, (_, row) => 
           state: { filters: [{ id: 'f', predicate: { field: 'z', max: 95, min: 0, op: 'between' } }], styles: rules },
         }),
       };
-      const evaluate = () => evaluateLineClientView(binding, createLineViewSource(columns)).interactionColumns as LineColumns;
+      const evaluate = () => evaluateXyLineView(binding, createLineViewSource(columns)).interactionColumns as LineColumns;
       const styled = evaluate();
       assert.ok((['color', 'opacity', 'width'] as const).some((key) => getStylePainting(styled, key) !== undefined));
       const { activeMask, color, colorFormat, opacity, width } = evaluate();

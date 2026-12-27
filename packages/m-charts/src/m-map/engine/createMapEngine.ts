@@ -1,6 +1,7 @@
 import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import { defineRows, getRows, getRowsCount, hasSameRows, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
 import {
   brushEventNameForPhase, createEmitter, createResizeLifecycle, DisposableStack, toDisposable, type Disposable,
@@ -891,7 +892,9 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       if (disposed) return;
       const previous = optionsState.columns as MapColumns & { axisByColumn?: unknown };
       optionsState = { ...optionsState, columns };
-      renderer?.appendData({ columns, startPoint });
+      // The rows so far can have other positions, for example after the difference to a row that is new.
+      if (boundColumns.has(columns as unknown as XyColumns) && !continues(columns, previous)) renderer?.update({ columns });
+      else renderer?.appendData({ columns, startPoint });
       if (previous.axisByColumn !== (columns as typeof previous).axisByColumn) emitLayoutChange('data');
     },
     describe: createFilter,

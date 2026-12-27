@@ -21,11 +21,26 @@ That is why the library asks you for columns, even though objects would be more 
 Your columns are uploaded once. Zooming and panning only change a few numbers that tell the
 graphics card which part to show. A selection sends one mark per row, and a filter one bit.
 
-The bars of a histogram, the cells of a heatmap and the groups of bubbles are counted on the
-processor, in slices between two images, so that no gesture waits for them. Only the result, a few
-thousand marks, goes to the graphics card. Histograms count once and then put the rows in order in
-the background. After that, another view or a selection needs a few lookups instead of a pass over
-the rows.
+The bars of a histogram, the cells of a heatmap and the groups of bubbles are counted on the graphics card
+or on the processor, whichever has the rows at hand. On the processor, that happens in slices between two
+images or in other threads, so that no gesture waits for it.
+
+## Many rows per instruction
+
+Filters, colors, formulas and counts go through whole columns. A small WebAssembly module does that in blocks
+of 32,768 rows, with [instructions](https://github.com/WebAssembly/spec/blob/main/proposals/simd/SIMD.md)
+that handle up to 16 values at once. It works through a rule step by step, each step for the whole block, as
+[MonetDB/X100](https://ir.cwi.nl/pub/16497) (Boncz and others, 2005) introduced for databases. For each block
+of a column, the chart also remembers the lowest and highest value. A filter then skips the blocks in which
+all rows pass, or none.
+
+If your columns are in shared memory, [all processor cores](/guides/speed/#use-all-processor-cores) take blocks
+at the same time.
+
+A change only costs what depends on it. While you drag one of several filters, the rows of the others are
+known already. Texts are compared once, however many rows have them. And colors by a rule are not written into
+an array for every row: in scatter plots and maps, the graphics card works them out for the points that it
+draws.
 
 ## No more marks than pixels
 

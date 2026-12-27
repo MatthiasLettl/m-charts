@@ -14,6 +14,11 @@ import type {
   ParallelFastColumns,
   ParallelWebgpuPackedPage,
 } from '../../m-parallel/core/index.js';
+import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
+import { GrowingFields, type ClientDataFields, type StreamClientView } from '../../client-data-view/core/growingFields.js';
+import type { ClientDataView } from '../../client-data-view/index.js';
+import { createParallelClientDataSet, type ParallelClientViewBinding } from '../../m-parallel/core/clientView.js';
+import { appendToParallelBinding } from '../../m-parallel/engine/clientBinding.js';
 import { createParallelWebgpuPlot } from '../engine/createParallelWebgpuPlot.js';
 import type {
   ParallelWebgpuPlotInstance,
@@ -24,6 +29,8 @@ import { ParallelStreamStorage } from './streamStorage.js';
 
 export interface ParallelWebgpuStreamBatch {
   readonly columns: ParallelFastColumns;
+  /** Fields for `clientView` that no axis shows, with a value for every row. */
+  readonly fields?: ClientDataFields;
   /** Optional decoder-prepared GPU page that avoids repacking this batch. */
   readonly packedPage?: ParallelWebgpuPackedPage;
 }
@@ -46,8 +53,16 @@ export interface ParallelWebgpuStreamProgress {
   readonly loadedCount: number;
 }
 
+/** Filters, formulas and styles for the rows of a stream. The stream creates the view and adds its rows to it. */
+export interface ParallelStreamClientView extends StreamClientView {
+  /** Fields for the axes, such as the result of a formula. An axis without one shows its own values. */
+  readonly fieldByAxis?: Readonly<Record<string, string>>;
+}
+
 export interface ParallelWebgpuStreamingController extends StreamingViewportController<ParallelAxisDomains> {
   readonly done: Promise<void>;
+  /** The view of `clientView`, whose filters, formulas and styles can change at any time. */
+  readonly view?: ClientDataView;
   abort(reason?: unknown): void;
   getBuffers(): ParallelBuffers;
   getProgress(): ParallelWebgpuStreamProgress;
@@ -60,7 +75,9 @@ export interface ParallelWebgpuStreamingPlotInstance
 }
 
 export interface ParallelWebgpuStreamingPlotOptions
-  extends Omit<ParallelWebgpuPlotOptions, 'buffers'> {
+  extends Omit<ParallelWebgpuPlotOptions, 'buffers' | 'clientView'> {
+  /** Filters, formulas and styles for the rows of the stream. */
+  readonly clientView?: ParallelStreamClientView;
   readonly dataSource: ParallelWebgpuStreamSource;
   readonly onStreamProgress?: (progress: ParallelWebgpuStreamProgress) => void;
   readonly signal?: AbortSignal;
@@ -86,7 +103,7 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
   mount: (host: HTMLElement, settings: ParallelWebgpuPlotOptions) => T | Promise<T>,
 ): Promise<Omit<T, 'update'> & Pick<ParallelWebgpuStreamingPlotInstance, 'streaming' | 'update'>> {
   const {
-    dataSource, onStreamProgress, signal,
+    clientView, dataSource, onStreamProgress, signal,
     viewportPolicy = Object.values(options.axisViewports ?? {}).some((range) => range != null) ? 'preserve' : 'expand',
     pauseViewportFollowingOnInteraction = true,
     ...plotOptions
@@ -101,6 +118,9 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
   signal?.addEventListener('abort', abortFromCaller, { once: true });
   let storage: ParallelStreamStorage;
   let buffers: ParallelBuffers;
+  let fields: GrowingFields | undefined;
+  let binding: ParallelClientViewBinding | undefined;
+  const readFields = () => createParallelClientDataSet({ buffers, fields: fields!.view() }).fields;
   let progress: ParallelWebgpuStreamProgress;
   let plot: T;
   const report = (complete: boolean) => {
@@ -118,8 +138,16 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
     storage = new ParallelStreamStorage(first, dataSource);
     buffers = storage.getBuffers();
     storage.takePackedPages();
+    if (clientView !== undefined) {
+      const { fieldByAxis, onListenerError, state } = clientView;
+      const { fields: values } = first;
+      fields = new GrowingFields(values, { capacity: storage.capacity, chart: 'parallel', isExpected: dataSource.expectedCount !== undefined });
+      fields.check(values, storage.count);
+      fields.append(values);
+      binding = { fieldByAxis, view: createClientDataView({ dataset: { fields: readFields(), rowCount: storage.count }, onListenerError, state }) };
+    }
     report(false);
-    const mounting = mount(hostElement, { ...plotOptions, buffers });
+    const mounting = mount(hostElement, { ...plotOptions, ...(binding && { clientView: binding }), buffers });
     plot = mounting instanceof Promise ? await mounting : mounting;
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
@@ -160,7 +188,9 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
           if (disposed || storage.count === buffers.recordCount) return;
           const startedAt = performance.now();
           buffers = storage.getBuffers();
-          const isAppended = target.append(buffers, storage.takePackedPages());
+          const packedPages = storage.takePackedPages();
+          if (binding !== undefined) appendClientViewRows(binding.view, readFields(), storage.count);
+          const isAppended = binding === undefined ? target.append(buffers, packedPages) : appendToParallelBinding(binding, buffers);
           // A renderer that starts over every time leaves the page some time in between.
           pauseMs = isAppended ? 0 : (performance.now() - startedAt) * 3;
         },
@@ -168,7 +198,13 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
         iterator,
         onStored: () => report(false),
         signal: abortController.signal,
-        store: (batch) => storage.append(batch),
+        store(batch) {
+          const { columns, fields: added } = batch;
+          if (columns.ids.length > 0) fields?.check(added, columns.ids.length);
+          const count = storage.append(batch);
+          if (count > 0) fields?.append(added);
+          return count;
+        },
       });
       throwIfAborted(abortController.signal);
       await target.settle();
@@ -193,6 +229,7 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
     done,
     getBuffers: () => buffers,
     getProgress: () => progress,
+    ...(binding && { view: binding.view }),
   };
   const originalDispose = plot.dispose.bind(plot);
   return Object.assign(plot, {

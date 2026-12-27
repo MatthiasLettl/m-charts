@@ -10,10 +10,10 @@ import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appen
 import { ParallelStreamStorage } from '../../packages/m-charts/src/m-parallel-webgpu/adapters/streamStorage.ts';
 import type { ParallelWebgpuStreamBatch } from '../../packages/m-charts/src/m-parallel-webgpu/index.ts';
 import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/index.ts';
-import { KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
+import { boundParallelBuffers, KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
 import { CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
-import { GrowingColumn, PartList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
+import { extendColumn, GrowingColumn, PartList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
 
 let seed = 5;
 const random = () => {
@@ -38,6 +38,19 @@ for (const isExpected of [false, true]) {
     assert.deepEqual([...column.view()], all);
     assert.deepEqual([...column.view(100)], all.slice(100 * width));
     assert.ok(column.capacity * width >= all.length && column.capacity * width < Math.max(all.length, longest) * 2 + 10 * width);
+  }
+}
+// The last word of a mask changes when the next rows arrive, whatever the size of the parts is.
+for (let round = 0; round < 200; round += 1) {
+  let words = Uint32Array.from({ length: 1 + Math.floor(random() * 40) }, () => random() * 2 ** 32);
+  const all = [...words];
+  for (let step = 0; step < 8; step += 1) {
+    const kept = Math.max(0, all.length - Math.floor(random() * 5));
+    all.length = kept;
+    all.push(...Array.from({ length: words.length - kept + Math.floor(random() * 30) }, () => Math.floor(random() * 2 ** 32)));
+    words = extendColumn(words, all.length, kept);
+    words.set(all.slice(kept), kept);
+    assert.deepEqual([...words], all);
   }
 }
 // A long column stays where it is, also for views from before.
@@ -139,18 +152,29 @@ for (const isExpected of [false, true]) {
       if (earlier !== null) followed += 1;
       return earlier;
     };
-    const series = [{}, {}];
     let version = 0;
+    const earlier: { buffers?: ParallelBuffers; mask?: Uint32Array } = {};
     for (let count = 240_000; count < total; count += 1 + Math.floor(random() * 90_000)) {
       const buffers = show(count, styled);
+      if (earlier.buffers !== undefined) {
+        for (const axis of buffers.axisOrder) markAppended(buffers.rawValuesByAxis[axis]!, earlier.buffers.rawValuesByAxis[axis]!);
+        if (styled) markAppended(buffers.styleBuffers!, earlier.buffers.styleBuffers!);
+      }
+      earlier.buffers = buffers;
       // The two layers of a chart, and other steps after a zoom.
       for (const layer of [0, 1]) {
         const marked = layer === 0 ? undefined : selected.slice(0, Math.ceil(count / 32));
+        if (marked !== undefined) {
+          if (earlier.mask !== undefined) markAppended(marked, earlier.mask);
+          earlier.mask = marked;
+        }
+        const own: ParallelBuffers = { ...buffers, activeMask: marked };
+        boundParallelBuffers.add(own);
         const request: LineCountRequest = {
           a: a!, axisA: 'a', axisB: 'b', b: count > 600_000 ? a! : b!, motion: false,
-          layer: { buffers: { ...buffers, activeMask: marked }, count: marked ? Math.ceil(count / 2) : count, layer, styled: styled && layer === 0, version: version++ },
+          layer: { buffers: own, count: marked ? Math.ceil(count / 2) : count, grows: true, layer, styled: styled && layer === 0, version: version++ },
         };
-        const counter = new CpuLineCount({ ...request, layer: { ...request.layer, series: series[layer]! } }, undefined, kept);
+        const counter = new CpuLineCount(request, undefined, kept);
         while (!counter.run(0)) assert.ok(counter.started);
         const expected = new CpuLineCount(request);
         assert.ok(expected.run(Infinity));

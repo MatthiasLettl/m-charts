@@ -1,9 +1,10 @@
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { mixBits } from '../../plot-engine/core/mixBits.js';
 import { createRowRunner, MIN_KERNEL_ROWS, type LineCounter, type LineCounting } from '../../plot-engine/core/rowKernels.js';
 import { isShared } from '../../plot-engine/core/rowKernelThreads.js';
 import type { ParallelBrushIntervals, ParallelBuffers } from './buffers.js';
 import { isNumericColumn } from './columnRange.js';
-import { createRowMask, getRowMaskIndices, rowMaskLength } from '../../client-data-view/core/rowMask.js';
+import { createRowMask, getRowMaskCount, getRowMaskIndices, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { boundParallelBuffers, type KeptLineCounts } from './keptLineCounts.js';
 import {
   countLines,
@@ -45,13 +46,13 @@ export interface LineRows {
   brushes?: ParallelBrushIntervals;
   buffers: ParallelBuffers;
   count: number;
+  /** A stream adds rows at the end, so that counts go on from the ones before. */
+  grows?: boolean;
   /** Place among the layers of the plot. */
   layer?: number;
   /** Rows with a line from this axis to the next one, instead of `rows` and the mask of the buffers. */
   masks?: ReadonlyMap<string, Uint32Array>;
   rows?: Uint32Array;
-  /** The same for layers that only have more rows at their end, while a stream adds them. */
-  series?: object;
   /** Uses the colors of the rows. */
   styled: boolean;
   /** Changes with the rows, their values or their colors. */
@@ -341,6 +342,13 @@ export function createMarkedLayer(buffers: ParallelBuffers, marked: MarkedRows):
   return { buffers: own, count, styled: false };
 }
 
+/** Says that a layer of marked rows only has more of them than an earlier one, if both filters show the same first rows. */
+export function markLongerLayer(next: Omit<LineRows, 'version'> | null, previous: LineRows | null, filter: RowMask | undefined, earlierFilter: RowMask | undefined): void {
+  if (next === null || previous === null || next.rows !== undefined || previous.rows !== undefined) return;
+  const [mask, earlier] = [next.buffers.activeMask, previous.buffers.activeMask];
+  if (mask && earlier && continues(filter ?? null, earlierFilter ?? null)) markAppended(mask, earlier);
+}
+
 /** `rows` without rows that are hidden, missing or listed twice, in ascending order. */
 export function normalizeLineRows(buffers: ParallelBuffers, rows: Uint32Array): Uint32Array {
   const { activeMask: mask, recordCount } = buffers;
@@ -405,6 +413,12 @@ export function keepMarkedLines(masks: ReadonlyMap<string, Uint32Array>, rows: U
     for (const row of rows) marked[row >>> 5]! |= mask[row >>> 5]! & (1 << (row & 31));
     return [axis, marked];
   }));
+}
+
+/** The number of visible rows. The masks of client views know it already. */
+export function countVisibleRows(buffers: ParallelBuffers): number {
+  const { activeMask, recordCount } = buffers;
+  return activeMask !== undefined && boundParallelBuffers.has(buffers) ? getRowMaskCount(activeMask) : countActiveRows(activeMask, recordCount);
 }
 
 /** Rows a mask of `recordCount` bits leaves visible. */

@@ -364,7 +364,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   async function finishTile(key: string, tile: LinkTile): Promise<void> {
     countingTiles.add(tile);
     try {
-      do await yieldToPage(); while (tiles.get(key) === tile && !tile.work!());
+      do await yieldToPage(); while (tiles.get(key) === tile && !tile.work!.next().done);
     } catch (error) {
       if (tiles.get(key) === tile) tiles.set(key, null);
       reportError(error, 'previewed');

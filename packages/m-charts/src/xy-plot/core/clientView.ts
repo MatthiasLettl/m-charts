@@ -1,8 +1,10 @@
 import { withProjectedXOrder } from './xOrder.js';
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createRowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
 import { getStylePaints } from '../../client-data-view/core/styles.js';
-import { decodeClientField, isClientSource, projectClientField } from '../../client-data-view/core/encoding.js';
+import { decodeClientField, isClientSource, projectClientField, type ClientProjection } from '../../client-data-view/core/encoding.js';
 import { createEvaluation, extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import type { XyEncodedAxis } from './encodedAxis.js';
 import {
@@ -15,7 +17,7 @@ import {
   type ClientDataViewState,
   type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
-import { defineStyleColumn } from './styleColumns.js';
+import { defineStyleColumn, renameSizeToWidth } from './styleColumns.js';
 import type { XyColumns } from './types.js';
 
 export interface XyClientViewBinding {
@@ -84,6 +86,8 @@ const MAX_SORTED_ROWS = 100_000;
 
 interface XyViewCache {
   source: XyColumns;
+  evaluation: ClientDataViewEvaluation;
+  projections: ReadonlyMap<string, ClientProjection>;
   fields: ClientDataViewEvaluation['fields'];
   mapping: string;
   coordinates: XyColumns;
@@ -91,6 +95,9 @@ interface XyViewCache {
   fallbackColor: number;
 }
 const xyViewCaches = new WeakMap<XyClientViewBinding, XyViewCache>();
+
+/** @internal Views of streams. Their rows stay in the order of the source, as sorting all of them again would cost more with every batch. */
+export const streamedViews = new WeakSet<XyClientViewBinding>();
 
 export function evaluateXyClientView(
   binding: XyClientViewBinding,
@@ -111,10 +118,14 @@ export function evaluateXyClientView(
   const previous = xyViewCaches.get(binding);
   const reuseCoordinates = previous?.source === sourceColumns &&
     previous.fields === evaluation.fields && previous.mapping === mapping;
+  /** The last result is right for the first rows. */
+  const first = previous !== undefined && previous.source !== sourceColumns && previous.mapping === mapping &&
+    continues(sourceColumns, previous.source) && continues(evaluation, previous.evaluation) ? previous : undefined;
   const xFieldKey = binding.xField ?? sourceColumns.xKey ?? 'x';
   const xField = requireXyCoordinateField(evaluation, xFieldKey);
   const transformedX = !isClientSource(xField, sourceColumns.x);
   const transformedYKeys = reuseCoordinates ? previous.result.transformedYKeys : new Set<string>();
+  const projections = new Map<string, ClientProjection>();
   let coordinates: XyColumns;
   if (reuseCoordinates) {
     coordinates = previous.coordinates;
@@ -122,7 +133,8 @@ export function evaluateXyClientView(
     const sourceAxes = (sourceColumns as XyColumns & { axisByColumn?: Record<string, XyEncodedAxis> }).axisByColumn;
     const axisByColumn = { ...sourceAxes };
     const project = (key: string, field: ClientDataField, source: XyColumns['x']) => {
-      const projection = projectClientField(field, source, sourceAxes?.[key]);
+      const projection = projectClientField(field, source, sourceAxes?.[key], first?.projections.get(key));
+      projections.set(key, projection);
       if (projection.changed) {
         const old = sourceAxes?.[key];
         axisByColumn[key] = { columnKey: key, title: old?.title ?? key, parameterName: old?.parameterName ?? key, source: old?.source, ...projection.encoding, ...(projection.encoding.datetimeOriginNs === undefined ? {} : { datetimeOriginNsBigInt: BigInt(projection.encoding.datetimeOriginNs) }) } as XyEncodedAxis;
@@ -142,7 +154,7 @@ export function evaluateXyClientView(
     // source. Source indices/IDs and source buffers keep their original order.
     // With many rows, one pass over all of them and the grid of a hover are
     // far quicker than sorting them first.
-    coordinates = isXOrdered && x.length <= MAX_SORTED_ROWS ? withProjectedXOrder(coordinates) : { ...coordinates, xOrder: undefined };
+    coordinates = isXOrdered && !streamedViews.has(binding) && x.length <= MAX_SORTED_ROWS ? withProjectedXOrder(coordinates) : { ...coordinates, xOrder: undefined };
   }
   const sourceStyleMode = binding.view.getState().sourceStyleMode ?? 'preserve';
   const fallbackColor = ((defaultPointColor[0] << 24) | (defaultPointColor[1] << 16) |
@@ -155,7 +167,10 @@ export function evaluateXyClientView(
       axisByColumn: (coordinates as XyColumns & { axisByColumn?: Record<string, XyEncodedAxis> }).axisByColumn,
       x: coordinates.x, xOrder: coordinates.xOrder, y: coordinates.y,
     })
-    : applyComputedStyles(coordinates, evaluation, sourceStyleMode, fallbackColor, defaultSize, previous?.result.renderColumns);
+    : applyComputedStyles(
+      coordinates, evaluation, sourceStyleMode, fallbackColor, defaultSize, previous?.result.renderColumns,
+      first?.fallbackColor === fallbackColor ? first.result.renderColumns : undefined,
+    );
   const interactionColumns: XyColumns = extendEvaluation(renderColumns, { activeMask: evaluation.activeMask });
   const result: XyClientViewEvaluation = createEvaluation({
     activeMask: evaluation.activeMask,
@@ -169,9 +184,35 @@ export function evaluateXyClientView(
     transformedYKeys,
   });
   xyViewCaches.set(binding, {
-    source: sourceColumns, fields: evaluation.fields, mapping, coordinates, result, fallbackColor,
+    source: sourceColumns, evaluation, projections: reuseCoordinates ? previous.projections : projections,
+    fields: evaluation.fields, mapping, coordinates, result, fallbackColor,
   });
+  // Few rows get no number where a filter hides them, so that a kernel can add some of those before.
+  const keepsPositions = first !== undefined && (!transformedX || continues(coordinates.x, first.coordinates.x)) &&
+    [...transformedYKeys].every((key) => continues(coordinates.y[key]!, first.coordinates.y[key]!));
+  if (keepsPositions && first.fallbackColor === fallbackColor) {
+    markAppended(interactionColumns, first.result.interactionColumns);
+    markAppended(result, first.result);
+  }
   return result;
+}
+
+const lastWidths = new WeakMap<XyClientViewBinding, { readonly columns: XyColumns; readonly source: XyColumns }>();
+
+/** For rows that are lines. Without a style they keep the color and width that the chart gives them. */
+export function evaluateXyLineView(binding: XyClientViewBinding, source: XyColumns, isXOrdered = true): XyClientViewEvaluation {
+  const evaluation = evaluateXyClientView(binding, source, [0, 0, 0, 0], 0, isXOrdered);
+  const interactionColumns = renameSizeToWidth(evaluation.interactionColumns);
+  const previous = lastWidths.get(binding);
+  if (previous !== undefined && continues(evaluation.interactionColumns, previous.source)) markAppended(interactionColumns, previous.columns);
+  lastWidths.set(binding, { columns: interactionColumns, source: evaluation.interactionColumns });
+  return extendEvaluation(evaluation, { interactionColumns });
+}
+
+/** Fields that only the columns of lines and maps have. */
+export function getSeriesField(columns: object): Readonly<Record<string, ClientDataField>> {
+  const { series } = columns as { readonly series?: ClientDataField['values'] };
+  return series === undefined ? {} : { series: decodeClientField(series) };
 }
 
 /** Styles that a view computes are written when something reads them. Charts paint them a block at a time instead. */
@@ -182,6 +223,7 @@ function applyComputedStyles(
   fallbackColor: number,
   defaultSize: number,
   previous: XyColumns | undefined,
+  first: XyColumns | undefined,
 ): XyColumns {
   const keepsSource = sourceStyleMode === 'preserve';
   const rotation = keepsSource ? columns.rotation ?? columns.rotationRadians : undefined;
@@ -199,7 +241,9 @@ function applyComputedStyles(
     const paints = source === undefined || source instanceof Uint32Array && source.length === columns.x.length
       ? getStylePaints(color) : undefined;
     const painting = paints && { base: source as Uint32Array | undefined ?? fallbackColor, paints };
-    defineStyleColumn(result, ['color'], () => mergeColor(source, color, columns.x.length, fallbackColor, painting), painting, previous);
+    defineStyleColumn<Uint32Array>(
+      result, ['color'], (known) => mergeColor(source, color, columns.x.length, fallbackColor, painting, known), painting, previous, first,
+    );
   }
   for (const [keys, computed, fallback] of [
     [['opacity'], styles.opacity, 1], [['rotation', 'rotationRadians'], styles.rotation, 0], [['size'], styles.size, defaultSize],
@@ -207,25 +251,32 @@ function applyComputedStyles(
     if (computed === undefined) continue;
     const source = result[keys[0]];
     const painting = createNumberPainting(source, computed, columns.x.length, fallback);
-    defineStyleColumn(result, keys, () => mergeFloatChannel(source, computed, columns.x.length, fallback, painting), painting, previous);
+    defineStyleColumn<Float32Array>(
+      result, keys, (known) => mergeFloatChannel(source, computed, columns.x.length, fallback, painting, known), painting, previous, first,
+    );
   }
   if (styles.shape !== undefined) {
     const { shape } = styles;
     const source = result.shape;
     const painting = createShapePainting(source, shape, columns.x.length);
-    defineStyleColumn(result, ['shape'], () => mergeShapeChannel(source, shape, columns.x.length, painting), painting, previous);
+    defineStyleColumn<Uint8Array>(
+      result, ['shape'], (known) => mergeShapeChannel(source, shape, columns.x.length, painting, known), painting, previous, first,
+    );
   }
   return result;
 }
 
-/** Null when only the slower way gives all values. */
-function writePainting(painting: RowPainting | undefined, count: number): Uint32Array<ArrayBuffer> | null {
+/** The words of the rows from `from`, a multiple of 32. Null when only the slower way gives all values. */
+function writePainting(painting: RowPainting | undefined, count: number, from: number): Uint32Array<ArrayBuffer> | null {
   const painter = painting && createRowPainter(painting);
   if (!painter) return null;
-  const output = new Uint32Array(count);
-  painter.paint(0, count, output);
+  const output = new Uint32Array(count - from);
+  painter.paint(from, count, output, 0);
   return output;
 }
+
+/** The first row to write behind the ones of `first`. Kernels start at a multiple of 32. */
+const getFirstRow = (first: ArrayLike<number> | undefined): number => first === undefined ? 0 : first.length - first.length % 32;
 
 function mergeColor(
   source: XyColumns['color'],
@@ -233,13 +284,20 @@ function mergeColor(
   count: number,
   fallbackColor: number,
   painting: RowPainting | undefined,
+  first: Uint32Array | undefined,
 ): Uint32Array {
-  const painted = writePainting(painting, count);
-  if (painted !== null) return painted;
-  const output = new Uint32Array(count).fill(fallbackColor);
-  if (source instanceof Uint32Array) output.set(source);
+  const from = getFirstRow(first);
+  const painted = writePainting(painting, count, from);
+  if (painted !== null && first === undefined) return painted;
+  const output = first === undefined ? new Uint32Array(count) : extendColumn(first, count, from);
+  if (painted !== null) {
+    output.set(painted, from);
+    return output;
+  }
+  output.fill(fallbackColor, from);
+  if (source instanceof Uint32Array) output.set(source.subarray(from, count), from);
   else if (source instanceof Uint8Array) {
-    for (let index = 0; index < count; index += 1) {
+    for (let index = from; index < count; index += 1) {
       const offset = index * 4;
       output[index] = (
         ((source[offset] ?? 0) << 24) |
@@ -250,7 +308,7 @@ function mergeColor(
     }
   }
   const { assigned, values } = computed;
-  for (let index = 0; index < count; index += 1) {
+  for (let index = from; index < count; index += 1) {
     if (assigned[index] !== 0) output[index] = values[index] ?? output[index]!;
   }
   return output;
@@ -272,14 +330,20 @@ function mergeFloatChannel(
   count: number,
   fallback: number,
   painting: RowPainting | undefined,
+  first: Float32Array | undefined,
 ): Float32Array {
-  const painted = writePainting(painting, count);
-  if (painted !== null) return new Float32Array(painted.buffer);
-  const output = new Float32Array(count);
-  if (source === undefined) output.fill(fallback);
-  else output.set(source.subarray(0, count));
+  const from = getFirstRow(first);
+  const painted = writePainting(painting, count, from);
+  if (painted !== null && first === undefined) return new Float32Array(painted.buffer);
+  const output = first === undefined ? new Float32Array(count) : extendColumn(first, count, from);
+  if (painted !== null) {
+    output.set(new Float32Array(painted.buffer), from);
+    return output;
+  }
+  if (source === undefined) output.fill(fallback, from);
+  else output.set(source.subarray(from, count), from);
   const { assigned, values } = computed;
-  for (let index = 0; index < count; index += 1) {
+  for (let index = from; index < count; index += 1) {
     if (assigned[index] !== 0) output[index] = values[index] ?? fallback;
   }
   return output;
@@ -301,12 +365,20 @@ function createShapePainting(source: Uint8Array | undefined, computed: ClientCom
 }
 
 function mergeShapeChannel(
-  source: Uint8Array | undefined, { assigned, values }: ClientComputedStyleChannel<Uint8Array>, count: number, painting: RowPainting | undefined,
+  source: Uint8Array | undefined, computed: ClientComputedStyleChannel<Uint8Array>, count: number, painting: RowPainting | undefined, first: Uint8Array | undefined,
 ): Uint8Array {
-  const painted = writePainting(painting, count);
-  if (painted !== null) return new Uint8Array(new Float32Array(painted.buffer));
-  const output = source === undefined ? new Uint8Array(count) : new Uint8Array(source);
-  for (let index = 0; index < count; index += 1) {
+  const from = getFirstRow(first);
+  const painted = writePainting(painting, count, from);
+  if (painted !== null && first === undefined) return new Uint8Array(new Float32Array(painted.buffer));
+  const output = first === undefined ? new Uint8Array(count) : extendColumn(first, count, from);
+  if (painted !== null) {
+    output.set(new Float32Array(painted.buffer), from);
+    return output;
+  }
+  if (source !== undefined) output.set(source.subarray(from, count), from);
+  else if (first !== undefined) output.fill(0, from);
+  const { assigned, values } = computed;
+  for (let index = from; index < count; index += 1) {
     if (assigned[index] !== 0) output[index] = values[index] ?? 0;
   }
   return output;

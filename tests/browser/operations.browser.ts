@@ -86,6 +86,8 @@ function createMeter(pictures: { first: number; isCoarse: boolean; last: number 
   return {
     results,
     async run(name: string, work: () => unknown) {
+      const { profileStep } = globalThis as { profileStep?: (name: string, isStart: boolean) => Promise<void> };
+      await profileStep?.(name, true);
       let last = performance.now();
       let blocked = 0;
       let busy = 0;
@@ -124,6 +126,7 @@ function createMeter(pictures: { first: number; isCoarse: boolean; last: number 
         blockedMs: round(blocked), firstMs: pictures.first === 0 ? null : round(pictures.first - start),
         doneMs: round(Math.max(pictures.last, returned) - start), ...(error && { error }),
       };
+      await profileStep?.(name, false);
     },
   };
 }

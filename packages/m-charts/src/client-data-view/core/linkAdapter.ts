@@ -2,6 +2,7 @@ import type { ClientDataView } from './types.js';
 import { RowList } from './rowList.js';
 import { combineRowMasks, rowMaskToIndices, type RowMask } from './rowMask.js';
 import { toDisposable, type Disposable } from '../../plot-engine/core/disposable.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
 
 export type LinkSelectionKind = 'append' | 'replace';
 
@@ -55,8 +56,8 @@ export interface LinkListener {
 
 export interface LinkTile {
   readonly cellCount: number;
-  /** Counts some more rows. The tile can show ranges once this is true. Without it, all rows are counted. */
-  work?(): boolean;
+  /** Counts the rows, step by step. The tile can show ranges after it. Without it, all rows are counted. */
+  readonly work?: RowWork<void>;
   show(steps: readonly (readonly [number, number])[]): void;
 }
 

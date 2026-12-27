@@ -36,6 +36,7 @@ export interface FastScatterRendererLike extends FastScatterController {
   getAggregation?(): FastScatterAggregationSet | null;
   isPointRendered?(pointIndex: number, plotId: string): boolean;
   playEasterEgg?(options?: FastScatterEasterEggPlaybackOptions): boolean;
+  settle?(): Promise<void> | null;
   updateViewport?(
     viewport: FastScatterViewport,
     context: FastScatterRendererViewportUpdateContext,
@@ -45,10 +46,14 @@ export interface FastScatterRendererLike extends FastScatterController {
 /** Internal renderer handoff used by additive streaming adapters. */
 export interface FastScatterRendererAppendOptions {
   readonly capacity: number;
+  /** The view of all rows. `columns` are the ones that it shows. */
+  readonly clientView?: FastScatterClientViewEvaluation;
   readonly columns: FastScatterControllerOptions['columns'];
   readonly maxPointSize?: number;
   /** Packed style words for only the appended `[startPoint, columns.length)` range. */
   readonly packedStyles?: Uint32Array;
+  /** The columns behind `clientView`. */
+  readonly sourceColumns?: FastScatterControllerOptions['columns'];
   readonly startPoint: number;
 }
 

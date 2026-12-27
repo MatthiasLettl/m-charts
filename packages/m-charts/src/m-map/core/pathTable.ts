@@ -132,6 +132,15 @@ export class PathTable {
     return -1;
   }
 
+  /** The place of the row of the same path before a place that a filter shows, or -1 where a stroke starts. */
+  findPrevious(place: number, mask: RowMask | undefined, connectsGaps: boolean): number {
+    for (let next = place; next > 0 && next < this.rowCount && !this.isStart(next); next -= 1) {
+      if (this.isActive(next - 1, mask)) return next - 1;
+      if (!connectsGaps) return -1;
+    }
+    return -1;
+  }
+
   openBlock(rowCount = this.rowCount): PathBlock {
     return openPathBlock(rowCount >= MIN_KERNEL_ROWS);
   }

@@ -333,8 +333,10 @@ export function toGlRect({ heightCssPx, widthCssPx, xCssPx, yCssPx }: FastScatte
 export class ScatterWebglPoints {
   /** The largest value of the size column. */
   maxPointSize = DEFAULT_POINT_SIZE;
+  hasOwnColor = false;
   private hasActive = false;
-  private hasOwnColor = false;
+  /** Rows get their words, as tables of colors and numbers cannot take more rows. */
+  private isGrowing = false;
   private hasSelected = false;
   private capacity = 0;
   /** The color of all rows without `colors`. */
@@ -403,12 +405,14 @@ export class ScatterWebglPoints {
 
   /** Adds the rows from `start` on. Returns the uploaded bytes. */
   append(columns: FastScatterPointColumns, start: number, capacity: number, hasStyles = true): number {
+    this.isGrowing = true;
     if (capacity > this.capacity) this.grow(start, capacity);
     const write = (column: Column, values: FastScatterPointColumns['x']) => {
       column.origin ??= scatterColumnOrigin(values.subarray(start));
       column.values = values;
       return runNow(this.writeValues(column, values, start, values.length));
     };
+    if (columns.activeMask !== undefined) this.setActive(columns.activeMask, this.hasActive ? start >>> 5 : 0, capacity);
     let bytes = write(this.x, columns.x);
     for (const column of this.getPlotColumns()) bytes += write(column, columns.y[column.yKey]!);
     return bytes + (hasStyles ? this.setStyles(columns, start) : 0);
@@ -526,7 +530,7 @@ export class ScatterWebglPoints {
 
   private *writeColors(columns: FastScatterPointColumns, from: number, next: NextStyles): RowWork<void> {
     const keys = getColorKeys(columns);
-    const style = from === 0 ? getColorStyle(columns) : null;
+    const style = getColorStyle(columns);
     if (from === 0 || this.colors === null) {
       const common = style === null ? hasPainting(columns, COLOR_COLUMNS) ? null : getCommonColor(columns, from) : style.op === 'constant' ? unpackColor(style.value) : null;
       if (common !== null && (from === 0 || isSameColor(common, this.color))) {
@@ -534,7 +538,7 @@ export class ScatterWebglPoints {
         return;
       }
     }
-    if (style !== null && style.op !== 'constant' && (yield* this.writeLookup('colors', style, keys, next))) return;
+    if (!this.isGrowing && style !== null && style.op !== 'constant' && (yield* this.writeLookup('colors', style, keys, next))) return;
     const count = columns.x.length;
     next.colors = this.getKnownRows('colors', keys, from);
     const plan = from === 0 && hasPainting(columns, COLOR_COLUMNS) ? planColors(columns) : null;
@@ -561,7 +565,7 @@ export class ScatterWebglPoints {
 
   private *writeForms(columns: FastScatterPointColumns, from: number, next: NextStyles): RowWork<void> {
     const keys = getFormKeys(columns);
-    const style = from === 0 ? getFormStyle(columns) : null;
+    const style = getFormStyle(columns);
     if (from === 0 || this.forms === null) {
       const common = !hasOwnForms(columns) ? { form: DEFAULT_FORM, size: DEFAULT_POINT_SIZE }
         : style === null ? hasPainting(columns, FORM_COLUMNS) ? null : getCommonForm(columns, from)
@@ -572,7 +576,7 @@ export class ScatterWebglPoints {
         return;
       }
     }
-    if (style !== null && style.op !== 'constant' && (yield* this.writeLookup('forms', style, keys, next))) {
+    if (!this.isGrowing && style !== null && style.op !== 'constant' && (yield* this.writeLookup('forms', style, keys, next))) {
       next.maxPointSize = getLargestSize(style);
       return;
     }
@@ -728,10 +732,10 @@ export class ScatterWebglPoints {
     if (rows.codes !== kept?.codes) this.gl.deleteTexture(rows.codes ?? null);
   }
 
-  /** One bit per row, or undefined when all rows are visible. */
-  setActive(words: Uint32Array | undefined): void {
+  /** One bit per row, or undefined when all rows are visible. The words before `from` are there already. */
+  setActive(words: Uint32Array | undefined, from = 0, capacity = 0): void {
     this.hasActive = words !== undefined;
-    if (words !== undefined) this.writeMask(ACTIVE_UNIT, words);
+    if (words !== undefined) this.writeMask(ACTIVE_UNIT, words, from, capacity);
   }
 
   setSelected(words: Uint32Array | undefined): void {
@@ -992,10 +996,12 @@ export class ScatterWebglPoints {
     return Math.max(0, end - start) * 4;
   }
 
-  private writeMask(unit: number, words: Uint32Array): void {
+  /** `capacity` makes room for more rows. */
+  private writeMask(unit: number, words: Uint32Array, from = 0, capacity = 0): void {
     const { gl } = this;
     const mask = this.masks[unit]!;
-    const height = Math.max(1, Math.ceil(words.length / MASK_WIDTH));
+    const height = Math.max(1, Math.ceil(words.length / MASK_WIDTH), Math.ceil(capacity / 32 / MASK_WIDTH));
+    const firstRow = mask.height < height ? 0 : Math.floor(from / MASK_WIDTH);
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, mask.texture);
     if (mask.height < height) {
@@ -1004,7 +1010,9 @@ export class ScatterWebglPoints {
     }
     const fullRows = Math.floor(words.length / MASK_WIDTH);
     const rest = words.length % MASK_WIDTH;
-    if (fullRows > 0) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MASK_WIDTH, fullRows, gl.RED_INTEGER, gl.UNSIGNED_INT, words, 0);
+    if (fullRows > firstRow) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, firstRow, MASK_WIDTH, fullRows - firstRow, gl.RED_INTEGER, gl.UNSIGNED_INT, words, firstRow * MASK_WIDTH);
+    }
     if (rest > 0) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, fullRows, rest, 1, gl.RED_INTEGER, gl.UNSIGNED_INT, words, fullRows * MASK_WIDTH);
     gl.activeTexture(gl.TEXTURE0);
   }

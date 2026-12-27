@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 
 import { countRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
-import { PART_ROWS } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { PointImages, type PointImageBackend, type PointImageStep } from '../../packages/m-charts/src/m-map/core/pointImages.ts';
 import { MapScene, type MapFrame, type MapImage, type MapImagePart, type MapPointPart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
@@ -68,11 +67,12 @@ class FakeBackend implements PointImageBackend {
 const total = 3_400_000;
 const places = {
   x: Float64Array.from({ length: total + 50_000 }, () => random() * 20 - 10),
-  y: { few: new Float64Array(total + 50_000).fill(Number.NaN), lat: Float64Array.from({ length: total + 50_000 }, () => random() * 20 - 10) },
+  // Points with a height are all drawn.
+  y: { few: new Float64Array(total + 50_000).fill(Number.NaN), ground: new Float32Array(total + 50_000), lat: Float64Array.from({ length: total + 50_000 }, () => random() * 20 - 10) },
 };
 places.y.few.set([1, 2, 3]);
 const slice = (count: number): MapColumns => ({
-  ids: [], x: places.x.subarray(0, count), y: { few: places.y.few.subarray(0, count), lat: places.y.lat.subarray(0, count) },
+  ids: [], x: places.x.subarray(0, count), y: { few: places.y.few.subarray(0, count), ground: places.y.ground.subarray(0, count), lat: places.y.lat.subarray(0, count) },
 });
 const createScene = (layers: MapPlotSpec['layers']) => {
   const scene = new MapScene({ columns: slice(total), spec: resolveMapSpec({ layers }) }, { viewport: { center: { x: 0, y: 0 }, zoom: 3 } });
@@ -98,7 +98,7 @@ const start = () => {
 
 // An image has every row once and in the same order, however large its steps are.
 {
-  const scene = createScene([{ id: 'all', type: 'point', yKey: 'lat' }]);
+  const scene = createScene([{ altitudeKey: 'ground', id: 'all', type: 'point', yKey: 'lat' }]);
   const frame = scene.getFrame(false);
   const [part] = frame.parts as readonly MapPointPart[];
   const expected = read(part!);
@@ -144,7 +144,7 @@ const start = () => {
 
 // New rows of a stream are in front of an image until there are many of them.
 {
-  const scene = createScene([{ id: 'all', type: 'point', yKey: 'lat' }]);
+  const scene = createScene([{ altitudeKey: 'ground', id: 'all', type: 'point', yKey: 'lat' }]);
   const { backend, images } = start();
   images.apply(scene.getFrame(false), { isComplete: true, isPreview: false });
   for (const count of [total + 7, total + 50_000]) {
@@ -162,7 +162,7 @@ const start = () => {
 
 // An image stays when its rows are only sorted again, and goes as soon as there are other ones.
 {
-  const scene = new MapScene({ columns: slice(400_000), spec: resolveMapSpec({ layers: [{ id: 'all', type: 'point', yKey: 'lat' }] }) }, { viewport: { center: { x: 0, y: 0 }, zoom: 3 } });
+  const scene = new MapScene({ columns: slice(400_000), spec: resolveMapSpec({ layers: [{ altitudeKey: 'ground', id: 'all', type: 'point', yKey: 'lat' }] }) }, { viewport: { center: { x: 0, y: 0 }, zoom: 3 } });
   scene.resize(800, 600, 1);
   scene.finishOrders();
   scene.append(slice(total));
@@ -182,7 +182,7 @@ const start = () => {
 
 // Lines stay between the points of the layers around them, and a hovered row or a selection keeps the image of the layers.
 {
-  const layer = { type: 'point', yKey: 'lat' } as const;
+  const layer = { altitudeKey: 'ground', type: 'point', yKey: 'lat' } as const;
   const scene = createScene([{ ...layer, id: 'a' }, { ...layer, id: 'b', size: 2 }, { id: 'line', type: 'line', yKey: 'few' }, { ...layer, id: 'c' }]);
   const { backend, images } = start();
   const apply = () => images.apply(scene.getFrame(false), { isComplete: true, isPreview: false }).frame.parts;
@@ -201,9 +201,7 @@ const start = () => {
   // Only the selected rows, whatever their number is.
   for (const part of (selected[3] as MapImagePart).parts) {
     const { flags } = part as MapPointPart;
-    let count = 0;
-    for (let index = 0; index * PART_ROWS < flags!.length; index += 1) count += countRowMask(flags!.readPart(index));
-    assert.equal(count, total / 2);
+    assert.equal(countRowMask(flags!.readRange(0, flags!.length)), total / 2);
   }
   images.dispose();
   assert.ok(backend.images.every(({ isDisposed }) => isDisposed));

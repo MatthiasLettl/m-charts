@@ -1,5 +1,6 @@
 import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import type { ParallelInspectionQuery } from '../core/inspection.js';
+import type { MarkedRows } from '../core/markedRows.js';
 import type { ParallelClientViewBinding } from '../core/clientView.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import type { Disposable, Unsubscribe } from '../../plot-engine/core/index.js';
@@ -90,6 +91,8 @@ export interface ParallelFastHoverRendererLike {
     buffers: ParallelBuffers,
     sourceIndices: Uint32Array,
   ): ParallelWebgl2HoverUpdateMetrics;
+  /** @internal The same for rows that nothing has listed yet. */
+  setHoverRows?(buffers: ParallelBuffers, rows: MarkedRows): ParallelWebgl2HoverUpdateMetrics;
   updateTheme(theme: ParallelFastTheme | undefined): void;
   updateAxisViewports?(axisViewports: ParallelAxisViewports): void;
 }
