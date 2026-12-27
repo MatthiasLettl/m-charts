@@ -748,29 +748,21 @@ interface SharedBins {
 
 /**
  * The bins of views that move. All views with bins of the same width share the stacks of whole bins. Rounding gives each
- * step of a gesture another width, which moves the borders of its bins a little. The bins still are the same ones when
- * no row has a value between the old border and the new one.
+ * step of a gesture another width, which moves the borders of its bins a little. There are only a few such widths, and
+ * those with the same rows between their borders share one set of bins.
  */
 export class WideBins {
-  private all: BinRows | null = null;
-  /** The numbers where a bin of `all` starts or ends. */
-  private borders: Float64Array = new Float64Array(0);
-  /** How far from them a border of another view can be. */
-  private reach = 0;
-  /** For each border, how many of the first rows are within reach. */
-  private near: { readonly counts: Uint32Array; readonly rowCount: number } | null = null;
+  /** Of one width, apart from rounding. */
+  private sets: readonly WideSet[] = [];
   /** The last views, with the newest one at the end. */
   private views: readonly BinGrid[] = [];
 
   constructor(private readonly values: NumberColumn, private readonly means: CountMeans) {}
 
   /** Goes on from the first rows of the same column. */
-  extend({ all, borders, near, reach, views }: WideBins): void {
+  extend({ sets, views }: WideBins): void {
     this.views = views;
-    if (all === null) return;
-    this.all = new BinRows(this.values, all.grid, this.means);
-    this.all.extend(all);
-    Object.assign(this, { borders, near, reach });
+    this.sets = sets.map((set) => set.extend(this.values));
   }
 
   /** Null for the first view with bins of this width, as the next one can have others. */
@@ -779,25 +771,45 @@ export class WideBins {
     const isSameSize = ({ size }: BinGrid) => Math.abs(size - grid.size) <= mostRounding;
     const hasMoved = this.views.some((view) => isSameSize(view) && (view.min !== grid.min || view.max !== grid.max));
     this.views = [...this.views.filter((view) => !isSameSize(view)), grid].slice(-MAX_VIEWS);
-    const known = this.match(grid);
+    for (const set of this.sets) {
+      const shared = set.match(grid);
+      if (shared !== null) return shared;
+    }
     const binCount = Math.max(1, Math.ceil((max - min) / grid.size));
-    // Where many rows are right at the borders, the next view would not share others either.
-    if (known || !hasMoved || binCount > MAX_WIDE_BINS || (this.all !== null && isSameSize(this.all.grid))) return known;
-    const { all, borders, near, reach } = this;
-    this.all = new BinRows(this.values, { ...grid, binCount, firstBin: 0, last: max, max, min }, this.means);
-    this.borders = createBinCells(this.all.grid, this.values)?.starts ?? new Float64Array(0);
-    this.near = null;
+    if (!hasMoved || binCount > MAX_WIDE_BINS) return null;
+    const all = new BinRows(this.values, { ...grid, binCount, firstBin: 0, last: max, max, min }, this.means);
     // The last border moves most, by the rounding of each bin.
-    this.reach = Math.min(grid.size / 4, mostRounding * (binCount + grid.binCount));
-    const shared = this.match(grid);
-    if (shared === null) Object.assign(this, { all, borders, near, reach });
+    const set = new WideSet(this.values, this.means, all, Math.min(grid.size / 4, mostRounding * (binCount + grid.binCount)));
+    const shared = set.match(grid);
+    if (shared !== null) this.sets = [set, ...this.sets.filter((other) => isSameSize(other.all.grid))].slice(0, MAX_WIDE_SETS);
     return shared;
+  }
+}
+
+/** All bins of one width. */
+class WideSet {
+  /** The numbers where a bin starts or ends. */
+  private readonly borders: Float64Array;
+  /** For each border, how many of the first rows are within reach. */
+  private near: { readonly counts: Uint32Array; readonly rowCount: number } | null = null;
+
+  /** `reach` is how far from its border the one of another view can be. */
+  constructor(private readonly values: NumberColumn, private readonly means: CountMeans, readonly all: BinRows, private readonly reach: number) {
+    this.borders = createBinCells(all.grid, values)?.starts ?? new Float64Array(0);
+  }
+
+  /** The same bins with more rows at the end of the column. */
+  extend(values: NumberColumn): WideSet {
+    const all = new BinRows(values, this.all.grid, this.means);
+    all.extend(this.all);
+    const set = new WideSet(values, this.means, all, this.reach);
+    set.near = this.near;
+    return set;
   }
 
   /** Null when too few bins of `all` have the same rows. */
-  private match(grid: BinGrid): SharedBins | null {
+  match(grid: BinGrid): SharedBins | null {
     const { all, values } = this;
-    if (all === null) return null;
     const others = describeBins(createBinCells(all.grid, values), all.grid);
     const cells = createBinCells(grid, values);
     const bins = describeBins(cells && { ...cells, starts: this.alignStarts(cells.starts) }, grid);
@@ -846,6 +858,8 @@ const MAX_ROUNDING = 8 * Number.EPSILON;
 const MAX_VIEWS = 4;
 /** All of them together have many more colors than those in view. */
 const MAX_WIDE_BINS = 1 << 10;
+/** Subtracting the ends of a view rounds down, up or not at all. */
+const MAX_WIDE_SETS = 3;
 /** A row that belongs to no bin at the edge takes less time by this factor. */
 const ROWS_PER_EDGE_ROW = 8;
 const NO_GROUPS: GroupedRows = { lists: [], parts: [] };

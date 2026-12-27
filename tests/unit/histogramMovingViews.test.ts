@@ -88,3 +88,23 @@ for (const Type of [Float32Array, Float64Array, Uint8Array]) {
   }
   moving.dispose();
 }
+
+{
+  // Rounding gives the views of one gesture three widths of bins. With whole numbers, each of them has other rows in many bins.
+  const count = FIRST;
+  const columns: HistogramColumns = {
+    color: color.subarray(0, count), colorFormat: 'rgba32', ids: { length: count } as readonly string[],
+    valuesByParameter: { x: Float64Array.from({ length: count }, () => Math.round(random() * 100)) },
+  };
+  const moving = new AutoHistogramAggregationProvider('auto');
+  let slowViews = 0;
+  for (let min = 3; min < 50; min += 1.85) {
+    const request = { plotSpec: spec, viewport: { subplotById: { x: { x: { max: min + 48, min }, y: { max: 1, min: 0 } } } } };
+    readRows = 0;
+    const found = describe(moving.build(columns, request));
+    if (readRows > count / 4) slowViews += 1;
+    assert.ok(found === describe(new AutoHistogramAggregationProvider('typescript').build(columns, request)), `whole numbers from ${min}`);
+  }
+  assert.ok(slowViews <= 4, `${slowViews} views of a gesture counted all rows`);
+  moving.dispose();
+}
