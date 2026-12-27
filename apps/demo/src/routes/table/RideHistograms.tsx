@@ -59,6 +59,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
     const host = hostRef.current!;
     const creation = new AbortController();
     let isRight = false;
+    let fitting = 0;
     host.addEventListener('pointerdown', ({ button }) => { isRight = button === 2; }, { capture: true, signal: creation.signal });
     let created: HistogramPlotInstance | null = null;
     const values = rides[key]!;
@@ -101,12 +102,17 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
       });
       const home = next.commands.getStateSnapshot().viewport.subplotById[key]!;
       // The bars keep their scale, so that a filter shows how much is left. Below about a pixel nothing would show.
-      view.on('change', () => {
-        setRowCount(view.evaluate().metrics.activeRowCount);
+      const fitBars = () => {
         const highest = next.commands.getRenderSnapshot().aggregation.subplots[0]!.bins.reduce((max, { totalCount }) => Math.max(max, totalCount), 0);
         const y = highest > 0 && highest < home.y.max * 0.015 ? { max: Math.ceil(highest * 1.1), min: 0 } : home.y;
         const shown = next.commands.getStateSnapshot().viewport.subplotById[key]!;
         if (shown.y.max !== y.max) next.commands.setViewport({ subplotById: { [key]: { ...shown, y } } });
+      };
+      view.on('change', () => {
+        setRowCount(view.evaluate().metrics.activeRowCount);
+        // The plot counts millions of rows bit by bit. Whoever reads the bars before that has to wait for all of them.
+        clearTimeout(fitting);
+        fitting = window.setTimeout(fitBars, values.length > 4_000_000 ? 200 : 0);
       });
       link.connect(key, next);
       setPlot(next);
@@ -116,6 +122,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
     });
     return () => {
       creation.abort();
+      clearTimeout(fitting);
       created?.dispose();
       setPlot(null);
       setIsFiltered(false);

@@ -1,4 +1,4 @@
-import { createTableClientDataView, type ClientDataPredicate, type ClientDataViewInstance, type RowMask, type TableColumns } from '@matthiaslettl/m-charts';
+import { createTableClientDataView, type ClientDataPredicate, type ClientDataViewEvaluation, type ClientDataViewInstance, type RowMask, type TableColumns } from '@matthiaslettl/m-charts';
 
 export interface RideView {
   /** Rows that pass, whatever else hides them. */
@@ -17,7 +17,10 @@ export function createRideView(columns: TableColumns): RideView {
     asyncEvaluator: {
       evaluate: async (_dataset, state) => {
         rules.replaceState(state);
-        return { ...rules.evaluate(), revision: state.revision };
+        // A spread would list all rows.
+        return Object.defineProperties({}, {
+          ...Object.getOwnPropertyDescriptors(rules.evaluate()), revision: { enumerable: true, value: state.revision },
+        }) as ClientDataViewEvaluation;
       },
     },
     columns,
