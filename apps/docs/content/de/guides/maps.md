@@ -135,18 +135,20 @@ deine Daten nie, denn das Diagramm liegt über der Karte.
 
 - **Punkte.** Bis zu 3 Millionen Punkte pro Ebene werden sofort gezeichnet. Darüber siehst du zuerst
   eine gleichmäßige Stichprobe, und sobald die Ansicht ruht, ergänzt das Diagramm in einem Moment alle
-  übrigen Zeilen. Hover und Auswahl nutzen immer alle Zeilen, und jeder ausgewählte Punkt ist zu sehen.
-- **Wege.** Zeilen, die weniger als einen Pixel von der vorigen entfernt sind, fallen weg, denn niemand
-  könnte sie sehen. Das Diagramm bereitet diese Stufen vor, wenn es nichts anderes zu tun hat. Bis eine
-  fertig ist, siehst du kurz eine gröbere. Ab etwa 1 Million sichtbaren Zeilen fallen auch Ecken von
-  wenigen Pixeln weg. Ab 4 Millionen, oder wenn viele Wege sehr kurz sind, siehst du eine gleichmäßige
-  Stichprobe der Stücke zwischen den Zeilen.
+  übrigen Zeilen. Punkte, die andere ganz verdecken, fallen weg, was am Bild nichts ändert. Hover und
+  Auswahl nutzen immer alle Zeilen, und jeder ausgewählte Punkt ist zu sehen.
+- **Wege.** In Ruhe siehst du jedes Stück zwischen zwei Zeilen, außer denen, die andere verdecken, und
+  Schritten von weniger als einem halben Pixel. Das erste Bild hat die vordersten Stücke, der Rest folgt.
+  Läuft ein einzelner Weg mit 100 Millionen Zeilen über die ganze Karte, dauert das ein paar Sekunden.
+  Die Seite bleibt so lange bedienbar.
 - **Richtungen und direkte Verbindungen.** Bis zu 500.000 pro Ebene werden einzeln gezeichnet, weniger,
   wenn es lange Kurven sind oder sie über einen Globus laufen. Darüber zeichnet das Diagramm
   eine gleichmäßige Stichprobe, auch in Ruhe. Hover und Auswahl nutzen auch hier alle Zeilen.
 - **Während sich die Ansicht bewegt,** bekommt eine langsame Grafikkarte weniger Punkte. Reicht das auf
   einer flachen Karte ohne Höhen nicht, verschiebt das Diagramm sein letztes Bild und zeichnet das
-  nächste in kurzen Schritten. An den Rändern kommen neue Orte dann einen Moment später dazu.
+  nächste in kurzen Schritten. An den Rändern kommen neue Orte dann einen Moment später dazu. Ohne
+  Grafikkarte zeigt eine Karte in Bewegung nur einen kleinen Teil, und das vollständige Bild folgt, sobald
+  sie ruht.
 
 Die [Messungen](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#maps) reichen bis
 100 Millionen Zeilen.

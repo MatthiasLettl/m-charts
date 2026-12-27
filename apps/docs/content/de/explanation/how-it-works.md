@@ -77,7 +77,7 @@ fragt solche Zusammenfassungen der Tiefe. Diagramme mit Tausenden Linien arbeite
 | Streudiagramm | Jeder sichtbare Punkt, außer denen, die andere verdecken |
 | Blasen, Heatmap und Dichte | Jede Zeile wird gezählt |
 | Linien | Der erste, kleinste, größte und letzte Wert pro Pixelspalte, außer wo andere Linien sie verdecken |
-| Karte | Jeder sichtbare Punkt, außer denen, die andere verdecken. Ab 4 Millionen sichtbaren Zeilen von Wegen oder 500.000 Richtungen eine gleichmäßige Stichprobe |
+| Karte | Jeder sichtbare Punkt und jeder Weg, außer denen, die andere verdecken. Ab 500.000 Richtungen oder direkten Verbindungen eine gleichmäßige Stichprobe |
 | Histogramm | Jede Zeile wird gezählt |
 | Parallele Koordinaten | Jede Zeile zählt für jedes Paar von Achsen. Linien mit einem großen Anteil der Zeilen erscheinen als Linien |
 | Tabelle | Nur die sichtbaren Zeilen, oder in der Übersicht Balken über viele Zeilen |

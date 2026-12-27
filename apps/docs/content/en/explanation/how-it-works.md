@@ -72,7 +72,7 @@ Kass and Miller, 1993), asks such summaries of the depth. Charts with thousands 
 | Scatter | Every visible point, except those that others cover |
 | Bubbles, heatmap and density | Every row is counted |
 | Lines | The first, lowest, highest and last value per pixel column, except where other lines cover them |
-| Map | Every visible point, except those that others cover. An even sample of more than 4 million visible rows of paths, or 500,000 directions |
+| Map | Every visible point and way, except those that others cover. An even sample of more than 500,000 directions or direct routes |
 | Histogram | Every row is counted |
 | Parallel coordinates | Every row counts for each pair of axes. Lines with a large share of the rows are drawn as lines |
 | Table | Only the rows in view, or bars over many rows in the overview |

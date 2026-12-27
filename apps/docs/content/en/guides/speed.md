@@ -46,7 +46,10 @@ acceleration when available" is off.
 
 - **Sort by X.** Lines start faster then, and scatter plots find the point under the pointer at
   once.
-- **Use `Float32Array`** where seven digits are enough.
+- **Use the smallest type that fits:** `Float32Array` where seven digits are enough, and `Uint8Array`,
+  `Uint16Array` or `Int16Array` for small whole numbers. They take less memory, also on the graphics card
+  with WebGPU, and filters and counts read them faster. A browser gives one array 2 to 4 GB at most, so a
+  billion rows need columns of one or two bytes.
 - **Pass what you know.** `dataDomain` in scatter plots and lines and `domain` in histograms
   each save a scan over all rows.
 - **Prepare in a worker,** so that the page stays usable while loading. See

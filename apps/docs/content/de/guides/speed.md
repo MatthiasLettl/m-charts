@@ -42,7 +42,10 @@ falls verfügbar“ aus.
 
 - **Sortiere nach X.** Linien starten dann schneller, und Streudiagramme finden den Punkt unter dem Zeiger
   sofort.
-- **Nimm `Float32Array`**, wo sieben Stellen reichen.
+- **Nimm den kleinsten Typ, der reicht:** `Float32Array`, wo sieben Stellen genügen, und `Uint8Array`,
+  `Uint16Array` oder `Int16Array` für kleine ganze Zahlen. Sie brauchen weniger Speicher, mit WebGPU auch
+  auf der Grafikkarte, und Filter und Zählungen lesen sie schneller. Ein Browser gibt einem Array höchstens
+  2 bis 4 GB. Für eine Milliarde Zeilen brauchst du deshalb Spalten mit einem oder zwei Bytes.
 - **Übergib, was du weißt.** `dataDomain` bei Streudiagrammen und Linien und `domain` bei Histogrammen
   sparen je einen Durchlauf über alle Zeilen.
 - **Bereite sie in einem Worker vor,** damit die Seite beim Laden bedienbar bleibt. Mehr dazu unter
