@@ -177,6 +177,24 @@ const start = () => {
   images.dispose();
 }
 
+// At rest an image follows as well when a frame of a gesture could have all rows, since a slow GPU needs long for so many.
+{
+  const scene = new MapScene({ columns: slice(400_000), spec: resolveMapSpec({ layers: [{ id: 'all', type: 'point', yKey: 'lat' }] }) }, { viewport: { center: { x: 0, y: 0 }, zoom: 3 } });
+  scene.resize(800, 600, 1);
+  scene.finishOrders();
+  const { backend, images, ready } = start();
+  const done = ready();
+  const { frame, hasSamples } = images.apply(scene.getFrame(false), atRest);
+  assert.deepEqual([hasSamples, frame.parts[0]!.kind], [false, 'point']);
+  await done;
+  assert.equal(images.apply(scene.getFrame(false), atRest).frame.parts[0]!.kind, 'image');
+  assert.ok(Math.max(...backend.stepRows) <= 262_144, 'nobody knows yet how fast the GPU is');
+  scene.reducePreview(0.2);
+  assert.ok(images.apply(scene.getFrame(true), { isComplete: false, isPreview: true }).frame.parts[0]!.kind === 'point');
+  assert.ok(images.apply(scene.getFrame(false), atRest).hasSamples);
+  images.dispose();
+}
+
 // An image stays when its rows are only sorted again, and goes as soon as there are other ones.
 {
   const scene = new MapScene({ columns: slice(400_000), spec: resolveMapSpec({ layers: [{ altitudeKey: 'ground', id: 'all', type: 'point', yKey: 'lat' }] }) }, { viewport: { center: { x: 0, y: 0 }, zoom: 3 } });

@@ -11,7 +11,7 @@ const MAX_FIRST_ROWS = 262_144;
 const MIN_FIRST_ROWS = 16_384;
 /** The first step draws about this many marks over every pixel. */
 const FIRST_LAYERS = 4;
-const START_STEP_ROWS = 1_048_576;
+const START_STEP_ROWS = 262_144;
 const MIN_STEP_ROWS = 65_536;
 /** Without a GPU. The next frame has to wait for the steps before it. */
 const SOFTWARE_STEP_ROWS = 8_192;
@@ -147,7 +147,8 @@ export class PointImages {
         image = { group, image: this.drawNow(frame, group) };
         newParts = [];
       } else {
-        hasSamples ||= !isExact;
+        // A fast GPU can have all rows in its frame already.
+        hasSamples ||= !isExact && (frame.parts as readonly MapPart[]).slice(from, to).some(({ weight }) => weight > 1);
         if (!isExact || countRows(newParts) > MAX_NEW_ROWS) missing = group;
       }
       if (image === undefined) continue;
