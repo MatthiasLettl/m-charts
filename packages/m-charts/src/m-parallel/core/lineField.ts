@@ -35,6 +35,8 @@ const QUICK_COUNT_MS = 4;
 const EARLIER_BYTES = 2 ** 27;
 /** Counts that take longer than two frames get a first picture from a sample of this many rows for all pairs together. */
 const DRAFT_COUNT_MS = 32;
+/** While rows change with every frame, one frame is enough for that where a sample takes next to no time. */
+const GESTURE_DRAFT_COUNT_MS = 16;
 const DRAFT_ROWS = 2 ** 22;
 /** Painting takes several times as long as counting. */
 const COLORED_DRAFT_ROWS = 2 ** 20;
@@ -90,6 +92,8 @@ export interface LineBackend<T extends LineTable, I> {
   /** Whether earlier counts only need a few changes. */
   continues(request: LineCountRequest): boolean;
   count(request: LineCountRequest): LineCountTask<T>;
+  /** Whether a sample takes next to no time. */
+  hasQuickDraft?(request: LineCountRequest): boolean;
   /** Counts only these requests on other threads, until `count` takes those that are ready. */
   countAside?(requests: readonly LineCountRequest[]): AsideCounts;
   drawLines(image: I | null, layer: LineRows, axisA: string, axisB: string, rangeA: LineRange, rangeB: LineRange, view: LineView): I;
@@ -149,6 +153,8 @@ export class ParallelLineField<T extends LineTable, I> {
   /** Quick changes in a row that nobody announced as a gesture. */
   private steps = 0;
   private readonly movedAxes = new Set<string>();
+  /** Whether the last pictures had the latest rows. */
+  private isCurrent = false;
   private slots = new Map<string, Slot<T, I>>();
   private task: Task<T, I> | null = null;
   /** What other threads count at the moment. */
@@ -264,9 +270,10 @@ export class ParallelLineField<T extends LineTable, I> {
   /**
    * Draws what changed, at most `limit` pictures of the best quality.
    * `complete` tells whether every pair shows its current ranges, maybe with
-   * the rows of the last picture, `exact` whether nothing is left to count or to draw.
+   * the rows of the last picture, `current` whether each has the latest rows,
+   * maybe from a sample, and `exact` whether nothing is left to count or to draw.
    */
-  update(limit = 4): { changed: boolean; complete: boolean; exact: boolean; pictures: LinePicture<I>[] } {
+  update(limit = 4): { changed: boolean; complete: boolean; current: boolean; exact: boolean; pictures: LinePicture<I>[] } {
     const hurry = this.hurries();
     const started = performance.now();
     // Rows that change again and again, such as those of a dragged brush, but not those of a stream.
@@ -279,6 +286,7 @@ export class ParallelLineField<T extends LineTable, I> {
     const used = new Set<string>();
     let changed = false;
     let complete = true;
+    let current = true;
     let exact = true;
     let fineDraws = 0;
     for (let pair = 0; pair + 1 < this.axes.length; pair++) {
@@ -324,6 +332,7 @@ export class ParallelLineField<T extends LineTable, I> {
             }
             slot.drawn = { a: a.range, b: b.range, exact: matches && fine, fine, source, version: layer.version, viewKey };
           }
+          if (slot.drawn?.version !== layer.version) current = false;
           if (!this.isSettled(slot, layer, pair)) exact = false;
         }
         if (!this.moving && this.isSettled(slot, layer, pair)) this.releaseTables(slot, !this.keepsTable(slot, layer));
@@ -334,14 +343,15 @@ export class ParallelLineField<T extends LineTable, I> {
       for (const [key, slot] of this.slots) if (!used.has(key)) this.releaseSlot(key, slot);
       if (!this.moving) this.movedAxes.clear();
     }
-    return { changed, complete, exact, pictures };
+    this.isCurrent = current;
+    return { changed, complete, current, exact, pictures };
   }
 
   /** Settles when counting or drawing can go on, or null if it can right away. */
   waiting(): Promise<void> | null {
     if (this.task !== null) return this.task.task.waiting ?? null;
-    // The good pictures come once a gesture pauses.
-    const pause = Math.max(...this.changes.map(({ at, coarse }) => coarse === 1 ? 0 : at + LINE_PAUSE_MS - performance.now()));
+    // Once all pairs have the latest rows, the good pictures wait until a gesture pauses.
+    const pause = !this.isCurrent ? 0 : Math.max(...this.changes.map(({ at, coarse }) => coarse === 1 ? 0 : at + LINE_PAUSE_MS - performance.now()));
     return this.aside?.news ?? (pause > 0 ? new Promise((resolve) => { setTimeout(resolve, pause); }) : null);
   }
 
@@ -463,7 +473,12 @@ export class ParallelLineField<T extends LineTable, I> {
   }
 
   private countsSoon(request: LineCountRequest): boolean {
-    return this.backend.countMs(request.layer) * (this.axes.length - 1) <= DRAFT_COUNT_MS || this.backend.continues(request);
+    const { backend } = this;
+    const duration = backend.countMs(request.layer) * (this.axes.length - 1);
+    if (duration > DRAFT_COUNT_MS) return backend.continues(request);
+    const { at, steps } = this.changes[this.layers.indexOf(request.layer)]!;
+    const isGesture = steps >= MIN_STEPS && performance.now() - at < GESTURE_MS;
+    return duration <= GESTURE_DRAFT_COUNT_MS || !isGesture || backend.continues(request) || !backend.hasQuickDraft?.(request);
   }
 
   private nextTask(): Task<T, I> | null {

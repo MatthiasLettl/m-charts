@@ -38,8 +38,6 @@ const MAX_PAUSE_MS = 200;
 const CHUNKS_PER_WORKER = 4;
 /** The same for a job that the page does not wait for. */
 const MAX_JOB_MS = 20_000;
-/** After this time, a worker looks whether the page waits for something else. */
-const MAX_QUIET_MS = 1;
 
 /** The counters of a job in shared memory. */
 const NEXT_GROUP = 0;
@@ -57,6 +55,8 @@ const WORKER_SOURCE = `
 const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array];
 let kernels, quietKernels;
 let quietWork = Promise.resolve();
+/** How many jobs the page waits for that have been sent and that have arrived. */
+let inbox, seenCount = 0;
 const open = (module) => {
   const own = { ...module };
   own.exports = new WebAssembly.Instance(module.module, { host: { exp: Math.exp, load: (slot) => own.load(slot), log: Math.log, log10: Math.log10, pow: Math.pow } }).exports;
@@ -68,24 +68,24 @@ const readMessages = () => new Promise((resolve) => {
   port1.onmessage = resolve;
   port2.postMessage(0);
 });
-// Work of the page that cannot wait comes in between, so this one has a module of its own.
+/** Jobs that the page waits for come in between, so this one has memory of its own, which stays as it is. */
 const runQuietly = (start) => {
   quietWork = quietWork.then(async () => {
     const work = start(quietKernels ??= open(kernels));
-    let startedAt = performance.now();
-    while (!work.next().done) {
-      if (performance.now() - startedAt < ${MAX_QUIET_MS}) continue;
-      await readMessages();
-      startedAt = performance.now();
-    }
+    while (!work.next().done) while (Atomics.load(inbox, 0) !== seenCount) await readMessages();
   }).catch((error) => { setTimeout(() => { throw error; }); });
 };
 onmessage = ({ data }) => {
   if (data.module) {
+    ({ inbox } = data);
     kernels = open(data);
     postMessage(0);
     return;
   }
+  if (data.stages) return runQuietly((own) => countTables(data, own));
+  if (data.lists) return runQuietly((own) => mergeGroups(data, own));
+  if (data.job) return runQuietly((own) => runJob(data, own));
+  seenCount += 1;
   if (data.phase) {
     const { chunkCount, chunkRows, control, count, phase } = data;
     for (let chunk = Atomics.add(control, ${NEXT_GROUP}, 1); chunk < chunkCount; chunk = Atomics.add(control, ${NEXT_GROUP}, 1)) {
@@ -94,26 +94,31 @@ onmessage = ({ data }) => {
     }
     return;
   }
-  if (data.lists) return runQuietly((own) => mergeGroups(data, own));
-  if (data.job) return runQuietly((own) => runJob(data, own));
-  if (!data.stages) return runNow(runJob(data, kernels));
+  runNow(runJob(data, kernels));
+};
+const pause = new Int32Array(new SharedArrayBuffer(4));
+function* waitUntil(isTrue) {
+  while (!isTrue()) {
+    Atomics.wait(pause, 0, 0, 0.1);
+    yield;
+  }
+}
+const isOver = ({ control, groupCount }) => Atomics.load(control, ${DONE_GROUPS}) === groupCount || Atomics.load(control, ${CANCELLED}) !== 0;
+function* countTables(data, kernels) {
   try {
-    countTables(data);
+    yield* countStages(data, kernels);
   } finally {
     Atomics.add(data.left, 0, 1);
   }
-};
-const pause = new Int32Array(new SharedArrayBuffer(4));
-const waitUntil = (isTrue) => { while (!isTrue()) Atomics.wait(pause, 0, 0, 0.1); };
-const isOver = ({ control, groupCount }) => Atomics.load(control, ${DONE_GROUPS}) === groupCount || Atomics.load(control, ${CANCELLED}) !== 0;
-function countTables({ first, previous, stages }) {
-  if (previous) waitUntil(() => Atomics.load(previous.left, 0) === previous.threadCount);
+}
+function* countStages({ first, previous, stages }, kernels) {
+  if (previous) yield* waitUntil(() => Atomics.load(previous.left, 0) === previous.threadCount);
   for (const [stage, { paint, tables }] of stages.entries()) {
     if (paint) {
       // The colors of all stages are in the same memory.
-      if (stage > 0) waitUntil(() => stages[stage - 1].tables.every(isOver));
-      runNow(runJob(paint, kernels));
-      waitUntil(() => isOver(paint));
+      if (stage > 0) yield* waitUntil(() => stages[stage - 1].tables.every(isOver));
+      yield* runJob(paint, kernels);
+      yield* waitUntil(() => isOver(paint));
     }
     // Every thread starts with another table, so that few of them have to be added to each other.
     for (let index = 0; index < tables.length; index += 1) {
@@ -121,7 +126,7 @@ function countTables({ first, previous, stages }) {
       const { control, groupCount, id, table } = job;
       const next = Atomics.load(control, ${NEXT_GROUP});
       if (next > 0 && (groupCount - next) * ${GROUP_BLOCKS * KERNEL_ROWS} < table.length * ${MIN_JOINED_ROWS_PER_CELL}) continue;
-      runNow(runJob(job, kernels));
+      yield* runJob(job, kernels);
       if (stage === stages.length - 1 && Atomics.load(control, ${DONE_GROUPS}) === groupCount) postMessage({ doneCount: groupCount, groups: [], job: id });
     }
   }
@@ -316,6 +321,15 @@ interface ColorMemory {
 
 let threads: Threads | null | undefined;
 
+/** How many jobs that the page waits for each worker has got. One that works in the background looks here between its blocks. */
+const inboxes = new WeakMap<Worker, Int32Array>();
+
+/** For a job that the page waits for. */
+function sendJob(worker: Worker, job: object): void {
+  Atomics.add(inboxes.get(worker)!, 0, 1);
+  worker.postMessage(job);
+}
+
 /** Whether other threads can read a column without a copy. */
 export const isShared = ({ buffer }: ArrayBufferView): boolean =>
   typeof SharedArrayBuffer !== 'undefined' && buffer instanceof SharedArrayBuffer;
@@ -405,7 +419,9 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
         if (!started.ready.includes(worker)) settle();
         for (const table of [...started.tables]) table.finish(false);
       };
-      worker.postMessage({ base, columns, first, found, mask, module, numbers, painted });
+      const inbox = new Int32Array(new SharedArrayBuffer(4));
+      inboxes.set(worker, inbox);
+      worker.postMessage({ base, columns, first, found, inbox, mask, module, numbers, painted });
     }
   } catch {
     return null;
@@ -484,7 +500,11 @@ function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | nu
   const { blockCount, control, groupCount, results: sharedResults } = message;
   const helpers = threads.ready.slice(0, groupCount - 1);
   const counted = tally ? helpers.map(() => new Uint8Array(new SharedArrayBuffer(tally.end - tally.start))) : [];
-  helpers.forEach((worker, index) => { worker.postMessage({ ...message, tally: tally && { ...tally, out: counted[index] } }); });
+  helpers.forEach((worker, index) => {
+    const own = { ...message, tally: tally && { ...tally, out: counted[index] } };
+    if (id === 0) sendJob(worker, own);
+    else worker.postMessage(own);
+  });
 
   return {
     blockCount, control, groupCount, shared: { ...job, output: sharedOutput, results: sharedResults },
@@ -623,7 +643,7 @@ export function* runOnWorkers(step: { readonly phase: string } & Readonly<Record
     const end = Math.min(chunkCount, chunk + chunksAtOnce);
     const control = new Int32Array(new SharedArrayBuffer(8));
     control[NEXT_GROUP] = chunk;
-    for (const worker of threads.ready) worker.postMessage({ ...step, chunkCount: end, control });
+    for (const worker of threads.ready) sendJob(worker, { ...step, chunkCount: end, control });
     let known = 0;
     let deadline = 0;
     let lastLook = -Infinity;

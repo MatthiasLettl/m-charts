@@ -1,11 +1,15 @@
 import type { KernelRamp, NumberKernel, PaintSteps, RowKernel, RowPainting } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelGpuPage, StoredColumn } from './gpuPages.js';
 
-const MAX_NUMBERS = 8;
 const WORKGROUP_ROWS = 256;
 /** Two lines of groups, see `LINE_COUNT_LINES`. */
 const LINES = 2;
-const STEP_WORDS = 8;
+/** Distance between the uniforms of two parts of a page. */
+const UNIFORM_STEP = 256;
+/** Numbers of a painting that fit into a uniform buffer everywhere. */
+const MAX_NUMBERS = 2 ** 14;
+/** Shaders that stay ready for paintings that somebody may go back to. */
+const MAX_SHADERS = 32;
 /** A color changes by one of its 255 steps at most when a value is this part of a ramp off. */
 const RAMP_ERROR = 2 ** -9;
 /** Part of a number that a step in 32-bit floats can lose, with room for division and roots. */
@@ -15,158 +19,68 @@ const LARGEST = 2 ** 120;
 const ULP = 2 ** -23;
 const MAX_EXPONENT = 40;
 
-const CODES = [
-  'column', 'number', 'add', 'subtract', 'multiply', 'divide', 'min', 'max', 'abs', 'negate', 'sqrt', 'exp', 'log', 'offset',
-  'fill', 'base', 'constant', 'codes', 'colors', 'numbers', 'hold', 'fade',
-] as const;
-type StepCode = typeof CODES[number];
-
-/** Paints colors like the kernel in `paint.rs`, from columns as they are stored. */
-const PAINT_SHADER = /* wgsl */ `
-${CODES.map((code, index) => `const ${code.toUpperCase()} = ${index}u;`).join('\n')}
+/** Paints colors like the kernel in `paint.rs`, from columns as they are stored. The numbers of a painting come from a buffer, so that others need no new shader. */
+const createShader = ({ code, numbers }: PaintPlan) => /* wgsl */ `
 struct Uniforms {
   rows: u32,
-  steps: u32,
   /** Columns between the values of two rows, and rows between the ones of two columns. */
   rowStep: u32,
   columnStep: u32,
   maskWords: u32,
-}
-struct Step {
-  code: u32,
-  /** Zero for all rows, or the number of a mask. */
-  mask: u32,
-  /** Bits of the columns before this one, or a result. */
-  a: u32,
-  /** Bits of its values, and more above them if it is no axis (256) or has no missing values (512). */
-  b: u32,
-  c: vec4<f32>,
+  /** The first row to paint. */
+  start: u32,
 }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
-@group(0) @binding(1) var<storage, read> values: array<u32>;
-@group(0) @binding(2) var<storage, read> others: array<u32>;
-@group(0) @binding(3) var<storage, read> masks: array<u32>;
-@group(0) @binding(4) var<storage, read> steps: array<Step>;
+@group(0) @binding(1) var<uniform> numbers: array<vec4<u32>, ${numbers.length / 4}>;
+@group(0) @binding(2) var<storage, read> values: array<u32>;
+@group(0) @binding(3) var<storage, read> others: array<u32>;
+@group(0) @binding(4) var<storage, read> masks: array<u32>;
 @group(0) @binding(5) var<storage, read> palettes: array<u32>;
-@group(0) @binding(6) var<storage, read_write> colors: array<u32>;
-@group(0) @binding(7) var<storage, read> bases: array<u32>;
+@group(0) @binding(6) var<storage, read> bases: array<u32>;
+@group(0) @binding(7) var<storage, read_write> colors: array<u32>;
 
 /** Swaps the bytes. Red goes first in memory, and last in a color of the shader. */
 fn turn(color: u32) -> u32 {
   return (color >> 24u) | ((color >> 8u) & 0xff00u) | ((color << 8u) & 0xff0000u) | (color << 24u);
 }
 
-fn stored(row: u32, before: u32, kind: u32) -> u32 {
-  let bits = kind & 255u;
-  let mask = (1u << bits) - 1u;
-  if ((kind & 256u) != 0u) {
-    let bit = before * uniforms.columnStep + row * bits;
-    return (others[bit >> 5u] >> (bit & 31u)) & mask;
-  }
+/** The value of an axis, with this many bits of other columns before it. */
+fn axis(row: u32, before: u32, bits: u32) -> u32 {
   let bit = before * uniforms.columnStep + row * bits * uniforms.rowStep;
-  return (values[bit >> 5u] >> (bit & 31u)) & mask;
+  return (values[bit >> 5u] >> (bit & 31u)) & ((1u << bits) - 1u);
 }
 
-/** The parts of a color with red in the highest byte. */
-fn parts(color: u32) -> vec4<f32> {
-  return vec4<f32>((vec4<u32>(color) >> vec4<u32>(24u, 16u, 8u, 0u)) & vec4<u32>(255u));
+fn other(row: u32, before: u32, bits: u32) -> u32 {
+  let bit = before * uniforms.columnStep + row * bits;
+  return (others[bit >> 5u] >> (bit & 31u)) & ((1u << bits) - 1u);
+}
+
+fn hasMark(row: u32, mask: u32) -> bool {
+  return ((masks[mask * uniforms.maskWords + (row >> 5u)] >> (row & 31u)) & 1u) == 1u;
+}
+
+/** \`first\` and \`change\` have the parts of a color with red first. */
+fn mixed(first: vec4<u32>, change: vec4<u32>, position: f32) -> u32 {
+  let parts = bitcast<vec4<f32>>(first) + bitcast<vec4<f32>>(change) * position;
+  let bytes = vec4<u32>(clamp(floor(parts + 0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+  return (bytes.x << 24u) | (bytes.y << 16u) | (bytes.z << 8u) | bytes.w;
+}
+
+fn fade(color: u32, opacity: f32) -> u32 {
+  return (color & 0xffffff00u) | u32(floor(f32(color & 255u) * clamp(opacity, 0.0, 1.0) + 0.5));
 }
 
 fn paint(row: u32) -> u32 {
-  var numbers: array<f32, ${MAX_NUMBERS}>;
-  var depth = 0u;
-  var isMissing = false;
   var painted = 0u;
-  var held = 0u;
-  for (var at = 0u; at < uniforms.steps; at++) {
-    let step = steps[at];
-    if (step.code == COLUMN) {
-      let value = stored(row, step.a, step.b);
-      isMissing |= value == 65535u && (step.b & 512u) == 0u;
-      numbers[depth] = f32(value) * step.c.y + step.c.x;
-      depth++;
-      continue;
-    }
-    if (step.code == NUMBER) {
-      numbers[depth] = step.c.x;
-      depth++;
-      continue;
-    }
-    if (step.code < ABS) {
-      depth--;
-      let first = numbers[depth - 1u];
-      let second = numbers[depth];
-      switch step.code {
-        case ADD: { numbers[depth - 1u] = first + second; }
-        case SUBTRACT: { numbers[depth - 1u] = first - second; }
-        case MULTIPLY: { numbers[depth - 1u] = first * second; }
-        case DIVIDE: { numbers[depth - 1u] = first / second; }
-        case MIN: { numbers[depth - 1u] = min(first, second); }
-        default: { numbers[depth - 1u] = max(first, second); }
-      }
-      continue;
-    }
-    if (step.code < FILL) {
-      let value = numbers[depth - 1u];
-      switch step.code {
-        case ABS: { numbers[depth - 1u] = abs(value); }
-        case NEGATE: { numbers[depth - 1u] = -value; }
-        case EXP: { numbers[depth - 1u] = exp(value); }
-        case LOG: { numbers[depth - 1u] = log(value); }
-        case OFFSET: { numbers[depth - 1u] = abs(value - round(value)); }
-        default: { numbers[depth - 1u] = sqrt(max(value, 0.0)); }
-      }
-      continue;
-    }
-    if (step.code == FILL) {
-      painted = step.a;
-      continue;
-    }
-    if (step.code == BASE) {
-      painted = bases[row];
-      if (step.a == 1u) { painted = turn(painted); }
-      continue;
-    }
-    if (step.code == HOLD) {
-      held = painted;
-      continue;
-    }
-    if (step.code == FADE) {
-      let alpha = floor(f32(painted & 255u) * clamp(bitcast<f32>(held), 0.0, 1.0) + 0.5);
-      painted = (painted & 0xffffff00u) | u32(alpha);
-      continue;
-    }
-    let isMarked = step.mask == 0u || ((masks[(step.mask - 1u) * uniforms.maskWords + (row >> 5u)] >> (row & 31u)) & 1u) == 1u;
-    if (step.code == CONSTANT) {
-      painted = select(painted, step.a, isMarked);
-      continue;
-    }
-    if (step.code == CODES) {
-      if (isMarked) { painted = palettes[u32(step.c.x) + stored(row, step.a, step.b)]; }
-      continue;
-    }
-    // The end of a calculation: rows without a value keep what they have.
-    depth = 0u;
-    let isPainted = isMarked && !isMissing;
-    isMissing = false;
-    if (!isPainted) { continue; }
-    let position = (numbers[0] - step.c.x) * step.c.y;
-    if (step.code == COLORS) {
-      let first = parts(step.a);
-      let mixed = first + (parts(step.b) - first) * select(position, clamp(position, 0.0, 1.0), step.c.z == 1.0);
-      let bytes = vec4<u32>(clamp(floor(mixed + 0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
-      painted = (bytes.x << 24u) | (bytes.y << 16u) | (bytes.z << 8u) | bytes.w;
-    } else {
-      painted = bitcast<u32>(clamp(step.c.z + step.c.w * clamp(position, bitcast<f32>(step.a), bitcast<f32>(step.b)), 0.0, 1.0));
-    }
-  }
+  ${code}
   return painted;
 }
 
 @compute @workgroup_size(${WORKGROUP_ROWS})
 fn paintRows(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-  let row = (group.x * ${LINES}u + group.y) * ${WORKGROUP_ROWS}u + local;
-  if (row >= uniforms.rows) { return; }
+  let index = (group.x * ${LINES}u + group.y) * ${WORKGROUP_ROWS}u + local;
+  if (index >= uniforms.rows) { return; }
+  let row = uniforms.start + index;
   colors[row] = turn(paint(row));
 }
 `;
@@ -179,13 +93,15 @@ export interface PaintColumn {
   readonly values: unknown;
 }
 
-/** A painting as steps of the shader. The rows of its rules are not in there, as only their exact values can tell them. */
+/** A painting as code of the shader. The rows of its rules are not in there, as only their exact values can tell them. */
 export interface PaintPlan {
   /** The colors that rows have before, if some of them could keep theirs. */
   readonly base: Uint32Array | null;
+  readonly code: string;
   readonly masks: readonly RowKernel[];
+  /** 32-bit floats and whole numbers that the code reads. */
+  readonly numbers: Uint32Array<ArrayBuffer>;
   readonly palettes: Uint32Array<ArrayBuffer>;
-  readonly steps: Uint32Array<ArrayBuffer>;
 }
 
 /** Where all results of a calculation lie, and how far the shader can be off. */
@@ -193,6 +109,16 @@ interface Estimate {
   readonly error: number;
   readonly high: number;
   readonly low: number;
+}
+
+/** A calculation in the shader. */
+interface Result extends Estimate {
+  /** Its name, and a new one for each use of a number that is the same for all rows. */
+  readonly name: () => string;
+  /** The same for equal calculations. */
+  readonly key: string;
+  /** Names of the stored values that it needs. */
+  readonly needs: ReadonlySet<string>;
 }
 
 /**
@@ -206,102 +132,130 @@ export function planPainting(
   const masks: RowKernel[] = [];
   const palettes: number[] = [];
   const words: number[] = [];
+  const lines: string[] = [];
+  const names = new Map<string, string>();
+  const columns: unknown[] = [];
   let isPossible = true;
-  let depth = 0;
-  const push = (code: StepCode, { a = 0, b = 0, c = [], rows }: { a?: number; b?: number; c?: readonly number[]; rows?: RowKernel } = {}) => {
-    let mask = 0;
-    if (rows !== undefined && rows.op !== 'all') mask = masks.includes(rows) ? masks.indexOf(rows) + 1 : masks.push(rows);
-    words.push(CODES.indexOf(code), mask, a, b, ...Array.from({ length: STEP_WORDS - 4 }, (_, index) => toBits(c[index] ?? 0)));
+  /** Each calculation has its own numbers, so that the same code fits when two of them become equal. */
+  const word = (value: number): string => `numbers[${words.push(value) - 1 >> 2}].${'xyzw'[words.length - 1 & 3]!}`;
+  const float = (value: number): string => `bitcast<f32>(${word(toBits(value))})`;
+  const four = (values: readonly number[]): string => {
+    while (words.length % 4 > 0) words.push(0);
+    words.push(...values.map(toBits));
+    return `numbers[${words.length / 4 - 1}]`;
   };
-  const impossible = (): Estimate => {
+  /** Writes equal calculations only once. */
+  const define = (key: string, write: () => string): string => {
+    let name = names.get(key);
+    if (name === undefined) {
+      name = `v${names.size}`;
+      lines.push(`let ${name} = ${write()};`);
+      names.set(key, name);
+    }
+    return name;
+  };
+  const load = ({ isAxis, stored: { before, bits }, values }: PaintColumn): string => {
+    if (!columns.includes(values)) columns.push(values);
+    return define(`stored ${columns.indexOf(values)}`, () => `${isAxis ? 'axis' : 'other'}(row, ${word(before)}, ${bits}u)`);
+  };
+  const result = (estimate: Estimate, args: readonly Result[], op: string, write: (...names: string[]) => string): Result => {
+    const name = define(`${op} ${args.map(({ key }) => key).join(' ')}`, () => write(...args.map((arg) => arg.name())));
+    return { ...withRounding(estimate), key: name, name: () => name, needs: new Set(args.flatMap(({ needs }) => [...needs])) };
+  };
+  const impossible = (): Result => {
     isPossible = false;
-    return { error: 0, high: 0, low: 0 };
+    return { error: 0, high: 0, key: '', low: 0, name: () => '0.0', needs: new Set() };
   };
-  const enter = () => {
-    depth += 1;
-    if (depth > MAX_NUMBERS) isPossible = false;
-  };
-  const placeOf = ({ isAxis, stored: { before, bits, exact } }: PaintColumn) => ({ a: before, b: bits | (isAxis ? 0 : 256) | (exact ? 512 : 0) });
-  /** Adds the steps of a calculation. Only results from `least` on have to be right. */
-  const calculate = (kernel: NumberKernel, least = -Infinity): Estimate => {
+  /** Writes a calculation. Only results from `least` on have to be right. */
+  const calculate = (kernel: NumberKernel, least = -Infinity): Result => {
     if (kernel.op === 'column') {
       const column = findColumn(kernel.values);
       if (column === null) return impossible();
       const { range: { max, min }, stored: { exact, first, step } } = column;
-      enter();
-      push('column', { ...placeOf(column), c: [first, step] });
-      return withRounding({ error: exact ? 0 : step / 2, high: max, low: min });
+      const raw = load(column);
+      const name = define(`value ${raw}`, () => `f32(${raw}) * ${float(step)} + ${float(first)}`);
+      return { ...withRounding({ error: exact ? 0 : step / 2, high: max, low: min }), key: name, name: () => name, needs: new Set(exact ? [] : [raw]) };
     }
     if (kernel.op === 'number') {
-      if (!Number.isFinite(kernel.value)) return impossible();
-      enter();
-      push('number', { c: [kernel.value] });
-      return withRounding({ error: 0, high: kernel.value, low: kernel.value });
+      const { value } = kernel;
+      if (!Number.isFinite(value)) return impossible();
+      return { ...withRounding({ error: 0, high: value, low: value }), key: `#${value}`, name: () => float(value), needs: new Set() };
     }
     const waving = findWaving(kernel);
     if (waving !== null) {
+      const input = calculate(waving);
       // The distance to the nearest whole number has no steps, although rounding has.
-      const { error } = calculate(waving);
-      push('offset');
-      return withRounding({ error, high: 0.5, low: 0 });
+      return result({ error: input.error, high: 0.5, low: 0 }, [input], 'offset', (value) => `abs(${value} - round(${value}))`);
     }
     if (kernel.op === 'abs' || kernel.op === 'negate') {
-      const { error, high, low } = calculate(kernel.number);
-      push(kernel.op);
-      return kernel.op === 'negate' ? { error, high: -low, low: -high } : { error, high: Math.max(high, -low), low: Math.max(0, low, -high) };
+      const input = calculate(kernel.number);
+      const { error, high, low } = input;
+      return kernel.op === 'negate' ? result({ error, high: -low, low: -high }, [input], 'negate', (value) => `-${value}`)
+        : result({ error, high: Math.max(high, -low), low: Math.max(0, low, -high) }, [input], 'abs', (value) => `abs(${value})`);
     }
     if (kernel.op === 'sqrt') {
-      const { error, high, low } = calculate(kernel.number);
-      push('sqrt');
+      const input = calculate(kernel.number);
+      const { error, high, low } = input;
       if (low < 0) return impossible();
       // A root is steep near zero.
       const lowest = Math.max(low, least > 0 ? least * least - error : 0);
-      return withRounding({ error: lowest > 0 ? Math.min(Math.sqrt(error), error / (2 * Math.sqrt(lowest))) : Math.sqrt(error), high: Math.sqrt(high), low: Math.sqrt(low) });
+      const found = lowest > 0 ? Math.min(Math.sqrt(error), error / (2 * Math.sqrt(lowest))) : Math.sqrt(error);
+      return result({ error: found, high: Math.sqrt(high), low: Math.sqrt(low) }, [input], 'sqrt', (value) => `sqrt(max(${value}, 0.0))`);
     }
     // Shaders are exact enough here: https://www.w3.org/TR/WGSL/#concrete-float-accuracy
     if (kernel.op === 'exp') {
-      const { error, high, low } = calculate(kernel.number);
-      push('exp');
+      const input = calculate(kernel.number);
+      const { error, high, low } = input;
       if (high > MAX_EXPONENT || low < -MAX_EXPONENT) return impossible();
       const highest = Math.exp(high);
-      return withRounding({ error: highest * (Math.expm1(error) + (3 + 2 * Math.max(high, -low)) * ULP), high: highest, low: Math.exp(low) });
+      return result({
+        error: highest * (Math.expm1(error) + (3 + 2 * Math.max(high, -low)) * ULP), high: highest, low: Math.exp(low),
+      }, [input], 'exp', (value) => `exp(${value})`);
     }
     if (kernel.op === 'log' || kernel.op === 'log10') {
-      const { error, high, low } = calculate(kernel.number);
-      push('log');
+      const input = calculate(kernel.number);
+      const { error, high, low } = input;
       // Rows without a logarithm have no color.
       if (low - error <= 0) return impossible();
       const [lowest, highest] = [Math.log(low), Math.log(high)];
-      const result = withRounding({ error: error / (low - error) + 2 ** -21 + 3 * ULP * Math.max(-lowest, highest), high: highest, low: lowest });
-      if (kernel.op === 'log') return result;
-      enter();
-      depth -= 1;
-      push('number', { c: [Math.LOG10E] });
-      push('multiply');
-      return withRounding(scale(result, Math.LOG10E));
+      const natural = result({
+        error: error / (low - error) + 2 ** -21 + 3 * ULP * Math.max(-lowest, highest), high: highest, low: lowest,
+      }, [input], 'log', (value) => `log(${value})`);
+      const factor = Math.LOG10E;
+      return kernel.op === 'log' ? natural
+        : result({ error: natural.error * factor, high: natural.high * factor, low: natural.low * factor }, [natural], 'log10', (value) => `${value} * ${factor}`);
     }
     if (kernel.op !== 'add' && kernel.op !== 'subtract' && kernel.op !== 'multiply' && kernel.op !== 'divide' && kernel.op !== 'min' && kernel.op !== 'max') return impossible();
     const [first, second] = kernel.numbers;
     const [left, right] = [calculate(first), calculate(second)];
-    depth -= 1;
-    push(kernel.op);
     const isSquare = first.op === 'column' && second.op === 'column' && first.values === second.values;
-    return withRounding(estimate(kernel.op, left, right, isSquare) ?? impossible());
+    const found = estimate(kernel.op, left, right, isSquare);
+    if (found === null) return impossible();
+    const sign = { add: '+', divide: '/', max: '', min: '', multiply: '*', subtract: '-' }[kernel.op];
+    return result(found, [left, right], kernel.op, (a, b) => sign === '' ? `${kernel.op}(${a}, ${b})` : `${a} ${sign} ${b}`);
+  };
+  /** Writes a color or the bits of a number for the rows of a rule that have all values. */
+  const write = (rows: RowKernel, needs: Iterable<string>, value: string) => {
+    const conditions = [...needs].map((name) => `${name} != 65535u`);
+    if (rows.op !== 'all') conditions.unshift(`hasMark(row, ${masks.includes(rows) ? masks.indexOf(rows) : masks.push(rows) - 1}u)`);
+    lines.push(conditions.length === 0 ? `painted = ${value};` : `if (${conditions.join(' && ')}) { painted = ${value}; }`);
   };
   const paintRamp = (number: NumberKernel, { isClamped, span, start, to }: KernelRamp, rows: RowKernel) => {
-    const { error, high, low } = calculate(number, isClamped && span > 0 && span < Infinity ? start : undefined);
-    depth = 0;
-    if (error + (Math.abs(start) + sizeOf({ error, high, low })) * ROUNDING > Math.abs(span) * RAMP_ERROR) isPossible = false;
+    const input = calculate(number, isClamped && span > 0 && span < Infinity ? start : undefined);
+    if (input.error + (Math.abs(start) + sizeOf(input)) * ROUNDING > Math.abs(span) * RAMP_ERROR) isPossible = false;
+    const position = `(${input.name()} - ${float(start)}) * ${float(1 / span)}`;
+    const place = isClamped ? `clamp(${position}, 0.0, 1.0)` : position;
     if ('colors' in to) {
-      push('colors', { a: to.colors[0], b: to.colors[1], c: [start, 1 / span, Number(isClamped)], rows });
+      const [first, last] = to.colors.map((color) => [24, 16, 8, 0].map((shift) => color >>> shift & 255)) as [number[], number[]];
+      write(rows, input.needs, `mixed(${four(first)}, ${four(last.map((part, index) => part - first[index]!))}, ${place})`);
       return;
     }
     // The only numbers of these paintings are opacities.
     const [first, last] = to.numbers;
     if (to.min !== 0 || to.max !== 1 || Math.abs(last - first) > 1) isPossible = false;
-    push('numbers', { a: toBits(isClamped ? 0 : -LARGEST), b: toBits(isClamped ? 1 : LARGEST), c: [start, 1 / span, first, last - first], rows });
+    write(rows, input.needs, `bitcast<u32>(clamp(${float(first)} + ${float(last - first)} * ${place}, 0.0, 1.0))`);
   };
-  const numbers = new Set([...paints, ...fade?.paints ?? []].map((paint) => paint.op === 'formula' ? paint.number : null));
+  const formulas = new Set([...paints, ...fade?.paints ?? []].map((paint) => paint.op === 'formula' ? paint.number : null));
   /** Calculations have no missing results of their own here. */
   const isWhole = (kernel: NumberKernel): boolean => kernel.op === 'column' ? !hasGaps(kernel.values)
     : kernel.op === 'number' || ('number' in kernel ? isWhole(kernel.number) : 'numbers' in kernel && kernel.numbers.every(isWhole));
@@ -318,7 +272,7 @@ export function planPainting(
     }
     const isFinite = (kernel.op === 'range' || kernel.op === 'between') && kernel.max === Number.MAX_VALUE && kernel.min === -Number.MAX_VALUE;
     if (!isFinite) return undefined;
-    return (kernel.op === 'range' ? !hasGaps(kernel.values) : numbers.has(kernel.number) && isWhole(kernel.number)) || undefined;
+    return (kernel.op === 'range' ? !hasGaps(kernel.values) : formulas.has(kernel.number) && isWhole(kernel.number)) || undefined;
   };
   const paintsAll = (paint: PaintSteps['paints'][number]): boolean => paint.op !== 'cells' && paint.op !== 'codes' && hasAll(paint.rows) === true &&
     (paint.op === 'constant' || (paint.op === 'ramp' ? !hasGaps(paint.values) : isWhole(paint.number)));
@@ -326,18 +280,18 @@ export function planPainting(
     // Nothing is left of what comes before a paint of all rows.
     let from = steps.paints.length - 1;
     while (from >= 0 && !paintsAll(steps.paints[from]!)) from -= 1;
-    if (from < 0 && typeof steps.base === 'number') push('fill', { a: steps.base });
+    if (from < 0 && typeof steps.base === 'number') lines.push(`painted = ${word(steps.base)};`);
     else if (from < 0) {
       bases = steps.base as Uint32Array;
-      push('base', { a: Number(isBaseRedFirst) });
+      lines.push(`painted = ${isBaseRedFirst ? 'turn(bases[row])' : 'bases[row]'};`);
     }
     for (const paint of steps.paints.slice(Math.max(0, from))) {
       if (paint.op === 'cells') isPossible = false;
-      else if (paint.op === 'constant') push('constant', { a: paint.value, rows: paint.rows });
+      else if (paint.op === 'constant') write(paint.rows, [], word(paint.value));
       else if (paint.op === 'codes') {
         const column = findColumn(paint.values);
         if (column?.stored.exact !== true) isPossible = false;
-        else push('codes', { ...placeOf(column), c: [palettes.length], rows: paint.rows });
+        else write(paint.rows, [], `palettes[${word(palettes.length)} + ${load(column)}]`);
         for (const color of paint.palette) palettes.push(color);
       } else paintRamp(paint.op === 'ramp' ? { op: 'column', values: paint.values } : paint.number, paint.ramp, paint.rows);
     }
@@ -347,11 +301,13 @@ export function planPainting(
     if (fade.known?.paints.some(({ rows }) => hasAll(rows) !== false)) isPossible = false;
     if (typeof fade.base !== 'number') isPossible = false;
     paintSteps(fade);
-    push('hold');
+    lines.push('let opacity = bitcast<f32>(painted);');
   }
   paintSteps({ base, paints });
-  if (fade !== undefined) push('fade');
-  return isPossible ? { base: bases, masks, palettes: Uint32Array.from(palettes), steps: Uint32Array.from(words) } : null;
+  if (fade !== undefined) lines.push('painted = fade(painted, opacity);');
+  while (words.length === 0 || words.length % 4 > 0) words.push(0);
+  return isPossible && words.length <= MAX_NUMBERS
+    ? { base: bases, code: lines.join('\n  '), masks, numbers: Uint32Array.from(words), palettes: Uint32Array.from(palettes) } : null;
 }
 
 /** The calculation whose distance to the nearest whole number this is, or null. */
@@ -376,8 +332,6 @@ function toBits(value: number): number {
   bits.setFloat32(0, value);
   return bits.getUint32(0);
 }
-
-const scale = ({ error, high, low }: Estimate, factor: number): Estimate => ({ error: error * factor, high: high * factor, low: low * factor });
 
 const sizeOf = ({ high, low }: Estimate): number => Math.max(Math.abs(high), Math.abs(low));
 
@@ -408,51 +362,58 @@ function estimate(op: 'add' | 'divide' | 'max' | 'min' | 'multiply' | 'subtract'
   return { error: (left.error + size * right.error) / smallest, high: Math.max(...ends), low: Math.min(...ends) };
 }
 
-/** Runs the steps of a plan over pages, one after the other. */
+/** Runs a plan over pages, one after the other. */
 export class GpuPainting {
   private readonly buffers: GPUBuffer[] = [];
   private readonly masks: GPUBuffer;
   private readonly maskWords: number;
+  private readonly numbers: GPUBuffer;
   private readonly palettes: GPUBuffer;
-  private readonly pipeline: Promise<GPUComputePipeline>;
-  private readonly steps: GPUBuffer;
+  private readonly shader: Shader;
   private readonly uniforms: GPUBuffer;
 
-  constructor(private readonly device: GPUDevice, private readonly plan: PaintPlan, pageRows: number) {
+  /** Paints up to `parts` parts of a page at once. */
+  constructor(private readonly device: GPUDevice, plan: PaintPlan, pageRows: number, parts = 1) {
     this.maskWords = Math.ceil(pageRows / 32);
     const { STORAGE, UNIFORM } = GPUBufferUsage;
-    this.uniforms = this.createBuffer(32, UNIFORM);
+    this.uniforms = this.createBuffer(parts * UNIFORM_STEP, UNIFORM);
     this.masks = this.createBuffer(plan.masks.length * this.maskWords * 4, STORAGE);
-    this.steps = this.createBuffer(plan.steps.byteLength, STORAGE);
+    this.numbers = this.createBuffer(plan.numbers.byteLength, UNIFORM);
     this.palettes = this.createBuffer(plan.palettes.byteLength, STORAGE);
-    device.queue.writeBuffer(this.steps, 0, plan.steps);
+    device.queue.writeBuffer(this.numbers, 0, plan.numbers);
     device.queue.writeBuffer(this.palettes, 0, plan.palettes);
-    let pipeline = pipelines.get(device);
-    if (pipeline === undefined) {
-      const label = 'parallel row colors';
-      const module = device.createShaderModule({ code: PAINT_SHADER, label });
-      pipelines.set(device, pipeline = device.createComputePipelineAsync({ compute: { entryPoint: 'paintRows', module }, label, layout: 'auto' }));
-    }
-    this.pipeline = pipeline;
+    this.shader = openShader(device, plan);
   }
 
-  /** Writes which rows of the next page a rule has. */
-  setMask(index: number, rows: Uint32Array<ArrayBuffer>): void {
-    this.device.queue.writeBuffer(this.masks, index * this.maskWords * 4, rows);
+  /** Whether this can paint already. A browser that cannot build the shader never gets there. */
+  get isReady(): boolean {
+    return this.shader.pipeline !== null;
   }
 
-  async paint({ base, columnStep, count, others, rowStep, values }: ParallelGpuPage, colors: GPUBuffer): Promise<void> {
-    const { device, maskWords, masks, palettes, plan, steps, uniforms } = this;
-    const pipeline = await this.pipeline;
-    device.queue.writeBuffer(uniforms, 0, Uint32Array.of(count, plan.steps.length / STEP_WORDS, rowStep, columnStep, maskWords));
+  /** Writes which rows of the next page a rule has, from one of them on. */
+  setMask(index: number, rows: Uint32Array<ArrayBuffer>, from = 0): void {
+    this.device.queue.writeBuffer(this.masks, (index * this.maskWords + from / 32) * 4, rows);
+  }
+
+  paint({ base, columnStep, count, others, rowStep, values }: ParallelGpuPage, colors: GPUBuffer, parts: readonly { count: number; start: number }[] = [{ count, start: 0 }]): void {
+    const { device, maskWords, masks, numbers, palettes, shader, uniforms } = this;
+    const pipeline = shader.pipeline!;
+    const data = new Uint32Array(parts.length * UNIFORM_STEP / 4);
+    parts.forEach((part, index) => data.set([part.count, rowStep, columnStep, maskWords, part.start], index * UNIFORM_STEP / 4));
+    device.queue.writeBuffer(uniforms, 0, data);
     const encoder = device.createCommandEncoder({ label: 'parallel row colors' });
-    const pass = encoder.beginComputePass();
+    const pass = encoder.beginComputePass({ label: 'parallel row colors' });
     pass.setPipeline(pipeline);
-    pass.setBindGroup(0, device.createBindGroup({
-      entries: [uniforms, values, others ?? values, masks, steps, palettes, colors, base ?? values].map((buffer, binding) => ({ binding, resource: { buffer } })),
-      layout: pipeline.getBindGroupLayout(0),
-    }));
-    pass.dispatchWorkgroups(Math.ceil(count / WORKGROUP_ROWS / LINES), LINES);
+    parts.forEach((part, index) => {
+      pass.setBindGroup(0, device.createBindGroup({
+        entries: [
+          { binding: 0, resource: { buffer: uniforms, offset: index * UNIFORM_STEP, size: 32 } },
+          ...[numbers, values, others ?? values, masks, palettes, base ?? values, colors].map((buffer, at) => ({ binding: at + 1, resource: { buffer } })),
+        ],
+        layout: pipeline.getBindGroupLayout(0),
+      }));
+      pass.dispatchWorkgroups(Math.ceil(part.count / WORKGROUP_ROWS / LINES), LINES);
+    });
     pass.end();
     device.queue.submit([encoder.finish()]);
   }
@@ -462,10 +423,40 @@ export class GpuPainting {
   }
 
   private createBuffer(size: number, usage: number): GPUBuffer {
-    const buffer = this.device.createBuffer({ label: 'parallel painting', size: Math.max(32, size), usage: usage | GPUBufferUsage.COPY_DST });
+    const buffer = this.device.createBuffer({ label: 'parallel painting', size: Math.max(16, size), usage: usage | GPUBufferUsage.COPY_DST });
     this.buffers.push(buffer);
     return buffer;
   }
 }
 
-const pipelines = new WeakMap<GPUDevice, Promise<GPUComputePipeline>>();
+interface Shader {
+  pipeline: GPUComputePipeline | null;
+}
+
+/** The latest shaders of each graphics card, by their code. */
+const shaders = new WeakMap<GPUDevice, { readonly known: Map<string, Shader>; readonly layout: GPUPipelineLayout }>();
+
+function openShader(device: GPUDevice, plan: PaintPlan): Shader {
+  const label = 'parallel row colors';
+  let all = shaders.get(device);
+  if (all === undefined) {
+    // Not every painting needs all of these buffers.
+    const types = ['uniform', 'uniform', ...Array.from({ length: 5 }, () => 'read-only-storage' as const), 'storage'] as const;
+    const group = device.createBindGroupLayout({
+      entries: types.map((type, binding) => ({ binding, buffer: { type }, visibility: GPUShaderStage.COMPUTE })), label,
+    });
+    shaders.set(device, all = { known: new Map(), layout: device.createPipelineLayout({ bindGroupLayouts: [group], label }) });
+  }
+  const code = createShader(plan);
+  let shader = all.known.get(code);
+  if (shader === undefined) {
+    const module = device.createShaderModule({ code, label });
+    const created: Shader = shader = { pipeline: null };
+    device.createComputePipelineAsync({ compute: { entryPoint: 'paintRows', module }, label, layout: all.layout })
+      .then((pipeline) => { created.pipeline = pipeline; }, () => {});
+  }
+  all.known.delete(code);
+  all.known.set(code, shader);
+  if (all.known.size > MAX_SHADERS) all.known.delete(all.known.keys().next().value!);
+  return shader;
+}
