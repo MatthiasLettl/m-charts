@@ -111,7 +111,7 @@ function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionSha
     const test = shape.kind === 'ground' ? createGroundTest(shape.points, columns)
       : (isFlat ? createFlatTest(shape.points, camera, columns) : null) ?? createScreenTest(shape.points, camera, columns, state.altitudeRange);
     if (state.path === undefined) yield* visitMarks(state, test, rows, layers.length === 1);
-    else yield* visitPath(state, state.path, test, rows);
+    else for (const part of yield* state.path.complete()) yield* visitPath(state, part, test, rows);
   }
   return rows;
 }
@@ -181,7 +181,6 @@ function* visitTable({ altitude }: LayerData, table: PointTable, test: ShapeTest
 /** Every row belongs to the way to the next one. A row that a filter hides has none. */
 function* visitPath({ altitude }: LayerData, path: PathLevels, test: ShapeTest, rows: RowMask): Generator<undefined, void> {
   const { mask, table } = path;
-  while (!table.advance()) yield;
   const { blocks, order, places: { x, y }, rowCount } = table;
   const ways = openTouchedWays(test.grid);
   yield* visitRuns(yield* findTouchedBlocks(blocks, test), rowCount, (first, end, isInside) => {

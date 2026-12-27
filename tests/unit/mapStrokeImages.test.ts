@@ -51,7 +51,7 @@ const strokes = frame.parts.filter(isStroke);
 
 // All parts together are every visible stroke once, from back to front.
 {
-  const { cover } = scene.getDrawnLevel(scene.getLayers()[0]!);
+  const { cover } = scene.getDrawnLevels(scene.getLayers()[0]!)[0]!;
   const own = readWays(strokes[0]!);
   const sizes: number[] = [];
   const all: string[] = [];
@@ -70,7 +70,7 @@ const strokes = frame.parts.filter(isStroke);
 
 // While the view moves, some of the strokes in front stand for all of them. They come from every path.
 {
-  const { count, cover, rows, x: placesX, y: placesY } = scene.getDrawnLevel(scene.getLayers()[0]!);
+  const { count, cover, rows, x: placesX, y: placesY } = scene.getDrawnLevels(scene.getLayers()[0]!)[0]!;
   const { counts, ranks, sample } = cover!;
   const describe = (level: { readonly rows: Uint32Array; readonly x: Uint32Array; readonly y: Uint32Array }, at: number, isEnd: boolean) =>
     `${level.rows[at]! % STROKE_START} ${level.x[at]} ${level.y[at]} ${isEnd ? '' : 'to'}`;

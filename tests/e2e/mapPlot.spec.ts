@@ -200,6 +200,16 @@ for (const renderer of RENDERERS) {
     expect(rest.largest).toBeLessThanOrEqual(1);
   });
 
+  test(`${renderer} shows live tracks at once, and like all rows after a pause`, async ({ page }) => {
+    const { after, covered, during, mostParts, partCount } = await call(page, 'openLive', renderer);
+    expect(mostParts).toBeGreaterThan(1);
+    // Nothing is missing meanwhile. New tracks are only in front of the others.
+    expect(covered.different).toBeLessThan(0.001);
+    expect(during.different).toBeGreaterThan(0);
+    expect(partCount).toBe(1);
+    expect(after.largest).toBe(0);
+  });
+
   test(`${renderer} goes as far away as the application allows`, async ({ page }) => {
     const { heights, zoom } = await call(page, 'openFarAway', renderer);
     expect(zoom).toBeLessThan(0);

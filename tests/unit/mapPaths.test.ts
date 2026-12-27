@@ -156,7 +156,7 @@ function paint(scene: MapScene, part: MapStrokePart, series: ArrayLike<number>):
   const { camera } = scene;
   const { data: words } = part.points;
   const floats = new Float32Array(words.buffer);
-  const { rows } = Reflect.get(scene.getLayers()[0]!, 'points') as { readonly rows: Uint32Array };
+  const [{ points: { rows } }] = [...scene.getLayers()[0]!.strokes.values()] as [{ readonly points: { readonly rows: Uint32Array } }];
   const project = (at: number): readonly [number, number, boolean] => {
     const isVisible = camera.project(words[at]!, words[at + 1]!, floats[at + 5]);
     return [camera.x + 0.5, camera.y + 0.5, isVisible];

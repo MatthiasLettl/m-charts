@@ -9,6 +9,7 @@ import { hasPosition, type Blocks } from './spatialOrder.js';
 
 /** Rows of one step, less than a millisecond. */
 const STEP_ROWS = 131_072;
+const SORTED_ROWS = STEP_ROWS / 2;
 /** Fewer rows are done before a kernel has started. */
 const MIN_KERNEL_ROWS = 4096;
 
@@ -23,28 +24,37 @@ export interface PathColumns {
   readonly seriesCount: number;
 }
 
+/** Some rows of a table that follow each other. */
+export interface PathRows {
+  readonly end: number;
+  /** By path the row before them that its first way comes from, or -1. Null for rows from the start of the table. */
+  readonly leads: Int32Array | null;
+  readonly start: number;
+}
+
 /**
  * The rows of a table with one path after the other, and the area of every
  * `BLOCK_ROWS` of them. A table with mixed paths is sorted for that, since
  * everything else can then work on neighbors. Prepares itself in small steps.
+ * With only some of the rows, their paths start with the row that leads to them.
  */
 export class PathTable {
   /** Bounds of every `BLOCK_ROWS` places with the way to the next one, whether a filter shows them or not. */
-  readonly blocks: Blocks;
-  readonly rowCount: number;
+  blocks: Blocks;
+  /** How many places there are, including the rows that lead to the others. */
+  rowCount: number;
   /** Rows by place. Null when the table has this order already. */
   order: Uint32Array | null = null;
   /** The first place of every path, and the end of the last one. */
   starts: Uint32Array = new Uint32Array(0);
   /** By place. */
   places: MapPositions = { count: 0, valid: null, x: new Uint32Array(0), y: new Uint32Array(0) };
-  private allDistances: Uint32Array | null = null;
   /** One bit for each place that starts a path. */
-  private readonly first: Uint32Array;
+  private first: Uint32Array;
   private steps: Generator<undefined, void> | null;
 
-  constructor(readonly columns: PathColumns) {
-    this.rowCount = columns.points.rowCount;
+  constructor(readonly columns: PathColumns, readonly rows: PathRows = { end: columns.points.rowCount, leads: null, start: 0 }) {
+    this.rowCount = rows.end - rows.start;
     this.blocks = new Uint32Array(Math.ceil(this.rowCount / BLOCK_ROWS) * 4);
     this.first = new Uint32Array(Math.ceil(this.rowCount / 32));
     this.steps = this.run();
@@ -62,27 +72,6 @@ export class PathTable {
 
   finish(): void {
     while (!this.advance());
-  }
-
-  /** Steps from the start of its path to every row. */
-  get distances(): Uint32Array {
-    if (this.allDistances !== null) return this.allDistances;
-    this.finish();
-    const { places: { valid, x, y }, rowCount } = this;
-    const distances = new Uint32Array(rowCount);
-    let last = -1;
-    let distance = 0;
-    for (let place = 0; place < rowCount; place += 1) {
-      if (this.isStart(place)) {
-        last = -1;
-        distance = 0;
-      }
-      if (!hasPosition(valid, place)) continue;
-      if (last >= 0) distance += Math.hypot((x[place]! - x[last]!) | 0, y[place]! - y[last]!);
-      distances[this.getRow(place)] = distance;
-      last = place;
-    }
-    return this.allDistances = distances;
   }
 
   getRow(place: number): number {
@@ -135,22 +124,28 @@ export class PathTable {
     return altitude === undefined ? 0 : Math.floor(toAltitude(altitude, row) * HEIGHT_STEPS[y >>> 22]!) >>> 0;
   }
 
+  /** The place of a row, or -1. */
+  findPlace(row: number): number {
+    const { order, rowCount, starts } = this;
+    if (order === null) return row < rowCount ? row : -1;
+    const path = this.getPath(row);
+    if (path + 1 >= starts.length) return -1;
+    let [low, high] = [starts[path]!, starts[path + 1]!];
+    const end = high;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (order[middle]! < row) low = middle + 1;
+      else high = middle;
+    }
+    return low < end && order[low] === row ? low : -1;
+  }
+
   /** The row at the other end of the stroke that starts at a row, or -1. A row that a filter hides belongs to the path without this filter. */
   findNext(row: number, mask: RowMask | undefined, connectsGaps: boolean): number {
-    const { order, rowCount, starts } = this;
-    let place = row;
-    if (order !== null) {
-      const path = this.getPath(row);
-      let [low, high] = [starts[path]!, starts[path + 1]!];
-      while (low < high) {
-        const middle = (low + high) >>> 1;
-        if (order[middle]! < row) low = middle + 1;
-        else high = middle;
-      }
-      place = low;
-    }
+    const place = this.findPlace(row);
+    if (place < 0) return -1;
     const own = this.isActive(place, mask) ? mask : undefined;
-    for (let next = place + 1; next < rowCount && !this.isStart(next); next += 1) {
+    for (let next = place + 1; next < this.rowCount && !this.isStart(next); next += 1) {
       if (this.isActive(next, own)) return this.getRow(next);
       if (!connectsGaps) return -1;
     }
@@ -184,9 +179,10 @@ export class PathTable {
   }
 
   private* run(): Generator<undefined, void> {
-    const { blocks, columns: { points }, rowCount } = this;
-    const isGrouped = yield* this.findPaths();
+    const { columns: { points }, rows: { leads } } = this;
+    const isGrouped = leads === null ? yield* this.findPaths() : yield* this.countRows(leads);
     if (!isGrouped) yield* this.sort();
+    const { blocks, rowCount } = this;
     for (let from = 0; from < rowCount; from += KERNEL_ROWS) {
       const end = Math.min(rowCount, from + KERNEL_ROWS);
       const total = Math.min(rowCount, end + 1);
@@ -225,35 +221,62 @@ export class PathTable {
       if (end < rowCount) yield;
     }
     starts[last + 1]! += rowCount - from;
-    for (let path = 0; path < seriesCount; path += 1) starts[path + 1]! += starts[path]!;
-    for (const place of starts) if (place < rowCount) first[place >>> 5]! |= 1 << (place & 31);
+    this.markStarts();
     return isGrouped;
+  }
+
+  /** The same with the rows that lead to others, which need an order in any case. */
+  private* countRows(leads: Int32Array): Generator<undefined, false> {
+    const { columns: { series, seriesCount }, rows: { end, start } } = this;
+    const starts = this.starts = new Uint32Array(seriesCount + 1);
+    for (let from = start; from < end; from += STEP_ROWS) {
+      for (let row = from; row < Math.min(end, from + STEP_ROWS); row += 1) starts[(series === undefined ? 0 : series[row]!) + 1]! += 1;
+      if (from + STEP_ROWS < end) yield;
+    }
+    for (let path = 0; path < seriesCount; path += 1) if (starts[path + 1]! > 0 && leads[path]! >= 0) starts[path + 1]! += 1;
+    this.rowCount = starts.reduce((sum, count) => sum + count, 0);
+    this.blocks = new Uint32Array(Math.ceil(this.rowCount / BLOCK_ROWS) * 4);
+    this.first = new Uint32Array(Math.ceil(this.rowCount / 32));
+    this.markStarts();
+    return false;
+  }
+
+  /** Turns the number of rows of every path into its first place. */
+  private markStarts(): void {
+    const { first, rowCount, starts } = this;
+    for (let path = 0; path + 1 < starts.length; path += 1) starts[path + 1]! += starts[path]!;
+    for (const place of starts) if (place < rowCount) first[place >>> 5]! |= 1 << (place & 31);
   }
 
   /** Moves the rows of every path together, in the order of the table. */
   private* sort(): Generator<undefined, void> {
-    const { columns: { points, series }, rowCount } = this;
-    const next = this.starts.slice();
+    const { columns: { points, series }, rowCount, rows: { end: last, leads: known, start: first }, starts } = this;
+    const next = starts.slice();
     const [order, x, y] = [new Uint32Array(rowCount), new Uint32Array(rowCount), new Uint32Array(rowCount)];
     let valid: Uint32Array | null = null;
-    for (let from = 0; from < rowCount; from += STEP_ROWS / 2) {
-      const end = Math.min(rowCount, from + STEP_ROWS / 2);
+    const hide = (place: number) => {
+      valid ??= createFullMask(rowCount, rowCount);
+      valid[place >>> 5]! &= ~(1 << (place & 31));
+    };
+    if (known !== null) {
+      const paths = [...known.keys()].filter((path) => known[path]! >= 0 && starts[path]! < starts[path + 1]!);
+      const leads = points.readPositions(paths.map((path) => known[path]!));
+      paths.forEach((path, index) => {
+        const place = next[path]!++;
+        [order[place], x[place], y[place]] = [known[path]!, leads.x[index]!, leads.y[index]!];
+        if (!hasPosition(leads.valid, index)) hide(place);
+      });
+    }
+    // The bits of the positions come in whole words.
+    for (let from = first - first % 32; from < last; from += SORTED_ROWS) {
+      const end = Math.min(last, from + SORTED_ROWS);
       const part = points.readRange(from, end);
-      for (let row = from; row < end; row += 1) {
-        const place = next[series![row]!]!++;
+      for (let row = Math.max(first, from); row < end; row += 1) {
+        const place = next[series === undefined ? 0 : series[row]!]!++;
         order[place] = row;
         x[place] = part.x[row - from]!;
         y[place] = part.y[row - from]!;
-      }
-      if (part.valid !== null) {
-        valid ??= createFullMask(rowCount, rowCount);
-        // The same steps backwards.
-        for (let row = end - 1; row >= from; row -= 1) {
-          const place = next[series![row]!]! - 1;
-          next[series![row]!] = place;
-          if (!hasPosition(part.valid, row - from)) valid[place >>> 5]! &= ~(1 << (place & 31));
-        }
-        for (let row = from; row < end; row += 1) next[series![row]!]! += 1;
+        if (part.valid !== null && !hasPosition(part.valid, row - from)) hide(place);
       }
       yield;
     }

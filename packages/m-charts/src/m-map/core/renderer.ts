@@ -18,6 +18,9 @@ const STREAM_PREVIEW_MS = 150;
 const STREAM_REST = 2;
 /** With so many new rows between two frames of a stream, an image of all of them would come too late. */
 const RUSH_ROWS = 262_144;
+/** New rows get their places between the others when a stream has paused for this long, and for as long as so many rows take. */
+const JOIN_PAUSE_MS = 2_000;
+const JOINED_ROWS_PER_MS = 5000;
 /** Sorting rows waits so long after each part of its work while something else is more urgent. */
 const ORDER_PAUSE_MS = 16;
 /** Between the last frame and work for the next ones. */
@@ -66,11 +69,14 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   private readonly images = new PointImages(this, () => this.scheduleDraw());
   private readonly strokeImages = new StrokeImages(this, () => this.scheduleDraw());
   private isGesture = false;
+  /** Whether a stream has paused, but its paths are still in parts. */
+  private isJoining = false;
   /** Whether the last frame moved an image. */
   private isMoved = false;
   private isOrdering = false;
   /** Whether a stream adds rows faster than images can follow. */
   private isRushing = false;
+  private joinTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly moving = new MovingImages(this, () => this.prepareLater(), (share) => this.scene.reducePreview(share));
   private readonly yieldToFrame = createFramePace();
   /** Rows of a stream since its timer started. */
@@ -187,6 +193,8 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     if (this.newRows >= RUSH_ROWS) this.isRushing = true;
     if (!this.isRushing && performance.now() >= this.nextPreviewAt) this.scheduleDraw();
     this.previewStream();
+    this.isJoining = false;
+    this.joinRows(JOIN_PAUSE_MS + this.scene.rowCount / JOINED_ROWS_PER_MS);
   }
 
   /** @internal */
@@ -194,7 +202,17 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     clearTimeout(this.streamTimer);
     this.streamTimer = undefined;
     this.isRushing = false;
+    this.joinRows(0);
     this.scheduleDraw();
+  }
+
+  /** Until then the rows of a stream are in front of the ones before. */
+  private joinRows(delayMs: number): void {
+    clearTimeout(this.joinTimer);
+    this.joinTimer = setTimeout(() => {
+      this.isJoining = this.scene.joinRows();
+      if (this.isJoining) void this.prepareOrders();
+    }, delayMs);
   }
 
   /** Preparing a frame for every batch would slow down a fast stream. */
@@ -225,6 +243,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     clearTimeout(this.gestureTimer);
     clearTimeout(this.streamTimer);
     clearTimeout(this.idleTimer);
+    clearTimeout(this.joinTimer);
     this.images.dispose();
     this.strokeImages.dispose();
     this.moving.dispose();
@@ -303,17 +322,18 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     if (moved === null) this.moving.measure(this.scene, isPreview);
     if (isPreview || this.streamTimer !== undefined) clearTimeout(this.idleTimer);
     else this.prepareLater();
+    if (this.isJoining) this.joinRows(0);
     this.onRender?.();
   }
 
   /** Large tables show a sample until their order is ready. The page can work in between. */
   private async prepareOrders(): Promise<void> {
-    if (this.isOrdering || this.scene.areOrdersSettled()) return;
+    if (this.isOrdering || this.scene.areOrdersIdle()) return;
     this.isOrdering = true;
     let isUrgent: boolean;
     do {
-      // Rows of a stream already show without their order.
-      isUrgent = !this.isRushing && !this.images.isWorking;
+      // Points of a stream already show without their order.
+      isUrgent = this.scene.isBehind() || (!this.isRushing && !this.images.isWorking && !this.scene.areOrdersSettled());
       await (isUrgent ? this.yieldToFrame() : new Promise((resolve) => { setTimeout(resolve, ORDER_PAUSE_MS); }));
     } while (!this.isDisposed && !this.scene.prepareOrders(isUrgent && !this.isGesture ? ORDER_MS : GESTURE_ORDER_MS));
     if (!this.isDisposed) await this.uploadFrame(this.scene.getFrame(this.isGesture));

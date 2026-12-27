@@ -238,9 +238,10 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
     { angleKey: 'heading', length: 900, type: 'ray', yKey: 'lat' }, { endXKey: 'endLon', endYKey: 'endLat', type: 'segment', yKey: 'lat' },
   ] as const) {
     const readStrokes = (from: MapScene) => {
-      const { count: total, points: { data } } = from.getFrame(false).parts[0] as MapStrokePart;
-      assert.ok(total > 1000);
-      return Array.from({ length: total / 2 }, (_, index) => data.slice(index * 12, index * 12 + 12).join()).sort();
+      const found = (from.getFrame(false).parts as readonly MapStrokePart[]).flatMap(({ count: total, points: { data } }) =>
+        Array.from({ length: total / 2 }, (_, index) => data.slice(index * 12, index * 12 + 12).join()));
+      assert.ok(found.length > 1000);
+      return found.sort();
     };
     // Every row is in view, since the rows around a view depend on their order.
     const far: MapCameraState = { viewport: { center: { x: 11.5, y: 48.1 }, zoom: 9 } };

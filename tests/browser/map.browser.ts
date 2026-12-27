@@ -345,6 +345,60 @@ export async function moveSlowly(renderer: ResolvedPlotRenderer) {
   };
 }
 
+/** Tracks that a stream adds to, next to the same rows from the start. */
+export async function openLive(renderer: ResolvedPlotRenderer) {
+  const [total, first, batch, tracks] = [120_000, 90_000, 1500, 30];
+  const columns = { ids: [], series: new Uint8Array(total), x: new Float64Array(total), y: { lat: new Float64Array(total) } };
+  for (let row = 0; row < total; row += 1) {
+    const [track, step] = [row % tracks, Math.floor(row / tracks)];
+    columns.series[row] = track;
+    columns.x[row] = 4 + Math.cos(track * 2 + step * 0.004) * (1 + track * 0.02) + Math.sin(step * 0.9 + track) * 0.02;
+    columns.y.lat[row] = 54 + Math.sin(track * 3 + step * 0.005) * (0.6 + track * 0.01) + Math.cos(step * 1.3) * 0.02;
+  }
+  const cut = (count: number) => ({ ids: [], series: columns.series.subarray(0, count), x: columns.x.subarray(0, count), y: { lat: columns.y.lat.subarray(0, count) } });
+  const mount = async (count: number) => {
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'width:480px;height:320px';
+    host.replaceChildren(canvas);
+    const options = {
+      camera: { viewport: { center: { x: 4, y: 54 }, zoom: 6.5 } }, canvas, columns: cut(count),
+      spec: { layers: [{ opacity: 0.7, type: 'line', width: 2, yKey: 'lat' }] } satisfies MapPlotSpec,
+    };
+    const own = renderer === 'webgpu' ? new MapWebgpuRenderer(options) : new MapWebglRenderer(options);
+    own.resize(480, 320, 1);
+    if ('ready' in own) await own.ready;
+    own.render();
+    return own;
+  };
+  const read = async (own: Awaited<ReturnType<typeof mount>>) => {
+    own.render();
+    const picture = readCanvas();
+    await settle();
+    return picture;
+  };
+  const getPartCount = (own: Awaited<ReturnType<typeof mount>>) => own.scene.getLayers()[0]!.path!.parts.length;
+  const live = await mount(first);
+  let mostParts = 0;
+  for (let count = first + batch; count <= total; count += batch) {
+    live.appendData({ columns: cut(count), startPoint: count - batch });
+    await new Promise(requestAnimationFrame);
+    mostParts = Math.max(mostParts, getPartCount(live));
+  }
+  const during = await read(live);
+  // Nobody tells that the stream has a pause.
+  for (let waits = 0; getPartCount(live) > 1 && waits < 100; waits += 1) await settle(100);
+  const after = await read(live);
+  const partCount = getPartCount(live);
+  live.dispose();
+  const fresh = await mount(total);
+  const all = await read(fresh);
+  fresh.dispose();
+  host.replaceChildren();
+  /** Whether something is drawn there, in any color. */
+  const cover = (picture: ArrayLike<number>) => Uint8Array.from({ length: picture.length / 4 }, (_, index) => [0, 1, 2].some((channel) => picture[index * 4 + channel]! < 240) ? 255 : 0);
+  return { after: compare(after, all), covered: compare(cover(during), cover(all)), during: compare(during, all), mostParts, partCount };
+}
+
 export async function openFarAway(renderer: ResolvedPlotRenderer) {
   const { cssText } = host.style;
   host.style.width = '390px';
