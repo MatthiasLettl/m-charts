@@ -455,26 +455,33 @@ export class WebgpuCoverage {
     compute.setPipeline(this.listPipeline);
     compute.dispatchWorkgroups(blocks);
     compute.end();
-    this.encodeMarks(encoder, index === 0, (pass) => {
+    this.encodeMarks(encoder, { isAbove, isFirst: index === 0 }, (pass) => {
       draw(pass);
       pass.drawIndirect(this.lists!.drawArguments, 0);
-    }, isAbove);
+    });
   }
 
-  /** Draws marks below the ones before them, or above them. The first ones have nothing above them. */
-  encodeMarks(encoder: GPUCommandEncoder, isFirst: boolean, draw: (pass: GPURenderPassEncoder) => void, isAbove = false): void {
+  /**
+   * Draws marks below the ones before them, or above them. The first ones have nothing above them.
+   * A phase can have several calls: `isNext` goes on with the last one, and only `isLast` ends it.
+   */
+  encodeMarks(
+    encoder: GPUCommandEncoder,
+    { isAbove = false, isFirst, isLast = true, isNext = false }: { readonly isAbove?: boolean; readonly isFirst: boolean; readonly isLast?: boolean; readonly isNext?: boolean },
+    draw: (pass: GPURenderPassEncoder) => void,
+  ): void {
     const images = this.images!;
     const isLayer = !isFirst && !isAbove;
     const target = isLayer ? images.layer : images.result!;
     const pass = encoder.beginRenderPass({
       colorAttachments: [{
-        clearValue: [0, 0, 0, 0], loadOp: isFirst || isLayer ? 'clear' : 'load', storeOp: 'store', view: target.texture.createView(),
+        clearValue: [0, 0, 0, 0], loadOp: !isNext && (isFirst || isLayer) ? 'clear' : 'load', storeOp: 'store', view: target.texture.createView(),
       }],
       label: 'coverage marks',
     });
     draw(pass);
     pass.end();
-    if (!isLayer) return;
+    if (!isLayer || !isLast) return;
     const merge = encoder.beginRenderPass({
       colorAttachments: [{ loadOp: 'load', storeOp: 'store', view: images.result!.texture.createView() }], label: 'coverage merge',
     });

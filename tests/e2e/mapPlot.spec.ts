@@ -101,7 +101,7 @@ test('both renderers draw the same picture of many selected points', async ({ pa
   const pictures: Buffer[] = [];
   for (const renderer of RENDERERS) {
     const { again, atOnce, frames, total } = await call(page, 'openFull', renderer, true);
-    for (const { largest } of [again, atOnce]) expect(largest).toBeLessThanOrEqual(2);
+    for (const { largest } of [again, atOnce]) expect(largest).toBe(0);
     // Every row, and every second one as a mark with an outline.
     expect(frames.at(-1)!.drawnPoints).toBeGreaterThan(total * 1.9);
     pictures.push(await page.locator('#host').screenshot());
@@ -187,7 +187,7 @@ for (const renderer of RENDERERS) {
     for (const frame of frames.filter(({ kind }) => kind === 'gesture')) expect(frame.drawnPoints).toBeLessThan(total / 2);
     expect(coarse).toBe(false);
     expect(reference!.different).toBeLessThan(0.0005);
-    for (const { largest } of [again, atOnce]) expect(largest).toBeLessThanOrEqual(2);
+    for (const { largest } of [again, atOnce]) expect(largest).toBe(0);
     await call(page, 'close');
   });
 

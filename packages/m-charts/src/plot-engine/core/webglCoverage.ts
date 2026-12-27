@@ -148,9 +148,12 @@ export class WebglCoverage {
     this.isFirstPhase = true;
   }
 
-  /** Binds the target and the covered pixels. The marks need colors that are multiplied with their opacity. */
+  /**
+   * Binds the target and the covered pixels. The marks need colors that are multiplied with their opacity.
+   * `isNext` goes on with a phase that has no end yet.
+   */
   beginPhase(
-    { isAbove = false, isRefreshed }: { readonly isAbove?: boolean; readonly isRefreshed: boolean }, unit: number,
+    { isAbove = false, isNext = false, isRefreshed }: { readonly isAbove?: boolean; readonly isNext?: boolean; readonly isRefreshed: boolean }, unit: number,
   ): { readonly levelCount: number } {
     const { gl, isFirstPhase, size: [width, height] } = this;
     const images = this.images!;
@@ -158,11 +161,11 @@ export class WebglCoverage {
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, images.levels);
     // The first phase has nothing above it.
-    this.isLayer = !isFirstPhase && !isAbove;
+    if (!isNext) this.isLayer = !isFirstPhase && !isAbove;
     gl.bindFramebuffer(gl.FRAMEBUFFER, (this.isLayer ? images.layer : images.result!).framebuffer);
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(0, 0, width, height);
-    if (isFirstPhase || this.isLayer) {
+    if (!isNext && (isFirstPhase || this.isLayer)) {
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }

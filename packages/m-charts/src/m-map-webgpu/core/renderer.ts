@@ -231,7 +231,7 @@ export class MapWebgpuRenderer extends MapRenderer {
     this.image = { hasLevels: false, hasMarks: false, levelCount };
   }
 
-  drawImageStep(frame: MapFrame, { draws, isRefreshed }: PointImageStep): void {
+  drawImageStep(frame: MapFrame, { draws, isLast, isNext, isRefreshed }: PointImageStep): void {
     const { context, gpu } = this;
     if (context === null || gpu === null) return;
     const { device } = context;
@@ -242,7 +242,7 @@ export class MapWebgpuRenderer extends MapRenderer {
     image.hasLevels ||= isRefreshed;
     gpu.imageUniforms = writeUniforms(device, gpu, gpu.imageUniforms, frame, draws.map(({ part }) => part), image.hasLevels ? image.levelCount : 0);
     const { group } = gpu.imageUniforms;
-    coverage.encodeMarks(encoder, !image.hasMarks, (pass) => {
+    coverage.encodeMarks(encoder, { isFirst: !image.hasMarks, isLast, isNext }, (pass) => {
       pass.setBindGroup(2, coverage.vertexGroup);
       draws.forEach(({ part, runs }, index) => {
         pass.setBindGroup(0, group, [index * gpu.uniformStride]);
@@ -250,7 +250,7 @@ export class MapWebgpuRenderer extends MapRenderer {
         this.drawPoints(device, gpu, pass, part, runs, pipeline);
       });
     });
-    image.hasMarks = true;
+    image.hasMarks ||= isLast;
     device.queue.submit([encoder.finish()]);
   }
 

@@ -221,10 +221,10 @@ export class MapWebglRenderer extends MapRenderer {
     return { paddingPx: isPoint ? Math.ceil(maxReachPx) + 1 : 0, program: this.getMarkProgram(isPoint) };
   }
 
-  drawImageStep(frame: MapFrame, { draws, isRefreshed }: PointImageStep): void {
+  drawImageStep(frame: MapFrame, { draws, isLast, isNext, isRefreshed }: PointImageStep): void {
     const { gl } = this;
     const coverage = this.coverage!;
-    const { levelCount } = coverage.beginPhase({ isRefreshed }, COVERAGE_UNIT);
+    const { levelCount } = coverage.beginPhase({ isNext, isRefreshed }, COVERAGE_UNIT);
     gl.disable(gl.DEPTH_TEST);
     this.useMarks(frame, this.marks!, levelCount);
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.uniforms);
@@ -232,7 +232,7 @@ export class MapWebglRenderer extends MapRenderer {
       this.setUniforms(frame, part);
       this.drawPoints(part, runs, this.marks!.program);
     }
-    coverage.endPhase();
+    if (isLast) coverage.endPhase();
     gl.bindVertexArray(null);
     gl.disable(gl.SCISSOR_TEST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
