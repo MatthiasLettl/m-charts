@@ -120,7 +120,7 @@ export type ParallelFastHoverRendererFactory = (
 export interface ParallelFastPlotOptions {
   /** Creation-only preference. Unsupported inputs retain exact TypeScript computation. */
   aggregationBackend?: AggregationBackend;
-  /** Creation-only pipeline over resident source rows. */
+  /** Creation-only pipeline over resident source rows. Of the buffers, only the order of the axes can change afterwards. */
   clientView?: ParallelClientViewBinding;
   /** Visible range per axis. An axis without one shows all of its data. */
   axisViewports?: ParallelAxisViewports;

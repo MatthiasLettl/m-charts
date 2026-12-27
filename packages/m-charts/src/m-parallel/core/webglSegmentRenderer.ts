@@ -24,7 +24,7 @@ import {
   type ParallelRenderMode,
   type ParallelResolvedRenderMode,
 } from './density.js';
-import { countVisibleRows, createMarkedLayer, gatherLines, keepMarkedLines, lineRowTotal, markLongerLayer, sampleLineRows, type LineRows } from './lineCounting.js';
+import { countVisibleRows, createMarkedLayer, gatherLines, hasSameLines, keepMarkedLines, lineRowTotal, markLongerLayer, sampleLineRows, type LineRows } from './lineCounting.js';
 import { createLineComposite, type LineComposite } from './lineDrawing.js';
 import { ParallelLineField } from './lineField.js';
 import { LineFieldLoop } from './lineFieldLoop.js';
@@ -254,10 +254,12 @@ export class ParallelWebgl2SegmentRenderer {
     const previous = this.buffers;
     this.version++;
     this.buffers = next;
-    if (selected !== undefined) this.marked[2] = selected;
+    const isSelected = selected === undefined || hasSameRows(this.marked[2], selected);
+    if (!isSelected) this.marked[2] = selected;
     if (this.previewed !== null) this.previewBrushes({ ...this.previewed });
-    if (previous.rawValuesByAxis !== next.rawValuesByAxis || previous.styleBuffers !== next.styleBuffers ||
-        previous.activeMask !== next.activeMask || previous.recordCount !== next.recordCount) this.updateRows();
+    if (!hasSameLines(previous, next) || (previous.axisOrder !== next.axisOrder && this.usesSegments())) return this.updateRows();
+    if (!isSelected) this.markLayer(2);
+    this.field?.setAxes(next, this.viewports);
   }
 
   resolveInspection(query: ParallelInspectionQuery) {

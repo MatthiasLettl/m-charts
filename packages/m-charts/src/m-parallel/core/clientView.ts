@@ -66,6 +66,16 @@ const caches = new WeakMap<ParallelClientViewBinding, {
   axes: ReadonlyMap<string, ProjectedAxis>; evaluation: ClientDataViewEvaluation; source: ParallelBuffers; mapping: string;
   coordinates: ParallelBuffers; result: ParallelClientViewEvaluation; fallback: string;
 }>();
+/** What has the rows in the order of the axes. Everything else goes by their names. */
+const ORDERED_KEYS: ReadonlySet<string> = new Set<keyof ParallelBuffers>(['axisOrder', 'lineSeriesBuffers', 'webglSegmentBuffers', 'webgpuPackedData']);
+
+/** Whether `next` only has the axes of `previous` in another order. */
+export function hasMovedAxes(next: ParallelBuffers, previous: ParallelBuffers): boolean {
+  const [order, before] = [next, previous].map(({ axisOrder }) => [...axisOrder].sort());
+  return order!.length === before!.length && order!.every((axis, index) => axis === before![index]) &&
+    [...Object.keys(next), ...Object.keys(previous)].every((key) => ORDERED_KEYS.has(key) || next[key as keyof ParallelBuffers] === previous[key as keyof ParallelBuffers]);
+}
+
 export function evaluateParallelClientView(
   binding: ParallelClientViewBinding, source: ParallelBuffers,
   defaultColor: readonly number[] = [25, 95, 170, 255],
@@ -73,7 +83,8 @@ export function evaluateParallelClientView(
   const evaluation = binding.view.evaluate();
   if (evaluation.metrics.rowCount !== source.recordCount) throw new TypeError('Parallel client view row count does not match source buffers.');
   const known = caches.get(binding);
-  const previous = known?.source === source ? known : undefined;
+  const isMoved = known !== undefined && known.source !== source && hasMovedAxes(source, known.source);
+  const previous = known?.source === source || isMoved ? known : undefined;
   const mapping = JSON.stringify(binding.fieldByAxis);
   /** The last result is right for the first rows. */
   const first = known !== undefined && previous === undefined && known.mapping === mapping &&
@@ -89,7 +100,8 @@ export function evaluateParallelClientView(
   const isSame = previous !== undefined && previous.mapping === mapping && previous.axes.size === axes.size && [...axes].every(([key, axis]) => previous.axes.get(key) === axis);
   const overlay = <T>(all: Readonly<Record<string, T>> | undefined, pick: (axis: ProjectedAxis) => T) =>
     ({ ...all, ...Object.fromEntries([...axes].map(([key, axis]) => [key, pick(axis)])) });
-  const coordinates = isSame ? previous.coordinates : axes.size === 0 ? source : {
+  const { axisOrder, webglSegmentBuffers, webgpuPackedData } = source;
+  const coordinates = isSame ? isMoved ? { ...previous.coordinates, axisOrder, webglSegmentBuffers, webgpuPackedData } : previous.coordinates : axes.size === 0 ? source : {
     ...source, axisMetadataByAxis: overlay(source.axisMetadataByAxis, ({ metadata }) => metadata), domainsByAxis: overlay(source.domainsByAxis, ({ domain }) => domain),
     rawValuesByAxis: overlay(source.rawValuesByAxis, ({ values }) => values),
     normalizedValuesDerivedFromRaw: true, normalizedValuesByAxis: {}, webgpuPackedData: undefined, webglSegmentBuffers: undefined,
