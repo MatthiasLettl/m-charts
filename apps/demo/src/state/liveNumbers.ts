@@ -68,10 +68,11 @@ export function noteDrawing(drawing: Drawing, chart?: string) {
   const now = performance.now();
   if (move !== null && isOver(move, now)) move = null;
   if (action !== null && now - action.at > ACTION_MS) action = null;
-  const step = move ?? action;
+  // The end of a drag starts a step of its own, and the moves before it have led to no picture.
+  const step = action !== null && action.at >= (move?.at ?? 0) ? action : move;
   if (step === null) return;
-  if (step === move) move = null;
-  else action = null;
+  if (step === action) action = null;
+  move = null;
   isAwaitingFrame = true;
   // The screen shows the picture with the next frame.
   requestAnimationFrame((at) => {
