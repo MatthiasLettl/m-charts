@@ -210,7 +210,7 @@ function drawPixels({ draws }: LineFrame): Uint32Array {
   }
 }
 
-function assertSamePixels(scene: LineScene, reference: LineScene, message: string, { edgePx = 2, maxCount = 0, maxDifference = 0 } = {}): void {
+function assertSamePixels(scene: LineScene, reference: LineScene, message: string, { edgePx = 2, maxCount = 0, maxDifference = 0, minShare = 1 / 3 } = {}): void {
   assert.equal(scene.isCoarse, false, message);
   const [own, expected] = [drawPixels(scene.getFrame()), drawPixels(reference.getFrame())];
   const { width, x: left } = scene.getFrame().draws[0]!.scissor;
@@ -222,7 +222,7 @@ function assertSamePixels(scene: LineScene, reference: LineScene, message: strin
     comparedCount += 1;
     if ([0, 8, 16].some((shift) => Math.abs((own[pixel]! - 1 >>> shift & 255) - (expected[pixel]! - 1 >>> shift & 255)) > maxDifference)) differentCount += 1;
   }
-  assert.ok(comparedCount > own.length / 3, `${message}: ${comparedCount} pixels are certain`);
+  assert.ok(comparedCount > own.length * minShare, `${message}: ${comparedCount} pixels are certain`);
   assert.ok(differentCount <= maxCount, `${message}: ${differentCount} of ${comparedCount} pixels are different`);
 }
 
@@ -268,6 +268,8 @@ for (const [name, columns, options, limits] of [
   ['connected gaps', createColumns(300, 100, (row) => row % 7 === 3 ? Number.NaN : noise()), { connectGaps: true }, {}],
   ['wide', createColumns(300, 100, noise), { lineWidthScale: 1.9 }, {}],
   ['transparent', createColumns(300, 100, noise), { opacityScale: 0.4 }, { maxDifference: 2 }],
+  // Hidden lines are one step of a color at most, and every line in front of them rounds once.
+  ['faint', createColumns(4_000, 60, noise), { opacityScale: 0.06 }, { maxDifference: 2, minShare: 0.1 }],
   ['selection', createColumns(300, 100, noise), { selectedSourceIndices: Uint32Array.from({ length: 900 }, (_, index) => 12_000 + index * 2) }, { maxDifference: 1 }],
   ['few digits', (({ x, y: { a }, ...columns }) => ({ ...columns, x: x.map(toNow) as Float64Array, y: { a: Float64Array.from(a!, toNow) } }))(
     createColumns(4_000, 100, noise)), {}, {}],
@@ -276,9 +278,14 @@ for (const [name, columns, options, limits] of [
   const reference = createReference(columns, options);
   for (const viewport of name === 'few digits' ? nowViews : views) {
     for (const own of [scene, reference]) own.update({ viewport });
-    // Little time per frame gives the same picture, only later.
+    // Little time per frame gives the same picture, only later. What is on the GPU stays there meanwhile.
+    const sent = new Map<LineDraw['points'], number>();
     for (let frame = 0; frame === 0 || scene.isCoarse; frame += 1) {
-      scene.getFrame(performance.now() + 0.5, true);
+      const { draws } = scene.getFrame(performance.now() + 0.5, true);
+      for (const { points } of draws) {
+        assert.equal(sent.get(points) ?? points.version, points.version, `${name}: points only go to the GPU once`);
+        if (points.isFinal && points.count >= 2 ** 14) sent.set(points, points.version);
+      }
       assert.ok(frame < 10_000, 'A picture gets ready.');
       // The rows of a large table are put in order between two frames.
       await new Promise((resolve) => setImmediate(resolve));
