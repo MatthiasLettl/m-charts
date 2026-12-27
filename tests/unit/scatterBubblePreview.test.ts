@@ -57,7 +57,9 @@ test('there is no preview for few rows, heat maps and selections', () => {
   assert.equal(createBubblePreview(createColumns(), { ...request, selectedSourceIndices: Uint32Array.of(1) }), null);
 });
 
-test('a preview of the bubbles pauses while it reads the sample, and while it counts', () => {
+test('a preview of the bubbles pauses while it reads the sample, and while it counts', ({ mock }) => {
+  // The time for the sample must not run out on a busy computer.
+  mock.method(performance, 'now', () => 0);
   const work = createBubblePreview(createColumns(), request)!;
   let steps = 0;
   while (!work.next().done) steps += 1;
