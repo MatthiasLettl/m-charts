@@ -32,11 +32,11 @@ let windowRowMs = 1e-5;
 /** The first scale of a view up to the horizon, which finer ones follow near the camera. */
 const HORIZON_POINTS = 300_000;
 /** Rows of one step to find hidden strokes. */
-const CULL_ROWS = 8192;
+const CULL_ROWS = 2048;
 /** The same for the coarsest level of a view up to the horizon, which finer ones follow. */
 const HORIZON_ROWS = 1024;
 /** The same to put the rows together that stay. */
-const MERGED_ROWS = 32_768;
+const MERGED_ROWS = 8192;
 const MAX_CULLED_ROWS = 12_000_000;
 /** A level with more rows has a sample, since a frame has no time to look at all of them. */
 const MIN_SAMPLED_ROWS = 300_000;
@@ -258,6 +258,7 @@ class ScaleJob extends LevelJob {
   advance(): void {
     const { path, rowCount, rows, shift } = this;
     this.place = path.trace(rows, this.place, Math.min(rowCount, this.place + KERNEL_ROWS), shift, this.last);
+    rows.bound();
     if (this.place === rowCount) this.level = rows.finish(shift);
   }
 }
@@ -294,6 +295,7 @@ class CoarseJob extends LevelJob {
       [lastRow, lastX, lastY, lastZ, flags] = [row, px, py, pz, isStart ? HAS_ROW | IS_DOT : HAS_ROW];
     }
     [this.flags, this.last, this.place] = [flags, [lastRow, lastX, lastY, lastZ], end];
+    out.bound();
     if (end === rowCount) this.level = out.finish(shift);
   }
 }
@@ -498,19 +500,32 @@ class CullJob extends LevelJob {
 
 const isHorizon = (source: LevelSource): source is readonly PathLevel[] => Array.isArray(source);
 
+interface Runs {
+  readonly rowCount: number;
+  readonly runs: readonly number[];
+}
+
+/** What `findRuns` found last. */
+const runsByView = new WeakMap<PathView, { readonly blocks: Blocks; readonly found: Runs }>();
+
 /** Runs of blocks in a view, and how many rows they have. */
-function findRuns(blocks: Blocks, { area, camera: { originX, originY } }: PathView): { readonly rowCount: number; readonly runs: readonly number[] } {
-  const found = findBlocks(blocks, area, originX, originY);
+function findRuns(blocks: Blocks, view: PathView): Runs {
+  const known = runsByView.get(view);
+  if (known?.blocks === blocks) return known.found;
+  const { area, camera: { originX, originY } } = view;
+  const visible = findBlocks(blocks, area, originX, originY);
   const runs: number[] = [];
   let rows = 0;
-  for (let index = 0; index < found.length; index += 2) {
-    const [from, to] = [found[index]!, found[index + 1]!];
+  for (let index = 0; index < visible.length; index += 2) {
+    const [from, to] = [visible[index]!, visible[index + 1]!];
     const isNext = runs.length > 0 && from - runs.at(-1)! <= WINDOW_GAP;
     rows += (to - (isNext ? runs.at(-1)! : from)) * BLOCK_ROWS;
     if (isNext) runs[runs.length - 1] = to;
     else runs.push(from, to);
   }
-  return { rowCount: rows, runs };
+  const found = { rowCount: rows, runs };
+  runsByView.set(view, { blocks, found });
+  return found;
 }
 
 /** The strokes to draw for a view. */
@@ -772,7 +787,7 @@ export class PathLevels {
   }
 
   /** The rows next to a view in runs. Null when there is no time to read all of them. */
-  private findWindow(view: PathView, budgetMs: number): ReturnType<typeof findRuns> | null {
+  private findWindow(view: PathView, budgetMs: number): Runs | null {
     if (this.hasBridges) return null;
     const found = findRuns(this.table.blocks, view);
     return found.rowCount <= Math.min(WINDOW_ROWS, Math.max(MIN_WINDOW_ROWS, budgetMs / windowRowMs)) ? found : null;

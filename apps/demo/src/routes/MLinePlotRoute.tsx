@@ -8,6 +8,7 @@ import {
 
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
 import { FormulaPanel } from '../components/FormulaPanel.tsx';
+import { LastFrameNumbers } from '../components/LastFrameNumbers.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { formatTick } from '../data/explorerTable.ts';
 import { movesRows } from '../data/formulas/rules.ts';
@@ -21,6 +22,7 @@ import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { parseStreamKind } from '../state/demoRouteMeta.ts';
 import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
+import { createLastFrame } from '../state/lastFrame.ts';
 import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
@@ -159,7 +161,7 @@ export function MLinePlotRoute() {
   /** For tables with so many rows that a list of the selected ones would take as long as it is. */
   const [largeCount, setLargeCount] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
-  const [lastFrame, setLastFrame] = useState<{ detail?: string; drawCalls?: number; durationMs?: number } | null>(null);
+  const [lastFrame] = useState(createLastFrame);
   /** How many rows the visitor copied. */
   const [copied, setCopied] = useState<number | 'failed' | null>(null);
   /** A stream keeps the colors and names it starts with, so another language starts it again. */
@@ -273,7 +275,7 @@ export function MLinePlotRoute() {
       created.on('renderstatechange', ({ message, state: status }) => setState({ message, status }));
       created.on('metrics', (event) => {
         noteDrawing(event);
-        if (event.phase === 'render') setLastFrame(event);
+        if (event.phase === 'render') lastFrame.set(event);
       });
       setMounted({ plot: created, renderer: created.renderer });
       setGpu(created.getDiagnostics());
@@ -295,7 +297,7 @@ export function MLinePlotRoute() {
       setLoaded(0);
       setState({ status: 'loading' });
     };
-  }, [clientView, columns, isLarge, isServerStream, renderer, rows, streamKind, streamTexts, turbines]);
+  }, [clientView, columns, isLarge, isServerStream, lastFrame, renderer, rows, streamKind, streamTexts, turbines]);
 
   const plot = mounted?.plot ?? null;
   const formats = isLarge ? COMPACT_FORMATS : TURBINE_FORMATS;
@@ -552,9 +554,7 @@ export function MLinePlotRoute() {
                     <div><dt>{t('GPU')}</dt><dd>{describeGpu(gpu, t)}</dd></div>
                     <div><dt>{t('State')}</dt><dd>{t.known(state.status)}</dd></div>
                     <div><dt>{t('Lines')}</dt><dd>{plot === null ? t('pending') : t.number(plot.commands.getLines().length)}</dd></div>
-                    <div><dt>{t('Drawn points')}</dt><dd>{lastFrame?.detail === undefined ? t('pending') : t.number((JSON.parse(lastFrame.detail) as { drawnPoints: number }).drawnPoints)}</dd></div>
-                    <div><dt>{t('Draw calls')}</dt><dd>{lastFrame?.drawCalls ?? t('pending')}</dd></div>
-                    <div><dt>{t('Time per frame on the CPU')}</dt><dd>{lastFrame?.durationMs === undefined ? t('pending') : `${t.fixed(lastFrame.durationMs, 1)} ms`}</dd></div>
+                    <LastFrameNumbers frame={lastFrame} />
                   </dl>
                 </div>
               </details>

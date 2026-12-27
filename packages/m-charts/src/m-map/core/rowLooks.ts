@@ -12,13 +12,13 @@ const DEGREES = Math.PI / 180;
 /** What a column costs for each row, in milliseconds. */
 const COLUMN_MS = 2e-5;
 /** Fewer points say little about the time for one. */
-const MIN_MEASURED_POINTS = 16_384;
+const MIN_MEASURED_POINTS = 8192;
 /** A pixel can not count as many strokes as it takes to hide others when they let more through. */
 const MIN_HIDING_OPACITY = 1 / 64;
 /** More than any stroke has. */
 const NOTHING_HIDES = 2;
 /** Rows that tell how opaque most of them are. */
-const SAMPLED_ROWS = 1024;
+const SAMPLED_ROWS = 256;
 const createPart = () => ({
   partColors: new Uint32Array(PART_ROWS), partNumbers: new Float32Array(PART_ROWS), partPaths: new Uint32Array(PART_ROWS),
   partShapes: new Float32Array(PART_ROWS), partTurns: new Float32Array(PART_ROWS),
@@ -62,6 +62,8 @@ export class RowLooks {
   /** Four bytes for each row. */
   private readonly channels: Uint8Array | undefined;
   private readonly ownColors: RowStyles | undefined;
+  /** Whether the colors of single rows are at least as opaque as the ones of their series. */
+  private readonly hasOpaqueColors: boolean;
   /** Whether all strokes are as wide as each other, and at least as opaque as the most transparent series. */
   private readonly hasSameForms: boolean;
   private readonly opacities: Float32Array;
@@ -135,7 +137,9 @@ export class RowLooks {
     const largest = Math.max(known?.largestSize ?? 0, most);
     this.largestSize = largest;
     this.smallestSize = Math.min(known?.smallestSize ?? Infinity, least);
-    this.hasSameForms = known?.hasSameForms !== false && layer.type === 'line' && this.findSameForms(previous.start);
+    this.hasOpaqueColors = known?.hasOpaqueColors !== false && layer.type === 'line' && this.findOpaqueColors(previous.start);
+    this.hasSameForms = this.hasOpaqueColors && this.rowOpacity === undefined && this.sizes === undefined && !this.hasDashes &&
+      this.widths.every((width) => width === this.widths[0]);
     this.sample = known?.sample ?? { opacities: [], scale: 0 };
     this.rowCount = columns.x.length;
     this.maxRadius = isPoint ? Math.max(this.size, largest) : Math.max(...this.widths, largest) / 2;
@@ -184,11 +188,10 @@ export class RowLooks {
     if (count >= MIN_MEASURED_POINTS) this.pointMs = (performance.now() - startedAt) / count;
   }
 
-  /** See `hasSameForms`. It is known for the rows before `start`. */
-  private findSameForms(start: number): boolean {
-    const { channels, ownColors, widths } = this;
-    return this.sizes === undefined && widths.every((width) => width === widths[0]) && !this.hasDashes &&
-      this.rowOpacity === undefined && ownColors?.hasOpaqueColors(start) !== false &&
+  /** See `hasOpaqueColors`. It is known for the rows before `start`. */
+  private findOpaqueColors(start: number): boolean {
+    const { channels, ownColors } = this;
+    return ownColors?.hasOpaqueColors(start) !== false &&
       (channels === undefined || (channels.byteOffset % 4 === 0 && areOpaque(new Uint32Array(channels.buffer, channels.byteOffset, channels.length / 4), 24, start)));
   }
 
@@ -200,7 +203,7 @@ export class RowLooks {
       const { length } = rows;
       const colors = new Uint32Array(length);
       const { partNumbers, partPaths } = getPart();
-      this.writeColors(rows, colors, 1);
+      this.writeColors(rows, colors, 1, 0, !this.hasOpaqueColors);
       sizes?.readNumbers(rows, partNumbers.subarray(0, length));
       for (let index = 0; index < length; index += 1) {
         const path = series === undefined ? 0 : partPaths[index]!;
@@ -228,9 +231,10 @@ export class RowLooks {
     };
   }
 
-  /** Leaves the series of the rows in `partPaths`. */
-  private writeColors(rows: Uint32Array, out: Uint32Array, size = 2, first = 0): void {
-    const { channels, colors, opacities, ownColors, rowOpacity, series } = this;
+  /** Leaves the series of the rows in `partPaths`. Without `hasOwn` the rows have the colors of their series. */
+  private writeColors(rows: Uint32Array, out: Uint32Array, size = 2, first = 0, hasOwn = true): void {
+    const { colors, opacities, rowOpacity, series } = this;
+    const [channels, ownColors] = hasOwn ? [this.channels, this.ownColors] : [];
     const { partColors, partNumbers, partPaths } = getPart();
     const { length } = rows;
     const hasPaths = series !== undefined;
