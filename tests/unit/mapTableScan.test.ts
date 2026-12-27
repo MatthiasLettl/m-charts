@@ -4,6 +4,7 @@ import { countRowMask } from '../../packages/m-charts/src/client-data-view/core/
 import { lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
 import { MapScene } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { selectMapRows, selectMapRowsAsync, type MapSelectionShape } from '../../packages/m-charts/src/m-map/core/selection.ts';
+import { calculateMapDomain } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import type { MapColumns, MapPlotSpec, MapViewport } from '../../packages/m-charts/src/m-map/core/types.ts';
 
@@ -73,4 +74,27 @@ for (const [table, create] of Object.entries(tables)) {
     }
     assert.ok(!scene.getLayers()[0]!.order.isReady);
   }));
+}
+
+// The area of a large table has every row, although most of them are only compared with it.
+{
+  const spec: MapPlotSpec = { layers: [{ type: 'point', yKey: 'lat' }] };
+  const calculate = (x: number[] | Float32Array | Float64Array, lat: typeof x, mask?: Uint32Array) => calculateMapDomain({ activeMask: mask, ids: [], x: x as Float64Array, y: { lat: lat as Float64Array } }, spec);
+  const areas: Record<string, (row: number) => number> = {
+    'a few outliers': (row) => (row === 77_777 ? -31.7 : row === 200_001 ? 63.2 : random() * 20),
+    'around the world': () => random() * 360 - 180,
+    'next to the antimeridian': (row) => (row % 2 === 0 ? 160 + random() * 60 : -170 + random() * 20),
+    'on another copy of the world': () => 300 + random() * 90,
+    'places far apart': (row) => [-120, 0, 95.25, 140][row % 4]! + random() * 3,
+    'without a position': () => 600,
+  };
+  for (const [name, getLongitude] of Object.entries(areas)) {
+    const x = Float64Array.from({ length: total }, (_, row) => (row % 997 === 0 ? Number.NaN : getLongitude(row)));
+    for (const own of [x, Float32Array.from(x)]) {
+      for (const mask of [undefined, activeMask]) {
+        // Lists always go through every row.
+        assert.deepEqual(calculate(own, latitudes, mask), calculate(Array.from(own), Array.from(latitudes), mask), name);
+      }
+    }
+  }
 }

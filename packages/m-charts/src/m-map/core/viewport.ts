@@ -2,13 +2,18 @@ import { FIELD_OF_VIEW, GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewp
 import {
   clampLatitude, EARTH_CIRCUMFERENCE_METERS, isPosition, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude,
 } from './mercator.js';
+import { createRowRunner, type KernelNumbers, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { observedRange } from '../../xy-plot/core/transforms.js';
+import { isTyped } from './mapKernels.js';
+import { hasPosition, pickInGroup } from './spatialOrder.js';
 import { getRayPeaks, getStrokeEnd } from './strokeTrace.js';
 import type { MapBounds, MapColumns, MapPlotSpec, MapProjection, MapViewport, ResolvedMapViewport } from './types.js';
 
 export const DEFAULT_MIN_ZOOM = 0;
 export const DEFAULT_MAX_ZOOM = 22;
 const DEGREES = Math.PI / 180;
+/** Rows of a large table that find most of its area. */
+const SAMPLE_ROWS = 2 ** 16;
 
 export interface MapSize {
   readonly height: number;
@@ -36,8 +41,58 @@ class Extent {
     if (wrapped > highs[slot]!) highs[slot] = wrapped;
   }
 
-  /** The same for whole columns, where most longitudes need no other copy of the world. */
+  /** The same for whole columns. After a sample few rows of a large table can still change the area. */
   addRows(x: ArrayLike<number>, y: ArrayLike<number>, mask: Uint32Array | undefined): void {
+    const size = Math.floor(x.length / SAMPLE_ROWS);
+    if (size < 2 || !isTyped(x) || !isTyped(y) || !this.addSampled(x, y, mask, size)) this.addAll(x, y, mask);
+  }
+
+  /** False when this browser needs the slower way. */
+  private addSampled(x: KernelNumbers, y: KernelNumbers, mask: Uint32Array | undefined, size: number): boolean {
+    const isPlace: RowKernel = {
+      args: [
+        ...(mask === undefined ? [] : [{ mask, op: 'mask' } as const]), { max: 540, min: -540, op: 'range', values: x }, { max: 90, min: -90, op: 'range', values: y },
+      ],
+      op: 'and',
+    };
+    const measured = createRowRunner({ arg: { arg: isPlace, op: 'measure', values: x }, op: 'measure', values: y })?.run(0, x.length).ranges;
+    if (measured === undefined) return false;
+    const [longitudes, latitudes] = measured;
+    this.minY = Math.min(this.minY, latitudes!.min);
+    this.maxY = Math.max(this.maxY, latitudes!.max);
+    for (let group = 0; group < SAMPLE_ROWS; group += 1) {
+      const row = group * size + pickInGroup(group, size);
+      if (isPosition(x[row]!, y[row]!) && hasPosition(mask ?? null, row)) this.add(x[row]!, y[row]!);
+    }
+    const isFilled = (slot: number) => this.lows[(slot + 720) % 720]! < Infinity;
+    const ranges: { max: number; min: number }[] = [];
+    for (let slot = 0; slot < 720; slot += 1) {
+      // Next to rows on both sides the gaps are too small to matter.
+      if (slot % 719 !== 0 && [slot - 1, slot, slot + 1].every(isFilled)) continue;
+      const min = slot / 2 - 180;
+      const last = ranges.at(-1);
+      if (last?.max === min) last.max += 0.5;
+      else ranges.push({ max: min + 0.5, min });
+    }
+    // Rounded to another copy of the world, a longitude can get to the next slot.
+    const near = [-360, 0, 360].flatMap((shift) => ranges.map(({ max, min }) => ({ max: max + shift + 1e-9, min: min + shift - 1e-9 })))
+      .filter(({ max, min }) => min <= longitudes!.max && max >= longitudes!.min);
+    if (near.length === 0) return true;
+    const runner = createRowRunner({ args: [isPlace, { args: near.map((range) => ({ ...range, op: 'range', values: x })), op: 'or' }], op: 'and' });
+    const marks = new Uint32Array(Math.ceil(x.length / 32));
+    if (runner === null) return false;
+    runner.run(0, x.length, marks);
+    for (let word = 0; word < marks.length; word += 1) {
+      for (let bits = marks[word]!; bits !== 0; bits &= bits - 1) {
+        const row = word * 32 + 31 - Math.clz32(bits & -bits);
+        this.add(x[row]!, y[row]!);
+      }
+    }
+    return true;
+  }
+
+  /** Most longitudes need no other copy of the world. */
+  private addAll(x: ArrayLike<number>, y: ArrayLike<number>, mask: Uint32Array | undefined): void {
     const { highs, lows } = this;
     let { maxY, minY } = this;
     for (let row = 0; row < x.length; row += 1) {
