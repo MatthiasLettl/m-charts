@@ -259,3 +259,23 @@ test('large paged views preserve source styles, give sparse filters the full LOD
   expect((await pixels(page)).equals(original)).toBe(true);
   expect(await page.evaluate(() => window.scatterRegression.stylePageLoads)).toBe(1);
 });
+
+test('rows of paged styles that a filter hid have the color of a rule once they show again', async ({ page }) => {
+  const count = 200_000;
+  const addRed = () => window.scatterRegression.view!.addStyle({
+    id: 'red', when: { op: 'gte', field: 'x', value: 50_000 }, channels: { color: { op: 'constant', value: '#ff0000' } },
+  });
+  await mount(page, { count, view: true, pagedStyles: true, xRange: [-1, count] });
+  await page.evaluate(addRed);
+  await settled(page, 1);
+  const expected = await pixels(page);
+  await mount(page, { count, view: true, pagedStyles: true, xRange: [-1, count] });
+  await page.evaluate(() => window.scatterRegression.view!.addFilter({ id: 'first', predicate: { op: 'lt', field: 'x', value: 100_000 } }));
+  await settled(page, 1);
+  await page.evaluate(addRed);
+  await settled(page, 2);
+  expect((await pixels(page)).equals(expected)).toBe(false);
+  await page.evaluate(() => window.scatterRegression.view!.removeFilter('first'));
+  await settled(page, 3);
+  expect((await pixels(page)).equals(expected)).toBe(true);
+});

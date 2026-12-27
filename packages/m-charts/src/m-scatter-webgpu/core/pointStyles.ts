@@ -1,5 +1,6 @@
 import type { FastScatterClientViewEvaluation, FastScatterPointColumns } from '../../m-scatter/core/index.js';
 import type { RowStyle } from '../../client-data-view/core/rowStyles.js';
+import { getPaintedRows, getStylePaints } from '../../client-data-view/core/styles.js';
 import {
   COLOR_COLUMNS, createColorPacker, createFormPacker, DEFAULT_FORM, FORM_COLUMNS, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
   getFormSize, getFormStyle, getLargestSize, hasColumn, hasOwnColors, hasOwnForms, hasPainting, isPackedColor, isSameColor, packForm,
@@ -11,6 +12,7 @@ import { sampleMarks, sampleRows, type MarkSample } from '../../m-scatter/core/m
 import { RampValues, writeInBlocks } from '../../m-scatter/core/rampValues.js';
 import { findLargestSize, planColors, planForms, type StylePlan } from '../../m-scatter/core/stylePlan.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
+import { createRowPainter } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices } from '../../plot-engine/core/rowWork.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
 import { paceUploads } from '../../plot-engine-webgpu/core/upload.js';
@@ -365,9 +367,7 @@ export class ScatterPointStyles {
     styles.flags = HAS_COLORS | HAS_FORMS;
     styles.hasOwnColor = true;
     let maxPointSize = 0;
-    const masks = await styles.createWords('style-masks', count, (words, start, rows) => {
-      for (let index = 0; index < rows; index += 1) words[index] = createStyleMask(computed, start + index);
-    });
+    const masks = await styles.createWords('style-masks', count, createMaskWriter(computed, count));
     styles.colors = await styles.createWords('colors', count, createColorPacker(renderColumns));
     const packForms = createFormPacker(renderColumns);
     styles.forms = await styles.createWords('forms', count, (words, start, rows) => {
@@ -620,15 +620,26 @@ function unpackColor(word: number): readonly number[] {
   return [0, 8, 16, 24].map((shift) => (word >>> shift & 255) / 255);
 }
 
-/** One bit per style that a client view sets: color, opacity, shape, rotation and size. */
-export function createStyleMask({ color, opacity, rotation, shape, size }: FastScatterClientViewEvaluation['styles'], row: number): number {
-  let mask = 0;
-  if (color !== undefined && color.assigned[row] !== 0) mask |= 1;
-  if (opacity !== undefined && opacity.assigned[row] !== 0) mask |= 2;
-  if (shape !== undefined && shape.assigned[row] !== 0) mask |= 4;
-  if (rotation !== undefined && rotation.assigned[row] !== 0) mask |= 8;
-  if (size !== undefined && size.assigned[row] !== 0) mask |= 16;
-  return mask;
+/** One bit per style that a client view sets. Rules set the ones of hidden rows too, as the styles stay when only a filter changes. */
+function createMaskWriter(styles: FastScatterClientViewEvaluation['styles'], rowCount: number): Fill {
+  const part = new Uint32Array(CHUNK_ROWS);
+  const writers = (['color', 'opacity', 'shape', 'rotation', 'size'] as const).flatMap((name, index): Fill[] => {
+    const style = styles[name];
+    if (style === undefined) return [];
+    const value = 1 << index;
+    const paints = getStylePaints(style)?.map((paint) => ({ op: 'constant', rows: getPaintedRows(paint), value }) as const);
+    const painter = paints && createRowPainter({ base: 0, paints });
+    return [painter ? writeInBlocks(rowCount, (block, from, rows) => { painter.paint(from, from + rows, block, 0); }) : (words, start, count) => {
+      for (let row = 0; row < count; row += 1) words[row] = style.assigned[start + row] === 0 ? 0 : value;
+    }];
+  });
+  return (words, start, count) => {
+    words.fill(0);
+    for (const write of writers) {
+      write(part, start, count);
+      for (let row = 0; row < count; row += 1) words[row]! |= part[row]!;
+    }
+  };
 }
 
 /** Styles of 8 and 12 bytes: the color, then opacity, shape and rotation, then the size. */
