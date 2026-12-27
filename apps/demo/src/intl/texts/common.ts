@@ -50,6 +50,17 @@ export const getCommonTexts = createTexts({
   'This browser draws on the CPU ({$name}). Charts are slower than with a GPU.':
     'Dieser Browser zeichnet mit dem Prozessor ({$name}). Diagramme sind langsamer als mit einer Grafikkarte.',
 
+  'Live numbers': 'Messwerte',
+  'Rows': 'Zeilen',
+  'Drawn with': 'Gezeichnet mit',
+  'Cores': 'Kerne',
+  '{$count :number}, shared memory': '{$count :number}, gemeinsamer Speicher',
+  '1, no shared memory': '1, ohne gemeinsamen Speicher',
+  'Last step': 'Letzter Schritt',
+  'Page blocked': 'Seite blockiert',
+  'Pictures/s': 'Bilder/s',
+  'under {$count :number} ms': 'unter {$count :number} ms',
+
   'How to interact': 'So geht’s',
   'Advanced gestures': 'Alle Gesten',
 });

@@ -2,6 +2,7 @@ import { ChevronDown, Menu } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
+import { LiveNumbersBar, LiveNumbersSwitch } from '../../components/LiveNumbers.tsx';
 import { Button } from '../../components/ui/button.tsx';
 import { Popover } from '../../components/ui/popover.tsx';
 import { cn } from '../../lib/utils.ts';
@@ -16,7 +17,7 @@ import { LanguageOptions, LanguageSwitch } from '../../intl/LanguageSwitch.tsx';
 import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 
 /** One slim line for the explorer and the lab: the name, what it is, and where to read more. */
-export function ExplorerHeader({ gpu, isPinned = true, links: ownLinks, openButton, overviewTo, renderer, sentence }: {
+export function ExplorerHeader({ gpu, isPinned = true, links: ownLinks, openButton, overviewTo, renderer, rows, sentence }: {
   gpu: DemoGpu | null;
   /** Whether it stays in sight when the page moves. */
   isPinned?: boolean;
@@ -25,6 +26,8 @@ export function ExplorerHeader({ gpu, isPinned = true, links: ownLinks, openButt
   overviewTo: string;
   /** What draws the charts, or null while they start. */
   renderer: ResolvedDemoRenderer | null;
+  /** For the live numbers, or null while the rows are on their way. The lab has numbers of its own. */
+  rows?: number | null;
   sentence: ReactNode;
 }) {
   const t = useTexts(getExplorerTexts);
@@ -54,7 +57,7 @@ export function ExplorerHeader({ gpu, isPinned = true, links: ownLinks, openButt
   return (
     <header className={cn('top-0 z-30 border-b border-border bg-card', isPinned && 'md:sticky')}>
       <div className="flex h-14 min-w-0 items-center gap-3 px-3 sm:px-4">
-        <BrandLink to={overviewTo} />
+        <BrandLink compact={rows !== undefined} to={overviewTo} />
         {sentence === null ? null : (
           <p className="m-0 min-w-0 truncate text-[0.8125rem] text-muted-foreground max-sm:hidden" data-testid="explorer-sentence">{sentence}</p>
         )}
@@ -69,10 +72,12 @@ export function ExplorerHeader({ gpu, isPinned = true, links: ownLinks, openButt
             <ChevronDown aria-hidden="true" className="size-3.5" />
           </Popover>
           {links}
+          {rows === undefined ? null : <LiveNumbersSwitch />}
           <LanguageSwitch />
           <ThemeModeSwitch />
         </nav>
         <div className="flex shrink-0 items-center gap-1 max-lg:ml-auto">
+          {rows === undefined ? null : <LiveNumbersSwitch className="lg:hidden" />}
           {openButton}
           <span className="lg:hidden">
             <Popover
@@ -93,6 +98,7 @@ export function ExplorerHeader({ gpu, isPinned = true, links: ownLinks, openButt
           </span>
         </div>
       </div>
+      {rows === undefined ? null : <LiveNumbersBar renderer={renderer} rows={rows} />}
     </header>
   );
 }

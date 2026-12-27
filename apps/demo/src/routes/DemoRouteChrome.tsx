@@ -1,5 +1,6 @@
 import { BookOpen, Cpu, LayoutGrid } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { LiveNumbersBar, LiveNumbersSwitch } from '../components/LiveNumbers.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
 import { useTexts } from '../intl/LanguageProvider.tsx';
@@ -24,6 +25,8 @@ interface DemoTopBarProps {
   overviewTo: string;
   /** Renderer the mounted plot uses, or null while it starts. A table has no choice, since it always draws on a 2D canvas. */
   renderer: ResolvedDemoRenderer | 'canvas2d' | null;
+  /** For the live numbers. Null while the rows are on their way. */
+  rows: number | null;
   title: string;
   variant?: string;
 }
@@ -42,7 +45,7 @@ interface InteractionCheatSheetProps {
   }[];
 }
 
-export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTopBarProps) {
+export function DemoTopBar({ gpu, overviewTo, renderer, rows, title, variant }: DemoTopBarProps) {
   const t = useTexts(getCommonTexts);
   const docsUrl = useDocsUrl();
   return (
@@ -107,10 +110,12 @@ export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTo
               <GithubMark />
             </a>
           </Button>
+          <LiveNumbersSwitch />
           <LanguageSwitch />
           <ThemeModeSwitch />
         </nav>
       </div>
+      <LiveNumbersBar renderer={renderer} rows={rows} />
       {gpu?.software === true ? (
         <p className="m-0 flex items-center gap-1.5 bg-amber-500/15 px-[clamp(0.6rem,1.2vw,1rem)] py-1 text-xs text-amber-800 min-[960px]:hidden dark:text-amber-200">
           <Cpu aria-hidden="true" className="size-3.5 shrink-0" />

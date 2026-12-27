@@ -5,7 +5,7 @@ import {
 import { type Measurements, SENSOR_KEYS, SENSOR_RANGE as SHOWN } from '../../data/lab/sensors.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { getLineTheme } from '../../theme/plotTheme.ts';
-import { isNewPicture, type FrameMeter } from './frameMeter.ts';
+import { isNewPicture, type FrameMeter } from '../../state/frameMeter.ts';
 import { fitTicks, moveRange, stayInside, type Steering } from './steering.ts';
 import { reportLoss, type PlotInfo } from './useLabRun.ts';
 
