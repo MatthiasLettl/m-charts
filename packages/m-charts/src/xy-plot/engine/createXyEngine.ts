@@ -1609,18 +1609,20 @@ export function createXyEngine<
     if (data === null) return;
     const { dataDomain: nextDomain, ...added } = data;
     const { columns } = added;
+    const previousColumns = optionsState.columns as XyDisplayColumns;
     if (renderer?.appendData !== undefined) {
       await renderer.appendData(added);
     } else {
       renderer?.update({ columns });
     }
     const domainChanged = xDomain?.min !== nextDomain.x.min || xDomain.max !== nextDomain.x.max;
-    const previousColumns = optionsState.columns as XyDisplayColumns;
     const nextColumns = columns as XyDisplayColumns;
     const axesChanged = previousColumns.axisByColumn !== nextColumns.axisByColumn ||
       previousColumns.xKey !== nextColumns.xKey;
-    chart.extendColumns?.(optionsState.columns, columns);
-    optionsState = extendWithRows(optionsState, { columns, dataDomain: nextDomain });
+    chart.extendColumns?.(previousColumns, columns);
+    // Those of a filter that changed meanwhile have the new rows already.
+    const isCurrent = optionsState.columns === previousColumns;
+    optionsState = extendWithRows(optionsState, { ...(isCurrent && { columns }), dataDomain: nextDomain });
     xDomain = nextDomain.x;
     if (domainChanged) refreshNavigatorOverlay();
     // Appended batches can add categories or widen datetime spans; axes read them from the layout.
