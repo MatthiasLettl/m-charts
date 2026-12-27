@@ -231,9 +231,6 @@ export async function removeParallelMask(renderer: ResolvedPlotRenderer, aggrega
     const brush = () => plot.commands.commitBrushIntervals({ x: { min: 0.2, max: 0.3 } });
     const masked = await select(brush);
     const restored = await select(() => plot.update({ buffers }));
-    // Removing the mask can recreate the renderer. The first selection can
-    // resolve in TypeScript before the new WebGPU WASM session is ready.
-    for (let i = 0; i < 100 && plot.commands.getRenderSnapshot().renderState === 'rendering'; i++) await frame();
     const repeated = await select(brush);
     return { masked, restored, repeated, backend: plot.getDiagnostics().aggregationBackend };
   } finally { plot.dispose(); }

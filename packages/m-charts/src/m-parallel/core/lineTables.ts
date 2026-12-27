@@ -8,7 +8,7 @@ import {
   type ParallelBuffers,
   type ParallelCompactNumericView,
 } from './buffers.js';
-import { getPaintedRows } from './paintedStyles.js';
+import { getPaintedRows, getStoredColors } from './paintedStyles.js';
 
 /**
  * Counts of the lines between two neighboring axes, like the pairwise 2D
@@ -166,7 +166,6 @@ export function createRowPlacer(range: LineRange, grid: RowGrid): (value: number
   };
 }
 
-/** Visible raw values of an axis. An axis with one value has it in the middle. */
 /** Whether all axes cover the same values. */
 export function hasSameDomains(left: ParallelBuffers, right: ParallelBuffers): boolean {
   return left.domainsByAxis === right.domainsByAxis || right.axisOrder.every((axis) => {
@@ -175,6 +174,7 @@ export function hasSameDomains(left: ParallelBuffers, right: ParallelBuffers): b
   });
 }
 
+/** Visible raw values of an axis. An axis with one value has it in the middle. */
 export function resolveLineRange(
   buffers: Pick<ParallelBuffers, 'axisOrder' | 'domainsByAxis'>, axis: string, viewports: ParallelAxisViewports,
 ): { domain: LineRange; range: LineRange } {
@@ -224,6 +224,8 @@ export function readLineColors(
 ): { colors: Uint32Array; shift: number } | null {
   const { styleBuffers } = buffers;
   if (styleBuffers === undefined) return null;
+  const stored = getStoredColors(styleBuffers);
+  if (stored !== undefined) return { colors: stored, shift: 0 };
   const painted = getPaintedRows(styleBuffers);
   if (painted !== undefined) {
     const [colors, shift] = [scratch(), from & ~31];

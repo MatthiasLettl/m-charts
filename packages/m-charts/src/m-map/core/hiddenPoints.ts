@@ -5,6 +5,8 @@ import { isPolar, WORLD_UNITS } from './mercator.js';
 /** Boxes of `BLOCK_ROWS` rows that one call can go through. */
 export const MAX_BOXES = 512;
 const MAX_ROWS = MAX_BOXES * BLOCK_ROWS;
+/** Of a box with rows that are far apart. */
+export const NO_BOUNDS = [0xffff_ffff, 0, 0xffff_ffff, 0];
 const GROUP = 64;
 /** What a pixel needs until nothing shows behind it. */
 const FULL = 250;
@@ -44,13 +46,16 @@ export interface HiddenView {
 
 /** The pixels of a view with room around it, so that every mark in it has all of its pixels. */
 interface Area {
+  /** A multiple of 32. */
   readonly columns: number;
   readonly lines: number;
+  /** Pixels before the view in both directions. */
+  readonly room: number;
 }
 
 /** Memory for one picture, and what finds the marks that others hide in it. */
-export interface HiddenPoints {
-  /** Smallest X, largest X, smallest Y and largest Y of up to `MAX_BOXES` boxes. */
+export interface HiddenPoints extends Area {
+  /** Smallest X, largest X, smallest Y and largest Y of up to `MAX_BOXES` boxes, or `NO_BOUNDS`. */
   readonly bounds: Uint32Array;
   /** How many marks show since `start`. */
   readonly foundCount: number;
@@ -58,6 +63,8 @@ export interface HiddenPoints {
   readonly foundLooks: Uint32Array;
   /** X and Y of the same ones. */
   readonly foundPlaces: Uint32Array;
+  /** Zero where nothing more shows, one line of pixels after the other. */
+  readonly left: Uint8Array;
   /** Color and style of the rows that take part in one box. */
   readonly looks: Uint32Array;
   /** X and Y of the same rows. */
@@ -82,7 +89,7 @@ type Words = Pick<HiddenPoints, 'bounds' | 'foundLooks' | 'foundPlaces' | 'looks
 
 /** `room` is at least two pixels more than twice what the largest mark can reach. */
 export function createHiddenPoints(widthPx: number, heightPx: number, room: number, hasKernels = true): HiddenPoints {
-  const area = { columns: widthPx + 2 * room, lines: heightPx + 2 * room };
+  const area = { columns: Math.ceil((widthPx + 2 * room) / 32) * 32, lines: heightPx + 2 * room, room };
   const { columns, lines } = area;
   const sizes = {
     view: VIEW_BYTES, left: columns * lines + SPARE, job: JOB_WORDS * 4, bounds: MAX_BOXES * 16, shown: MAX_BOXES * 8,
@@ -107,7 +114,7 @@ export function createHiddenPoints(widthPx: number, heightPx: number, room: numb
   const kernels = memory?.exports as unknown as { hide(view: number, left: number, job: number, rowCount: number): number };
   job.set([at.bounds, at.shown, at.places, at.looks, at.foundPlaces, at.foundLooks]);
   return {
-    ...words,
+    ...words, ...area, left,
     get foundCount() { return job[JOB_WORDS - 1]!; },
     hide: (rowCount) => plain?.hide(rowCount) ?? kernels.hide(at.view, at.left, at.job, rowCount),
     setView: (view) => {
@@ -220,6 +227,7 @@ class PlainPoints {
   /** Whether a mark with a position in these bounds can show. */
   private isOpen(bounds: Uint32Array, at: number): boolean {
     const { area: { columns, lines }, view: { matrix: m, near, originX, originY } } = this;
+    if (bounds[at + 2]! > bounds[at + 3]!) return true;
     const reach = fround(this.view.reach);
     const low = reach + 1;
     const everything: Place = [fround(low), fround(columns - low), fround(low), fround(lines - low)];

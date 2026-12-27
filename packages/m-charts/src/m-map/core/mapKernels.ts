@@ -82,7 +82,7 @@ export function openMapKernels(): KernelMemory & { readonly kernels: MapKernels 
   return { ...memory, kernels: memory.exports as unknown as MapKernels };
 }
 
-const isTyped = (values: ArrayLike<number>): values is KernelNumbers =>
+export const isTyped = (values: ArrayLike<number>): values is KernelNumbers =>
   ArrayBuffer.isView(values) && !(values instanceof DataView) && typeOf(values as KernelNumbers) < TYPES.length - 1;
 
 /** Whether kernels can read the rows. */

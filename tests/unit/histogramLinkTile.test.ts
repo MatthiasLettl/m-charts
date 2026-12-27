@@ -5,10 +5,16 @@ import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogr
 import {
   createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile,
 } from '../../packages/m-charts/src/m-histogram/core/linkTile.js';
+import { runNow, type RowWork } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.js';
 import type {
   HistogramAggregationSet, HistogramColumns, HistogramParameterSpec, HistogramViewport,
 } from '../../packages/m-charts/src/m-histogram/core/index.js';
+
+function* toWork<T>(result: T): RowWork<T> {
+  yield;
+  return result;
+}
 
 const rowCount = 5000;
 let seed = 7;
@@ -66,7 +72,7 @@ for (const colored of [true, false]) {
       show(next) { shown = next; },
     }, {
       always: createRowMask(always, rowCount), base: createRowMask(base, rowCount),
-      dimension: { createSteps: () => steps, key: 'steps', stepCount: 32 }, maxCellCount: 1e6,
+      dimension: { createSteps: () => toWork(steps), key: 'steps', stepCount: 32 }, maxCellCount: 1e6,
     })!;
     for (const ranges of [[[0, 32]], [[3, 9], [20, 21]], []] as [number, number][][]) {
       tile.show(ranges);
@@ -79,7 +85,7 @@ for (const colored of [true, false]) {
     assert.equal(provider.getDiagnostics().backend, 'rust-wasm');
     // The rows of a bin match the rows the aggregation assigned to it.
     aggregation.subplots.forEach((subplot, index) => {
-      const bins = createHistogramRowBins(source, parameters[index]!, subplot);
+      const bins = runNow(createHistogramRowBins(source, parameters[index]!, subplot));
       subplot.bins.forEach((bin, binIndex) => assert.deepEqual(
         [...subplot.sourceIndices!.subarray(bin.membership!.offset, bin.membership!.offset + bin.membership!.count)]
           .sort((a, b) => a - b),
@@ -89,7 +95,7 @@ for (const colored of [true, false]) {
     assert.equal(createHistogramTile({
       aggregation, columns: source, parameters, selected: null, show() {},
     }, {
-      always: null, base: null, dimension: { createSteps: () => steps, key: 'steps', stepCount: 32 }, maxCellCount: 100,
+      always: null, base: null, dimension: { createSteps: () => toWork(steps), key: 'steps', stepCount: 32 }, maxCellCount: 100,
     }), null, 'too large');
   }
 }
@@ -106,7 +112,7 @@ for (const colored of [true, false]) {
   // What a plot remembers of its selection has no rows in it, but finds the same ones.
   const layout = createHistogramBinLayout(wide);
   assert.ok(!('sourceIndices' in layout) && layout.bins.every((bin) => Object.keys(bin).join() === 'descriptor'));
-  assert.deepEqual(createHistogramRowBins(columns, parameters[0]!, layout), createHistogramRowBins(columns, parameters[0]!, wide));
+  assert.deepEqual(runNow(createHistogramRowBins(columns, parameters[0]!, layout)), runNow(createHistogramRowBins(columns, parameters[0]!, wide)));
 }
 
 // Many rows are counted in parts, which give the same bars.
@@ -122,7 +128,7 @@ for (const colored of [true, false]) {
   const tile = createHistogramTile({
     aggregation: buildHistogramAggregation(many, { plotSpec: spec }), columns: many, parameters: spec.parameters, selected: null,
     show(next) { shown = next; },
-  }, { always: null, base: null, dimension: { createSteps: () => manySteps, key: 'steps', stepCount: 16 }, maxCellCount: 1e6 })!;
+  }, { always: null, base: null, dimension: { createSteps: () => toWork(manySteps), key: 'steps', stepCount: 16 }, maxCellCount: 1e6 })!;
   let parts = 1;
   while (!tile.work!.next().done) parts += 1;
   assert.ok(parts > 2);
@@ -133,7 +139,7 @@ for (const colored of [true, false]) {
     summarize(shown!), summarize(buildHistogramAggregation({ ...many, activeMask: active }, { plotSpec: spec })));
 }
 
-// A kernel finds the same bins as a look at each value, also next to their edges.
+// Rows get the bins that counted them, also next to the edges of a bin.
 {
   const count = 40_000;
   const numbers = [Float32Array, Float64Array, Int16Array, Uint8Array].map((Type) =>
@@ -146,8 +152,8 @@ for (const colored of [true, false]) {
         binSizes: [{ binSize, mode: 'continuous', parameterKey: 'value', subplotId: 'value' }], plotSpec: spec,
         viewport: x && { subplotById: { value: { x, y: { max: 1, min: 0 } } } },
       }).subplots[0]!;
-      const bins = createHistogramRowBins(source, parameters[0]!, subplot);
-      const plain = createHistogramRowBins(source, parameters[0]!, { ...subplot, bins: Array.from({ length: 0x7fff }, (_, bin) => subplot.bins[bin] ?? subplot.bins[0]!) });
+      const bins = runNow(createHistogramRowBins(source, parameters[0]!, subplot));
+      const plain = runNow(createHistogramRowBins(source, parameters[0]!, { ...subplot, bins: Array.from({ length: 0x7fff }, (_, bin) => subplot.bins[bin] ?? subplot.bins[0]!) }));
       assert.ok(bins instanceof Int16Array && plain instanceof Int32Array);
       const counts = new Uint32Array(subplot.bins.length);
       let wrong = 0;

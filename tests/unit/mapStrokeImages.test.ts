@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { MovingImageBackend, MovingImageStep } from '../../packages/m-charts/src/m-map/core/movingImages.ts';
 import { MapScene, type MapFrame, type MapImage, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
-import { NO_WAY } from '../../packages/m-charts/src/m-map/core/strokeCulling.ts';
+import { NO_WAY } from '../../packages/m-charts/src/m-map/core/hiddenStrokes.ts';
 import { StrokeImages } from '../../packages/m-charts/src/m-map/core/strokeImages.ts';
 
 const PATHS = 3_000;
@@ -21,7 +21,7 @@ for (let path = 0, row = 0; path < PATHS; path += 1) {
   }
 }
 const createCamera = (center: number) => ({ viewport: { center: { x: center, y: 47.5 }, zoom: 6 } });
-const createScene = () => {
+const createScene = (isSoftware = false) => {
   const scene = new MapScene({
     columns: { ids: [], series, x, y: { lat: y } },
     spec: resolveMapSpec({
@@ -29,6 +29,7 @@ const createScene = () => {
       series: Array.from({ length: PATHS }, (_, path) => ({ color: '#36f', id: `${path}`, opacity: 0.2 })),
     }),
   }, createCamera(5));
+  if (isSoftware) scene.useSoftware();
   scene.resize(800, 600, 1);
   scene.finishOrders();
   return scene;
@@ -64,6 +65,25 @@ const strokes = frame.parts.filter(isStroke);
   assert.ok(own.length < all.length);
   const paths = all.map((way) => Number.parseInt(way, 10));
   assert.ok(paths.every((path, index) => index === 0 || path >= paths[index - 1]!));
+}
+
+// Without a GPU a frame has few strokes, also of a selection. The images have all of them.
+{
+  const software = createScene(true);
+  software.update({ selectedRows: Uint32Array.from({ length: 200 * PATH_ROWS }, (_, row) => row) });
+  const [layer, halo, marks, ...others] = software.getFrame(false).parts.filter(isStroke);
+  assert.equal(others.length, 0);
+  assert.ok(layer!.count < 10_000 && marks!.count < 10_000 && marks!.count === halo!.count, `${layer!.count} ${marks!.count}`);
+  assert.ok(halo!.haloColor !== null && halo!.points === marks!.points);
+  const readAll = (part: MapStrokePart): string[] => {
+    const ways: string[] = [];
+    // The next step uses the same memory.
+    for (const step of part.all!(() => 5_000)) ways.push(...readWays(step));
+    return ways;
+  };
+  const expected = readAll(layer!).filter((way) => Number.parseInt(way, 10) < 200);
+  assert.ok(expected.length > marks!.count);
+  assert.deepEqual(readAll(marks!), expected);
 }
 
 interface FakeImage extends MapImage { isDisposed: boolean; readonly count: number }

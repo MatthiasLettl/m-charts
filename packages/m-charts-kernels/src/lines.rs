@@ -2,6 +2,7 @@
 use crate::values::*;
 use crate::{BLOCK, Mask};
 use core::arch::wasm32::*;
+use core::ops::Range;
 
 /// Positions `(value - origin) * scale + offset` along a column.
 #[repr(C)]
@@ -202,6 +203,112 @@ impl Shared {
     }
 }
 
+/// Behind the sums of colors are the same ones in 16 bits, which take half the room in the caches. They are added to the
+/// others before one of them gets too large.
+unsafe fn small_table(table: *mut u32, cells: usize) -> *mut u64 {
+    unsafe { table.add(cells * 4).cast() }
+}
+
+#[inline(always)]
+unsafe fn widen_cell(table: *mut u32, small: *mut u64, cell: usize) {
+    unsafe {
+        let (sums, small) = (table.cast::<v128>().add(cell), small.add(cell));
+        v128_store(
+            sums,
+            i32x4_add(v128_load(sums), i32x4_load_extend_u16x4(small.cast())),
+        );
+        *small = 0;
+    }
+}
+
+/// Adds all small sums to the others.
+pub unsafe fn widen_table(table: *mut u32, cells: usize) {
+    let small = unsafe { small_table(table, cells) };
+    (0..cells).for_each(|cell| unsafe { widen_cell(table, small, cell) });
+}
+
+/// Whether at most `limit` cells of a table have lines.
+pub unsafe fn has_few_cells(
+    table: *const u32,
+    cells: usize,
+    channels: usize,
+    limit: usize,
+) -> bool {
+    let mut count = 0;
+    for start in (0..cells).step_by(1024) {
+        for cell in start..cells.min(start + 1024) {
+            // Alpha is the last sum of a cell.
+            count += usize::from(unsafe { *table.add(cell * channels + channels - 1) } != 0);
+        }
+        if count > limit {
+            return false;
+        }
+    }
+    true
+}
+
+/// Cells with many lines, which stay out of the sums: the number of each one, followed by its counts.
+#[repr(C)]
+pub struct Heavy {
+    count: u32,
+    cells: [u32; MAX_HEAVY * 5],
+}
+
+/// As `MAX_HEAVY_CELLS` in `rowKernels.ts`.
+const MAX_HEAVY: usize = 1 << 16;
+
+/// As `sumLineTable`: turns counts into sums over all entries to the lower left, for some lines of a table.
+/// Cells with `threshold` lines or more are heavy.
+pub unsafe fn sum(
+    table: *mut u32,
+    width: usize,
+    channels: usize,
+    lines: Range<usize>,
+    threshold: u32,
+    heavy: &mut Heavy,
+) {
+    let mut count = heavy.count as usize;
+    let cells = heavy.cells.as_mut_ptr();
+    for cell in lines.filter(|&line| line > 0).map(|line| line * width) {
+        if channels == 1 {
+            let mut run = 0u32;
+            for at in cell..cell + width {
+                unsafe {
+                    let lines = *table.add(at);
+                    if lines >= threshold && count < MAX_HEAVY {
+                        *cells.add(count * 2) = at as u32;
+                        *cells.add(count * 2 + 1) = lines;
+                        count += 1;
+                    } else {
+                        run = run.wrapping_add(lines);
+                    }
+                    *table.add(at) = run.wrapping_add(*table.add(at - width));
+                }
+            }
+            continue;
+        }
+        let table = table.cast::<v128>();
+        let mut run = u32x4_splat(0);
+        for at in cell..cell + width {
+            unsafe {
+                let sums = v128_load(table.add(at));
+                if u32x4_extract_lane::<3>(sums) >= threshold && count < MAX_HEAVY {
+                    *cells.add(count * 5) = at as u32;
+                    v128_store(cells.add(count * 5 + 1).cast(), sums);
+                    count += 1;
+                } else {
+                    run = i32x4_add(run, sums);
+                }
+                v128_store(
+                    table.add(at),
+                    i32x4_add(run, v128_load(table.add(at - width))),
+                );
+            }
+        }
+    }
+    heavy.count = count as u32;
+}
+
 /// Adds the marked rows to their cells. `first` is the number of the first row.
 pub unsafe fn count(
     a: *const u8,
@@ -219,6 +326,7 @@ pub unsafe fn count(
     let channels = if has_colors { 4 } else { 1 };
     let width = u32x4_splat(lines.width);
     let table = lines.table;
+    let small = unsafe { small_table(table, lines.width as usize * (lines.b.above as usize + 1)) };
 
     let shared = unsafe { &mut SHARED_ENTRIES };
     let mut counts = [1; 2];
@@ -248,6 +356,12 @@ pub unsafe fn count(
     let [count_a, count_b] = counts;
     let is_shared = count_a > 1;
     let counters = shared.counters.as_mut_ptr();
+    // Few cells with many rows stay in the caches in any case.
+    let (start, size) = match (has_colors, is_shared) {
+        (false, _) => (table, 2),
+        (true, true) => (table, 4),
+        (true, false) => (small.cast(), 3),
+    };
 
     let mut cells = [table; 32];
     let mut entries = [[0u32; 32]; 2];
@@ -260,11 +374,11 @@ pub unsafe fn count(
                 let column = places_a.entries(a, kind_a, at * 8 + four);
                 let line = places_b.entries(b, kind_b, at * 8 + four);
                 let cell = i32x4_add(i32x4_mul(line, width), column);
-                let bytes = u32x4_shl(cell, if has_colors { 4 } else { 2 });
+                let bytes = u32x4_shl(cell, size);
                 let store = |out: *mut v128, value| v128_store(out.add(four), value);
                 store(
                     cells.as_mut_ptr().cast(),
-                    i32x4_add(bytes, u32x4_splat(table as u32)),
+                    i32x4_add(bytes, u32x4_splat(start as u32)),
                 );
                 if is_shared {
                     store(entries[0].as_mut_ptr().cast(), column);
@@ -308,9 +422,23 @@ pub unsafe fn count(
                 u32x4_mul(parts, u32x4_splat(alpha * 257 + 1)),
                 u32x4_splat(place),
             );
+            let sum = u32x4_shr(sum, shift);
+            if is_shared {
+                unsafe {
+                    let cell = cells[row].cast::<v128>();
+                    v128_store(cell, i32x4_add(v128_load(cell), sum));
+                }
+                return;
+            }
             unsafe {
-                let cell = cells[row].cast::<v128>();
-                v128_store(cell, i32x4_add(v128_load(cell), u32x4_shr(sum, shift)));
+                let cell = cells[row].cast::<u64>();
+                let sums = i16x8_add(v128_load64_zero(cell), u16x8_narrow_i32x4(sum, sum));
+                v128_store64_lane::<0>(sums, cell);
+                // Alpha is the largest of the four.
+                if i16x8_extract_lane::<3>(sums) < 0 {
+                    let index = (cell as usize - small as usize) / 8;
+                    widen_cell(table, small, index);
+                }
             }
         });
     }

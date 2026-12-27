@@ -2,6 +2,7 @@ import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createColumn, paintAll, replaceColumns, type KernelColumn } from '../../plot-engine/core/paintedColumns.js';
 import { createRowPainter, type RowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import type { ParallelStyleBuffers } from './buffers.js';
 
 interface PaintedRows {
@@ -9,6 +10,8 @@ interface PaintedRows {
   color?: Uint32Array;
   readonly painter: RowPainter;
   readonly painting: RowPainting;
+  /** The browser frees the colors of all rows once nothing counts any more. */
+  store?: WeakRef<ColorStore>;
 }
 
 const paintedRows = new WeakMap<ParallelStyleBuffers, PaintedRows>();
@@ -44,6 +47,59 @@ export function createPaintedStyles(painting: RowPainting, rowCount: number, kno
   paintedRows.set(styles, rows);
   if (earlier !== undefined) markAppended(styles, known!);
   return styles;
+}
+
+/** More rows would take too much memory for their colors. */
+const MAX_STORED_ROWS = 2 ** 25;
+const PAINT_STEP = 2 ** 20;
+
+/**
+ * The colors of all rows, four bytes for each of them. That pays off when several pairs of axes count the same rows, as every
+ * pair would calculate them again.
+ */
+export class ColorStore {
+  readonly colors: Uint32Array;
+  /** The rows with a color so far. */
+  private painted = 0;
+
+  constructor(private readonly painter: RowPainter, readonly painting: RowPainting, rowCount: number) {
+    this.colors = createSharedArray(Uint32Array, rowCount);
+  }
+
+  get isComplete(): boolean {
+    return this.painted === this.colors.length;
+  }
+
+  /** Somebody else has written all colors. */
+  complete(): void {
+    this.painted = this.colors.length;
+  }
+
+  /** Paints until `deadline`, at least one step. Returns whether all rows have their color. */
+  run(deadline: number): boolean {
+    const { colors, painter } = this;
+    while (this.painted < colors.length) {
+      const from = this.painted;
+      this.painted = Math.min(colors.length, from + PAINT_STEP);
+      painter.paint(from, this.painted, colors);
+      if (performance.now() >= deadline) break;
+    }
+    return this.isComplete;
+  }
+}
+
+/** Colors for `rowCount` rows that somebody may have painted already. Undefined for other styles and for too many rows. */
+export function openColorStore(styles: ParallelStyleBuffers | undefined, rowCount: number): ColorStore | undefined {
+  const painted = getPaintedRows(styles);
+  if (painted === undefined || rowCount > MAX_STORED_ROWS) return undefined;
+  let store = painted.store?.deref();
+  if (store === undefined) painted.store = new WeakRef(store = new ColorStore(painted.painter, painted.painting, rowCount));
+  return store;
+}
+
+export function getStoredColors(styles: ParallelStyleBuffers | undefined): Uint32Array | undefined {
+  const store = getPaintedRows(styles)?.store?.deref();
+  return store?.isComplete ? store.colors : undefined;
 }
 
 /** The colors of single rows from all over the data. */

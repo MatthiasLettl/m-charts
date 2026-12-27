@@ -376,15 +376,16 @@ function* addChange(values: NumberColumn, grid: BinGrid, counts: Uint32Array, ch
 /** Reports the bins of one block of rows after the other, or -1 for a row without one. The array is reused. */
 export function assignBins(
   values: NumberColumn, grid: BinGrid, usesKernels: boolean, onBins: (bins: Int32Array, firstRow: number) => void,
+  from = 0, to = values.length,
 ): void {
-  const block = new Int32Array(Math.min(values.length, ROWS_PER_LOOP));
+  const block = new Int32Array(Math.min(to - from, ROWS_PER_LOOP));
   const found = new Uint32Array(block.buffer);
   const cells = createBinCells(grid, values);
   if (cells === null) block.fill(-1);
   const painter = usesKernels && cells && values.length >= MIN_KERNEL_ROWS ? createRowPainter({ base: 0, paints: [{ cells, first: 0, op: 'cells', rows: { op: 'all' } }] }) : null;
   const bins = cells?.bins.map((bin) => Math.max(-1, bin));
-  for (let start = 0; start < values.length; start += block.length) {
-    const count = Math.min(block.length, values.length - start);
+  for (let start = from; start < to; start += block.length) {
+    const count = Math.min(block.length, to - start);
     if (painter !== null) {
       painter.paint(start, start + count, found, 0);
       for (let index = 0; index < count; index += 1) block[index] = bins![block[index]!]!;
