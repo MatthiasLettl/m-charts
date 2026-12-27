@@ -2,7 +2,7 @@ import {
   checkClientViewRowMask, getClientViewFilterMask, releaseClientViewRowMask,
 } from '../client-data-view/core/controller.js';
 import {
-  assertRowCount, assertRowMask, combineRowMasks, createRowMask, equalRowMasks, getCombinedRowMask, getRowMaskCount, isRowMaskEmpty,
+  assertRowCount, assertRowMask, combineRowMasks, createRowMask, equalRowMasks, getCombinedRowMask, getRowMaskCount, GrowingRowMask, isRowMaskEmpty,
   markLinkedRowMask, resizeRowMask, rowMaskLength, rowMaskToIndices, type RowMask,
 } from '../client-data-view/core/rowMask.js';
 import {
@@ -184,6 +184,8 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
   const connections = new Map<string, Connection>();
   /** In selection order. Masks only get longer in place. */
   const selections = new Map<string, Selection>();
+  /** Rows of several selections together, by the IDs of these. Charts that show the same rows also share what they find out about them. */
+  const combined = new Map<string, GrowingRowMask>();
   const tiles = new Map<string, LinkTile | null>();
   const countingTiles = new Set<LinkTile>();
   const scheduler = createLatestRafScheduler<{ id: string; gesture: PreviewGesture }>(
@@ -262,14 +264,17 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
     source: Selections = selections,
     without?: string,
   ): RowMask | null {
-    let result: RowMask | null = null;
-    for (const [id, { rows }] of source) {
-      if (id === without || (resolve === 'crossfilter' && id === target)) continue;
-      result = result === null
-        ? rows
-        : getCombinedRowMask(result, rows, resolve === 'union' ? 'union' : 'intersect');
+    const shown = [...source].filter(([id]) => id !== without && !(resolve === 'crossfilter' && id === target));
+    const masks = shown.map(([, { rows }]) => rows);
+    if (masks.length === 0) return null;
+    const operation = resolve === 'union' ? 'union' : 'intersect';
+    if (masks.length === 1 || source !== selections || fixedCount !== undefined) {
+      return masks.reduce((left, right) => getCombinedRowMask(left, right, operation));
     }
-    return result;
+    const key = JSON.stringify(shown.map(([id]) => id));
+    let rows = combined.get(key);
+    if (rows === undefined) combined.set(key, rows = new GrowingRowMask(operation));
+    return rows.combine(masks, rowCount);
   }
 
   function applyMask(connection: Connection, all: RowMask | null, isPreview = false): void {
@@ -412,6 +417,7 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
     endPreview();
     revision += 1;
     tiles.clear();
+    combined.clear();
     const connection = connections.get(id);
     const next = selection === null || (!keepEmpty && isRowMaskEmpty(selection.rows)) ? null : selection;
     selections.delete(id);

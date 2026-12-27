@@ -64,15 +64,17 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const round = (value: number) => Math.round(value * 10) / 10;
 
 /** Linked charts have the same values. */
-let pool: ReturnType<typeof createOperationColumns> | undefined;
+let pool: ReturnType<typeof createOperationColumns> & { readonly kinds: Uint8Array } | undefined;
 
 /** Batches of the same few million values again and again. X grows with the rows for lines. */
 function createSource({ batch, chart, first = batch, pace, rows }: StreamRequest, isShown?: () => Promise<void>) {
   const isGrowing = chart === 'line';
   const poolRows = Math.max(first, Math.ceil(Math.min(rows, 4_000_000) / batch) * batch);
-  if (pool?.x.length !== poolRows) pool = createOperationColumns(poolRows);
-  const { x, y, z } = pool;
-  const kinds = Uint8Array.from(x, (value) => value * 8);
+  if (pool?.x.length !== poolRows) {
+    const columns = createOperationColumns(poolRows);
+    pool = { ...columns, kinds: Uint8Array.from(columns.x, (value) => value * 8) };
+  }
+  const { kinds, x, y, z } = pool;
   const sent = { at: 0, batches: 0, rows: 0 };
   async function* read(): AsyncGenerator<Batch> {
     const startedAt = performance.now();

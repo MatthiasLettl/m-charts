@@ -5,7 +5,7 @@ import { getSourceColumn } from './fieldDecoding.js';
 import { createClientDataFingerprint } from './fingerprint.js';
 import { createEvaluation, extendEvaluation } from './evaluation.js';
 import { createCachedClientDataViewEvaluator } from './evaluator.js';
-import { assertRowMask, combineRowMasks, getRowMaskCount, isLinkedRowMask, isPreviewRowMask, markLinkedRowMask, rowMaskLength, type RowMask } from './rowMask.js';
+import { assertRowMask, combineRowMasks, getRowMaskCount, GrowingRowMask, isLinkedRowMask, isPreviewRowMask, markLinkedRowMask, rowMaskLength, type RowMask } from './rowMask.js';
 import type {
   ClientDataSet,
   ClientDataView,
@@ -61,6 +61,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
   let rowMask: RowMask | null = null;
   /** The same rows, with room for the ones that a stream has added since. */
   let longRowMask: RowMask | null = null;
+  let shownMask = new GrowingRowMask('intersect');
   /** Masked evaluations and the results of the view's own state behind them. */
   const unmasked = new WeakMap<ClientDataViewEvaluation, ClientDataViewEvaluation>();
   let mutationSequence = 0;
@@ -84,7 +85,8 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     const { fields, metrics, revision, styles } = evaluation;
     // Without own filters, linked views have one mask and share what changes in it.
     const activeMask = isLinkedRowMask(longRowMask) && metrics.activeRowCount === dataset.rowCount
-      ? longRowMask : combineRowMasks(evaluation.activeMask, longRowMask, 'intersect');
+      ? longRowMask
+      : isStream ? shownMask.combine([evaluation.activeMask, longRowMask], dataset.rowCount) : combineRowMasks(evaluation.activeMask, longRowMask, 'intersect');
     if (isPreviewRowMask(longRowMask)) markLinkedRowMask(activeMask, true);
     const masked = createEvaluation({
       activeMask, fields, metrics: { ...metrics, activeRowCount: getRowMaskCount(activeMask) }, revision, styles,
@@ -358,6 +360,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       if (mask !== null) assertRowMask(mask, dataset.rowCount);
       const known = [rowMask, longRowMask] as const;
       rowMask = longRowMask = mask;
+      shownMask = new GrowingRowMask('intersect');
       try { commit(state, 'filter', 'replace', undefined, 'local', false); }
       catch (error) { [rowMask, longRowMask] = known; throw error; }
     },
