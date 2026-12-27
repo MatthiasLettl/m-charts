@@ -1,6 +1,6 @@
 import { Columns3, Play } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { createPlotLink, createSharedGpu, type ClientDataPredicate } from '@matthiaslettl/m-charts';
+import { createPlotLink, createSharedGpu, type ClientDataPredicate, type RowMask } from '@matthiaslettl/m-charts';
 
 import { Button } from '../../components/ui/button.tsx';
 import { Popover } from '../../components/ui/popover.tsx';
@@ -130,7 +130,13 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
   const [resetSlot, setResetSlot] = useState<HTMLElement | null>(null);
   const [states, setStates] = useState<Readonly<Record<string, PlotState | null>>>({});
   const [matches, setMatches] = useState(() => link.getCount());
-  const [active, setActive] = useState<ReadonlySet<string>>(() => new Set(link.getSelection(LIMIT) === null ? [] : [LIMIT]));
+  // The link would list all rows of a filter to tell whether it is on.
+  const [active, setActive] = useState<ReadonlySet<string>>(() => new Set(before === null || before.limits.length === 0 ? [] : [LIMIT]));
+  const setFilter = (id: string, mask: RowMask | null) => {
+    if (mask === null) link.clear(id);
+    else link.setSelection(id, { mask }, { keepEmpty: true });
+    setActive((current) => new Set(mask === null ? [...current].filter((other) => other !== id) : [...current, id]));
+  };
   const [hasWindow, setHasWindow] = useState(before?.hasWindow ?? false);
   const [group] = useState<PlotGroup>(() => ({
     details,
@@ -149,17 +155,16 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
   useEffect(() => {
     if (!isOnTop || keeper === undefined) return;
     keeper.set('charts', () => ({
-      areas: selection.get().areas, dragMode, hasWindow, limits: link.getSelection(LIMIT) === null ? [] : limitsRef.current, rowsMode, steps,
+      areas: selection.get().areas, dragMode, hasWindow, limits: active.has(LIMIT) ? limitsRef.current : [], rowsMode, steps,
       views: [...group.views].map(([id, read]) => [id, read()]), window: windowRef.current,
     }));
-  }, [dragMode, group, hasWindow, isOnTop, keeper, link, rowsMode, selection, steps]);
+  }, [active, dragMode, group, hasWindow, isOnTop, keeper, rowsMode, selection, steps]);
 
   const plotIds = ['scatter', ...charts.histograms.map((_, index) => `histogram-${index}`), 'parallel'];
   useEffect(() => link.on('change', () => {
     details.clear();
     setMatches(link.getCount());
-    setActive(new Set([LIMIT, ...quickFilters.map(({ id }) => id)].filter((id) => link.getSelection(id) !== null)));
-  }), [details, link, quickFilters]);
+  }), [details, link]);
 
   useEffect(() => {
     const clear = (event: KeyboardEvent) => {
@@ -193,16 +198,13 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
   }, [axes, isTable, t]);
   const shown = [...new Set([y, x, ...(color === null ? [] : [color]), ...axes, ...charts.histograms.map((key) => byKey.get(key)!)])];
 
-  const toggleQuickFilter = ({ id, predicate }: QuickFilter) => {
-    if (active.has(id)) link.clear(id);
-    else link.setSelection(id, { mask: findRows(predicate) }, { keepEmpty: true });
-  };
+  const toggleQuickFilter = ({ id, predicate }: QuickFilter) => setFilter(id, active.has(id) ? null : findRows(predicate));
 
   const showOnlySelected = () => {
     const mask = selection.getRows();
     if (mask === null) return;
     limitsRef.current = [...(active.has(LIMIT) ? limitsRef.current : []), selection.get().areas];
-    link.setSelection(LIMIT, { mask }, { keepEmpty: true });
+    setFilter(LIMIT, mask);
     selection.clear();
   };
 
@@ -295,8 +297,9 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
               setHasWindow(false);
               selection.clear();
               link.clear();
+              setActive(new Set());
             }}
-            onUnlimit={() => link.clear(LIMIT)}
+            onUnlimit={() => setFilter(LIMIT, null)}
           />
           {findWindowColumn(columns) === undefined ? null : (
             <Button
