@@ -1,12 +1,20 @@
 import { resolve } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 const ROWS = 1_000_003;
 const fixture = `/@fs${resolve('tests/browser/scatterStyles.browser.ts')}`;
+const hasGpu = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+
+/** Everything on the console but the notes that Chromium leaves there when it takes a picture without a graphics card. */
+function watchConsole(page: Page): string[] {
+  const messages: string[] = [];
+  page.on('console', (message) => { if (message.type() !== 'log' && !message.text().includes('GPU stall due to ReadPixels')) messages.push(message.text()); });
+  return messages;
+}
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
   test(`${renderer} works out styles like the columns that an application reads`, async ({ page }) => {
-    test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+    test.skip(renderer === 'webgpu' && !hasGpu, 'Requires an actual WebGPU adapter.');
     await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
     const { errors, results } = await page.evaluate(
       async ({ fixture, renderer, rows }) => (await import(fixture)).comparePaintedStyles(renderer, rows),
@@ -25,9 +33,9 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   for (const [order, rows] of [
     ['any order', 300_000], ['the order of X', 1_000_000], ['the order of X, and more than keep it', 1_200_000],
   ] as const) test(`${renderer} leaves out only marks that others cover, with rows in ${order}`, async ({ page }) => {
-    test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
-    const errors: string[] = [];
-    page.on('console', (message) => { if (message.type() !== 'log') errors.push(message.text()); });
+    test.slow(!hasGpu, 'Large marks take seconds without a graphics card.');
+    test.skip(renderer === 'webgpu' && !hasGpu, 'Requires an actual WebGPU adapter.');
+    const errors = watchConsole(page);
     await page.setViewportSize({ height: 400, width: 400 });
     await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
     await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
@@ -41,15 +49,14 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   });
 
   test(`${renderer} cuts large marks where others hide them`, async ({ page }) => {
-    test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
-    const errors: string[] = [];
-    page.on('console', (message) => { if (message.type() !== 'log') errors.push(message.text()); });
+    test.skip(!hasGpu, 'Marks are only cut with a graphics card.');
+    const errors = watchConsole(page);
     await page.setViewportSize({ height: 400, width: 400 });
     await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
     await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
-    const { isSoftware, result } = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).compareCutMarks(renderer, 300_000), { fixture, renderer });
+    const result = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).compareCutMarks(renderer, 300_000), { fixture, renderer });
     for (const [name, { colors, cuts, largestStep }] of Object.entries<Record<string, number>>(result)) {
-      expect(cuts > 0, name).toBe(!isSoftware);
+      expect(cuts, name).toBeGreaterThan(0);
       expect(colors, name).toBeGreaterThan(1_000);
       // What hides a mark lets through less than half a step of a color.
       expect(largestStep, name).toBeLessThanOrEqual(name === 'opaque' ? 0 : 1);
@@ -58,11 +65,11 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   });
 
   test(`${renderer} shows some pictures on the way while the look changes faster than it draws`, async ({ page }) => {
-    test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+    test.skip(renderer === 'webgpu' && !hasGpu, 'Requires an actual WebGPU adapter.');
     await page.setViewportSize({ height: 400, width: 800 });
     await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
     await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
-    const result = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).changeWithoutPause(renderer, 1_000_000), { fixture, renderer });
+    const result = await page.evaluate(async ({ fixture, renderer, rows }) => (await import(fixture)).changeWithoutPause(renderer, rows), { fixture, renderer, rows: hasGpu ? 1_000_000 : 200_000 });
     expect(result).toEqual({ opacity: { isLastShown: true, shown: 3 }, size: { isLastShown: true, shown: 3 } });
   });
 
@@ -75,7 +82,8 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     ['shows whole numbers with a sign where floats are', 'compareSignedColumns', 3_001, 1],
   ] as const) {
     test(`${renderer} ${title}`, async ({ page }) => {
-      test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+      test.slow(!hasGpu, 'Many rows take seconds without a graphics card.');
+      test.skip(renderer === 'webgpu' && !hasGpu, 'Requires an actual WebGPU adapter.');
       await page.setViewportSize({ height: 400, width: 800 });
       await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
       await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
@@ -89,7 +97,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
 }
 
 test('webgpu tells about rows without memory and shows the next ones', async ({ page }) => {
-  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+  test.skip(!hasGpu, 'Requires an actual WebGPU adapter.');
   await page.setViewportSize({ height: 400, width: 800 });
   await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
   await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));

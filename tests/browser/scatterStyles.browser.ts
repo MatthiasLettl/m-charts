@@ -208,7 +208,25 @@ function createCharts(renderer: 'webgl2' | 'webgpu', rows: number) {
 }
 
 const createStyle = (color: string): ClientStyleRule => ({ channels: { color: ramp('x', [0, 1], ['#000000', color]), opacity: ramp('y', [0, 1], [0.2, 1]), size: ramp('y', [0, 1], [2, 8]) }, id: 'all' });
-const settle = () => new Promise<void>((done) => { setTimeout(done, 700); });
+const wait = (ms: number) => new Promise<void>((done) => { setTimeout(done, ms); });
+
+/** When a chart last drew something, or looked whether that is done. */
+let drawnAt = 0;
+for (const method of ['drawArrays', 'drawArraysInstanced', 'getSyncParameter'] as const) {
+  const methods = WebGL2RenderingContext.prototype as unknown as Record<string, (...input: unknown[]) => unknown>;
+  const run = methods[method]!;
+  methods[method] = function (...input) {
+    drawnAt = performance.now();
+    return run.apply(this, input);
+  };
+}
+
+/** Waits until the charts are done with their pictures, which takes some seconds without a graphics card. */
+async function settle(): Promise<void> {
+  await wait(700);
+  while (performance.now() - drawnAt < 400) await wait(50);
+}
+
 
 function removeChart(chart: { dispose(): void; readonly hostElement: HTMLElement }): void {
   chart.dispose();
@@ -448,7 +466,6 @@ export async function compareCutMarks(renderer: 'webgl2' | 'webgpu', rows: numbe
   });
   const seen = watchCuts();
   const result: Record<string, { readonly colors: number; readonly cuts: number; readonly largestStep: number }> = {};
-  let isSoftware = false;
   for (const [name, columns, selected] of [
     ['opaque', look(1, false), false], ['translucent', look(0.3, false), false], ['mixed', look(1, true), false], ['mixed and translucent', look(0.3, true), true],
   ] as const) {
@@ -464,7 +481,6 @@ export async function compareCutMarks(renderer: 'webgl2' | 'webgpu', rows: numbe
       const chart = await createChart(0, null, 'points', columns);
       if (selected) chart.commands.selectRectangle({ bounds: { x: { max: 0.6, min: 0.4 }, y: { max: 0.6, min: 0.5 }, yKey: 'y' }, plotId: 'y' });
       await drawWithCuts(chart);
-      isSoftware = chart.getDiagnostics().software === true;
       pictures.push((await readPicture()).getImageData(0, 0, 400, 400).data);
       counts.push(seen.count);
       removeChart(chart);
@@ -478,7 +494,7 @@ export async function compareCutMarks(renderer: 'webgl2' | 'webgpu', rows: numbe
       largestStep: whole.reduce((largest, value, index) => Math.max(largest, Math.abs(value - cut[index]!)), 0),
     };
   }
-  return { isSoftware, result };
+  return result;
 }
 
 /** Changes the look faster than pictures are drawn, and tells whether some of them show up on the way, and the last one at the end. */
@@ -558,10 +574,10 @@ export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: nu
       columns.y.y[row] = 1 - (top[row]! + 0.25) / heightCssPx;
     }
     const chart = await createChart(0, null, 'points', columns);
-    if (isSorted && largest >= 90) await drawWithCuts(chart);
+    isSoftware = chart.getDiagnostics().software === true;
+    if (isSorted && largest >= 90 && !isSoftware) await drawWithCuts(chart);
     else await settle();
     if (seen.count > 0) cut.push(largest);
-    isSoftware = chart.getDiagnostics().software === true;
     seen.count = 0;
     const context = await readPicture();
     removeChart(chart);
