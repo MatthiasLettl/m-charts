@@ -2,7 +2,7 @@ import {
   createDefaultLineAxes, createDefaultLineBindings, createLineStreamingPlot, type LineStreamBatch,
 } from '@matthiaslettl/m-charts';
 
-import { createSensors, SENSOR_KEYS, SENSOR_RANGE as SHOWN } from '../../data/lab/sensors.ts';
+import { type Measurements, SENSOR_KEYS, SENSOR_RANGE as SHOWN } from '../../data/lab/sensors.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { getLineTheme } from '../../theme/plotTheme.ts';
 import { isNewPicture, type FrameMeter } from './frameMeter.ts';
@@ -32,19 +32,28 @@ export interface Stream {
 
 /** Rows that keep coming until the memory for them is full. */
 async function* receive(rowsPerSecond: number, maxRows: number, signal: AbortSignal): AsyncGenerator<LineStreamBatch> {
-  const sensors = createSensors(rowsPerSecond);
+  const worker = new Worker(new URL('../../data/lab/sensors.worker.ts', import.meta.url), { type: 'module' });
+  const read = (count: number) => new Promise<Measurements>((resolve, reject) => {
+    worker.onmessage = ({ data }: MessageEvent<Measurements>) => resolve(data);
+    worker.onerror = ({ message }) => reject(new Error(message));
+    worker.postMessage({ count, rowsPerSecond });
+  });
   let startedAt = performance.now();
   let sent = 0;
-  while (sent < maxRows && !signal.aborted) {
-    // What was due while the page was busy or hidden comes in one piece, but only the last second of it.
-    const late = performance.now() - startedAt + BATCH_MS - sent / rowsPerSecond * 1000;
-    if (late > 1000) startedAt += late - 1000;
-    const due = Math.floor((performance.now() - startedAt + BATCH_MS) / 1000 * rowsPerSecond);
-    const count = Math.min(maxRows - sent, Math.max(1, due - sent));
-    const { time, values } = sensors.read(count);
-    sent += count;
-    yield { columns: { ids: new Array<string>(count).fill(''), x: time, y: values } };
-    await new Promise((resolve) => setTimeout(resolve, BATCH_MS));
+  try {
+    while (sent < maxRows && !signal.aborted) {
+      // What was due while the page was busy or hidden comes in one piece, but only the last second of it.
+      const late = performance.now() - startedAt + BATCH_MS - sent / rowsPerSecond * 1000;
+      if (late > 1000) startedAt += late - 1000;
+      const due = Math.floor((performance.now() - startedAt + BATCH_MS) / 1000 * rowsPerSecond);
+      const count = Math.min(maxRows - sent, Math.max(1, due - sent));
+      const { time, values } = await read(count);
+      sent += count;
+      yield { columns: { ids: new Array<string>(count).fill(''), x: time, y: values } };
+      await new Promise((resolve) => setTimeout(resolve, BATCH_MS));
+    }
+  } finally {
+    worker.terminate();
   }
 }
 

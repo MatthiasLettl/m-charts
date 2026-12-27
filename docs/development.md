@@ -52,15 +52,18 @@ The demo routes are:
   million on those smaller devices, and leaves out columns that are neither
   numbers, dates nor a few repeated values. Every chart can show any column.
   Old `/linked` URLs redirect here
-- `/lab`: eight experiments with millions of rows, one of them a test of the device,
+- `/lab`: nine experiments with up to a billion rows, one of them a test of the device,
   one per file in `apps/demo/src/routes/lab`. `?experiment=` opens one of
-  them. Workers make all rows in the browser, see `apps/demo/src/data/lab`, so nothing
-  is loaded and nothing is sent. Only one experiment exists at a time: `useLabRun`
+  them. The workers of the other pages (`data/rows.worker.ts`) make all rows in the
+  browser in shared memory, see the makers in `apps/demo/src/data/lab`, so nothing is
+  loaded and nothing is sent. The rows of the stream come from a worker of their own.
+  Only one experiment exists at a time: `useLabRun`
   starts it, ends it, and starts it again after a lost graphics card. `frameMeter.ts`
   counts the pictures a chart really draws. The device test in `deviceTest` raises the
   number of points until two runs in a row are too slow, then looks for the reason with
-  a quarter of the pixels, a quarter of the points and the other renderer. The test
-  never starts by itself.
+  a quarter of the pixels, a quarter of the points and the other renderer. Its points take
+  five bytes each: two for each coordinate, on a grid, and one that tells the color. The
+  test never starts by itself.
 - `/m-scatter`, `/m-line`, `/m-map`, `/m-histogram`, `/m-parallel` and `/m-table`, one route per chart, plus
   `/m-scatter-fixture`, `/m-histogram-fixture` and `/m-parallel-fixture`.
   `?renderer=auto|webgpu|webgl2` (Auto by default) and the switch in the top
@@ -72,6 +75,10 @@ The demo routes are:
 - Data parameters work the same on both renderers:
   - `?points=1000000|10000000|25000000|100000000` sets the number of rows, a million without
     it. The controls offer what the device has memory for. Every other number works in a link.
+    `/m-scatter` also takes 250 million and a billion rows of one table, on strong computers
+    with WebGPU. These have compact columns (`loadLargeScatterColumns`): one chart, five bytes
+    per row and three filters. The page asks the graphics card for the memory before it makes
+    them, and never reads `sourceIndices` of a selection, which could take 4 GB.
   - `?tables=multi` adds the secondary tables; `/m-histogram?histMode=bar`
     shows pre-aggregated bars.
   - `/m-line` shows the measurements of a wind turbine. `?turbines=50`

@@ -1,7 +1,7 @@
 import { createDefaultMapBindings, createMapPlot, createSharedGpu, type MapPlotInstance, type MapViewport } from '@matthiaslettl/m-charts';
 
 import { createLazyIndexedArray } from '../../data/identity.ts';
-import { travel, type Earth } from '../../data/lab/earth.ts';
+import { type EarthRows, type Route, travel } from '../../data/lab/earth.ts';
 import { createRandom } from '../../data/lab/random.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { prefersReducedMotion } from './camera.ts';
@@ -30,11 +30,11 @@ export interface Globe {
   readonly steering: Steering;
 }
 
-export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLElement; earthHost: HTMLElement; planeHost: HTMLElement }, earth: Earth, {
+export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLElement; earthHost: HTMLElement; planeHost: HTMLElement }, { routes, rows }: { readonly routes: readonly Route[]; readonly rows: EarthRows }, {
   fail, maxPlanes, meter, onSteer, renderer, signal, themeMode,
 }: { fail: LabTools['fail']; maxPlanes: number; meter: FrameMeter; onSteer: () => void; renderer: 'auto' | 'webgl2' | 'webgpu'; signal: AbortSignal; themeMode: ThemeMode }): Promise<Globe> {
   const isDark = themeMode === 'dark';
-  const count = earth.longitude.length;
+  const count = rows.longitude.length;
   const getHome = (): MapViewport => ({
     center: { x: 12, y: 28 }, zoom: Math.log2(Math.min(earthHost.clientWidth, earthHost.clientHeight) * FILL / RADIUS_PX),
   });
@@ -42,8 +42,8 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
   const plot = await createMapPlot(earthHost, {
     ...shared, canvasLabel: '',
     columns: {
-      color: earth[themeMode], colorFormat: 'rgba32', ids: createLazyIndexedArray(count, String), series: earth.route, size: earth.size, x: earth.longitude,
-      y: { altitude: earth.altitude, lights: earth.lightLatitude, routes: earth.routeLatitude },
+      color: rows.color, colorFormat: 'rgba32', ids: createLazyIndexedArray(count, String), series: rows.route, size: rows.size, x: rows.longitude,
+      y: { altitude: rows.altitude, lights: rows.lightLatitude, routes: rows.routeLatitude },
     },
     spec: { layers: [
       { size: count > 2_000_000 ? 0.7 : count > 600_000 ? 0.9 : 1.3, type: 'point', yKey: 'lights' },
@@ -62,8 +62,8 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
   for (const chart of [plot, planes]) reportLoss(chart, fail);
   const random = createRandom(9);
   const [starts, ways] = [new Float32Array(maxPlanes), new Uint16Array(maxPlanes)];
-  for (let plane = 0; plane < maxPlanes; plane += 1) [starts[plane], ways[plane]] = [random(), Math.floor(random() * earth.routes.length)];
-  const rest = earth.routes.map(({ angle }) => angle / Math.PI * LONGEST_SECONDS);
+  for (let plane = 0; plane < maxPlanes; plane += 1) [starts[plane], ways[plane]] = [random(), Math.floor(random() * routes.length)];
+  const rest = routes.map(({ angle }) => angle / Math.PI * LONGEST_SECONDS);
   let ids: readonly string[] = [];
   let [frame, last, seconds] = [0, performance.now(), 0];
   let planeCount = 0;
@@ -95,24 +95,32 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     for (let plane = 0; plane < planeCount; plane += 1) {
       const way = ways[plane]!;
       const share = (starts[plane]! + seconds / rest[way]!) % 1;
-      travel(earth.routes[way]!, share, place);
+      travel(routes[way]!, share, place);
       [x[plane], latitude[plane], altitude[plane]] = [place[0]!, place[1]!, place[2]!];
     }
     planes.update({ columns: { ids, x, y: { altitude, latitude } } });
   };
   /** On the way back to the size it started with. While the globe turns, every picture does a part of it. */
   let isGoingHome = false;
+  /** Then the chart draws only as many lights as it has time for. */
+  let isTurning = false;
+  /** The chart prepares the routes while it rests, so the globe turns once its first picture has everything. */
+  let isComplete = false;
+  plot.on('metrics', ({ detail, phase }) => {
+    if (phase === 'render') isComplete ||= (JSON.parse(detail!) as { coarse: boolean }).coarse === false;
+  });
   const isMoving = () => motion === 'all' || (motion === 'planes' && planeCount > 0);
   const step = (now: number) => {
     const passed = Math.min(100, now - last) / 1000;
     last = now;
-    if (motion === 'all') {
+    if (motion === 'all' && isComplete) {
       const { viewport } = plot.commands.getStateSnapshot();
       const x = viewport.center.x - DEGREES_PER_SECOND * passed;
       const missing = isGoingHome ? (home.zoom - viewport.zoom) * Math.exp(-passed * 7) : 0;
       const zoom = isGoingHome ? home.zoom - (Math.abs(missing) < 0.005 ? 0 : missing) : viewport.zoom;
       isGoingHome &&= missing !== 0 && zoom !== home.zoom;
-      plot.commands.setViewport({ ...viewport, center: { ...viewport.center, x: x < -180 ? x + 360 : x }, zoom }, 'programmatic');
+      plot.commands.setViewport({ ...viewport, center: { ...viewport.center, x: x < -180 ? x + 360 : x }, zoom }, 'programmatic', 'preview');
+      isTurning = true;
     }
     seconds += passed;
     if (planeCount > 0) movePlanes();
@@ -176,6 +184,10 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     reset,
     setMotion(next) {
       motion = next;
+      if (isTurning && next !== 'all') {
+        isTurning = false;
+        plot.commands.setViewport(plot.commands.getStateSnapshot().viewport, 'programmatic');
+      }
       wake();
     },
     setPlanes(next) {

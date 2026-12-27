@@ -225,17 +225,17 @@ test('a rule changes the stars and the code', async ({ page }) => {
   await page.setViewportSize({ height: 800, width: 1440 });
   await open(page, 'experiment=rules&renderer=webgl2');
   const code = page.getByTestId('lab-code').filter({ visible: true });
-  await expect(code).toContainText('kelvin[row] > 9000');
+  await expect(code).toContainText("field: 'kelvin', op: 'gt', value: 9000");
   await ready(page);
   await page.getByRole('slider').first().press('End');
-  await expect(code).not.toContainText('> 9000');
+  await expect(code).not.toContainText('value: 9000');
   await page.getByTestId('lab-drag-choice').getByText('zooms').click();
   await expect(code).toContainText("drag: { action: 'zoom'");
   // Phones unfold it below the controls.
   await page.setViewportSize({ height: 844, width: 390 });
   await expect(code).toHaveCount(0);
   await page.getByTestId('lab-code-fold').locator('summary').click();
-  await expect(code).toContainText('kelvin[row]');
+  await expect(code).toContainText("field: 'kelvin'");
 });
 
 test('dragging zooms into the drawn box, also in a rule', async ({ page }) => {
@@ -334,17 +334,19 @@ test('after a crash, the device test tells where the last one ended', async ({ p
   await expect(page.getByTestId('lab-test-crash')).toHaveCount(0);
 });
 
-test('too little memory and a lost graphics card end in words or in a new start', async ({ page }) => {
-  await page.addInitScript(() => {
-    const Real = window.Worker;
-    Object.assign(window, { isFull: true });
-    window.Worker = class extends Real {
-      constructor(...values: ConstructorParameters<typeof Worker>) {
-        if ((window as unknown as { isFull: boolean }).isFull) throw new RangeError('Array buffer allocation failed');
-        super(...values);
-      }
-    };
+/** While `isFull` is set, the browser has no memory for rows. */
+const limitMemory = (page: Page, isFull: boolean) => page.addInitScript((isFullAtStart) => {
+  Object.assign(window, { isFull: isFullAtStart });
+  window.SharedArrayBuffer = new Proxy(SharedArrayBuffer, {
+    construct(target, values, newTarget) {
+      if ((window as unknown as { isFull: boolean }).isFull && values[0] > 100_000) throw new RangeError('Array buffer allocation failed');
+      return Reflect.construct(target, values, newTarget) as object;
+    },
   });
+}, isFull);
+
+test('too little memory and a lost graphics card end in words or in a new start', async ({ page }) => {
+  await limitMemory(page, true);
   await open(page, `renderer=webgl2&points=${FEWEST_STARS}`);
   await expect(page.getByRole('alert')).toContainText('The memory of this browser is not enough');
   await page.evaluate(() => { Object.assign(window, { isFull: false }); });
@@ -390,16 +392,7 @@ for (const experiment of ['galaxy', 'wall', 'globe', 'stream', 'lines']) {
 }
 
 test('stars that do not arrive leave the ones before, and say so', async ({ page }) => {
-  await page.addInitScript(() => {
-    const Real = window.Worker;
-    Object.assign(window, { isFull: false });
-    window.Worker = class extends Real {
-      constructor(...values: ConstructorParameters<typeof Worker>) {
-        if ((window as unknown as { isFull: boolean }).isFull) throw new RangeError('Array buffer allocation failed');
-        super(...values);
-      }
-    };
-  });
+  await limitMemory(page, false);
   await open(page, `renderer=webgl2${HAS_GPU ? '&points=1000000' : ''}`);
   await ready(page);
   const stars = page.getByTestId('lab-points');
@@ -554,15 +547,16 @@ test('the wall hangs with WebGL2 when WebGPU is there but does not start', async
 });
 
 test('the wall keeps its time of day', async ({ page }) => {
-  test.skip(!HAS_GPU, 'Twelve charts with 300,000 rows each take minutes without a graphics card.');
+  test.skip(!HAS_GPU, 'Twelve charts with a million rows each take minutes without a graphics card.');
   await open(page, 'experiment=wall&renderer=webgl2');
   await expect(page.getByTestId('lab-hour')).toBeEnabled({ timeout: 30_000 });
   await page.getByTestId('lab-hour').press('End');
   const matches = page.getByTestId('lab-matches');
-  await expect(matches).not.toContainText('100,000 of');
+  await expect(matches).toContainText('of 1,000,000');
+  await expect(matches).not.toContainText('1,000,000 of');
   await page.getByTestId('lab-rides').getByRole('radio', { checked: false }).first().click();
-  await expect(matches).toContainText('of 300,000');
-  await expect(matches).not.toContainText('300,000 of');
+  await expect(matches).toContainText('of 100,000');
+  await expect(matches).not.toContainText('100,000 of');
 });
 
 test('the globe comes back to its size while it turns, and a double click comes closer', async ({ page }) => {

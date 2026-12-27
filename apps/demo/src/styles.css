@@ -2072,6 +2072,11 @@ kbd {
   padding: 0.7rem 0.85rem;
 }
 
+.scatter-fast-placeholder-progress {
+  width: 100%;
+  accent-color: var(--primary);
+}
+
 .scatter-fast-placeholder-copy h1,
 .scatter-fast-placeholder-copy p,
 .diagnostic-list {

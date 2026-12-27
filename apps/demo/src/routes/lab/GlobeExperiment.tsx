@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { loadLabRows } from '../../data/lab/loadLabRows.ts';
+import { createRoutes, earthMaker } from '../../data/lab/earth.ts';
+import { loadRows } from '../../data/loadRows.ts';
 import { isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts } from '../../intl/texts/lab.ts';
@@ -16,7 +17,7 @@ import { useSteeringKeys } from './steering.ts';
 import { useLabParam } from './useLabParam.ts';
 import { useLabRun, type LabTools } from './useLabRun.ts';
 
-const LIGHTS = { few: 300_000, many: 1_000_000, most: 3_000_000 } as const;
+const LIGHTS = { few: 300_000, some: 1_000_000, many: 3_000_000, most: 10_000_000 } as const;
 type Lights = keyof typeof LIGHTS;
 
 const BALL = {
@@ -29,8 +30,8 @@ export function GlobeExperiment() {
   const { themeMode } = useThemeMode();
   const [renderer] = useDemoRenderer();
   const [isSmall] = useState(isSmallDevice);
-  const options = isSmall ? ['few', 'many'] as const : ['few', 'many', 'most'] as const;
-  const [size, setSize] = useLabParam<Lights>('lights', options);
+  const options = isSmall ? ['few', 'some'] as const : ['some', 'many', 'most'] as const;
+  const [size, setSize] = useLabParam<Lights>('lights', options, isSmall ? 'few' : 'many');
   const count = LIGHTS[size];
   const maxPlanes = isSmall ? 10_000 : 50_000;
   const [planes, setPlanes] = useState(isSmall ? 500 : 2000);
@@ -40,7 +41,7 @@ export function GlobeExperiment() {
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Globe> => {
     onProgress(0);
-    const earth = await loadLabRows({ count, kind: 'earth' }, signal, onProgress);
+    const earth = { routes: createRoutes(), rows: await loadRows(earthMaker, { isDark: themeMode === 'dark', lights: count }, signal, { onProgress }) };
     onProgress(null);
     return createGlobe({ ball: ballRef.current!, earthHost: host, planeHost: planesRef.current! }, earth, { fail, maxPlanes, meter, onSteer: () => setMotion((before) => (before === 'all' ? 'planes' : before)), renderer, signal, themeMode });
   }, [count, maxPlanes, renderer, themeMode]);

@@ -37,6 +37,8 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
     mirrored: createColumnSource(fill(new Float32Array(count), () => random()), count, { ...axis, encodedOffset: 5, encodedScale: -2 }),
     skewed: createColumnSource(fill(new Float32Array(count), () => random() ** 20 * 1e12), count),
     sorted: createColumnSource(fill(new Float32Array(count), (row) => Math.floor(row / 7)), count),
+    // So many different texts get a number when they are sorted for the first time.
+    text: createColumnSource(Array.from({ length: count }, (_, row) => (row % 61 === 0 ? null : `${names[row % 5]!} ${Math.floor(random() * 1e5)}${row % 77 === 0 ? ' 😀' : ''}`)), count),
     zone: createColumnSource(fill(new Uint8Array(count), () => Math.floor(random() * 7)), count, zone),
   };
   const kinds = Object.keys(sources) as (keyof typeof sources)[];
