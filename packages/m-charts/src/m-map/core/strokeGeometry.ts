@@ -1,5 +1,5 @@
 import type { MapCamera } from './camera.js';
-import { toAltitude, WORLD_UNITS } from './mercator.js';
+import { toAltitude, unpackPoles, WORLD_UNITS } from './mercator.js';
 import type { LayerData } from './scene.js';
 import { getPieceUnits, StrokeTrace } from './strokeTrace.js';
 import type { MapColumns, MapRayLayer } from './types.js';
@@ -27,7 +27,12 @@ export class StrokeProjection {
     return this.visitTrace(x, y, toAltitude(altitude, row), toAltitude(endAltitude, row), visit);
   }
 
-  /** The same for the way between two rows of a path. */
+  /** Whether the way between two rows of a path is one line on the screen. */
+  isStraight(x: number, y: number, endX: number, endY: number): boolean {
+    return this.pieceUnits === Infinity || Math.max(Math.abs((endX - x) | 0), Math.abs(unpackPoles(endY) - unpackPoles(y))) <= this.pieceUnits;
+  }
+
+  /** Like `visitStroke` for such a way. */
   visitWay(x: number, y: number, altitude: number, endX: number, endY: number, endAltitude: number, visit: () => boolean): boolean {
     this.trace.setLine(x, y, endX, endY, this.pieceUnits);
     return this.visitTrace(x, y, altitude, endAltitude, visit);

@@ -122,14 +122,16 @@ try {
   await pause(30);
   assert.ok(!isNeeded && images.getFrame(scene) === null && backend.images.length === 0);
 
-  // Three slow frames of a gesture tell that it does not.
-  backend.delayMs = 40;
-  for (let frame = 0; frame < 3; frame += 1) {
-    assert.equal(isNeeded, false);
+  // Some slow frames of a gesture tell that it does not. Each of them asks for fewer marks, but only once for all frames on their way.
+  backend.delayMs = 25;
+  while (!isNeeded) {
+    assert.ok(shares.length < 3);
+    images.measure(scene, true);
     images.measure(scene, true);
     await pause(60);
   }
-  assert.ok(isNeeded);
+  assert.ok(shares.length > 1 && shares.every((share) => share > 0.3 && share < 1), String(shares));
+  shares.length = 0;
 
   // The first image is there at once, with space around the view. The next one follows in steps.
   const first = images.getFrame(scene)!;
@@ -170,6 +172,11 @@ try {
   images.measure(high, false);
   await pause(120);
   assert.equal(shares.length, 2);
+
+  // Also on flat ground. Images are only for gestures, so the frame of a new size draws the marks themselves.
+  images.measure(scene, false);
+  await pause(120);
+  assert.equal(shares.length, 3);
 
   // A fast image ends it, such as after zooming in.
   backend.delayMs = 0;

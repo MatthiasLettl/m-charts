@@ -1,6 +1,7 @@
 import { COVERAGE_BLOCK_ROWS, getCoverageLevels } from '../../plot-engine/core/coverage.js';
 import { createFramePace } from '../../plot-engine/core/rowWork.js';
-import { CHUNK_ROWS, createRowValues, RADIUS_STEPS_PER_PX, visitParts, type MapRowValues } from './buffers.js';
+import { CHUNK_ROWS, createRowValues, RADIUS_STEPS_PER_PX, visitParts } from './buffers.js';
+import { ImageStart } from './imageStart.js';
 import { cullPoints, type PointView } from './pointCulling.js';
 import type { MapFrame, MapImage, MapPart, MapPointPart } from './scene.js';
 import type { ShownPoints } from './shownPoints.js';
@@ -27,8 +28,6 @@ const MAX_PENDING_STEPS = 2;
 const TASK_MS = 5;
 /** Rows between two looks at the clock. */
 const UPLOAD_ROWS = CHUNK_ROWS * 8;
-/** Views that change in every frame need no image. */
-const START_DELAY_MS = 24;
 /** More rows of a stream than this need a new image. Until then they are drawn above the last one. */
 const MAX_NEW_ROWS = 262_144;
 /** What only drawing needs is freed after this time without a new image. */
@@ -113,6 +112,7 @@ export class PointImages {
   /** Steps that the GPU finished at about the same time, and the limit before them. */
   private finished = { at: 0, count: 0, rows: 0, startedAt: 0, stepRows: START_STEP_ROWS };
   private minStepRows = MIN_STEP_ROWS;
+  private readonly start = new ImageStart();
   private stepRows = START_STEP_ROWS;
   private work: Work | null = null;
 
@@ -205,7 +205,7 @@ export class PointImages {
     const { frame, group } = work;
     const yieldToFrame = createFramePace();
     // The first step would seem to take longer when the GPU still has frames to draw.
-    await Promise.all([new Promise((resolve) => { setTimeout(resolve, START_DELAY_MS); }), backend.waitForGpu()]);
+    await Promise.all([this.start.wait(), backend.waitForGpu()]);
     if (this.work !== work) return;
     const prepared = backend.prepareImage?.(group.parts);
     const culling = this.cull(frame, group.parts, TASK_MS);
@@ -247,6 +247,7 @@ export class PointImages {
     await Promise.all(pending);
     if (this.work !== work) return;
     this.work = null;
+    this.start.finish();
     this.images = [{ group, image: this.end() }, ...this.images];
     this.onReady();
   }
@@ -262,8 +263,8 @@ export class PointImages {
     return parts.map((part, index) => {
       const points = found.points[index]!;
       return points === null ? part : {
-        ...part, altitudes: null, flags: null, looks: 'data' in part.looks ? part.looks : reverse(points.looks, points.count),
-        positions: reverse(points.places, points.count), runs: [0, points.count],
+        ...part, altitudes: null, flags: null, looks: 'data' in part.looks ? part.looks : createRowValues(2, points.count, points.looks.writeFromBack),
+        positions: createRowValues(2, points.count, points.places.writeFromBack), runs: [0, points.count],
       };
     });
   }
@@ -312,14 +313,6 @@ export function createPointView(frame: MapFrame, { copy, flags, haloColor, haloP
 
 const isSameView = (left: PointView | null, right: PointView | null): boolean => left === right || (left !== null && right !== null) && equalValues(left.runs, right.runs) &&
   Object.entries(left).every(([key, value]) => key === 'readLooks' || key === 'runs' || value === right[key as keyof PointView]);
-
-/** Pairs from the front to the back in the order of the GPU. */
-const reverse = (pairs: Uint32Array, length: number): MapRowValues => createRowValues(2, length, (start, count, out) => {
-  for (let index = 0, at = (length - 1 - start) * 2; index < count * 2; index += 2, at -= 2) {
-    out[index] = pairs[at]!;
-    out[index + 1] = pairs[at + 1]!;
-  }
-});
 
 const getRadiusPx = ({ pixelRatio, sizeScale }: MapFrame, { haloPx, maxRadius }: MapPointPart): number =>
   Math.max(1, maxRadius * sizeScale * pixelRatio) + haloPx * pixelRatio;

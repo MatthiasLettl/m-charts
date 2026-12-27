@@ -4,12 +4,14 @@ import { countRowMask, createRowMask } from '../../packages/m-charts/src/client-
 import { STROKE_WORDS, WIDTH_STEPS_PER_PX } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import type { MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
-import { cullPoints, type ShownPoints } from '../../packages/m-charts/src/m-map/core/pointCulling.ts';
+import { cullPoints } from '../../packages/m-charts/src/m-map/core/pointCulling.ts';
 import { createPointView } from '../../packages/m-charts/src/m-map/core/pointImages.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
 import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
+import { DegreeGrid } from '../../packages/m-charts/src/m-map/core/rowScan.ts';
 import { MapScene, type MapPointPart, type MapSceneOptions, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { selectMapRows } from '../../packages/m-charts/src/m-map/core/selection.ts';
+import { PointPairs, type ShownPoints } from '../../packages/m-charts/src/m-map/core/shownPoints.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import type { MapColumns, MapLayerSpec, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 
@@ -133,7 +135,11 @@ const create = (count: number, value: (row: number) => number) => Float64Array.f
     sorted!.finishOrders();
     for (const hasKernels of [true, false]) {
       const [table, order] = [cull(scene!, hasKernels)!, cull(sorted!, hasKernels)!];
-      const places = ({ count: length, places: own }: ShownPoints) => new Set(Array.from({ length }, (_, index) => `${own[index * 2]} ${own[index * 2 + 1]}`));
+      const places = ({ count: length, places: { writeFromBack } }: ShownPoints) => {
+        const own = new Uint32Array(length * 2);
+        writeFromBack(0, length, own);
+        return new Set(Array.from({ length }, (_, index) => `${own[index * 2]} ${own[index * 2 + 1]}`));
+      };
       assert.ok(order.count > 100);
       // Another row can be in front of the ones in the same pixel.
       assert.ok(Math.abs(places(table).size / places(order).size - 1) < 0.02, `${places(table).size} and ${places(order).size} places`);
@@ -252,3 +258,30 @@ function getStrokeRows(scene: MapScene, test: (color: number, style: number) => 
 }
 
 console.log('map edge cases: OK');
+
+// Points stay the same across the chunks that hold them.
+{
+  const pairs = new PointPairs();
+  const all = Uint32Array.from({ length: 300_000 }, (_, index) => index * 7);
+  for (let from = 0, size = 2; from < all.length; from += size, size = size * 3 % 80_002 & ~1 || 2) pairs.add(all.subarray(from, from + size));
+  assert.equal(pairs.count, 150_000);
+  for (const [start, count] of [[0, 150_000], [149_999, 1], [84_464, 5], [17_231, 70_000]] as const) {
+    const out = new Uint32Array(count * 2);
+    pairs.writeFromBack(start, count, out);
+    assert.ok(out.every((value, index) => value === all[(149_999 - start - (index >> 1)) * 2 + (index & 1)]), `${count} from ${start}`);
+  }
+}
+
+// A grid tells its values apart in all cells, also at its edge.
+{
+  const grid = new DegreeGrid(0, 0, 10, 10);
+  let line = 0;
+  for (const work = grid.fill((_south, _north, cells) => {
+    line += 1;
+    cells.forEach((_, index) => { cells[index] = (line * index ^ index >> 3) % 4; });
+  }); work.next().done !== true;);
+  for (const value of [0, 1, 2, 3]) {
+    const { cells } = grid.pick(value);
+    assert.ok(cells.every((cell, index) => cell === Number(grid.cells[index] === value)));
+  }
+}
