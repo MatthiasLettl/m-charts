@@ -108,6 +108,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
       update.aggregation !== this.options.aggregation;
     const dirty =
       aggregationChanged ||
+      (update.devicePixelRatio !== undefined && normalizeDpr(update.devicePixelRatio) !== this.devicePixelRatio) ||
       (update.layout !== undefined && update.layout !== this.options.layout) ||
       (update.viewport !== undefined && update.viewport !== this.options.viewport) ||
       (update.theme !== undefined && update.theme !== this.options.theme) ||
@@ -373,6 +374,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     if (!this.buffersDirty && this.currentBuffers !== null) return this.currentBuffers;
     const buffers = buildHistogramRendererBuffers({
       ...this.options,
+      devicePixelRatio: this.devicePixelRatio,
       hoverBin: this.hoverBin,
       selectedBinKeys: this.selectedBinKeys,
     });

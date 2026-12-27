@@ -8,5 +8,5 @@ test('the graphics card counts bars exactly like a plain loop', async ({ page })
   const result = await page.evaluate(
     async (fixture) => (await import(fixture)).compareGpuCounts(4_200_017), `/@fs${resolve('tests/browser/gpuCounter.browser.ts')}`,
   );
-  expect(result).toEqual({ checked: 100, errors: [], wrong: [] });
+  expect(result).toEqual({ checked: 108, errors: [], wrong: [] });
 });

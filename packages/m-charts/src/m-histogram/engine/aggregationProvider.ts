@@ -133,8 +133,10 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
       : new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.means);
     const schema = JSON.stringify(parameters);
     if (!isSameData) {
-      if (!isLonger) this.cache.clear();
-      else if (this.lastRows === known.rows) this.lastRows = rows;
+      if (!isLonger) {
+        this.cache.clear();
+        if (known !== null && histogramIndexKey(columns) === columns) this.means.elsewhere?.forget();
+      } else if (this.lastRows === known.rows) this.lastRows = rows;
       registerHistogramRows(columns, rows);
     }
     const added = [

@@ -3,7 +3,7 @@ import {
 } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
-import { countBits, countRowMask } from './rowMask.js';
+import { countBits, countRowMask, setRowMaskCount, type RowMask } from './rowMask.js';
 import type { ClientDataValue } from './types.js';
 
 /**
@@ -509,12 +509,22 @@ export function createRowwiseTest(matches: (row: number) => boolean): BlockTest 
   };
 }
 
+/** Null for tests that take loops. */
+const createRunner = ({ kernel }: BlockTest, rowCount: number): RowRunner | null =>
+  kernel === undefined || rowCount < MIN_KERNEL_ROWS ? null : createRowRunner(kernel);
+
 /** Runs a test over rows from `from` to `to`, which starts at a block. Returns how many of them it marks. */
-export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array): number {
-  const runner: RowRunner | null = test.kernel === undefined || to - from < MIN_KERNEL_ROWS ? null : createRowRunner(test.kernel);
+export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array, runner = createRunner(test, to - from)): number {
   if (runner !== null) return runner.run(from, to, out).markedCount;
   runLoops(test, from, to, out);
   return countRowMask(out.subarray(from >>> 5, Math.ceil(to / 32)));
+}
+
+/** The rows that pass a test as a mask, which must not change any more. */
+export function findRows(test: BlockTest, rowCount: number): RowMask {
+  const runner = createRunner(test, rowCount);
+  const mask = runner?.createMask(rowCount) ?? new Uint32Array(Math.ceil(rowCount / 32));
+  return setRowMaskCount(mask, runBlocks(test, 0, rowCount, mask, runner));
 }
 
 function runLoops(test: BlockTest, from: number, to: number, out: Uint32Array): void {
