@@ -47,7 +47,7 @@ export function ClientPipelinePanel({ state, visibleRows, pending, error, onRese
       </fieldset>
     </details>
     {pending && <p role="status">{t('Applying pipeline…')}</p>}
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{t.known(error)}</p>}
   </section>;
 }
 

@@ -56,6 +56,28 @@ function create(rowCount: number, visible: RowMask | null = null) {
 }
 
 {
+  // Every chart marks many rows in a task of its own. A newer selection takes over, and a chart that is gone gets no rows.
+  const { marks, selection } = create(700_000);
+  const others: string[] = [];
+  const end = () => new Promise((resolve) => { setTimeout(resolve, 30); });
+  const removeSecond = selection.show((rows) => { others.push(`second ${rows.length}`); });
+  selection.show((rows) => { others.push(`third ${rows.length}`); });
+  selection.commit(area(599_999), 'replace');
+  assert.deepEqual([marks, others, selection.get().count], [[600_000], [], 600_000]);
+  await end();
+  assert.deepEqual(others.splice(0), ['second 600000', 'third 600000']);
+  selection.commit(area(649_999), 'replace');
+  selection.commit(area(9), 'replace');
+  assert.deepEqual([marks, others.splice(0)], [[600_000, 650_000, 10], ['second 10', 'third 10']]);
+  await end();
+  assert.deepEqual(others, []);
+  selection.commit(area(599_999), 'replace');
+  removeSecond();
+  await end();
+  assert.deepEqual(others, ['third 600000']);
+}
+
+{
   // The table picks rows instead of values. Areas of the charts add to them.
   const { selection } = create(100);
   selection.commit({ id: 'table', rows: createRowMask([3, 50, 99], 100) }, 'replace');

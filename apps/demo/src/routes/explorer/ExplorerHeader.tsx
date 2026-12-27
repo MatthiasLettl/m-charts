@@ -28,7 +28,8 @@ export function ExplorerHeader({ gpu, isPinned = true, links: ownLinks, openButt
   renderer: ResolvedDemoRenderer | null;
   /** For the live numbers, or null while the rows are on their way. The lab has numbers of its own. */
   rows?: number | null;
-  sentence: ReactNode;
+  /** A short one, and a long one for screens with enough room. */
+  sentence: readonly [short: string, long: string] | null;
 }) {
   const t = useTexts(getExplorerTexts);
   const docsUrl = useDocsUrl();
@@ -59,7 +60,12 @@ export function ExplorerHeader({ gpu, isPinned = true, links: ownLinks, openButt
       <div className="flex h-14 min-w-0 items-center gap-3 px-3 sm:px-4">
         <BrandLink compact={rows !== undefined} to={overviewTo} />
         {sentence === null ? null : (
-          <p className="m-0 min-w-0 truncate text-[0.8125rem] text-muted-foreground max-sm:hidden" data-testid="explorer-sentence">{sentence}</p>
+          <p className="relative m-0 flex h-[1lh] min-w-0 flex-1 flex-wrap content-start overflow-hidden text-[0.8125rem] text-muted-foreground max-sm:hidden" data-testid="explorer-sentence">
+            {/* The long one covers the short one. When it does not fit next to the empty one, it wraps into the hidden second line. */}
+            <span aria-hidden="true" className="absolute inset-x-0 truncate">{sentence[0]}</span>
+            <span className="h-[1lh]" />
+            <span className="relative bg-card whitespace-nowrap">{sentence[1]}</span>
+          </p>
         )}
         <nav aria-label={t('Site')} className="ml-auto flex shrink-0 items-center gap-0.5 max-lg:hidden">
           <Popover aria-label={t('Renderer')} content={drawnBy} size="sm" variant="ghost">

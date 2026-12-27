@@ -33,8 +33,8 @@ function createSpec(t: TableTexts, tableWidth: number): TablePlotSpec {
   return {
     columns: ([
       { key: 'name', label: t('Name'), pinned: true, width: 170 },
-      { key: 'city', width: 120 },
-      { key: 'joined', width: 130 },
+      { key: 'city', label: t('City'), width: 120 },
+      { key: 'joined', label: t('Joined'), width: 130 },
       { bar: true, key: 'visits', label: t('Visits'), width: 110 },
       { bar: true, key: 'spent', label: t('Spent'), unit: '€', width: 130 },
     ] as const).map((column) => ({ ...column, width: Math.round(column.width * growth) })),
@@ -84,21 +84,27 @@ export function PeopleTable() {
     return () => loading.abort();
   }, [rows]);
 
-  const view = useMemo(() => {
+  const data = useMemo(() => {
     if (people === null) return null;
-    const created = createTableClientDataView({ columns: createPeopleColumns(people, t) });
-    prepareSearch(created);
-    return created;
-  }, [people, t]);
+    const columns = createPeopleColumns(people);
+    const view = createTableClientDataView({ columns });
+    prepareSearch(view);
+    return { columns, view };
+  }, [people]);
+  const latestTexts = useRef(t);
+  useEffect(() => { latestTexts.current = t; });
+  /** The texts that the table has. */
+  const shownTexts = useRef(t);
 
   useEffect(() => {
     const host = hostRef.current;
-    if (host === null || people === null || view === null) return;
+    if (host === null || data === null) return;
+    const texts = shownTexts.current = latestTexts.current;
     const creation = new AbortController();
     const { signal } = creation;
     let plot: TablePlotInstance | null = null;
     createTablePlot(host, {
-      clientView: { view }, columns: createPeopleColumns(people, t), label: t('Table of names'), locale: t.locale, signal, spec: createSpec(t, host.clientWidth),
+      clientView: { view: data.view }, columns: data.columns, label: texts('Table of names'), locale: texts.locale, signal, spec: createSpec(texts, host.clientWidth),
     }).then((created) => {
       if (signal.aborted) {
         created.dispose();
@@ -122,12 +128,18 @@ export function PeopleTable() {
       plot?.dispose();
       setTable(null);
     };
-  }, [people, t, view]);
+  }, [data]);
+  // Another language leaves the search, the order and the selection as they are.
+  useEffect(() => {
+    if (table === null || shownTexts.current === t) return;
+    shownTexts.current = t;
+    table.update({ label: t('Table of names'), locale: t.locale, spec: createSpec(t, table.hostElement.clientWidth) });
+  }, [t, table]);
 
   const search = (next: string) => {
     setText(next);
     searchedAt.current = performance.now();
-    filterRows(view!, createPredicate(next));
+    filterRows(data!.view, createPredicate(next));
   };
 
   return (

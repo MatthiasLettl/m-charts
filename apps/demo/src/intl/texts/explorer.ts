@@ -70,6 +70,7 @@ export const getExplorerTexts = createTexts({
   'Row number': 'Zeilennummer',
   'Column {$number}': 'Spalte {$number}',
   '({$count} others)': '({$count} weitere)',
+  '(empty)': '(leer)',
   '({$size}) stays in this browser.': '({$size}) bleibt in diesem Browser.',
   'from {$host}.': 'von {$host}.',
   'Shows the first {$shown :number} rows.': 'Zeigt die ersten {$shown :number} Zeilen.',

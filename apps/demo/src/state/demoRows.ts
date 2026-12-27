@@ -1,6 +1,8 @@
 import { diagnoseWebgpuSupport } from '@matthiaslettl/m-charts';
-import { useEffect, useMemo, useState } from 'react';
+import { use, useEffect, useMemo, useState } from 'react';
 
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { getProblemTexts, type ProblemTexts } from '../intl/texts/problems.ts';
 import type { ResolvedDemoRenderer } from './demoRenderer.ts';
 
 export const ROWS_PARAM = 'points';
@@ -23,14 +25,35 @@ export function getDemoSizes(limit = Infinity): readonly number[] {
 
 /** Larger tables only for strong computers. A billion rows take 5 to 8 GB in the page, and with some charts as much on the graphics card. */
 export function getLargeSizes(): readonly number[] {
-  const { hardwareConcurrency } = navigator;
-  if (getDemoSizes().at(-1) !== SIZES.at(-1) || !('gpu' in navigator) || hardwareConcurrency < 8) return [];
-  return hardwareConcurrency < 10 ? LARGE_SIZES.slice(0, 1) : LARGE_SIZES;
+  const { deviceMemory = 16, hardwareConcurrency } = navigator as Navigator & { readonly deviceMemory?: number };
+  if (getDemoSizes().at(-1) !== SIZES.at(-1) || !('gpu' in navigator) || !globalThis.crossOriginIsolated || hardwareConcurrency < 8) return [];
+  return hardwareConcurrency < 10 || deviceMemory < 16 ? LARGE_SIZES.slice(0, 1) : LARGE_SIZES;
 }
 
-/** Compact columns are for one table on WebGPU, in memory that the page shares with its workers. */
-export const useLargeSizes = (isPossible: boolean, limit = Infinity) =>
-  useMemo(() => (isPossible && globalThis.crossOriginIsolated ? getLargeSizes().filter((size) => size <= limit) : []), [isPossible, limit]);
+/** How many bytes a column may have on the graphics card, 0 without WebGPU, and undefined until the browser answers. */
+let columnBytes: number | undefined;
+let answer: Promise<number> | undefined;
+const askForColumnBytes = () => answer ??= diagnoseWebgpuSupport().then(({ limits }) =>
+  columnBytes = limits === undefined ? 0 : Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize));
+
+/**
+ * Compact columns are for one table on WebGPU, in memory that the page shares with its workers. The largest of them has
+ * `rowBytes` per row on the graphics card.
+ */
+export function useLargeSizes(isPossible: boolean, { limit = Infinity, rowBytes = 2 }: { readonly limit?: number; readonly rowBytes?: number } = {}): readonly number[] {
+  const sizes = useMemo(() => (isPossible ? getLargeSizes().filter((size) => size <= limit) : []), [isPossible, limit]);
+  const [bytes, setBytes] = useState(columnBytes);
+  const isOpen = sizes.length > 0 && bytes === undefined;
+  // A page that shall show many rows waits for the answer, as it would load fewer rows first.
+  if (isOpen && columnBytes === undefined && Number(new URLSearchParams(window.location.search).get(ROWS_PARAM)) > SIZES.at(-2)!) use(askForColumnBytes());
+  useEffect(() => {
+    if (!isOpen) return;
+    let isActive = true;
+    void askForColumnBytes().then((next) => { if (isActive) setBytes(next); });
+    return () => { isActive = false; };
+  }, [isOpen]);
+  return useMemo(() => sizes.filter((size) => size * rowBytes <= (bytes ?? 0)), [bytes, rowBytes, sizes]);
+}
 
 /** Whether so many rows need compact columns. */
 export const isLargeSize = (rows: number) => rows > SIZES.at(-1)!;
@@ -45,6 +68,13 @@ export function parseDemoRows(params: URLSearchParams, largeSizes: readonly numb
 const needsRowCheck = (rows: number, renderer: ResolvedDemoRenderer) =>
   rows > (renderer === 'webgpu' ? ALWAYS_BOUND_ROWS : 2048 ** 2);
 
+/** Keeps the number apart from the text, so that a page can tell it in its language. */
+class RowsError extends RangeError {
+  constructor(readonly text: Extract<Parameters<ProblemTexts>[0], `This device ${string}$count${string}`>, readonly count: number) {
+    super(getProblemTexts('en')(text, { count }));
+  }
+}
+
 /** Throws when the renderer cannot draw so many rows on this device. */
 export async function checkRows(rows: number, renderer: ResolvedDemoRenderer): Promise<void> {
   if (!needsRowCheck(rows, renderer)) return;
@@ -52,7 +82,7 @@ export async function checkRows(rows: number, renderer: ResolvedDemoRenderer): P
   const { limits } = await diagnoseWebgpuSupport();
   // Without an adapter the chart shows its own message.
   if (limits !== undefined && Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize) < rows * 4) {
-    throw new Error(`This device cannot draw ${rows.toLocaleString('en-US')} rows with WebGPU. Choose a smaller dataset.`);
+    throw new RowsError('This device cannot draw {$count :number} rows with WebGPU. Choose a smaller dataset.', rows);
   }
 }
 
@@ -93,22 +123,23 @@ function checkWebglRows(rows: number) {
   const side = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
   gl.getExtension('WEBGL_lose_context')?.loseContext();
   if (rows > side * side) {
-    throw new RangeError(
-      `This device supports up to ${(side * side).toLocaleString('en-US')} rows per WebGL2 texture. Choose a smaller dataset or use WebGPU.`,
-    );
+    throw new RowsError('This device supports up to {$count :number} rows per WebGL2 texture. Choose a smaller dataset or use WebGPU.', side * side);
   }
 }
 
-/** Why this device cannot draw `rows` rows, or null when it can. Undefined until the device answers. */
+/** Why this device cannot draw `rows` rows, in the language of the page, or null when it can. Undefined until the device answers. */
 export function useRowCheck(rows: number | null, renderer: ResolvedDemoRenderer): string | null | undefined {
   const key = rows !== null && needsRowCheck(rows, renderer) ? `${renderer}:${rows}` : null;
-  const [answer, setAnswer] = useState<{ readonly error: string | null; readonly key: string } | null>(null);
+  const t = useTexts(getProblemTexts);
+  const [answer, setAnswer] = useState<{ readonly error: unknown; readonly key: string } | null>(null);
   useEffect(() => {
     if (key === null) return;
     let active = true;
-    void checkRows(rows!, renderer).then(() => null, (error: unknown) => (error instanceof Error ? error.message : String(error)))
-      .then((error) => { if (active) setAnswer({ error, key }); });
+    void checkRows(rows!, renderer).then(() => null, (error: unknown) => error).then((error) => { if (active) setAnswer({ error, key }); });
     return () => { active = false; };
   }, [key, renderer, rows]);
-  return key === null ? null : answer?.key === key ? answer.error : undefined;
+  if (key === null) return null;
+  if (answer?.key !== key) return undefined;
+  const { error } = answer;
+  return error === null ? null : error instanceof RowsError ? t(error.text, { count: error.count }) : t.known(error instanceof Error ? error.message : String(error));
 }

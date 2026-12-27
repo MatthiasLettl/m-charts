@@ -3726,7 +3726,12 @@ async function readCanvasCornerPixel(page: Page, selector: string): Promise<numb
 async function getCanvasPixelSignature(page: Page, selector: string): Promise<string> {
   // WebGPU textures are presented to the compositor and then discarded; a
   // later drawImage readback may be transparent even when the plot is visible.
-  const pixels = await page.locator(selector).first().screenshot({ animations: 'disabled' });
+  const canvas = page.locator(selector).first();
+  await canvas.scrollIntoViewIfNeeded();
+  const { height, width, x, y } = (await canvas.boundingBox())!;
+  // Without the edge. The browser smooths the round corners a little differently from time to time.
+  const clip = { height: height - 16, width: width - 16, x: x + 8, y: y + 8 };
+  const pixels = await page.screenshot({ animations: 'disabled', clip });
   return createHash('sha256').update(pixels).digest('hex');
 }
 

@@ -39,6 +39,29 @@ test('every key searches different names, and the rows stay sorted', async ({ pa
   await expect(count).toHaveText('200,000 of 200,000 names');
 });
 
+test('another language keeps the search, the order and the selection', async ({ page }) => {
+  await open(page);
+  const [count, header] = [page.getByTestId('table-visible-count'), page.getByRole('columnheader', { name: /Spent|Ausgegeben/u })];
+  await page.getByTestId('people-search').fill('frost');
+  await expect(count).toContainText(`${countNames('frost')} of 200,000 names`);
+  await header.click();
+  await expect(header).toHaveAttribute('aria-sort', 'ascending');
+  const names = page.getByRole('row').filter({ hasText: /frost/iu });
+  await page.getByTestId('table-route-host').locator('canvas').first().click({ position: { x: 60, y: 90 } });
+  await expect(page.getByTestId('table-selected-count')).toHaveText('1');
+  const [first, shown] = [await names.first().textContent(), await names.count()];
+
+  await page.getByTestId('language-switch').first().click();
+  await page.getByRole('radio', { name: 'Deutsch' }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('columnheader', { name: /Dabei seit/u })).toBeAttached();
+  await expect(count).toContainText(`${countNames('frost').replaceAll(',', '.')} von 200.000`);
+  await expect(header).toHaveAttribute('aria-sort', 'ascending');
+  await expect(page.getByTestId('table-selected-count')).toHaveText('1');
+  await expect(names).toHaveCount(shown);
+  expect((await names.first().textContent())!.slice(0, 8)).toBe(first!.slice(0, 8));
+});
+
 test('the choice of the table opens the names and goes back to the rides', async ({ page }) => {
   await page.goto('/m-table?points=5000&sort=fare');
   const dataset = page.getByTestId('table-dataset');

@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { getDemoSizes, getLargeSizes, isLargeSize, parseDemoRows } from '../../apps/demo/src/state/demoRows.ts';
 
 // All tests run in one process, so the others get their globals back at the end.
-const names = ['matchMedia', 'navigator', 'screen'] as const;
+const names = ['crossOriginIsolated', 'matchMedia', 'navigator', 'screen'] as const;
 const before = names.map((name) => Object.getOwnPropertyDescriptor(globalThis, name));
 
-function setDevice({ cores = 12, deviceMemory, hasGpu = true, height = 1080, isTouch = false, width = 1920 }: {
-  readonly cores?: number; readonly deviceMemory?: number; readonly hasGpu?: boolean; readonly height?: number; readonly isTouch?: boolean; readonly width?: number;
+function setDevice({ cores = 12, deviceMemory, hasGpu = true, height = 1080, isIsolated = true, isTouch = false, width = 1920 }: {
+  readonly cores?: number; readonly deviceMemory?: number; readonly hasGpu?: boolean; readonly height?: number; readonly isIsolated?: boolean;
+  readonly isTouch?: boolean; readonly width?: number;
 }) {
-  const values = { matchMedia: () => ({ matches: isTouch }), navigator: { deviceMemory, hardwareConcurrency: cores, ...(hasGpu ? { gpu: {} } : {}) }, screen: { height, width } };
+  const values = { crossOriginIsolated: isIsolated, matchMedia: () => ({ matches: isTouch }), navigator: { deviceMemory, hardwareConcurrency: cores, ...(hasGpu ? { gpu: {} } : {}) }, screen: { height, width } };
   for (const name of names) Object.defineProperty(globalThis, name, { configurable: true, value: values[name], writable: true });
 }
 const read = (rows: string) => parseDemoRows(new URLSearchParams({ points: rows }));
@@ -31,9 +32,11 @@ const readLarge = (rows: string) => parseDemoRows(new URLSearchParams({ points: 
 assert.equal(readLarge('1000000000'), 1_000_000_000);
 assert.equal(readLarge('5000000000'), 1_000_000_000);
 assert.deepEqual([100_000_000, 100_000_001].map(isLargeSize), [false, true]);
-setDevice({ cores: 8 });
-assert.deepEqual(getLargeSizes(), [250_000_000]);
-for (const weak of [{ cores: 4 }, { deviceMemory: 4 }, { hasGpu: false }, { isTouch: true }]) {
+for (const middle of [{ cores: 8 }, { deviceMemory: 8 }]) {
+  setDevice(middle);
+  assert.deepEqual(getLargeSizes(), [250_000_000]);
+}
+for (const weak of [{ cores: 4 }, { deviceMemory: 4 }, { hasGpu: false }, { isIsolated: false }, { isTouch: true }]) {
   setDevice(weak);
   assert.deepEqual(getLargeSizes(), []);
   assert.equal(readLarge('1000000000'), getDemoSizes().at(-1));
