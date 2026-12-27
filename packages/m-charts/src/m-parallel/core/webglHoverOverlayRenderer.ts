@@ -36,19 +36,19 @@ export interface ParallelWebgl2HoverOverlayRendererOptions {
 
 /** Large groups go to the graphics card in parts with this many heights. */
 const MAX_BATCH_PLACES = 2 ** 22;
-/** Starts another line in a strip. */
-const RESTART = 65_535;
+const PLACES = 65_535;
 const VERTEX_SHADER_SOURCE = `#version 300 es
-layout(location = 0) in float a_height;
-layout(location = 1) in float a_axis;
+layout(location = 0) in vec2 a_axes;
+layout(location = 1) in float a_start;
+layout(location = 2) in float a_end;
 
 uniform float u_axisSpan;
-/** Whether the heights of a row follow each other, one for every axis. */
-uniform bool u_hasAll;
 
 void main() {
-  float axis = u_hasAll ? float(gl_VertexID % (int(u_axisSpan) + 1)) : a_axis;
-  gl_Position = vec4(axis / u_axisSpan * 2.0 - 1.0, a_height * 2.0 - 1.0, 0.0, 1.0);
+  bool isStart = gl_VertexID == 0;
+  float x = (isStart ? a_axes.x : a_axes.y) / u_axisSpan * 2.0 - 1.0;
+  float y = (isStart ? a_start : a_end) * 2.0 - 1.0;
+  gl_Position = vec4(x, y, 0.0, 1.0);
 }
 `;
 
@@ -99,7 +99,6 @@ export class ParallelWebgl2HoverOverlayRenderer {
   private readonly expandedRouting: boolean;
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
-  private readonly indexBuffer: WebGLBuffer;
   private readonly positionBuffer: WebGLBuffer;
   /** The rows in the buffer, or null if they come in several parts. */
   private uploaded: { readonly count: number; readonly isExpanded: boolean } | null = null;
@@ -115,7 +114,6 @@ export class ParallelWebgl2HoverOverlayRenderer {
   private readonly uniforms: {
     axisSpan: WebGLUniformLocation;
     color: WebGLUniformLocation;
-    hasAll: WebGLUniformLocation;
   };
 
   constructor(
@@ -145,30 +143,25 @@ export class ParallelWebgl2HoverOverlayRenderer {
     const program = createProgram(gl, VERTEX_SHADER_SOURCE, FRAGMENT_SHADER_SOURCE);
     const axisSpanLocation = gl.getUniformLocation(program, 'u_axisSpan');
     const colorLocation = gl.getUniformLocation(program, 'u_color');
-    const hasAllLocation = gl.getUniformLocation(program, 'u_hasAll');
-    const indexBuffer = gl.createBuffer();
     const positionBuffer = gl.createBuffer();
 
-    if (!axisSpanLocation || !colorLocation || !hasAllLocation) {
+    if (!axisSpanLocation || !colorLocation) {
       gl.deleteProgram(program);
       throw new Error('WebGL2 hover overlay shader bindings could not be resolved.');
     }
-    if (!indexBuffer || !positionBuffer) {
+    if (!positionBuffer) {
       gl.deleteProgram(program);
       throw new Error('WebGL2 hover overlay buffers could not be allocated.');
     }
 
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, createStripIndices(this.axisSpan + 1), gl.STATIC_DRAW);
+    for (const attribute of [0, 1, 2]) gl.vertexAttribDivisor(attribute, 1);
     this.gl = gl;
     this.isSoftware = readWebglGpuInfo(gl).software === true;
-    this.indexBuffer = indexBuffer;
     this.positionBuffer = positionBuffer;
     this.program = program;
     this.uniforms = {
       axisSpan: axisSpanLocation,
       color: colorLocation,
-      hasAll: hasAllLocation,
     };
   }
 
@@ -178,7 +171,6 @@ export class ParallelWebgl2HoverOverlayRenderer {
   }
 
   dispose(): void {
-    this.gl.deleteBuffer(this.indexBuffer);
     this.gl.deleteBuffer(this.positionBuffer);
     this.gl.deleteProgram(this.program);
     this.gl.deleteProgram(this.marks?.program ?? null);
@@ -247,27 +239,28 @@ export class ParallelWebgl2HoverOverlayRenderer {
     this.dirty = true;
   }
 
-  /** Without instances, each of which a computer without a graphics card runs as a draw of its own. */
   private drawUploaded({ count, isExpanded }: { readonly count: number; readonly isExpanded: boolean }): number {
-    const { axisSpan, gl, uniforms } = this;
+    const { axisSpan, gl } = this;
     if (count === 0) return 0;
-    gl.uniform1i(uniforms.hasAll, Number(!isExpanded));
-    gl.enableVertexAttribArray(0);
+    gl.enableVertexAttribArray(1);
+    gl.enableVertexAttribArray(2);
     if (isExpanded) {
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 8, 0);
-      gl.vertexAttribPointer(0, 1, gl.FLOAT, false, 8, 4);
-      gl.drawArrays(gl.LINES, 0, count * 2);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+      gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 8);
+      gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 16, 12);
+      gl.drawArraysInstanced(gl.LINES, 0, 2, count);
       return 1;
     }
-    gl.disableVertexAttribArray(1);
-    const axisCount = axisSpan + 1;
-    const stripRows = Math.floor(RESTART / axisCount);
-    for (let from = 0; from < count; from += stripRows) {
-      gl.vertexAttribPointer(0, 1, gl.FLOAT, false, 0, from * axisCount * 4);
-      gl.drawElements(gl.LINE_STRIP, Math.min(stripRows, count - from) * (axisCount + 1), gl.UNSIGNED_SHORT, 0);
+    // The heights of one axis follow those of the axis before.
+    gl.disableVertexAttribArray(0);
+    for (let axis = 0; axis < axisSpan; axis++) {
+      gl.vertexAttrib2f(0, axis, axis + 1);
+      gl.vertexAttribPointer(1, 1, gl.UNSIGNED_SHORT, true, 0, axis * count * 2);
+      gl.vertexAttribPointer(2, 1, gl.UNSIGNED_SHORT, true, 0, (axis + 1) * count * 2);
+      gl.drawArraysInstanced(gl.LINES, 0, 2, count);
     }
-    return Math.ceil(count / stripRows);
+    return axisSpan;
   }
 
   /** Draws the pixels of all lines at once, as a computer without a graphics card takes long for each single line. */
@@ -277,13 +270,12 @@ export class ParallelWebgl2HoverOverlayRenderer {
     this.forEachPart((data, count, isExpanded) => {
       if (isExpanded) {
         for (let at = 0; at < data.length; at += 4) {
-          markLine(target, data[at]! / axisSpan * width, data[at + 1]! * height, data[at + 2]! / axisSpan * width, data[at + 3]! * height);
+          markLine(target, data[at]! / axisSpan * width, data[at + 2]! * height, data[at + 1]! / axisSpan * width, data[at + 3]! * height);
         }
         return;
       }
-      for (let row = 0; row < count; row++) for (let axis = 0; axis < axisSpan; axis++) {
-        const at = row * (axisSpan + 1) + axis;
-        markLine(target, axis / axisSpan * width, data[at]! * height, (axis + 1) / axisSpan * width, data[at + 1]! * height);
+      for (let axis = 0; axis < axisSpan; axis++) for (let at = axis * count; at < (axis + 1) * count; at++) {
+        markLine(target, axis / axisSpan * width, data[at]! / PLACES * height, (axis + 1) / axisSpan * width, data[at + count]! / PLACES * height);
       }
     });
     this.marks ??= { program: createProgram(gl, MARKS_VERTEX_SOURCE, MARKS_FRAGMENT_SOURCE), texture: gl.createTexture()! };
@@ -295,8 +287,7 @@ export class ParallelWebgl2HoverOverlayRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.useProgram(program);
     gl.uniform4f(gl.getUniformLocation(program, 'u_color'), ...color);
-    gl.disableVertexAttribArray(0);
-    gl.disableVertexAttribArray(1);
+    for (const attribute of [0, 1, 2]) gl.disableVertexAttribArray(attribute);
     gl.disable(gl.STENCIL_TEST);
     for (let lines = 1; lines <= MAX_MARKS; lines++) {
       gl.uniform1ui(gl.getUniformLocation(program, 'u_mark'), markOf(lines));
@@ -304,8 +295,8 @@ export class ParallelWebgl2HoverOverlayRenderer {
     }
   }
 
-  /** The heights of all rows, or the segments of `writeExpanded`, one part after the other. */
-  private forEachPart(run: (data: Float32Array, count: number, isExpanded: boolean, isAll: boolean) => void): void {
+  /** The places of all rows, or the segments of `writeExpanded`, one part after the other. */
+  private forEachPart(run: (data: Float32Array | Uint16Array, count: number, isExpanded: boolean, isAll: boolean) => void): void {
     const { buffers, viewports } = this;
     const { activeMask, axisOrder, recordCount } = buffers;
     let { rows } = this.rows;
@@ -319,7 +310,7 @@ export class ParallelWebgl2HoverOverlayRenderer {
     const partRows = Math.max(1, Math.floor(MAX_BATCH_PLACES / axisOrder.length));
     for (let from = 0; from < rows.length; from += partRows) {
       const part = rows.subarray(from, from + partRows);
-      const data = isExpanded ? writeExpanded(buffers, part, this.axisSpan) : writeHeights(columns, part);
+      const data = isExpanded ? writeExpanded(buffers, part, this.axisSpan) : writePlaces(columns, part);
       run(data, isExpanded ? data.length / 4 : part.length, isExpanded, rows.length <= partRows);
     }
   }
@@ -386,27 +377,22 @@ export class ParallelWebgl2HoverOverlayRenderer {
   }
 }
 
-/** One strip per row over all axes. */
-function createStripIndices(axisCount: number): Uint16Array {
-  return Uint16Array.from({ length: Math.floor(RESTART / axisCount) * (axisCount + 1) }, (_, index) => {
-    const row = Math.floor(index / (axisCount + 1));
-    return index % (axisCount + 1) === axisCount ? RESTART : index - row;
-  });
+/** The heights of the rows on one axis after the other, in steps far below a pixel. */
+function writePlaces(columns: readonly InspectionColumn[], rows: Uint32Array): Uint16Array {
+  const places = new Uint16Array(columns.length * rows.length);
+  columns.forEach((column, axis) => { column.writePlaces(rows, places, axis * rows.length); });
+  return places;
 }
 
-/** The heights of each row on all axes. */
-function writeHeights(columns: readonly InspectionColumn[], rows: Uint32Array): Float32Array {
-  const heights = new Float32Array(columns.length * rows.length);
-  columns.forEach((column, axis) => { column.writeHeights(rows, heights, axis, columns.length); });
-  return heights;
-}
-
-/** The axis and the height of both ends of each segment, for rows that skip axes without a value. */
+/** Both axes and both heights of each segment, for rows that skip axes without a value. */
 function writeExpanded(buffers: ParallelBuffers, rows: Uint32Array, axisSpan: number): Float32Array {
   const segments = new Float32Array(rows.length * axisSpan * 4);
   let length = 0;
   for (const row of rows) length += writeOneRecordSegmentPositions(buffers, row, segments.subarray(length));
-  for (let at = 1; at < length; at += 2) segments[at] = parallelRenderedNormalizedValueToDisplayValue(segments[at]!);
+  for (let at = 0; at < length; at += 4) {
+    const [start, height, end, endHeight] = segments.subarray(at, at + 4) as unknown as [number, number, number, number];
+    segments.set([start, end, parallelRenderedNormalizedValueToDisplayValue(height), parallelRenderedNormalizedValueToDisplayValue(endHeight)], at);
+  }
   return segments.subarray(0, length);
 }
 
