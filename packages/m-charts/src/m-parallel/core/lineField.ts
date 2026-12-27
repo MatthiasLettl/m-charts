@@ -32,6 +32,8 @@ const EARLIER_BYTES = 2 ** 27;
 /** Counts that take longer than two frames get a first picture from a sample of this many rows for all pairs together. */
 const DRAFT_COUNT_MS = 32;
 const DRAFT_ROWS = 2 ** 22;
+/** Painting takes several times as long as counting. */
+const COLORED_DRAFT_ROWS = 2 ** 20;
 const MIN_DRAFT_ROWS = 2 ** 18;
 /** Share of the visible range around it that a new motion table should still have. */
 const MOTION_MARGIN = 0.1;
@@ -432,7 +434,7 @@ export class ParallelLineField<T extends LineTable, I> {
     const pairs = this.axes.length - 1;
     // Rows that a filter hides are quick to skip.
     const total = lineRowTotal(layer);
-    const rows = Math.max(MIN_DRAFT_ROWS, DRAFT_ROWS / pairs) * Math.min(4, total / layer.count);
+    const rows = Math.max(MIN_DRAFT_ROWS, (layer.styled ? COLORED_DRAFT_ROWS : DRAFT_ROWS) / pairs) * Math.min(4, total / layer.count);
     return rows * 4 <= total ? rows / total : null;
   }
 
