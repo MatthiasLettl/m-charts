@@ -323,7 +323,8 @@ const MEASURE_STEP_ROWS = 2 ** 22;
 
 /** The smallest and largest finite value of a column, with pauses. */
 export function* measureColumnInSteps(values: ArrayLike<number>): RowWork<{ readonly max: number; readonly min: number } | undefined> {
-  const runner = isNumberArray(values) ? createRowRunner({ arg: { op: 'all' }, op: 'measure', values }) : null;
+  const runner = values.length >= MIN_KERNEL_ROWS && isNumberArray(values)
+    ? createRowRunner({ arg: { op: 'all' }, op: 'measure', values }) : null;
   const read = createBlockReader(values);
   const [block, found] = [new Float64Array(BLOCK_ROWS), new Float64Array(2)];
   let [max, min] = [-Infinity, Infinity];
@@ -406,6 +407,7 @@ export function createShapeTest(x: ShapeColumn, y: ShapeColumn, polygon?: ShapeP
 }
 
 function createShapeKernel(x: ShapeColumn, y: ShapeColumn, polygon: ShapePolygon | undefined): RowKernel | undefined {
+  if (x.read.values !== undefined && x.read.values.length < MIN_KERNEL_ROWS) return undefined;
   const inX = createRangeKernel(x.read, x);
   const inY = createRangeKernel(y.read, y);
   if (inX === undefined || inY === undefined) return undefined;
