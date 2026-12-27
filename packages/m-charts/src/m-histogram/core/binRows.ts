@@ -275,6 +275,14 @@ export class BinRows {
     return counting;
   }
 
+  /** The same counts as from `count`, but at once and without colors, as many of these take much longer. */
+  countHeights(request: BinRequest): Uint32Array {
+    const { colors } = request;
+    const plain = isMany(colors) ? { ...request, colors: null } : request;
+    const rows = runNow(this.prepare(plain));
+    return sumClasses(runNow(this.findBins(plain, rows)), rows.colors, this.grid.binCount);
+  }
+
   /** The whole bars of a view with many colors. Null when the bars at its edges take no longer. */
   private planShared({ colors, mask }: BinRequest): (() => RowWork<unknown>) | null {
     if (!isMany(colors) || this.findStacks(colors, mask) !== null) return null;

@@ -132,6 +132,8 @@ export interface PendingCounts {
   readonly estimate: HistogramAggregationSet;
   readonly isDone: boolean;
   readonly durationMs: number;
+  /** The aggregation with the height of each bar, but without its colors. Counts what is missing for it at once. */
+  getHeights(): HistogramAggregationSet;
   /** False as soon as `isCurrent` says that nobody needs the counts any more. */
   wait(isCurrent: () => boolean): Promise<boolean>;
 }
@@ -276,9 +278,21 @@ function createPendingCounts(
     mode: 'histogram', pointCount: aggregation.pointCount, subplots,
   };
   estimates.add(estimate);
+  const getHeights = once((): HistogramAggregationSet => ({
+    metrics: estimate.metrics, mode: 'histogram', pointCount: aggregation.pointCount,
+    subplots: aggregation.subplots.map((subplot) => {
+      const { counting, filter, plan } = missing.find((result) => result.subplot.subplotId === subplot.subplotId) ?? {};
+      if (!counting || counting.isDone) return subplot;
+      const counts = Array.from(plan!.bins.countHeights(filter!));
+      return copyHistogramSubplot(subplot, {
+        bins: counts.map((totalCount, bin) => createStackedBin({ descriptor: plan!.describe(bin), selectedCount: 0, totalCount }, undefined)),
+      });
+    }),
+  }));
   return {
     get durationMs() { return Math.max(...missing.map(({ counting }) => counting.durationMs)); },
     estimate,
+    getHeights,
     get isDone() { return missing.every(({ counting }) => counting.isDone); },
     wait: async (isCurrent) => (await Promise.all(missing.map(({ counting }) => counting.wait(isCurrent)))).every(Boolean),
   };

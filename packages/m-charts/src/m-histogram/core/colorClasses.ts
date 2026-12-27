@@ -3,7 +3,7 @@ import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
 import { findStart, roundUp } from '../../plot-engine/core/numberSteps.js';
 import { getOnlyColumn, paintAll, replaceColumns } from '../../plot-engine/core/paintedColumns.js';
 import type { CellPaint, KernelNumbers, RowPaint, RowPainting } from '../../plot-engine/core/rowKernels.js';
-import { createRowPainter, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, encodeRows, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 
 /**
  * The colors of a chart. Rules only have a few of them: one for a rule, for a
@@ -50,9 +50,15 @@ export interface EncodedColors extends RowColors {
 /** Whether the colors have no classes. */
 export const isMany = (colors: ManyColors | RowColors | null): colors is ManyColors => colors !== null && 'painting' in colors;
 
-/** Classes for a color of each row, or null for too many colors. Only looks at the rows after those that are `known`. */
+/** Rows that kernels look at before the next color can get a class. */
+const ROWS_PER_ENCODING = KERNEL_ROWS * 128;
+
+/**
+ * Classes for a color of each row, or null for too many colors. Only looks at the rows after those that are `known`.
+ * `painting` has the same colors as `readColors`, for all processor cores.
+ */
 export function encodeColors(
-  rowCount: number, readColors: (start: number, target: Uint32Array) => void, known?: EncodedColors,
+  rowCount: number, readColors: (start: number, target: Uint32Array) => void, known?: EncodedColors, painting: RowPainting | null = null,
 ): EncodedColors | null {
   const codes = known?.codes ?? new GrowingColumn(new Uint8Array(0), rowCount, { isExpected: true });
   // Kernels start at a multiple of 32.
@@ -76,22 +82,39 @@ export function encodeColors(
   known?.palette.forEach(addColor);
   let lastColor = -1;
   let lastCode = 0;
-  for (let start = firstRow; start < rowCount; start += block.length) {
-    const colors = block.subarray(0, Math.min(block.length, rowCount - start));
-    readColors(start, colors);
-    for (let index = 0; index < colors.length; index += 1) {
-      const color = colors[index]!;
-      if (color !== lastColor) {
-        const slot = findSlot(color);
-        lastColor = color;
-        lastCode = slots[slot]! - 1;
-        if (lastCode < 0) {
-          if (count === MAX_ENCODED_COLORS) return null;
-          lastCode = count;
-          addColor(color);
+  /** False for too many colors. */
+  const encodeInLoop = (from: number, to: number): boolean => {
+    for (let start = from; start < to; start += block.length) {
+      const colors = block.subarray(0, Math.min(block.length, to - start));
+      readColors(start, colors);
+      for (let index = 0; index < colors.length; index += 1) {
+        const color = colors[index]!;
+        if (color !== lastColor) {
+          const slot = findSlot(color);
+          lastColor = color;
+          lastCode = slots[slot]! - 1;
+          if (lastCode < 0) {
+            if (count === MAX_ENCODED_COLORS) return false;
+            lastCode = count;
+            addColor(color);
+          }
         }
+        found[start + index] = lastCode;
       }
-      found[start + index] = lastCode;
+    }
+    return true;
+  };
+  for (let row = firstRow; row < rowCount;) {
+    // A loop looks at the first rows and at those with a new color, so that the classes are in the order of their first rows.
+    const end = painting === null ? rowCount : Math.min(rowCount, row + KERNEL_ROWS);
+    if (!encodeInLoop(row, end)) return null;
+    row = end;
+    for (let isKnown = true; isKnown && row < rowCount;) {
+      const to = Math.min(rowCount, row + ROWS_PER_ENCODING);
+      const next = encodeRows(painting!, palette.subarray(0, count), row, to, found);
+      if (next === null) painting = null;
+      isKnown = next === to;
+      row = next ?? row;
     }
   }
   const classes = count > 1 ? classifyCodes(found, count) : null;
