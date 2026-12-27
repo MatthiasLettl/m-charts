@@ -14,6 +14,8 @@ export interface CellSource {
   /** The key of each code, when the numbers are not the keys themselves. */
   readonly keys?: readonly (Key | null)[];
   readonly values: KernelNumbers;
+  /** The first number after those with the same key, when several can have it. The key is the smallest of them. */
+  getEnd?(key: number): number;
 }
 
 /** Splits a column into cells that follow each other in its order. */
@@ -38,8 +40,9 @@ const MAX_PARTS = 64;
 const MAX_LOOKS = 4;
 
 /** `known` are some keys of the column. One that is there twice gets a cell of its own. Null for more than `limit` cells. */
-export function createSortedCells({ isDescending, keys: codeKeys, values }: CellSource, known: readonly (Key | null)[], limit: number): SortedCells | null {
+export function createSortedCells({ getEnd, isDescending, keys: codeKeys, values }: CellSource, known: readonly (Key | null)[], limit: number): SortedCells | null {
   const getNextValue = (value: number) => roundUp(values, getNext(value));
+  const getNextKey = getEnd ?? getNextValue;
   let starts: number[];
   /** The key of each number that the kernel gives, and what sorts it. Number zero is for all values outside of the cells. */
   const cells: { readonly key: Key | null | undefined; readonly rank: number | null; readonly to?: number }[] = [{ key: null, rank: null }];
@@ -55,9 +58,9 @@ export function createSortedCells({ isDescending, keys: codeKeys, values }: Cell
     for (let at = 0; at < numbers.length; at += step) {
       const value = numbers[at]!;
       if (value > starts.at(-1)!) starts.push(value);
-      if (value === numbers[at - step] && getNextValue(value) > starts.at(-1)!) starts.push(getNextValue(value));
+      if (value === numbers[at - step] && getNextKey(value) > starts.at(-1)!) starts.push(getNextKey(value));
     }
-    cells.push(...starts.map((rank, at) => ({ key: getNextValue(rank) === starts[at + 1] ? rank : undefined, rank, to: starts[at + 1] })));
+    cells.push(...starts.map((rank, at) => ({ key: getNextKey(rank) === starts[at + 1] ? rank : undefined, rank, to: starts[at + 1] })));
     for (const rank of INFINITE) cells.push({ key: rank, rank });
   }
   starts.push(Infinity);

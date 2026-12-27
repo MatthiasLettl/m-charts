@@ -1,9 +1,13 @@
 import { countRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { createNumberCounter, createRowRunner, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { findStart, getNext, roundUp } from '../../plot-engine/core/numberSteps.js';
 import type { NumberCounting } from '../../plot-engine/core/rowKernelProgram.js';
 import { createSharedArray, hasThreads, MIN_THREAD_ROWS, toShared } from '../../plot-engine/core/rowKernelThreads.js';
+import type { NumberScaling } from '../../plot-engine/core/sortThreads.js';
 import { createColumnSource, type TableColumnSource } from './columns.js';
-import { createListedOrder, createMaskedOrder, createPlainOrder, hasRow, markRange, MAX_FLIPS, type TableRowOrder } from './rows.js';
+import {
+  createListedOrder, createMaskedOrder, createPlainOrder, hasRow, intersectMasks, markRange, MAX_FLIPS, resizeRowMask, type TableRowOrder,
+} from './rows.js';
 import { getOrderedNumbers, rankCodes, sortRows, sortSomeRows, type TableSortKey } from './sort.js';
 import {
   createCellCounter, createCellGrid, createSortedCells, lookAtRows, MAX_CELLS, splitCells, type CellGrid, type CellSource, type Key, type SortedCells,
@@ -74,12 +78,17 @@ const MAX_CODES = 4096;
 export interface SearchedOrder extends TableRowOrder {
   /**
    * How many marked rows are before each of these positions, which ascend. It takes a few looks at the columns, and no
-   * list of the rows. Null for columns that need the list.
+   * list of the rows. For columns that need one, the result is null, or takes a list for one part of the rows after the
+   * other when there is no room for all of them.
    */
-  countMarked(positions: readonly number[], marks: RowMask): RowWork<Float64Array | null>;
+  countMarked(positions: readonly number[], marks: RowMask, canList?: boolean): RowWork<Float64Array | null>;
+  /** How many of its rows are marked. */
+  countRows(marks: RowMask): number;
   getNearRow(position: number): number;
   /** How long all searches for single rows took so far. */
   getSearchMs(): number;
+  /** The marked ones of its rows, in the same order. */
+  within(marks: RowMask): SearchedOrder;
   /** The same order for who knows the list of all rows by now. Its keys tell where a row is and which rows a range has. */
   withRows(rows: Uint32Array): TableRowOrder;
 }
@@ -129,12 +138,46 @@ function createSearchColumn({ isDescending, source }: TableSortKey, locale: stri
       select: (from, to) => ({ max: (isReversed ? from : to) as bigint, min: (isReversed ? to : from) as bigint, op: 'epochs', values: own }),
     };
   }
+  if (numbers.rounding) {
+    const groups = own instanceof Float32Array || own instanceof Float64Array ? createValueGroups(own, numbers.rounding) : null;
+    return groups && {
+      cells: { getEnd: groups.getEnd, isDescending: isReversed, values: own },
+      first: isReversed ? Infinity : -Infinity, gather, isDescending, last: isReversed ? -Infinity : Infinity, source,
+      readKey: (row) => Number.isNaN(own[row]) ? null : groups.getStart(own[row]!),
+      select: (from, to) => {
+        const [min, max] = (isReversed ? [to, from] : [from, to]) as [number, number];
+        return { max: Math.abs(max) === Infinity ? max : -getNext(-groups.getEnd(max)), min, op: 'range', values: own };
+      },
+    };
+  }
   return {
     cells: { isDescending: isReversed, values: own },
     ...(isCountable(own) && { counted: { keys: Array.from({ length: 256 ** own.BYTES_PER_ELEMENT }, (_, code) => code + getSmallest(own)), values: own } }),
     first: isReversed ? Infinity : -Infinity, gather, isDescending, last: isReversed ? -Infinity : Infinity, source,
     readKey: (row) => Number.isNaN(own[row]) ? null : own[row]!,
     select: (from, to) => ({ max: (isReversed ? from : to) as number, min: (isReversed ? to : from) as number, op: 'range', values: own }),
+  };
+}
+
+/** Finds the neighbouring numbers that a scale and an offset round to the same value. Null when they turn a number into an infinite one. */
+function createValueGroups(values: Float32Array | Float64Array, { offset, scale }: NumberScaling) {
+  const size = Math.abs(scale);
+  const calculate = (value: number) => value * size + (scale < 0 ? -offset : offset);
+  const max = values instanceof Float32Array ? 2 ** 128 : Number.MAX_VALUE;
+  if (!Number.isFinite(max * size + Math.abs(offset))) return null;
+  const find = (value: number, isBefore: (other: number) => boolean) => roundUp(values, findStart(value, Math.abs(offset) / size, isBefore));
+  return {
+    /** The first number with a larger value. */
+    getEnd(value: number): number {
+      const own = calculate(value);
+      const next = roundUp(values, getNext(value));
+      return calculate(next) > own ? next : find(value, (other) => calculate(other) <= own);
+    },
+    /** The first number with the same value. */
+    getStart(value: number): number {
+      const own = calculate(value);
+      return Math.abs(value) === Infinity || calculate(-roundUp(values, getNext(-value))) < own ? value : find(value, (other) => calculate(other) < own);
+    },
   };
 }
 
@@ -186,6 +229,9 @@ interface FoundCell {
 
 /** Parts of the rows to look for positions among rows with equal keys. */
 const ROW_PARTS = 512;
+
+/** Parts of the rows that are listed one after the other when there is no room for all of them. */
+const MIN_PARTS = 8;
 
 /** Sets of rows that a search remembers. Each has a mark for every row. */
 const MAX_KNOWN_SETS = 4;
@@ -289,7 +335,53 @@ class RowSearch implements SearchedOrder {
     };
   }
 
-  *countMarked(positions: readonly number[], marks: RowMask): RowWork<Float64Array | null> {
+  within(marks: RowMask): SearchedOrder {
+    const mask = intersectMasks(resizeRowMask(marks, this.#rowCount), this.#all.mask);
+    return new RowSearch(this.#columns, mask, this.#rowCount, this.#locale, this.#limits);
+  }
+
+  countRows(marks: RowMask): number {
+    return createRowRunner({ args: [toKernel(this.#all), { mask: marks, op: 'mask' }], op: 'and' })!.run(0, this.#rowCount).markedCount;
+  }
+
+  *countMarked(positions: readonly number[], marks: RowMask, canList = true): RowWork<Float64Array | null> {
+    return (yield* this.#countInCells(positions, marks)) ?? (canList ? null : yield* this.#countInParts(positions, marks));
+  }
+
+  *#countInParts(positions: readonly number[], marks: RowMask): RowWork<Float64Array | null> {
+    const counts = new Float64Array(positions.length);
+    const sample = this.#sample(this.#all, 0);
+    // They are only about as long as each other, and all of them can be few rows for a device with little memory.
+    const partCount = Math.max(MIN_PARTS, Math.ceil(this.count / this.#limits.listed * 2));
+    const getStart = (part: number) => part === 0 || part === partCount ? undefined : sample[Math.floor(part / partCount * sample.length)]!;
+    let [at, before, markedBefore] = [0, 0, 0];
+    for (let part = 0; part < partCount; part += 1) {
+      const [head, tail] = [getStart(part), getStart(part + 1)];
+      if (head !== undefined && head === tail) continue;
+      const mask = this.#markBetween(head, tail, this.#rowCount);
+      if (mask === null) return null;
+      // The next part starts with this one.
+      if (tail !== undefined) mask[tail >>> 5]! &= ~(1 << (tail & 31));
+      yield;
+      const [count, markedCount] = [countRowMask(mask), countRowMask(intersectMasks(mask, marks)!)];
+      let list: Uint32Array | undefined;
+      for (let [last, own] = [0, 0]; at < positions.length && positions[at]! <= before + count; at += 1) {
+        const rest = positions[at]! - before;
+        if (markedCount === 0 || markedCount === count) own = markedCount === 0 ? 0 : rest;
+        else {
+          list ??= yield* this.#sortInSteps(yield* listInSteps({ before, count, mask }, this.#rowCount), 0);
+          for (; last < rest; last += 1) if (hasRow(marks, list[last]!)) own += 1;
+          yield;
+        }
+        counts[at] = markedBefore + own;
+      }
+      before += count;
+      markedBefore += markedCount;
+    }
+    return counts;
+  }
+
+  *#countInCells(positions: readonly number[], marks: RowMask): RowWork<Float64Array | null> {
     const mask = shareMask(marks);
     const all = toKernel(this.#all);
     const marked: RowKernel = { args: [all, { mask, op: 'mask' }], op: 'and' };

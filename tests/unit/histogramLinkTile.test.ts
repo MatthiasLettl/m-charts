@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 
+import { getLinkAdapter } from '../../packages/m-charts/src/client-data-view/core/linkAdapter.js';
 import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
 import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/aggregation.js';
 import {
   createBinSearch, createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile,
 } from '../../packages/m-charts/src/m-histogram/core/linkTile.js';
+import { registerHistogramColors } from '../../packages/m-charts/src/m-histogram/core/histogramRows.js';
+import { registerHistogramLink, registerHistogramLinkAccess } from '../../packages/m-charts/src/m-histogram/engine/linkAdapter.js';
 import { runNow, type RowWork } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.js';
 import type {
@@ -192,4 +195,15 @@ console.log('histogram link tile tests passed');
       assert.deepEqual(findKinds(later, from), createRowMask(added.filter((row) => kind[row] !== 1).map((row) => row - from), last - from));
     }
   }
+}
+
+// A chart that is asked whether its preview still fits does not write the colors of all rows into an array.
+{
+  const painted: HistogramColumns = { ...columns, get color(): Uint32Array { throw new Error('All colors were written.'); } };
+  registerHistogramColors(painted, { classes: null, palette: Uint32Array.of(0xff0000ff) });
+  const aggregation = buildHistogramAggregation(columns, { plotSpec });
+  const plot = { commands: { getStateSnapshot: () => ({ aggregation }) }, on() {} } as unknown as Parameters<typeof registerHistogramLink>[0];
+  registerHistogramLinkAccess(plot, { getParameters: () => parameters, getSelectedRows: () => ({}) } as unknown as Parameters<typeof registerHistogramLinkAccess>[1]);
+  registerHistogramLink(plot, { getColumns: () => painted, setHighlight() {}, view: {} as Parameters<typeof registerHistogramLink>[1]['view'] });
+  assert.match(getLinkAdapter(plot)!.tiles!.getLayoutKey(), /^\[/);
 }
