@@ -3,7 +3,7 @@ import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.j
 import { WebglRecords, WebglStrips } from '../../plot-engine/core/webglRecords.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 import { LINE_POINT_BYTES, LINE_POINT_WORDS, type LinePoints } from './linePoints.js';
-import { isWorthKeeping, LineRenderer, MAX_PENDING_FRAMES, type LineDrawMetrics, type LineRendererOptions } from './lineRenderer.js';
+import { isWorthKeeping, LineRenderer, type LineDrawMetrics, type LineRendererOptions } from './lineRenderer.js';
 import type { LineDraw, LineFrame } from './lineScene.js';
 import {
   AREA_FRAGMENT_SHADER, AREA_VERTEX_SHADER, LINE_END_STEPS, LINE_FRAGMENT_SHADER, LINE_VERTEX_SHADER, MARK_END_STEPS,
@@ -125,13 +125,13 @@ export class LineWebglRenderer extends LineRenderer {
     };
   }
 
-  protected override isGpuBehind(): boolean {
+  protected countPendingFrames(): number {
     const { gl } = this;
     if (gl.isContextLost()) this.pendingFrames = [];
     while (this.pendingFrames.length > 0 && gl.getSyncParameter(this.pendingFrames[0]!, gl.SYNC_STATUS) === gl.SIGNALED) {
       gl.deleteSync(this.pendingFrames.shift()!);
     }
-    return this.pendingFrames.length >= MAX_PENDING_FRAMES;
+    return this.pendingFrames.length;
   }
 
   protected release(): void {

@@ -1,6 +1,6 @@
 import { getLineEndSteps } from '../../m-line/core/webglRenderer.js';
 import { LINE_POINT_BYTES, type LinePoints } from '../../m-line/core/linePoints.js';
-import { isWorthKeeping, LineRenderer, MAX_PENDING_FRAMES, type LineDrawMetrics } from '../../m-line/core/lineRenderer.js';
+import { isWorthKeeping, LineRenderer, type LineDrawMetrics } from '../../m-line/core/lineRenderer.js';
 import type { LineDraw, LineFrame } from '../../m-line/core/lineScene.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
@@ -143,8 +143,8 @@ export class LineWebgpuRenderer extends LineRenderer {
     };
   }
 
-  protected override isGpuBehind(): boolean {
-    return (this.gpu?.pendingFrames ?? 0) >= MAX_PENDING_FRAMES;
+  protected countPendingFrames(): number {
+    return this.gpu?.pendingFrames ?? 0;
   }
 
   protected release(): void {

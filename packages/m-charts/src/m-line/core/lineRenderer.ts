@@ -19,11 +19,13 @@ const RESTING_BUDGET_MS = 14;
 /** A GPU that takes longer for a frame of a gesture gets fewer of the lines behind the others. */
 const SLOW_FRAME_MS = 24;
 const MIN_DRAW_SHARE = 0.05;
+/** How often to ask whether the GPU is done with a frame of a gesture. */
+const GPU_CHECK_MS = 4;
 /** Without anything to show, more lines at once are better than more frames. */
 const FIRST_BUDGET_MS = 30;
 
-/** @internal Frames that the GPU may still have to draw when the next one starts. */
-export const MAX_PENDING_FRAMES = 2;
+/** Frames that the GPU may still have to draw when the next one starts. */
+const MAX_PENDING_FRAMES = 2;
 
 export interface LineRendererOptions extends LineLooks,
   Pick<XyControllerOptions, 'focusedPlotId' | 'hoverSourceIndex' | 'navigatorCssPx' | 'onMetrics' | 'onViewportRender' | 'selectedSourceIndices'> {
@@ -75,17 +77,26 @@ export abstract class LineRenderer implements XyRendererLike {
   private finishedAt = 0;
   private drawnAt = 0;
   private gestureTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Since when the GPU is done with the frame before, and when it last was not done yet. */
+  private gpuFreeAt = 0;
+  private gpuBusyAt = 0;
   private gpuMs: number | undefined;
+  private gpuCheck: ReturnType<typeof setTimeout> | undefined;
+  private hasGpuTimer = false;
   private hasSize = false;
   private heightPx = 0;
   private isGesture = false;
   private lastFrame: DrawnFrame | null = null;
   private lastFrameAt = 0;
+  /** When frames last got fewer lines. */
+  private sharedAt = 0;
   /** Shortest time between two frames, which is the one of the display. */
   private frameMs = 1000 / 60;
   private prepareMs = 0;
   /** Something has changed since the last frame. */
   private needsDraw = false;
+  /** When the frames were drawn that the GPU may not have finished. */
+  private readonly pendingSince: number[] = [];
   private onMetrics: LineRendererOptions['onMetrics'];
   private onViewportRender: LineRendererOptions['onViewportRender'];
   protected readonly scene: LineScene;
@@ -106,9 +117,12 @@ export abstract class LineRenderer implements XyRendererLike {
   /** Draws and returns null when the renderer is not ready. `hasSameLines` tells that only the hover has changed. */
   protected abstract drawFrame(frame: LineFrame, hasSameLines: boolean): LineDrawMetrics | null;
   protected abstract release(): void;
-  /** Whether the GPU still has frames to draw. Another one would only show up later. */
-  protected isGpuBehind(): boolean {
-    return false;
+  /** Frames that the GPU has not finished. */
+  protected abstract countPendingFrames(): number;
+  /** Whether another frame would only show up later. */
+  private isGpuBehind(): boolean {
+    this.watchGpu();
+    return this.pendingSince.length >= MAX_PENDING_FRAMES;
   }
 
   update(options: Partial<LineRendererOptions> | Partial<XyControllerOptions>): void {
@@ -208,6 +222,7 @@ export abstract class LineRenderer implements XyRendererLike {
     this.isDisposed = true;
     if (this.animationFrame !== 0) cancelAnimationFrame(this.animationFrame);
     clearTimeout(this.gestureTimer);
+    clearTimeout(this.gpuCheck);
     clearTimeout(this.streamTimer);
     this.scene.dispose();
     this.release();
@@ -236,8 +251,9 @@ export abstract class LineRenderer implements XyRendererLike {
       const isGpuBehind = this.isGpuBehind();
       this.setDrawShare(frameAt, isGpuBehind);
       if (this.needsDraw || this.scene.isCoarse) {
-        // Another frame would only show up later, but it can be prepared. A better picture may take as long as the last one.
-        if (isGpuBehind || (!this.needsDraw && startedAt - this.finishedAt < this.drawMs)) {
+        // Another frame would only show up later, but it can be prepared. A better picture may take as long as the last one,
+        // and waits until the GPU is done with that.
+        if (isGpuBehind || (!this.needsDraw && (this.pendingSince.length > 0 || startedAt - this.finishedAt < this.drawMs))) {
           this.scene.getFrame(deadline, this.isGesture);
           this.needsDraw ||= isGpuBehind || !this.scene.isCoarse;
         } else {
@@ -251,18 +267,33 @@ export abstract class LineRenderer implements XyRendererLike {
     });
   }
 
+  /** Finds how long the GPU takes for the frames of a gesture. Not every browser knows it, but all of them whether it is done. */
+  private watchGpu(): void {
+    const now = performance.now();
+    const pendingCount = this.countPendingFrames();
+    while (this.pendingSince.length > pendingCount) {
+      const startedAt = Math.max(this.gpuFreeAt, this.pendingSince.shift()!);
+      // It was surely busy until the check before, also when the page had no time for this one.
+      if (!this.hasGpuTimer && startedAt > this.sharedAt) this.gpuMs = Math.max(this.gpuMs ?? 0, this.gpuBusyAt - startedAt);
+      this.gpuFreeAt = now;
+    }
+    if (pendingCount === 0) return;
+    this.gpuBusyAt = now;
+    clearTimeout(this.gpuCheck);
+    if (this.isGesture && !this.hasGpuTimer) this.gpuCheck = setTimeout(() => { this.watchGpu(); }, GPU_CHECK_MS);
+  }
+
   /** Drops lines quickly and brings them back slowly. */
   private setDrawShare(frameAt: number, isGpuBehind: boolean): void {
     const frameMs = frameAt - this.drawnAt;
-    const { gpuMs } = this;
+    const { drawShare, gpuMs = 0 } = this;
     this.gpuMs = undefined;
     if (!this.isGesture) this.drawShare = 1;
-    // Not every browser knows the time of the GPU.
-    else if (gpuMs !== undefined && gpuMs > SLOW_FRAME_MS) {
-      this.drawShare = Math.max(MIN_DRAW_SHARE, this.drawShare * Math.max(0.3, SLOW_FRAME_MS * 0.75 / gpuMs));
-    }
-    else if (isGpuBehind && frameMs > SLOW_FRAME_MS) this.drawShare = Math.max(MIN_DRAW_SHARE, this.drawShare * 0.8);
-    else if (!isGpuBehind && frameMs < SLOW_FRAME_MS * 0.75) this.drawShare = Math.min(1, this.drawShare * 1.02);
+    else if (gpuMs > SLOW_FRAME_MS) this.drawShare = Math.max(MIN_DRAW_SHARE, drawShare * Math.max(0.3, SLOW_FRAME_MS * 0.75 / gpuMs));
+    else if (isGpuBehind && frameMs > SLOW_FRAME_MS) this.drawShare = Math.max(MIN_DRAW_SHARE, drawShare * 0.8);
+    else if (!isGpuBehind && frameMs < SLOW_FRAME_MS * 0.75) this.drawShare = Math.min(1, drawShare * 1.02);
+    // Frames from before still take as long as they did.
+    if (this.drawShare < drawShare) this.sharedAt = performance.now();
     this.scene.setDrawShare(this.drawShare);
   }
 
@@ -281,7 +312,12 @@ export abstract class LineRenderer implements XyRendererLike {
     const metrics = this.drawFrame(frame, lastFrame?.draws === frame.draws && lastFrame.background === background && lastFrame.size === size &&
       versions.every((version, index) => version === lastFrame.versions[index]));
     if (metrics === null) return;
-    this.gpuMs = metrics.gpuDurationMs;
+    if (metrics.gpuDurationMs !== undefined) {
+      this.gpuMs = metrics.gpuDurationMs;
+      this.hasGpuTimer = true;
+    }
+    this.pendingSince.push(performance.now());
+    if (this.isGesture) this.watchGpu();
     this.lastFrame = { ...frame, background, size, versions };
     this.needsDraw = false;
     this.finishedAt = performance.now();
