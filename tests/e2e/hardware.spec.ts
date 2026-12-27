@@ -15,7 +15,7 @@ for (const [mode, corners] of [['points', 1], ['bubble', 6]] as const) {
     test.skip(hardware, 'Graphics cards draw this many rows in one go.');
     const result = await page.evaluate(async ({ images, mode }) => (await import(images)).dragBeforeFirstPicture(mode, 400_000), { images, mode });
     expect(result.colorCount).toBeGreaterThan(2);
-    expect(result.mostRows).toBeLessThanOrEqual(120_000 * corners);
+    expect(result.mostRows).toBeLessThanOrEqual(125_000 * corners);
     expect(result.share).toBeLessThan(0.001);
   });
 }

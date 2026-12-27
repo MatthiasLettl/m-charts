@@ -12,8 +12,6 @@ const PART_MS = 12;
 const MAX_PARTS_IN_WORK = 2;
 const MAX_ROWS_PER_PART = 64_000_000;
 const MIN_ROWS_PER_PART = 62_500;
-/** Without a graphics card. */
-const MIN_SOFTWARE_ROWS_PER_PART = 30_000;
 const START_ROWS_PER_PART = 250_000;
 
 const VERTEX_SHADER = `#version 300 es
@@ -112,7 +110,6 @@ function expandRange(range: FastScatterRange, share: number): FastScatterRange {
  */
 export class ScatterInteractionImages {
   rowsPerPart: number;
-  private readonly minRowsPerPart: number;
   private back: Image | null = null;
   private build: Build | null = null;
   private front: Image | null = null;
@@ -125,8 +122,7 @@ export class ScatterInteractionImages {
   private readonly vertexArray: WebGLVertexArrayObject;
 
   constructor(private readonly gl: WebGL2RenderingContext, isSoftware = false) {
-    this.minRowsPerPart = isSoftware ? MIN_SOFTWARE_ROWS_PER_PART : MIN_ROWS_PER_PART;
-    this.rowsPerPart = isSoftware ? MIN_SOFTWARE_ROWS_PER_PART : START_ROWS_PER_PART;
+    this.rowsPerPart = isSoftware ? MIN_ROWS_PER_PART : START_ROWS_PER_PART;
     this.program = createProgram(gl, VERTEX_SHADER, FRAGMENT_SHADER).program;
     const uniform = (name: string) => gl.getUniformLocation(this.program, `u_${name}`);
     this.uniforms = {
@@ -286,7 +282,7 @@ export class ScatterInteractionImages {
     this.idleAt = performance.now();
     const fitting = rows * PART_MS / Math.max(0.5, this.idleAt - startedAt);
     this.rowsPerPart = Math.round(Math.min(
-      MAX_ROWS_PER_PART, this.rowsPerPart * 4, Math.max(this.minRowsPerPart, (this.rowsPerPart + fitting) / 2),
+      MAX_ROWS_PER_PART, this.rowsPerPart * 4, Math.max(MIN_ROWS_PER_PART, (this.rowsPerPart + fitting) / 2),
     ));
   }
 
