@@ -42,6 +42,7 @@ interface Case {
   readonly hasFilter?: boolean;
   readonly hasSeries?: boolean;
   readonly layer: MapLayerSpec;
+  readonly selectedRows?: readonly number[];
   readonly start?: number;
 }
 
@@ -51,6 +52,9 @@ const globe: MapCameraState = { projection: 'globe', viewport: { center: { x: 10
 const track = { type: 'line', yKey: 'lat' } as const;
 const cases: Record<string, Case> = {
   'colors by row': { hasColors: true, layer: track },
+  'directions with selected rows': {
+    hasSeries: false, layer: { angleKey: 'angle', length: 400, type: 'ray', yKey: 'lat' }, selectedRows: Array.from({ length: 30_000 }, (_, index) => index * 3),
+  },
   directions: { hasSeries: false, layer: { angleKey: 'angle', length: 400, type: 'ray', yKey: 'lat' } },
   'directions on a globe': { camera: globe, hasSeries: false, layer: { angleKey: 'angle', length: 90_000, type: 'ray', yKey: 'lat' } },
   'one track': { hasSeries: false, layer: { ...track, opacity: 0.4 } },
@@ -61,7 +65,9 @@ const cases: Record<string, Case> = {
   'tracks of a filter': { hasFilter: true, layer: track },
   'tracks on a globe': { camera: globe, layer: track },
   'tracks over gaps': { hasFilter: true, layer: { ...track, connectGaps: true, dash: 'dotted' } },
+  'tracks with a few selected rows': { layer: track, selectedRows: [5, 6, 7, 80_000, 99_999] },
   'tracks with heights': { camera: { ...near, viewport: { ...near.viewport, pitch: 50 } }, layer: { ...track, altitudeKey: 'altitude' } },
+  'tracks with many selected rows': { camera: close, layer: track, selectedRows: Array.from({ length: 50_000 }, (_, index) => index * 2) },
 };
 
 let columnsBefore: MapColumns | null = null;
@@ -82,7 +88,7 @@ function getColumns(count: number, { hasColors, hasFilter, hasSeries = true }: C
 
 function createScene(count: number, own: Case): MapScene {
   columnsBefore = null;
-  const scene = new MapScene({ columns: getColumns(count, own), spec: resolveMapSpec({ layers: [own.layer] }) }, own.camera ?? near);
+  const scene = new MapScene({ columns: getColumns(count, own), hoverSourceIndex: 4000, ...(own.selectedRows && { selectedRows: own.selectedRows }), spec: resolveMapSpec({ layers: [own.layer] }) }, own.camera ?? near);
   scene.resize(900, 600, 1);
   // How many strokes a frame has room for depends on the computer.
   Reflect.set(scene, 'getStrokeRoom', () => ({ front: 100_000, most: 250_000 }));
@@ -124,8 +130,8 @@ for (const [name, own] of Object.entries(cases)) {
   for (let batch = 0; count < ROWS; batch += 1) {
     count = Math.min(ROWS, count + [700, 9000, 30_001, 50, 40_000][batch % 5]!);
     live.append(getColumns(count, own));
-    const parts = readFrame(live);
-    mostParts = Math.max(mostParts, parts.length);
+    readFrame(live);
+    mostParts = Math.max(mostParts, live.getLayers()[0]!.strokes.size);
     // Not everything at once, so that rows arrive while others are still sorted.
     const tick = () => (clock += 0.02);
     performance.now = tick;
@@ -158,7 +164,7 @@ for (const name of ['directions', 'tracks', 'tracks over gaps']) {
   const own = cases[name]!;
   const scene = createScene(200_000, own);
   scene.finishOrders();
-  const read = () => scene.getFrame(false).parts as readonly MapStrokePart[];
+  const read = () => (scene.getFrame(false).parts as readonly MapStrokePart[]).filter(({ haloColor, points }) => haloColor === null && points.length > 100);
   const [base] = read();
   const { version } = base!.points;
   for (let count = 201_000; count <= 230_000; count += 1000) {
