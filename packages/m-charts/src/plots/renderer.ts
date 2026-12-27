@@ -102,6 +102,30 @@ async function prepareColumns(source: object | undefined): Promise<void> {
   if (columns.some(({ length }) => length >= MIN_ROWS_TO_WAIT)) await isPrepared;
 }
 
+// These functions stay as long as their plot. Inside of an async function, Safari and Firefox would also keep what that one got, here the first columns.
+
+function describeWebgpu<T extends Plot & Ready>(plot: T) {
+  return Object.assign(plot, {
+    renderer: 'webgpu' as const,
+    getDiagnostics: () => {
+      const { aggregationBackend, gpu, software } = plot.getWebgpuDiagnostics();
+      return { renderer: 'webgpu' as const, aggregationBackend, gpu, software };
+    },
+  });
+}
+
+function describeWebgl2<T extends Plot>(plot: T, fallback: { fallbackReason?: string }) {
+  const ready = Promise.resolve();
+  return Object.assign(plot, {
+    renderer: 'webgl2' as const, interactive: ready, ready,
+    ...fallback,
+    getDiagnostics: () => ({
+      renderer: 'webgl2' as const, aggregationBackend: plot.getAggregationDiagnostics?.()?.backend,
+      ...plot.getGpuInfo?.(), ...fallback,
+    }),
+  });
+}
+
 /** Decide once, before the caller can attach bindings or append a second batch. */
 export async function mountPlot<T extends Plot>(
   { renderer = 'auto', signal }: RendererOptions, columns: object | undefined,
@@ -131,14 +155,7 @@ export async function mountPlot<T extends Plot>(
         await untilAborted(Promise.all([plot.interactive, plot.ready]), signal);
         signal?.throwIfAborted();
         checkStartup(plot);
-        const gpu = plot;
-        return Object.assign(gpu, {
-          renderer: 'webgpu' as const,
-          getDiagnostics: () => {
-            const { aggregationBackend, gpu: name, software } = gpu.getWebgpuDiagnostics();
-            return { renderer: 'webgpu' as const, aggregationBackend, gpu: name, software };
-          },
-        });
+        return describeWebgpu(plot);
       } catch (error) {
         plot?.dispose();
         signal?.throwIfAborted();
@@ -154,17 +171,7 @@ export async function mountPlot<T extends Plot>(
     plot = mounted instanceof Promise ? await mounted : mounted;
     checkStartup(plot);
     signal?.throwIfAborted();
-    const ready = Promise.resolve();
-    const gl = plot;
-    const fallback = renderer === 'auto' ? { fallbackReason: failure instanceof Error ? failure.message : String(failure) } : {};
-    return Object.assign(gl, {
-      renderer: 'webgl2' as const, interactive: ready, ready,
-      ...fallback,
-      getDiagnostics: () => ({
-        renderer: 'webgl2' as const, aggregationBackend: gl.getAggregationDiagnostics?.()?.backend,
-        ...gl.getGpuInfo?.(), ...fallback,
-      }),
-    });
+    return describeWebgl2(plot, renderer === 'auto' ? { fallbackReason: failure instanceof Error ? failure.message : String(failure) } : {});
   } catch (error) {
     plot?.dispose();
     signal?.throwIfAborted();

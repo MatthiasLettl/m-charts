@@ -30,8 +30,11 @@ export async function createTablePlot(host: HTMLElement, options: TablePlotOptio
     throw new Error(renderStateMessage ?? 'The table could not start.');
   }
   const ready = Promise.resolve();
-  return Object.assign(plot, { getDiagnostics: () => ({ renderer: 'canvas2d' as const }), interactive: ready, ready, renderer: 'canvas2d' as const });
+  return Object.assign(plot, { getDiagnostics, interactive: ready, ready, renderer: 'canvas2d' as const });
 }
+
+// Inside of the function above, Safari and Firefox would keep the first columns together with this one.
+const getDiagnostics = () => ({ renderer: 'canvas2d' as const });
 
 /** Shows a table after the first batch and appends the later ones. */
 export async function createTableStreamingPlot(host: HTMLElement, options: TableStreamingPlotOptions): Promise<TableStreamingPlotInstance> {
