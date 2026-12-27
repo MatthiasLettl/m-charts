@@ -57,12 +57,12 @@ export const MAX_AXES = 8;
 const MAX_HISTOGRAMS = 3;
 
 /** Distinct on light and dark plots, also with color blindness. The legend names each one. */
-const CATEGORY_COLORS = [
+export const CATEGORY_COLORS = [
   [37, 99, 235], [5, 150, 105], [234, 88, 12], [124, 92, 240], [202, 138, 4], [219, 39, 119], [8, 145, 178],
 ] as const;
-const OTHER_COLOR = [128, 134, 145] as const;
-const LOW_COLOR = [132, 185, 243] as const;
-const HIGH_COLOR = [23, 87, 172] as const;
+export const OTHER_COLOR = [128, 134, 145] as const;
+export const LOW_COLOR = [132, 185, 243] as const;
+export const HIGH_COLOR = [23, 87, 172] as const;
 
 /** Numbers that end on round steps, so that an axis with five ticks has round labels. */
 export function roundDomain({ max, min }: Range): Range {
@@ -227,29 +227,6 @@ export function createLegend(column: TableColumn, locale: string, nameRest: (cou
   return items;
 }
 
-/** One color per row: a hue per category, or light to dark for numbers. */
-export function createRowColors(column: TableColumn, rowCount: number): Uint8Array {
-  const colors = new Uint8Array(rowCount * 4);
-  const packed = new Uint32Array(colors.buffer);
-  const pack = (color: readonly number[]) => new Uint32Array(Uint8Array.of(...color, 255).buffer)[0]!;
-  const other = pack(OTHER_COLOR);
-  const { values } = column;
-  if (column.kind === 'category') {
-    const palette = CATEGORY_COLORS.map(pack);
-    for (let row = 0; row < rowCount; row += 1) packed[row] = palette[values[row]!] ?? other;
-    return colors;
-  }
-  const ramp = Array.from({ length: 256 }, (_, index) =>
-    pack(LOW_COLOR.map((low, channel) => Math.round(low + (HIGH_COLOR[channel]! - low) * index / 255))));
-  const { max, min } = column.domain;
-  const scale = 255 / (max - min || 1);
-  for (let row = 0; row < rowCount; row += 1) {
-    const value = values[row]!;
-    packed[row] = Number.isNaN(value) ? other : ramp[Math.max(0, Math.min(255, Math.round((value - min) * scale)))]!;
-  }
-  return colors;
-}
-
 /** Counts that only number the rows say little, so they come last. */
 function isRowNumber({ integer, kind, values }: TableColumn): boolean {
   if (kind !== 'number' || integer !== true || values.length < 3) return false;
@@ -298,7 +275,9 @@ export function sampleRows(table: TableSample): TableSample | null {
   if (step < 3) return null;
   const rowCount = Math.ceil(table.rowCount / step);
   const columns = table.columns.map((column): TableColumn => {
-    const values = new (column.values.constructor as Float64ArrayConstructor)(rowCount);
+    const Values = column.values.constructor as Float64ArrayConstructor;
+    const values = column.values.buffer instanceof ArrayBuffer ? new Values(rowCount)
+      : new Values(new SharedArrayBuffer(rowCount * Values.BYTES_PER_ELEMENT) as unknown as ArrayBuffer);
     let missing = 0;
     for (let row = 0; row < rowCount; row += 1) {
       const value = column.values[row * step]!;

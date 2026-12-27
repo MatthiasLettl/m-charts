@@ -171,7 +171,7 @@ const coverSingle = (domain: Range, min: number, max: number): Range =>
 
 const VALUES = { byte: Uint8Array, double: Float64Array, single: Float32Array } as const;
 
-function createValues(type: ColumnTarget['type'], rowCount: number, isShared: boolean): TargetValues {
+export function createValues(type: ColumnTarget['type'], rowCount: number, isShared: boolean): TargetValues {
   const Type = VALUES[type];
   return isShared ? new Type(new SharedArrayBuffer(rowCount * Type.BYTES_PER_ELEMENT) as unknown as ArrayBuffer) : new Type(rowCount);
 }

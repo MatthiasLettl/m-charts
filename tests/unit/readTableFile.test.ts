@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { openAsBlob } from 'node:fs';
 
 import {
-  createLegend, createRowColors, findPlaces, formatTick, formatValue, roundDomain, roundIntegerDomain, sampleRows, suggestCharts, type TableColumn,
+  createLegend, findPlaces, formatTick, formatValue, roundDomain, roundIntegerDomain, sampleRows, suggestCharts, type TableColumn,
 } from '../../apps/demo/src/data/explorerTable.ts';
+import { createRowColors } from '../../apps/demo/src/data/rowColors.ts';
 import { getExplorerTexts } from '../../apps/demo/src/intl/texts/explorer.ts';
 import { fitBarNames } from '../../apps/demo/src/routes/explorer/barNames.ts';
 import { translateFile, translateLabel } from '../../apps/demo/src/routes/explorer/translateTable.ts';
@@ -308,7 +309,7 @@ for (const [min, max, from, to, steps] of [
   assert.deepEqual(charts.histograms.map(label), ['weight', 'id', 'Row number']);
   assert.deepEqual(charts.axes.map(label), ['when', 'kind', 'size', 'weight', 'id', 'Row number']);
   const kind = table.columns[2]!;
-  const colors = createRowColors(kind, 30);
+  const colors = createRowColors(kind);
   assert.notDeepEqual(colors.slice(0, 4), colors.slice(4, 8));
   assert.deepEqual(colors.slice(0, 4), colors.slice(8, 12));
   assert.deepEqual(createLegend(kind, EN, String).map((item) => item.label), ['a', 'b']);

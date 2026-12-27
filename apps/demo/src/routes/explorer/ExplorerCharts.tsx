@@ -5,9 +5,10 @@ import { createPlotLink, createSharedGpu, type ClientDataPredicate, type RowMask
 import { Button } from '../../components/ui/button.tsx';
 import { Popover } from '../../components/ui/popover.tsx';
 import {
-  createLegend, createRowColors, findPlaces, formatTick, MAX_AXES, type ChartColumns, type ExplorerTable, type Range, type TableColumn,
+  createLegend, findPlaces, formatTick, MAX_AXES, type ChartColumns, type ExplorerTable, type Range, type TableColumn,
 } from '../../data/explorerTable.ts';
 import { createLazyIndexedArray } from '../../data/identity.ts';
+import { areColorsSlow, createRowColors, loadRowColors } from '../../data/rowColors.ts';
 import { cn } from '../../lib/utils.ts';
 import type { DemoGpu } from '../../state/demoGpu.ts';
 import type { DemoRenderer, ResolvedDemoRenderer } from '../../state/demoRenderer.ts';
@@ -180,7 +181,7 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
   const y = byKey.get(charts.y)!;
   const color = charts.color === null ? null : byKey.get(charts.color)!;
   const axes = useMemo(() => charts.axes.map((key) => byKey.get(key)!), [byKey, charts.axes]);
-  const colors = useMemo(() => (color === null ? null : createRowColors(color, rowCount)), [color, rowCount]);
+  const colors = useRowColors(color);
   // Points, bubbles and cells are one plot. Lines and maps are others, with the same columns, zoom and selection.
   const isLine = mode === 'line';
   const isMap = mode === 'map';
@@ -572,4 +573,28 @@ function AxisChoice({ axes, columns, onChange }: {
       })}
     </fieldset>
   );
+}
+
+/** The colors of all rows. The ones before stay until the workers have made new ones. */
+function useRowColors(column: TableColumn | null): Uint8Array | null | undefined {
+  const isSlow = column !== null && areColorsSlow(column);
+  const quick = useMemo(() => (column === null || isSlow ? null : createRowColors(column)), [column, isSlow]);
+  const [made, setMade] = useState<{ readonly colors: Uint8Array; readonly column: TableColumn } | null>(null);
+  useEffect(() => {
+    if (!isSlow) return;
+    const making = new AbortController();
+    loadRowColors(column!, making.signal).then((colors) => setMade({ colors, column: column! }), (error: unknown) => {
+      if (making.signal.aborted) return;
+      console.error(error);
+      setMade({ colors: createRowColors(column!), column: column! });
+    });
+    return () => {
+      making.abort();
+      setMade(null);
+    };
+  }, [column, isSlow]);
+  const colors = !isSlow ? quick : made?.column === column ? made!.colors : undefined;
+  const [shown, setShown] = useState(colors);
+  if (colors !== undefined && colors !== shown) setShown(colors);
+  return colors ?? shown;
 }

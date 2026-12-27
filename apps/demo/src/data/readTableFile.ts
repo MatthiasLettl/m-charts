@@ -2,7 +2,7 @@ import type { FileMetaData } from 'hyparquet';
 
 import { CsvBytes } from './csvBytes.ts';
 import { roundDomain, type TableColumn } from './explorerTable.ts';
-import { ColumnMerge, writeColumns } from './mergeColumns.ts';
+import { ColumnMerge, createValues, writeColumns } from './mergeColumns.ts';
 import { decideTexts, isName, MAX_SAMPLE_ROWS, SAMPLE_SIZE, type ColumnContent } from './readings.ts';
 import { createPartReader, type ColumnReport, type CsvReport, type ParquetFile, type PartReader } from './tableParts.ts';
 import { createBlobSource, createStreamSource, streamSource, transcode, type ByteSource, type TableInput } from './tableSource.ts';
@@ -146,7 +146,7 @@ class TableBuilder {
       else ambiguousNumbers.push({ label: merge.label, text: merge.example!, value: merge.getExampleValue(isOther) });
     });
     // Lets the visitor see the order of the rows, and gives a file with one column a second axis.
-    const rows = rowCount <= 2 ** 24 ? new Float32Array(rowCount) : new Float64Array(rowCount);
+    const rows = createValues(rowCount <= 2 ** 24 ? 'single' : 'double', rowCount, isShared);
     for (let row = 0; row < rowCount; row += 1) rows[row] = row + 1;
     const extent = { max: rowCount, min: 1 };
     columns.push({ domain: roundDomain(extent), extent, integer: true, key: 'row', kind: 'number', label: 'Row number', missing: 0, values: rows });

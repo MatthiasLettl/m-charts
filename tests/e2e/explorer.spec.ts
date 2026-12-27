@@ -796,3 +796,26 @@ test.describe('on a phone', () => {
     await expect(page).toHaveURL('/explorer?theme=dark');
   });
 });
+
+for (const renderer of RENDERERS) {
+  test(`workers make the colors of many rows on ${renderer}, and the charts before stay until then`, async ({ page }) => {
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await open(page, `/explorer?renderer=${renderer}&points=1200000`);
+    // The plot is another one with every color, but its place stays.
+    const clip = (await panel(page, 'Fare by Distance').locator('canvas').first().boundingBox())!;
+    const chart = () => page.screenshot({ clip });
+    const pictures = [await chart()];
+    for (const color of ['Fare', 'Tip', null]) {
+      const select = page.getByLabel('Color', { exact: true });
+      const index = color === null ? 0 : await select.evaluate((element, name) => [...(element as HTMLSelectElement).options].findIndex(({ text }) => text.startsWith(name)), color);
+      await select.selectOption({ index });
+      await expect.poll(async () => {
+        await ready(page);
+        const picture = await chart();
+        return pictures.some((before) => before.equals(picture));
+      }).toBe(false);
+      pictures.push(await chart());
+    }
+    await expect(page.getByText('This chart could not start')).toHaveCount(0);
+  });
+}

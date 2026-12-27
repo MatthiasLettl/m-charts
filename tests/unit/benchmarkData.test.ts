@@ -11,6 +11,7 @@ import {
 } from '../../apps/demo/src/data/httpStream.ts';
 import { loadRows, makeRowChunks } from '../../apps/demo/src/data/loadRows.ts';
 import { getParallelAxes, loadParallelData, openParallelStream } from '../../apps/demo/src/data/parallelData.ts';
+import { areColorsSlow, createRowColors, loadRowColors } from '../../apps/demo/src/data/rowColors.ts';
 import { CHUNK_ROWS, makeRows } from '../../apps/demo/src/data/rowMaker.ts';
 import { loadLargeScatterColumns, loadScatterColumns, openScatterStream } from '../../apps/demo/src/data/scatterData.ts';
 import {
@@ -119,6 +120,25 @@ for (const isIsolated of [true, false]) {
   collectGarbage();
   assert.ok(started.length > 1);
   assert.equal(started.filter((job) => job.deref() !== undefined).length, 0);
+}
+
+// The workers color the rows of large tables like the page does the ones of small tables.
+{
+  const rows = 1_000_001;
+  const values = new Float32Array(new SharedArrayBuffer(rows * 4));
+  for (let row = 0; row < rows; row += 1) values[row] = row % 7 === 0 ? NaN : row % 1201 - 100;
+  const column = { domain: { max: 1000, min: 0 }, key: 'a', kind: 'number', label: 'A', values: values as Float32Array<ArrayBuffer> } as const;
+  assert.ok(!areColorsSlow(column));
+  setIsolated(true);
+  assert.ok(areColorsSlow(column));
+  assert.ok(!areColorsSlow({ ...column, values: values.slice() }));
+  const colors = createRowColors(column);
+  // Missing, less than the smallest, the largest and more than that.
+  assert.deepEqual([0, 1, 1100, 1150].map((row) => [...colors.subarray(row * 4, row * 4 + 4)]), [
+    [128, 134, 145, 255], [132, 185, 243, 255], [23, 87, 172, 255], [23, 87, 172, 255],
+  ]);
+  assert.equal(Buffer.compare(colors, await loadRowColors(column, signal)), 0);
+  setIsolated(false);
 }
 
 const secondary = await loadSecondaryRows(null, signal);
