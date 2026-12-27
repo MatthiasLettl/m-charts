@@ -43,7 +43,7 @@ export function histogramColorKey(columns: HistogramColumns): object | undefined
 /** With so many rows, a look at all of them blocks the page for more than a frame. */
 const MIN_ROWS_TO_LOOK = 1 << 25;
 
-const firstLooks = new WeakMap<object, { readonly counted: BinCounts | null; readonly extent: ColumnExtent | null }>();
+const firstLooks = new WeakMap<object, { readonly counted: BinCounts | null; readonly extent: KnownExtent | null }>();
 
 /**
  * Other threads look through the long columns of a chart before it starts, so
@@ -59,10 +59,11 @@ export async function lookThroughColumns(
     return isNumberColumn(values) && values.length >= MIN_ROWS_TO_LOOK && mayHaveThreads(values) ? [{ domain, values }] : [];
   });
   // Without a result, the chart looks for itself.
-  await Promise.allSettled(long.map(async ({ domain, values }) => {
+  await Promise.allSettled(long.map(async ({ domain = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE }, values }) => {
     const grid = createNumberGrid(values);
     const counted = grid && await countBinsLater(values, grid, { colors: null, marks: null, mask: null });
-    firstLooks.set(values, { counted, extent: grid || domain ? null : await measureNumbersLater(values) });
+    const result = grid ? null : await measureNumbersLater(values, domain.min, domain.max);
+    firstLooks.set(values, { counted, extent: result && { domain, result } });
   }));
   return () => { for (const { values } of long) firstLooks.delete(values); };
 }
@@ -93,7 +94,7 @@ export class NumberRows {
     this.wide = new WideBins(values, means);
     const { counted, extent } = firstLooks.get(values) ?? {};
     if (counted) this.byNumber?.setCounts(counted);
-    if (extent) this.extent = { domain: { max: Infinity, min: -Infinity }, result: extent };
+    if (extent) this.extent = extent;
   }
 
   /** The same column with new rows at its end. */

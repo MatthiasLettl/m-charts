@@ -97,8 +97,10 @@ export interface PlotLink {
   dispose(): void;
   /** Number of rows that match, see `getRowMask`. */
   getCount(id?: string): number;
-  /** The rows of one selection, or null when there is none. */
+  /** The rows of one selection, or null when there is none. `hasSelection` does not list them. */
   getSelection(id: string): Uint32Array | null;
+  /** Whether there is a selection with this id. */
+  hasSelection(id: string): boolean;
   /**
    * The rows a plot shows because of the link, or null without a restriction.
    * Without an id this combines all selections.
@@ -868,6 +870,7 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
       const rows = selections.get(id);
       return rows === undefined ? null : rowMaskToIndices(rows.rows);
     },
+    hasSelection: (id) => selections.has(id),
     on: (type, listener) => emitter.on(type, listener),
     prepare,
     preview(id, rows, { keepEmpty = false, kind = 'replace' } = {}) {

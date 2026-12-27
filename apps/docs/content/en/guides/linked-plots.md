@@ -66,7 +66,8 @@ column when they should filter each other.
 
 `getCount()` and `getRowMask()` without an id combine all selections. With an
 id they answer for that plot. `getSelection(id)` returns the rows of one
-selection.
+selection. If you only want to know whether there is one, `hasSelection(id)`
+does not list its rows.
 
 ## Select from your application
 

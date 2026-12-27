@@ -23,7 +23,7 @@ that can be counted, and a **subplot** shows one of them:
 
 A parameter is `numeric`, `categorical`, `boolean` or `datetime-ns`. Categories come
 as numbers, and `categories` names them, as in the example above. If you know the range
-of a column, pass it as `domain`, which saves a scan.
+of a column, pass it as `domain`, so that the first bars do not wait for a scan.
 
 For new data, pass a new `columns` object:
 

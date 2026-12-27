@@ -708,7 +708,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   function getLook(column: ResolvedTableColumn): TableColumnLook {
-    const { id, source } = column;
+    const { id, source, spec } = column;
+    // Bars with a domain of their own need no look at the rows.
+    if (source.readNumber !== null && spec.domain !== undefined) return spec;
     const last = looks.get(id);
     if (last?.source === source) return last.look;
     const { readNumber } = source;

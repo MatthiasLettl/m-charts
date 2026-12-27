@@ -8,7 +8,7 @@ import { earthMaker } from '../../apps/demo/src/data/lab/earth.ts';
 import { starMaker } from '../../apps/demo/src/data/lab/galaxy.ts';
 import { homeMaker } from '../../apps/demo/src/data/lab/homes.ts';
 import { wallRideMaker } from '../../apps/demo/src/data/lab/rides.ts';
-import { rideRowMaker } from '../../apps/demo/src/data/rideTable.ts';
+import { COMPACT_STEP, MAX_ROWS_WITH_DRIVERS, rideRowMaker, SECONDS_PER_MINUTE } from '../../apps/demo/src/data/rideTable.ts';
 import { rowFieldMaker } from '../../apps/demo/src/data/rowFields.ts';
 import {
   arctangent, CHUNK_ROWS, cosine, createColumns, createRandomFrom, makeRows, randomAt, type RowColumns, type RowMaker, sine, sliceColumns, splitRows,
@@ -32,6 +32,7 @@ const TABLES: readonly (readonly [maker: unknown, request: unknown, sum: string 
   [benchmarkRowMaker, { columns: ['timeSteps', 'phase', 'accepted', 'signalSteps', 'signalValue', 'style', 'barColor', 'lineColor', 'timeMs', 'timeShare'], rows: ROWS }, '952836cd540f'],
   [flightRowMaker, { columns: ['altitude', 'color', 'heading', 'hour', 'latitude', 'longitude', 'phase', 'raised', 'series', 'speed', 'toLatitude', 'toLongitude'], rows: ROWS }, 'a272d58ea317'],
   [rideRowMaker, { rows: ROWS }, '11971dbce7e1'],
+  [rideRowMaker, { isCompact: true, rows: ROWS }, 'dafc8cbf6f7e'],
   [rowFieldMaker, { rows: ROWS }, 'b7fb508a897c'],
   [taxiRowMaker, { rows: ROWS }, 'be75d178e641'],
   [earthMaker, { isDark: true, lights: ROWS - 36_000 }, null],
@@ -83,6 +84,17 @@ for (const [unknownMaker, request, sum] of TABLES) {
   const expected = Uint32Array.from(values.keys()).sort((left, right) => values[left]! - values[right]! || left - right);
   assert.equal(Buffer.compare(Buffer.from(row!.buffer), Buffer.from(expected.buffer)), 0);
   assert.ok(value!.every((next, place) => next === values[expected[place]!]));
+}
+
+// Compact rides are like the others, with the pickup in whole minutes and hundredths of a kilometer and a euro.
+{
+  const full = makeRows(rideRowMaker, { rows: 100_000 });
+  const compact = makeRows(rideRowMaker, { isCompact: true, rows: 100_000 });
+  assert.ok(compact.pickup.every((minutes, row) => Math.abs(minutes - full.pickup[row]! / SECONDS_PER_MINUTE) < 5));
+  const average = (values: Iterable<number>) => Array.from(values).reduce((sum, value) => sum + value, 0) / 100_000;
+  for (const key of ['distance', 'fare'] as const) assert.ok(Math.abs(average(compact[key]) * COMPACT_STEP / average(full[key]) - 1) < 0.02);
+  for (const key of ['driver', 'zone'] as const) assert.ok(Math.abs(average(compact[key]!) / average(full[key]!) - 1) < 0.02);
+  assert.equal('driver' in rideRowMaker.getColumns({ isCompact: true, rows: MAX_ROWS_WITH_DRIVERS + 1 }), false);
 }
 
 // Homes come in whole days.

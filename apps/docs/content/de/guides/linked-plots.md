@@ -1,7 +1,7 @@
 ---
 title: Verknüpfte Diagramme
 description: Lass eine Auswahl in einem Diagramm alle anderen filtern, mit Vorschau beim Ziehen und einer gemeinsam genutzten Grafikkarte.
-source: 25c795d6f2e1
+source: 3ff7a933d631
 ---
 
 `createPlotLink` verbindet Streudiagramme, Linien, Karten, Histogramme, parallele Koordinaten und
@@ -51,7 +51,8 @@ Die Teildiagramme eines Histogramms teilen sich seine Auswahl. Nimm ein Histogra
 sich gegenseitig filtern sollen.
 
 `getCount()` und `getRowMask()` ohne ID kombinieren jede Auswahl. Mit einer ID antworten sie für dieses
-Diagramm. `getSelection(id)` liefert die Zeilen einer Auswahl.
+Diagramm. `getSelection(id)` liefert die Zeilen einer Auswahl. Willst du nur wissen, ob es eine gibt, spart
+`hasSelection(id)` diese Liste.
 
 ## Aus deiner App auswählen
 

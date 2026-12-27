@@ -5,8 +5,8 @@ test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'More than 100 million
 /** Just enough rows for compact columns. */
 const ROWS = 101_000_000;
 const SMALL = ['1M', '10M', '25M', '100M'];
-/** With a billion rows, the coordinates of a map and the order of a table take too much memory. */
-const LARGE = (id: string) => (id === 'map' || id === 'table' ? ['250M'] : ['250M', '1B']);
+/** With a billion rows, the coordinates of a map take too much memory. */
+const LARGE = (id: string) => (id === 'map' ? ['250M'] : ['250M', '1B']);
 const TOO_LARGE = 'This device does not have the memory for so many rows. Choose a smaller dataset.';
 
 /** Where a drag selects rows, as parts of an area, where the page tells how many, and a filter of the panel. */

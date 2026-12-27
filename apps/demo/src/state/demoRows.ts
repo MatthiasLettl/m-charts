@@ -21,7 +21,7 @@ export function getDemoSizes(limit = Infinity): readonly number[] {
   return SIZES.filter((size) => size <= Math.min(limit, most));
 }
 
-/** Larger tables only for strong computers. A billion rows take 5 to 7 GB in the page and as much on the graphics card. */
+/** Larger tables only for strong computers. A billion rows take 5 to 8 GB in the page, and with some charts as much on the graphics card. */
 export function getLargeSizes(): readonly number[] {
   const { hardwareConcurrency } = navigator;
   if (getDemoSizes().at(-1) !== SIZES.at(-1) || !('gpu' in navigator) || hardwareConcurrency < 8) return [];
@@ -72,7 +72,7 @@ async function checkGpuMemory(rows: number, rowBytes: readonly number[]): Promis
 
 /**
  * Loads so many rows in compact columns, or throws in words that everyone understands. `rowBytes` are the bytes that each
- * column takes on the graphics card. The line chart keeps none there.
+ * column takes on the graphics card. Lines, histograms and tables keep none there.
  */
 export async function loadLargeRows<Rows>(rows: number, rowBytes: readonly number[], load: () => Promise<Rows>): Promise<Rows> {
   try {
