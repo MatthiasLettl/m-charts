@@ -156,8 +156,8 @@ export async function sortMany(hasMemory = true) {
   const { Uint32Array: List } = globalThis;
   if (!hasMemory) {
     globalThis.Uint32Array = new Proxy(List, {
-      construct(target, args: ConstructorParameters<typeof List>) {
-        if (typeof args[0] !== 'number' || args[0] < count) return new target(...args);
+      construct(target, args: readonly unknown[]) {
+        if (typeof args[0] !== 'number' || args[0] < count) return Reflect.construct(target, args);
         refusals += 1;
         throw new RangeError('Array buffer allocation failed');
       },
