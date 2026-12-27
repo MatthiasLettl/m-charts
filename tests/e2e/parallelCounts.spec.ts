@@ -42,20 +42,26 @@ test('pages only load what a view changes, and have the same as new ones', async
   expect(bytes.plain).toBe(0);
 });
 
-test('a shader paints the colors of kernels', async ({ page }) => {
-  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1');
-  const rows = 5_000_001;
-  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
-  const { errors, results } = await page.evaluate(async ({ fixture, rows }) => (await import(fixture)).comparePaintings({ rows }), { fixture, rows });
-  expect(errors).toEqual([]);
-  // Stored steps can only move a value over the edge between two steps of a color.
-  for (const name of ['formula', 'open', 'twoColumns']) {
-    expect(results[name].most, name).toBeLessThanOrEqual(1);
-    expect(results[name].differs, name).toBeLessThan(rows * 0.05);
-    // At most two columns that no axis has, and two rules with one bit per row.
-    expect(results[name].bytes, name).toBeLessThan(rows * 4.3);
-    expect(results[name].bytes, name).not.toBe(rows * 4);
-  }
-  // A value far away or a division by nearly nothing leaves too few steps, so kernels paint these.
-  for (const name of ['far', 'steep']) expect(results[name], name).toMatchObject({ bytes: rows * 4, differs: 0, most: 0 });
-});
+for (const own of ['nothing', 'colors', 'opacities'] as const) {
+  test(`a shader paints the colors of kernels over ${own} of the data`, async ({ page }) => {
+    test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1');
+    const rows = 5_000_001;
+    await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+    const { errors, results } = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).comparePaintings(options), { fixture, options: { own, rows } });
+    expect(errors).toEqual([]);
+    // Stored steps can only move a value over the edge between two steps of a color.
+    const all = ['places', 'waves', 'twoColumns'];
+    const some = ['formula', 'open'];
+    for (const name of own === 'opacities' ? all : [...some, ...all]) {
+      expect(results[name].most, name).toBeLessThanOrEqual(1);
+      expect(results[name].differs, name).toBeLessThan(rows * 0.05);
+      // At most two columns that no axis has, and two rules with one bit per row. The first rows without a value also need the colors of the data.
+      const isFirst = own === 'colors' && name === 'formula';
+      expect(results[name].bytes, name).toBeLessThan(rows * (isFirst ? 8.3 : 4.3));
+      if (isFirst) expect(results[name].bytes, name).toBeGreaterThan(rows * 4.1);
+      else expect(results[name].bytes, name).not.toBe(rows * 4);
+    }
+    // A value far away or a division by nearly nothing leaves too few steps, and only kernels take an opacity back. They paint these.
+    for (const name of own === 'opacities' ? [...some, 'far', 'steep'] : ['far', 'steep']) expect(results[name], name).toMatchObject({ bytes: rows * 4, differs: 0, most: 0 });
+  });
+}

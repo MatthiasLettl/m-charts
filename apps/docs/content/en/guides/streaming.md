@@ -210,4 +210,5 @@ show the same ones. While someone drags a selection, they come once per second a
 axis and selected histogram bars also select among the new rows. Any other selection keeps the rows it had.
 
 When loading is done, `plot.streaming.getColumns()` returns all rows, or `getBuffers()` for parallel
-coordinates.
+coordinates. On a page that [uses all processor cores](/guides/speed/#use-all-processor-cores), columns of 32 MB
+and more are in shared memory, which a `Blob` does not take. Copy them with `slice()` for a download.

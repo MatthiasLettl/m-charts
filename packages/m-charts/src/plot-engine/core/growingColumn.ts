@@ -4,7 +4,7 @@ export type NumberColumn =
   | BigInt64Array | Float32Array | Float64Array | Int8Array | Int16Array | Int32Array
   | Uint8Array | Uint8ClampedArray | Uint16Array | Uint32Array;
 
-/** Longer arrays get longer in place, where the browser can do that. Browsers allow about a hundred of them. */
+/** Longer arrays get longer in place, where the page may share memory. Browsers allow about a hundred of them. */
 const MIN_MEMORY_BYTES = 2 ** 25;
 /** An array of its own cannot be longer in most browsers. */
 const MAX_ARRAY_BYTES = 2 ** 31 - 2 ** 16;
@@ -25,10 +25,10 @@ const show = <T extends NumberColumn>(like: T, buffer: ArrayBufferLike): T =>
   new (like.constructor as new (buffer: ArrayBufferLike, start: number, length: number) => T)(buffer, 0, Math.floor(buffer.byteLength / like.BYTES_PER_ELEMENT));
 
 /** A room for `length` numbers, and for many more in shared memory, whose earlier views stay valid when it grows. */
-function createRoom<T extends NumberColumn>(like: T, length: number, isWhole = false): Room<T> {
+function createRoom<T extends NumberColumn>(like: T, length: number): Room<T> {
   const bytes = length * like.BYTES_PER_ELEMENT;
   // All cores can read shared memory. A page that may not share it could no longer send such a column to a worker.
-  if (bytes >= MIN_MEMORY_BYTES && (!isWhole || bytes > MAX_ARRAY_BYTES || typeof SharedArrayBuffer !== 'undefined')) {
+  if (bytes >= MIN_MEMORY_BYTES && (bytes > MAX_ARRAY_BYTES || typeof SharedArrayBuffer !== 'undefined')) {
     const pages = Math.ceil(bytes / PAGE_BYTES);
     const maximum = Math.min(MAX_PAGES, pages * 16);
     try {
@@ -59,7 +59,7 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
   /** `isExpected` says that the source announced this many rows, so that nothing prepares for more. */
   constructor(like: T, rows: number, { isExpected = false, width = 1 }: { readonly isExpected?: boolean; readonly width?: number } = {}) {
     this.isExpected = isExpected;
-    this.room = createRoom(like, rows * width, isExpected);
+    this.room = createRoom(like, rows * width);
     this.width = width;
   }
 

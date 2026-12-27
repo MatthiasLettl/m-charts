@@ -150,7 +150,7 @@ export async function comparePages({ rows }: { rows: number }) {
 }
 
 /** Paints styles with a shader and with kernels. Returns the largest difference of a part of a color, how many rows have one, and how many bytes went to the graphics card. */
-export async function comparePaintings({ rows }: { rows: number }) {
+export async function comparePaintings({ own, rows }: { own: 'colors' | 'nothing' | 'opacities'; rows: number }) {
   const device = await (await navigator.gpu.requestAdapter())!.requestDevice();
   const errors: string[] = [];
   device.onuncapturederror = ({ error }) => { errors.push(error.message); };
@@ -168,14 +168,25 @@ export async function comparePaintings({ rows }: { rows: number }) {
   const kind = Uint8Array.from({ length: rows }, () => random() * 256);
   const far = Float32Array.from({ length: rows }, (_, row) => row === 5 ? 1e9 : random() * 100);
   const values = { x, whole };
-  const buffers = createParallelPlotBuffers({ axisOrder: ['x', 'whole'], ids: { length: rows } as unknown as string[], valuesByAxis: values });
+  const owned = own !== 'nothing' && {
+    color: Uint8Array.from({ length: rows * 4 }, () => random() * 256), colorFormat: 'rgba8' as const,
+    ...(own === 'opacities' && { opacity: Float32Array.from({ length: rows }, random) }),
+  };
+  const buffers = createParallelPlotBuffers({ axisOrder: ['x', 'whole'], ids: { length: rows } as unknown as string[], valuesByAxis: values, ...owned });
   const field = (name: string) => ({ field: name, op: 'field' }) as const;
   const literal = (value: number) => ({ op: 'literal', value }) as const;
   const both = (op: 'add' | 'divide' | 'max' | 'min' | 'multiply' | 'subtract', left: ClientDataExpression, right: ClientDataExpression): ClientDataExpression => ({ left, op, right });
+  const wave = (input: ClientDataExpression): ClientDataExpression =>
+    both('multiply', { input: both('subtract', input, { input, op: 'round' }), op: 'abs' }, literal(2));
+  const share = (name: string, most: number) => both('divide', field(name), literal(most));
   const formulas: Record<string, ClientDataExpression> = {
+    decay: { input: both('divide', field('other'), literal(-90)), op: 'exp' },
     difference: both('max', { input: both('subtract', field('x'), field('other')), op: 'abs' }, both('min', field('y'), literal(40))),
     radius: { input: both('add', both('multiply', field('x'), field('x')), both('multiply', field('y'), field('y'))), op: 'sqrt' },
+    mixed: wave(both('add', both('multiply', share('other', 360), literal(1.6)), both('divide', wave(both('add', both('multiply', share('whole', 65_535), literal(30)), literal(0.2))), literal(3)))),
     ratio: both('divide', { input: field('whole'), op: 'negate' }, both('add', field('other'), literal(100))),
+    places: both('add', { input: both('add', field('whole'), literal(1)), op: 'log10' }, { input: both('add', field('other'), literal(2)), op: 'log' }),
+    pulse: wave(both('add', both('multiply', share('whole', 65_535), literal(30)), literal(0.2))),
     steep: both('divide', field('y'), field('x')),
   };
   const color = (name: string, start: number, end: number, more = {}) => ({ domain: [start, end], field: name, op: 'continuous', range: ['#10f030', '#f01080'], ...more }) as const;
@@ -185,6 +196,11 @@ export async function comparePaintings({ rows }: { rows: number }) {
   const styles: Record<string, ClientDataViewState['styles']> = {
     formula: [{ channels: { color: color('radius', 20, 120), opacity: opacity('y', 0, 100) }, id: 'a' }, { channels: { color: byKind }, id: 'b', when: between('other', 0, 90) }],
     open: [{ channels: { color: color('difference', 0, 200, { clamp: false }) }, id: 'a', when: between('x', 0, 60) }, { channels: { opacity: opacity('ratio', 0, -300) }, id: 'b', when: between('whole', 100, 50_000) }],
+    places: [{ channels: { color: color('places', 1, 10), opacity: opacity('decay', 0, 1) }, id: 'a' }],
+    waves: [
+      { channels: { color: color('mixed', 0, 1), opacity: opacity('pulse', 0, 1) }, id: 'a' },
+      { channels: { color: color('mixed', 0.5, 1, { range: ['#ffffff', '#102030'] }) }, id: 'b', when: { field: 'mixed', op: 'gt', value: 0.5 } },
+    ],
     twoColumns: [{ channels: { color: color('other', 360, 0), opacity: opacity('whole', 0, 65_535) }, id: 'a' }],
     far: [{ channels: { color: color('far', 0, 100), opacity: opacity('x', 0, 100) }, id: 'a' }],
     steep: [{ channels: { color: color('steep', 0, 10), opacity: opacity('x', 0, 100) }, id: 'a' }],
