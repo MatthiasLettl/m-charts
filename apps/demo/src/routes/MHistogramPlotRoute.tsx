@@ -393,7 +393,7 @@ export function MHistogramPlotRoute() {
   >({});
   const [lastBinSizeCycle, setLastBinSizeCycle] =
     useState<HistogramBinSizeCycleMetrics | null>(null);
-  const [viewportSyncDiagnostics, setViewportSyncDiagnostics] = useState<{
+  const [viewportSyncDiagnostics, setViewportSyncDiagnostics, setViewportSyncDiagnosticsCalmly] = useCalmState<{
     lastViewportApplySource: HistogramViewportApplySource | null;
     lastViewportWriteSeq: number | null;
     viewportCommitSeq: number;
@@ -565,7 +565,7 @@ export function MHistogramPlotRoute() {
         viewportCommitSeq: viewportCommitSeqRef.current,
       });
     },
-    [],
+    [setViewportSyncDiagnostics],
   );
 
   useEffect(() => {
@@ -1105,12 +1105,12 @@ export function MHistogramPlotRoute() {
           return;
         }
         const updatedSnapshot = plot.commands.getStateSnapshot();
-        setSnapshot(updatedSnapshot);
+        followPlot({ snapshot: updatedSnapshot });
         if (phase === 'commit') {
           viewportCommitSeqRef.current += 1;
           const applySource = lastViewportApplySourceRef.current ?? 'engine';
           lastViewportApplySourceRef.current = null;
-          setViewportSyncDiagnostics({
+          setViewportSyncDiagnosticsCalmly({
             lastViewportApplySource: applySource,
             lastViewportWriteSeq: lastRouteWrittenViewportSeqRef.current,
             viewportCommitSeq: viewportCommitSeqRef.current,
