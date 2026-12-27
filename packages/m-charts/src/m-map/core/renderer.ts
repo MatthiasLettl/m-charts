@@ -332,8 +332,8 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     this.isOrdering = true;
     let isUrgent: boolean;
     do {
-      // Rows of a stream already show without their order.
-      isUrgent = !this.isRushing && !this.images.isWorking && !this.scene.areOrdersSettled();
+      // Points of a stream already show without their order.
+      isUrgent = this.scene.isBehind() || (!this.isRushing && !this.images.isWorking && !this.scene.areOrdersSettled());
       await (isUrgent ? this.yieldToFrame() : new Promise((resolve) => { setTimeout(resolve, ORDER_PAUSE_MS); }));
     } while (!this.isDisposed && !this.scene.prepareOrders(isUrgent && !this.isGesture ? ORDER_MS : GESTURE_ORDER_MS));
     if (!this.isDisposed) await this.uploadFrame(this.scene.getFrame(this.isGesture));

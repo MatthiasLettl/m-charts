@@ -1073,6 +1073,11 @@ export class MapScene {
     return this.getLayers().every(({ order, path }) => (path ?? order).isSettled);
   }
 
+  /** Whether the paths have no time to wait for the rows that a stream adds. */
+  isBehind(): boolean {
+    return this.getLayers().some(({ path }) => path?.isBehind === true);
+  }
+
   /** Whether `prepareOrders` has nothing to do before the next frame. */
   areOrdersIdle(): boolean {
     return this.getLayers().every(({ order, path }) => path?.isIdle ?? order.isSettled);

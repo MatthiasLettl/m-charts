@@ -9,6 +9,8 @@ import type { PathView } from './strokeCulling.js';
 export const DIRECT_ROWS = 32_768;
 /** Rows behind a part join it when there are this many of them for each of its own. */
 const TAIL_SHARE = 0.25;
+/** With more parts new rows wait until others are one. */
+const MAX_PARTS = 8;
 
 /**
  * The paths of a layer in parts, each with the rows behind the ones of the part before. A map starts with one part. The
@@ -51,6 +53,11 @@ export class PathParts {
   /** Whether the parts have all rows. */
   get hasAllRows(): boolean {
     return this.shownRows === this.rowCount;
+  }
+
+  /** Whether rows are missing, or have too many parts to draw. */
+  get isBehind(): boolean {
+    return !this.hasAllRows || this.parts.length >= MAX_PARTS;
   }
 
   private get rowCount(): number {
@@ -147,7 +154,8 @@ export class PathParts {
       this.show(part);
       return;
     }
-    this.prepare(this.findJoined(rowCount) ?? shownRows, rowCount);
+    // The time to sort them depends on their number, unless there are too many parts to draw.
+    this.prepare((parts.length >= MAX_PARTS ? this.findJoined(rowCount) : starts.find((row) => shownRows - row <= rowCount - shownRows)) ?? shownRows, rowCount);
   }
 
   private joinParts(): void {
