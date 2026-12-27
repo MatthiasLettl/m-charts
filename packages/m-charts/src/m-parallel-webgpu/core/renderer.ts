@@ -1,4 +1,5 @@
 import { continues } from '../../plot-engine/core/appendedRows.js';
+import { hasRowKernels } from '../../plot-engine/core/rowKernels.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import { BrushSelection, createCountedResult, getMarkedRows, selectParallelRecordIdsByBrushes } from '../../m-parallel/core/brushSelection.js';
 import {
@@ -45,7 +46,6 @@ import {
   resolveParallelWebgpuInspectionGeometry,
 } from './inspection.js';
 import type { ParallelWebgpuDiagnostics, ParallelWebgpuRendererOptions } from './types.js';
-import { ParallelWebgpuWasmSelectionSession } from './wasmSelection.js';
 
 const DEFAULT_THEME: ParallelFastTheme = {
   backgroundColor: [1, 1, 1, 1],
@@ -104,7 +104,6 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   /** Changes with the view or the values, but not when a stream adds rows. */
   private version = 0;
   private viewports: ParallelAxisViewports = {};
-  private wasmSelection: ParallelWebgpuWasmSelectionSession | null = null;
   private diagnostics: Omit<ParallelWebgpuDiagnostics, 'binCount' | 'binResolution' | 'densityVisible' | 'lastAggregationMs' | 'lastAggregationPairCount' |
     'pageCount' | 'residentBytes' | 'uploadBytes'>;
 
@@ -124,7 +123,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       segmentCount: 0, uploadMs: 0, vertexCount: 0,
     };
     this.diagnostics = {
-      aggregationBackend: 'typescript',
+      aggregationBackend: options.aggregationBackend === 'rust-wasm' && hasRowKernels() ? 'rust-wasm' : 'typescript',
       aggregationBackendPreference: options.aggregationBackend ?? 'auto',
       backend: 'webgpu',
       coordinateQuantizationBits: 16,
@@ -182,9 +181,6 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   /** @internal Shows rows that a stream has added at the end of the same axes. A decoder may have packed them already. */
   appendRows(buffers: ParallelBuffers, packedPages: readonly ParallelWebgpuPackedPage[]): boolean {
     this.buffers = buffers;
-    // A copy of the data in WebAssembly would have to start over.
-    if (this.wasmSelection !== null) this.diagnostics = { ...this.diagnostics, aggregationBackend: 'typescript' };
-    this.wasmSelection = null;
     this.updateRowCount();
     this.setRows(0, {
       buffers, count: buffers.recordCount, series: this.rows[0]?.series ?? {}, styled: buffers.styleBuffers !== undefined, version: 0,
@@ -346,8 +342,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     this.brushIntervals = brushIntervals;
     this.updateBrushState();
     await this.clientUpdate;
-    let result = this.wasmSelection?.select(brushIntervals, buffers.activeMask);
-    const found = result === undefined && !this.disposed ? this.findBrushedRows(buffers, brushIntervals) : null;
+    let result: ParallelBrushSelectionResult | undefined;
+    const found = this.disposed ? null : this.findBrushedRows(buffers, brushIntervals);
     if (found !== null) {
       // The picture does not wait for the number of rows.
       if (isLatest()) this.setMarkedRows(2, found);
@@ -409,7 +405,6 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       return;
     }
     const gpu = this.gpu = this.createGpu(context);
-    this.updateWasmSelection();
     if (resolveInteractive !== undefined) void gpu.loop.interactive.then(resolveInteractive);
     void gpu.pages.load();
     this.draw();
@@ -484,10 +479,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       const { buffers: next, selected } = requested;
       const { gpu } = this;
       const before = gpu?.pages.uploadBytes ?? 0;
-      const { rawValuesByAxis } = this.buffers;
       this.version++;
       this.buffers = next;
-      if (rawValuesByAxis !== next.rawValuesByAxis) this.updateWasmSelection();
       gpu?.pages.update(next);
       if (selected !== undefined) this.marked[2] = selected;
       this.updateRows();
@@ -560,12 +553,6 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private setRows(layer: number, rows: LineRows | null): void {
     this.rows[layer] = rows === null ? null : { ...rows, layer, version: ++this.rowsVersion };
     this.gpu?.field.setLayer(layer, this.rows[layer]!);
-  }
-
-  /** A copy of the data in WebAssembly is no faster than reading the columns, so it needs an explicit request. */
-  private updateWasmSelection(): void {
-    this.wasmSelection = this.options.aggregationBackend === 'rust-wasm' ? ParallelWebgpuWasmSelectionSession.create(this.buffers) : null;
-    this.diagnostics = { ...this.diagnostics, aggregationBackend: this.wasmSelection === null ? 'typescript' : 'rust-wasm' };
   }
 
   private updateBrushState(): void {

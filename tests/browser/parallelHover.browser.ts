@@ -238,7 +238,7 @@ await run(`${rows.toLocaleString()} rows: zoomed full-population performance, pr
     buffers, directSegmentLimit: 1, binResolution: 32, aggregationBackend: 'rust-wasm',
   });
   plots.push(plot); await plot.ready;
-  assert(plot.getWebgpuDiagnostics().aggregationBackend === (rows <= 2_000_000 ? 'rust-wasm' : 'typescript'), 'expected selection backend');
+  assert(plot.getWebgpuDiagnostics().aggregationBackend === 'rust-wasm', 'expected selection backend');
   plot.commands.setAxisViewports({ a: { min: 0.49, max: 0.51 }, b: { min: 0.49, max: 0.51 } });
   await until(() => plot.getWebgpuDiagnostics().densityVisible);
   await plot.waitForGpuIdle();
