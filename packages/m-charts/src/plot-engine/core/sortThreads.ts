@@ -35,6 +35,20 @@ export function* sortColumn(values: SortNumbers, options: SortOptions = {}): Row
   return (yield* spread(values, distances, null)) ? yield* sortNumbers(distances, options, values) : undefined;
 }
 
+/** What a value is for a number of a column: `number * scale + offset`. */
+export interface NumberScaling {
+  readonly offset: number;
+  readonly scale: number;
+}
+
+/** Calculates the values of some rows, or of all. Undefined like `sortColumn`. */
+export function* scaleOnWorkers(numbers: KernelNumbers, { offset, scale }: NumberScaling, rows: Uint32Array | null): RowWork<Float64Array | undefined> {
+  if (numbers.length < MIN_THREAD_ROWS || !isShared(numbers) || rows !== null && !isShared(rows)) return undefined;
+  const count = rows?.length ?? numbers.length;
+  const values = createSharedArray(Float64Array, numbers.length);
+  return (yield* runOnWorkers({ chunkRows: CHUNK_ROWS, count, numbers, offset, phase: 'scale', rows, scale, values }, Math.ceil(count / CHUNK_ROWS))) ? values : undefined;
+}
+
 /** Writes how far whole numbers are from the first one of some rows. */
 function spread(exact: BigInt64Array | BigUint64Array, values: KernelNumbers, rows: Uint32Array | null): RowWork<boolean> {
   const { buffer, byteOffset } = exact;

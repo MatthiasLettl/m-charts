@@ -72,3 +72,39 @@ for (const Type of [Float32Array, Float64Array, Uint8Array]) {
     moving.dispose();
   }
 }
+
+{
+  // The borders of a moved view are at 0.1 and at 0.10000000000000002, and rows have exactly these values.
+  const count = 70_000;
+  const columns: HistogramColumns = {
+    color: Uint32Array.from({ length: count }, (_, row) => (row % 1_000 << 8 | 0xff) >>> 0), colorFormat: 'rgba32', ids: { length: count } as readonly string[],
+    valuesByParameter: { x: Float64Array.from({ length: count }, (_, row) => (row % 128) / 320) },
+  };
+  const parameters = [{ ...spec.parameters[0]!, domain: { max: 0.4, min: 0 } }] as HistogramPlotSpec['parameters'];
+  const moving = new AutoHistogramAggregationProvider('auto');
+  for (const min of [0, 0.1, 0.05, 0.15]) {
+    const request = { plotSpec: { ...spec, parameters }, viewport: { subplotById: { x: { x: { max: min + 0.2, min }, y: { max: 1, min: 0 } } } } };
+    assert.ok(describe(moving.build(columns, request)) === describe(new AutoHistogramAggregationProvider('typescript').build(columns, request)), `a view from ${min} counts like a new chart`);
+  }
+  moving.dispose();
+}
+
+{
+  // Rounding gives the views of one gesture three widths of bins. With whole numbers, each of them has other rows in many bins.
+  const count = FIRST;
+  const columns: HistogramColumns = {
+    color: color.subarray(0, count), colorFormat: 'rgba32', ids: { length: count } as readonly string[],
+    valuesByParameter: { x: Float64Array.from({ length: count }, () => Math.round(random() * 100)) },
+  };
+  const moving = new AutoHistogramAggregationProvider('auto');
+  let slowViews = 0;
+  for (let min = 3; min < 50; min += 1.85) {
+    const request = { plotSpec: spec, viewport: { subplotById: { x: { x: { max: min + 48, min }, y: { max: 1, min: 0 } } } } };
+    readRows = 0;
+    const found = describe(moving.build(columns, request));
+    if (readRows > count / 4) slowViews += 1;
+    assert.ok(found === describe(new AutoHistogramAggregationProvider('typescript').build(columns, request)), `whole numbers from ${min}`);
+  }
+  assert.ok(slowViews <= 4, `${slowViews} views of a gesture counted all rows`);
+  moving.dispose();
+}

@@ -152,12 +152,14 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   /** Set while `order` finds each row when somebody looks at it. */
   let searched: SearchedOrder | null = null;
   let isCompleting = false;
-  /** An order that cannot count its selected rows without a list. */
-  let uncounted: SearchedOrder | null = null;
+  /** Whether it cannot count its selected rows without a list. */
+  let isUncounted = false;
   /** So many rows were too many for the memory of this device. */
   let unlistedRows = Infinity;
   let completeTimer: ReturnType<typeof setTimeout> | undefined;
   disposables.defer(() => clearTimeout(completeTimer));
+  /** The order before some rows went. Without them it shows until the next one is there. */
+  let replaced: TableRowOrder | null = null;
   let sorted: SortedRows | null = null;
   let ownOrder: TableRowOrder | undefined;
   /** The filter behind `order`, or undefined for the rows of a zoom. */
@@ -587,7 +589,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function applyOrder(reason: TableRowsChangeEvent['reason'], startedAt: number, next: TableRowOrder, search: SearchedOrder | null): void {
     const isSamePlaces = next === order || keepsPlaces(next, order);
     if (next !== order) selectedCounts = null;
+    if (search !== searched) isUncounted = false;
     order = next;
+    replaced = null;
     shownMask = viewport.rows === null ? columns.activeMask ?? null : undefined;
     searched = search;
     if (!isSamePlaces) levels.clear();
@@ -635,6 +639,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     // The rows that show are ready at once. The others can wait until somebody needs them.
     const search = isInsertion ? null : createSearchedOrder(keys, mask && resizeRowMask(mask, rowCount), rowCount, optionsState.locale ?? 'en');
     if (search !== null) return Promise.resolve(apply(search, search));
+    if (replaced !== null) [order, replaced] = [clipOrder(replaced, rowCount), null];
     setOrdering(true);
     return runInSlices(work, () => !disposed && version === orderVersion).then((next) => {
       if (next === null || disposed || version !== orderVersion) return false;
@@ -662,6 +667,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       if (next !== null && !disposed && version === orderVersion) {
         order = next;
         searched = null;
+        isUncounted = false;
         positions = { byRow: positions.order === before ? positions.byRow : new Map(), order };
         // A stream added rows in the meantime.
         if (!readSortKeys().isKnown) sortInLater();
@@ -671,6 +677,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       isCompleting = false;
       if (!(error instanceof RangeError)) throw error;
       unlistedRows = count;
+      isUncounted = false;
+      // Rows that a stream added find their place in another search.
+      if (!disposed && version === orderVersion && order !== searched) void refreshOrder('data');
+      else requestRender();
     });
   }
 
@@ -794,7 +804,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       selectedCounts = null;
       return;
     }
-    const isCounted = () => selectedCounts?.mask === selectedMask && selectedCounts.order === order && (selectedCounts.shares?.length ?? getMarkCount()) === getMarkCount();
+    const hasTotal = () => selectedCounts?.mask === selectedMask && selectedCounts.order === order;
+    const isCounted = () => hasTotal() && (selectedCounts!.counts !== null || selectedCounts!.shares?.length === getMarkCount());
     if (isCounted()) return;
     const apply = (counts: Uint8Array, mask: RowMask, rows: TableRowOrder) => {
       selectedCounts = { counts, mask, order: rows, total: sum(counts) };
@@ -804,8 +815,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       apply(runNow(countSelectedRows(order, selectedMask)), selectedMask, order);
       return;
     }
+    // The box in the header does not wait for the marks.
+    if (order === searched && !hasTotal()) selectedCounts = { counts: null, mask: selectedMask, order, total: searched.countRows(selectedMask) };
     // The list is there soon, if there can be one.
-    if ((searched !== null && (order !== searched || uncounted === searched || needsList())) || pendingWork.has('selected')) return;
+    if ((searched !== null && (order !== searched || isUncounted || needsList())) || pendingWork.has('selected')) return;
     schedule('selected', async () => {
       if (selectedMask === null || isCounted()) return;
       const [mask, rows, search, length] = [selectedMask, order, searched, getMarkCount()];
@@ -815,11 +828,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         if (counts !== null) apply(counts, mask, rows);
         return;
       }
-      const found = await runInSlices(searchSelectionMarks(search, mask, length), () => isCurrent() && getMarkCount() === length);
+      const found = await runInSlices(searchSelectionMarks(search, mask, length, canListRows()), () => isCurrent() && getMarkCount() === length);
       if (found !== null) {
         selectedCounts = { counts: null, mask, order: rows, ...found };
         drawScrollbarMarks();
-      } else if (isCurrent() && getMarkCount() === length) uncounted = search;
+      } else if (isCurrent() && getMarkCount() === length) isUncounted = true;
     });
   }
 
@@ -828,7 +841,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   /** Whether the order has to become a list: for a picture of all rows, or because the searches take long. */
   const needsList = () => searched !== null && canListRows() &&
-    (viewport.rowHeight < MIN_TEXT_ROW_HEIGHT || (selectedMask !== null && uncounted === searched) ||
+    (viewport.rowHeight < MIN_TEXT_ROW_HEIGHT || (selectedMask !== null && isUncounted) ||
       searched.getSearchMs() > Math.max(MAX_SEARCH_MS, rowCount / 1e6 * MAX_SEARCH_MS_PER_MILLION));
 
   /** Rows without a selection follow those that are counted. */
@@ -841,8 +854,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   function drawScrollbarMarks(): void {
     if (scrollbars === null || selectedCounts === null) return;
-    const { counts, mask, order: rows, shares } = selectedCounts;
-    scrollbars.y.drawMarks(counts === null ? shares! : createSelectionMarks(rows, mask, counts, getMarkCount()), theme.selectionColor);
+    const { counts, mask, order: rows, shares = null } = selectedCounts;
+    if (counts === null && shares === null) return;
+    scrollbars.y.drawMarks(counts === null ? shares : createSelectionMarks(rows, mask, counts, getMarkCount()), theme.selectionColor);
     hasScrollbarMarks = true;
   }
 
@@ -1071,15 +1085,12 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   /** The first selected rows that show, in their order. */
-  function findSelectedRows(limit: number): readonly number[] | Uint32Array {
+  function findSelectedRows(limit: number): readonly number[] {
     if (selectedMask === null) return [];
-    if (searched !== null) {
-      const mask = intersectMasks(intersectMasks(selectedMask, columns.activeMask), viewport.rows?.mask)!;
-      const found = createSearchedOrder(readSortKeys().keys, mask, rowCount, optionsState.locale ?? 'en')!;
-      return found.read(0, Math.min(found.count, limit));
-    }
-    const rows: number[] = [];
-    for (let start = 0; start < order.count && rows.length < limit; start += ROWS_PER_STEP) {
+    const found = searched?.within(selectedMask);
+    const rows = Array.from(found?.read(0, Math.min(found.count, limit)) ?? []);
+    // Rows that a stream added wait behind those of a search.
+    for (let start = searched?.count ?? 0; start < order.count && rows.length < limit; start += ROWS_PER_STEP) {
       for (const row of order.read(start, Math.min(order.count, start + ROWS_PER_STEP))) if (hasRow(selectedMask, row)) rows.push(row);
     }
     return rows.slice(0, limit);
@@ -1343,7 +1354,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       }
     }
     if (sorted?.sources.some((source) => !sources.has(source))) sorted = null;
-    if (rowCount < before.rowCount) order = clipOrder(order, rowCount);
+    if (rowCount < before.rowCount) {
+      replaced ??= order;
+      order = { ...createPlainOrder(Math.min(order.count, rowCount)), isPlain: false };
+      searched = null;
+    }
     if (!sort.every(({ columnId }) => resolved.some(({ id }) => id === columnId))) sort = sort.filter(({ columnId }) => resolved.some(({ id }) => id === columnId));
   }
 

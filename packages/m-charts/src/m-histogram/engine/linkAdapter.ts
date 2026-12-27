@@ -12,6 +12,7 @@ import { getReadyBins } from '../core/aggregation.js';
 import type {
   HistogramAggregationSet, HistogramBinDescriptor, HistogramColumns, HistogramParameterSpec, HistogramSelectionEvent, HistogramViewport,
 } from '../core/index.js';
+import { histogramColorKey } from '../core/histogramRows.js';
 import { SelectedRows } from '../core/selectedRows.js';
 import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import type { HistogramBrushEvent } from './histogramEvents.js';
@@ -231,7 +232,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
       },
       getLayoutKey: () => JSON.stringify([
         getSubplots().map((subplot) => createHistogramBinsKey(options.getColumns(), subplot)),
-        objectKey(options.getColumns().color),
+        objectKey(histogramColorKey(options.getColumns())),
         objectKey(highlight ?? engine.getSelectedRows()),
       ]),
     },

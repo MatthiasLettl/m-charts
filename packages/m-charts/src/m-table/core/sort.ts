@@ -2,7 +2,7 @@ import { isNumberArray, type NumberArray } from '../../client-data-view/core/col
 import type { ClientDataValue } from '../../client-data-view/core/types.js';
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { writeRows } from '../../plot-engine/core/rowKernels.js';
-import { keepArrays, MIN_SORT_ROWS, sortColumn } from '../../plot-engine/core/sortThreads.js';
+import { keepArrays, MIN_SORT_ROWS, scaleOnWorkers, sortColumn, type NumberScaling } from '../../plot-engine/core/sortThreads.js';
 import { createColumnSource, sampleRows, type TableColumnSource } from './columns.js';
 import { rankTexts } from './textRanks.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
@@ -74,7 +74,8 @@ export function* sortSomeRows(keys: readonly TableSortKey[], rows: Uint32Array, 
   for (const { isDescending, source } of [...keys].reverse()) {
     const sorted = yield* sortOnAllCores(source, order, rowCount, isDescending, locale);
     if (sorted === undefined) return undefined;
-    if (sorted !== null && order !== rows) keepArrays([order]);
+    // Rows that are in order already come back as they are.
+    if (sorted !== order && order !== rows) keepArrays([order]);
     order = sorted ?? order;
   }
   return order;
@@ -101,7 +102,10 @@ function* sortOnAllCores(
   if (source.kind === 'categorical') yield* rankManyTexts(source, locale);
   const numbers = getOrderedNumbers(source, locale);
   if (numbers === null) return undefined;
-  const sorted = yield* sortColumn(numbers.values.subarray(0, rowCount), { isDescending: isDescending !== numbers.isReversed, rows: order });
+  const stored = numbers.values.subarray(0, rowCount);
+  const own = numbers.rounding ? yield* scaleOnWorkers(stored as NumberArray, numbers.rounding, order) : stored;
+  if (own === undefined) return undefined;
+  const sorted = yield* sortColumn(own, { isDescending: isDescending !== (numbers.isReversed && !numbers.rounding), rows: order });
   return sorted === null ? order : sorted;
 }
 
@@ -109,6 +113,7 @@ function* sortOnAllCores(
 export function* rankCodes({ axis, kind, values }: TableColumnSource, locale?: string): RowWork<Float64Array | null> {
   if ((kind !== 'categorical' && kind !== 'boolean') || !(values instanceof Uint8Array || values instanceof Uint16Array)) return null;
   const codes = Uint16Array.from({ length: values instanceof Uint8Array ? 1 << 8 : 1 << 16 }, (_, code) => code);
+  if (kind === 'boolean') return Float64Array.from(codes, (code) => code < 2 ? code : NaN);
   const { low, missing }: SortKeys = yield* createSortKeys(createColumnSource(codes, codes.length, axis, kind), codes.length, locale);
   return Float64Array.from(low, (key, code) => missing?.[code] ? NaN : key);
 }
@@ -246,10 +251,16 @@ function scatter(
   }
 }
 
-/** The array of a column when its numbers have the order of the values. With `isReversed`, larger numbers come first. */
-export function getOrderedNumbers(source: TableColumnSource, locale?: string): {
-  readonly isReversed: boolean; readonly values: BigInt64Array | BigUint64Array | NumberArray;
-} | null {
+/** The numbers of a column that have the order of its values. */
+interface OrderedNumbers {
+  /** Whether larger numbers come first. */
+  readonly isReversed: boolean;
+  /** What can turn different numbers into the same value. */
+  readonly rounding?: NumberScaling;
+  readonly values: BigInt64Array | BigUint64Array | NumberArray;
+}
+
+export function getOrderedNumbers(source: TableColumnSource, locale?: string): OrderedNumbers | null {
   const ranks = getTextRanks(source, locale);
   if (ranks !== undefined) return { isReversed: false, values: ranks };
   const { axis, kind, values } = source;
@@ -258,7 +269,9 @@ export function getOrderedNumbers(source: TableColumnSource, locale?: string): {
   if (axis?.kind === 'numeric') {
     const { encodedOffset = 0, encodedScale = 1 } = axis;
     // Without a finite scale, the values are not the ones of the array.
-    return Number.isFinite(encodedOffset) && Number.isFinite(encodedScale) && encodedScale !== 0 ? { isReversed: encodedScale < 0, values } : null;
+    if (!Number.isFinite(encodedOffset) || !Number.isFinite(encodedScale) || encodedScale === 0) return null;
+    const canRound = !isInteger && !keepsDistances(values, encodedScale, encodedOffset);
+    return { isReversed: encodedScale < 0, ...(canRound && { rounding: { offset: encodedOffset, scale: encodedScale } }), values };
   }
   if (axis !== undefined && axis.kind !== 'datetime-ns' && axis.kind !== 'boolean') return null;
   // Encoded times can be too coarse for close ones. The exact ones are in the list.
@@ -266,10 +279,20 @@ export function getOrderedNumbers(source: TableColumnSource, locale?: string): {
   return hasExactTimes && !isInteger ? null : { isReversed: false, values };
 }
 
+/** Whether different numbers of an array stay different after a scale and an offset. */
+function keepsDistances(values: NumberArray, scale: number, offset: number): boolean {
+  if (scale === 1 && offset === 0) return true;
+  const size = Math.abs(scale);
+  // The distances of singles are far above the precision of a double, unless something is added.
+  if (values instanceof Float32Array) return offset === 0 && size > 1e-200 && size < 1e200;
+  return !(values instanceof Float64Array) && size > (size * 2 ** 32 + Math.abs(offset)) * 2 ** -50;
+}
+
 export function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: string): RowWork<SortKeys> {
   const { kind } = source;
   if (kind === 'categorical') yield* rankManyTexts(source, locale);
   const numbers = getOrderedNumbers(source, locale);
+  if (numbers?.rounding) return yield* createNumberKeys(source.readNumber!, rowCount);
   if (numbers !== null) return { ...yield* createArrayKeys(numbers.values, rowCount), isReversed: numbers.isReversed };
   if (kind === 'categorical') return yield* createTextKeys(source, rowCount, locale);
   if (kind === 'numeric' || kind === 'datetime-ns') {
