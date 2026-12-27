@@ -1667,9 +1667,10 @@ export function createXyEngine<
       const { x } = optionsState.columns;
       if (measuredX === x) return;
       measuredX = x;
-      void runInSlices(findXyDomainX(optionsState.columns), () => !disposed && xDomain === null && optionsState.columns.x === x).then((found) => {
+      const isCurrent = () => !disposed && xDomain === null && optionsState.columns.x === x;
+      void runInSlices(findXyDomainX(optionsState.columns), isCurrent).then((found) => {
         if (measuredX === x) measuredX = null;
-        if (found === null) return;
+        if (found === null || !isCurrent()) return;
         xDomain = found;
         refreshNavigatorOverlay();
       });
