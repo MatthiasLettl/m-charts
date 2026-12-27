@@ -448,11 +448,16 @@ for (const { grows, isBehind } of [{ grows: false, isBehind: true }, { grows: tr
   field.setLayer(0, rows(2));
   field.work(Infinity);
   takeDrawn();
-  assert.equal(sources().exact, false);
-  assert.deepEqual(takeDrawn(), ['ab v2 fine 1', 'bc v2 quick 1', 'cd v2 quick 1']);
+  assert.deepEqual(sources(), { changed: true, complete: true, exact: false, sources: ['exact ab v2', 'exact bc v1', 'exact cd v1'] });
   assert.equal(sources().exact, false);
   assert.equal(sources().exact, true);
-  assert.deepEqual(takeDrawn(), ['bc v2 fine 1', 'cd v2 fine 1']);
+  assert.deepEqual(takeDrawn(), ['ab v2 fine 1', 'bc v2 fine 1', 'cd v2 fine 1']);
+  // Another range has to show at once.
+  field.setAxes(buffers, { b: { max: 70, min: 30 } });
+  field.work(Infinity);
+  assert.equal(sources().complete, true);
+  assert.deepEqual(takeDrawn(), ['ab v2 fine 1', 'bc v2 quick 1']);
+  assert.equal(sources().exact, true);
 }
 
 // The loop frees working memory once nothing has changed for a while.

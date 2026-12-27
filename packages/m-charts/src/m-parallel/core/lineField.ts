@@ -25,7 +25,7 @@ export const LINE_PAUSE_MS = 90;
 const MIN_STEPS = 2;
 /** Rows that change again within this time are part of a gesture, also where each picture takes long. */
 const GESTURE_MS = 300;
-/** Pictures of the best quality wait for the next task after this time. */
+/** Pictures of the best quality wait for the next task after this time, as they take long without a graphics card. */
 const FINE_MS = 12;
 /** Bytes of tables that may wait for their pictures. */
 const WAITING_BYTES = 2 ** 26;
@@ -302,8 +302,10 @@ export class ParallelLineField<T extends LineTable, I> {
           const { drawn } = slot;
           const fits = drawn !== null && drawn.viewKey === viewKey && sameRange(drawn.a, a.range) && sameRange(drawn.b, b.range);
           const same = fits && drawn.source === source;
-          const fine = lines ? !hurry || !layer.styled : matches && !hurry && coarse === 1 && fineDraws < limit && (fineDraws === 0 || performance.now() - started < FINE_MS);
-          if (source === null) complete &&= fits;
+          const hasTime = fineDraws === 0 || performance.now() - started < FINE_MS;
+          const fine = lines ? !hurry || !layer.styled : matches && !hurry && coarse === 1 && fineDraws < limit && hasTime;
+          // The rows of before are still there, and the good picture of the new ones comes with the next task.
+          if (source === null || (fits && !fine && !hasTime && !rushes[index])) complete &&= fits;
           else if (!same || (fine && !drawn.fine)) {
             changed = true;
             if (!lines && fine) fineDraws++;

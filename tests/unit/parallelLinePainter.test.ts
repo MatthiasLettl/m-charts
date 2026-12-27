@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { LINE_BLOCK_1 as K, LINE_BLOCK_2 as L, LINE_COUNT_LIMIT, LINE_EDGE_LINES } from '../../packages/m-charts/src/m-parallel/core/lineDrawing.ts';
-import { markLine, MAX_MARKS } from '../../packages/m-charts/src/m-parallel/core/lineMarks.ts';
+import { markLine, markOf } from '../../packages/m-charts/src/m-parallel/core/lineMarks.ts';
 import { createLinePainter, STROKE_NUMBERS, type PaintTable, type PaintView } from '../../packages/m-charts/src/m-parallel/core/linePainter.ts';
 
 // Compares the pictures of the kernel with the shaders of `webglLineImages.ts`, written as plain loops.
@@ -172,7 +172,7 @@ painter.rest();
   const [width, height] = [60, 40];
   const marks = new Uint8Array(width * height);
   const expected = new Uint8Array(width * height);
-  for (let line = 0; line < 60; line++) {
+  for (let line = 0; line < 150; line++) {
     // Some start or end outside.
     const [fromX, fromY, toX, toY] = [random() * 50 - 5, random() * 60 - 10, random() * 20 + 46, random() * 60 - 10] as const;
     markLine({ height, marks, width }, fromX, fromY, toX, toY);
@@ -181,9 +181,9 @@ painter.rest();
       const place = isSteep ? (y + 0.5 - fromY) / (toY - fromY) : (x + 0.5 - fromX) / (toX - fromX);
       if (place < 0 || place >= 1) continue;
       const [near, pixel] = isSteep ? [fromX + place * (toX - fromX), x] : [fromY + place * (toY - fromY), y];
-      if (near >= pixel && near < pixel + 1) expected[y * width + x] = Math.min(MAX_MARKS, expected[y * width + x]! + 1);
+      if (near >= pixel && near < pixel + 1) expected[y * width + x]!++;
     }
   }
-  assert.ok(expected.includes(MAX_MARKS));
-  assert.deepEqual(marks, expected);
+  assert.ok(expected.includes(9));
+  assert.deepEqual(marks, expected.map((lines) => markOf(Math.min(8, lines))));
 }

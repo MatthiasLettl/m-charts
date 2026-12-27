@@ -2,7 +2,7 @@ import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { readWebglGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import { getListedRows, InspectionColumn } from './inspection.js';
-import { MAX_MARKS, markLine } from './lineMarks.js';
+import { markLine, markOf, MAX_MARKS } from './lineMarks.js';
 import { hasSameHover, type MarkedRows } from './markedRows.js';
 import {
   type ParallelAxisViewports,
@@ -72,15 +72,15 @@ void main() {
 }
 `;
 
-/** The pixels that have at least `u_level` lines. */
+/** The pixels that have at least this mark, see `markOf`. */
 const MARKS_FRAGMENT_SOURCE = `#version 300 es
 precision highp float;
 uniform highp usampler2D u_marks;
-uniform uint u_level;
+uniform uint u_mark;
 uniform vec4 u_color;
 out vec4 outColor;
 void main() {
-  if (texelFetch(u_marks, ivec2(gl_FragCoord.xy), 0).r < u_level) discard;
+  if (texelFetch(u_marks, ivec2(gl_FragCoord.xy), 0).r < u_mark) discard;
   outColor = u_color;
 }
 `;
@@ -298,8 +298,8 @@ export class ParallelWebgl2HoverOverlayRenderer {
     gl.disableVertexAttribArray(0);
     gl.disableVertexAttribArray(1);
     gl.disable(gl.STENCIL_TEST);
-    for (let level = 1; level <= MAX_MARKS; level++) {
-      gl.uniform1ui(gl.getUniformLocation(program, 'u_level'), level);
+    for (let lines = 1; lines <= MAX_MARKS; lines++) {
+      gl.uniform1ui(gl.getUniformLocation(program, 'u_mark'), markOf(lines));
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
   }
