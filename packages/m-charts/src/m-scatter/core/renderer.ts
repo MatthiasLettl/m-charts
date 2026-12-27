@@ -1301,12 +1301,20 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
   }
 
-  /** Whether a complete frame of all rows may take longer than a gesture can wait. Selected points take a second pass. */
+  /** Whether a complete frame of all rows may take longer than a gesture can wait. */
   private get exceedsFrameBudget(): boolean {
-    const rows = this.options.columns.x.length * (this.selectedPointCount > 0 ? 2 : 1);
-    if (rows > MAX_GESTURE_ROWS) return true;
+    return this.drawnRows > MAX_GESTURE_ROWS || this.getUnitsMs(this.mostUnits) > QUICK_FRAME_MS;
+  }
+
+  /** Selected points take a second pass. */
+  private get drawnRows(): number {
+    return this.options.columns.x.length * (this.selectedPointCount > 0 ? 2 : 1);
+  }
+
+  /** Work for a complete frame of all rows if nothing hides them. */
+  private get mostUnits(): number {
     const areaPx = this.getMarkArea({ look: { pointScale: normalizeFastScatterPointSizeScale(this.options.pointSizeScale) * this.pixelRatio } });
-    return this.getUnitsMs(rows * this.options.spec.plots.length * getMarkUnits(areaPx)) > QUICK_FRAME_MS;
+    return this.drawnRows * this.options.spec.plots.length * getMarkUnits(areaPx);
   }
 
   /** Without memory for images every frame is complete, as with few points. */
@@ -1435,7 +1443,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const isBubble = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'bubble';
     // Browsers show nothing new until the GPU is done, and may tell too late that it is not. So frames must not pile up.
     const waitMs = this.gestureActive ? 0 : getExpectedMs(this.framesInWork);
-    const isSlow = waitMs + (isBubble ? this.getBubblesMs() : this.getUnitsMs(this.getUnitsToDraw(renderPlan))) > SLOW_FRAME_MS;
+    const isSlow = isBubble ? waitMs + this.getBubblesMs() > SLOW_FRAME_MS
+      : (waitMs > QUICK_FRAME_MS || this.exceedsFrameBudget) && waitMs + this.getUnitsMs(this.getUnitsToDraw(renderPlan)) > SLOW_FRAME_MS;
     // Only images have a layer for the selection of a stream.
     if (
       !(isSlow || (!isBubble && this.isStreaming && this.selectedPointCount > 0)) || (this.gestureActive && hasImage) || this.easterEggPlayback !== null
@@ -1586,7 +1595,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     });
     if (aggregateMode === 'bubble' && partialFrame === null) {
       this.watchFrame(this.getBubblesMs(), (durationMs) => this.learnBubbleSpeed(durationMs));
-    } else if (aggregateMode === null && partialFrame === null) {
+    } else if (aggregateMode === null && partialFrame === null && this.mostUnits >= MIN_LEARNED_UNITS) {
       const units = this.getUnitsToDraw(renderPlan);
       if (units >= MIN_LEARNED_UNITS) this.watchFrame(this.getUnitsMs(units), (durationMs) => this.learnSpeed(durationMs, units));
     }
