@@ -86,17 +86,19 @@ export function createParallelWebgpuPlot(
     plot.dispose();
     throw new Error('The WebGPU parallel renderer was not created.');
   }
-  const initialRenderer: ParallelWebgpuRenderer = renderer;
+  // Other rows can bring another renderer. The first one would keep its rows.
+  const getRenderer = () => renderer!;
+  const { interactive, ready } = getRenderer();
   const webgpuPlot = Object.assign(plot, {
-    waitForGpuIdle: () => (renderer ?? initialRenderer).waitForGpuIdle(),
+    waitForGpuIdle: () => getRenderer().waitForGpuIdle(),
     getWebgpuDiagnostics: () => ({
-      ...(renderer ?? initialRenderer).getDiagnostics(),
+      ...getRenderer().getDiagnostics(),
       clientView: binding === undefined ? undefined : {
-        ...binding.diagnostics(), ...(renderer ?? initialRenderer).getClientViewStatus(),
+        ...binding.diagnostics(), ...getRenderer().getClientViewStatus(),
       },
     }),
-    interactive: initialRenderer.interactive,
-    ready: initialRenderer.ready,
+    interactive,
+    ready,
   });
   binding?.attach(webgpuPlot);
   return webgpuPlot;

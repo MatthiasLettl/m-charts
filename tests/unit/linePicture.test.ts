@@ -86,6 +86,38 @@ for (const alpha of [1, 0.8]) for (const hasKernels of [true, false]) {
   assert.ok(cutCount > 100, `${cutCount} shorter segments of opacity ${alpha}`);
 }
 
+// Rows far outside of the plot hide and show the same with and without kernels, and their lines stay where they are.
+{
+  const [width, height] = [160, 90];
+  const covers = [true, false].map((hasKernels) => new LineCover(width, height, 1.5, 6, 1, hasKernels));
+  const getFar = () => 10 ** (random() * 12) * (random() < 0.15 ? -1 : 1);
+  for (let round = 0; round < 3_000; round += 1) {
+    // Level and upright lines, almost level ones, and all others.
+    const [unitX, unitY] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, random() * 1e-7], [random() - 0.5, random() - 0.5]][round % 6]!;
+    const [x, y, before, after] = [random() * width, random() * height, getFar(), round % 7 < 3 ? random() * 50 : getFar()];
+    const radius = Math.round((0.75 + random() * 2.25) * 64) / 64;
+    const dash = round % 5 === 0 ? 1 << 13 : 0;
+    const top = round % 2 === 0 ? getFar() : random() * height;
+    const bottom = top + (round % 4 < 2 ? getFar() : random() * 20);
+    const baseline = [getFar(), -getFar(), random() * height, NaN, Infinity][round % 5]!;
+    const results = covers.map((cover) => {
+      const { bottoms, cells, found, groups, isVisible, looks, places, tops } = cover.lists;
+      if (round % 500 === 0) for (const list of [cells, groups, cover.lists.areas]) list.fill(0);
+      places.set([x - before * unitX!, y - before * unitY!, 3, 7, x + after * unitX!, y + after * unitY!, 0, 0]);
+      looks.set([0xff00_0000, radius * 64 | dash, 0, 0]);
+      cover.coverPoints(2);
+      cover.finishLine();
+      if (round % 500 < 6 && before > 0 && after > 0) assert.ok(cover.foundCount > 0, `The line in round ${round} is missing.`);
+      tops.fill(top);
+      bottoms.fill(bottom);
+      return [found.slice(0, cover.foundCount * 5), cover.testGroups(), isVisible.slice(), cover.coverAreas(baseline, 3, 1, 5), isVisible.slice(), cells]
+        .map((part) => typeof part === 'number' ? String(part) : Buffer.from(part.buffer, part.byteOffset, part.byteLength).toString('base64'));
+    });
+    assert.ok(results[0]!.every((part, index) => part === results[1]![index]), `Kernels do something else in round ${round}.`);
+  }
+  for (const cover of covers) cover.release();
+}
+
 let [widthPx, heightPx] = [420, 220];
 /** Positions have fewer digits on the GPU. */
 const TOLERANCE = 0.03;
@@ -270,6 +302,10 @@ for (const [name, columns, options, limits] of [
   ['transparent', createColumns(300, 100, noise), { opacityScale: 0.4 }, { maxDifference: 2 }],
   // Hidden lines are one step of a color at most, and every line in front of them rounds once.
   ['faint', createColumns(4_000, 60, noise), { opacityScale: 0.06 }, { maxDifference: 2, minShare: 0.1 }],
+  // Every row looks different, so it shows which part of a line is in front of the others.
+  ['own looks', ((columns) => ({
+    ...columns, color: Uint32Array.from(columns.x, () => (Math.floor(random() * 0xffffff) << 8 | 100) >>> 0), width: Float32Array.from(columns.x, () => 1 + random() * 5),
+  }))(createColumns(100, 300, noise)), {}, { maxDifference: 2 }],
   ['selection', createColumns(300, 100, noise), { selectedSourceIndices: Uint32Array.from({ length: 900 }, (_, index) => 12_000 + index * 2) }, { maxDifference: 1 }],
   ['few digits', (({ x, y: { a }, ...columns }) => ({ ...columns, x: x.map(toNow) as Float64Array, y: { a: Float64Array.from(a!, toNow) } }))(
     createColumns(4_000, 100, noise)), {}, {}],

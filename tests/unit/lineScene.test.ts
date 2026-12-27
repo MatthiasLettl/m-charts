@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 
+import { defineRows, RowList } from '../../packages/m-charts/src/client-data-view/core/rowList.ts';
+import { rowMaskLength } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { calculateLineDomain, DEFAULT_LINE_COLORS, resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
 import { LineScene, type LineFrame, type LineSceneOptions } from '../../packages/m-charts/src/m-line/core/lineScene.ts';
 import { packLineColor } from '../../packages/m-charts/src/m-line/core/linePoints.ts';
@@ -449,6 +451,103 @@ for (const next of [Float64Array.of(1, 2, 3, 4), Float64Array.of(1, 2, 4, 3)]) {
     scene.getFrame();
     assert.equal(pictures.size, count * 2);
   }
+}
+
+/** Rows in the wrong order, which take a while to sort. */
+const LARGE = 200_000;
+const largeColumns = (count = LARGE) => ({
+  ids: toIds(0), series: Uint8Array.from({ length: count }, (_, row) => row % 5), x: Float64Array.from({ length: count }, (_, row) => (count - row) / count * 10),
+  y: { a: Float64Array.from({ length: count }, (_, row) => 5 + 4 * Math.sin(row * 0.37)) },
+});
+
+/** The first picture of a large table, on a computer that is too slow for all rows. */
+function getSampleFrame(scene: LineScene): LineFrame {
+  const { now } = performance;
+  let time = now.call(performance);
+  performance.now = () => time += 5;
+  try { return scene.getFrame(0); } finally {
+    performance.now = now;
+    assert.ok(scene.isCoarse);
+  }
+}
+
+// A series that comes with the next rows of a stream is a line at once, also before the first frame and while the rows are sorted.
+for (const count of [2, LARGE]) {
+  const { ids, series, x, y: { a } } = largeColumns(count + 1);
+  series.fill(6, count);
+  const scene = createScene({ series: series.subarray(0, count), x: x.subarray(0, count), y: { a: a.subarray(0, count) } });
+  if (count === LARGE) getSampleFrame(scene);
+  assert.equal(scene.getLines().length, count === 2 ? 2 : 5);
+  scene.append({ ids, series, x, y: { a } });
+  assert.equal(scene.getLines().length, 7);
+  assert.equal(scene.getRowHover(count, 'p')?.line.lineId, 'a:6');
+  const [lines, expected] = [scene, createScene({ series, x, y: { a } })].map((own) => JSON.stringify(readLines(own.getFrame())));
+  assert.ok(lines === expected, 'The lines are the same as with all rows from the start.');
+}
+
+// Nothing finds a wrong row while the picture shows only some of them. Pointers wait for the others, and who asks gets them at once.
+{
+  const columns = largeColumns();
+  let tableCount = 0;
+  const createLarge = () => {
+    const scene = new LineScene({ columns, navigatorCssPx: 0, spec: resolveLineSpec(spec), viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) } } }, () => { tableCount += 1; });
+    scene.resize(1_000, 400, 1_000);
+    return scene;
+  };
+  const complete = createLarge();
+  complete.getFrame();
+  const omit = (hover: ReturnType<LineScene['lookup']>) => ({ ...hover, durationMs: 0 });
+  const request = { pointerCssX: 503, pointerCssY: 120, source: 'shift-hover' } as const;
+  for (const ask of [(scene: LineScene) => scene.lookup(request), (scene: LineScene) => scene.getRowHover(123_457, 'p')]) {
+    const scene = createLarge();
+    assert.equal(scene.waitForRows(), null);
+    getSampleFrame(scene);
+    assert.notEqual(scene.waitForRows(), null);
+    tableCount = 0;
+    assert.deepEqual(omit(ask(scene)), omit(ask(complete)));
+    assert.deepEqual([scene.waitForRows(), tableCount], [null, 1]);
+  }
+  const waiting = createLarge();
+  getSampleFrame(waiting);
+  tableCount = 0;
+  await waiting.waitForRows();
+  assert.deepEqual([waiting.waitForRows(), tableCount], [null, 1]);
+  assert.deepEqual(omit(waiting.lookup(request)), omit(complete.lookup(request)));
+}
+
+// Few rows in place of many leave nothing of these behind.
+{
+  const scene = createScene(largeColumns());
+  const getPoints = () => scene.getFrame().draws.slice(1).map(({ points }) => points);
+  const { pictures } = scene as unknown as { pictures: ReadonlyMap<string, unknown> };
+  const early = getSampleFrame(scene).draws.slice(1).map(({ points }) => points);
+  const shown = getPoints();
+  assert.ok(pictures.size === 1 && !shown.some(({ isReleased }) => isReleased));
+  // Closer to the lines, single frames show them. The picture is there for the way back.
+  scene.update({ viewport: { x: range(0, 0.1), yByPlot: { p: range(0, 10) } } });
+  scene.getFrame();
+  assert.ok(pictures.size === 1 && !shown.some(({ isReleased }) => isReleased));
+  // Stands in for a filter that changes faster than all rows are read.
+  const sample = (scene as unknown as { getSampleFrame(): LineFrame }).getSampleFrame().draws.map(({ points }) => points);
+  scene.update({ columns: { ids: toIds(2), x: Float64Array.of(1, 2), y: { a: Float64Array.of(3, 4) } }, viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) } } });
+  assert.deepEqual(readLines(scene.getFrame()).map(({ points }) => points), [[[1, 3], [2, 4]]]);
+  assert.equal(pictures.size, 0);
+  assert.ok([...early, ...sample, ...shown].every(({ isReleased }) => isReleased));
+}
+
+// Many selected rows stay a mask when more rows arrive.
+{
+  const { ids, series, x, y: { a } } = largeColumns(LARGE + 40);
+  const mask = new Uint32Array(rowMaskLength(LARGE)).fill(0x7fff_fff0);
+  const selected = new RowList(mask, LARGE);
+  const scene = createScene({ series: series.subarray(0, LARGE), x: x.subarray(0, LARGE), y: { a: a.subarray(0, LARGE) } });
+  scene.update(defineRows({}, 'selectedSourceIndices', selected));
+  scene.getFrame();
+  scene.append({ ids, series, x, y: { a } });
+  const { draws } = scene.getFrame();
+  assert.ok((selected as unknown as { list: Uint32Array | null }).list === null, 'Nothing has written the list.');
+  const reference = createScene({ series, x, y: { a } }, { selectedSourceIndices: selected.read() });
+  assert.deepEqual(draws.map(({ count }) => count), reference.getFrame().draws.map(({ count }) => count));
 }
 
 assert.throws(() => createScene({ x: Float64Array.of(1), y: {} }), /needs the column "a"/u);

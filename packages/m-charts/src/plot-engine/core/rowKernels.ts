@@ -735,8 +735,8 @@ function createBlockLoop(
 ): (firstBlock: number, endBlock: number) => void {
   const { base, memory: { buffer } } = engine;
   const bytes = new Uint8Array(buffer);
-  // Counts have to start from zero again.
   const isNew = engine.program?.bytes !== program.bytes;
+  // Counts have to start from zero again.
   if (isNew || program.tally !== undefined) bytes.set(program.bytes, base);
   // Those of the last blocks are still in the table.
   if (isNew && program.groups !== undefined) bytes.fill(0, base + TABLE_AT, base + program.groups.list);
