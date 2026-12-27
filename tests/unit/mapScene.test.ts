@@ -310,9 +310,10 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   }
   const activeMask = new Uint32Array(Math.ceil(total / 32)).fill(0xaaaa_aaaa);
   const scene = createScene(points, { viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, { ...places, activeMask, ids: [] });
-  // The first image is a sample of the table, and the order follows in small steps.
+  // The first image is a sample of the table, until there is one of all rows. The order follows in small steps.
   const draft = scene.getFrame(false).parts[0] as MapPointPart;
-  assert.ok(scene.isCoarse && draft.flags === null && draft.weight === 4 && draft.runs[1] === total / 8, `${draft.runs}`);
+  assert.ok(draft.flags === null && draft.weight === 4 && draft.runs[1] === total / 8, `${draft.runs}`);
+  assert.ok(!scene.isCoarse && draft.allRuns !== null && draft.source!.table!.mask === activeMask);
   while (!scene.prepareOrders(5));
   // The copies of the world next to this one only show a part of the rows.
   const { allRuns, flags, runs, weight } = (scene.getFrame(false).parts as readonly MapPointPart[]).find(({ copy }) => copy === 0)!;

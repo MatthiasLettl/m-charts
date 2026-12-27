@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 
 import { decodeClientField } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
 import { createFieldReader } from '../../packages/m-charts/src/client-data-view/core/fieldDecoding.ts';
+import { calculateDifferences } from '../../packages/m-charts/src/client-data-view/core/differences.ts';
 import { datetimeBigInt, finiteNumeric } from '../../packages/m-charts/src/client-data-view/core/expressions.ts';
+import { createColumnCache } from '../../packages/m-charts/src/client-data-view/core/fieldAccess.ts';
 import { compareValues } from '../../packages/m-charts/src/client-data-view/core/predicates.ts';
+import { createFullRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import type { ClientDataField, ClientDataTransformation } from '../../packages/m-charts/src/client-data-view/core/types.ts';
 import { createClientDataView } from '../../packages/m-charts/src/client-data-view/index.ts';
 import { KERNEL_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
@@ -93,6 +96,18 @@ for (const rowCount of [700, KERNEL_ROWS * 3 + 99]) {
       }
     }
   }
+}
+
+// After an error in a later step, the rows of a batch continue the same result once more.
+{
+  const input: ClientDataField = { kind: 'numeric', values: Float64Array.from({ length: 300 }, (_, row) => row * row) };
+  const parts: readonly ClientDataField[] = [{ kind: 'categorical', values: Array.from({ length: 300 }, (_, row) => `part ${row % 7}`) }];
+  const cache = createColumnCache();
+  const add = (count: number, known?: Float64Array) =>
+    calculateDifferences({ direction: 'backward', input, order: undefined, parts }, createFullRowMask(count), cache, count, known);
+  const second = add(200, add(100));
+  add(300, second);
+  assert.deepEqual([...add(300, second)], [...add(300)]);
 }
 
 console.log('Differences passed.');

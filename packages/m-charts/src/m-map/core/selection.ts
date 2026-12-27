@@ -1,5 +1,6 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { createRowRunner, KERNEL_ROWS, type RowRunner } from '../../plot-engine/core/rowKernels.js';
+import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import {
   classifyPolygonCell, createOutlineTest, createPolygonGrid, createPolygonOutline, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE,
@@ -10,6 +11,7 @@ import type { MapCamera } from './camera.js';
 import { hasEnd } from './lookup.js';
 import { getWorldCopies, latToRowUnits, lonToUnits, toAltitude, unitsToLat, unitsToLon, WORLD_UNITS } from './mercator.js';
 import { STROKE_START, type PathLevels } from './pathLevels.js';
+import { createRowScan, createTableGround, measureLongitudes, ROUNDING, scanRows, visitScan, type PointTable } from './rowScan.js';
 import type { LayerData, MapScene } from './scene.js';
 import { BLOCK_ROWS, findBlocks, hasPosition, type Blocks } from './spatialOrder.js';
 import { StrokeProjection } from './strokeGeometry.js';
@@ -22,6 +24,8 @@ const GRID_SIZE = 512;
 const CURVE_POINTS = 8;
 /** Blocks of a path that are tested at once. */
 const BATCH_BLOCKS = 128;
+/** Cells of a table that are often on the same side of an outline. */
+const CELL_RUN = 32;
 /** Points of a block, with the first one of the next block. */
 const BLOCK_POINTS = BLOCK_ROWS + 1;
 /** An asynchronous selection lets the page work after this time. */
@@ -110,6 +114,12 @@ function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionSha
 }
 
 function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, isAlone: boolean): Generator<undefined, void> {
+  const { table } = state.order;
+  if (table !== null && state.ends === undefined && (!state.order.isReady || hasThreads([table.x, table.y]))) {
+    yield* visitTable(state, table, test, rows);
+    if (isAlone && state.order.isReady) state.order.setArea({ blocks: findTouchedBlocks(state.order.getBlocks(), test).filter((_, index) => index % 2 === 0), mask: rows });
+    return;
+  }
   for (state.order.start(); !state.order.isReady; state.order.advance()) yield;
   const { altitude, ends, order: { length, order, places, version } } = state;
   const points = new PointBatch(test.outline, rows, length);
@@ -130,6 +140,39 @@ function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, isAlone: 
   }
   points.test();
   if (isAlone && ends === undefined && version === state.order.version) state.order.setArea({ blocks: touched.filter((_, index) => index % 2 === 0), mask: rows });
+}
+
+/** Reads all rows from the columns. A grid over the shape tells for most of them on which side they are. */
+function* visitTable({ altitude }: LayerData, table: PointTable, test: ShapeTest, rows: RowMask): Generator<undefined, void> {
+  const { area, originX, originY } = test;
+  yield* measureLongitudes(table);
+  const { grid, minX, turns, width } = createTableGround(area, originX, originY, table);
+  if (turns.length === 0) return;
+  grid.fill((south, north, cells) => {
+    const [minY, maxY] = [Math.min(90, north), Math.max(-90, south)].map((latitude) => Math.floor(latToRowUnits(latitude)) - originY) as [number, number];
+    const step = width / cells.length;
+    const classify = (first: number, count: number) => {
+      const place = test.classify(Math.floor(minX + (first - ROUNDING) * step), minY, Math.floor(minX + (first + count + ROUNDING) * step), maxY);
+      if (count === 1 || place !== POLYGON_CELL_EDGE) {
+        cells.fill(place, first, first + count);
+        return;
+      }
+      const size = count > CELL_RUN ? CELL_RUN : 1;
+      for (let start = first; start < first + count; start += size) classify(start, Math.min(size, first + count - start));
+    };
+    classify(0, cells.length);
+  });
+  yield;
+  const inside = createRowScan(table, undefined, grid.pick(POLYGON_CELL_INSIDE), turns);
+  for (const { from, marks, to } of scanRows(() => inside, table.x.length)) {
+    for (let word = 0; word * 32 < to - from; word += 1) rows[from / 32 + word]! |= marks[word]!;
+    yield;
+  }
+  const points = new PointBatch(test.outline, rows, table.x.length);
+  yield* visitScan(table, createRowScan(table, undefined, grid.pick(POLYGON_CELL_EDGE), turns), (row, x, y) => {
+    test.addPoint(points, row, (x - originX) | 0, y - originY, toAltitude(altitude, row));
+  });
+  points.test();
 }
 
 /** Every row belongs to the way to the next one. A row that a filter hides has none. */
