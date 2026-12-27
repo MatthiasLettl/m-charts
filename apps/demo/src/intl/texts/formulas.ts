@@ -45,6 +45,9 @@ export const getFormulaTexts = createTexts({
   // Problems
   '{$name} needs {$count} values.': '{$name} braucht {$count} Werte.',
   '{$name} needs a column of the data.': '{$name} braucht eine Spalte der Daten.',
+  'The chart could not follow the formulas, so it stays as it was.': 'Das Diagramm konnte den Formeln nicht folgen und bleibt, wie es war.',
+  'The formula is too long.': 'Die Formel ist zu lang.',
+  'A calculation without columns has no result, such as {$name}.': 'Eine Rechnung ohne Spalten hat kein Ergebnis, zum Beispiel {$name}.',
   'The formula is not finished.': 'Die Formel ist noch nicht fertig.',
   'There is no column or function called {$name}.': 'Es gibt keine Spalte oder Funktion namens {$name}.',
   'This has to be a number, not a condition.': 'Hier muss eine Zahl stehen, keine Bedingung.',

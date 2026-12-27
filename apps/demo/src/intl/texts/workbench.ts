@@ -1,7 +1,10 @@
 import { createTexts } from '../createTexts.ts';
+import { problemsGerman } from './problems.ts';
 
 /** Gestures, keys and the panels beside a chart. All five chart pages share them. */
 export const workbenchGerman = {
+  ...problemsGerman,
+
   // Keys and gestures
   'Left drag': 'Links ziehen',
   'Right drag': 'Rechts ziehen',
@@ -69,8 +72,6 @@ export const workbenchGerman = {
     'Streamt mehrere Tabellen. Worker erzeugen die Zeilen in Stapeln.',
   'Cancel': 'Abbrechen',
   'Loading {$count :number} rows': '{$count :number} Zeilen werden geladen',
-  'This device does not have the memory for so many rows. Choose a smaller dataset.':
-    'Dieses Gerät hat nicht genug Speicher für so viele Zeilen. Wähle einen kleineren Datensatz.',
 
   // Aggregation
   'Aggregation backend': 'Zusammenfassen mit',

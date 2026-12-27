@@ -56,9 +56,11 @@ export interface Selection {
 
 /** Marking follows a drag up to this many rows, with and without a GPU. Above it the charts wait for its end. */
 const MAX_PREVIEW_ROWS = { cpu: 20_000, gpu: 25_000_000 } as const;
-/** When marking takes longer than this several times in a row, drags would lag behind the pointer. */
+/** Drags would lag behind the pointer when marking takes longer than this. After several times in a row, or a few much longer ones, it stops. */
 const MAX_PREVIEW_MS = 60;
-const MAX_SLOW_PREVIEWS = 5;
+const MAX_SLOW_MS = 300;
+/** So many selected rows take every chart a moment, so each of them marks them in a task of its own. */
+const MANY_ROWS = 500_000;
 /** What clearing leaves, and it also ends a running drag. */
 export const NOTHING: SelectionState = { areas: [], count: null, isReplacing: false };
 const NO_ROWS = new Uint32Array(0);
@@ -89,14 +91,31 @@ export function createSelection({ findRows, link, rowCount }: {
   let marked: RowMask | null = null;
   let shown: { mask: RowMask; rows: Uint32Array } | null = null;
   let frame = 0;
-  let slowPreviews = 0;
+  let slowMs = 0;
+  /** Marks the rows in the next charts. */
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   const getAll = () => marked === null ? NO_ROWS : link.getRowMask() === null ? shown!.rows : rowMaskToIndices(marked);
-  const set = (next: SelectionState, mask: RowMask | null | undefined) => {
+  const markAll = (inOneTask: boolean) => {
+    clearTimeout(timer);
+    const rows = shown?.rows ?? NO_ROWS;
+    const waiting = [...marks];
+    const markNext = () => {
+      while (waiting.length > 0) {
+        const mark = waiting.shift()!;
+        if (!marks.has(mark)) continue;
+        mark(rows, getAll);
+        if (!inOneTask && rows.length > MANY_ROWS) break;
+      }
+      if (waiting.length > 0) timer = setTimeout(markNext);
+    };
+    markNext();
+  };
+  const set = (next: SelectionState, mask: RowMask | null | undefined, isPreview = false) => {
     if (mask !== undefined) {
       marked = mask;
       shown = mask === null ? null : hideFiltered(mask, link.getRowMask());
-      for (const mark of marks) mark(shown?.rows ?? NO_ROWS, getAll);
+      markAll(isPreview);
       state = next === NOTHING ? next : { ...next, count: shown === null ? null : shown.rows.length };
     } else state = next;
     for (const listener of listeners) listener();
@@ -148,14 +167,15 @@ export function createSelection({ findRows, link, rowCount }: {
     preview(area, kind) {
       cancelAnimationFrame(frame);
       const isReplacing = kind === 'replace' && state.areas.length > 0;
-      if (rowCount > maxPreviewRows || slowPreviews >= MAX_SLOW_PREVIEWS) {
+      if (rowCount > maxPreviewRows || slowMs >= MAX_SLOW_MS) {
         if (isReplacing !== state.isReplacing || marked !== selected) set({ ...state, isReplacing }, marked === selected ? undefined : selected);
         return;
       }
       frame = requestAnimationFrame(() => {
         const startedAt = performance.now();
-        set({ ...state, isReplacing }, add(area, kind));
-        slowPreviews = performance.now() - startedAt > MAX_PREVIEW_MS ? slowPreviews + 1 : 0;
+        set({ ...state, isReplacing }, add(area, kind), true);
+        const tookMs = performance.now() - startedAt;
+        slowMs = tookMs > MAX_PREVIEW_MS ? slowMs + tookMs : 0;
       });
     },
     show(mark) {

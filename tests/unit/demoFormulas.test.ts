@@ -40,6 +40,27 @@ assert.deepEqual(calculate('round(sqrt(abs(signal - 90)))'), [9, 8, 6, 4, 0]);
 // Constants are one number, whatever the formula does with them.
 assert.deepEqual(parseNumber('(a * 4 + 1) % 2 + floor(2.7)', scope), { op: 'literal', value: 3 });
 
+// The same numbers as JavaScript, to the last digit, so that people can compare them.
+{
+  const [ride, count] = [Float64Array.from({ length: 4900 }, (_, row) => row + 1), 4900];
+  const rideScope = { constants: new Map([['a', 0.1]]), fields: new Map([['ride', 'ride']]), ranges: new Map([['ride', { max: 49, min: 0 }]]) };
+  for (const [text, run] of [
+    ['ride / 49', (x) => x / 49], ['ride % 49', (x) => x % 49], ['ride / 0.3 / 7', (x) => x / 0.3 / 7], ['ride + 0.1 + 0.2', (x) => x + 0.1 + 0.2], ['ride - 0.7 + 0.1', (x) => x - 0.7 + 0.1],
+    ['ride * 0.1 * 3', (x) => x * 0.1 * 3], ['ride * 0.1 * -4', (x) => x * 0.1 * -4], ['-ride * 0.3', (x) => -x * 0.3], ['ride / 8 * 0.7 / 0.5', (x) => x / 8 * 0.7 / 0.5], ['share(ride) * 3 + a', (x) => x / 49 * 3 + 0.1],
+  ] as const satisfies readonly (readonly [string, (x: number) => number])[]) {
+    const view = createClientDataView({ dataset: { fields: { ride: { kind: 'numeric', values: ride } }, rowCount: count } });
+    view.addTransformation({ expression: parseNumber(text, rideScope), id: 'x', op: 'calculate', output: 'x' });
+    assert.deepEqual(Array.from(view.evaluate().fields.x!.values as ArrayLike<number>), Array.from(ride, run), text);
+  }
+  for (const [text, rows] of [['ride % 49 = 0', 100], ['ride / 49 = 1', 1], ['share(ride) = 1', 1], ['ride % 1 = 0', 4900]] as const) {
+    const view = createClientDataView({ dataset: { fields: { ride: { kind: 'numeric', values: ride } }, rowCount: count } });
+    view.addFilter({ id: 'x', predicate: parseTest(text, rideScope) });
+    assert.equal(view.evaluate().metrics.activeRowCount, rows, text);
+  }
+  // Powers of two never round, so those factors still are one.
+  assert.deepEqual(parseNumber('ride * 0.3 / 4 * 2', rideScope), { left: { field: 'ride', op: 'field' }, op: 'multiply', right: { op: 'literal', value: 0.15 } });
+}
+
 assert.deepEqual(keep('signal > 40'), [2, 3, 4]);
 assert.deepEqual(keep('40 >= signal'), [0, 1]);
 assert.deepEqual(keep('signal > 40 and signal < 80 or zone = "airport"'), [2, 3]);
@@ -52,9 +73,13 @@ assert.deepEqual([...listFields(parseTest('signal > 1 and contains(zone, "a")', 
 for (const [text, problem, name] of [
   ['1 +', 'end', ''], ['', 'end', ''], ['(1 + 2', 'end', ''], ['1 2', 'sign', '2'], ['1 + * 2', 'sign', '*'], ['signal $', 'sign', '$'], ['heat', 'name', 'heat'],
   ['sin(1)', 'name', 'sin'], ['min(1)', 'call', 'min()'], ['share(3)', 'column', 'share()'], ['signal > 3', 'number', ''],
+  // No view takes numbers without an end, and none can work through millions of steps.
+  ['signal + 1 / 0', 'result', '1 / 0'], ['sqrt(-1)', 'result', '1 / 0'], ['1e999', 'result', '1 / 0'], ['signal * (1 % (a - a))', 'result', '1 / 0'],
+  [`${'wave('.repeat(60)}signal${')'.repeat(60)}`, 'long', ''], [`${'('.repeat(30_000)}1`, 'long', ''], [`1${' + signal'.repeat(300)}`, 'long', ''],
 ] as const) {
   assert.throws(() => parseNumber(text, scope), (error) => error instanceof FormulaError && error.problem === problem && error.values.name === name, text);
 }
+assert.equal(calculate(`signal${' + signal'.repeat(200)}`)[0], 2010);
 assert.throws(() => parseTest('signal', scope), (error) => error instanceof FormulaError && error.problem === 'test');
 
 const countSteps = (part: unknown, steps: ReadonlyMap<string, number>): number => {
