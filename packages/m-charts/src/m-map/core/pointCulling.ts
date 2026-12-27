@@ -56,9 +56,9 @@ export interface ShownPoints {
   readonly places: Uint32Array;
 }
 
-/** Pixels that the marks of a view can reach. */
-const getReach = ({ haloPx, maxRadiusPx, shape }: PointView): number =>
-  Math.ceil((Math.max(1, maxRadiusPx) + haloPx) * (shape === null ? Math.max(...REACHES) : REACHES[shape]!) + 1);
+/** Pixels that the marks of a view can reach, with smooth edges and sizes that are rounded. */
+const getReach = ({ haloPx, maxRadiusPx, shape, stepPx }: PointView): number =>
+  (Math.max(1, maxRadiusPx + stepPx) + haloPx) * (shape === null ? Math.max(...REACHES) : REACHES[shape]!) + 0.5;
 
 const canCull = (view: PointView | null): view is PointView => view !== null && view.camera.globeness === 0 && getReach(view) <= MAX_REACH_PX;
 
@@ -76,12 +76,12 @@ export function* cullPoints(views: readonly (PointView | null)[], budgetMs: numb
   const own = views.filter(canCull);
   const [first] = own;
   if (first === undefined) return views.map(() => null);
-  const reach = Math.max(...own.map(getReach));
-  const hidden = createHiddenPoints(first.widthPx, first.heightPx, reach, hasKernels);
+  const room = Math.ceil(2 * Math.max(...own.map(getReach))) + 2;
+  const hidden = createHiddenPoints(first.widthPx, first.heightPx, room, hasKernels);
   const found = new Map<PointView, ShownPoints | null>();
   let endsAt = performance.now() + budgetMs;
   for (const view of own.reverse()) {
-    const work = new PointCuller(view, hidden, 2 * reach).run();
+    const work = new PointCuller(view, hidden, room).run();
     let next = work.next();
     for (; next.done !== true; next = work.next()) {
       if (performance.now() < endsAt) continue;

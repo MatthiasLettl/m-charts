@@ -19,7 +19,7 @@ pub struct View {
     columns: u32,
     lines: u32,
     /// Pixels that the largest mark can reach.
-    reach: u32,
+    reach: f32,
     /// Pixels per step of a radius, and around every mark.
     step: f32,
     halo: f32,
@@ -86,11 +86,13 @@ unsafe fn has_light(view: &View, left: *const u8, [first, last, top, bottom]: [u
     false
 }
 
-/// The pixels that marks with a position in these bounds can reach: smallest X, largest X, smallest Y and largest Y.
-/// None when that is outside of the view.
-fn find_edges(view: &View, [min_x, max_x, min_y, max_y]: [u32; 4]) -> Option<[usize; 4]> {
+/// The part of the view where positions between these bounds can be: smallest X, largest X, smallest Y and largest Y. None
+/// when they are so far outside that no mark reaches the view.
+fn find_place(view: &View, [min_x, max_x, min_y, max_y]: [u32; 4]) -> Option<[f32; 4]> {
     let m = &view.matrix;
-    let everything = Some([0, view.columns as usize - 1, 0, view.lines as usize - 1]);
+    let low = f64::from(view.reach) + 1.0;
+    let (right, bottom) = (f64::from(view.columns) - low, f64::from(view.lines) - low);
+    let everything = Some([low, right, low, bottom].map(|side| side as f32));
     let (min_x, max_x) = (
         min_x.wrapping_sub(view.origin_x) as i32,
         max_x.wrapping_sub(view.origin_x) as i32,
@@ -115,31 +117,30 @@ fn find_edges(view: &View, [min_x, max_x, min_y, max_y]: [u32; 4]) -> Option<[us
             bounds[3] = bounds[3].max(line);
         }
     }
-    // Marks further out do not reach the view.
-    let low = f64::from(view.reach);
-    let left = bounds[0].max(low) as usize;
-    let right = bounds[1].clamp(0.0, f64::from(view.columns) - low - 1.0) as usize;
-    let top = bounds[2].max(low) as usize;
-    let bottom = bounds[3].clamp(0.0, f64::from(view.lines) - low - 1.0) as usize;
-    let reach = view.reach as usize;
-    (left <= right && top <= bottom)
-        .then(|| [left - reach, right + reach, top - reach, bottom + reach])
+    let sides = [
+        bounds[0].max(low),
+        bounds[1].min(right),
+        bounds[2].max(low),
+        bounds[3].min(bottom),
+    ];
+    (sides[0] <= sides[1] && sides[2] <= sides[3]).then(|| sides.map(|side| side as f32))
 }
 
-/// Lines with a pixel whose middle is this close to a mark, and the way to each side of the mark on every line.
+/// Lines with a pixel whose middle is this close to a place, and how far that goes to each side on every line.
 #[inline(always)]
 fn visit_lines(
-    [x, y]: [f32; 2],
+    [left, right, top, bottom]: [f32; 4],
     radius: f32,
     mut visit: impl FnMut(usize, f32, f32, f32) -> bool,
 ) -> bool {
     // The numbers are never below zero, since there is room around the view.
-    for line in ceil(y - radius - 0.5)..(y + radius + 0.5) as usize {
-        let height = line as f32 + 0.5 - y;
+    for line in ceil(top - radius - 0.5)..(bottom + radius + 0.5) as usize {
+        let middle = line as f32 + 0.5;
+        let height = middle - middle.max(top).min(bottom);
         let way = f32x4_extract_lane::<0>(f32x4_sqrt(f32x4_splat(
             (radius * radius - height * height).max(0.0),
         )));
-        if visit(line, height, x - way, x + way) {
+        if visit(line, height, left - way, right + way) {
             return true;
         }
     }
@@ -152,20 +153,21 @@ fn ceil(value: f32) -> usize {
     whole + usize::from(whole as f32 != value)
 }
 
-/// Whether a mark shows something in one of the pixels that it reaches.
+/// Whether something still shows this close to a place.
 #[inline(always)]
-unsafe fn is_visible(view: &View, left: *const u8, [x, y]: [f32; 2], radius: f32) -> bool {
+unsafe fn is_visible(view: &View, left: *const u8, place: [f32; 4], radius: f32) -> bool {
+    let [first, last, top, bottom] = place;
     let square = [
-        ceil(x - radius - 0.5),
-        (x + radius - 0.5) as usize,
-        ceil(y - radius - 0.5),
-        (y + radius - 0.5) as usize,
+        ceil(first - radius - 0.5),
+        (last + radius - 0.5) as usize,
+        ceil(top - radius - 0.5),
+        (bottom + radius - 0.5) as usize,
     ];
     // Quicker, and true for most of the hidden ones.
     if !unsafe { has_light(view, left, square) } {
         return false;
     }
-    visit_lines([x, y], radius, |line, _, first, last| {
+    visit_lines(place, radius, |line, _, first, last| {
         let (from, to) = (ceil(first - 0.5), (last + 0.5) as usize);
         to > from && unsafe { has_light(view, left, [from, to - 1, line, line]) }
     })
@@ -189,7 +191,7 @@ unsafe fn cover(
         f32x4_splat(full.into()),
     );
     let (one, opacity) = (f32x4_splat(1.0), f32x4_splat(opacity));
-    visit_lines([x, y], covered + 0.5, |line, height, first, last| {
+    visit_lines([x, x, y, y], covered + 0.5, |line, height, first, last| {
         let (from, to) = (first as usize, (last + 0.5) as usize);
         let height = f32x4_splat(height * height);
         for part in (from..to).step_by(8) {
@@ -222,7 +224,8 @@ unsafe fn cover(
 
 /// Whether a mark with a position in these bounds can show.
 unsafe fn is_open(view: &View, left: *const u8, bounds: [u32; 4]) -> bool {
-    find_edges(view, bounds).is_some_and(|edges| unsafe { has_light(view, left, edges) })
+    find_place(view, bounds)
+        .is_some_and(|place| unsafe { is_visible(view, left, place, view.reach) })
 }
 
 /// Goes through boxes from the front to the back, and lists the marks that show. `left` has what each pixel needs until
@@ -264,7 +267,7 @@ pub unsafe fn hide(view: &View, left: *mut u8, boxes: &mut Boxes, ready: usize) 
 /// The same for the first rows in `places`.
 unsafe fn hide_rows(view: &View, left: *mut u8, boxes: &mut Boxes, count: usize) {
     let [a, b, c, d, e, f, g, h, i] = view.matrix;
-    let low = f64::from(view.reach);
+    let low = f64::from(view.reach) + 1.0;
     let (right, bottom) = (f64::from(view.columns) - low, f64::from(view.lines) - low);
     let bounds = unsafe { *boxes.bounds.add(boxes.count - 1) };
     for mark in (0..count).rev() {
@@ -284,11 +287,11 @@ unsafe fn hide_rows(view: &View, left: *mut u8, boxes: &mut Boxes, count: usize)
         if w < view.near || !is_inside || opacity == 0 {
             continue;
         }
-        let at = [column as f32, line as f32];
+        let at @ [x, y] = [column as f32, line as f32];
         let radius = ((style & 4095) as f32 * view.step).max(1.0) + view.halo;
         let shape = (style >> 12 & 7) as usize;
         // Half a pixel more, since edges are smooth.
-        if !unsafe { is_visible(view, left, at, radius * view.reaches[shape] + 0.5) } {
+        if !unsafe { is_visible(view, left, [x, x, y, y], radius * view.reaches[shape] + 0.5) } {
             continue;
         }
         unsafe {
