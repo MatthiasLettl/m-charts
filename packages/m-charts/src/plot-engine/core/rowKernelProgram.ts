@@ -159,6 +159,8 @@ export interface RowPainting extends PaintSteps {
     /** Paints the opacity that each color has already and loses first. One without any. */
     readonly known?: PaintSteps;
   };
+  /** Blocks without one of these rows can be left out. */
+  readonly rows?: RowKernel;
 }
 
 /** Paints the parts of a mark as 32-bit floats and packs them, see `packForm`. */
@@ -570,6 +572,11 @@ export function compile(
     ...(fade ? [{ a: Number(fade.known !== undefined), code: FADE }] : []),
     ...(isRedFirst ? [{ code: SWAP_PAINT }] : []),
   ];
+  const paintRows = ({ rows, ...painting }: RowPainting): Step[] => {
+    const steps = rows === undefined ? [] : write(rows);
+    const last = paintAll(painting);
+    return rows === undefined ? last : [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+  };
   const packForms = ({ rotation, shape, size }: FormPainting): Step[] =>
     [...paintSteps(shape), { a: 0, code: HOLD }, ...paintSteps(rotation), { a: 1, code: HOLD }, ...paintSteps(size), { code: PACK_FORMS }];
   const tally = (counting: RowCounting): Step[] => {
@@ -637,7 +644,7 @@ export function compile(
   const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
   const steps = 'op' in kernel ? write(kernel) : 'difference' in kernel ? subtractRows(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
     'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] : 'cells' in kernel ? tally(kernel) : 'places' in kernel ? countPlaces(kernel) :
-    'number' in kernel ? writeNumbers(kernel) : 'paints' in kernel ? paintAll(kernel) : 'axes' in kernel ? findLines(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) : countLines(kernel);
+    'number' in kernel ? writeNumbers(kernel) : 'paints' in kernel ? paintRows(kernel) : 'axes' in kernel ? findLines(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) : countLines(kernel);
   if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
 
   // Tables follow the steps, each at a multiple of 16 bytes.

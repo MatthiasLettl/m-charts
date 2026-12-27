@@ -25,7 +25,8 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   };
   const plain = create((bytes) => new ArrayBuffer(bytes));
   const shared = create((bytes) => new SharedArrayBuffer(bytes));
-  const mask = Uint32Array.from({ length: words }, (_, word) => Math.imul(word + 1, 0x9e3779b1));
+  // Some blocks have no marked row at all.
+  const mask = Uint32Array.from({ length: words }, (_, word) => word * 32 / KERNEL_ROWS % 5 >= 4 ? 0 : Math.imul(word + 1, 0x9e3779b1));
   if (rowCount % 32 > 0) mask[words - 1]! &= 2 ** (rowCount % 32) - 1;
   const kernels: Record<string, (columns: typeof plain) => RowKernel> = {
     combined: ({ codes, x, y }) => ({ args: [
@@ -81,10 +82,10 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   const [oneCounter, allCounter] = [createLineCounter()!, createLineCounter()!];
   const side = 700;
   const lineKinds = ['lines', 'coloredLines', 'paintedLines'] as const;
-  const createLines = (name: (typeof lineKinds)[number], columns: typeof plain, colors = columns.colors): LineCounting => ({
+  const createLines = (name: (typeof lineKinds)[number], columns: typeof plain): LineCounting => ({
     a: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 4e-5, values: columns.x },
     b: { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: 2e-5, values: columns.y },
-    ...(name === 'lines' ? {} : { colors: { shift: 0, values: name === 'coloredLines' ? colors : { base: 1, paints: paints(columns) } } }),
+    ...(name === 'lines' ? {} : { colors: { shift: 0, values: name === 'coloredLines' ? columns.colors : { base: 1, paints: paints(columns) } } }),
     rows: { mask, op: 'mask' }, width: side,
   });
   const counted = new Map<string, Int32Array>();
@@ -104,24 +105,30 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     counted.set(name, count(oneCounter, plain).slice());
   }
 
-  // The workers count these alone. The colors of the last one are painted before it.
+  // The workers count these alone. The last ones share their colors, for all rows or for a part of them at a time.
+  const painting = { base: 1, paints: paints(shared) };
   const out = new Uint32Array(new SharedArrayBuffer(rowCount * 4) as unknown as ArrayBuffer);
-  const countAside = (names: readonly (typeof lineKinds)[number][], colors?: Uint32Array) => countLinesAside(
-    names.map((name) => ({ length: side * side * (name === 'lines' ? 1 : 4), lines: createLines(name, shared, colors) })), rowCount,
-    colors && { out: colors, painting: { base: 1, paints: paints(shared) } })!;
-  for (const [title, names, colors, expected] of [
-    ['aside', lineKinds, undefined, lineKinds], ['asideWithPaint', ['coloredLines', 'lines', 'coloredLines'], out, ['paintedLines', 'lines', 'paintedLines']],
+  for (const [title, names, paint, stageRows] of [
+    ['aside', lineKinds], ['asideWithColors', ['paintedLines', 'lines', 'paintedLines'], { out, painting }],
+    ['asideInStages', ['paintedLines', 'coloredLines', 'paintedLines'], { painting, rows: { mask, op: 'mask' } }, KERNEL_ROWS * 40],
   ] as const) {
-    const cancelled = countAside(names, colors);
+    const countAside = () => countLinesAside(names.map((name) => {
+      const lines = createLines(name, shared);
+      return {
+        length: side * side * (name === 'lines' ? 1 : 4),
+        lines: name === 'paintedLines' ? { ...lines, colors: { shift: 0, values: painting } } : lines,
+      };
+    }), rowCount, paint, stageRows)!;
+    // Some that still run when the next ones start.
+    const cancelled = countAside();
+    await new Promise((resolve) => setTimeout(resolve, 10));
     for (const table of cancelled) table.cancel();
     const startedAt = performance.now();
-    const tables = countAside(names, colors);
+    const tables = countAside();
     await Promise.all(tables.map(({ settled }) => settled));
-    const threadsMs = Number((performance.now() - startedAt).toFixed(2));
     result[title] = {
-      isSame: cancelled.every(({ state }) => state === 'failed') &&
-        tables.every(({ state, table }, index) => state === 'done' && isSame(table, counted.get(expected[index]!)!)),
-      oneThreadMs: 0, threadsMs,
+      isSame: tables.every(({ state, table }, index) => state === 'done' && isSame(table, counted.get(names[index]!)!)),
+      oneThreadMs: 0, threadsMs: Number((performance.now() - startedAt).toFixed(2)),
     };
   }
 

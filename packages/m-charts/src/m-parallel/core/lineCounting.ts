@@ -140,7 +140,7 @@ export class CpuLineCount {
     const cellCount = this.width * this.height;
     this.table = counter?.clear(cellCount, this.channels) ?? new Int32Array(cellCount * this.channels);
     if (aside === undefined) {
-      if (counter && this.sample === undefined && !kept?.has(request, Infinity)) this.store = openLayerColors(request);
+      if (counter && this.sample === undefined && !kept?.has(request, Infinity)) this.store = openLayerColors(request.layer);
       return;
     }
     this.counts = aside;
@@ -263,19 +263,22 @@ export class AsideLineCounts {
     const wanted = new Set(requests.map(find));
     for (const entry of this.running) if (!wanted.has(entry)) entry.count.cancel();
     this.running = this.running.filter((entry) => wanted.has(entry));
-    let store: ColorStore | undefined;
+    const { layer: shared } = requests[0] ?? {};
+    const store = shared && openLayerColors(shared);
+    const painting = shared && !store?.isComplete && hasSharedColors(shared) ? getPaintedRows(shared.buffers.styleBuffers)?.painting : undefined;
     const added = requests.slice(0, MAX_ASIDE).filter((request) => find(request) === undefined).flatMap((request) => {
       const { a, axisA, b, layer } = request;
       const { recordCount } = layer.buffers;
-      if (listedRows(layer) !== undefined || layer.series !== undefined || recordCount !== requests[0]!.layer.buffers.recordCount) return [];
-      const colors = openLayerColors(request);
-      store ??= colors;
-      const lines = createKernelLines(request, lineMask(layer, axisA), layer.styled ? lineColorShift(recordCount) : 0, colors);
+      if (listedRows(layer) !== undefined || layer.series !== undefined || recordCount !== shared!.buffers.recordCount) return [];
+      const lines = createKernelLines(request, lineMask(layer, axisA), layer.styled ? lineColorShift(recordCount) : 0);
       return lines === null ? [] : [{ length: lineTableSize(a) * lineTableSize(b) * (layer.styled ? 4 : 1), lines, request }];
     });
     if (added.length > 0) {
-      const paint = store === undefined || store.isComplete ? undefined : { out: store.colors, painting: store.painting };
-      const counts = countLinesAside(added, requests[0]!.layer.buffers.recordCount, paint) ?? [];
+      const usesColors = added.some(({ lines }) => painting !== undefined && lines.colors?.values === painting);
+      const mask = shared?.buffers.activeMask;
+      const paint = usesColors
+        ? { painting: painting!, ...(store ? { out: store.colors } : mask && { rows: { mask, op: 'mask' as const } }) } : undefined;
+      const counts = countLinesAside(added, shared!.buffers.recordCount, paint) ?? [];
       counts.forEach((count, index) => { this.running.push({ count, request: added[index]!.request, store }); });
     }
     const open = new Set(requests.filter((request) => find(request)?.count.state === 'running'));
@@ -313,19 +316,21 @@ function sampleRuns(total: number, share: number): { from: number; total: number
   });
 }
 
-/** Colors of all rows for a layer with several pairs of axes, or undefined if they do not pay off. */
-function openLayerColors({ layer: { buffers, count, masks, rows, styled } }: LineCountRequest): ColorStore | undefined {
-  const isWorthIt = styled && rows === undefined && masks === undefined && buffers.axisCount > 2 && count * 2 > buffers.recordCount;
-  return isWorthIt ? openColorStore(buffers.styleBuffers, buffers.recordCount) : undefined;
+/** Whether several pairs of axes show the same rows, so that each of them should only be painted once. */
+function hasSharedColors({ buffers, masks, rows, styled }: LineRows): boolean {
+  return styled && rows === undefined && masks === undefined && buffers.axisCount > 2;
 }
 
-/** A `store` will have the colors when the lines are counted. */
-function createKernelLines(
-  { a, axisA, axisB, b, layer }: LineCountRequest, mask: Uint32Array | undefined, shift: number, store?: ColorStore,
-): LineCounting | null {
+/** Colors for all rows, if most of them are visible. */
+function openLayerColors(layer: LineRows): ColorStore | undefined {
+  const { buffers: { recordCount, styleBuffers }, count } = layer;
+  return hasSharedColors(layer) && count * 2 > recordCount ? openColorStore(styleBuffers, recordCount) : undefined;
+}
+
+function createKernelLines({ a, axisA, axisB, b, layer }: LineCountRequest, mask: Uint32Array | undefined, shift: number): LineCounting | null {
   const { buffers, styled } = layer;
   const [valuesA, valuesB] = [buffers.rawValuesByAxis[axisA], buffers.rawValuesByAxis[axisB]];
-  const colors = styled ? store?.colors ?? getPackedColors(buffers) ?? getPaintedRows(buffers.styleBuffers)?.painting ?? null : undefined;
+  const colors = styled ? getPackedColors(buffers) ?? getPaintedRows(buffers.styleBuffers)?.painting ?? null : undefined;
   if (!isNumericColumn(valuesA) || !isNumericColumn(valuesB) || colors === null) return null;
   return {
     a: { ...createLookup(a), values: valuesA }, b: { ...createLookup(b), values: valuesB },

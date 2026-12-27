@@ -5,7 +5,7 @@ import {
   type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
-import { countOnThreads, createSharedArray, prepareThreads, runOnThreads, type TableCount, type TableJob } from './rowKernelThreads.js';
+import { countOnThreads, createSharedArray, openColorMemory, prepareThreads, runOnThreads, type TableCount, type TableStage } from './rowKernelThreads.js';
 
 export {
   BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelRamp,
@@ -323,30 +323,39 @@ export function createLineCounter(): LineCounter | null {
   };
 }
 
+/** Rows whose colors are in memory at a time, which takes 128 MB. */
+const STAGE_ROWS = 2 ** 25;
+
 /**
- * Counts these lines of all rows while the page goes on, one table for each. `paint` writes the colors of all rows first, which
- * the lines can use then. Null when the page has to do it.
+ * Counts these lines of all rows while the page goes on, one table for each. Tables with the colors of `paint` share them, so that
+ * every row is painted once. `out` gets them for all rows, and without it, only these `rows` need them. Null when the page has to do it.
  */
 export function countLinesAside(
   tables: readonly { readonly length: number; readonly lines: LineCounting }[], rowCount: number,
-  paint?: { readonly out: Uint32Array; readonly painting: RowPainting },
+  paint?: { readonly out?: Uint32Array; readonly painting: RowPainting; readonly rows?: RowKernel }, maxStageRows = STAGE_ROWS,
 ): TableCount[] | null {
   const engine = getKernels();
   if (engine === null) return null;
-  const plan = (kernel: BlockKernel) => {
-    const program = compile(kernel, engine.base);
-    if (program === null) return null;
-    const stride = 1 + program.foundCount;
-    return { from: 0, program, results: new Float64Array(Math.ceil(rowCount / KERNEL_ROWS) * stride), stride, to: rowCount };
-  };
-  const first = paint && plan(paint.painting);
-  const jobs: TableJob[] = [];
-  for (const { length, lines } of tables) {
-    const job = plan(lines);
-    if (job === null) return null;
-    jobs.push({ ...job, tableAt: engine.base + LINE_TABLE_AT, tableLength: length });
-  }
-  return first === null ? null : countOnThreads(jobs, first && { ...first, output: { at: 0, out: paint!.out, place: 'painted' } });
+  const stageRows = paint === undefined || paint.out !== undefined ? rowCount : Math.min(rowCount, maxStageRows);
+  const out = paint && (paint.out ?? openColorMemory(stageRows));
+  if (out === null) return null;
+  const painter = paint && compile({ ...paint.painting, ...(paint.rows && { rows: paint.rows }) }, engine.base);
+  const programs = tables.map(({ lines }) => compile(
+    out !== undefined && lines.colors?.values === paint!.painting ? { ...lines, colors: { ...lines.colors, values: out } } : lines, engine.base));
+  if (painter === null || !programs.every((program) => program !== null)) return null;
+  const stages = Array.from({ length: Math.ceil(rowCount / stageRows) }, (_, stage): TableStage => {
+    const from = stage * stageRows;
+    const to = Math.min(rowCount, from + stageRows);
+    const plan = (program: KernelProgram) => {
+      const stride = 1 + program.foundCount;
+      return { from, program, results: new Float64Array(Math.ceil((to - from) / KERNEL_ROWS) * stride), stride, to };
+    };
+    return {
+      ...(painter && { paint: { ...plan(painter), output: { at: 0, out: out!, place: 'painted' as const } } }),
+      tables: programs.map((program, index) => ({ ...plan(program), tableAt: engine.base + LINE_TABLE_AT, tableLength: tables[index]!.length })),
+    };
+  });
+  return countOnThreads(stages);
 }
 
 export interface LineFinder {

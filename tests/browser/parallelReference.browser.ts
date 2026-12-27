@@ -476,10 +476,10 @@ export async function compareSharedColumns({ fails, renderer }: { fails: boolean
   const axisOrder = ['a', 'b', 'c', 'd'];
   let countedTables = 0;
   const post = Worker.prototype.postMessage;
-  Worker.prototype.postMessage = function (this: Worker, message: { jobs?: unknown[] }) {
+  Worker.prototype.postMessage = function (this: Worker, message: { stages?: { tables: unknown[] }[] }) {
     post.call(this, message);
-    if (message.jobs === undefined) return;
-    countedTables += message.jobs.length;
+    if (message.stages === undefined) return;
+    countedTables += message.stages[0]!.tables.length;
     if (fails) setTimeout(() => this.dispatchEvent(new ErrorEvent('error', { cancelable: true })));
   } as Worker['postMessage'];
   const host = document.querySelector<HTMLElement>('#host')!;

@@ -46,21 +46,36 @@ onmessage = ({ data }) => {
     postMessage(0);
     return;
   }
-  if (!data.jobs) runJob(data);
-  // Every thread starts with another table, so that few of them have to be added to each other.
-  else for (let index = 0; index < data.jobs.length; index += 1) {
-    const job = data.jobs[(data.first + index) % data.jobs.length];
-    const { after, control, groupCount, id, table } = job;
-    const next = Atomics.load(control, ${NEXT_GROUP});
-    if (next > 0 && (groupCount - next) * ${GROUP_BLOCKS * KERNEL_ROWS} < table.length * ${MIN_JOINED_ROWS_PER_CELL}) continue;
-    if (after) {
-      runJob(after);
-      while (Atomics.load(after.control, ${DONE_GROUPS}) < after.groupCount && !Atomics.load(control, ${CANCELLED}));
-    }
-    runJob(job);
-    if (Atomics.load(control, ${DONE_GROUPS}) === groupCount) postMessage(id);
+  if (!data.stages) runJob(data);
+  else try {
+    countTables(data);
+  } finally {
+    Atomics.add(data.left, 0, 1);
   }
 };
+const pause = new Int32Array(new SharedArrayBuffer(4));
+const waitUntil = (isTrue) => { while (!isTrue()) Atomics.wait(pause, 0, 0, 0.1); };
+const isOver = ({ control, groupCount }) => Atomics.load(control, ${DONE_GROUPS}) === groupCount || Atomics.load(control, ${CANCELLED}) !== 0;
+function countTables({ first, previous, stages }) {
+  if (previous) waitUntil(() => Atomics.load(previous.left, 0) === previous.threadCount);
+  for (const [stage, { paint, tables }] of stages.entries()) {
+    if (paint) {
+      // The colors of all stages are in the same memory.
+      if (stage > 0) waitUntil(() => stages[stage - 1].tables.every(isOver));
+      runJob(paint);
+      waitUntil(() => isOver(paint));
+    }
+    // Every thread starts with another table, so that few of them have to be added to each other.
+    for (let index = 0; index < tables.length; index += 1) {
+      const job = tables[(first + index) % tables.length];
+      const { control, groupCount, id, table } = job;
+      const next = Atomics.load(control, ${NEXT_GROUP});
+      if (next > 0 && (groupCount - next) * ${GROUP_BLOCKS * KERNEL_ROWS} < table.length * ${MIN_JOINED_ROWS_PER_CELL}) continue;
+      runJob(job);
+      if (stage === stages.length - 1 && Atomics.load(control, ${DONE_GROUPS}) === groupCount) postMessage(id);
+    }
+  }
+}
 function runJob({ bytes, columns, control, foundCount, from, groupCount, isColored, opCount, output, results, rows, stride, table, tableAt, tableBytes, tally, to, zoned }) {
   const { base, exports: { finish_lines, memory, run } } = kernels;
   const missing = (table ? tableAt + tableBytes : base + bytes.byteLength) - memory.buffer.byteLength;
@@ -147,7 +162,16 @@ interface Threads {
   /** For marks and colors on their way to memory that is not shared. */
   output: SharedArrayBuffer | null;
   /** Tables that the workers count while the page goes on, by their numbers. */
-  readonly tables: Map<number, { finish(isDone: boolean): void }>;
+  readonly tables: Map<number, { readonly colors: ColorMemory | undefined; finish(isDone: boolean): void }>;
+  /** The browser frees it once no table needs it any more. */
+  colors?: WeakRef<ColorMemory>;
+}
+
+/** Room for the colors of some rows, which one stage after the other paints. */
+interface ColorMemory {
+  readonly rows: Uint32Array;
+  /** How many of the threads have left the last count that uses it. */
+  users?: { readonly left: Int32Array; readonly threadCount: number };
 }
 
 let threads: Threads | null | undefined;
@@ -286,24 +310,29 @@ export function runOnThreads(
   return job;
 }
 
-/** What every worker needs to know. `copies` has the parts of columns that are in shared memory by now. */
+/**
+ * What every worker needs to know. Several jobs for other rows of the same columns share the `copies` of whole columns.
+ * `colors` start with the first row of the job.
+ */
 function shareJob(
-  { from, program: { bytes, columns, foundCount, isColored, opCount, zoned }, results, rows, stride, table, to }: BlockJob, copies = new Map<ArrayBufferView, Uint32Array>(),
+  { from, program: { bytes, columns, foundCount, isColored, opCount, zoned }, results, rows, stride, table, to }: BlockJob,
+  copies?: Map<ArrayBufferView, Uint32Array>, colors?: ArrayBufferView,
 ) {
   const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
   const groupCount = Math.ceil(blockCount / GROUP_BLOCKS);
-  const share = (values: Uint32Array, at: number, end: number) => {
-    let copy = copies.get(values);
-    if (copy === undefined) copies.set(values, copy = copyToSharedMemory(values.subarray(at, end)));
+  const share = (values: Uint32Array) => {
+    let copy = copies!.get(values);
+    if (copy === undefined) copies!.set(values, copy = copyToSharedMemory(values));
     return copy;
   };
   return {
     blockCount, bytes,
     columns: columns.map(({ blockLength, shift, values }) => {
-      if (isShared(values)) return { at: 0, blockLength, shift, type: typeOf(values), values };
+      if (isShared(values)) return { at: values === colors ? from : 0, blockLength, shift, type: typeOf(values), values };
+      if (copies !== undefined) return { at: 0, shift, type: typeOf(values), values: share(values as Uint32Array) };
       const at = rows === undefined ? from >>> shift : 0;
       const end = rows === undefined ? Math.ceil(to / 2 ** shift) : values.length;
-      return { at, shift, type: typeOf(values), values: share(values as Uint32Array, at, end) };
+      return { at, shift, type: typeOf(values), values: copyToSharedMemory((values as Uint32Array).subarray(at, end)) };
     }),
     control: new Int32Array(new SharedArrayBuffer((LOCKS + TABLE_PARTS) * 4)), foundCount, from, groupCount, isColored, opCount,
     results: new Float64Array(new SharedArrayBuffer(results.byteLength)), rows, stride,
@@ -336,37 +365,72 @@ export interface TableJob extends Omit<BlockJob, 'table' | 'tallies'> {
   readonly tableLength: number;
 }
 
-/** Counts one table for each job, all of them side by side, once `first` is done. Null when the page has to do it. */
-export function countOnThreads(jobs: readonly TableJob[], first?: Omit<BlockJob, 'tallies'>): TableCount[] | null {
+/** Some rows: their colors first, if the tables need them, and then their lines in every table. */
+export interface TableStage {
+  readonly paint?: Omit<BlockJob, 'tallies'>;
+  readonly tables: readonly TableJob[];
+}
+
+/** Memory for the colors of one stage. Null when the page has to do it. */
+export function openColorMemory(rowCount: number): Uint32Array | null {
   if (threads == null || threads.ready.length === 0) return null;
-  if (![...jobs, ...(first ? [first] : [])].every(({ program: { columns } }) => columns.every(({ shift, values }) => shift === 5 || isShared(values)))) return null;
+  let colors = threads.colors?.deref();
+  if (colors === undefined || colors.rows.length < rowCount) {
+    try {
+      threads.colors = new WeakRef(colors = { rows: new Uint32Array(new SharedArrayBuffer(rowCount * 4)) });
+    } catch {
+      return null;
+    }
+  }
+  return colors.rows;
+}
+
+/** Counts all tables side by side, one stage after the other. Null when the page has to do it. */
+export function countOnThreads(stages: readonly TableStage[]): TableCount[] | null {
+  if (threads == null || threads.ready.length === 0) return null;
+  const canRead = ({ program: { columns } }: Pick<BlockJob, 'program'>) => columns.every(({ shift, values }) => shift === 5 || isShared(values));
+  if (!stages.every(({ paint, tables }) => (paint === undefined || canRead(paint)) && tables.every(canRead))) return null;
   const { ready, tables } = threads;
   const copies = new Map<ArrayBufferView, Uint32Array>();
-  const after = first && { ...shareJob({ ...first, tallies: [] }, copies), output: { ...first.output!, type: typeOf(first.output!.out) } };
-  const messages = jobs.map(({ tableAt, tableLength, ...job }) => ({
-    ...shareJob({ ...job, tallies: [] }, copies), after, id: tableNumber += 1, table: new Int32Array(new SharedArrayBuffer(tableLength * 4)), tableAt,
-    tableBytes: getTableBytes(tableLength, job.program.isColored),
+  const results = stages[0]!.tables.map(({ tableLength }) => ({ id: tableNumber += 1, table: new Int32Array(new SharedArrayBuffer(tableLength * 4)) }));
+  const messages = stages.map(({ paint, tables: tableJobs }) => ({
+    paint: paint && { ...shareJob({ ...paint, tallies: [] }, copies), output: { ...paint.output!, type: typeOf(paint.output!.out) } },
+    tables: tableJobs.map(({ tableAt, tableLength, ...job }, index) => ({
+      ...shareJob({ ...job, tallies: [] }, copies, paint?.output!.out), ...results[index]!, tableAt, tableBytes: getTableBytes(tableLength, job.program.isColored),
+    })),
   }));
-  const counts = messages.map(({ control, groupCount, id, table }) => {
+  const out = stages[0]!.paint?.output!.out;
+  const memory = threads.colors?.deref();
+  const colors = out !== undefined && memory?.rows === out ? memory : undefined;
+  const users = { left: new Int32Array(new SharedArrayBuffer(4)), threadCount: ready.length };
+  let openCount = results.length;
+  const counts = results.map(({ id, table }, index) => {
     let state: TableCount['state'] = 'running';
     let settle!: () => void;
     const settled = new Promise<void>((resolve) => { settle = resolve; });
     const finish = (isDone: boolean) => {
       if (state !== 'running') return;
-      if (!isDone) {
-        // Whoever still counts for it stops after these blocks.
-        Atomics.store(control, CANCELLED, 1);
-        Atomics.store(control, NEXT_GROUP, groupCount);
-      }
       state = isDone ? 'done' : 'failed';
+      openCount -= 1;
+      // Whoever still counts for it stops after these blocks. Nobody needs the colors after the last table.
+      for (const stage of messages) {
+        if (!isDone) stopJob(stage.tables[index]!);
+        if (openCount === 0 && stage.paint) stopJob(stage.paint);
+      }
       tables.delete(id);
       settle();
     };
-    tables.set(id, { finish });
+    tables.set(id, { colors, finish });
     return { cancel: () => { finish(false); }, settled, get state() { return state; }, table };
   });
-  ready.forEach((worker, index) => { worker.postMessage({ first: index, jobs: messages }); });
+  ready.forEach((worker, first) => { worker.postMessage({ first, left: users.left, previous: colors?.users, stages: messages }); });
+  if (colors !== undefined) colors.users = users;
   return counts;
+}
+
+function stopJob({ control, groupCount }: { readonly control: Int32Array; readonly groupCount: number }): void {
+  Atomics.store(control, CANCELLED, 1);
+  Atomics.store(control, NEXT_GROUP, groupCount);
 }
 
 function copyToSharedMemory(values: Uint32Array): Uint32Array {
