@@ -1,5 +1,5 @@
 import {
-  createMapBuffer, PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, UploadedRows, visitParts, type MapBuffer, type MapRowValues,
+  createMapBuffer, getPartWords, PART_FLAG_WORDS, PART_ROWS, STROKE_WORDS, UploadedRows, visitParts, type MapBuffer, type MapRowValues,
 } from '../../m-map/core/buffers.js';
 import type { MovingImagePurpose, MovingImageStep } from '../../m-map/core/movingImages.js';
 import type { PointImageStep } from '../../m-map/core/pointImages.js';
@@ -231,7 +231,7 @@ export class MapWebgpuRenderer extends MapRenderer {
     this.image = { hasLevels: false, hasMarks: false, levelCount };
   }
 
-  drawImageStep(frame: MapFrame, { draws, isRefreshed }: PointImageStep): void {
+  drawImageStep(frame: MapFrame, { draws, isLast, isNext, isRefreshed }: PointImageStep): void {
     const { context, gpu } = this;
     if (context === null || gpu === null) return;
     const { device } = context;
@@ -242,7 +242,7 @@ export class MapWebgpuRenderer extends MapRenderer {
     image.hasLevels ||= isRefreshed;
     gpu.imageUniforms = writeUniforms(device, gpu, gpu.imageUniforms, frame, draws.map(({ part }) => part), image.hasLevels ? image.levelCount : 0);
     const { group } = gpu.imageUniforms;
-    coverage.encodeMarks(encoder, !image.hasMarks, (pass) => {
+    coverage.encodeMarks(encoder, { isFirst: !image.hasMarks, isLast, isNext }, (pass) => {
       pass.setBindGroup(2, coverage.vertexGroup);
       draws.forEach(({ part, runs }, index) => {
         pass.setBindGroup(0, group, [index * gpu.uniformStride]);
@@ -250,7 +250,7 @@ export class MapWebgpuRenderer extends MapRenderer {
         this.drawPoints(device, gpu, pass, part, runs, pipeline);
       });
     });
-    image.hasMarks = true;
+    image.hasMarks ||= isLast;
     device.queue.submit([encoder.finish()]);
   }
 
@@ -456,6 +456,7 @@ export class MapWebgpuRenderer extends MapRenderer {
       };
     }
     const { buffer, uploaded } = target;
+    const partWords = getPartWords();
     uploaded.complete(firstRow, rowCount, length, (first, count) => {
       source.write(part * PART_ROWS + first, count, partWords);
       device.queue.writeBuffer(buffer, first * size * 4, partWords, 0, count * size);

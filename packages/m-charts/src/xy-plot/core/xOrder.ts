@@ -1,7 +1,8 @@
 import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { isAscending, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
-import type { RowWork } from '../../plot-engine/core/rowWork.js';
-import { sortRows } from '../../plot-engine/core/sortRows.js';
+import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
+import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { sortRowsInSteps } from '../../plot-engine/core/sortRows.js';
 import type { XyColumns } from './types.js';
 
 type XColumns = Pick<XyColumns, 'x' | 'xOrder'>;
@@ -80,10 +81,23 @@ export function withXOrder<T extends XColumns>(columns: T, sorted?: boolean): T 
   const values = columns.x;
   let order = projections.get(values);
   if (order === undefined) {
-    order = (sorted ?? isXSorted(values)) ? null : createXOrder(values);
+    order = (sorted ?? isXSorted(values)) ? null : runNow(createXOrder(values));
     projections.set(values, order);
   }
   return order ? { ...columns, xOrder: order } : columns;
+}
+
+/** The order of `withXOrder` with pauses. Null for rows that are in order already. */
+export function* findXOrder({ x, xOrder }: XColumns): RowWork<Uint32Array | null> {
+  if (xOrder !== undefined) return xOrder;
+  const known = projections.get(x);
+  if (known !== undefined) return known;
+  const revision = getXRevision(x);
+  const order = (yield* checkXOrder(x)) ? null : yield* createXOrder(x);
+  // The app may have changed the values meanwhile.
+  if (getXRevision(x) !== revision) return yield* findXOrder({ x });
+  projections.set(x, order);
+  return order;
 }
 
 /**
@@ -105,14 +119,19 @@ export function withProjectedXOrder(columns: XyColumns): XyColumns {
 }
 
 /** Rows in the order of X. Equal values keep the order of the rows, and rows without a finite value come last. */
-function createXOrder(values: XColumns['x']): Uint32Array {
+function* createXOrder(values: XColumns['x']): RowWork<Uint32Array> {
   const count = values.length;
-  const rows = new Uint32Array(count);
+  const rows = createArrayLike(Uint32Array, count, values);
   let finiteCount = 0;
-  for (let row = 0; row < count; row += 1) if (Number.isFinite(values[row])) rows[finiteCount++] = row;
-  let next = finiteCount;
-  for (let row = 0; next < count; row += 1) if (!Number.isFinite(values[row])) rows[next++] = row;
-  sortRows(rows.subarray(0, finiteCount), values);
+  for (const isFinite of [true, false]) {
+    let at = isFinite ? 0 : finiteCount;
+    for (let start = 0; start < count && at < count; start += ROWS_PER_STEP) {
+      for (let row = start, end = Math.min(count, start + ROWS_PER_STEP); row < end; row += 1) if (Number.isFinite(values[row]) === isFinite) rows[at++] = row;
+      yield;
+    }
+    if (isFinite) finiteCount = at;
+  }
+  yield* sortRowsInSteps(rows.subarray(0, finiteCount), values);
   return rows;
 }
 

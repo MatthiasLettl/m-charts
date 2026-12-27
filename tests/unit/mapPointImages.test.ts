@@ -22,29 +22,42 @@ class FakeBackend implements PointImageBackend {
   stepRows: number[] = [];
   uploads = new Set<string>();
   delayMs = 0;
+  /** Rows of every layer of the last image. */
+  layerRows: number[] = [];
   private drawn: Drawn[] = [];
+  private layer: Drawn[] = [];
 
   beginImage(): void {
     this.drawn = [];
+    this.layer = [];
+    this.layerRows = [];
   }
 
-  drawImageStep(_: MapFrame, { draws, isRefreshed, rows }: PointImageStep): void {
-    if (this.drawn.length === 0) assert.ok(!isRefreshed, 'nothing covers the first marks');
+  drawImageStep(_: MapFrame, { draws, isLast, isNext, isRefreshed, rows }: PointImageStep): void {
+    assert.equal(isRefreshed, this.drawn.length > 0 && !isNext, 'once for each layer with something above it');
+    assert.equal(isNext, this.layer.length > 0);
     this.stepRows.push(rows);
+    const own: Drawn[] = [];
     let count = 0;
     for (const { part, runs } of [...draws].reverse()) {
       for (let index = runs.length - 2; index >= 0; index -= 2) {
         const from = runs[index]!;
         const to = from + runs[index + 1]!;
         count += to - from;
-        const own = { from, halo: part.haloColor !== null, layerId: part.layerId, to };
-        const last = this.drawn.at(-1);
-        // Two steps can share a run.
-        if (last?.from === to && last.layerId === own.layerId && last.halo === own.halo) this.drawn[this.drawn.length - 1] = { ...own, to: last.to };
-        else this.drawn.push(own);
+        own.push({ from, halo: part.haloColor !== null, layerId: part.layerId, to });
       }
     }
     assert.equal(count, rows);
+    this.layer.unshift(...own);
+    if (!isLast) return;
+    this.layerRows.push(this.layer.reduce((sum, { from, to }) => sum + to - from, 0));
+    for (const next of this.layer) {
+      const last = this.drawn.at(-1);
+      // Two steps can share a run.
+      if (last?.from === next.to && last.layerId === next.layerId && last.halo === next.halo) this.drawn[this.drawn.length - 1] = { ...next, to: last.to };
+      else this.drawn.push(next);
+    }
+    this.layer = [];
   }
 
   endImage(): FakeImage {
@@ -110,6 +123,7 @@ const start = () => {
   const complete = images.apply(frame, { isComplete: true, isPreview: false });
   assert.ok(!complete.hasSamples);
   assert.deepEqual(readImage(complete.frame.parts[0]), expected);
+  const { layerRows } = backend;
   // Nothing changed, so the image stays.
   assert.deepEqual(readImage(images.apply(scene.getFrame(false), atRest).frame.parts[0]), expected);
   assert.equal(backend.images.length, 1);
@@ -128,6 +142,9 @@ const start = () => {
   const last = images.apply(scene.getFrame(false), atRest);
   assert.ok(!last.hasSamples && backend.images.length === 2 && Math.min(...backend.stepRows.slice(0, -1)) < 600_000, backend.stepRows.join());
   assert.deepEqual(readImage(last.frame.parts[0]), expected);
+  // The layers are the same at any speed, and so is what they round and leave out.
+  assert.ok(layerRows.length > 2 && backend.stepRows.length > layerRows.length);
+  assert.deepEqual(backend.layerRows, layerRows);
   assert.equal(backend.uploads.size, Math.ceil(total / 131_072));
 
   // The next gesture stops the work.

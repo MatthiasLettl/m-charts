@@ -7,6 +7,42 @@ export interface GpuInfo {
 }
 
 const SOFTWARE_NAME = /swiftshader|llvmpipe|lavapipe|softpipe|swrast|software|basic render/iu;
+const HARDWARE_NAME = /adreno|amd|apple|geforce|immortalis|intel|mali|nvidia|powervr|quadro|qualcomm|radeon|videocore|xclipse/iu;
+/** Marks of a tiny picture. Without a GPU it takes 15 to 25 ms, and less than one with it. */
+const TRIAL_MARKS = 1024;
+const SLOW_TRIAL_MS = 5;
+let isSlow: boolean | undefined;
+
+/** Whether a tiny picture takes as long as without a GPU, for a browser that does not name one. The first plot of a page tries it. */
+function drawsSlowly(): boolean {
+  if (isSlow !== undefined) return isSlow;
+  const gl = document.createElement('canvas').getContext('webgl2', { powerPreference: 'high-performance' });
+  if (!gl) return false;
+  const program = gl.createProgram();
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, 'void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 0.01 + float(gl_InstanceID & 63) * 0.01, 0, 1); }'],
+    [gl.FRAGMENT_SHADER, 'precision lowp float; out vec4 color; void main() { color = vec4(1); }'],
+  ] as const) {
+    const shader = gl.createShader(type)!;
+    gl.shaderSource(shader, `#version 300 es\n${source}`);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  gl.useProgram(program);
+  const draw = (count: number) => {
+    const startedAt = performance.now();
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    // Waits for the picture.
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    return performance.now() - startedAt;
+  };
+  // The first one waits for the shaders. A GPU can also be busy with something else for a moment.
+  draw(1);
+  isSlow = [1, 2, 3].every(() => draw(TRIAL_MARKS) > SLOW_TRIAL_MS);
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  return isSlow;
+}
 
 /** @internal */
 export function readWebglGpuInfo(gl: WebGL2RenderingContext): GpuInfo {
@@ -18,7 +54,7 @@ export function readWebglGpuInfo(gl: WebGL2RenderingContext): GpuInfo {
     const extension = gl.getExtension('WEBGL_debug_renderer_info');
     name = String((extension && gl.getParameter(extension.UNMASKED_RENDERER_WEBGL)) ?? '');
   }
-  return { ...(name && { gpu: name }), software: SOFTWARE_NAME.test(name) };
+  return { ...(name && { gpu: name }), software: SOFTWARE_NAME.test(name) || (!HARDWARE_NAME.test(name) && drawsSlowly()) };
 }
 
 /**

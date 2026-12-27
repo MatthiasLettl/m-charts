@@ -172,7 +172,7 @@ export class ScatterPointLayer {
     }
     steps.push(...phases.map((phase, index): ScatterPointStep => ({
       encode: (encoder) => {
-        if (cut && phase.isAbove) coverage.encodeMarks(encoder, index === 0, (pass) => cut.draw(pass, index), true);
+        if (cut && phase.isAbove) coverage.encodeMarks(encoder, { isAbove: true, isFirst: index === 0 }, (pass) => cut.draw(pass, index));
         else coverage.encodePhase(encoder, index, phase, { cull, cullPipeline, draw, hidesPixels: true, levelCount });
       },
       phase,

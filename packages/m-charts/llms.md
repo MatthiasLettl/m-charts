@@ -1070,9 +1070,9 @@ Mountains and buildings never hide your data, since the plot lies above the map.
   steps of less than half a pixel. The first picture has the ways in front, and the rest
   follows, up to a few seconds later if one path with 100 million rows crosses the whole map.
   The page stays usable in the meantime.
-- **Directions and direct routes.** Up to 500,000 per layer are drawn one by one,
-  and fewer when they are long curves or cross a globe. Above that, the plot draws
-  an even sample, also at rest. Hover and selection use all rows here too.
+- **Directions and direct routes.** The first picture has as many as fit into a frame, up to
+  500,000 per layer, as an even sample. At rest, all others follow in short steps. Hover and
+  selection always use all rows.
 - **While the view moves,** a slow graphics card gets fewer points. When that is not enough on a flat
   map without heights, the plot moves its last picture and draws the next one in short steps. At the
   edges, new places then follow a moment later. Without a graphics card, a moving map shows a small
@@ -2506,7 +2506,8 @@ Without `rowCount`, the link takes the number of rows from its charts and grows 
 
 `connect` throws for charts without a client view, with another number of rows, with a
 `sourceIndex` column that reorders the rows and for bars that were counted before. It also throws when
-a `validateWith` check of a view refuses the rows, and then changes nothing.
+a `validateWith` check of a view refuses the rows, and then changes nothing. Without `rowCount`, the number of
+rows may differ as long as a linked live chart is still loading.
 
 ### How selections combine
 
@@ -2906,7 +2907,9 @@ plot.use(createDefaultScatterBindings());
 ```
 
 - **Batches of any size.** The chart puts small ones together before it draws. A batch costs what
-  it brings, however many rows are there already.
+  it brings, however many rows are there already. In four cases the chart goes through all rows again: a
+  heatmap whose range grows, more than a million different bubbles, the lines of a map, and a sorted table with a
+  filter.
 - **Keep the types.** Every batch needs the same columns with the same kinds of arrays.
 - **`expectedCount`** is optional and saves memory copies. Scatter plots, lines, maps and
   tables may receive more. Histograms and parallel coordinates check the number at the end.
@@ -2940,7 +2943,7 @@ plot.streaming.on('followingchange', ({ following }) => {
 all rows, and `boundschange` reports when it grows.
 
 If you pass a `viewport` at the start, the view stays there. `viewportPolicy: 'expand'`
-lets it follow anyway, and `'preserve'` never does. With
+lets it follow anyway. With `'preserve'` it only follows after `setViewportFollowing(true)`. With
 `pauseViewportFollowingOnInteraction: false`, gestures no longer pause.
 
 When you store the visible range, skip the automatic changes. `viewportchange` marks them
@@ -3038,7 +3041,8 @@ plot.streaming.view?.updateFilter('fast', { id: 'fast', predicate: { op: 'gte', 
 Columns that the chart does not draw come with the batches as `fields`, each time the same ones:
 `{ columns, fields: { speed: { kind: 'numeric', values: speeds } } }`. `plot.streaming.view` changes the
 rules at any time, and only that goes through all rows. A new batch only costs what it brings. For
-differences between rows this holds as long as the rows arrive in their order.
+differences between rows this holds with `direction: 'backward'`, as long as the rows arrive in their order. With
+`'forward'`, every batch goes through all rows.
 
 - **Names.** `xField` and `yFieldByKey` name the fields for X and Y, for example a computed one. Histograms have
   `fieldByParameter`, parallel coordinates `fieldByAxis` and tables `fieldByKey`.
@@ -3814,6 +3818,9 @@ const ids = new Proxy([] as string[], {
 Tables need no `ids` at all. For several WebGPU charts of the same rows, share the graphics
 memory with [one device](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md#share-one-gpu-device).
 
+A map keeps 16 bytes on the graphics card for each point that it has drawn, whatever the types of its columns
+are, and 12 bytes per row in your page for their order.
+
 `plot.dispose()` frees the memory of the graphics card at once. Without it, a browser may
 keep it for long.
 
@@ -3960,8 +3967,8 @@ Kass and Miller, 1993), asks such summaries of the depth. Charts with thousands 
 | --- | --- |
 | Scatter | Every visible point, except those that others cover |
 | Bubbles, heatmap and density | Every row is counted |
-| Lines | The first, lowest, highest and last value per pixel column, except where other lines cover them |
-| Map | Every visible point and way, except those that others cover. An even sample of more than 500,000 directions or direct routes |
+| Lines | The first, lowest, highest and last value per pixel column, except where other lines cover them. Rows in no order show a sample until the chart has sorted them |
+| Map | Every visible point, way and direction, except points and ways that others cover |
 | Histogram | Every row is counted |
 | Parallel coordinates | Every row counts for each pair of axes. Lines with a large share of the rows are drawn as lines |
 | Table | Only the rows in view, or bars over many rows in the overview |

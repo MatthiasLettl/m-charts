@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: 37d689d7e13f
+source: b34e6a340757
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -19,7 +19,9 @@ kann sie liefern:
 ::code{name="send"}
 
 - **Pakete jeder Größe.** Kleine fasst das Diagramm vor dem Zeichnen zusammen. Ein Paket kostet, was es
-  mitbringt, egal wie viele Zeilen schon da sind.
+  mitbringt, egal wie viele Zeilen schon da sind. In vier Fällen gehen neue Zeilen noch einmal durch alle: bei einer
+  Heatmap, deren Bereich wächst, bei mehr als einer Million verschiedener Blasen, bei den Linien einer Karte und bei
+  einer sortierten Tabelle mit Filter.
 - **Bleib bei den Typen.** Jedes Paket braucht dieselben Spalten mit denselben Arten von Arrays.
 - **`expectedCount`** ist optional und spart Kopien im Speicher. Streudiagramme, Linien, Karten und
   Tabellen dürfen mehr bekommen. Histogramme und parallele Koordinaten prüfen die Zahl am Ende.
@@ -48,8 +50,8 @@ Zeilen kommen weiter an. Ein Knopf setzt es fort:
 `boundschange` meldet, wenn er wächst.
 
 Übergibst du am Anfang einen `viewport`, bleibt die Ansicht dort. Mit `viewportPolicy: 'expand'` folgt
-sie trotzdem, mit `'preserve'` nie. Mit `pauseViewportFollowingOnInteraction: false` halten Gesten das
-Folgen nicht mehr an.
+sie trotzdem, mit `'preserve'` erst nach `setViewportFollowing(true)`. Mit
+`pauseViewportFollowingOnInteraction: false` halten Gesten das Folgen nicht mehr an.
 
 Speicherst du den sichtbaren Bereich, überspring die automatischen Änderungen. `viewportchange`
 kennzeichnet sie mit `reason: 'stream'`.
@@ -95,7 +97,8 @@ Zeilen durchlaufen dieselben Filter, Formeln und Stile wie die davor:
 Spalten, die das Diagramm nicht zeichnet, kommen als `fields` mit den Paketen, jedes Mal dieselben:
 `{ columns, fields: { speed: { kind: 'numeric', values: speeds } } }`. `plot.streaming.view` ändert die
 Regeln jederzeit, und nur das geht durch alle Zeilen. Ein neues Paket kostet nur, was es mitbringt. Bei
-Differenzen zwischen Zeilen gilt das, solange die Zeilen in ihrer Reihenfolge ankommen.
+Differenzen zwischen Zeilen gilt das mit `direction: 'backward'`, solange die Zeilen in ihrer Reihenfolge ankommen. Mit
+`'forward'` geht jedes Paket durch alle Zeilen.
 
 - **Namen.** `xField` und `yFieldByKey` nennen die Felder für X und Y, zum Beispiel ein berechnetes. Bei
   Histogrammen ist es `fieldByParameter`, bei parallelen Koordinaten `fieldByAxis` und bei Tabellen `fieldByKey`.

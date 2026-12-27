@@ -7,6 +7,7 @@ import {
 import { countBins } from '../../packages/m-charts/src/m-histogram/core/binCounts.ts';
 import type { CountElsewhere } from '../../packages/m-charts/src/m-histogram/core/binRows.ts';
 import type { HistogramAggregationSet, HistogramColumns, HistogramRange } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { registerHistogramProjection } from '../../packages/m-charts/src/m-histogram/core/histogramRows.ts';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
@@ -156,6 +157,62 @@ for (const usesKernels of [true, false]) {
   provider.dispose();
 }
 
+// Other rows or colors in the same bars: an estimate tells what changes until the counts are there, and leaves all other bars where they are.
+{
+  const paint = (factor: number) => Uint32Array.from({ length: rowCount }, (_, row) => (Math.imul(row % 50_000, factor) << 8 | 0xff) >>> 0);
+  const hide = (share: number) => createRowMask(Array.from({ length: rowCount }, (_, row) => row).filter((row) => !(values[row]! >= 20 && values[row]! < 40 && row % 10 < share)), rowCount);
+  const request: HistogramBuildRequest = { canWait: true, plotSpec };
+  const summarize = (bins: ReturnType<typeof readBins>) => bins.map(({ stack, totalCount }) => [totalCount, stack.length, stack[0], stack.at(-1)]);
+  for (const [first, second, usesKernels] of [[paint(6113), paint(7129), true], [color, color.map((value) => value ^ 0xff00), false]] as const) {
+    const provider = new AutoHistogramAggregationProvider('auto', 'subplot', usesKernels);
+    // The same numbers for all of them, as in a client view.
+    const project = (changes: Partial<HistogramColumns>): HistogramColumns => {
+      const projected: HistogramColumns = { ...columns, color: first, colorFormat: 'rgba32', ...changes };
+      registerHistogramProjection(projected);
+      return projected;
+    };
+    const data = project({});
+    const start = provider.build(data, request);
+    assert.equal(await getPendingCounts(start)!.wait(() => true), true);
+    const known = readBins(start);
+
+    const activeMask = hide(5);
+    const filtered = project({ activeMask });
+    const pending = getPendingCounts(provider.build(filtered, request))!;
+    const estimate = pending.estimate.subplots[0]!.bins;
+    const expected = buildPlain(filtered, request);
+    estimate.forEach((bin, index) => {
+      assert.equal(bin.stack.at(-1)?.endCount ?? 0, bin.totalCount);
+      if (known[index]!.totalCount === expected[index]!.totalCount) assert.deepEqual([bin.totalCount, bin.stack.length], [known[index]!.totalCount, known[index]!.stack.length], 'other bars stay');
+      else assert.ok(Math.abs(bin.totalCount - expected[index]!.totalCount) < known[index]!.totalCount * 0.1, `${bin.totalCount} instead of ${expected[index]!.totalCount}`);
+    });
+    assert.equal(await pending.wait(() => true), true);
+    assert.deepEqual(summarize(readBins(provider.build(filtered, request))), summarize(expected));
+
+    // Other colors move no bar.
+    const painted = project({ activeMask, color: second });
+    const repainted = getPendingCounts(provider.build(painted, request))!;
+    assert.deepEqual(repainted.estimate.subplots[0]!.bins.map(({ totalCount }) => totalCount), expected.map(({ totalCount }) => totalCount));
+    const colors = new Set(second);
+    for (const { stack } of repainted.estimate.subplots[0]!.bins) assert.ok(stack.length > 0 && stack.every(({ color }) => colors.has(color)));
+
+    // A gesture only waits for its last step, and can come back to one that it has left.
+    const steps = [6, 7, 8].map((share) => project({ activeMask: hide(share), color: second }));
+    steps.push(steps[1]!);
+    let current = 0;
+    const results = await Promise.all(steps.map(async (step, index) => {
+      await new Promise((resolve) => { setTimeout(resolve, index * 5); });
+      current = index;
+      return getPendingCounts(provider.build(step, request))!.wait(() => current === index);
+    }));
+    assert.deepEqual(results, [false, false, false, true]);
+    const last = provider.build(steps[3]!, request);
+    assert.ok(!isPending(last));
+    assert.deepEqual(summarize(readBins(last)), summarize(buildPlain(steps[3]!, request)));
+    provider.dispose();
+  }
+}
+
 // Another place can count, and the processor does it when that fails.
 const answers = ['counts', 'nothing', 'error'];
 const asked: string[] = [];
@@ -184,6 +241,40 @@ assert.deepEqual(asked, answers);
 provider.countElsewhere(undefined);
 assert.equal(await getPendingCounts(provider.build(columns, zoom({ max: 53, min: 1 })))!.wait(() => true), true);
 assert.equal(asked.length, 3);
+
+// When steps come faster than their counts, only the first and the last one are counted.
+{
+  const counted: unknown[] = [];
+  const slow = new AutoHistogramAggregationProvider();
+  slow.countElsewhere({
+    ...elsewhere,
+    async count(column, grid, rows) {
+      counted.push(rows.mask);
+      await new Promise((resolve) => { setTimeout(resolve, 60); });
+      return runNow(countBins(column, grid, rows, true));
+    },
+  });
+  // Every second, third … row.
+  const masks = [2, 3, 4, 5, 6].map((step) => createRowMask(Array.from({ length: Math.ceil(rowCount / step) }, (_, index) => index * step), rowCount));
+  const project = (activeMask?: Uint32Array): HistogramColumns => {
+    const projected = { ...columns, activeMask, color: undefined };
+    registerHistogramProjection(projected);
+    return projected;
+  };
+  const request: HistogramBuildRequest = { canWait: true, plotSpec };
+  assert.equal(await getPendingCounts(slow.build(project(), request))!.wait(() => true), true);
+  let current = 0;
+  const wait = (index: number) => {
+    current = index;
+    return getPendingCounts(slow.build(project(masks[index]), request))!.wait(() => current === index);
+  };
+  const first = wait(0);
+  await new Promise((resolve) => { setTimeout(resolve); });
+  const results = await Promise.all([first, ...[1, 2, 3, 4].map(wait)]);
+  assert.deepEqual(results, [false, false, false, false, true]);
+  assert.deepEqual(counted.map((mask) => mask === null ? -1 : masks.findIndex((other) => other === mask)), [-1, 0, 4]);
+  slow.dispose();
+}
 
 // An application can write other rows into the same arrays. Whoever has a copy of them learns about it.
 provider.countElsewhere(elsewhere);

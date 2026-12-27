@@ -1,5 +1,5 @@
 import { COVERAGE_BLOCK_ROWS, getCoverageLevels } from '../../plot-engine/core/coverage.js';
-import { yieldToPage } from '../../plot-engine/core/rowWork.js';
+import { createFramePace } from '../../plot-engine/core/rowWork.js';
 import { CHUNK_ROWS, createRowValues, RADIUS_STEPS_PER_PX, visitParts, type MapRowValues } from './buffers.js';
 import { cullPoints, type PointView } from './pointCulling.js';
 import type { MapFrame, MapImage, MapPart, MapPointPart } from './scene.js';
@@ -16,6 +16,8 @@ const MIN_STEP_ROWS = 65_536;
 /** Without a GPU. The next frame has to wait for the steps before it. */
 const SOFTWARE_STEP_ROWS = 8_192;
 const MAX_STEP_ROWS = 8_388_608;
+/** Marks between two looks at what is covered. */
+const MAX_LAYER_ROWS = 4_194_304;
 /** The GPU works on a step for about this long, so that a gesture never has to wait for long. */
 const STEP_MS = 8;
 const SAME_TIME_MS = 1;
@@ -34,10 +36,19 @@ const RELEASE_DELAY_MS = 2_000;
 
 export interface PointImageStep {
   /** From back to front. */
-  readonly draws: readonly { readonly part: MapPointPart; readonly runs: readonly number[] }[];
+  readonly draws: readonly Draw[];
+  /** Whether its layer is complete, and goes below the ones before it. */
+  readonly isLast: boolean;
+  /** Whether it goes above the step before it, in the same layer. */
+  readonly isNext: boolean;
   /** Whether to look for covered pixels before this step. */
   readonly isRefreshed: boolean;
   readonly rows: number;
+}
+
+interface Draw {
+  readonly part: MapPointPart;
+  readonly runs: readonly number[];
 }
 
 /** What a renderer does for one image at a time. */
@@ -45,7 +56,6 @@ export interface PointImageBackend {
   /** Compiles what the first image needs, without holding up a frame. */
   prepareImage?(parts: readonly MapPointPart[]): Promise<void>;
   beginImage(frame: MapFrame, options: { readonly levelCount: number; readonly maxReachPx: number }): void;
-  /** Draws below everything that the steps before it have drawn. */
   drawImageStep(frame: MapFrame, step: PointImageStep): void;
   endImage(): MapImage;
   /** Frees what only drawing needs. */
@@ -181,6 +191,7 @@ export class PointImages {
   private async run(work: Work): Promise<void> {
     const { backend } = this;
     const { frame, group } = work;
+    const yieldToFrame = createFramePace();
     // The first step would seem to take longer when the GPU still has frames to draw.
     await Promise.all([new Promise((resolve) => { setTimeout(resolve, START_DELAY_MS); }), backend.waitForGpu()]);
     if (this.work !== work) return;
@@ -188,7 +199,7 @@ export class PointImages {
     const culling = this.cull(frame, group.parts, TASK_MS);
     let next = culling.next();
     for (; next.done !== true; next = culling.next()) {
-      await yieldToPage();
+      await yieldToFrame();
       if (this.work !== work) return;
     }
     const parts = next.value;
@@ -207,7 +218,7 @@ export class PointImages {
         for (const [index, first, count] of splitRuns(runs)) {
           backend.uploadRows(part, index, first, count);
           if (performance.now() < endsAt) continue;
-          await yieldToPage();
+          await yieldToFrame();
           if (this.work !== work) return;
           endsAt = performance.now() + TASK_MS;
         }
@@ -247,7 +258,7 @@ export class PointImages {
 
   private begin(frame: MapFrame, parts: readonly MapPointPart[]): void {
     clearTimeout(this.releaseTimer);
-    const maxReachPx = Math.max(...parts.map((part) => getRadiusPx(frame, part) + 1)) * Math.SQRT2;
+    const maxReachPx = Math.max(...parts.map((part) => getReachPx(frame, part)));
     this.backend.beginImage(frame, { levelCount: getCoverageLevels(maxReachPx * 2), maxReachPx });
   }
 
@@ -300,6 +311,9 @@ const reverse = (pairs: Uint32Array, length: number): MapRowValues => createRowV
 
 const getRadiusPx = ({ pixelRatio, sizeScale }: MapFrame, { haloPx, maxRadius }: MapPointPart): number =>
   Math.max(1, maxRadius * sizeScale * pixelRatio) + haloPx * pixelRatio;
+
+/** @internal From the center of a mark to its farthest corner. */
+export const getReachPx = (frame: MapFrame, part: MapPointPart): number => (getRadiusPx(frame, part) + 1) * Math.SQRT2;
 
 function getFirstRows(frame: MapFrame, parts: readonly MapPointPart[]): number {
   const markPx = Math.PI * Math.min(...parts.map((part) => getRadiusPx(frame, part))) ** 2;
@@ -378,39 +392,67 @@ export function* splitRuns(runs: readonly number[]): Generator<readonly [part: n
   }
 }
 
-/**
- * Splits the rows of an image from front to back. Later rows of a run stay in
- * front of earlier ones wherever a step ends, so the image never depends on the
- * size of the steps.
- */
-export function* createSteps(parts: readonly MapPointPart[], firstRows: number, getMaxRows: () => number): Generator<PointImageStep, void> {
+/** Splits the rows of an image from front to back. Later rows of a run stay in front of earlier ones wherever a layer ends. */
+function* createLayers(parts: readonly MapPointPart[], firstRows: number): Generator<readonly Draw[], void> {
   let size = firstRows;
-  let newRows = 0;
   let draws: { part: MapPointPart; runs: number[] }[] = [];
   let rows = 0;
-  const finish = (): PointImageStep => {
-    const isRefreshed = newRows >= firstRows;
-    const step = { draws: draws.reverse(), isRefreshed, rows };
-    newRows = isRefreshed ? rows : newRows + rows;
-    size *= 2;
-    draws = [];
-    rows = 0;
-    return step;
-  };
   for (const part of [...parts].reverse()) {
     for (let index = part.runs.length - 2; index >= 0; index -= 2) {
       const start = part.runs[index]!;
       for (let end = start + part.runs[index + 1]!; end > start;) {
-        const room = Math.max(1, Math.min(size, getMaxRows()) - rows);
+        const room = size - rows;
         const from = end - start <= room ? start : Math.max(start, Math.floor((end - room) / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS);
         const last = draws.at(-1);
         if (last !== undefined && last.part === part) last.runs.unshift(from, end - from);
         else draws.push({ part, runs: [from, end - from] });
         rows += end - from;
         end = from;
-        if (rows >= Math.min(size, getMaxRows())) yield finish();
+        if (rows < size) continue;
+        yield draws.reverse();
+        size = Math.min(MAX_LAYER_ROWS, size * 2);
+        draws = [];
+        rows = 0;
       }
     }
   }
-  if (rows > 0) yield finish();
+  if (rows > 0) yield draws.reverse();
+}
+
+/**
+ * Splits these layers into steps, each one from back to front. The colors of a
+ * layer are rounded when it goes below the others, and each layer leaves out
+ * what the ones before it cover. Since only the steps depend on the speed of
+ * the GPU, the image is always the same.
+ */
+export function* createSteps(parts: readonly MapPointPart[], firstRows: number, getMaxRows: () => number): Generator<PointImageStep, void> {
+  let isRefreshed = false;
+  for (const layer of createLayers(parts, firstRows)) {
+    let draws: { part: MapPointPart; runs: number[] }[] = [];
+    let isNext = false;
+    let rows = 0;
+    const finish = (isLast: boolean): PointImageStep => {
+      const step = { draws, isLast, isNext, isRefreshed: isRefreshed && !isNext, rows };
+      draws = [];
+      isNext = true;
+      rows = 0;
+      return step;
+    };
+    for (const { part, runs } of layer) {
+      for (let index = 0; index < runs.length; index += 2) {
+        const end = runs[index]! + runs[index + 1]!;
+        for (let from = runs[index]!; from < end;) {
+          if (rows >= getMaxRows()) yield finish(false);
+          const to = Math.min(end, Math.ceil((from + Math.max(1, getMaxRows() - rows)) / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS);
+          const last = draws.at(-1);
+          if (last !== undefined && last.part === part) last.runs.push(from, to - from);
+          else draws.push({ part, runs: [from, to - from] });
+          rows += to - from;
+          from = to;
+        }
+      }
+    }
+    yield finish(true);
+    isRefreshed = true;
+  }
 }

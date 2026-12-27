@@ -8,6 +8,7 @@ import { extendColumn } from '../../packages/m-charts/src/plot-engine/core/growi
 import {
   assertRowMask, combineRowMasks, countRowMask, createFullRowMask, createRowMask, getRowMaskCount, GrowingRowMask, rowMaskToIndices,
 } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { getRowMaskChange } from '../../packages/m-charts/src/client-data-view/core/rowMaskChange.ts';
 
 for (const rowCount of [0, 1, 31, 32, 33, 100]) {
   const full = createFullRowMask(rowCount);
@@ -30,6 +31,18 @@ assert.deepEqual([...rowMaskToIndices(combineRowMasks(left, right, 'subtract'))]
     assert.deepEqual(combine('union'), first!.map((word, at) => word | (other[at] ?? 0)));
     assert.deepEqual(combine('subtract'), first!.map((word, at) => word & ~(other[at] ?? 0)));
   }
+}
+// What a brush changes, also where only words in the middle differ, for small and large masks.
+for (const words of [40, 2 ** 13 + 1]) {
+  const previous = Uint32Array.from({ length: words }, (_, word) => Math.imul(word + 1, 0x9e3779b1));
+  const next = previous.map((word, at) => at === 7 || at === 9 ? ~word : word);
+  const change = getRowMaskChange(previous, next)!;
+  const list = (mask: Uint32Array, other: Uint32Array) => Array.from({ length: words * 32 }, (_, row) => row)
+    .filter((row) => (mask[row >> 5]! >>> (row & 31) & 1) === 1 && (other[row >> 5]! >>> (row & 31) & 1) === 0);
+  assert.deepEqual([...change.added], list(next, previous));
+  assert.deepEqual([...change.removed], list(previous, next));
+  assert.equal(change.count, 64);
+  assert.equal(getRowMaskChange(next, next.slice())!.count, 0);
 }
 // The masks of a stream together have the same rows as if they were combined at once.
 for (const operation of ['intersect', 'union'] as const) {

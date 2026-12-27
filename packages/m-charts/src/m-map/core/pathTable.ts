@@ -104,6 +104,31 @@ export class PathTable {
     return hasPosition(this.places.valid, place) && (mask === undefined || (mask[row >>> 5]! >>> (row & 31) & 1) === 1);
   }
 
+  /** The same for 32 places, one bit each. */
+  getActive(word: number, mask?: RowMask): number {
+    const { order, places: { valid }, rowCount } = this;
+    const count = rowCount - word * 32;
+    if (count <= 0) return 0;
+    const active = (valid === null ? -1 : valid[word]!) & (count < 32 ? (1 << count) - 1 : -1);
+    if (mask === undefined || order === null) return active & (mask?.[word] ?? -1);
+    let shown = 0;
+    for (let bits = active; bits !== 0; bits &= bits - 1) {
+      const bit = bits & -bits;
+      const row = order[word * 32 + 31 - Math.clz32(bit)]!;
+      if ((mask[row >>> 5]! >>> (row & 31) & 1) === 1) shown |= bit;
+    }
+    return shown;
+  }
+
+  /** One bit for each of `count` places from `from`, a multiple of 32, that has a way to the next place. A filter interrupts paths. */
+  loadWays(ways: Uint32Array, from: number, count: number, mask?: RowMask): void {
+    const word = from / 32;
+    const words = Math.ceil(count / 32);
+    for (let index = 0; index <= words; index += 1) ways[index] = this.getActive(word + index, mask);
+    const getEnds = (index: number) => ways[index]! & ~this.first[word + index]!;
+    for (let index = 0; index < words; index += 1) ways[index]! &= getEnds(index) >>> 1 | getEnds(index + 1) << 31;
+  }
+
   /** Height of a row in steps. */
   getHeight(row: number, y: number): number {
     const { altitude } = this.columns;
@@ -147,29 +172,13 @@ export class PathTable {
 
   /** Puts up to `KERNEL_ROWS` places from `from`, a multiple of 32, into a block. */
   load({ active, starts, x, y, z }: PathBlock, from: number, count: number, mask?: RowMask): void {
-    const { columns: { altitude }, first, order, places } = this;
-    const { valid } = places;
+    const { columns: { altitude }, first, places } = this;
     x.set(places.x.subarray(from, from + count));
     y.set(places.y.subarray(from, from + count));
     const word = from / 32;
     const words = Math.ceil(count / 32);
     starts.set(first.subarray(word, word + words));
-    if (valid === null) active.fill(0xffff_ffff, 0, words);
-    else active.set(valid.subarray(word, word + words));
-    if (mask !== undefined && order === null) {
-      for (let index = 0; index < words; index += 1) active[index]! &= mask[word + index]!;
-    } else if (mask !== undefined) {
-      for (let index = 0; index < words; index += 1) {
-        let bits = 0;
-        const start = from + index * 32;
-        const size = Math.min(32, from + count - start);
-        for (let bit = 0; bit < size; bit += 1) {
-          const row = order![start + bit]!;
-          bits |= (mask[row >>> 5]! >>> (row & 31) & 1) << bit;
-        }
-        active[index]! &= bits;
-      }
-    }
+    for (let index = 0; index < words; index += 1) active[index] = this.getActive(word + index, mask);
     if (altitude === undefined) z.fill(0, 0, count);
     else for (let index = 0; index < count; index += 1) z[index] = this.getHeight(this.getRow(from + index), y[index]!);
   }

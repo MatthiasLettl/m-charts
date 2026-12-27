@@ -1,7 +1,7 @@
 ---
 title: Karten
 description: Zeig Millionen Positionen und Wege, flach oder als Globus, über einer Karte deiner Wahl oder ohne.
-source: 61d5a1256026
+source: 3cfe2d3988ff
 ---
 
 `createMapPlot` zeichnet Punkte, Wege, Strahlen und Verbindungen über Längen- und Breitengrad.
@@ -141,9 +141,9 @@ deine Daten nie, denn das Diagramm liegt über der Karte.
   Schritten von weniger als einem halben Pixel. Das erste Bild hat die vordersten Stücke, der Rest folgt.
   Läuft ein einzelner Weg mit 100 Millionen Zeilen über die ganze Karte, dauert das ein paar Sekunden.
   Die Seite bleibt so lange bedienbar.
-- **Richtungen und direkte Verbindungen.** Bis zu 500.000 pro Ebene werden einzeln gezeichnet, weniger,
-  wenn es lange Kurven sind oder sie über einen Globus laufen. Darüber zeichnet das Diagramm
-  eine gleichmäßige Stichprobe, auch in Ruhe. Hover und Auswahl nutzen auch hier alle Zeilen.
+- **Richtungen und direkte Verbindungen.** Das erste Bild hat so viele, wie in ein Bild passen, höchstens
+  500.000 pro Ebene, als gleichmäßige Stichprobe. In Ruhe folgen alle anderen in kurzen Schritten. Hover
+  und Auswahl nutzen immer alle Zeilen.
 - **Während sich die Ansicht bewegt,** bekommt eine langsame Grafikkarte weniger Punkte. Reicht das auf
   einer flachen Karte ohne Höhen nicht, verschiebt das Diagramm sein letztes Bild und zeichnet das
   nächste in kurzen Schritten. An den Rändern kommen neue Orte dann einen Moment später dazu. Ohne

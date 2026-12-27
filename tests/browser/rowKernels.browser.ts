@@ -6,6 +6,7 @@ import { countSelectedRows, createSelectionMarks, searchSelectionMarks } from '.
 import { filterOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
 import { createSearchedOrder } from '../../packages/m-charts/src/m-table/core/search.ts';
 import { getOrderedNumbers, sortRows } from '../../packages/m-charts/src/m-table/core/sort.ts';
+import { countSeries, findLineRows, type LineRows } from '../../packages/m-charts/src/m-line/core/lineRows.ts';
 import type { TableColumnKind } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/aggregation.ts';
 import type { HistogramColumns } from '../../packages/m-charts/src/m-histogram/core/index.ts';
@@ -14,10 +15,10 @@ import { createAxisSteps, cutAxis } from '../../packages/m-charts/src/m-parallel
 import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
 import {
   countLinesAside, createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, encodeRows, KERNEL_ROWS, prepareRowKernels, writeRows, type LineCounter, type LineCounting,
-  type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
+  type KernelNumbers, type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { hasThreads, isShared } from '../../packages/m-charts/src/plot-engine/core/rowKernelThreads.ts';
-import { createRowGrouper } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
+import { createRowGrouper, type GroupedRows } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 import { sortColumn, type SortNumbers } from '../../packages/m-charts/src/plot-engine/core/sortThreads.ts';
 
@@ -224,22 +225,64 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   };
   result.later.isSame &&= await byNumber(plain.codes).countLater(0, rowCount) === null;
 
-  // Thousands of colors in each cell. More rows can follow, also after a count on this thread.
-  const group = ({ colors, x }: typeof plain) => {
-    const starts = Float64Array.from({ length: 9 }, (_, cell) => cell * 2 ** 21);
-    return createRowGrouper({ cells: { starts, values: x }, colors: { base: colors, paints: [] }, rows: { mask, op: 'mask' } }, [[1], [2, 3], [4], [5], [6], [7], [8]])!;
+  // Thousands of colors in each cell of two columns, alone and in one pass. More rows can follow, also after a count on this thread.
+  const group = ({ codes, colors, x }: Record<'codes' | 'x', KernelNumbers> & { readonly colors: Uint32Array }, names: string) => {
+    const columns = {
+      codes: { cells: { starts: Float64Array.of(0, 20, 40), values: codes }, lists: [[1], [2]] },
+      x: { cells: { starts: Float64Array.from({ length: 9 }, (_, cell) => cell * 2 ** 21), values: x }, lists: [[1], [2, 3], [4], [5], [6], [7], [8]] },
+    };
+    return createRowGrouper({ colors: { base: colors, paints: [] }, rows: { mask, op: 'mask' } }, names.split(' ').map((name) => columns[name as 'codes' | 'x']))!;
   };
   const half = KERNEL_ROWS * 40;
-  const oneGrouper = group(plain);
+  const readLists = (groups: readonly GroupedRows[]) => groups.flatMap(({ lists }) => lists);
   const startedAt = performance.now();
-  const grouped = runNow(oneGrouper.group([[0, rowCount]])).lists;
+  const grouped = readLists(runNow(group(plain, 'x codes').group([[0, rowCount]])));
   const oneThreadMs = performance.now() - startedAt;
-  const threaded = (await group(shared).groupLater(0, rowCount))!.lists;
+  const threaded = readLists((await group(shared, 'x codes').groupLater(0, rowCount))!);
   const threadsMs = performance.now() - startedAt - oneThreadMs;
-  const followed = (await group(shared).groupLater(half, rowCount, runNow(oneGrouper.group([[0, half]])).parts))!.lists;
+  const known = runNow(group(plain, 'x codes').group([[0, half]])).map(({ parts }) => parts);
+  const followed = [
+    readLists((await group(shared, 'x codes').groupLater(half, rowCount, known))!),
+    readLists((await Promise.all(['x', 'codes'].map((name, index) => group(shared, name).groupLater(half, rowCount, [known[index]!])))).flatMap((groups) => groups!)),
+    readLists(runNow(group(plain, 'x codes').group([[half, rowCount]], (await group(shared, 'x codes').groupLater(0, half))!.map(({ parts }) => parts)))),
+  ];
+  // The page can need the other threads in between, and can stop a count that nobody needs any more.
+  let isCounting = true;
+  const quiet = group(shared, 'x codes').groupLater(0, rowCount).finally(() => { isCounting = false; });
+  const markAll = (columns: typeof plain) => {
+    const rows = new Uint32Array(Math.ceil(rowCount / 32));
+    createRowRunner(kernels.combined!(columns))!.run(0, rowCount, rows);
+    return rows;
+  };
+  const marked = markAll(plain);
+  let isMarkedAlike = true;
+  while (isCounting) {
+    isMarkedAlike &&= isSame(markAll(shared), marked);
+    await new Promise((resolve) => { setTimeout(resolve); });
+  }
+  followed.push(readLists((await quiet)!));
+  const stop = new AbortController();
+  const stopped = group(shared, 'x codes').groupLater(0, rowCount, undefined, stop.signal);
+  setTimeout(() => { stop.abort(); }, 2);
+  isMarkedAlike &&= await stopped === null && await group(shared, 'x codes').groupLater(0, rowCount, undefined, stop.signal) === null;
+  // When most rows have the same color, threads share them. The other columns have wider numbers than the ones above.
+  const mostly = {
+    ...plain, codes: Uint16Array.from(plain.codes), colors: plain.colors.map((color, row) => row % 10 === 0 ? color : 7), x: Float64Array.from(plain.x),
+  };
+  const share = <T extends Float64Array | Uint16Array | Uint32Array>(values: T): T => {
+    const copy = new (values.constructor as new (buffer: SharedArrayBuffer) => T)(new SharedArrayBuffer(values.byteLength));
+    copy.set(values);
+    return copy;
+  };
+  const mostlyShared = { ...shared, codes: share(mostly.codes), colors: share(mostly.colors), x: share(mostly.x) };
+  const [oneColor, sharedColor] = [
+    readLists(runNow(group(mostly, 'x codes').group([[0, rowCount]]))), readLists((await group(mostlyShared, 'x codes').groupLater(0, rowCount))!),
+  ];
+  isMarkedAlike &&= oneColor.length === 9 && oneColor.every((list, index) => list.length === sharedColor[index]!.length && isSame(list, sharedColor[index]!));
+  const alone = ['x', 'codes'].flatMap((name) => readLists(runNow(group(plain, name).group([[0, rowCount]]))));
   result.groups = {
-    isSame: grouped.length === 7 && grouped.every((list, index) => list.length > 6 * 10_000 &&
-      [threaded, followed].every((lists) => lists[index]!.length === list.length && isSame(list, lists[index]!))),
+    isSame: isMarkedAlike && grouped.length === 9 && grouped.every((list, index) => list.length > 6 * 10_000 &&
+      [alone, threaded, ...followed].every((lists) => lists[index]!.length === list.length && isSame(list, lists[index]!))),
     oneThreadMs, threadsMs,
   };
 
@@ -332,6 +375,51 @@ export async function compareSorts(rowCount: number) {
     result[`${name}${isDescending ? ' descending' : ''}${rows ? ' some' : ''}`] = { isSame, ms };
   }
   return result;
+}
+
+/** Puts the rows of many lines in order on all cores and on one. */
+export async function compareLineOrders(rowCount: number) {
+  const random = (row: number) => Math.imul(row + 1, 0x9e3779b1) >>> 0;
+  const partRows = 90_007;
+  const parts = (row: number) => 13 - Math.floor(row / partRows);
+  const inTurn = (row: number) => row % 700;
+  const late = rowCount - 200;
+  const tables: Record<string, readonly [x: (row: number) => number, series?: (row: number) => number]> = {
+    'backwards at the end': [(row) => row === late ? 0 : row, parts],
+    'in turn': [(row) => row >> 9, inTurn],
+    'in turn without some positions': [(row) => row % 1009 === 0 ? NaN : row, inTurn],
+    'no order': [(row) => random(row) >>> 8, inTurn],
+    'no order and one line': [(row) => row % 4001 === 0 ? -Infinity : row % 4003 === 0 ? NaN : random(row) >>> 8],
+    'one after the other': [(row) => row % partRows, parts],
+    'one part too many': [(row) => row, (row) => row > late ? 13 : parts(row)],
+    'some without a position': [(row) => row === late ? NaN : row, parts],
+  };
+  const create = (Memory: typeof ArrayBuffer, [readX, readSeries]: (typeof tables)[string]) => {
+    const [x, series] = [new Float64Array(new Memory(rowCount * 8)), new Uint16Array(new Memory(rowCount * 2))];
+    for (let row = 0; row < rowCount; row += 1) x[row] = readX(row);
+    if (readSeries !== undefined) for (let row = 0; row < rowCount; row += 1) series[row] = readSeries(row);
+    return { ids: [], x, y: {}, ...(readSeries && { series }) };
+  };
+  const SharedMemory = SharedArrayBuffer as unknown as typeof ArrayBuffer;
+  createRowRunner({ max: 9e6, min: 1e5, op: 'range', values: new Float64Array(new SharedMemory(rowCount * 8)) })!.run(0, rowCount);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const toLines = ({ ends, order, starts, x }: LineRows) => Array.from(starts, (start, code) => {
+    const own = { rows: order?.subarray(start, ends[code]) ?? Uint32Array.from({ length: ends[code]! - start }, (_, index) => start + index), x: (x as Float64Array).subarray(start, ends[code]) };
+    return own;
+  });
+  const isSame = (left: ArrayLike<number>, right: ArrayLike<number>) => left.length === right.length && Array.prototype.every.call(left, (value, index) => value === right[index]);
+  return Object.fromEntries(Object.entries(tables).map(([name, table]) => {
+    const [one, all] = [ArrayBuffer, SharedMemory].map((Memory) => {
+      const columns = create(Memory, table);
+      const startedAt = performance.now();
+      const rows = runNow(findLineRows(columns, countSeries(columns)));
+      return { lines: toLines(rows), ms: Math.round(performance.now() - startedAt), order: rows.order };
+    }) as [{ lines: ReturnType<typeof toLines>; ms: number; order: Uint32Array | null }, { lines: ReturnType<typeof toLines>; ms: number; order: Uint32Array | null }];
+    return [name, {
+      hasOrder: all.order !== null, isSame: one.lines.length === all.lines.length && one.lines.every((line, code) => isSame(line.rows, all.lines[code]!.rows) && isSame(line.x, all.lines[code]!.x)),
+      isShared: all.order === null || isShared(all.order), oneThreadMs: one.ms, threadsMs: all.ms,
+    }];
+  }));
 }
 
 /** Marks of selected rows from counts on all cores, and from a list of all rows. */

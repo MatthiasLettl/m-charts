@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: 230453411fb3
+source: 23b110c62c75
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
@@ -103,6 +103,9 @@ Zeilen lässt du die IDs erst beim Lesen entstehen:
 
 Tabellen brauchen gar keine `ids`. Für mehrere Diagramme mit WebGPU und denselben Zeilen teilst du den
 Grafikspeicher über [ein Gerät](/guides/linked-plots/#eine-grafikkarte-gemeinsam-nutzen).
+
+Eine Karte belegt auf der Grafikkarte 16 Byte für jeden Punkt, den sie gezeichnet hat, egal welche Typen die
+Spalten haben, und in deiner Seite 12 Byte je Zeile für deren Reihenfolge.
 
 `plot.dispose()` gibt den Speicher der Grafikkarte sofort frei. Ohne das behält ihn ein Browser vielleicht
 lange.

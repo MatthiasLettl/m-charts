@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import { expect, test, type Page } from '@playwright/test';
 
 import { answerMapTiles } from './basemapTiles.ts';
@@ -167,6 +169,23 @@ for (const renderer of RENDERERS) {
     await expect.poll(() => selected(page)).toBeGreaterThan(10_000);
   });
 }
+
+test('a browser that hides the GPU still shows the flights at once, also without one', async ({ page }) => {
+  await page.addInitScript(() => {
+    const { prototype } = WebGL2RenderingContext;
+    const { getExtension, getParameter } = prototype;
+    prototype.getParameter = function (name: number) { return name === this.RENDERER ? 'Mozilla' : getParameter.call(this, name) as unknown; };
+    prototype.getExtension = function (this: WebGL2RenderingContext, name: string) {
+      return name === 'WEBGL_debug_renderer_info' ? null : getExtension.call(this, name) as unknown;
+    } as typeof getExtension;
+  });
+  await open(page, 'renderer=webgl2');
+  const info = await page.evaluate(async (path) => {
+    const { readWebglGpuInfo } = await import(path) as typeof import('../../packages/m-charts/src/plot-engine/core/gpuInfo.ts');
+    return readWebglGpuInfo(document.createElement('canvas').getContext('webgl2')!);
+  }, `/@fs${resolve('packages/m-charts/src/plot-engine/core/gpuInfo.ts')}`);
+  expect(info).toEqual({ software: process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1' });
+});
 
 test('the data shows without the map when its service does not answer', async ({ page }) => {
   await page.route(/^https:\/\/tiles\.versatiles\.org\//u, (route) => route.abort());
