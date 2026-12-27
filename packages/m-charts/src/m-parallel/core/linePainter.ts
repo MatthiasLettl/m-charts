@@ -79,7 +79,7 @@ export function createLinePainter(): LinePainter {
           lines: take(table.entries * channels * 2),
           cells: take(rows * rows * channels),
           small: take(LINE_BLOCK_2 / LINE_BLOCK_1 * (LINE_BLOCK_1 + 1) * fine * (rows + LINE_BLOCK_1 + 1) * channels),
-          large: take(((rows + LINE_BLOCK_2 + 2) * fine + ((rows + LINE_BLOCK_2) * fine + MARGIN * 2) * 2) * channels),
+          large: take((rows + LINE_BLOCK_2 + 2 + MARGIN * 2) * channels * fine * (fine === 1 ? 1 : 3)),
         }),
       };
       if (memory === null || size < bytes) {

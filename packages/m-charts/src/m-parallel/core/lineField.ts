@@ -23,6 +23,10 @@ export const LINE_PIXEL_LIMIT = 2 ** 24;
 export const LINE_PAUSE_MS = 90;
 /** Changes in a row after which more are likely. */
 const MIN_STEPS = 2;
+/** Rows that change again within this time are part of a gesture, also where each picture takes long. */
+const GESTURE_MS = 300;
+/** Pictures of the best quality wait for the next task after this time. */
+const FINE_MS = 12;
 /** Bytes of tables that may wait for their pictures. */
 const WAITING_BYTES = 2 ** 26;
 /** Tables are kept if counting again takes longer than this. */
@@ -138,6 +142,8 @@ export class ParallelLineField<T extends LineTable, I> {
   private grid: RowGrid = createRowGrid(1);
   private height = 0;
   private readonly layers: (LineRows | null)[] = [null, null, null];
+  /** When the rows of each layer changed, how often in a row, and the size of its pixels meanwhile. */
+  private readonly changes = this.layers.map(() => ({ at: -Infinity, coarse: 1, steps: 0 }));
   private lastChange = 0;
   private moving = false;
   /** Quick changes in a row that nobody announced as a gesture. */
@@ -191,6 +197,11 @@ export class ParallelLineField<T extends LineTable, I> {
   /** Rows of one layer, or null for none. Pictures of older rows stay until newer ones are ready. */
   setLayer(index: number, layer: LineRows | null): void {
     this.layers[index] = layer !== null && layer.count > 0 ? layer : null;
+    const change = this.changes[index]!;
+    const now = performance.now();
+    if (now - change.at < GESTURE_MS) change.steps++;
+    else Object.assign(change, { coarse: 1, steps: 0 });
+    change.at = now;
     this.counted.clear();
     this.countMs = 0;
     if (this.layers[index] === null) {
@@ -254,8 +265,13 @@ export class ParallelLineField<T extends LineTable, I> {
    */
   update(limit = 4): { changed: boolean; complete: boolean; exact: boolean; pictures: LinePicture<I>[] } {
     const hurry = this.hurries();
+    const started = performance.now();
+    // Rows that change again and again, such as those of a dragged brush, but not those of a stream.
+    const rushes = this.changes.map(({ at, steps }, index) => steps >= MIN_STEPS && started - at < LINE_PAUSE_MS && this.layers[index]?.grows !== true);
+    const isBehind = (hurry || rushes.includes(true)) && this.backend.isBehind();
     if (!hurry) this.coarse = 1;
-    else if (this.coarse === 1 && this.backend.isBehind()) this.coarse = 2;
+    else if (isBehind) this.coarse = 2;
+    this.changes.forEach((change, index) => { if (isBehind && rushes[index]) change.coarse = 2; });
     const pictures: LinePicture<I>[] = [];
     const used = new Set<string>();
     let changed = false;
@@ -281,25 +297,25 @@ export class ParallelLineField<T extends LineTable, I> {
           const matches = lines || (table !== null && table !== slot.draft && table.version === layer.version &&
             stepsMatch(table.a, a.range, this.grid) && stepsMatch(table.b, b.range, this.grid));
           const source = lines ? layer.version : table;
-          const coarse = lines || !hurry ? 1 : this.coarse;
+          const coarse = lines ? 1 : rushes[index] ? Math.max(this.coarse, this.changes[index]!.coarse) : this.coarse;
           const viewKey = this.viewKey(area, coarse);
           const { drawn } = slot;
           const fits = drawn !== null && drawn.viewKey === viewKey && sameRange(drawn.a, a.range) && sameRange(drawn.b, b.range);
           const same = fits && drawn.source === source;
-          const fine = lines ? !hurry || !layer.styled : matches && !hurry && fineDraws < limit;
+          const fine = lines ? !hurry || !layer.styled : matches && !hurry && coarse === 1 && fineDraws < limit && (fineDraws === 0 || performance.now() - started < FINE_MS);
           if (source === null) complete &&= fits;
           else if (!same || (fine && !drawn.fine)) {
             changed = true;
             if (!lines && fine) fineDraws++;
             const grid = coarse === 1 ? this.grid : createRowGrid(this.height, coarse, this.bins);
             const view = { area, coarse, fine, grid, height: this.height };
-            const started = performance.now();
+            const drawnAt = performance.now();
             slot.image = lines
               ? this.backend.drawLines(slot.image, layer, a.name, b.name, a.range, b.range, view)
               : this.backend.drawTable(slot.image, table!, layer, this.edges(table!, a.range, b.range, grid), view);
             if (lines) {
               this.counted.add(`${a.name}\n${b.name}`);
-              this.countMs += performance.now() - started;
+              this.countMs += performance.now() - drawnAt;
             }
             slot.drawn = { a: a.range, b: b.range, exact: matches && fine, fine, source, version: layer.version, viewKey };
           }
@@ -316,9 +332,12 @@ export class ParallelLineField<T extends LineTable, I> {
     return { changed, complete, exact, pictures };
   }
 
-  /** Settles when counting can go on, or null if it can right away. */
+  /** Settles when counting or drawing can go on, or null if it can right away. */
   waiting(): Promise<void> | null {
-    return this.task === null ? this.aside?.news ?? null : this.task.task.waiting ?? null;
+    if (this.task !== null) return this.task.task.waiting ?? null;
+    // The good pictures come once a gesture pauses.
+    const pause = Math.max(...this.changes.map(({ at, coarse }) => coarse === 1 ? 0 : at + LINE_PAUSE_MS - performance.now()));
+    return this.aside?.news ?? (pause > 0 ? new Promise((resolve) => { setTimeout(resolve, pause); }) : null);
   }
 
   /** Whether a gesture is under way that has not paused. */

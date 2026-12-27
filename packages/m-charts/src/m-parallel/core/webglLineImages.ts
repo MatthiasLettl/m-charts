@@ -358,7 +358,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   private lateFrames = 0;
   /** Draws pictures on the CPU if there is no graphics card, as shaders would run there too, only slower. */
   private painter: LinePainter | null | undefined;
-  /** Time for the pictures of this frame, and whether the ones of an earlier frame took too long. */
+  /** Time for the pictures of this frame in full size, and whether those of an earlier frame took too long. */
   private paintMs = 0;
   private paintsLate = false;
   private readonly keptCounts = new KeptLineCounts<Int32Array>(({ layer }) => cpuCountMs(layer));
@@ -704,7 +704,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     gl.bindTexture(gl.TEXTURE_2D, image.texture);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, channels === 4 ? gl.RGBA : gl.RED, gl.FLOAT, picture);
-    if (!fine && coarse === 1) this.paintMs += performance.now() - started;
+    if (coarse === 1) this.paintMs += performance.now() - started;
     return image;
   }
 

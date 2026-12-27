@@ -21,7 +21,7 @@ pub struct View {
     /// One line for each row of the axis that lines spread to.
     cells: *mut f32,
     small: *mut f32,
-    /// The sums of 64 rows, then the same in their order, and then the means of neighbors.
+    /// The sums of 64 rows in one direction, then the same in the order of their steps, and then the means of neighbors.
     large: *mut f32,
     /// Columns of pixels with one more row at both ends, first of sums and then of shares.
     columns: *mut f32,
@@ -83,6 +83,10 @@ fn floor(value: f32) -> i32 {
     i32x4_extract_lane::<0>(i32x4_trunc_sat_f32x4(f32x4_floor(f32x4_splat(value))))
 }
 
+fn floor_wide(value: f64) -> i32 {
+    i32x4_extract_lane::<0>(i32x4_trunc_sat_f64x2_zero(f64x2_floor(f64x2_splat(value))))
+}
+
 #[inline(always)]
 fn ceil(value: f32) -> i32 {
     -floor(-value)
@@ -135,11 +139,12 @@ pub unsafe fn cells(view: &View, y: usize) {
     }
 }
 
-/// Whether these rows of cells have any lines.
-unsafe fn has_lines(cells: *const f32, count: usize) -> bool {
-    unsafe { core::slice::from_raw_parts(cells, count) }
-        .iter()
-        .any(|&lines| lines != 0.0)
+/// The first of these cells with lines, and the one after the last.
+unsafe fn find_ends(cells: *const f32, count: usize, channels: usize) -> Option<[usize; 2]> {
+    let cells = unsafe { core::slice::from_raw_parts(cells, count * channels) };
+    let first = cells.iter().position(|&lines| lines != 0.0)?;
+    let last = cells.iter().rposition(|&lines| lines != 0.0)?;
+    Some([first / channels, last / channels + 1])
 }
 
 /// Adds the lines to 64 rows of an axis to all pixels.
@@ -153,102 +158,160 @@ unsafe fn add_block(view: &View, block: usize) {
         } = view;
         // Every `fine`th step lies next to each other, so that both sums add up whole lines.
         let small = (size + SMALL + 1) * channels;
-        let large = (size + LARGE + 2) * channels;
         let used = (size - block * LARGE).min(LARGE);
-        let mut is_empty = true;
-        for row in 0..used {
-            let line = view.cells.add((block * LARGE + row) * size * channels);
-            if !has_lines(line, size * channels) {
-                continue;
+        let mut parts = [[usize::MAX, 0]; LARGE / SMALL];
+        for (part, ends) in parts.iter_mut().enumerate() {
+            let planes = view.small.add(part * (SMALL + 1) * fine * small);
+            for row in part * SMALL..((part + 1) * SMALL).min(used) {
+                let line = view.cells.add((block * LARGE + row) * size * channels);
+                let Some([from, to]) = find_ends(line, size, channels) else {
+                    continue;
+                };
+                if ends[1] == 0 {
+                    clear(planes, (SMALL + 1) * fine * small);
+                }
+                // The lines go up to one row less than a sum has.
+                *ends = [ends[0].min(from), ends[1].max(to + SMALL + 1)];
+                let middle = (row % SMALL) as f32 + 0.5 - (SMALL / 2) as f32;
+                for slope in 0..=SMALL {
+                    let ahead = (SMALL / 2) as f32 + slope as f32 / SMALL as f32 * middle;
+                    let step = floor((0.5 + ahead) * fine as f32) as usize;
+                    add_all(
+                        planes.add(
+                            (slope * fine + step % fine) * small + (step / fine + from) * channels,
+                        ),
+                        line.add(from * channels),
+                        (to - from) * channels,
+                    );
+                }
             }
-            if is_empty {
-                clear(view.small, LARGE / SMALL * (SMALL + 1) * fine * small);
-                is_empty = false;
-            }
-            let middle = (row % SMALL) as f32 + 0.5 - (SMALL / 2) as f32;
-            for slope in 0..=SMALL {
-                let ahead = (SMALL / 2) as f32 + slope as f32 / SMALL as f32 * middle;
-                let step = floor((0.5 + ahead) * fine as f32) as usize;
-                let plane = (row / SMALL * (SMALL + 1) + slope) * fine + step % fine;
-                add_all(
-                    view.small.add(plane * small + step / fine * channels),
-                    line,
-                    size * channels,
-                );
-            }
-        }
-        if is_empty {
-            return;
         }
 
-        let half = LARGE / 2 * fine;
-        let height = (size + LARGE) * fine;
+        let half = (LARGE / 2 * fine) as f64;
         let middle = (block * LARGE + LARGE / 2) as f64;
-        // The steps in their order, with empty ones around them, and then the means of neighbors.
-        let sums = view.large.add(large * fine);
-        let means = sums.add((height + 2 * MARGIN) * channels);
         let column_size = (size + 2) * channels;
         let mut known = usize::MAX;
+        let mut sums = Sums {
+            from: 0,
+            to: 0,
+            steps: view.large,
+            means: view.large,
+        };
         for x in view.from..view.to {
             let column = view.columns.add((x - view.from) * column_size);
-            let shares = column.add((view.to - view.from) * column_size);
             for sample in 0..view.samples {
                 let place = view.place(x, sample);
                 let stretch = 1.0 / (1.0 - place);
                 let slope = floor((place * stretch).min(1.0) * LARGE as f32 + 0.5) as usize;
                 if slope != known {
                     known = slope;
-                    add_slope(view, slope, used.div_ceil(SMALL));
+                    sums = add_slope(view, slope, &parts);
                 }
-                let offset = f64::from(place) * middle;
-                let steps = f64::from(stretch * fine as f32);
-                // Other rows have none of these lines.
-                let first = (offset - half as f64 / steps) as i32 - 2;
-                let last = (offset + (height - half) as f64 / steps) as i32 + 1;
-                let [first, last] = [first.max(-1), last.min(size as i32)];
+                if sums.to == 0 {
+                    return;
+                }
                 // Each step lies in the row that has its middle. The tiny part decides like the shader where that is an edge.
-                let start = (f64::from(first) - offset) * steps + (half + MARGIN) as f64 + 0.5;
-                let mut at = ((start - 1e-6) * WHOLE) as i64;
-                let advance = (steps * WHOLE) as i64;
-                let sure = steps as usize;
-                let read = |values: *const f32, step: i64| {
-                    load(values.add(step as usize * channels), channels)
+                let steps = f64::from(stretch * fine as f32);
+                let start = half + 0.5 - 1e-6 - f64::from(place) * middle * steps;
+                // Other rows have none of these lines.
+                let first = floor_wide((sums.from as f64 - start) / steps).max(-1);
+                let last = floor_wide((sums.to as f64 - start) / steps).min(size as i32);
+                if first > last {
+                    continue;
+                }
+                let out = column.add((first + 1) as usize * channels);
+                let rows = Rows {
+                    out,
+                    shares: out.add((view.to - view.from) * column_size),
+                    count: (last - first + 1) as usize,
+                    at: ((start + f64::from(first) * steps) * WHOLE) as i64,
+                    advance: (steps * WHOLE) as i64,
                 };
-                for row in first..=last {
-                    let from = at >> 32;
-                    let part = f32x4_splat(at as u32 as f32 / WHOLE as f32);
-                    at += advance;
-                    let to = at >> 32;
-                    // Further out than the empty steps.
-                    if from < 0 || to as usize >= height + 2 * MARGIN {
-                        continue;
-                    }
-                    let out = (row + 1) as usize * channels;
-                    let more = i32x4_splat(sure as i32 - (to - from) as i32);
-                    let add_steps = |values: *const f32| {
-                        let mut sum = v128_and(read(values, from + sure as i64), more);
-                        for step in 0..sure as i64 {
-                            sum = f32x4_add(sum, read(values, from + step));
-                        }
-                        sum
-                    };
-                    add(column.add(out), channels, add_steps(sums));
-                    if view.shares != 0 {
-                        let next = f32x4_splat(at as u32 as f32 / WHOLE as f32);
-                        let ends = f32x4_sub(
-                            f32x4_mul(read(means, to), next),
-                            f32x4_mul(read(means, from), part),
-                        );
-                        add(shares.add(out), channels, f32x4_add(add_steps(means), ends));
-                    }
+                match (channels, view.shares, steps as usize) {
+                    (1, _, 1) => add_rows::<1, 1, false>(rows, &sums),
+                    (1, _, 2) => add_rows::<1, 2, false>(rows, &sums),
+                    (1, _, 3) => add_rows::<1, 3, false>(rows, &sums),
+                    (1, _, _) => add_rows::<1, 4, false>(rows, &sums),
+                    (_, 0, 1) => add_rows::<4, 1, false>(rows, &sums),
+                    (_, 0, _) => add_rows::<4, 2, false>(rows, &sums),
+                    (_, _, 2) => add_rows::<4, 2, true>(rows, &sums),
+                    (_, _, 3) => add_rows::<4, 3, true>(rows, &sums),
+                    _ => add_rows::<4, 4, true>(rows, &sums),
                 }
             }
         }
     }
 }
 
+/// The lines of a block that go in one direction, by the height where they pass its middle.
+struct Sums {
+    /// Steps with lines. There are `MARGIN` empty ones at both ends.
+    from: usize,
+    to: usize,
+    steps: *const f32,
+    /// The mean of each step and the one before it.
+    means: *const f32,
+}
+
+/// Rows of pixels in one column.
+struct Rows {
+    out: *mut f32,
+    shares: *mut f32,
+    count: usize,
+    /// The first step of the first row, with 32 more bits, and the steps of each row.
+    at: i64,
+    advance: i64,
+}
+
+/// Adds the steps to the rows that they lie in, which have `SURE` steps or one more.
+#[inline(never)]
+unsafe fn add_rows<const CHANNELS: usize, const SURE: usize, const SHARES: bool>(
+    rows: Rows,
+    sums: &Sums,
+) {
+    unsafe {
+        let Rows {
+            mut out,
+            mut shares,
+            count,
+            mut at,
+            advance,
+        } = rows;
+        let read = |values: *const f32, step: isize| {
+            load(values.offset(step * CHANNELS as isize), CHANNELS)
+        };
+        for _ in 0..count {
+            let from = (at >> 32) as isize;
+            let part = at as u32;
+            at += advance;
+            let to = (at >> 32) as isize;
+            let more = i32x4_splat(SURE as i32 - (to - from) as i32);
+            let add_steps = |values: *const f32| {
+                let mut sum = v128_and(read(values, from + SURE as isize), more);
+                for step in 0..SURE as isize {
+                    sum = f32x4_add(sum, read(values, from + step));
+                }
+                sum
+            };
+            add(out, CHANNELS, add_steps(sums.steps));
+            out = out.add(CHANNELS);
+            if SHARES {
+                let end = |step, part: u32| {
+                    f32x4_mul(
+                        read(sums.means, step),
+                        f32x4_splat(part as f32 / WHOLE as f32),
+                    )
+                };
+                let ends = f32x4_sub(end(to, at as u32), end(from, part));
+                add(shares, CHANNELS, f32x4_add(add_steps(sums.means), ends));
+                shares = shares.add(CHANNELS);
+            }
+        }
+    }
+}
+
 /// Adds up the lines of a block that go in one direction.
-unsafe fn add_slope(view: &View, slope: usize, parts: usize) {
+unsafe fn add_slope(view: &View, slope: usize, parts: &[[usize; 2]]) -> Sums {
     unsafe {
         let &View {
             channels,
@@ -257,37 +320,72 @@ unsafe fn add_slope(view: &View, slope: usize, parts: usize) {
             ..
         } = view;
         let small = (size + SMALL + 1) * channels;
-        let large = (size + LARGE + 2) * channels;
+        let large = (size + LARGE + 2 + 2 * MARGIN) * channels;
         let steep = slope as f32 / LARGE as f32;
         let column = floor(steep * SMALL as f32 + 0.5) as usize;
+        let [mut from, mut to] = [usize::MAX, 0];
         clear(view.large, large * fine);
-        for part in 0..parts {
+        for (part, &[first, last]) in parts.iter().enumerate() {
+            if last == 0 {
+                continue;
+            }
             let middle = ((part as f32 + 0.5) * SMALL as f32 - (LARGE / 2) as f32) * steep;
             let ahead = ((LARGE - SMALL) / 2 * fine) as i32 - floor(0.5 - middle * fine as f32);
-            for step in 0..fine {
-                let to = ahead as usize + step;
-                let plane = (part * (SMALL + 1) + column) * fine + step;
+            let ahead = ahead as usize;
+            from = from.min(ahead + first * fine);
+            to = to.max(ahead + last * fine);
+            for step in ahead..ahead + fine {
+                let plane = (part * (SMALL + 1) + column) * fine + step - ahead;
                 add_all(
-                    view.large.add(to % fine * large + to / fine * channels),
-                    view.small.add(plane * small),
-                    small,
+                    view.large
+                        .add(step % fine * large + (step / fine + first + MARGIN) * channels),
+                    view.small.add(plane * small + first * channels),
+                    (last - first) * channels,
                 );
             }
         }
-        let height = (size + LARGE) * fine;
-        let sums = view.large.add(large * fine);
-        let means = sums.add((height + 2 * MARGIN) * channels);
-        clear(sums, (height + 2 * MARGIN) * channels * 2);
+        let plane = view.large.add(MARGIN * channels);
+        if fine == 1 || to == 0 {
+            return Sums {
+                from,
+                to,
+                steps: plane,
+                means: plane,
+            };
+        }
+        // Brings the steps into their order, four numbers of each kind at a time.
+        let steps = view.large.add(large * fine + MARGIN * channels);
+        let means = steps.add(large * fine);
+        let start = (from as isize / 2 - MARGIN as isize / 2) * channels as isize;
+        let end = (to + MARGIN) as isize / 2 * channels as isize;
         let mut last = f32x4_splat(0.0);
-        for step in 0..=height {
-            let lines = load(
-                view.large.add(step % fine * large + step / fine * channels),
-                channels,
-            );
-            store(sums.add((step + MARGIN) * channels), channels, lines);
-            let mean = f32x4_mul(f32x4_add(last, lines), f32x4_splat(0.5));
-            store(means.add((step + MARGIN) * channels), channels, mean);
-            last = lines;
+        for at in (start..end).step_by(4) {
+            let even = v128_load(plane.offset(at).cast());
+            let odd = v128_load(plane.offset(at + large as isize).cast());
+            let [low, high] = if channels == 1 {
+                [
+                    i32x4_shuffle::<0, 4, 1, 5>(even, odd),
+                    i32x4_shuffle::<2, 6, 3, 7>(even, odd),
+                ]
+            } else {
+                [even, odd]
+            };
+            let out = steps.offset(at * 2);
+            v128_store(out.cast(), low);
+            v128_store(out.add(4).cast(), high);
+            if view.shares != 0 {
+                let half = f32x4_splat(0.5);
+                let out = means.offset(at * 2);
+                v128_store(out.cast(), f32x4_mul(f32x4_add(last, low), half));
+                v128_store(out.add(4).cast(), f32x4_mul(f32x4_add(low, high), half));
+                last = high;
+            }
+        }
+        Sums {
+            from,
+            to,
+            steps,
+            means,
         }
     }
 }

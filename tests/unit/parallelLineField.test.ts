@@ -28,9 +28,12 @@ function createField() {
   let duration = 1;
   let countMs = 4;
   let continues = false;
+  let isBehind = false;
+  let drawMs = 0;
+  const drawn: string[] = [];
   const backend: LineBackend<Table, Image> = {
     maxSteps: () => 8_192,
-    isBehind: () => false,
+    isBehind: () => isBehind,
     countMs: () => countMs,
     continues: () => continues,
     count({ a, axisA, axisB, b, layer, motion, share }: LineCountRequest) {
@@ -58,7 +61,11 @@ function createField() {
       log.push(`${fine ? '' : 'quick '}lines ${axisA}${axisB}`);
       return { source: `lines ${axisA}${axisB}` };
     },
-    drawTable: (_image, table) => ({ source: `${table.kind} ${table.pair} v${table.version}` }),
+    drawTable: (_image, table, layer, _edges, { coarse, fine }) => {
+      time += drawMs;
+      drawn.push(`${table.pair} v${layer.version} ${fine ? 'fine' : 'quick'} ${coarse}`);
+      return { source: `${table.kind} ${table.pair} v${table.version}` };
+    },
     releaseImage() {},
     releaseTable: (table) => { assert.ok(live.delete(table), 'a table is released once'); },
     releaseWorkspace: () => { log.push('rest'); },
@@ -73,6 +80,8 @@ function createField() {
   };
   return {
     field, live, sources, take, setDuration: (next: number) => { duration = next; },
+    setDrawing: (next: { drawMs?: number; isBehind?: boolean }) => { ({ drawMs = drawMs, isBehind = isBehind } = next); },
+    takeDrawn: () => drawn.splice(0),
     setSpeed: (next: { continues?: boolean; countMs: number }) => { countMs = next.countMs; continues = next.continues ?? false; },
   };
 }
@@ -403,6 +412,47 @@ for (const [count, tables] of [[1_000_000, 3], [200_000, 0]] as const) {
   field.work(Infinity);
   assert.equal(sources().exact, true);
   assert.equal(live.size, tables);
+}
+
+// Rows that change again and again get coarse pictures while drawing cannot keep up, and good ones after a pause.
+for (const { grows, isBehind } of [{ grows: false, isBehind: true }, { grows: true, isBehind: true }, { grows: false, isBehind: false }]) {
+  const { field, setDrawing, sources, takeDrawn } = createField();
+  setDrawing({ isBehind });
+  const drag = (version: number) => {
+    time += 100;
+    field.setLayer(0, { ...rows(version), grows });
+    field.work(time + 50);
+    sources();
+    return takeDrawn();
+  };
+  const all = (version: number, quality: string) => ['ab', 'bc', 'cd'].map((pair) => `${pair} v${version} ${quality}`);
+  assert.deepEqual([drag(1), drag(2)], [all(1, 'fine 1'), all(2, 'fine 1')], 'one change is no gesture');
+  const quick = isBehind && !grows ? 'quick 2' : 'fine 1';
+  assert.deepEqual([drag(3), drag(4)], [all(3, quick), all(4, quick)]);
+  assert.equal(sources().exact, quick === 'fine 1');
+  assert.equal(field.waiting() !== null, quick !== 'fine 1');
+  time += LINE_PAUSE_MS;
+  assert.equal(sources().exact, true);
+  assert.deepEqual(takeDrawn(), quick === 'fine 1' ? [] : all(4, 'fine 1'));
+  time += 1_000;
+  assert.deepEqual(drag(5), all(5, 'fine 1'), 'a pause ends the gesture');
+}
+
+// Pictures that take long to draw leave the page free between them.
+{
+  const { field, setDrawing, sources, takeDrawn } = createField();
+  field.setLayer(0, rows(1));
+  field.work(Infinity);
+  sources();
+  setDrawing({ drawMs: 20 });
+  field.setLayer(0, rows(2));
+  field.work(Infinity);
+  takeDrawn();
+  assert.equal(sources().exact, false);
+  assert.deepEqual(takeDrawn(), ['ab v2 fine 1', 'bc v2 quick 1', 'cd v2 quick 1']);
+  assert.equal(sources().exact, false);
+  assert.equal(sources().exact, true);
+  assert.deepEqual(takeDrawn(), ['bc v2 fine 1', 'cd v2 fine 1']);
 }
 
 // The loop frees working memory once nothing has changed for a while.
