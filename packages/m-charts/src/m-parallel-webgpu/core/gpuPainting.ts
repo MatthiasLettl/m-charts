@@ -379,7 +379,7 @@ export class GpuPainting {
     this.shader = openShader(device, plan);
   }
 
-  /** Whether the shader needs no time to get ready. */
+  /** Whether this can paint already. A browser that cannot build the shader never gets there. */
   get isReady(): boolean {
     return this.shader.pipeline !== null;
   }
@@ -389,9 +389,9 @@ export class GpuPainting {
     this.device.queue.writeBuffer(this.masks, index * this.maskWords * 4, rows);
   }
 
-  async paint({ base, columnStep, count, others, rowStep, values }: ParallelGpuPage, colors: GPUBuffer): Promise<void> {
+  paint({ base, columnStep, count, others, rowStep, values }: ParallelGpuPage, colors: GPUBuffer): void {
     const { device, maskWords, masks, numbers, palettes, shader, uniforms } = this;
-    const pipeline = shader.pipeline ?? await shader.loading;
+    const pipeline = shader.pipeline!;
     device.queue.writeBuffer(uniforms, 0, Uint32Array.of(count, rowStep, columnStep, maskWords));
     const encoder = device.createCommandEncoder({ label: 'parallel row colors' });
     const pass = encoder.beginComputePass({ label: 'parallel row colors' });
@@ -417,7 +417,6 @@ export class GpuPainting {
 }
 
 interface Shader {
-  readonly loading: Promise<GPUComputePipeline>;
   pipeline: GPUComputePipeline | null;
 }
 
@@ -439,9 +438,9 @@ function openShader(device: GPUDevice, plan: PaintPlan): Shader {
   let shader = all.known.get(code);
   if (shader === undefined) {
     const module = device.createShaderModule({ code, label });
-    const loading = device.createComputePipelineAsync({ compute: { entryPoint: 'paintRows', module }, label, layout: all.layout });
-    const created: Shader = shader = { loading, pipeline: null };
-    void loading.then((pipeline) => { created.pipeline = pipeline; }, () => {});
+    const created: Shader = shader = { pipeline: null };
+    device.createComputePipelineAsync({ compute: { entryPoint: 'paintRows', module }, label, layout: all.layout })
+      .then((pipeline) => { created.pipeline = pipeline; }, () => {});
   }
   all.known.delete(code);
   all.known.set(code, shader);

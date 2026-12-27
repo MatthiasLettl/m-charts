@@ -4,18 +4,23 @@ import { expect, test } from '@playwright/test';
 const fixture = `/@fs${resolve('tests/browser/parallelCounts.browser.ts')}`;
 
 // From 2^24 rows on, the parts of a color share a word while a shader counts them.
-for (const rows of [3_000_001, 17_000_001]) {
-  test(`a shader adds up the colors of ${rows} rows exactly like the CPU`, async ({ page }) => {
+for (const { crowded, rows, styled } of [
+  { crowded: false, rows: 3_000_001, styled: true }, { crowded: false, rows: 17_000_001, styled: true }, { crowded: true, rows: 3_000_001, styled: true },
+  { crowded: true, rows: 17_000_001, styled: true }, { crowded: true, rows: 3_000_001, styled: false },
+]) {
+  test(`a shader adds up ${styled ? 'the colors of ' : ''}${rows} ${crowded ? 'crowded ' : ''}rows exactly like the CPU`, async ({ page }) => {
     test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1');
     await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
-    const { errors, results } = await page.evaluate(async ({ fixture, rows }) => (await import(fixture)).compareCounts({ rows }), { fixture, rows });
+    const { errors, results } = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareCounts(options), { fixture, options: { crowded, rows, styled } });
     expect(errors).toEqual([]);
     expect(results).toMatchObject([
       { differs: 0, heavyDiffers: 0, isKept: false },
       // Only the changed rows are added and taken away.
       { differs: 0, heavyDiffers: 0, isKept: true },
     ]);
-    expect(results[0].lines).toBeGreaterThan(rows);
+    // The few cells of crowded rows are all drawn as lines.
+    if (crowded) expect(results[0].heavy).toBeGreaterThan(1000);
+    else expect(results[0].lines).toBeGreaterThan(rows);
   });
 }
 
@@ -50,7 +55,7 @@ for (const own of ['nothing', 'colors', 'opacities'] as const) {
     const { errors, results } = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).comparePaintings(options), { fixture, options: { own, rows } });
     expect(errors).toEqual([]);
     // Stored steps can only move a value over the edge between two steps of a color.
-    const all = ['places', 'waves', 'twoColumns'];
+    const all = ['places', 'waves', 'twoColumns', 'again'];
     const some = ['formula', 'open'];
     for (const name of own === 'opacities' ? all : [...some, ...all]) {
       expect(results[name].most, name).toBeLessThanOrEqual(1);
@@ -61,6 +66,9 @@ for (const own of ['nothing', 'colors', 'opacities'] as const) {
       if (isFirst) expect(results[name].bytes, name).toBeGreaterThan(rows * 4.1);
       else expect(results[name].bytes, name).not.toBe(rows * 4);
     }
+    // Kernels paint until a new shader is ready.
+    expect(results.late.most).toBeLessThanOrEqual(1);
+    expect(results.late.bytes).toBeGreaterThan(rows * 0.5);
     // A value far away or a division by nearly nothing leaves too few steps, and only kernels take an opacity back. They paint these.
     for (const name of own === 'opacities' ? [...some, 'far', 'steep'] : ['far', 'steep']) expect(results[name], name).toMatchObject({ bytes: rows * 4, differs: 0, most: 0 });
   });
