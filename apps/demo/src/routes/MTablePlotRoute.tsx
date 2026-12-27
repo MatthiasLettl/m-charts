@@ -18,7 +18,7 @@ import { getTableTexts } from '../intl/texts/table.ts';
 import { translateAll } from '../intl/translateAll.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
-import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
+import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, useLargeSizes } from '../state/demoRows.ts';
 import { getRuleId } from '../state/ruleIds.ts';
 import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
@@ -33,8 +33,10 @@ import { RideHistogram, type HistogramGroup } from './table/RideHistograms.tsx';
 import { RideInfo } from './table/RideInfo.tsx';
 import { createInfoRenderer, type RideInfoTarget, type RideNumbers } from './table/rideInfoButton.ts';
 import { createRideView } from './table/rideView.ts';
+import { SHORTCUT_GROUPS } from './table/shortcuts.ts';
+import { TableDatasetChoices } from './table/TableDataset.tsx';
 import {
-  readCheckboxes, readColumns, readGestures, readIsOverview, readRowColor, readSort, ROW_COLORS, writeCheckboxes, writeColumns, writeGestures, writeIsOverview,
+  readCheckboxes, readColumns, readGestures, readIsOverview, readRowColor, readSort, readTableDataset, ROW_COLORS, writeCheckboxes, writeColumns, writeGestures, writeIsOverview,
   writeRowColor, writeSort,
   type RowColorChoice,
 } from './table/tableUrl.ts';
@@ -56,72 +58,6 @@ const ZONE_COLORS = {
   textOnLight: { Airport: '#00705a', City: '#1d62b4', Suburbs: '#b4430f' },
 };
 
-const KEY_ITEMS = [
-  { action: 'Move from cell to cell', keys: ['Arrow keys'] },
-  { action: 'Copy the selected rows', keys: ['Ctrl', 'C'] },
-] as const;
-const HEADER_GROUP = {
-  items: [
-    { action: 'Sort by a column', keys: ['Click'] },
-    { action: 'Sort by several columns', keys: ['Shift', 'Click'] },
-    { action: 'Move a column', keys: ['Left drag'] },
-    { action: 'Change the width', keys: ['Drag its edge'] },
-    { action: 'Fit the width', keys: ['Double click on its edge'] },
-  ],
-  label: 'Header',
-} as const;
-const SHORTCUT_GROUPS = {
-  charts: [
-    {
-      items: [
-        { action: 'Scroll', keys: ['Wheel'] },
-        { action: 'Scroll sideways', keys: ['Shift', 'Wheel'] },
-        { action: 'Zoom into rows', keys: ['Left drag'] },
-        { action: 'Flatter or higher rows', keys: ['Ctrl', 'Wheel'] },
-        { action: 'Undo a zoom', keys: ['Middle click'] },
-      ],
-      label: 'Viewport',
-    },
-    {
-      items: [
-        { action: 'Select rows', keys: ['Right drag'] },
-        { action: 'Add to the selection', keys: ['Ctrl', 'Right drag'] },
-        { action: 'Select a row', keys: ['Click'] },
-        { action: 'Select up to a row', keys: ['Shift', 'Click'] },
-        { action: 'Add or remove a row', keys: ['Ctrl', 'Click'] },
-        { action: 'Clear the selection', keys: ['Esc'] },
-      ],
-      label: 'Selection',
-    },
-    HEADER_GROUP,
-    { items: [{ action: 'Mark the row', keys: ['Shift', 'Move'] }, { action: 'Menu for a cell', keys: ['Right click'] }, ...KEY_ITEMS], label: 'Explore' },
-  ],
-  tables: [
-    {
-      items: [
-        { action: 'Scroll', keys: ['Wheel'] },
-        { action: 'Scroll sideways', keys: ['Shift', 'Wheel'] },
-        { action: 'Zoom into rows', keys: ['Shift', 'Left drag'] },
-        { action: 'Flatter or higher rows', keys: ['Ctrl', 'Wheel'] },
-        { action: 'Undo a zoom', keys: ['Middle click'] },
-      ],
-      label: 'Viewport',
-    },
-    {
-      items: [
-        { action: 'Select rows', keys: ['Left drag'] },
-        { action: 'Add to the selection', keys: ['Ctrl', 'Left drag'] },
-        { action: 'Select a row', keys: ['Click'] },
-        { action: 'Select up to a row', keys: ['Shift', 'Click'] },
-        { action: 'Add or remove a row', keys: ['Ctrl', 'Click'] },
-        { action: 'Clear the selection', keys: ['Esc'] },
-      ],
-      label: 'Selection',
-    },
-    HEADER_GROUP,
-    { items: [{ action: 'Mark the row', keys: ['Move'] }, { action: 'Menu for a cell', keys: ['Right click'] }, ...KEY_ITEMS], label: 'Explore' },
-  ],
-} as const;
 const OVERVIEW_ITEM = {
   detail: 'Hold Ctrl and turn the wheel until the rows become lines. Then every column shows its values as bars or colors. Sort one, and patterns of the others appear.',
   label: 'See all rows at once',
@@ -151,7 +87,7 @@ interface Drawn { readonly orderMs?: number; readonly renderMs?: number }
 const MAX_LARGE_ROWS = 250_000_000;
 /** What the two histograms of a large table keep of each row on the graphics card. */
 const LARGE_ROW_BYTES = [4, 4];
-const isLiveRequest = (params: URLSearchParams) => params.get('webgpuData') === 'stream-local';
+const isLiveRequest = (params: URLSearchParams) => readTableDataset(params) === 'live';
 
 function readRequest(params: URLSearchParams, largeSizes: readonly number[]): Request {
   const rows = parseDemoRows(params, undefined, largeSizes);
@@ -174,17 +110,11 @@ export function MTablePlotRoute() {
   const t = useTexts(getTableTexts);
   // The rules of the panel belong to the view of the data and outlive a change of the language.
   const [firstTexts] = useState(() => t);
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
   const largeSizes = useLargeSizes(!isLiveRequest(searchParams) && renderer !== 'webgl2', MAX_LARGE_ROWS);
   const [{ isLarge, isLive, rows }] = useState(() => readRequest(searchParams, largeSizes));
-  /** Other rows start the page anew, see `DataPage`. The columns, the order and the theme stay. */
-  const openRequest = (change: (params: URLSearchParams) => void) => {
-    const next = new URLSearchParams(window.location.search);
-    change(next);
-    setSearchParams(next);
-  };
 
   const hostRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<ReturnType<typeof trackZoom<TableViewport>> | null>(null);
@@ -534,23 +464,7 @@ export function MTablePlotRoute() {
           <aside className="control-panel">
             <section className="control-section">
               <h2>{t('Dataset')}</h2>
-              <Choice
-                label={t('Dataset')}
-                onChange={(value) => openRequest((params) => {
-                  if (value === 'live') params.set('webgpuData', 'stream-local');
-                  else params.delete('webgpuData');
-                })}
-                options={[['rides', t('Rides')], ['live', t('Live rides')]]}
-                testId="table-dataset"
-                value={isLive ? 'live' : 'rides'}
-              />
-              <Choice
-                label={t('Rows')}
-                onChange={(value) => openRequest((params) => params.set(ROWS_PARAM, value))}
-                options={[...getDemoSizes(), ...largeSizes].map((count) => [String(count), t.compact(count)])}
-                testId="table-rows"
-                value={String(rows)}
-              />
+              <TableDatasetChoices rows={rows} sizes={[...getDemoSizes(), ...largeSizes]} />
               <dl className="metrics-grid">
                 <div><dt>{t('Rows')}</dt><dd data-testid="table-row-count">{rowCount === 0 ? t('loading') : t.number(rowCount)}</dd></div>
                 <div><dt>{t('Visible')}</dt><dd>{rowCount === 0 ? t('loading') : t.number(visibleCount)}</dd></div>
