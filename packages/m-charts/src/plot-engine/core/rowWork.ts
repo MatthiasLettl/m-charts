@@ -88,6 +88,7 @@ export function createFramePace(): () => Promise<void> {
       if (lastFrame > 0 && gap > 3) frameMs = Math.min(gap, frameMs * 1.05, MAX_FRAME_MS);
       lastFrame = time;
       askedAt = null;
+      hasFrames = true;
       onFrame?.();
     });
   };

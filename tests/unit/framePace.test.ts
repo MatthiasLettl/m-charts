@@ -59,6 +59,15 @@ try {
   time += 50;
   await letFramesPass();
   assert.equal(asked.length, 1, 'no more requests');
+
+  // Its frames come first again once there are some.
+  nextFrame();
+  await letFramesPass();
+  time += 50;
+  const shown = letFramesPass();
+  assert.equal(await isDone(shown), false);
+  nextFrame();
+  assert.equal(await isDone(shown), true);
 } finally {
   performance.now = now;
   Object.assign(globalThis, { requestAnimationFrame: frames });
