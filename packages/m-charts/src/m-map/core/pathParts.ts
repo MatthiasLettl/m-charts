@@ -6,7 +6,7 @@ import { PathTable, type PathColumns } from './pathTable.js';
 import type { PathView } from './strokeCulling.js';
 
 /** So many new rows are sorted within a frame, in about half a millisecond. */
-const DIRECT_ROWS = 32_768;
+export const DIRECT_ROWS = 32_768;
 /** Rows behind a part join it when there are this many of them for each of its own. */
 const TAIL_SHARE = 0.25;
 
@@ -159,8 +159,7 @@ export class PathParts {
   /** Where the first part starts that has enough rows behind it, and that no other one takes the place of. */
   private findJoined(last: number): number | undefined {
     const isReplaced = (row: number) => this.next.some(({ table: { rows: { end, start } } }) => start <= row && end > row);
-    return this.parts.map(({ table: { rows } }) => rows)
-      .find(({ end, start }) => last - end >= Math.max(DIRECT_ROWS, (end - start) * TAIL_SHARE) && !isReplaced(start))?.start;
+    return this.parts.map(({ table: { rows } }) => rows).find((rows) => hasManyBehind(rows, last) && !isReplaced(rows.start))?.start;
   }
 
   /** Starts to work on a part with these rows. It takes the place of smaller ones that others wait for. */
@@ -181,6 +180,10 @@ export class PathParts {
     this.parts = replaceRows(this.parts, part);
   }
 }
+
+/** Whether a part of the rows has to join the ones behind it, up to the row `last`. */
+export const hasManyBehind = ({ end, start }: { readonly end: number; readonly start: number }, last: number): boolean =>
+  last - end >= Math.max(DIRECT_ROWS, (end - start) * TAIL_SHARE);
 
 /** Puts a part in the place of the ones with the same rows. */
 function replaceRows(parts: readonly PathLevels[], part: PathLevels): readonly PathLevels[] {

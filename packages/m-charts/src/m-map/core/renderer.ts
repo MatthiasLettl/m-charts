@@ -18,7 +18,8 @@ const STREAM_PREVIEW_MS = 150;
 const STREAM_REST = 2;
 /** With so many new rows between two frames of a stream, an image of all of them would come too late. */
 const RUSH_ROWS = 262_144;
-/** All paths of a map become one part again when a stream has paused for as long as this many of its rows take. */
+/** New rows get their places between the others when a stream has paused for this long, and for as long as so many rows take. */
+const JOIN_PAUSE_MS = 2_000;
 const JOINED_ROWS_PER_MS = 5000;
 /** Sorting rows waits so long after each part of its work while something else is more urgent. */
 const ORDER_PAUSE_MS = 16;
@@ -193,7 +194,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     if (!this.isRushing && performance.now() >= this.nextPreviewAt) this.scheduleDraw();
     this.previewStream();
     this.isJoining = false;
-    this.joinPaths(this.scene.rowCount / JOINED_ROWS_PER_MS);
+    this.joinRows(JOIN_PAUSE_MS + this.scene.rowCount / JOINED_ROWS_PER_MS);
   }
 
   /** @internal */
@@ -201,15 +202,15 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     clearTimeout(this.streamTimer);
     this.streamTimer = undefined;
     this.isRushing = false;
-    this.joinPaths(0);
+    this.joinRows(0);
     this.scheduleDraw();
   }
 
   /** Until then the rows of a stream are in front of the ones before. */
-  private joinPaths(delayMs: number): void {
+  private joinRows(delayMs: number): void {
     clearTimeout(this.joinTimer);
     this.joinTimer = setTimeout(() => {
-      this.isJoining = this.scene.joinPaths();
+      this.isJoining = this.scene.joinRows();
       if (this.isJoining) void this.prepareOrders();
     }, delayMs);
   }
@@ -321,7 +322,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     if (moved === null) this.moving.measure(this.scene, isPreview);
     if (isPreview || this.streamTimer !== undefined) clearTimeout(this.idleTimer);
     else this.prepareLater();
-    if (this.isJoining) this.joinPaths(0);
+    if (this.isJoining) this.joinRows(0);
     this.onRender?.();
   }
 

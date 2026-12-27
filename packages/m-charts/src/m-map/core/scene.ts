@@ -14,7 +14,7 @@ import { LookCache } from './lookCache.js';
 import { getWorldCopies, toAltitude, WORLD_UNITS, type MapPositions } from './mercator.js';
 import { PathDetail } from './pathDetail.js';
 import { STROKE_START, type ChosenLevel, type PathLevel, type PathLevels } from './pathLevels.js';
-import { PathParts } from './pathParts.js';
+import { DIRECT_ROWS, hasManyBehind, PathParts } from './pathParts.js';
 import type { PointSource } from './pointCulling.js';
 import { PointOrder, type DrawnRows, type DrawOptions } from './pointOrder.js';
 import type { RowFlags } from './rowFlags.js';
@@ -164,6 +164,8 @@ interface StrokeImage {
   readonly area: UnitArea | null;
   readonly buffer: MapBuffer;
   readonly count: number;
+  /** Position after the last row in the order, for strokes without a path. */
+  readonly end: number;
   /** A preview that a frame without a gesture replaces. */
   readonly isReduced: boolean;
   readonly key: string;
@@ -180,7 +182,7 @@ interface StrokeImage {
   readonly weight: number;
 }
 
-/** Strokes of a layer or of a part of its paths. */
+/** Strokes of a part of a layer. */
 interface StrokeState {
   image: StrokeImage | null;
   readonly points: StrokePoints;
@@ -237,7 +239,8 @@ interface LayerState extends LayerData {
   lookValues: ValuesByPositions;
   /** By part for paths. The rows of a stream change nothing about the ones before them. */
   readonly selected: Map<PathLevels | undefined, Selected>;
-  readonly strokes: Map<PathLevels | undefined, StrokeState>;
+  /** The same. Without a path a part starts at a position in the order. */
+  readonly strokes: Map<PathLevels | number, StrokeState>;
 }
 
 interface CachedOrder {
@@ -260,6 +263,12 @@ interface Selected extends Highlight {
   readonly mask: RowMask;
   /** See `getScaleKey`. Empty when it is only a sample. */
   readonly scale: string;
+}
+
+/** The part of a frame for some of the rows of a layer. */
+function getShare({ front, most }: StrokeRoom, share: number): StrokeRoom {
+  const getRoom = (points: number) => Math.max(points * share, Math.min(points, MIN_STROKE_POINTS));
+  return { front: getRoom(front), most: getRoom(most) };
 }
 
 /** Prepares what the renderers draw, and keeps it as long as nothing changes. */
@@ -567,7 +576,7 @@ export class MapScene {
         order,
         path,
         selected: old?.selected ?? new Map(),
-        strokes: last?.strokes ?? new Map(),
+        strokes: (path === undefined && old?.order === order ? old : last)?.strokes ?? new Map(),
       });
     });
     const orders = new Map([...this.orders.values()].map(({ order }) => [order, [] as MapPositions[]]));
@@ -743,12 +752,12 @@ export class MapScene {
     });
   }
 
-  /** The strokes of a layer from back to front, which are in parts while a stream adds rows to paths. */
+  /** The strokes of a layer from back to front, which are in parts while a stream adds rows. */
   private getStrokeImages(state: LayerState, isPreview: boolean): readonly StrokeState[] {
     const { path, selected, strokes } = state;
     const visible = this.getArea(this.getMargin(state));
     const room = this.getStrokeRoom(state, visible);
-    if (path === undefined) return [this.updateStrokes(state, undefined, null, visible, room, isPreview)];
+    if (path === undefined) return this.getLooseStrokes(state, visible, room, isPreview);
     const view = this.getPathView(state, visible, isPreview);
     const before = path.parts.at(-1);
     path.update(view);
@@ -756,15 +765,38 @@ export class MapScene {
     const { parts } = path;
     const last = parts.at(-1);
     // Its memory is still of use for the same rows and a few more.
-    const spare = strokes.get(before);
-    if (spare !== undefined && !parts.includes(before!) && !strokes.has(last)) strokes.set(last, { ...spare, image: spare.image && { ...spare.image, count: 0, key: '' } });
-    for (const known of [selected, strokes]) for (const part of known.keys()) if (!parts.includes(part!)) known.delete(part);
+    const spare = strokes.get(before!);
+    if (spare !== undefined && !parts.includes(before!) && !strokes.has(last!)) strokes.set(last!, { ...spare, image: spare.image && { ...spare.image, count: 0, key: '' } });
+    for (const known of [selected, strokes]) for (const part of known.keys()) if (!parts.includes(part as PathLevels)) known.delete(part as PathLevels);
     const rows = parts.reduce((sum, { table }) => sum + table.rowCount, 0);
-    return parts.map((part) => {
-      const share = part.table.rowCount / rows;
-      const own = { front: Math.max(room.front * share, Math.min(room.front, MIN_STROKE_POINTS)), most: Math.max(room.most * share, Math.min(room.most, MIN_STROKE_POINTS)) };
-      return this.updateStrokes(state, part, view, visible, own, isPreview);
-    });
+    return parts.map((part) => this.updateStrokes(state, part, view, visible, getShare(room, part.table.rowCount / rows), isPreview));
+  }
+
+  /** The same without paths. New rows are behind the others in the order, until it is made again. */
+  private getLooseStrokes(state: LayerState, visible: UnitArea | null, room: StrokeRoom, isPreview: boolean): readonly StrokeState[] {
+    const { order, strokes } = state;
+    const count = order.isReady ? order.length : 0;
+    const known = [...strokes].map(([start, { image }]) => ({ end: image!.end, start: start as number }));
+    const last = known.at(-1)?.end ?? 0;
+    // Few rows are drawn again together with the ones behind them.
+    const joined = known.findIndex((part) => count > last && (count - part.start <= DIRECT_ROWS || hasManyBehind(part, count)));
+    const parts = joined >= 0 ? [...known.slice(0, joined), { end: count, start: known[joined]!.start }]
+      : count > last || known.length === 0 ? [...known, { end: count, start: last }] : known;
+    const drawn: StrokeState[] = [];
+    for (const { end, start } of parts) {
+      const own = this.updateStrokes(state, start, null, visible, getShare(room, 1 - start / Math.max(1, count)), isPreview, end);
+      drawn.push(own);
+      // Another view needs only one part.
+      if (own.image!.end === count) break;
+    }
+    const shown = drawn.at(-1)!.image!.end;
+    for (const [start, own] of strokes) {
+      if (drawn.includes(own)) continue;
+      if (start as number < shown) strokes.delete(start);
+      // Still without the ones before them, since a gesture had no time for that.
+      else drawn.push(own);
+    }
+    return drawn;
   }
 
   private createStrokePart({ layer, looks, path }: LayerState, points: MapBuffer, count: number, weight: number, maxWay: number): MapStrokePart {
@@ -805,19 +837,20 @@ export class MapScene {
 
   /** Strokes for a view, which often still has the ones of the last one. */
   private updateStrokes(
-    state: LayerState, path: PathLevels | undefined, view: PathView | null, visible: UnitArea | null, room: StrokeRoom, isPreview: boolean,
+    state: LayerState, part: PathLevels | number, view: PathView | null, visible: UnitArea | null, room: StrokeRoom, isPreview: boolean, end = 0,
   ): StrokeState {
     const { camera } = this;
     const { looks } = state;
     const { opacityScale: opacity = 1 } = this.options;
     const startedAt = performance.now();
-    let strokes = state.strokes.get(path);
-    if (strokes === undefined) state.strokes.set(path, strokes = { image: null, points: new StrokePoints(), prepareMs: 0, preparedAt: 0 });
+    const [path, first] = typeof part === 'number' ? [undefined, part] : [part, 0];
+    let strokes = state.strokes.get(part);
+    if (strokes === undefined) state.strokes.set(part, strokes = { image: null, points: new StrokePoints(), prepareMs: 0, preparedAt: 0 });
     const { image: last, points } = strokes;
     const isGlobe = camera.globeness > 0;
-    const key = `${this.getShift()} ${isGlobe} ${looks.hasDashes} ${view?.layers}`;
+    const key = `${this.getShift()} ${isGlobe} ${looks.hasDashes} ${view === null ? `${state.order.version} ${state.ends?.isCurved}` : view.layers}`;
     const isPainted = last?.looks.origin === looks.origin && (points.weights === null || last.opacity === opacity);
-    if (last !== null && last.key === key && (isPreview || !last.isReduced) &&
+    if (last !== null && last.key === key && last.end >= end && (isPreview || !last.isReduced) &&
         (last.view === null || last.level!.cover === null ? containsArea(last.area, last, visible, camera) : coversView(last.view, view!))) {
       if (isPainted || points.count <= room.most * 2) {
         this.isCoarse ||= last.isReduced;
@@ -857,7 +890,7 @@ export class MapScene {
     let isReduced: boolean;
     let weight = 1;
     if (chosen === undefined) {
-      const drawn = this.addStrokes(state, points, area, pieceUnits, room.most, isPreview);
+      const drawn = this.addStrokes(state, points, first, area, pieceUnits, room.most, isPreview);
       weight = drawn.weight;
       isReduced = drawn.isDraft || (isPreview && weight > 1);
       ({ all } = drawn);
@@ -875,7 +908,8 @@ export class MapScene {
     touchMapBuffer(buffer);
     const { originX, originY } = chosen?.view.camera ?? camera;
     strokes.image = {
-      all, area: chosen === undefined ? area : chosen.view.area, buffer, count: points.count, isReduced, key, level: chosen?.level ?? null, looks,
+      all, area: chosen === undefined ? area : chosen.view.area, buffer, count: points.count, end: state.order.isReady && path === undefined ? state.order.length : 0,
+      isReduced, key, level: chosen?.level ?? null, looks,
       maxWay: points.maxWay, opacity, originX, originY, view: chosen?.view ?? null, weight,
     };
     strokes.preparedAt = performance.now();
@@ -1044,9 +1078,9 @@ export class MapScene {
     return this.getLayers().every(({ order, path }) => path?.isIdle ?? order.isSettled);
   }
 
-  /** Puts the paths together that a stream added in parts, so that the map is the same as one with all rows from the start. False when they are. */
-  joinPaths(): boolean {
-    return this.getLayers().map(({ path }) => path?.join() === true).includes(true);
+  /** Puts the rows of a stream between the others, so that the map is the same as one with all rows from the start. False when they are. */
+  joinRows(): boolean {
+    return this.getLayers().map(({ order, path }) => path?.join() ?? order.join()).includes(true);
   }
 
   /** Goes on with the order of large tables for a few milliseconds. True when nothing is left to do. */
@@ -1115,14 +1149,14 @@ export class MapScene {
     return looks.hasDashes && path !== undefined ? path.distances : null;
   }
 
-  /** As many of the visible strokes without a path as `maxPoints` has room for, which are an even sample of them. */
-  private addStrokes(state: LayerState, out: StrokePoints, area: UnitArea | null, pieceUnits: number, maxPoints: number, isPreview: boolean): {
+  /** As many of the visible strokes without a path from position `first` on as `maxPoints` has room for, which are an even sample of them. */
+  private addStrokes(state: LayerState, out: StrokePoints, first: number, area: UnitArea | null, pieceUnits: number, maxPoints: number, isPreview: boolean): {
     readonly all: StrokeImage['all']; readonly isDraft: boolean; readonly weight: number;
   } {
     const { camera } = this;
     const { ends, order } = state;
     const { allRuns, isDraft, rows, runs: [runs], weight } = order.getDrawn(
-      [area], camera.originX, camera.originY, maxPoints / 2, { ends, isAtRest: !isPreview, limit: maxPoints / 2 },
+      [area], camera.originX, camera.originY, maxPoints / 2, { ends, first, isAtRest: !isPreview, limit: maxPoints / 2 },
     );
     const total = runs!.reduce((sum, count, index) => sum + (index % 2 === 1 ? count : 0), 0);
     for (let step = 1; ;) {
@@ -1216,7 +1250,7 @@ export class MapScene {
     return (path?.parts ?? [undefined]).flatMap((part) => {
       const last = selected.get(part);
       // Paths have the same strokes as in the layer.
-      const level = isLarge ? strokes.get(part)?.image?.level ?? null : null;
+      const level = isLarge && part !== undefined ? strokes.get(part)?.image?.level ?? null : null;
       if (last?.level === level && last.scale === scale && (last.window === null || containsArea(last.window.area, last.window, this.getArea(0), this.camera))) {
         return last.parts;
       }

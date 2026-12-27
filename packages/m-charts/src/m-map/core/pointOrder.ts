@@ -25,6 +25,8 @@ const MIN_TAIL = 65_536;
 const MIN_SAMPLED_TAIL = 65_536;
 /** Up to this size later rows are always drawn above earlier ones. Every frame has room for all of them. */
 const MAX_TABLE_ORDER = 100_000;
+/** A new order needs the memory of the old one again. */
+const MAX_JOINED_ROWS = 25_000_000;
 /** The order of more rows takes too long for one frame. */
 const MAX_DIRECT_ROWS = 2 ** 18;
 /** Rows that show until the order is ready. */
@@ -88,6 +90,8 @@ export interface DrawOptions {
   /** Rows that show until the order is ready. */
   readonly draftRows?: number;
   readonly ends?: MapPositions;
+  /** Only rows from this position on. */
+  readonly first?: number;
   /** Whether a frame can prepare the rows of some runs with these values. Otherwise it gets a coarser sample. */
   readonly hasRoom?: (values: MapRowValues, runs: readonly Runs[]) => boolean;
   /** Up to `limit` rows need no sample then, and more of them come as `allRuns`. */
@@ -297,13 +301,20 @@ export class PointOrder {
     if (this.rowCount <= MAX_DIRECT_ROWS) while (!this.advance());
   }
 
+  /** Gives the rows of a stream their places between the others, in steps. False when there is nothing to do. */
+  join(): boolean {
+    if (!this.isSorted || this.tail.length === 0 || this.rowCount <= MAX_TABLE_ORDER || this.rowCount > MAX_JOINED_ROWS) return false;
+    this.steps ??= this.run();
+    return true;
+  }
+
   /**
    * Rows inside of areas around an origin. Samples them evenly when an area has
    * more than `budget`. With `ends` every row is a line to its end.
    */
   getDrawn(
     areas: readonly (UnitArea | null)[], originX: number, originY: number, budget: number,
-    { draftRows = DRAFT_ROWS, ends, hasRoom = () => true, isAtRest = false, limit = Infinity, mask = this.mask }: DrawOptions = {},
+    { draftRows = DRAFT_ROWS, ends, first = 0, hasRoom = () => true, isAtRest = false, limit = Infinity, mask = this.mask }: DrawOptions = {},
   ): DrawnRows {
     if (!this.isSorted && this.rowCount > MAX_DIRECT_ROWS) {
       this.start();
@@ -314,16 +325,16 @@ export class PointOrder {
     this.draft = null;
     const sparse = mask === undefined || ends !== undefined ? null : this.getSparseOrder(mask);
     if (sparse?.isReady === true) return { ...sparse.getDrawn(areas, originX, originY, budget, { hasRoom, isAtRest, limit }), kept: this.values };
-    const visible = areas.map((area) => this.findVisible(area, originX, originY, mask, ends));
+    const visible = areas.map((area) => this.findVisible(area, originX, originY, mask, first, ends));
     const count = Math.max(...visible.map((blocks) => blocks.count));
     const size = limit === Infinity ? 0 : Math.max(...visible.map((blocks) => blocks.size));
     const isComplete = isAtRest && count <= limit && size <= limit * HIDDEN_ROWS;
     let steps = isComplete ? 0 : Math.max(this.getSteps(count, budget), this.getSteps(size, budget * HIDDEN_ROWS));
-    const getRuns = () => visible.map(({ blocks }) => this.getRuns(blocks, steps));
+    const getRuns = () => visible.map(({ blocks }) => this.getRuns(blocks, steps, first));
     let runs = getRuns();
     for (const last = this.getMostSteps(); steps < last && !hasRoom(this.values, runs); runs = getRuns()) steps += 1;
     return {
-      allRuns: isAtRest && !(isComplete && steps === 0) ? visible.map(({ blocks }) => this.getRuns(blocks, 0)) : null,
+      allRuns: isAtRest && !(isComplete && steps === 0) ? visible.map(({ blocks }) => this.getRuns(blocks, 0, first)) : null,
       flags: this.getFlags(mask),
       isDraft: false,
       kept: null,
@@ -335,10 +346,11 @@ export class PointOrder {
     };
   }
 
-  private findVisible(area: UnitArea | null, originX: number, originY: number, mask: RowMask | undefined, ends?: MapPositions): VisibleBlocks {
+  private findVisible(area: UnitArea | null, originX: number, originY: number, mask: RowMask | undefined, first: number, ends?: MapPositions): VisibleBlocks {
     this.prepare();
     const flags = this.getFlags(mask);
-    const blocks = findBlocks(this.getBlocks(ends), area, originX, originY);
+    const from = Math.floor(first / BLOCK_ROWS);
+    const blocks = findBlocks(this.getBlocks(ends).subarray(from * 4), area, originX, originY).map((block) => block + from);
     let size = 0;
     for (let index = 0; index < blocks.length; index += 2) size += (blocks[index + 1]! - blocks[index]!) * BLOCK_ROWS;
     if (flags === null) return { blocks, count: size, size };
@@ -363,7 +375,7 @@ export class PointOrder {
    * samples are in front of finer ones: more rows follow behind the ones that show,
    * and neighbors along the curve do not cover each other like scales.
    */
-  private getRuns(blocks: readonly number[], steps: number): Runs {
+  private getRuns(blocks: readonly number[], steps: number, first: number): Runs {
     const { count: length, starts } = this;
     const last = starts.length - 1;
     const sorted = starts[last]!;
@@ -372,14 +384,15 @@ export class PointOrder {
     for (let level = 0; level <= Math.max(0, last - steps); level += 1) ranges.unshift([starts[level - 1] ?? 0, starts[level]!]);
     for (let gap = 1; ; gap *= 4) {
       const runs: number[] = [];
-      for (const [start, end] of ranges) {
-        const first = runs.length;
+      for (const [begin, end] of ranges) {
+        const start = Math.max(begin, first);
+        const own = runs.length;
         for (let index = findBlock(blocks, Math.floor(start / BLOCK_ROWS)); index < blocks.length; index += 2) {
           const from = Math.max(start, blocks[index]! * BLOCK_ROWS);
           const to = Math.min(end, blocks[index + 1]! * BLOCK_ROWS);
           if (from >= end) break;
           const before = runs.length - 2;
-          if (before >= first && from - (runs[before]! + runs[before + 1]!) <= gap * BLOCK_ROWS) runs[before + 1] = to - runs[before]!;
+          if (before >= own && from - (runs[before]! + runs[before + 1]!) <= gap * BLOCK_ROWS) runs[before + 1] = to - runs[before]!;
           else runs.push(from, to - from);
         }
       }
