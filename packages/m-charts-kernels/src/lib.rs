@@ -150,6 +150,8 @@ const GROUP: u32 = 47;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
 const KEEP_NEAR: u32 = 50;
+const SAVE: u32 = 51;
+const RECALL: u32 = 52;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -580,6 +582,16 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 }
                 NUMBER => {
                     numbers[number_depth][..rows].fill(op.min);
+                    number_depth += 1;
+                }
+                // Numbers that a program needs again wait in places that its stack does not reach.
+                SAVE => {
+                    let (stack, saved) = numbers.split_at_mut(op.a as usize);
+                    saved[0][..rows].copy_from_slice(&stack[number_depth - 1][..rows]);
+                }
+                RECALL => {
+                    let (stack, saved) = numbers.split_at_mut(op.a as usize);
+                    stack[number_depth][..rows].copy_from_slice(&saved[0][..rows]);
                     number_depth += 1;
                 }
                 STEP => {
