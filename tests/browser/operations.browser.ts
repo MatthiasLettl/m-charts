@@ -111,7 +111,7 @@ function createTimes(rowCount: number, mode: OperationsMode, isShared: boolean) 
   return { series, times };
 }
 
-/** The last frame of a map can still show a sample after this time. */
+/** The last frame of a map or a line chart can still show a sample after this time. */
 const MAX_WAIT_MS = 30_000;
 
 /** The page works on something when it does not answer for this long. */
@@ -204,7 +204,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     pictures.last = performance.now();
     pictures.first ||= pictures.last;
   };
-  const onMapMetrics = ({ detail, phase }: { detail?: string; phase: string }) => {
+  const onSceneMetrics = ({ detail, phase }: { detail?: string; phase: string }) => {
     if (phase !== 'render') return;
     pictures.last = performance.now();
     pictures.first ||= pictures.last;
@@ -332,7 +332,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       let plot!: Awaited<ReturnType<typeof createMapPlot>>;
       await run('start', async () => {
         plot = await createMapPlot(createHost(...size), {
-          clientView: { view }, columns, onMetrics: onMapMetrics, renderer, spec: { layers: [{ type: mode === 'points' ? 'point' : 'line', yKey: 'y' }] }, viewport: whole,
+          clientView: { view }, columns, onMetrics: onSceneMetrics, renderer, spec: { layers: [{ type: mode === 'points' ? 'point' : 'line', yKey: 'y' }] }, viewport: whole,
         });
         plots.push(plot);
       });
@@ -358,7 +358,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       let plot!: Awaited<ReturnType<typeof createLinePlot>>;
       await run('start', async () => {
         plot = await createLinePlot(createHost(...size), {
-          axisMode: 'xy', clientView: { view }, columns, mode: 'select', onMetrics, renderer,
+          axisMode: 'xy', clientView: { view }, columns, mode: 'select', onMetrics: onSceneMetrics, renderer,
           spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' }, viewport: { x: unit, yByPlot: { y: unit } },
         });
         plots.push(plot);

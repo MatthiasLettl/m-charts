@@ -1,4 +1,4 @@
-import { yieldToPage } from '../../plot-engine/core/rowWork.js';
+import { createFramePace } from '../../plot-engine/core/rowWork.js';
 import type { MovingImageBackend } from './movingImages.js';
 import { equalValues, getPartKey } from './pointImages.js';
 import type { MapFrame, MapImage, MapStrokePart } from './scene.js';
@@ -6,10 +6,11 @@ import type { MapFrame, MapImage, MapStrokePart } from './scene.js';
 const MIN_STEP_POINTS = 16_384;
 /** Without a GPU. The next frame has to wait for the steps before it. */
 const SOFTWARE_STEP_POINTS = 2048;
-/** The page needs a few milliseconds for so many. */
 const MAX_STEP_POINTS = 262_144;
 /** The GPU works on a step for about this long, so that a gesture never has to wait for long. */
 const STEP_MS = 8;
+/** The page itself needs about this long for a step. */
+const PAGE_MS = 6;
 /** Steps on their way to the GPU. */
 const MAX_PENDING_STEPS = 2;
 /** Views that change in every frame need no image. */
@@ -37,7 +38,7 @@ export class StrokeImages {
   private images: readonly { readonly group: Group; readonly image: MapImage }[] = [];
   private releaseTimer: ReturnType<typeof setTimeout> | undefined;
   private minStepPoints = MIN_STEP_POINTS;
-  private stepPoints = MAX_STEP_POINTS / 2;
+  private stepPoints = MAX_STEP_POINTS / 4;
   private work: Work | null = null;
 
   constructor(private readonly backend: MovingImageBackend, private readonly onReady: () => void) {}
@@ -110,21 +111,24 @@ export class StrokeImages {
     const { backend } = this;
     await Promise.all([new Promise((resolve) => { setTimeout(resolve, START_DELAY_MS); }), backend.waitForGpu()]);
     if (this.work !== work || !this.begin(work)) return;
-    const pending: Promise<number>[] = [];
+    const pending: Promise<void>[] = [];
+    const yieldToFrame = createFramePace();
     let finishedAt = performance.now();
+    let startedAt = finishedAt;
     for (const strokes of work.group.parts[0]!.all!(() => this.stepPoints)) {
       this.drawStep(work, strokes);
+      const pageShare = (performance.now() - startedAt) / PAGE_MS;
       pending.push(backend.waitForGpu().then(() => {
         const at = performance.now();
-        const durationMs = at - finishedAt;
+        const share = Math.max(pageShare, (at - finishedAt) / STEP_MS);
         finishedAt = at;
         // The last step can be too short to tell.
-        if (durationMs > STEP_MS * 1.5) this.stepPoints = Math.max(this.minStepPoints, this.stepPoints * 0.6);
-        else if (durationMs < STEP_MS && strokes.count > this.stepPoints / 2) this.stepPoints = Math.min(MAX_STEP_POINTS, this.stepPoints * 1.5);
-        return durationMs;
+        if (share > 1.5) this.stepPoints = Math.max(this.minStepPoints, this.stepPoints * 0.6);
+        else if (share < 1 && strokes.count > this.stepPoints / 2) this.stepPoints = Math.min(MAX_STEP_POINTS, this.stepPoints * 1.5);
       }));
-      await (pending.length >= MAX_PENDING_STEPS ? pending.shift() : yieldToPage());
+      await (pending.length >= MAX_PENDING_STEPS ? pending.shift() : yieldToFrame());
       if (this.work !== work) return;
+      startedAt = performance.now();
     }
     await Promise.all(pending);
     if (this.work !== work) return;

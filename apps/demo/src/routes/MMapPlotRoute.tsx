@@ -388,14 +388,22 @@ export function MMapPlotRoute() {
     ? (plot as Awaited<ReturnType<typeof createMapStreamingPlot>>).streaming.getColumns() : undefined), [columns, plot]);
   const selectedFlights = useMemo(() => {
     const series = getColumns()?.series;
-    return new Set(series === undefined ? [] : Array.from(selected, (row) => series[row]!));
-  }, [getColumns, selected]);
+    const found = new Uint8Array(series === undefined ? 0 : flights.length);
+    let count = 0;
+    for (let index = 0; series !== undefined && index < selected.length; index += 1) {
+      const flight = series[selected[index]!]!;
+      if (found[flight] !== 0) continue;
+      found[flight] = 1;
+      count += 1;
+    }
+    return { count, found };
+  }, [flights, getColumns, selected]);
   const selectWholeFlights = () => {
     const series = getColumns()?.series;
     if (plot === null || series === undefined) return;
     const next = new Uint32Array(series.length);
     let count = 0;
-    for (let row = 0; row < series.length; row += 1) if (selectedFlights.has(series[row]!)) next[count++] = row;
+    for (let row = 0; row < series.length; row += 1) if (selectedFlights.found[series[row]!] === 1) next[count++] = row;
     const sourceIndices = next.slice(0, count);
     plot.update({ selectedSourceIndices: sourceIndices });
     setSelected(sourceIndices);
@@ -571,7 +579,7 @@ export function MMapPlotRoute() {
               <h2>{t('Current selection')}</h2>
               <dl className="selection-grid">
                 <div><dt>{t('Selected rows')}</dt><dd data-testid="map-selected-count">{selectedCount === 0 ? t('none') : t.number(selectedCount)}</dd></div>
-                {isLarge ? null : <div><dt>{t('Flights')}</dt><dd data-testid="map-selected-flights">{selected.length === 0 ? t('none') : t.number(selectedFlights.size)}</dd></div>}
+                {isLarge ? null : <div><dt>{t('Flights')}</dt><dd data-testid="map-selected-flights">{selected.length === 0 ? t('none') : t.number(selectedFlights.count)}</dd></div>}
               </dl>
               {isLarge ? null : (
                 <>

@@ -239,9 +239,9 @@ function applyComputedStyles(
     const { color } = styles;
     const source = result.color;
     result.colorFormat = 'rgba32';
-    const paints = source === undefined || source instanceof Uint32Array && source.length === columns.x.length
-      ? getStylePaints(color) : undefined;
-    const painting = paints && { base: source as Uint32Array | undefined ?? fallbackColor, paints };
+    const base = source === undefined ? fallbackColor : readColorWords(source, columns.x.length);
+    const paints = base === null ? undefined : getStylePaints(color);
+    const painting = paints && { base: base!, isBaseRedFirst: source instanceof Uint8Array, paints };
     defineStyleColumn<Uint32Array>(
       result, ['color'], (known) => mergeColor(source, color, columns.x.length, fallbackColor, painting, known), painting, previous, first,
     );
@@ -265,6 +265,13 @@ function applyComputedStyles(
     );
   }
   return result;
+}
+
+/** The same memory with one word for each color, or null when only a loop can read them. */
+function readColorWords(source: ArrayLike<number>, count: number): Uint32Array | null {
+  if (source instanceof Uint32Array) return source.length === count ? source : null;
+  return source instanceof Uint8Array && source.length === count * 4 && source.byteOffset % 4 === 0
+    ? new Uint32Array(source.buffer, source.byteOffset, count) : null;
 }
 
 /** The words of the rows from `from`, a multiple of 32. Null when only the slower way gives all values. */

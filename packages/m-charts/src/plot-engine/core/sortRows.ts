@@ -8,6 +8,8 @@ const DIGIT = 11;
 const DIGITS = 1 << DIGIT;
 /** From here on a third pass costs less than sorting the rows that share a key. */
 const MANY = 1 << 20;
+/** Rows that are copied in about a millisecond. */
+const COPIED_ROWS = 1 << 22;
 
 /**
  * Sorts rows by their values, in place. Rows with equal values keep their
@@ -27,7 +29,10 @@ export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): 
   if (length >= MANY && ArrayBuffer.isView(values)) {
     const sorted = yield* sortColumn(values as KernelNumbers, { rows });
     if (sorted !== undefined) {
-      if (sorted !== null) rows.set(sorted);
+      for (let start = 0; sorted !== null && start < length; start += COPIED_ROWS) {
+        rows.set(sorted.subarray(start, start + COPIED_ROWS), start);
+        yield;
+      }
       return;
     }
   }

@@ -344,7 +344,7 @@ export class LineStrip {
     const { content: { layers }, cover } = this;
     if (this.isComplete || cover === null) return true;
     while (this.nextLayer < layers.length) {
-      this.addLayer(layers[this.nextLayer]!, cover);
+      if (!this.addLayer(layers[this.nextLayer]!, cover, deadline)) break;
       this.nextLayer += 1;
       if (performance.now() >= deadline) break;
     }
@@ -372,21 +372,22 @@ export class LineStrip {
     for (const points of [this.areas, this.lines, this.marks]) points.release();
   }
 
-  private addLayer(layer: LineLayer, cover: LineCover): void {
+  /** Returns false when time is up before its rows are read. */
+  private addLayer(layer: LineLayer, cover: LineCover, deadline: number): boolean {
     const { area, bounds, content: { connectGaps, order, x }, isVisible, rowStarts } = this;
     const { breaks, dotWidthPx, hasArea, index, levels, seriesEnd, seriesStart, style, y } = layer;
     const { groupCount, groupPx } = cover;
     const start = findNearPosition(x, bounds[0]!, seriesStart, seriesEnd);
     const end = findNearPosition(x, bounds[groupCount]!, start, seriesEnd);
     // Nothing comes from the left or from the right.
-    if (start === end && (start === seriesStart || end === seriesEnd)) return;
+    if (start === end && (start === seriesStart || end === seriesEnd)) return true;
     const from = Math.max(seriesStart, start - 1);
     const to = Math.min(seriesEnd, end + 1);
     const isScanned = end - start <= MAX_SCANNED_ROWS * groupCount && levels.isComplete(from, to);
-    if (!isScanned && !connectGaps && levels.first(from, to) === NO_POSITION) return;
-    if (!isScanned) levels.prepare(from, to);
+    if (!isScanned && !levels.prepare(from, to, deadline)) return false;
+    if (!isScanned && !connectGaps && levels.first(from, to) === NO_POSITION) return true;
     const visibleCount = isScanned ? this.findGroups(layer, cover, start, end) : this.findGroupsWithGaps(layer, cover, start, end);
-    if (visibleCount === 0 && !hasArea) return;
+    if (visibleCount === 0 && !hasArea) return true;
 
     const share = (this.pointCount + this.lines.dotPointCount) / this.maxPoints;
     const columnPx = COLUMN_STEPS.find(([limit]) => share < limit)![1];
@@ -419,6 +420,7 @@ export class LineStrip {
       addVisible(this.areas);
       this.areas.dropDots();
     }
+    return true;
   }
 
   /** Marks the groups where the area of the line may be visible, and adds what it hides itself. */

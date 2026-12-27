@@ -28,7 +28,7 @@ export function defineStyleColumn<T extends StyleValues>(
   writtenValues.set(get, () => written);
   if (painting !== undefined) {
     const known = previous?.x.length === length ? getStylePainting(previous, keys[0]!) : undefined;
-    if (known !== undefined && known.fade === painting.fade && isSameRule(known.base, painting.base) && isSameRule(known.paints, painting.paints)) {
+    if (known !== undefined && known.fade === painting.fade && known.isBaseRedFirst === painting.isBaseRedFirst && isSameRule(known.base, painting.base) && isSameRule(known.paints, painting.paints)) {
       get = Object.getOwnPropertyDescriptor(previous!, keys[0]!)!.get as typeof get;
     } else paintings.set(get, painting);
   }

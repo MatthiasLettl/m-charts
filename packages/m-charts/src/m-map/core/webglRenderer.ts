@@ -2,14 +2,15 @@ import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { WebglCoverage, type WebglCoverageImage } from '../../plot-engine/core/webglCoverage.js';
 import { createWebglProgram } from '../../plot-engine/core/webglProgram.js';
+import { WebglRecords, WebglStrips } from '../../plot-engine/core/webglRecords.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
-import { PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, UploadedRows, visitParts, type MapBuffer, type MapRowValues } from './buffers.js';
+import { getPartWords, PART_FLAG_WORDS, PART_ROWS, STROKE_WORDS, UploadedRows, visitParts, type MapBuffer, type MapRowValues } from './buffers.js';
 import type { MovingImagePurpose, MovingImageStep } from './movingImages.js';
-import type { PointImageStep } from './pointImages.js';
+import { getReachPx, type PointImageStep } from './pointImages.js';
 import { MapRenderer, MAX_PENDING_FRAMES, type MapDrawMetrics, type MapRendererOptions } from './renderer.js';
 import type { RowFlags } from './rowFlags.js';
 import type { MapFrame, MapImage, MapPart, MapPointPart, MapStrokePart } from './scene.js';
-import { createPointShaders, STROKE_FRAGMENT_SHADER, STROKE_VERTEX_SHADER } from './shaders.js';
+import { createPointShaders, createStrokeShaders } from './shaders.js';
 import { getStrokeEndSteps, MAP_UNIFORM_BYTES, writeMapUniforms } from './uniforms.js';
 import { WebglMovingTarget } from './webglMovingTarget.js';
 
@@ -19,6 +20,7 @@ const FLAG_LINE_ROWS = FLAG_WIDTH * 32;
 /** Lines of the texture with the flags of one part. */
 const FLAG_LINES = PART_FLAG_WORDS / FLAG_WIDTH;
 const COVERAGE_UNIT = 1;
+const RECORDS_UNIT = 2;
 /** Larger points need more room around the image than a viewport can have. */
 const MAX_POINT_PX = 1024;
 /** Between two looks at the GPU. */
@@ -67,6 +69,15 @@ interface MarkProgram extends Program {
   readonly padding: WebGLUniformLocation | null;
 }
 
+/** Strokes without instances, each of which costs as much as a draw without a GPU. */
+interface StrokeRecords {
+  readonly program: Program;
+  readonly records: WebglRecords;
+  readonly strips: WebglStrips;
+  /** What the records are. */
+  source: Pick<MapBuffer, 'length' | 'version'>;
+}
+
 interface WebglImage extends MapImage {
   readonly image: WebglCoverageImage;
 }
@@ -85,6 +96,7 @@ export class MapWebglRenderer extends MapRenderer {
   private readonly gpuTimer: WebglGpuTimer;
   private markArray: WebGLVertexArrayObject | null = null;
   private marks: { readonly paddingPx: number; readonly program: MarkProgram } | null = null;
+  private maxPointPx: number | undefined;
   private readonly markPrograms = new Map<boolean, MarkProgram>();
   private readonly movingTargets = new Map<MovingImagePurpose, WebglMovingTarget>();
   /** Signals of the frames that the GPU has not finished. */
@@ -92,6 +104,8 @@ export class MapWebglRenderer extends MapRenderer {
   private readonly points: Program;
   private readonly pointArray: WebGLVertexArrayObject;
   private readonly rowValues = new Map<MapRowValues, GpuRows>();
+  /** Only without a GPU. */
+  private strokeRecords: StrokeRecords | null = null;
   private readonly strokes: Program;
   private readonly strokeArray: WebGLVertexArrayObject;
   private readonly uniforms: WebGLBuffer;
@@ -106,10 +120,12 @@ export class MapWebglRenderer extends MapRenderer {
     });
     if (gl === null) throw new Error('WebGL2 is unavailable in this browser.');
     this.gl = gl;
-    this.useSoftware(this.getGpuInfo());
+    const gpuInfo = this.getGpuInfo();
+    this.useSoftware(gpuInfo);
     const startedAt = performance.now();
+    if (gpuInfo.software === true) this.strokeRecords = createStrokeRecords(gl);
     this.points = createProgram(gl, ...createPointShaders());
-    this.strokes = createProgram(gl, STROKE_VERTEX_SHADER, STROKE_FRAGMENT_SHADER);
+    this.strokes = createProgram(gl, ...createStrokeShaders());
     this.gpuTimer = createWebglGpuTimer(gl);
     this.pointArray = createVertexArray(gl, 3);
     this.strokeArray = createVertexArray(gl, 6);
@@ -159,7 +175,7 @@ export class MapWebglRenderer extends MapRenderer {
       }
       this.setUniforms(frame, part);
       this.keepRows(part);
-      drawCalls += part.kind === 'point' ? this.drawPoints(part, part.runs, this.points) : this.drawStrokes(frame, part, 0, part.count - 1);
+      drawCalls += part.kind === 'point' ? this.drawPointsDirectly(frame, part, part.runs) : this.drawStrokes(frame, part, 0, part.count - 1);
     }
     gl.bindVertexArray(null);
     this.gpuTimer.end();
@@ -194,25 +210,27 @@ export class MapWebglRenderer extends MapRenderer {
     const { gl } = this;
     this.coverage ??= WebglCoverage.create(gl, { canUseBytes: true });
     this.coverage.begin(widthPx, heightPx, levelCount);
-    const [, maxPointPx] = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array;
-    const isPoint = maxReachPx * 2 <= Math.min(maxPointPx!, MAX_POINT_PX);
-    this.marks = { paddingPx: isPoint ? Math.ceil(maxReachPx) + 1 : 0, program: this.getMarkProgram(isPoint) };
+    this.marks = this.getMarks(maxReachPx);
+  }
+
+  /** Room for marks with their center next to the image. */
+  private getMarks(maxReachPx: number): NonNullable<MapWebglRenderer['marks']> {
+    const { gl } = this;
+    this.maxPointPx ??= Math.min((gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array)[1]!, MAX_POINT_PX);
+    const isPoint = maxReachPx * 2 <= this.maxPointPx;
+    return { paddingPx: isPoint ? Math.ceil(maxReachPx) + 1 : 0, program: this.getMarkProgram(isPoint) };
   }
 
   drawImageStep(frame: MapFrame, { draws, isRefreshed }: PointImageStep): void {
     const { gl } = this;
-    const { paddingPx, program } = this.marks!;
     const coverage = this.coverage!;
     const { levelCount } = coverage.beginPhase({ isRefreshed }, COVERAGE_UNIT);
     gl.disable(gl.DEPTH_TEST);
-    gl.viewport(-paddingPx, -paddingPx, frame.widthPx + 2 * paddingPx, frame.heightPx + 2 * paddingPx);
-    gl.useProgram(program.program);
-    gl.uniform1f(program.padding, paddingPx);
-    gl.uniform1i(program.coveredLevelCount, levelCount);
+    this.useMarks(frame, this.marks!, levelCount);
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.uniforms);
     for (const { part, runs } of draws) {
       this.setUniforms(frame, part);
-      this.drawPoints(part, runs, program);
+      this.drawPoints(part, runs, this.marks!.program);
     }
     coverage.endPhase();
     gl.bindVertexArray(null);
@@ -249,7 +267,7 @@ export class MapWebglRenderer extends MapRenderer {
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.uniforms);
     for (const { part, runs } of draws) {
       this.setUniforms(frame, part);
-      if (part.kind === 'point') this.drawPoints(part, runs, this.points);
+      if (part.kind === 'point') this.drawPointsDirectly(frame, part, runs);
       else for (let index = 0; index < runs.length; index += 2) this.drawStrokes(frame, part, runs[index]!, runs[index + 1]!);
     }
     gl.bindVertexArray(null);
@@ -299,6 +317,12 @@ export class MapWebglRenderer extends MapRenderer {
     for (const { program } of this.markPrograms.values()) gl.deleteProgram(program);
     gl.deleteProgram(this.points.program);
     gl.deleteProgram(this.strokes.program);
+    if (this.strokeRecords !== null) {
+      const { program, records, strips } = this.strokeRecords;
+      gl.deleteProgram(program.program);
+      records.dispose();
+      strips.dispose();
+    }
   }
 
   private setUniforms(frame: MapFrame, part: MapPart): void {
@@ -338,6 +362,24 @@ export class MapWebglRenderer extends MapRenderer {
     }
     const target = flags === null ? undefined : this.flags.get(flags);
     if (target !== undefined) target.usedAt = this.frameNumber;
+  }
+
+  private useMarks({ heightPx, widthPx }: MapFrame, { paddingPx, program }: NonNullable<MapWebglRenderer['marks']>, coveredLevelCount: number): void {
+    const { gl } = this;
+    gl.viewport(-paddingPx, -paddingPx, widthPx + 2 * paddingPx, heightPx + 2 * paddingPx);
+    gl.useProgram(program.program);
+    gl.uniform1f(program.padding, paddingPx);
+    gl.uniform1i(program.coveredLevelCount, coveredLevelCount);
+  }
+
+  /** Without looking for covered marks. */
+  private drawPointsDirectly(frame: MapFrame, part: MapPointPart, runs: readonly number[]): number {
+    const marks = this.strokeRecords === null ? null : this.getMarks(getReachPx(frame, part));
+    if (marks === null || !marks.program.isPoint) return this.drawPoints(part, runs, this.points);
+    this.useMarks(frame, marks, 0);
+    const drawCalls = this.drawPoints(part, runs, marks.program);
+    this.gl.viewport(0, 0, frame.widthPx, frame.heightPx);
+    return drawCalls;
   }
 
   private drawPoints(
@@ -386,10 +428,18 @@ export class MapWebglRenderer extends MapRenderer {
 
   private drawStrokes({ pixelRatio, sizeScale }: MapFrame, { isPath, maxWidth, points }: MapStrokePart, first: number, count: number): number {
     if (count < 1) return 0;
-    const { gl } = this;
-    const buffer = this.upload(points);
+    const { gl, strokeRecords } = this;
+    const corners = 4 * (getStrokeEndSteps(maxWidth * sizeScale * pixelRatio) + 1);
     if (isPath) gl.enable(gl.DEPTH_TEST);
     else gl.disable(gl.DEPTH_TEST);
+    if (strokeRecords !== null) {
+      const { program, records, strips } = strokeRecords;
+      this.writeRecords(strokeRecords, points);
+      gl.useProgram(program.program);
+      records.bind(RECORDS_UNIT);
+      return strips.draw(count, corners, (start) => gl.uniform1ui(program.first, first + start));
+    }
+    const buffer = this.upload(points);
     gl.useProgram(this.strokes.program);
     gl.bindVertexArray(this.strokeArray);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -401,8 +451,16 @@ export class MapWebglRenderer extends MapRenderer {
     // The next point is the end of the stroke.
     gl.vertexAttribIPointer(4, 2, gl.UNSIGNED_INT, STROKE_BYTES, start + STROKE_BYTES);
     gl.vertexAttribPointer(5, 1, gl.FLOAT, false, STROKE_BYTES, start + STROKE_BYTES + 20);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4 * (getStrokeEndSteps(maxWidth * sizeScale * pixelRatio) + 1), count);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, corners, count);
     return 1;
+  }
+
+  private writeRecords(target: StrokeRecords, source: MapBuffer): void {
+    if (target.source.version === source.version && target.source.length === source.length) return;
+    this.gl.activeTexture(this.gl.TEXTURE0 + RECORDS_UNIT);
+    target.records.write(source.data.subarray(0, source.length) as Uint32Array);
+    target.source = { length: source.length, version: source.version };
+    this.uploadBytes += source.length * 4;
   }
 
   private upload(source: MapBuffer): WebGLBuffer {
@@ -458,6 +516,7 @@ export class MapWebglRenderer extends MapRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, target.byteLength, gl.STATIC_DRAW);
       target.uploaded.clear();
     }
+    const partWords = getPartWords();
     target.uploaded.complete(firstRow, rowCount, length, (first, count) => {
       source.write(part * PART_ROWS + first, count, partWords);
       gl.bufferSubData(gl.ARRAY_BUFFER, first * size * 4, partWords, 0, count * size);
@@ -537,6 +596,13 @@ function createVertexArray(gl: WebGL2RenderingContext, attributes: number, divis
   }
   gl.bindVertexArray(null);
   return vertexArray;
+}
+
+function createStrokeRecords(gl: WebGL2RenderingContext): StrokeRecords {
+  const program = createProgram(gl, ...createStrokeShaders('RECORDS'));
+  gl.useProgram(program.program);
+  gl.uniform1i(gl.getUniformLocation(program.program, 'u_records'), RECORDS_UNIT);
+  return { program, records: new WebglRecords(gl, 'The map strokes', true), source: { length: 0, version: -1 }, strips: new WebglStrips(gl) };
 }
 
 function createProgram(gl: WebGL2RenderingContext, vertexSource: string, fragmentSource: string): Program {

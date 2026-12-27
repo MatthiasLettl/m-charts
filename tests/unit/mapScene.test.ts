@@ -14,7 +14,7 @@ import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts
 import type { RowFlags } from '../../packages/m-charts/src/m-map/core/rowFlags.ts';
 import { MapScene, type MapPointPart, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { selectMapRows, selectMapRowsAsync } from '../../packages/m-charts/src/m-map/core/selection.ts';
-import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
+import { countSeries, resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import { calculateMapDomain } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 import type { MapColumns, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 import { boundColumns } from '../../packages/m-charts/src/xy-plot/core/columnCache.ts';
@@ -46,6 +46,12 @@ const isActive = (row: number, bits?: Uint32Array) => bits === undefined || (bit
 const createScene = (spec: MapPlotSpec, camera: MapCameraState, data = columns) => {
   const scene = new MapScene({ columns: data, spec: resolveMapSpec(spec) }, camera);
   scene.resize(800, 600, 2);
+  // The number of strokes must not depend on the speed of this computer.
+  const getStrokeRoom = Reflect.get(scene, 'getStrokeRoom') as (state: object, visible: unknown) => unknown;
+  Reflect.set(scene, 'getStrokeRoom', (state: object, visible: unknown) => {
+    Reflect.set(scene, 'strokePointMs', 1.5e-5);
+    return getStrokeRoom.call(scene, { ...state, looks: { pointMs: 0 } }, visible);
+  });
   return scene;
 };
 const cameras: Record<string, MapCameraState> = {
@@ -253,7 +259,7 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   }
 }
 
-// Long routes on a globe have many points. Fewer of them stay below the limits of a GPU.
+// Long routes on a globe have many points. A frame has a sample of them, and the steps of an image have all.
 {
   const total = 400_000;
   const data: MapColumns = {
@@ -262,12 +268,56 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   };
   const camera: MapCameraState = { projection: 'globe', viewport: { center: { x: 0, y: 0 }, zoom: 3 } };
   const scene = createScene({ layers: [{ endXKey: 'endLon', endYKey: 'endLat', type: 'segment', yKey: 'lat' }] }, camera, data);
-  const { count: used, weight } = scene.getFrame(false).parts[0] as MapStrokePart;
-  assert.ok(used > 2_000_000 && used <= 4_000_000 && weight > 1, `${used} ${weight}`);
+  scene.finishOrders();
+  const { all, count: used, weight } = scene.getFrame(false).parts[0] as MapStrokePart;
+  assert.ok(used > 10_000 && used <= 1_000_000 && weight > 1, `${used} ${weight}`);
+  const starts = new Set<number>();
+  let [largest, strokes] = [0, 0];
+  for (const { count: size, points: { data } } of all!(() => 200_000)) {
+    largest = Math.max(largest, size);
+    for (let index = 0; index < size; index += 1) {
+      if (index > 0 && data[index * 6 - 3] !== 0) continue;
+      starts.add(data[index * 6 + 1]!);
+      strokes += 1;
+    }
+  }
+  assert.ok(largest > 200_000 && largest < 201_000, `${largest}`);
+  assert.deepEqual([strokes, starts.size], [total, total]);
   // Also the outlines of selected ones.
   scene.update({ selectedRows: Uint32Array.from({ length: 240_000 }, (_, row) => row) });
   const sizes = scene.getFrame(false).parts.map((part) => (part as MapStrokePart).count);
-  assert.ok(sizes.length === 3 && sizes.every((size) => size > 1_000_000 && size <= 4_000_000), sizes.join());
+  assert.ok(sizes.length === 3 && sizes.slice(1).every((size) => size > 1_000_000 && size <= 4_000_000), sizes.join());
+}
+
+// The image with all strokes has the colors that the frame before it has.
+{
+  const total = 1_200_000;
+  const series = Uint16Array.from({ length: total }, (_, row) => row % 40);
+  const data = {
+    ids: [], series, x: Float64Array.from({ length: total }, (_, row) => (row % 40) * 4 - 80 + Math.sin(row / 900)),
+    y: { lat: Float64Array.from({ length: total }, (_, row) => row / total * 120 - 60) },
+  };
+  const paint = (color: number): MapColumns => {
+    const columns: MapColumns = { ...data, color: new Uint32Array(total).fill(color), colorFormat: 'rgba32' };
+    boundColumns.add(columns as unknown as XyColumns);
+    return columns;
+  };
+  for (const layer of [{ type: 'line', yKey: 'lat' }, { endXKey: 'lat', endYKey: 'lat', type: 'segment', yKey: 'lat' }] as const) {
+    const scene = createScene({ layers: [layer] }, { viewport: { center: { x: 0, y: 0 }, zoom: 4 } }, paint(0x1122_33ff));
+    scene.useSoftware();
+    scene.finishOrders();
+    scene.getFrame(false);
+    scene.update({ columns: paint(0x4455_66ff) });
+    const [{ all, count: size, points: { data: words } }] = scene.getFrame(false).parts as readonly [MapStrokePart];
+    assert.ok(size > 0 && size < 100_000, `${size}`);
+    assert.equal(words[2]! & 0xff_ffff, 0x66_5544);
+    let steps = 0;
+    for (const { points } of all!(() => 50_000)) {
+      steps += 1;
+      for (let at = 2; at < points.length; at += 6) if ((points.data[at]! & 0xff_ffff) !== 0x66_5544) assert.fail(`${layer.type} ${at}`);
+    }
+    assert.ok(steps > 3);
+  }
 }
 
 // Paths that no scale makes short enough only lose hidden ways, wherever they are in the table.
@@ -411,6 +461,7 @@ for (const pitch of [0, 80]) {
     lat.fill(Math.floor(path / 1000) / 5 - 60, path * 3, path * 3 + 3);
   }
   const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, { ids: [], x, y: { lat } });
+  scene.finishOrders();
   const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
   let ways = 0;
   for (let index = 1; index < count; index += 1) ways += Number((words[index * 6 - 3]! & 0x1fff) !== 0 && words[index * 6] !== words[index * 6 - 6]);
@@ -768,4 +819,22 @@ function createPathTable(x: Uint32Array, y: Uint32Array, series?: Uint8Array, se
   const { x, y } = scene.camera.projectPosition({ x: 180, y: 60 });
   const hover = lookupMapRow(scene, data, { source: 'shift-hover', x, y })!;
   assert.deepEqual([hover.sourcePointIndex, hover.stackCount, hover.candidateCount], [0, 1, 1]);
+}
+
+// The series of a table are counted once, and columns that an app fills again every time.
+{
+  const codes = [Uint8Array, Uint16Array, Uint32Array].map((Type) => Type.from({ length: count }, (_, row) => row === 99_999 ? 200 : row % 7));
+  for (const series of [...codes, Array.from(codes[0]!)]) {
+    assert.equal(countSeries({ ...columns, series }), 201);
+    assert.equal(countSeries({ ...columns, series }, 5, 100_000), 7);
+    assert.equal(countSeries({ ...columns, series }, 9, 100_000), 9);
+  }
+  const series = Uint32Array.from({ length: count }, (_, row) => row % 7);
+  const bound: MapColumns = { ...columns, series };
+  boundColumns.add(bound as unknown as XyColumns);
+  assert.equal(countSeries(bound), 7);
+  series[5] = 11;
+  assert.equal(countSeries({ ...columns, series }), 12);
+  assert.equal(countSeries(bound), 7);
+  assert.throws(() => countSeries({ ...columns, series: Uint32Array.from(series, (code, row) => row === 9 ? 65_536 : code) }), /below 65536, found 65536/);
 }
