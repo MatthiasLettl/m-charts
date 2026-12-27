@@ -54,7 +54,7 @@ const TURNING_FLIGHT = HOLDING_FLIGHTS;
 const LEVEL_METERS = 5;
 /**
  * Away from airports and poles, only a few positions of a flight are exact, this share of its way apart. The ones between
- * follow a curve and are less than 500 meters off, which makes the rows of a large table in a quarter of the time.
+ * follow a curve and are less than 500 meters and two degrees off, which makes the rows of a large table in a quarter of the time.
  */
 const CURVE_SHARE = 0.015;
 const chooseCurve = (positions: number) => Math.min(16, Math.floor(CURVE_SHARE * positions));
@@ -395,6 +395,11 @@ export const flightRowMaker: RowMaker<FlightRequest, FlightRows> = {
       }
       return true;
     };
+    /** The direction of the curve, from 0 at its start to 1 at its end. */
+    const getAngle = (share: number) => arctangent(
+      (curve[4]! + (2 * curve[8]! + 3 * curve[12]! * share) * share) * cosine((share === 0 ? knots[5]! : knots[9]!) * DEGREES),
+      curve[5]! + (2 * curve[9]! + 3 * curve[13]! * share) * share,
+    ) / DEGREES;
     const follow = (at: number, share: number) => ((curve[at + 12]! * share + curve[at + 8]!) * share + curve[at + 4]!) * share + curve[at]!;
 
     return {
@@ -413,8 +418,15 @@ export const flightRowMaker: RowMaker<FlightRequest, FlightRows> = {
           if (needsLast && start > first[place]!) move(place, start - 1);
           let [lastX, lastY, lastAltitude] = [position.x, position.y, position.altitude];
           let curveStart = -1;
+          let [angle, turn] = [0, 0];
           for (let step = start; step < stop; step += 1) {
-            if (curveStart < 0 || step === curveStart + curveSteps[place]!) curveStart = startCurve(place, step, curveStart >= 0) ? step : -1;
+            if (curveStart < 0 || step === curveStart + curveSteps[place]!) {
+              curveStart = startCurve(place, step, curveStart >= 0) ? step : -1;
+              if (heading !== undefined && curveStart >= 0) {
+                angle = getAngle(0);
+                turn = wrapDegrees(getAngle(1) - angle);
+              }
+            }
             if (curveStart < 0) move(place, step);
             else {
               const share = (step - curveStart) / curveSteps[place]!;
@@ -437,9 +449,10 @@ export const flightRowMaker: RowMaker<FlightRequest, FlightRows> = {
             if (hour !== undefined) hour[index] = step * stepHours;
             if (series !== undefined) series[index] = numbers[place]!;
             if (heading !== undefined) {
-              const angle = isFirst ? AIRPORTS[plans[place * PLAN_NUMBERS + 20]!]![4]
-                : arctangent(wrapDegrees(x - lastX) * cosine(y * DEGREES), y - lastY) / DEGREES;
-              heading[index] = angle < 0 ? angle + 360 : angle;
+              const direction = isFirst ? AIRPORTS[plans[place * PLAN_NUMBERS + 20]!]![4]
+                : curveStart >= 0 ? wrapDegrees(angle + turn * (step - curveStart) / curveSteps[place]!)
+                  : arctangent(wrapDegrees(x - lastX) * cosine(y * DEGREES), y - lastY) / DEGREES;
+              heading[index] = direction < 0 ? direction + 360 : direction;
             }
             if (phase !== undefined) {
               const change = isFirst ? LEVEL_METERS * 2 : position.altitude - lastAltitude;

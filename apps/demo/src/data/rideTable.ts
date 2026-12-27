@@ -49,7 +49,8 @@ const SEED = 20_261;
 /** No ride takes more random numbers. */
 const NUMBERS_PER_RIDE = 16;
 
-/** A large table takes its rides from a day with so many, as making each of its own would take ten times as long. */
+/** Larger tables take their rides from a day with `RIDES_OF_DAY`, as making each of their own would take ten times as long. */
+const MAX_OWN_RIDES = 25_000_000;
 const RIDES_OF_DAY = 1 << 18;
 
 const round = (value: number) => Math.round(value * 100) / 100;
@@ -93,26 +94,31 @@ export const rideRowMaker: RowMaker<RideRequest, RideRows> = {
   kind: 'rides',
   start({ isCompact, rows }) {
     const starts = splitRows(rows);
-    if (!isCompact) return { fill: (chunk, batch) => fillRides(batch as AllRideRows, starts[chunk]!, rows, DAYS), starts };
+    if (!isCompact && rows <= MAX_OWN_RIDES) return { fill: (chunk, batch) => fillRides(batch as AllRideRows, starts[chunk]!, rows, DAYS), starts };
     const day = createColumns(RIDE_COLUMN_TYPES, RIDES_OF_DAY, (bytes) => new ArrayBuffer(bytes)) as unknown as AllRideRows;
     fillRides(day, 0, RIDES_OF_DAY, 1);
-    const toSteps = (values: Float32Array) => Uint16Array.from(values, (value) => Math.round(value / COMPACT_STEP));
+    const toSteps = (values: Float32Array) => (isCompact ? Uint16Array.from(values, (value) => Math.round(value / COMPACT_STEP)) : values);
     const [distances, fares] = [toSteps(day.distance), toSteps(day.fare)];
+    const secondsPerStep = isCompact ? SECONDS_PER_MINUTE : 1;
     return {
       starts,
-      fill(chunk, { distance, driver, fare, pickup, zone }) {
+      fill(chunk, { distance, driver, duration, fare, pickup, ride, tip, zone }) {
         const first = starts[chunk]!;
         for (let index = 0; index < pickup.length; index += 1) {
-          const at = (first + index) / rows * DAYS;
+          const row = first + index;
+          const at = row / rows * DAYS;
           const date = Math.floor(at);
           const place = Math.floor((at - date) * RIDES_OF_DAY);
           // One of 4096 rides that started at about the same time. Steps of the golden ratio lead to another one for each row.
-          const ride = place + (Math.imul(first + index, 0x9e37_79b1) >>> 20) & RIDES_OF_DAY - 1;
-          pickup[index] = (date * 86_400 + day.pickup[place]!) / SECONDS_PER_MINUTE;
-          distance[index] = distances[ride]!;
-          fare[index] = fares[ride]!;
-          zone[index] = day.zone[ride]!;
-          if (driver !== undefined) driver[index] = day.driver[ride]!;
+          const source = place + (Math.imul(row, 0x9e37_79b1) >>> 20) & RIDES_OF_DAY - 1;
+          pickup[index] = (date * 86_400 + day.pickup[place]!) / secondsPerStep;
+          distance[index] = distances[source]!;
+          fare[index] = fares[source]!;
+          zone[index] = day.zone[source]!;
+          if (driver !== undefined) driver[index] = day.driver[source]!;
+          if (ride !== undefined) ride[index] = row + 1;
+          if (duration !== undefined) duration[index] = day.duration[source]!;
+          if (tip !== undefined) tip[index] = day.tip[source]!;
         }
       },
     };
