@@ -141,7 +141,11 @@ export class PlainCover implements CoverWork {
   }
 
   finishLine(): void {
-    this.lists.ownEnds.fill(0);
+    const { own } = this.lists;
+    for (let at = 0; at < own.length; at += 2) {
+      own[at] = 0x7fff_ffff;
+      own[at + 1] = 0;
+    }
   }
 
   /** Finds the visible part of a segment with square ends of `radiusPx`. False when all of it is hidden. */
@@ -151,6 +155,8 @@ export class PlainCover implements CoverWork {
     this.from = 0;
     this.to = 1;
     this.setSegment(startX, startY, endX, endY);
+    // Most segments show at both of their ends.
+    if (this.isOpen(startX, startY) && this.isOpen(endX, endY)) return true;
     const radius = radiusPx / numbers[NUMBER.cellPx]! + TOLERANCE;
     this.setStrip(radius, this.length / 2 + radius, true);
     const { acrossHigh, acrossLow, acrossSlope, alongHigh, alongLow, alongSlope, endColumn, firstColumn, length, unitX, unitY } = this;
@@ -185,9 +191,17 @@ export class PlainCover implements CoverWork {
     return true;
   }
 
+  /** Whether something shows in the cell of a place. False outside of the picture. */
+  private isOpen(x: number, y: number): boolean {
+    const { job: { numbers, words }, lists: { cells } } = this;
+    const [cellPx, columns, rows] = [numbers[NUMBER.cellPx]!, words[WORD.columns]!, words[WORD.rows]!];
+    const [column, row] = [Math.floor(x / cellPx), Math.floor(y / cellPx)];
+    return column >= 0 && row >= 0 && column < columns && row < rows && cells[column * rows + row] !== FULL_WEIGHT;
+  }
+
   /** `endPx` is how far the ends surely reach beyond the segment. */
   private add(startX: number, startY: number, endX: number, endY: number, radiusPx: number, endPx: number, weight: number): void {
-    const { job: { numbers, words }, lists: { cells, ownEnds, ownStarts } } = this;
+    const { job: { numbers, words }, lists: { cells, own } } = this;
     const [cellPx, rows] = [numbers[NUMBER.cellPx]!, words[WORD.rows]!];
     const radius = radiusPx / cellPx - TOLERANCE;
     if (weight === 0 || radius <= 0) return;
@@ -199,8 +213,7 @@ export class PlainCover implements CoverWork {
       const first = Math.max(0, Math.ceil(Math.max(alongLow + alongSlope * step, acrossLow + acrossSlope * step)));
       const end = Math.min(rows, Math.floor(Math.min(alongHigh + alongSlope * step, acrossHigh + acrossSlope * step)));
       if (first >= end) continue;
-      const ownEnd = ownEnds[column]!;
-      const ownStart = ownEnd === 0 ? end : ownStarts[column]!;
+      const [ownStart, ownEnd] = [own[column * 2]!, own[column * 2 + 1]!];
       // Cells between two parts of a line count as its own, which only leaves out some weight.
       for (let row = first; row < end; row += 1) {
         const at = column * rows + row;
@@ -208,8 +221,8 @@ export class PlainCover implements CoverWork {
         cells[at] = Math.min(FULL_WEIGHT, cells[at]! + weight);
         if (cells[at] === FULL_WEIGHT) this.markGroups(column, row);
       }
-      ownStarts[column] = Math.min(ownStart, first);
-      ownEnds[column] = Math.max(ownEnd, end);
+      own[column * 2] = Math.min(ownStart, first);
+      own[column * 2 + 1] = Math.max(ownEnd, end);
     }
   }
 

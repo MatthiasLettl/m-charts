@@ -33,8 +33,7 @@ pub struct Cover {
     cells: *mut u8,
     groups: *mut u8,
     areas: *mut u8,
-    own_starts: *mut u32,
-    own_ends: *mut u32,
+    own: *mut [i32; 2],
     dirty_starts: *mut u32,
     dirty_ends: *mut u32,
     tops: *const f64,
@@ -46,6 +45,9 @@ pub struct Cover {
     dots: *mut Dot,
     weights: *const [u8; 256],
 }
+
+const NO_ROWS: v128 = i32x4(i32::MAX, 0, i32::MAX, 0);
+const LANE_NUMBERS: v128 = i8x16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
 
 #[repr(C)]
 struct Point {
@@ -103,6 +105,7 @@ unsafe fn has_open(cells: *const u8, count: usize) -> bool {
 /// A segment in cells, always from top to bottom.
 struct Segment {
     start: [f64; 2],
+    end: [f64; 2],
     middle: [f64; 2],
     unit: [f64; 2],
     length: f64,
@@ -135,6 +138,7 @@ impl Segment {
         };
         Self {
             start,
+            end,
             middle: [start[0] + width / 2.0, start[1] + height / 2.0],
             unit: [x, if y > MIN_UNIT { y } else { MIN_UNIT }],
             length,
@@ -371,12 +375,9 @@ impl Cover {
 
     /// The next points belong to another line.
     pub unsafe fn finish_line(&mut self) {
-        // There is room for whole vectors.
-        for column in (0..self.columns).step_by(4) {
-            unsafe {
-                v128_store(self.own_starts.add(column).cast(), u32x4_splat(u32::MAX));
-                v128_store(self.own_ends.add(column).cast(), u32x4_splat(0));
-            }
+        // There is room for one more.
+        for column in (0..self.columns).step_by(2) {
+            unsafe { v128_store(self.own.add(column).cast(), NO_ROWS) };
         }
     }
 
@@ -396,9 +397,24 @@ impl Cover {
         self.is_drawing = 0;
     }
 
+    /// Whether something shows in the cell of a place. False outside of the picture.
+    #[inline(always)]
+    unsafe fn is_open(&self, [x, y]: [f64; 2]) -> bool {
+        let (column, row) = (floor(x), floor(y));
+        x >= 0.0
+            && y >= 0.0
+            && column < self.columns
+            && row < self.rows
+            && unsafe { *self.cells.add(column * self.rows + row) } != FULL
+    }
+
     /// The visible part of a segment with square ends, as shares of its length.
     #[inline(always)]
     unsafe fn find(&self, segment: &Segment, radius: f64) -> Option<[f64; 2]> {
+        // Most segments show at both of their ends.
+        if unsafe { self.is_open(segment.start) && self.is_open(segment.end) } {
+            return Some([0.0, 1.0]);
+        }
         let radius = radius / self.cell_px + TOLERANCE;
         let strip = segment.strip::<true>(radius, segment.length / 2.0 + radius, self.columns);
         let is_long = segment.length > MIN_CUT_CELLS;
@@ -494,59 +510,121 @@ impl Cover {
         }
         let half = segment.length / 2.0 + end_px / self.cell_px - TOLERANCE;
         let strip = segment.strip::<false>(radius, half, self.columns);
-        let rows = i32x4_splat(self.rows as i32);
+        let (rows, weight) = (i32x4_splat(self.rows as i32), u8x16_splat(weight));
         let mut column = strip.first;
         while column < strip.end {
             let ends = strip.rows::<false>(column, rows);
             unsafe {
-                self.add_cells(
-                    column,
-                    i32x4_extract_lane::<0>(ends) as usize,
-                    i32x4_extract_lane::<2>(ends) as usize,
-                    weight,
-                );
+                self.add_cells(column, i32x4_shuffle::<0, 2, 0, 2>(ends, ends), weight);
                 if column + 1 < strip.end {
-                    self.add_cells(
-                        column + 1,
-                        i32x4_extract_lane::<1>(ends) as usize,
-                        i32x4_extract_lane::<3>(ends) as usize,
-                        weight,
-                    );
+                    self.add_cells(column + 1, i32x4_shuffle::<1, 3, 1, 3>(ends, ends), weight);
                 }
             }
             column += 2;
         }
     }
 
-    /// Without branches, since no processor could guess them.
+    /// Adds a weight to the first and second cells from `ends`, a first row and one after the last. Without branches where no
+    /// processor could guess them.
     #[inline(always)]
-    unsafe fn add_cells(&mut self, column: usize, first: usize, end: usize, weight: u8) {
+    unsafe fn add_cells(&mut self, column: usize, ends: v128, weight: v128) {
         unsafe {
-            let (own_start, own_end) = (self.own_starts.add(column), self.own_ends.add(column));
-            let (start, stop) = (*own_start as usize, *own_end as usize);
-            // Cells between two parts of a line count as its own, which only leaves out some weight.
-            let count = end.saturating_sub(first);
-            let is_empty = count == 0;
-            *own_start = start.min(if is_empty { usize::MAX } else { first }) as u32;
-            *own_end = stop.max(if is_empty { 0 } else { end }) as u32;
-            let mut full = u8x16_splat(0);
-            let mut row = first / LANES * LANES;
-            let cells = self.cells.add(column * self.rows);
+            let first = i32x4_extract_lane::<0>(ends) as usize;
+            let end = i32x4_extract_lane::<1>(ends) as usize;
+            let own = self.own.add(column).cast();
+            let known = v128_load64_zero(own);
+            // First and last row of the new cells, and of the ones that the line has here already. Cells between two parts of
+            // a line count as its own, which only leaves out some weight.
+            let bounds = i64x2_shuffle::<0, 2>(ends, known);
+            let is_filled = i32x4_lt(ends, i32x4_shuffle::<1, 1, 1, 1>(ends, ends));
+            let joined =
+                i32x4_shuffle::<0, 5, 0, 5>(i32x4_min(known, ends), i32x4_max(known, ends));
+            v128_store64_lane::<0>(
+                v128_bitselect(
+                    joined,
+                    known,
+                    i32x4_shuffle::<0, 0, 0, 0>(is_filled, is_filled),
+                ),
+                own,
+            );
+            let mut cells = self.cells.add(column * self.rows + first);
+            let mut from = first;
             loop {
-                let to = |end: usize| first_bytes(end.saturating_sub(row).min(LANES));
-                let own = v128_andnot(v128_andnot(to(end), to(first)), v128_andnot(to(stop), to(start)));
-                let cells = cells.add(row).cast();
-                let old = v128_load(cells);
-                let new = u8x16_add_sat(old, v128_and(own, u8x16_splat(weight)));
-                v128_store(cells, new);
-                full = v128_or(full, v128_and(u8x16_eq(new, u8x16_splat(FULL)), v128_xor(old, new)));
-                row += LANES;
-                if row >= end {
+                let bounds = i32x4_sub(bounds, i32x4_splat(from as i32));
+                let bounds =
+                    i32x4_max(i32x4_splat(0), i32x4_min(bounds, i32x4_splat(LANES as i32)));
+                let before = |bound: v128| i8x16_lt(LANE_NUMBERS, bound);
+                let own = v128_andnot(
+                    before(i8x16_shuffle::<
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                        4,
+                    >(bounds, bounds)),
+                    v128_andnot(
+                        before(i8x16_shuffle::<
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                            12,
+                        >(bounds, bounds)),
+                        before(i8x16_shuffle::<
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                            8,
+                        >(bounds, bounds)),
+                    ),
+                );
+                let old = v128_load(cells.cast());
+                let new = u8x16_add_sat(old, v128_and(own, weight));
+                v128_store(cells.cast(), new);
+                // Full now, and not before.
+                let is_full = v128_and(u8x16_eq(new, u8x16_splat(FULL)), v128_xor(old, new));
+                if v128_any_true(is_full) {
+                    self.mark_groups(column, from as u32, (from + LANES).min(end) as u32);
+                }
+                from += LANES;
+                if from >= end {
                     break;
                 }
-            }
-            if v128_any_true(full) {
-                self.mark_groups(column, first as u32, end as u32);
+                cells = cells.add(LANES);
             }
         }
     }

@@ -17,6 +17,8 @@ const MARGIN_Y = 0.25;
 const SAME_SCALE_PX = 0.05;
 /** Pixels per column once a strip has this share of its points. The lines in front stay exact, and most others are hidden. */
 const COLUMN_STEPS = [[0.5, 1], [0.75, 4], [0.9, 16], [1, 64], [Infinity, 256]] as const;
+/** The last lines of a full picture hide nothing any more when all of them together have at most this share of its points. */
+const MAX_REST = 0.25;
 
 /** A line, its selected part, or the halo around that. */
 export interface LineLayer {
@@ -410,7 +412,10 @@ export class LineStrip {
     const share = (this.pointCount + lines.dotPointCount) / this.maxPoints;
     const columnPx = COLUMN_STEPS.find(([limit]) => share < limit)![1];
     // Finding the peaks of a line with few more rows takes longer than drawing them.
-    const isDense = end - start > 2 * POINTS_PER_COLUMN * area.right / columnPx;
+    const getMaxRows = (px: number) => 2 * POINTS_PER_COLUMN * area.right / px;
+    const isDense = end - start > getMaxRows(columnPx);
+    const [widestPx, restCount] = [COLUMN_STEPS.at(-1)![1], this.content.layers.length - this.nextLayer];
+    if (share >= 0.9 && restCount * getMaxRows(widestPx) < MAX_REST * this.maxPoints) cover.stopHiding();
     const { dash, dashAlongX } = this.dashes.get(layer.id) ?? SOLID;
     const run: LineRun = {
       area, breaks, columnCount: 0, columnStarts: null, connectGaps, dash, dashAlongX, dotWidthPx, end, index, levels, order, seriesEnd,

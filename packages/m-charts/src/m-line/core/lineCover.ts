@@ -39,9 +39,9 @@ export interface CoverLists {
   readonly groups: Uint8Array;
   /** The same for areas alone. */
   readonly areas: Uint8Array;
-  /** Rows of each column that count for the line that is being added, and the ones of each group that have changed. */
-  readonly ownStarts: Uint32Array;
-  readonly ownEnds: Uint32Array;
+  /** First row and the one after the last in each column that have the weight of the line that is being added. */
+  readonly own: Int32Array;
+  /** The same for the rows of each group that have changed. */
   readonly dirtyStarts: Uint32Array;
   readonly dirtyEnds: Uint32Array;
   /** Highest and lowest pixel of a line in each group. */
@@ -99,7 +99,7 @@ export class LineCover {
     this.groupPx = GROUP_COLUMNS * cellPx;
     const types = {
       cells: [Uint8Array, columns * rows], groups: [Uint8Array, groupCount * rows], areas: [Uint8Array, groupCount * rows],
-      ownStarts: [Uint32Array, columns], ownEnds: [Uint32Array, columns], dirtyStarts: [Uint32Array, groupCount], dirtyEnds: [Uint32Array, groupCount],
+      own: [Int32Array, columns * 2 + 2], dirtyStarts: [Uint32Array, groupCount], dirtyEnds: [Uint32Array, groupCount],
       tops: [Float64Array, groupCount], bottoms: [Float64Array, groupCount], isVisible: [Uint8Array, groupCount],
       // A segment has up to two points.
       places: [Float64Array, MAX_STAGED * 4], looks: [Uint32Array, MAX_STAGED * 2], found: [Float32Array, MAX_STAGED * 10], dots: [Float32Array, MAX_STAGED * 4],
@@ -166,6 +166,11 @@ export class LineCover {
    */
   coverAreas(baselinePx: number, weight: number, from: number, end: number): number {
     return this.work.coverAreas(baselinePx, weight, from, end);
+  }
+
+  /** From now on, lines only get tested. */
+  stopHiding(): void {
+    this.lists.weights.fill(0);
   }
 
   release(): void {
