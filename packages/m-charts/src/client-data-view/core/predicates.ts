@@ -2,15 +2,18 @@ import {
   BLOCK_ROWS, createAllTest, createAnyTest, createNotTest, createRangeTest, createRowwiseTest, createShapeTest, withKernel, writeCodes,
   writeLess, writeMembers, type BlockReader, type BlockTest,
 } from './columnScan.js';
+import { compileCodeTest, type CodeContext } from './codeFormula.js';
 import { compileDataExpression, datetimeBigInt, finiteNumeric, validFieldValue } from './expressions.js';
 import {
   createEpochRangeTest, createNumberReader, createRangeColumn, getColumnCodes, getColumnKey, getTimeNumbers, nextNumber,
   type ColumnCache, type RangeColumn,
 } from './fieldAccess.js';
-import { createFieldReader, getFieldDecoding, getFieldLength } from './fieldDecoding.js';
-import { compileNumberBlocks, markMissing, type NumberBlockContext } from './numberBlocks.js';
+import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
+import { compileNumberBlocks, getElapsed, markMissing } from './numberBlocks.js';
+import { createMaskTest } from './filterRows.js';
 import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH, resolvePolygonGridSize } from './polygonGrid.js';
 import { createSourceSelection } from './sourceSelection.js';
+import { findTexts, type TextPredicate } from './textColumn.js';
 import type { ClientDataField, ClientDataPredicate, ClientDataValue } from './types.js';
 
 type Fields = Readonly<Record<string, ClientDataField>>;
@@ -119,7 +122,7 @@ export function compileBlockTest(
   if (predicate.op === 'or') return createAnyTest(predicate.args.map(compile));
   if (predicate.op === 'not') return createNotTest(compile(predicate.arg));
   const test = predicate.op === 'compare'
-    ? compileComparison(predicate, { compileBlocks: compile, compileRows: compileNested, fields })
+    ? compileComparison(predicate, { cache, compileBlocks: compile, compileRows: compileNested, fields, rowCount: getRowCount(fields) })
     : predicate.op === 'pointInPolygon' ? compilePolygon(predicate, fields, cache)
       : compileFieldTest(predicate, requireField(fields, predicate.field), cache);
   return test ?? createRowwiseTest(compilePredicate(predicate, fields, compileNested));
@@ -128,7 +131,15 @@ export function compileBlockTest(
 function compileFieldTest(predicate: ValuePredicate, field: ClientDataField, cache: ColumnCache): BlockTest | null {
   if (field.kind === 'numeric') return compileNumberTest(predicate, field, cache);
   if (field.kind === 'datetime-ns') return compileTimeTest(predicate, field, cache);
-  return createCodeTest(field, compileValueTest(predicate, field), cache);
+  return createCodeTest(field, compileValueTest(predicate, field), cache) ?? createTextTest(predicate, field, cache);
+}
+
+/** For a column with many different texts. */
+function createTextTest(predicate: ValuePredicate, field: ClientDataField, { texts }: ColumnCache): BlockTest | null {
+  const isText = predicate.op === 'contains' || predicate.op === 'startsWith' || predicate.op === 'endsWith' ||
+    ((predicate.op === 'eq' || predicate.op === 'ne') && typeof predicate.value === 'string');
+  const mask = isText && field.kind === 'categorical' && !isFieldDecoded(field) ? findTexts(texts, field.values, predicate as TextPredicate) : null;
+  return mask && createMaskTest(mask);
 }
 
 const MAX = Number.MAX_VALUE;
@@ -268,16 +279,29 @@ function createCodeTest(
   }, { marks, op: 'codes', values: codes });
 }
 
+const MIRRORED = { eq: 'eq', gt: 'lt', gte: 'lte', lt: 'gt', lte: 'gte', ne: 'ne' } as const;
+
 function compileComparison(
-  { comparison, left, right }: Extract<ClientDataPredicate, { readonly op: 'compare' }>, context: NumberBlockContext,
+  predicate: Extract<ClientDataPredicate, { readonly op: 'compare' }>, context: CodeContext,
 ): BlockTest | null {
+  const { comparison, left, right } = predicate;
   if (left.op === 'field' && right.op === 'literal' && right.value !== null) {
     return context.compileBlocks({ field: left.field, op: comparison, value: right.value });
+  }
+  if (left.op === 'literal' && right.op === 'field' && left.value !== null) {
+    return context.compileBlocks({ field: right.field, op: MIRRORED[comparison], value: left.value });
+  }
+  // Two times compare like the time between them and zero.
+  const elapsed = getElapsed(right, left, context.fields);
+  if (elapsed !== undefined) {
+    const zero = { op: 'number', value: 0 } as const;
+    return withKernel(createRowwiseTest(context.compileRows(predicate, context.fields)), comparison === 'gt' || comparison === 'gte'
+      ? { numbers: [zero, elapsed], op: MIRRORED[comparison] as 'lt' | 'lte' } : { numbers: [elapsed, zero], op: comparison });
   }
   const compile = (expression: typeof left) => compileNumberBlocks(expression, context);
   // The check of the definition made sure that both sides have the same kind.
   const readLeft = compile(left);
-  if (readLeft === null) return null;
+  if (readLeft === null) return compileCodeTest(predicate, context);
   if (right.op === 'literal' && typeof right.value === 'number') {
     return compareNumbers(comparison, right.value, (min, max) => createRangeTest(readLeft, min, max));
   }
@@ -403,6 +427,11 @@ export function canonicalValue(value: ClientDataValue): string {
   if (value === null) return 'null:null';
   if (value === undefined) return 'undefined:undefined';
   return `${typeof value}:${String(value)}`;
+}
+
+function getRowCount(fields: Fields): number {
+  const [field] = Object.values(fields);
+  return field === undefined ? 0 : getFieldLength(field);
 }
 
 export function requireField(fields: Fields, key: string): ClientDataField {

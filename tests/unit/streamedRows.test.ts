@@ -5,15 +5,15 @@ import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-
 import { hasRow as isMarked } from '../../packages/m-charts/src/m-histogram/core/binCounts.ts';
 import { findBin, type BinGrid } from '../../packages/m-charts/src/m-histogram/core/binGrid.ts';
 import { BinRows } from '../../packages/m-charts/src/m-histogram/core/binRows.ts';
-import { encodeColors, type EncodedColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.ts';
+import { encodeColors, isMany, type EncodedColors, type ManyColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.ts';
 import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
 import { ParallelStreamStorage } from '../../packages/m-charts/src/m-parallel-webgpu/adapters/streamStorage.ts';
 import type { ParallelWebgpuStreamBatch } from '../../packages/m-charts/src/m-parallel-webgpu/index.ts';
 import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/index.ts';
-import { KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
+import { boundParallelBuffers, KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
 import { CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
-import { GrowingColumn, PartList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
+import { extendColumn, GrowingColumn, PartList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
 
 let seed = 5;
 const random = () => {
@@ -39,6 +39,38 @@ for (const isExpected of [false, true]) {
     assert.deepEqual([...column.view(100)], all.slice(100 * width));
     assert.ok(column.capacity * width >= all.length && column.capacity * width < Math.max(all.length, longest) * 2 + 10 * width);
   }
+}
+// The last word of a mask changes when the next rows arrive, whatever the size of the parts is.
+for (let round = 0; round < 200; round += 1) {
+  let words = Uint32Array.from({ length: 1 + Math.floor(random() * 40) }, () => random() * 2 ** 32);
+  const all = [...words];
+  for (let step = 0; step < 8; step += 1) {
+    const kept = Math.max(0, all.length - Math.floor(random() * 5));
+    all.length = kept;
+    all.push(...Array.from({ length: words.length - kept + Math.floor(random() * 30) }, () => Math.floor(random() * 2 ** 32)));
+    words = extendColumn(words, all.length, kept);
+    words.set(all.slice(kept), kept);
+    assert.deepEqual([...words], all);
+  }
+}
+// A long column stays where it is, also for views from before.
+{
+  const column = new GrowingColumn(new Float32Array(0), 1000);
+  const part = Float32Array.from({ length: 1_500_000 }, (_, index) => index);
+  let count = 0;
+  let long: Float32Array | null = null;
+  for (let round = 0; round < 40; round += 1) {
+    const size = 1 + Math.floor(random() * part.length);
+    column.append(part.subarray(0, size));
+    const view = column.view();
+    count += size;
+    assert.deepEqual([view.length, view[count - size], view[count - 1]], [count, 0, size - 1]);
+    if (long === null && column.capacity > 2 ** 23) long = view;
+    if (long === null) continue;
+    view[7] = round;
+    assert.equal(long[7], round, 'no copy');
+  }
+  assert.ok(long !== null && count > long.length * 1.5);
 }
 {
   const list = new PartList<string>();
@@ -120,18 +152,29 @@ for (const isExpected of [false, true]) {
       if (earlier !== null) followed += 1;
       return earlier;
     };
-    const series = [{}, {}];
     let version = 0;
+    const earlier: { buffers?: ParallelBuffers; mask?: Uint32Array } = {};
     for (let count = 240_000; count < total; count += 1 + Math.floor(random() * 90_000)) {
       const buffers = show(count, styled);
+      if (earlier.buffers !== undefined) {
+        for (const axis of buffers.axisOrder) markAppended(buffers.rawValuesByAxis[axis]!, earlier.buffers.rawValuesByAxis[axis]!);
+        if (styled) markAppended(buffers.styleBuffers!, earlier.buffers.styleBuffers!);
+      }
+      earlier.buffers = buffers;
       // The two layers of a chart, and other steps after a zoom.
       for (const layer of [0, 1]) {
         const marked = layer === 0 ? undefined : selected.slice(0, Math.ceil(count / 32));
+        if (marked !== undefined) {
+          if (earlier.mask !== undefined) markAppended(marked, earlier.mask);
+          earlier.mask = marked;
+        }
+        const own: ParallelBuffers = { ...buffers, activeMask: marked };
+        boundParallelBuffers.add(own);
         const request: LineCountRequest = {
           a: a!, axisA: 'a', axisB: 'b', b: count > 600_000 ? a! : b!, motion: false,
-          layer: { buffers: { ...buffers, activeMask: marked }, count: marked ? Math.ceil(count / 2) : count, layer, styled: styled && layer === 0, version: version++ },
+          layer: { buffers: own, count: marked ? Math.ceil(count / 2) : count, grows: true, layer, styled: styled && layer === 0, version: version++ },
         };
-        const counter = new CpuLineCount({ ...request, layer: { ...request.layer, series: series[layer]! } }, undefined, kept);
+        const counter = new CpuLineCount(request, undefined, kept);
         while (!counter.run(0)) assert.ok(counter.started);
         const expected = new CpuLineCount(request);
         assert.ok(expected.run(Infinity));
@@ -219,7 +262,7 @@ for (const usesKernels of [true, false]) {
   };
   const means = { usesKernels };
   for (const has of [{}, { mask: true }, { marks: true }, { colors: true }, { colors: true, marks: true, mask: true }] as { colors?: true; marks?: true; mask?: true }[]) {
-    let earlier: { colors: EncodedColors | null; marks: Uint32Array | null; mask: Uint32Array | null; rows: BinRows } | null = null;
+    let earlier: { colors: EncodedColors | ManyColors | null; marks: Uint32Array | null; mask: Uint32Array | null; rows: BinRows } | null = null;
     let grid!: BinGrid;
     let followed = 0;
     for (let length = 1000, step = 0; length < count; step += 1) {
@@ -231,8 +274,14 @@ for (const usesKernels of [true, false]) {
         const firstBin = Math.floor(min / size);
         grid = { binCount: Math.floor(max / size) - firstBin + 1, firstBin, last: max, max, min, origin: 0, size };
       }
-      const next = {
-        colors: has.colors ? encodeColors(length, (start, target) => target.set(colors.subarray(start, start + target.length)), earlier?.colors ?? undefined) : null,
+      const before = earlier?.colors ?? null;
+      const encoded = has.colors && !isMany(before)
+        ? encodeColors(length, (start, target) => target.set(colors.subarray(start, start + target.length)), before as EncodedColors | null ?? undefined) : null;
+      // At some point, there are too many for classes.
+      const many: ManyColors = { painting: { base: colors, paints: [] }, read: (row) => colors[row]! };
+      if (isMany(before)) markAppended(many, before);
+      const next: NonNullable<typeof earlier> = {
+        colors: has.colors ? encoded ?? many : null,
         marks: has.marks ? cut(allMarked, length) : null, mask: has.mask ? cut(allShown, length) : null,
         rows: new BinRows(values.subarray(0, length), grid, means),
       };
@@ -242,7 +291,7 @@ for (const usesKernels of [true, false]) {
         if (mask) markAppended(mask, earlier.mask!);
         if (step % 8 > 0) rows.extend(earlier.rows);
       }
-      if (rows.countOpenRows(next) < length) followed += 1;
+      if (Math.max(rows.countOpenRows(next), rows.countOpenColors(next)) < length) followed += 1;
       const { counts, dropped, marked, stacks } = rows.count(next).read();
       const expected = { counts: new Array<number>(grid.binCount).fill(0), dropped: 0, marked: new Array<number>(grid.binCount).fill(0) };
       const firsts = Array.from({ length: grid.binCount }, () => new Map<number, { count: number; row: number; value: number }>());
@@ -263,7 +312,7 @@ for (const usesKernels of [true, false]) {
       const label = `${Object.keys(has).join()}, ${length} rows, step ${step}, with kernels: ${usesKernels}`;
       assert.deepEqual({ counts: [...counts], dropped, marked: marked && [...marked] }, { ...expected, marked: has.marks ? expected.marked : null }, label);
       if (has.colors) {
-        assert.deepEqual(stacks!.map((stack) => stack.map(({ color, count }) => [color, count])), firsts.map((bin) =>
+        assert.deepEqual(stacks!.map(({ segments }) => segments.map(({ color, count }) => [color, count])), firsts.map((bin) =>
           [...bin].sort(([, left], [, right]) => left.value - right.value || left.row - right.row).map(([color, { count }]) => [color, count])), label);
       }
       earlier = next;

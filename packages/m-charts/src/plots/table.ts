@@ -35,8 +35,5 @@ export async function createTablePlot(host: HTMLElement, options: TablePlotOptio
 
 /** Shows a table after the first batch and appends the later ones. */
 export async function createTableStreamingPlot(host: HTMLElement, options: TableStreamingPlotOptions): Promise<TableStreamingPlotInstance> {
-  if ('clientView' in options && options.clientView !== undefined) {
-    throw new TypeError('clientView requires a resident dataset. A stream owns its growing source.');
-  }
   return mountTableStream(host, options, createTablePlot);
 }

@@ -9,7 +9,7 @@ import {
   type Disposable,
   type InputModifiers,
 } from '../../plot-engine/core/index.js';
-import { markAppended } from '../../plot-engine/core/appendedRows.js';
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
 import { BrushSelection } from '../core/brushSelection.js';
 import {
@@ -28,6 +28,7 @@ import type {
   ParallelWebgl2RendererDrawMetrics,
 } from '../core/index.js';
 import { getMarkedRows } from '../core/brushSelection.js';
+import { getInspectedRows, getListedRows, listRows } from '../core/inspection.js';
 import { MarkedRows } from '../core/markedRows.js';
 import type { ParallelBrushSelectionResult, ParallelBuffers, ParallelWebgl2SelectedUpdateMetrics } from '../core/index.js';
 import type { ParallelFastTheme } from '../core/webglSegmentRenderer.js';
@@ -171,6 +172,8 @@ export function createParallelEngine(
     dimBackground: false,
     sourceIndex: null,
   };
+  /** The rows of `hoverState`, listed or not. */
+  let hoverRows: MarkedRows | undefined;
   let brushIntervals: ParallelBrushIntervals = cloneBrushIntervals(
     optionsState.brushIntervals,
   );
@@ -585,11 +588,8 @@ export function createParallelEngine(
   function syncHoverVisualToInspection(
     nextInspection: ParallelFastInspectionState | null,
   ): void {
-    applyHoverVisualState({
-      dimBackground: (nextInspection?.sourceIndices?.length ?? 0) > 0,
-      sourceIndex: nextInspection?.recordIndex ?? null,
-      sourceIndices: nextInspection?.sourceIndices,
-    });
+    const rows = nextInspection === null ? undefined : getInspectedRows(nextInspection);
+    applyHoverVisualState({ dimBackground: rows !== undefined && rows.count > 0, sourceIndex: nextInspection?.recordIndex ?? null }, rows);
   }
 
   function emitLineOpacityAdjustmentRequest(
@@ -755,15 +755,15 @@ export function createParallelEngine(
       theme: optionsState.theme,
     }) ?? null;
     hoverRenderer?.updateAxisViewports?.(axisViewports);
-    if (hoverRenderer !== null && (hoverState.sourceIndex !== null || hoverState.sourceIndices !== undefined)) {
-      setHoverRows(hoverRenderer, hoverState);
-    }
+    if (hoverRenderer !== null && (hoverState.sourceIndex !== null || hoverRows !== undefined)) setHoverRows(hoverRenderer);
   }
 
-  function setHoverRows(target: ParallelFastHoverRendererLike, { sourceIndex, sourceIndices }: ParallelFastHoverVisualState) {
-    return sourceIndices !== undefined && target.setHoverSourceIndices !== undefined
-      ? target.setHoverSourceIndices(optionsState.buffers, sourceIndices)
-      : target.setHoverSourceIndex(optionsState.buffers, sourceIndex);
+  function setHoverRows(target: ParallelFastHoverRendererLike) {
+    const { buffers } = optionsState;
+    if (hoverRows !== undefined && target.setHoverRows !== undefined) return target.setHoverRows(buffers, hoverRows);
+    return hoverRows !== undefined && target.setHoverSourceIndices !== undefined
+      ? target.setHoverSourceIndices(buffers, hoverRows.rows)
+      : target.setHoverSourceIndex(buffers, hoverState.sourceIndex);
   }
 
   function destroyRenderers(): void {
@@ -981,25 +981,23 @@ export function createParallelEngine(
   }
 
   function applyHoverVisualState(
-    state: ParallelFastHoverVisualState,
+    { dimBackground, sourceIndex }: ParallelFastHoverVisualState, rows: MarkedRows | undefined,
   ): ParallelWebgl2HoverUpdateMetrics | null {
     if (disposed) {
       return null;
     }
-    const resolvedState = {
-      dimBackground: state.dimBackground && state.sourceIndices !== undefined,
-      sourceIndex: state.sourceIndex,
-      sourceIndices: state.sourceIndices,
+    const resolvedState: ParallelFastHoverVisualState = {
+      dimBackground: dimBackground && rows !== undefined, sourceIndex, get sourceIndices() { return rows && listRows(rows); },
     };
+    const previousState = hoverState;
+    const sourceChanged = previousState.sourceIndex !== sourceIndex || hoverRows !== rows;
     if (renderer === null) {
       // The next renderer starts with it.
       hoverState = resolvedState;
+      hoverRows = rows;
       return null;
     }
 
-    const previousState = hoverState;
-    const sourceChanged = previousState.sourceIndex !== resolvedState.sourceIndex ||
-      previousState.sourceIndices !== resolvedState.sourceIndices;
     const dimChanged = previousState.dimBackground !== resolvedState.dimBackground;
     if (!sourceChanged && !dimChanged) {
       const updateStartedAt = performance.now();
@@ -1016,12 +1014,13 @@ export function createParallelEngine(
       };
     }
 
-    hoverState = { ...resolvedState };
+    hoverState = resolvedState;
+    hoverRows = rows;
     // Both built-in renderers can dim the base canvas without redrawing any rows.
     canvas.style.opacity = resolvedState.dimBackground ? '0.25' : '';
     // Without its canvas, the lines follow when the graphics card gives it back.
     const hoverMetrics = sourceChanged && hoverRenderer !== null
-      ? setHoverRows(hoverRenderer, resolvedState)
+      ? setHoverRows(hoverRenderer)
       : {
           baseRedrawMs: null,
           changed: false,
@@ -1327,14 +1326,13 @@ export function createParallelEngine(
       return applyHoverVisualState({
         dimBackground: false,
         sourceIndex: normalizeSourceIndex(sourceIndex, optionsState.buffers.recordCount),
-      });
+      }, undefined);
     },
     setHoverState(state) {
       return applyHoverVisualState({
         dimBackground: state.dimBackground,
-        sourceIndices: state.sourceIndices,
         sourceIndex: normalizeSourceIndex(state.sourceIndex, optionsState.buffers.recordCount),
-      });
+      }, state.sourceIndices && getListedRows(state.sourceIndices));
     },
     setInspection(nextInspection, options) {
       setInspectionState(nextInspection, options);
@@ -1452,7 +1450,7 @@ export function createParallelEngine(
           axisViewportPreviewOrigin = null;
           const requestedBuffers = optionsState.buffers;
           const activeRenderer = renderer;
-          if (inspection || hoverState.sourceIndex !== null || hoverState.sourceIndices) {
+          if (inspection || hoverState.sourceIndex !== null || hoverRows !== undefined) {
             setInspectionState(null, { source: 'command' });
           }
           hoverRenderer?.updateAxisViewports?.(axisViewports);
@@ -1461,8 +1459,10 @@ export function createParallelEngine(
           const committedNow = committedBrushIntervals ?? brushIntervals;
           const nextRows = getActiveBrushes(committedNow, requestedBuffers).length === 0
             ? selected : activeRenderer.findBrushedRows?.(requestedBuffers, committedNow) ?? getMarkedRows(selectByBrushes(requestedBuffers, committedNow));
+          // New rows wait for the ones of this filter.
+          brushed = null;
           void activeRenderer.updateClientViewBuffers!(requestedBuffers, nextRows).then(() => {
-            if (disposed || optionsState.buffers !== requestedBuffers || renderer !== activeRenderer) return;
+            if (disposed || !continues(optionsState.buffers, requestedBuffers) || renderer !== activeRenderer) return;
             activeRenderer.updateTheme(optionsState.theme);
             hoverRenderer?.updateTheme(optionsState.theme);
             activeRenderer.updateLineOpacityScale(optionsState.lineOpacityScale);
@@ -1492,6 +1492,7 @@ export function createParallelEngine(
         cancelScheduledSelectedVisualUpdate();
         // The hovered row can be another one now.
         hoverState = { dimBackground: false, sourceIndex: null };
+        hoverRows = undefined;
         // A brush that is still being dragged stays a preview.
         const preview = partialOptions.brushIntervals === undefined && committedBrushIntervals !== null
           ? brushIntervals

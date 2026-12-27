@@ -24,13 +24,14 @@ export function prepareMapBinding(options: MapPlotOptions): {
   resetColumnIndexes(source, true);
   const binding = bindClientView<XyEngineOptions, XyPlotInstance>({
     clientView,
-    evaluate: () => evaluateMapClientView(clientView, source, hasPoints),
+    evaluate: (_, columns) => evaluateMapClientView(clientView, columns, hasPoints),
     name: 'Map',
     needsEvaluation: () => false,
     options: options as unknown as XyEngineOptions,
     // A preview reads the marks that are on the screen, like the selection does afterwards.
     readAggregates: (plot, _columns, { points = [] }) => () =>
       getMapInternals(plot).select(screenShapes.get(points) ?? { kind: 'ground', points }),
+    readSource: (columns) => createMapViewSource(columns as MapColumns, hasPoints),
     source,
   });
   return {

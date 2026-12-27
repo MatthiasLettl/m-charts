@@ -116,7 +116,7 @@ interface PixelColumns {
  * renderers use it, so they show the same rows.
  */
 export class LineScene {
-  private readonly columns = new Map<string, LineValues>();
+  private readonly values = new Map<string, LineValues>();
   /** What the pictures show, by part and subplot. Another object means that they are out of date. */
   private readonly contents = new Map<string, LineContent>();
   private drawShare = 1;
@@ -155,6 +155,10 @@ export class LineScene {
   /** Drawn points, for diagnostics. */
   get pointCount(): number {
     return this.frame?.draws.reduce((sum, { count, kind }) => kind === 'area' ? sum : sum + count, 0) ?? 0;
+  }
+
+  get columns(): LineColumns {
+    return this.options.columns;
   }
 
   get rowCount(): number {
@@ -218,14 +222,14 @@ export class LineScene {
       this.widthRange = [Math.min(this.widthRange[0], added[0]), Math.max(this.widthRange[1], added[1])];
     }
     if (this.rows === null) return;
-    if (columns.activeMask !== undefined || columns.xOrder !== undefined) {
+    if (columns.xOrder !== undefined) {
       this.resetRows();
       return;
     }
     let changes = appendLineRows(this.rows, columns, previous.x.length);
     if (changes === null) {
       const rows = createStreamedRows(this.rows, columns.x.length);
-      for (const [yKey, column] of this.columns) this.columns.set(yKey, moveLineValues(column, this.rows, rows));
+      for (const [yKey, column] of this.values) this.values.set(yKey, moveLineValues(column, this.rows, rows));
       this.levels.clear();
       this.rows = rows;
       changes = appendLineRows(rows, columns, previous.x.length)!;
@@ -234,14 +238,14 @@ export class LineScene {
     const hasSameLines = rows.starts.length === this.rows.starts.length &&
       this.options.spec.plots.every(({ lines }) => lines.every(({ yKey }) => getColumnTitle(columns, yKey) === getColumnTitle(previous, yKey)));
     this.rows = rows;
-    for (const [yKey, column] of this.columns) {
+    for (const [yKey, column] of this.values) {
       const values = appendLineValues(column, columns.y[yKey]!, changes);
-      this.columns.set(yKey, values);
+      this.values.set(yKey, values);
       const levels = this.levels.get(yKey);
       if (levels === undefined) continue;
       for (let range = 0; range < changes.ranges.length; range += 2) {
         const [start, end] = [changes.ranges[range]!, changes.ranges[range + 1]!];
-        levels.update(values.values, rows.size, start, end, createActiveBits(values, rows.order, undefined, start, end));
+        levels.update(values.values, rows.size, start, end, createActiveBits(values, rows.order, columns.activeMask, start, end));
       }
     }
     if (!hasSameLines) {
@@ -999,8 +1003,8 @@ export class LineScene {
   }
 
   private getColumn(yKey: string): LineValues {
-    let column = this.columns.get(yKey);
-    if (column === undefined) this.columns.set(yKey, column = createLineValues(this.options.columns.y[yKey]!, this.getRows()));
+    let column = this.values.get(yKey);
+    if (column === undefined) this.values.set(yKey, column = createLineValues(this.options.columns.y[yKey]!, this.getRows()));
     return column;
   }
 
@@ -1046,7 +1050,7 @@ export class LineScene {
       for (const yKey of Object.keys(previous.y)) {
         if (columns.y[yKey] === previous.y[yKey]) continue;
         this.levels.delete(yKey);
-        this.columns.delete(yKey);
+        this.values.delete(yKey);
       }
     }
     this.resetSelection();
@@ -1054,7 +1058,7 @@ export class LineScene {
 
   private resetRows(): void {
     this.rows = null;
-    this.columns.clear();
+    this.values.clear();
     this.levels.clear();
     this.resetEntries();
     this.resetContents();

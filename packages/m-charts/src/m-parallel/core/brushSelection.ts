@@ -46,6 +46,8 @@ export class BrushSelection {
   private readonly activeBrushes: ParallelActiveBrushInterval[];
   private readonly key: string;
   private readonly mask: RowMask;
+  /** Whether the mask also has hidden rows. */
+  private readonly hasHidden: boolean;
   private nextRow: number;
   private spent = 0;
   private readonly test: BlockTest | null;
@@ -59,6 +61,7 @@ export class BrushSelection {
     this.mask = isKnown ? known.mask : new Uint32Array(rowMaskLength(buffers.recordCount));
     this.test = isKnown ? null : createBrushTest(buffers, this.activeBrushes);
     this.nextRow = earlier === undefined ? 0 : Math.floor(earlier.rowCount / 32) * 32;
+    this.hasHidden = earlier === undefined || buffers.activeMask === undefined;
     if (earlier !== undefined) this.mask.set(earlier.rows.mask ?? createRowMask(earlier.rows.rows, buffers.recordCount));
   }
 
@@ -78,10 +81,10 @@ export class BrushSelection {
     return test === null || this.nextRow >= recordCount;
   }
 
-  /** Rows inside of the brushes, also hidden ones. */
+  /** Rows inside of the brushes, also hidden ones unless there were earlier rows. */
   get rows(): RowMask {
-    const { buffers, key, mask } = this;
-    if (boundParallelBuffers.has(buffers)) brushRows.set(buffers.rawValuesByAxis, { key, mask });
+    const { buffers, hasHidden, key, mask } = this;
+    if (hasHidden && boundParallelBuffers.has(buffers)) brushRows.set(buffers.rawValuesByAxis, { key, mask });
     return mask;
   }
 

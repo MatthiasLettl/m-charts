@@ -1,11 +1,9 @@
 import type { ClientDataSet, ClientDataView } from '../../client-data-view/index.js';
 import { createClientDataView } from '../../client-data-view/index.js';
-import { decodeClientField } from '../../client-data-view/core/encoding.js';
-import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import {
-  createXyClientDataSet, evaluateXyClientView, type CreateXyClientDataViewOptions, type XyClientViewBinding, type XyClientViewEvaluation,
+  createXyClientDataSet, evaluateXyClientView, evaluateXyLineView, getSeriesField,
+  type CreateXyClientDataViewOptions, type XyClientViewBinding, type XyClientViewEvaluation,
 } from '../../xy-plot/core/clientView.js';
-import { renameSizeToWidth } from '../../xy-plot/core/styleColumns.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import type { MapColumns, MapPlotSpec } from './types.js';
 
@@ -30,7 +28,7 @@ export function createMapClientDataSet(options: Omit<CreateMapClientDataViewOpti
   return createXyClientDataSet({
     ...options,
     columns: columns as XyColumns,
-    fields: { ...(columns.series && { series: decodeClientField(columns.series) }), ...fields },
+    fields: { ...getSeriesField(columns), ...fields },
   });
 }
 
@@ -44,7 +42,5 @@ export function createMapViewSource(columns: MapColumns, hasPoints: boolean): Xy
 
 /** @internal Rows without a style keep the color and size of their layer. */
 export function evaluateMapClientView(binding: MapClientViewBinding, source: XyColumns, hasPoints: boolean): XyClientViewEvaluation {
-  const evaluation = evaluateXyClientView(binding, source, [0, 0, 0, 0], 0, false);
-  if (hasPoints) return evaluation;
-  return extendEvaluation(evaluation, { interactionColumns: renameSizeToWidth(evaluation.interactionColumns) });
+  return hasPoints ? evaluateXyClientView(binding, source, [0, 0, 0, 0], 0, false) : evaluateXyLineView(binding, source, false);
 }

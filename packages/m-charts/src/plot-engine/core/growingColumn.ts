@@ -1,72 +1,166 @@
+import { markAppended } from './appendedRows.js';
+
 export type NumberColumn =
   | BigInt64Array | Float32Array | Float64Array | Int8Array | Int16Array | Int32Array
   | Uint8Array | Uint8ClampedArray | Uint16Array | Uint32Array;
 
-const allocate = <T extends NumberColumn>(like: T, length: number): T => new (like.constructor as new (length: number) => T)(length);
+/** Longer arrays get longer in place, where the browser can do that. Browsers allow about a hundred of them. */
+const MIN_MEMORY_BYTES = 2 ** 25;
+/** An array of its own cannot be longer in most browsers. */
+const MAX_ARRAY_BYTES = 2 ** 31 - 2 ** 16;
+const PAGE_BYTES = 2 ** 16;
+/** 4 GB, the largest memory of all browsers. */
+const MAX_PAGES = 2 ** 16;
+
+interface Room<T> {
+  /** Numbers that fit without another room. */
+  readonly end: number;
+  /** Null for an array of its own. */
+  readonly memory: WebAssembly.Memory | null;
+  /** Everything that the room has at the moment. */
+  readonly values: T;
+}
+
+const show = <T extends NumberColumn>(like: T, buffer: ArrayBufferLike): T =>
+  new (like.constructor as new (buffer: ArrayBufferLike, start: number, length: number) => T)(buffer, 0, Math.floor(buffer.byteLength / like.BYTES_PER_ELEMENT));
+
+/** A room for `length` numbers, and for many more in shared memory, whose earlier views stay valid when it grows. */
+function createRoom<T extends NumberColumn>(like: T, length: number, isWhole = false): Room<T> {
+  const bytes = length * like.BYTES_PER_ELEMENT;
+  // All cores can read shared memory. A page that may not share it could no longer send such a column to a worker.
+  if (bytes >= MIN_MEMORY_BYTES && (!isWhole || bytes > MAX_ARRAY_BYTES || typeof SharedArrayBuffer !== 'undefined')) {
+    const pages = Math.ceil(bytes / PAGE_BYTES);
+    const maximum = Math.min(MAX_PAGES, pages * 16);
+    try {
+      const memory = new WebAssembly.Memory({ initial: pages, maximum, shared: true });
+      return { end: Math.floor(maximum * PAGE_BYTES / like.BYTES_PER_ELEMENT), memory, values: show(like, memory.buffer) };
+    } catch {
+      // Then an array of its own has to do.
+    }
+  }
+  return { end: length, memory: null, values: new (like.constructor as new (length: number) => T)(length) };
+}
 
 /**
- * Numbers that arrive in parts, in one array that doubles when it is full. The
- * longer array gets its copy bit by bit from half of the way on, so that no
- * part waits for a copy of everything before it.
+ * Numbers that arrive in parts, in one array. A short one doubles when it is
+ * full, and gets its copy bit by bit from half of the way on, so that no part
+ * waits for a copy of everything before it. A long one stays where it is.
  */
 export class GrowingColumn<T extends NumberColumn = NumberColumn> {
   /** Numbers per row. */
   readonly width: number;
   private copied = 0;
   private isExpected: boolean;
+  private last: T | null = null;
   private length = 0;
-  private longer: T | null = null;
-  private values: T;
+  private longer: Room<T> | null = null;
+  private room: Room<T>;
 
   /** `isExpected` says that the source announced this many rows, so that nothing prepares for more. */
   constructor(like: T, rows: number, { isExpected = false, width = 1 }: { readonly isExpected?: boolean; readonly width?: number } = {}) {
     this.isExpected = isExpected;
-    this.values = allocate(like, rows * width);
+    this.room = createRoom(like, rows * width, isExpected);
     this.width = width;
   }
 
-  /** Rows that fit without a longer array. */
+  /** Rows that fit without another step. */
   get capacity(): number {
-    return this.values.length / this.width;
+    return this.room.values.length / this.width;
+  }
+
+  /** How many rows there are. */
+  get rowCount(): number {
+    return this.length / this.width;
   }
 
   append(part: T): void {
-    const end = this.length + part.length;
-    if (end > this.values.length) this.grow(end);
-    (this.values as Float64Array).set(part as Float64Array, this.length);
-    this.length = end;
-    if (this.isExpected || end * 2 <= this.values.length) return;
-    this.longer ??= allocate(this.values, this.values.length * 2);
-    this.copyUntil(this.longer, Math.min(end, this.copied + part.length * 2));
+    const start = this.length;
+    if (start + part.length > this.room.values.length) this.grow(start + part.length);
+    (this.room.values as Float64Array).set(part as Float64Array, start);
+    this.setLength(start + part.length, start + part.length);
+  }
+
+  /** All rows with room for others up to `rows`. The caller writes the ones from `kept` on. */
+  resize(rows: number, kept: number): T {
+    const length = rows * this.width;
+    if (length > this.room.values.length) this.grow(length);
+    this.setLength(length, Math.min(this.length, kept * this.width));
+    return this.view();
   }
 
   accepts(values: unknown): values is T {
-    return (values as T | undefined)?.constructor === this.values.constructor;
+    return (values as T | undefined)?.constructor === this.room.values.constructor;
   }
 
   /** The rows from `start` on, without a copy. */
   view(start = 0): T {
-    return this.values.subarray(start * this.width, this.length) as T;
+    const { last, length, room: { values } } = this;
+    if (start > 0) return values.subarray(start * this.width, length) as T;
+    if (last?.length === length) return last;
+    const next = values.subarray(0, length) as T;
+    if (last !== null) markAppended(next, last);
+    return this.last = next;
+  }
+
+  /** Numbers before `kept` no longer change. */
+  private setLength(length: number, kept: number): void {
+    const added = length - this.length;
+    this.length = length;
+    // What the caller writes again has to be copied again.
+    this.copied = Math.min(this.copied, kept);
+    if (this.isExpected || length * 2 <= this.room.end) return;
+    this.longer ??= createRoom(this.room.values, this.room.end * 2);
+    this.copyUntil(this.longer, Math.max(this.copied, Math.min(kept, this.copied + added * 2)));
   }
 
   private grow(length: number): void {
-    let capacity = Math.max(1, this.values.length) * 2;
-    while (capacity < length) capacity *= 2;
-    if (this.longer?.length !== capacity) {
-      this.longer = allocate(this.values, capacity);
+    const { end, memory, values } = this.room;
+    if (memory !== null && length <= end) {
+      const bytes = Math.max(length * values.BYTES_PER_ELEMENT, memory.buffer.byteLength * 1.25);
+      try {
+        memory.grow(Math.ceil((Math.min(bytes, end * values.BYTES_PER_ELEMENT) - memory.buffer.byteLength) / PAGE_BYTES));
+        this.room = { end, memory, values: show(values, memory.buffer) };
+        return;
+      } catch {
+        // No room behind it any more.
+      }
+    }
+    let next = Math.max(1, values.length) * 2;
+    while (next < length) next *= 2;
+    if (this.longer === null || this.longer.values.length < length) {
+      this.longer = createRoom(values, next);
       this.copied = 0;
     }
     this.copyUntil(this.longer, this.length);
-    this.values = this.longer;
+    this.room = this.longer;
     this.longer = null;
     this.copied = 0;
     this.isExpected = false;
   }
 
-  private copyUntil(target: T, end: number): void {
-    (target as Float64Array).set(this.values.subarray(this.copied, end) as Float64Array, this.copied);
+  private copyUntil({ values }: Room<T>, end: number): void {
+    (values as Float64Array).set(this.room.values.subarray(this.copied, end) as Float64Array, this.copied);
     this.copied = end;
   }
+}
+
+const columns = new WeakMap<NumberColumn, GrowingColumn>();
+
+/**
+ * The same numbers with room for others up to `length`. The caller writes the
+ * ones from `kept` on. Only the first call for an array copies it, later ones
+ * go on with their last result, so that new rows cost nothing for the old ones.
+ */
+export function extendColumn<T extends NumberColumn>(values: T, length: number, kept = values.length): T {
+  let column = columns.get(values) as GrowingColumn<T> | undefined;
+  if (column?.rowCount !== values.length) {
+    column = new GrowingColumn(values, length);
+    column.append(values);
+  }
+  const next = column.resize(length, kept);
+  columns.set(next, column);
+  markAppended(next, values);
+  return next;
 }
 
 /** Finds the part with a row, among parts that arrive one after the other and stay as they are. */
@@ -129,6 +223,11 @@ export class PartList<T> {
     }
   }
 
+  /** Reads single items without the detour of `view`. */
+  createReader(): (index: number) => T | undefined {
+    return (index) => this.parts.read(index, readItem) as T | undefined;
+  }
+
   /** The items from `start` on, as an array that later ones do not change. */
   view(start = 0): readonly T[] {
     return createReadonlyArrayView(this.length - start, (index) => this.parts.read(start + index, readItem) as T | undefined);
@@ -158,4 +257,20 @@ export function createReadonlyArrayView<T>(length: number, getValue: (index: num
       return property === 'length' || property in Array.prototype;
     },
   }) as unknown as readonly T[];
+}
+
+const lists = new WeakMap<object, PartList<unknown>>();
+
+/** The same items and others after them. Only the first call for a list copies it. */
+export function extendList<T>(items: ArrayLike<T>, added: ArrayLike<T>): readonly T[] {
+  let list = lists.get(items) as PartList<T> | undefined;
+  if (list?.length !== items.length) {
+    list = new PartList();
+    list.append(items);
+  }
+  list.append(added);
+  const next = list.view();
+  lists.set(next, list);
+  markAppended(next, items);
+  return next;
 }

@@ -1,4 +1,4 @@
-import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { countBits } from '../../client-data-view/core/rowMask.js';
 import { sortRowsInSteps } from '../../plot-engine/core/sortRows.js';
 import { BLOCK_ROWS, createRowBlock, type RowBlock } from './rowBlocks.js';
@@ -24,7 +24,6 @@ export interface BubblePlaces {
   readonly isShared: Uint32Array;
   /** One bit per row that is alone at its place. */
   readonly isSingle: Uint32Array;
-  readonly lastRows: Uint32Array;
   readonly singleCount: number;
   readonly x: Float64Array;
   readonly y: Float64Array;
@@ -50,9 +49,9 @@ export function* findBubblePlaces(
   if (repeated === null) yield* addRows(columns, yValues, table, isShared, isSingle);
   else yield* addRepeatedRows(columns.x, yValues, repeated, table, isShared, isSingle);
   yield* table.dropSingles(isShared, isSingle);
-  const { count, counts, firstRows, lastRows, x, y } = table;
+  const { count, counts, firstRows, x, y } = table;
   return {
-    count, counts, find: (left, right) => table.find(left, right), firstRows, isShared, isSingle, lastRows,
+    count, counts, find: (left, right) => table.find(left, right), firstRows, isShared, isSingle,
     singleCount: yield* countRows(isSingle), x, y,
   };
 }
@@ -113,7 +112,7 @@ export function* filterBubblePlaces(
 ): RowWork<BubblePlaces> {
   const { length } = all.isShared;
   const [isShared, isSingle] = [new Uint32Array(length), new Uint32Array(length)];
-  const [counts, firstRows, lastRows] = [new Uint32Array(all.count), new Uint32Array(all.count), new Uint32Array(all.count)];
+  const [counts, firstRows] = [new Uint32Array(all.count), new Uint32Array(all.count)];
   for (let index = 0; index < length; index += 1) {
     if (index % BLOCK_WORDS === 0) yield;
     const shown = activeMask[index] ?? 0;
@@ -123,7 +122,6 @@ export function* filterBubblePlaces(
       const row = index * 32 + 31 - Math.clz32(word & -word);
       const place = all.find(x[row]!, yValues[row]!);
       if (counts[place]!++ === 0) firstRows[place] = row;
-      lastRows[place] = row;
     }
   }
   const order = new Uint32Array(all.count);
@@ -150,7 +148,7 @@ export function* filterBubblePlaces(
       const place = all.find(left, right);
       return place < 0 ? -1 : numbers[place]! - 1;
     },
-    firstRows: pick(firstRows), isShared, isSingle, lastRows: pick(lastRows), singleCount: yield* countRows(isSingle), x: pick(all.x), y: pick(all.y),
+    firstRows: pick(firstRows), isShared, isSingle, singleCount: yield* countRows(isSingle), x: pick(all.x), y: pick(all.y),
   };
 }
 
@@ -173,12 +171,19 @@ function isPlace(x: number, y: number): boolean {
   return x - x === 0 && y - y === 0;
 }
 
+/** Finds the number of a place among some, or -1. */
+export function createPlaceFinder(x: Float64Array, y: Float64Array): (x: number, y: number) => number {
+  const table = new PlaceTable();
+  runNow(table.reserve(x.length));
+  for (let place = 0; place < x.length; place += 1) table.add(x[place]!, y[place]!, hashPlace(x[place]!, y[place]!), place);
+  return (left, right) => table.find(left, right);
+}
+
 /** Growing columns, one row per place, and an open addressing table over them. */
 class PlaceTable {
   count = 0;
   counts = new Uint32Array(0);
   firstRows = new Uint32Array(0);
-  lastRows = new Uint32Array(0);
   x = new Float64Array(0);
   y = new Float64Array(0);
   private hashes = new Uint32Array(0);
@@ -192,7 +197,6 @@ class PlaceTable {
     for (let place = this.slots[slot]! - 1; place >= 0; place = this.slots[slot]! - 1) {
       if (this.x[place] === x && this.y[place] === y) {
         this.counts[place]! += 1;
-        this.lastRows[place] = row;
         return;
       }
       slot = (slot + 1) & mask;
@@ -201,7 +205,6 @@ class PlaceTable {
     this.counts[place] = 1;
     this.firstRows[place] = row;
     this.hashes[place] = hash;
-    this.lastRows[place] = row;
     this.x[place] = x;
     this.y[place] = y;
     this.slots[slot] = place + 1;
@@ -224,7 +227,7 @@ class PlaceTable {
 
   /** The filter also lets rows through that only share their hash with another. */
   *dropSingles(isShared: Uint32Array, isSingle: Uint32Array): RowWork<void> {
-    const { counts, firstRows, hashes, lastRows, x, y } = this;
+    const { counts, firstRows, hashes, x, y } = this;
     let count = 0;
     for (let place = 0; place < this.count; place += 1) {
       if (place % ROWS_PER_STEP === 0) yield;
@@ -235,7 +238,6 @@ class PlaceTable {
       counts[count] = counts[place]!;
       firstRows[count] = firstRows[place]!;
       hashes[count] = hashes[place]!;
-      lastRows[count] = lastRows[place]!;
       x[count] = x[place]!;
       y[count] = y[place]!;
       count += 1;
@@ -257,7 +259,6 @@ class PlaceTable {
     this.counts = yield* copy(this.counts, new Uint32Array(capacity));
     this.firstRows = yield* copy(this.firstRows, new Uint32Array(capacity));
     this.hashes = yield* copy(this.hashes, new Uint32Array(capacity));
-    this.lastRows = yield* copy(this.lastRows, new Uint32Array(capacity));
     this.x = yield* copy(this.x, new Float64Array(capacity));
     this.y = yield* copy(this.y, new Float64Array(capacity));
   }

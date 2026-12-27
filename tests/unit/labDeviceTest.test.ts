@@ -116,7 +116,7 @@ const result = (step: Step, values: Partial<StepResult> = {}): StepResult => ({
 async function test(measure: (step: Step, runs: readonly Step[]) => StepResult | Promise<StepResult>, control = new AbortController(), setup: Partial<DeviceTestSetup> = {}) {
   const runs: Step[] = [];
   const report = await runDeviceTest({
-    counts: [1, 10, 100].map((count) => count * 1000), hasOtherRenderer: true, explain: (error) => (error instanceof RangeError ? 'memory' : 'failed'),
+    counts: [1, 10, 100].map((count) => count * 1000), hasOtherRenderer: () => true, explain: (error) => (error instanceof RangeError ? 'memory' : 'failed'),
     measure: async (step) => { runs.push(step); return measure(step, runs); }, onStep: () => {}, screenMs: 1000 / 60, signal: control.signal, ...setup,
   });
   return { report, runs };
@@ -195,7 +195,7 @@ assert.ok(!describeNotes({ ...fast.report, screenMs: 0 }, device, t).some((note)
 const shared = await test((step, runs) => result(step, step.count < 5000 ? {} : step.isSmall ? { completeMs: 100, slowestMs: 90 } : { completeMs: runs.length === 3 ? 1500 : 20, slowestMs: 90 }));
 assert.deepEqual([shared.report.end, shared.report.cause], ['slow', 'points']);
 // Only what ran is mentioned.
-const alone = await test((step) => result(step, { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }), undefined, { hasOtherRenderer: false });
+const alone = await test((step) => result(step, { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }), undefined, { hasOtherRenderer: () => false });
 assert.equal(alone.report.cause, 'unknown');
 assert.ok(!describeNotes(alone.report, device, t).some((note) => note.includes('renderer')));
 const uncompared = await test((step) => { if (step.isSmall || step.isOtherRenderer || step.count === 25_000) throw new Error('no'); return result(step, { slowestMs: step.count > 50_000 ? 90 : 17 }); });

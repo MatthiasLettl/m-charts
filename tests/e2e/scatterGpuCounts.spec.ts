@@ -20,3 +20,12 @@ test('the graphics card leaves out only rows that are alone at their place', asy
   // Nearly all rows are alone.
   expect(marked.float).toBeLessThan(20_000);
 });
+
+test('the graphics card finds the bubbles of a view exactly like a plain loop', async ({ page }) => {
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  const { errors, passes, wrong } = await page.evaluate(
+    async (fixture) => (await import(fixture)).compareBubbles(1_100_017), `/@fs${resolve('tests/browser/scatterGpuCounts.browser.ts')}`,
+  );
+  expect({ errors, wrong }).toEqual({ errors: [], wrong: [] });
+  for (const [name, count] of Object.entries(passes)) expect(count, name).toBeGreaterThan(0);
+});

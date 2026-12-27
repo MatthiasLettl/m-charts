@@ -10,12 +10,14 @@ export function composeClientRowColors(
   packed: boolean,
   fallback: readonly number[],
   sourceOpacity?: Float32Array,
+  /** The first row of the result, a multiple of 32. */
+  from = 0,
 ): Uint8Array | undefined {
   const { color, opacity } = evaluation.styles;
   if (color === undefined && opacity === undefined && !preserve) return undefined;
   if (color === undefined && opacity === undefined && sourceColor === undefined) return undefined;
   const { rowCount } = evaluation.metrics;
-  const output = new Uint8Array(rowCount * 4);
+  const output = new Uint8Array((rowCount - from) * 4);
   // RGBA bytes in native little-endian typed-array storage.
   const pixels = new Uint32Array(output.buffer);
   const uniform = uniformClientColor(evaluation, preserve, sourceColor, fallback, sourceOpacity);
@@ -26,12 +28,12 @@ export function composeClientRowColors(
   const painting = createClientRowPainting(evaluation, preserve, sourceColor, packed, fallback, sourceOpacity, true);
   const painter = painting && createRowPainter(painting);
   if (painter !== null) {
-    painter.paint(0, rowCount, pixels);
+    painter.paint(from, rowCount, pixels, 0);
     return output;
   }
   const base = packColor(fallback, 0, fallback);
   const source = preserve ? sourceColor : undefined;
-  for (let row = 0; row < rowCount; row += 1) {
+  for (let row = from; row < rowCount; row += 1) {
     const isColored = color !== undefined && color.assigned[row] !== 0;
     let rgba = isColored ? color.values[row]!
       : source === undefined ? base : packed ? source[row] ?? base : packColor(source, row * 4, fallback);
@@ -46,7 +48,7 @@ export function composeClientRowColors(
     } else if (isColored) {
       rgba = (rgba & 0xffff_ff00) | (Math.round((rgba & 255) * oldOpacity) & 255);
     }
-    pixels[row] = swapBytes(rgba);
+    pixels[row - from] = swapBytes(rgba);
   }
   return output;
 }

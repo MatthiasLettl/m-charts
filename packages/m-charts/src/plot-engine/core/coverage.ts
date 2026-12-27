@@ -34,7 +34,8 @@ const WORD_ROWS = 32;
  *
  * `any` is for marks of one color, whose order does not change the image. It
  * takes every nth row first, so it also works when neighboring rows lie next to
- * each other.
+ * each other. The others then follow in one go, as graphics cards are slow to
+ * read rows that are far apart.
  *
  * `sorted` is for rows that are sorted by X and have colors of their own. The
  * left edge of each mark shows, as no later row lies there, so nothing could be
@@ -51,6 +52,8 @@ export interface CoveragePhase {
   readonly isAbove: boolean;
   /** Whether to look for covered pixels before this phase. */
   readonly isRefreshed: boolean;
+  /** Every so many rows, beginning with the first one, the phase leaves out one that is there already. */
+  readonly skippedStep?: number;
   readonly start: number;
   readonly step: number;
 }
@@ -90,9 +93,10 @@ export function* iterateCoveragePhases(
   while (order === 'any' && step < MAX_STEP && (end - start) / step > size) step *= 2;
   // Rows before the start are out of view when they are sorted.
   const first = order === 'sorted' ? start - start % MAX_STEP : start;
+  const parts: { readonly offset: number; readonly skippedStep?: number; readonly step: number }[] = [{ offset: 0, step }];
+  if (order === 'any' && step > 1) parts.push({ offset: 0, skippedStep: step, step: 1 });
   // Every nth row, then those in the middle between them, and so on.
-  const parts = [{ offset: 0, step }];
-  for (; step > 1; step /= 2) parts.push({ offset: step / 2, step });
+  else for (; step > 1; step /= 2) parts.push({ offset: step / 2, step });
   for (const part of parts) {
     let left = Math.ceil((end - first - part.offset) / part.step);
     while (left > 0) {
@@ -102,7 +106,10 @@ export function* iterateCoveragePhases(
       const isRefreshed = marks >= REFRESH_MARKS;
       if (isRefreshed) marks = 0;
       left -= count;
-      yield { count, isAbove: false, isRefreshed, start: first + part.offset + left * part.step, step: part.step };
+      yield {
+        count, isAbove: false, isRefreshed, start: first + part.offset + left * part.step, step: part.step,
+        ...(part.skippedStep && { skippedStep: part.skippedStep }),
+      };
       marks += count * visibleShare;
       if (most === size) size *= 2;
     }

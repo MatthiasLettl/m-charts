@@ -9,9 +9,12 @@
 #![allow(static_mut_refs)]
 
 mod count;
+mod differences;
+mod groups;
 mod hide;
 mod lines;
 mod measure;
+mod near;
 mod numbers;
 mod order;
 mod paint;
@@ -20,6 +23,8 @@ mod peaks;
 mod polygon;
 mod scan;
 mod strokes;
+mod summary;
+mod texts;
 mod values;
 
 use core::arch::wasm32::*;
@@ -83,6 +88,17 @@ pub struct Op {
     max: f64,
 }
 
+/// What `differences` needs next to its columns.
+#[repr(C)]
+struct Differences {
+    missing: f64,
+    part_count: u32,
+    code_width: u32,
+    is_forward: u32,
+    is_whole: u32,
+    is_grouped: u32,
+}
+
 const FILL: u32 = 0;
 const RANGE: u32 = 1;
 const CODES: u32 = 2;
@@ -121,8 +137,19 @@ const HOLD: u32 = 34;
 const FADE: u32 = 35;
 const PACK_FORMS: u32 = 36;
 const PAINT_NUMBERS: u32 = 37;
+const LOOK_UP: u32 = 38;
+const FIND_ENDS: u32 = 39;
+const BITS_OF: u32 = 42;
+const TO_EPOCHS: u32 = 43;
+const ELAPSE: u32 = 44;
+const SUBTRACT_ROWS: u32 = 45;
+const SUMMARIZE: u32 = 48;
+const COUNT_KINDS: u32 = 49;
+const COUNT_NUMBERS: u32 = 46;
+const GROUP: u32 = 47;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
+const KEEP_NEAR: u32 = 50;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -371,16 +398,27 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 }
                 TALLY => {
                     let marked = (op.max == 1.0).then(|| &masks[depth - 2]);
-                    count::tally(
-                        column(op.a),
-                        op.b,
-                        &*(op.c as *const count::Tally),
-                        FIRST_ROW,
-                        rows,
-                        &masks[depth - 1],
-                        marked,
-                        &PAINTED.0,
-                    );
+                    let tally = &*(op.c as *const count::Tally);
+                    let classes = match tally.class_column {
+                        0 => (&raw const PAINTED.0).cast(),
+                        slot => column(slot - 1),
+                    };
+                    let rows = (FIRST_ROW, rows);
+                    let shown = &masks[depth - 1];
+                    count::tally(column(op.a), op.b, tally, rows, shown, marked, classes);
+                }
+                GROUP => {
+                    let groups = &mut *(op.c as *mut groups::Groups);
+                    let (rows, shown) = ((FIRST_ROW, rows), &masks[depth - 1]);
+                    let used = groups::add(column(op.a), op.b, groups, rows, shown, &PAINTED.0);
+                    FOUND[0] = f64::from(used);
+                }
+                COUNT_NUMBERS => {
+                    depth -= 1;
+                    if !is_empty(&masks[depth], rows) {
+                        let counts = op.c as *mut u32;
+                        count::numbers(column(op.a), op.b, rows, &masks[depth], counts);
+                    }
                 }
                 COUNT_PLACES => count::places(
                     &*(op.c as *const count::Places),
@@ -418,9 +456,87 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         lines::count(a, b, colors.cast(), lines, FIRST_ROW, rows, mask);
                     }
                 }
+                KEEP_NEAR => {
+                    let search = &*(op.c as *const near::Search);
+                    let mut nearest = near::Nearest {
+                        square: f64::INFINITY,
+                        row: 0,
+                        pair: 0,
+                    };
+                    if !is_empty(&masks[depth - 1], rows) {
+                        let mut columns = [core::ptr::null(); near::AXES];
+                        search
+                            .slots()
+                            .for_each(|(axis, slot)| columns[axis] = column(slot));
+                        nearest = near::keep(columns, search, rows, &mut masks[depth - 1]);
+                    }
+                    FOUND[1] = nearest.square;
+                    FOUND[2] = f64::from(FIRST_ROW + nearest.row);
+                    FOUND[3] = f64::from(nearest.pair);
+                }
                 NUMBERS_OF => {
                     values::copy(column(op.a), op.b, &mut numbers[number_depth][..rows]);
                     number_depth += 1;
+                }
+                BITS_OF => {
+                    let bits = core::slice::from_raw_parts(column(op.a).cast(), rows);
+                    numbers[number_depth][..rows].copy_from_slice(bits);
+                    number_depth += 1;
+                }
+                LOOK_UP => {
+                    let table = core::slice::from_raw_parts(op.c as *const f64, op.a as usize);
+                    numbers::look_up(&mut numbers[number_depth - 1], table, rows);
+                }
+                TO_EPOCHS => {
+                    let origin = op.min.to_bits() as i64;
+                    numbers::to_epochs(&mut numbers[number_depth - 1], origin, rows);
+                }
+                ELAPSE => {
+                    number_depth -= 1;
+                    let (first, rest) = numbers.split_at_mut(number_depth);
+                    let (is_whole, shift) = ([op.a == 1, op.b == 1], op.min.to_bits() as i64);
+                    numbers::elapse(
+                        &mut first[number_depth - 1],
+                        &rest[0],
+                        is_whole,
+                        shift,
+                        rows,
+                    );
+                }
+                // Both work on the only number and the rows of the last mask.
+                FIND_ENDS | SUBTRACT_ROWS => {
+                    let steps = &*(op.c as *const Differences);
+                    let parts = differences::Parts {
+                        codes: if steps.code_width == 0 {
+                            core::ptr::null()
+                        } else {
+                            column(op.a)
+                        },
+                        count: steps.part_count as usize,
+                        is_grouped: steps.is_grouped == 1,
+                        width: steps.code_width,
+                    };
+                    let (first, rest) = numbers.split_at_mut(1);
+                    let (values, ends, mask) = (&mut first[0], &mut rest[0], &masks[depth - 1]);
+                    let is_forward = steps.is_forward == 1;
+                    if op.code == FIND_ENDS {
+                        differences::find_ends(values, ends, parts, is_forward, mask, rows);
+                    } else {
+                        let known =
+                            core::slice::from_raw_parts(column(op.b).cast(), parts.places() * 2);
+                        ends[..known.len()].copy_from_slice(known);
+                        let how = differences::Subtraction {
+                            is_forward,
+                            is_whole: steps.is_whole == 1,
+                            missing: steps.missing,
+                        };
+                        differences::subtract(values, ends, parts, &how, mask, rows);
+                    }
+                }
+                SUMMARIZE => summary::summarize(&mut numbers[0], rows),
+                COUNT_KINDS => {
+                    let out = (&raw mut PAINTED.0).cast();
+                    summary::count_kinds(column(op.a), op.b, op.c as _, op.max as usize, rows, out);
                 }
                 NUMBER => {
                     numbers[number_depth][..rows].fill(op.min);
@@ -582,6 +698,38 @@ pub unsafe extern "C" fn bound(paths: *mut path::Paths, count: usize, total: usi
     unsafe { path::bound(&mut *paths, count, total) }
 }
 
+/// See `groups::split`.
+///
+/// # Safety
+/// `groups` has to be the table of a program, and `out` needs room for all of its groups.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn split_groups(
+    groups: *mut groups::Groups,
+    starts: *mut u32,
+    start_count: usize,
+    out: *mut groups::Group,
+) {
+    unsafe {
+        let starts = core::slice::from_raw_parts_mut(starts, start_count);
+        groups::split(&mut *groups, starts, out);
+    }
+}
+
+/// See `groups::merge`.
+///
+/// # Safety
+/// `spare` needs the same room as `groups`, and `slots` more places than there are groups.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn merge_groups(
+    groups: *mut groups::Group,
+    count: usize,
+    spare: *mut groups::Group,
+    slots: *mut u32,
+    bits: u32,
+) -> usize {
+    unsafe { groups::merge(groups, count, spare, slots, bits) }
+}
+
 /// See `hide::hide`.
 ///
 /// # Safety
@@ -603,7 +751,53 @@ pub unsafe extern "C" fn hide(
 /// `pixels` and `ways` have to point to a whole `strokes::Pixels` and `strokes::Ways`, with room for `count` rows.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cull(
-    pixels: *mut strokes::Pixels, ways: *mut strokes::Ways, count: usize, is_next: u32, is_complete: u32, kept_layers: u32,
+    pixels: *mut strokes::Pixels,
+    ways: *mut strokes::Ways,
+    count: usize,
+    is_next: u32,
+    is_complete: u32,
+    kept_layers: u32,
 ) -> usize {
-    unsafe { strokes::cull(&mut *pixels, &mut *ways, count, is_next == 1, is_complete == 1, kept_layers) }
+    unsafe {
+        strokes::cull(
+            &mut *pixels,
+            &mut *ways,
+            count,
+            is_next == 1,
+            is_complete == 1,
+            kept_layers,
+        )
+    }
+}
+
+/// Marks rows from `first` on, see `texts::find`.
+///
+/// # Safety
+/// The caller gives the texts the room that `texts::find` and `texts::lower` need, and `out` a bit for each row.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn find_texts(
+    bytes: *mut u8,
+    starts: *const u32,
+    first: usize,
+    rows: usize,
+    needle: *const u8,
+    needle_length: usize,
+    ignores_case: u32,
+    out: *mut u32,
+) {
+    unsafe {
+        let texts = texts::Texts {
+            bytes,
+            starts: starts.add(first),
+            rows,
+        };
+        if ignores_case != 0 {
+            texts::lower(bytes, (*texts.starts.add(rows) - *texts.starts) as usize);
+        }
+        let needle = core::slice::from_raw_parts(needle, needle_length);
+        texts::find(&texts, needle, |row| {
+            *out.add((first + row) / 32) |= 1 << ((first + row) % 32);
+        });
+    }
 }

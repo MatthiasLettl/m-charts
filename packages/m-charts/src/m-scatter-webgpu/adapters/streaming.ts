@@ -2,7 +2,7 @@ import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
 import { createLazyEpochNsValues, createLazyStringArray } from '../../xy-plot/engine/streamColumns.js';
 import {
   mountXyStream, throwIfAborted, yieldToBrowser,
-  type XyStreamBatch, type XyStreamChart, type XyStreamProgress, type XyStreamSource, type XyStreamingController,
+  type XyStreamBatch, type XyStreamChart, type XyStreamOptions, type XyStreamProgress, type XyStreamSource, type XyStreamingController,
 } from '../../xy-plot/engine/streaming.js';
 import { allocateStyleColumns, decodeStyleWords } from '../core/decodeStyles.js';
 import { createScatterSchemaBatchEncoder } from '../../m-scatter/core/axisSchema.js';
@@ -68,8 +68,8 @@ export interface FastScatterWebgpuStreamingPlotInstance
 export interface FastScatterWebgpuStreamingPlotOptions
   extends Omit<
     FastScatterWebgpuPlotOptions,
-    'columns' | 'dataDomain' | 'pointCapacity' | 'spec' | 'viewport'
-  > {
+    'clientView' | 'columns' | 'dataDomain' | 'pointCapacity' | 'spec' | 'viewport'
+  >, Pick<XyStreamOptions, 'clientView'> {
   readonly dataSource: FastScatterWebgpuStreamSource;
   readonly onStreamProgress?: (progress: FastScatterWebgpuLiveStreamProgress) => void;
   readonly signal?: AbortSignal;

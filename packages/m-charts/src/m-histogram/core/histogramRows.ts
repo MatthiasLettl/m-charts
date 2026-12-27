@@ -1,15 +1,20 @@
 import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
-import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, countMaskedRows, showsAllRows, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
+import type { RowPainting } from '../../plot-engine/core/rowKernels.js';
+import { mayHaveThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
-import { measureNumbers, type ColumnExtent, type NumberColumn } from './binCounts.js';
-import { BinRows, createCategoryGrid, type CountMeans, type ReadColor } from './binRows.js';
-import { encodeColors, reuseClasses, type EncodedColors, type RowColors } from './colorClasses.js';
+import {
+  countBinsLater, measureCounts, measureNumbers, measureNumbersLater, type BinCounts, type ColumnExtent, type NumberColumn,
+} from './binCounts.js';
+import { createNumberGrid } from './binGrid.js';
+import { BinRows, createCategoryGrid, createNumberBins, type CountMeans } from './binRows.js';
+import { encodeColors, isMany, reuseClasses, type EncodedColors, type ManyColors, type RowColors } from './colorClasses.js';
 import { SelectedRows } from './selectedRows.js';
 import { getCollectedMask } from './sourceIndices.js';
-import type { HistogramColumns, HistogramRange, HistogramValueColumn } from './types.js';
+import type { HistogramColumns, HistogramPlotSpec, HistogramRange, HistogramValueColumn } from './types.js';
 
 // Only projections of an immutable client view can share a sorted index
 // across column objects. A fresh raw object may wrap refilled buffers.
@@ -23,16 +28,43 @@ export function histogramIndexKey(columns: HistogramColumns): object {
   return projectionKeys.get(columns) ?? columns;
 }
 
-const colorsByColumns = new WeakMap<HistogramColumns, RowColors>();
+const colorsByColumns = new WeakMap<HistogramColumns, ManyColors | RowColors>();
 
 /** For columns whose array of colors is only written when something reads it. */
-export function registerHistogramColors(columns: HistogramColumns, colors: RowColors): void {
+export function registerHistogramColors(columns: HistogramColumns, colors: ManyColors | RowColors): void {
   colorsByColumns.set(columns, colors);
 }
 
 /** The array of colors, or what replaces it. Changes with the colors. */
 export function histogramColorKey(columns: HistogramColumns): object | undefined {
   return colorsByColumns.get(columns) ?? columns.color;
+}
+
+/** With so many rows, a look at all of them blocks the page for more than a frame. */
+const MIN_ROWS_TO_LOOK = 1 << 25;
+
+const firstLooks = new WeakMap<object, { readonly counted: BinCounts | null; readonly extent: ColumnExtent | null }>();
+
+/**
+ * Other threads look through the long columns of a chart before it starts, so
+ * that its first picture does not wait for them. An application can write to
+ * its columns later, so what they found has to be forgotten after the start.
+ */
+export async function lookThroughColumns(
+  { valuesByParameter }: Pick<HistogramColumns, 'valuesByParameter'>, { parameters, subplots }: Pick<HistogramPlotSpec, 'parameters' | 'subplots'>,
+): Promise<() => void> {
+  const shown = parameters.filter(({ key }) => subplots.some(({ parameterKey }) => parameterKey === key));
+  const long = shown.flatMap(({ domain, key }) => {
+    const values = valuesByParameter[key];
+    return isNumberColumn(values) && values.length >= MIN_ROWS_TO_LOOK && mayHaveThreads(values) ? [{ domain, values }] : [];
+  });
+  // Without a result, the chart looks for itself.
+  await Promise.allSettled(long.map(async ({ domain, values }) => {
+    const grid = createNumberGrid(values);
+    const counted = grid && await countBinsLater(values, grid, { colors: null, marks: null, mask: null });
+    firstLooks.set(values, { counted, extent: grid || domain ? null : await measureNumbersLater(values) });
+  }));
+  return () => { for (const { values } of long) firstLooks.delete(values); };
 }
 
 interface KnownExtent {
@@ -52,11 +84,20 @@ export class NumberRows {
   /** The last extent of the first `rowCount` rows. */
   private earlier: (KnownExtent & { readonly rowCount: number }) | null = null;
 
-  constructor(readonly values: NumberColumn, private readonly usesKernels: boolean) {}
+  /** Every bin of a column of small numbers follows from these. */
+  readonly byNumber: BinRows | null;
+
+  constructor(readonly values: NumberColumn, private readonly means: CountMeans) {
+    this.byNumber = createNumberBins(values, means);
+    const { counted, extent } = firstLooks.get(values) ?? {};
+    if (counted) this.byNumber?.setCounts(counted);
+    if (extent) this.extent = { domain: { max: Infinity, min: -Infinity }, result: extent };
+  }
 
   /** The same column with new rows at its end. */
   extend(values: NumberColumn): NumberRows {
-    const next = new NumberRows(values, this.usesKernels);
+    const next = new NumberRows(values, this.means);
+    if (this.byNumber !== null) next.byNumber?.extend(this.byNumber);
     next.earlier = this.extent ? { ...this.extent, rowCount: this.values.length } : this.earlier;
     if (values !== this.values) markAppended(values, this.values);
     return next;
@@ -68,24 +109,25 @@ export class NumberRows {
   }
 
   *measureInSteps(domain: HistogramRange): RowWork<ColumnExtent> {
-    const { earlier, extent } = this;
-    if (isExtentOf(extent, domain)) return extent.result;
-    const known = isExtentOf(earlier, domain) ? earlier : null;
-    let result = yield* measureNumbers(known ? this.values.subarray(known.rowCount) : this.values, domain.min, domain.max, this.usesKernels);
-    if (known !== null) {
-      const { invalidCount, max, min, outsideCount } = known.result;
-      result = {
-        invalidCount: invalidCount + result.invalidCount, max: Math.max(max, result.max), min: Math.min(min, result.min),
-        outsideCount: outsideCount + result.outsideCount,
-      };
-    }
-    this.extent = { domain, result };
-    return result;
+    if (!isExtentOf(this.extent, domain)) this.extent = { domain, result: yield* this.findExtent(domain) };
+    return this.extent.result;
   }
 
   /** Whether a look at a few rows is enough to know the extent. */
   isMeasured(domain: HistogramRange): boolean {
-    return isExtentOf(this.extent, domain) || isExtentOf(this.earlier, domain);
+    return !!this.byNumber?.counts || isExtentOf(this.extent, domain) || isExtentOf(this.earlier, domain);
+  }
+
+  private *findExtent(domain: HistogramRange): RowWork<ColumnExtent> {
+    const { byNumber, earlier, means: { usesKernels }, values } = this;
+    if (byNumber?.counts) return measureCounts(byNumber.counts, byNumber.grid, domain.min, domain.max);
+    if (!isExtentOf(earlier, domain)) return yield* measureNumbers(values, domain.min, domain.max, usesKernels);
+    const { invalidCount, max, min, outsideCount } = earlier.result;
+    const added = yield* measureNumbers(values.subarray(earlier.rowCount), domain.min, domain.max, usesKernels);
+    return {
+      invalidCount: invalidCount + added.invalidCount, max: Math.max(max, added.max), min: Math.min(min, added.min),
+      outsideCount: outsideCount + added.outsideCount,
+    };
   }
 
   /** All rows with a value in the range, by value. */
@@ -116,8 +158,8 @@ export type SelectedIds = Uint32Array | ReadonlySet<number> | readonly number[];
 
 interface KnownColors {
   readonly format: unknown;
-  readonly result: EncodedColors | ReadColor;
-  readonly source: unknown;
+  readonly result: EncodedColors | ManyColors;
+  readonly source: object;
 }
 
 interface KnownHover {
@@ -142,12 +184,13 @@ const rowsByIndexKey = new WeakMap<object, HistogramRows>();
 
 /** Everything about the rows of a dataset that stays the same for all views, masks and colors. */
 export class HistogramRows {
+  private activeMask: { readonly result: RowMask | null; readonly source: RowMask } | null = null;
   private readonly categories = new Map<string, CategoryColumnRows>();
   private classified: { readonly result: RowColors; readonly source: RowColors } | null = null;
   private colors: KnownColors | null = null;
   /** What was known about the first `rowCount` rows. */
   private earlier: {
-    readonly colors: KnownColors | null; readonly hovered: KnownHover | null; readonly rowCount: number; readonly selection: KnownSelection | null;
+    readonly classified: HistogramRows['classified']; readonly colors: KnownColors | null; readonly hovered: KnownHover | null; readonly rowCount: number; readonly selection: KnownSelection | null;
     readonly visibleSelection: VisibleSelection | null;
   } | null = null;
   private hovered: KnownHover | null = null;
@@ -167,8 +210,8 @@ export class HistogramRows {
   /** The same data with new rows at its end. Only costs what the new ones do. */
   extend(columns: HistogramColumns): HistogramRows {
     const next = new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.means);
-    const { colors, hovered, rowCount, selection, visibleSelection } = this;
-    next.earlier = { colors, hovered, rowCount, selection, visibleSelection };
+    const { classified, colors, hovered, rowCount, selection, visibleSelection } = this;
+    next.earlier = { classified, colors, hovered, rowCount, selection, visibleSelection };
     for (const [key, column] of Object.entries(columns.valuesByParameter)) markAppended(column!, this.valuesByParameter[key]!);
     for (const [key, { converted, missingCount, rows }] of this.numbers) {
       const column = columns.valuesByParameter[key]!;
@@ -200,7 +243,7 @@ export class HistogramRows {
       const { missingCount, values } = toNumbers(column);
       const converted = values === column ? undefined : new GrowingColumn(values as Float64Array, values.length, { isExpected: true });
       converted?.append(values as Float64Array);
-      numbers = { converted, missingCount, rows: new NumberRows(converted?.view() ?? values, this.means.usesKernels) };
+      numbers = { converted, missingCount, rows: new NumberRows(converted?.view() ?? values, this.means) };
       this.numbers.set(key, numbers);
     }
     return numbers;
@@ -229,10 +272,16 @@ export class HistogramRows {
     return rows;
   }
 
-  getColors(columns: HistogramColumns): ReadColor | RowColors | null {
+  getColors(columns: HistogramColumns): ManyColors | RowColors | null {
     const classified = colorsByColumns.get(columns);
     if (classified !== undefined) {
+      if (isMany(classified)) return classified;
       if (this.classified?.source !== classified) {
+        const before = this.earlier?.classified;
+        // The rows before are counted with classes that another palette has kept.
+        if (before?.result.classes && classified.classes && continues(classified.classes, before.source.classes)) {
+          markAppended(classified.classes, before.result.classes);
+        }
         this.classified = { result: reuseClasses(this.classified?.result ?? null, classified), source: classified };
       }
       return this.classified.result;
@@ -241,13 +290,26 @@ export class HistogramRows {
     if (color === undefined) return null;
     if (this.colors !== null && this.colors.source === color && this.colors.format === colorFormat) return this.colors.result;
     const earlier = this.earlier?.colors;
-    const known = earlier?.format === colorFormat ? earlier?.result : undefined;
+    const known = earlier && earlier.format === colorFormat && continues(color, earlier.source) ? earlier.result : undefined;
     // More rows never have fewer colors.
-    const encoded = typeof known === 'function' ? null
+    const encoded = known && isMany(known) ? null
       : encodeColors(this.rowCount, (start, target) => readPackedColors(color, colorFormat, start, target), known);
-    const result = encoded ?? ((row: number) => readPackedColorAtRow(color, colorFormat, row));
+    const result: EncodedColors | ManyColors = encoded ?? { painting: paintPackedColors(color, colorFormat, this.rowCount), read: (row: number) => readPackedColorAtRow(color, colorFormat, row) };
+    if (known && isMany(known)) markAppended(result, known);
     this.colors = { format: colorFormat, result, source: color };
     return result;
+  }
+
+  /** Null when all rows are visible. */
+  getActiveMask(columns: HistogramColumns): RowMask | null {
+    const { activeMask } = columns;
+    if (activeMask === undefined) return null;
+    // The masks of a view never change, and it has often counted their rows.
+    if (projectionKeys.has(columns)) return showsAllRows(activeMask, this.rowCount) ? null : activeMask;
+    if (this.activeMask?.source !== activeMask) {
+      this.activeMask = { result: countMaskedRows(activeMask, this.rowCount) === this.rowCount ? null : activeMask, source: activeMask };
+    }
+    return this.activeMask.result;
   }
 
   /** The visible rows of the selection, or null without a selection. */
@@ -311,12 +373,15 @@ export function getHistogramRows(columns: HistogramColumns): HistogramRows {
 export function createPreparedNumbers(rowIndices: Uint32Array, sortedValues: Float64Array): NumberColumnRows {
   const values = new Float64Array(rowIndices.reduce((count, row) => Math.max(count, row + 1), 0)).fill(Number.NaN);
   for (let index = 0; index < rowIndices.length; index += 1) values[rowIndices[index]!] = sortedValues[index]!;
-  return { missingCount: 0, rows: new NumberRows(values, true) };
+  return { missingCount: 0, rows: new NumberRows(values, { usesKernels: true }) };
 }
+
+const isNumberColumn = (column: HistogramValueColumn | undefined): column is Extract<HistogramValueColumn, NumberColumn> =>
+  ArrayBuffer.isView(column) && typeof column[0] !== 'bigint';
 
 /** Values that are no numbers become NaN. With `from`, the result starts with that row. */
 function toNumbers(column: HistogramValueColumn, from = 0): { missingCount: number; values: NumberColumn } {
-  if (ArrayBuffer.isView(column) && typeof column[0] !== 'bigint') return { missingCount: 0, values: column as NumberColumn };
+  if (isNumberColumn(column)) return { missingCount: 0, values: column };
   const values = new Float64Array(column.length - from);
   let missingCount = 0;
   for (let row = 0; row < values.length; row += 1) {
@@ -370,6 +435,16 @@ function equalMasks(left: RowMask, right: RowMask): boolean {
 }
 
 const DEFAULT_PACKED_COLOR = 0xffff_ffff;
+
+/** Null for arrays that a kernel cannot read. */
+function paintPackedColors(
+  color: NonNullable<HistogramColumns['color']>, format: HistogramColumns['colorFormat'], rowCount: number,
+): RowPainting | null {
+  const isPacked = color instanceof Uint32Array || format === 'rgba32';
+  if (isPacked) return color instanceof Uint32Array && color.length >= rowCount ? { base: color, paints: [] } : null;
+  if (color.byteOffset % 4 !== 0 || color.length < rowCount * 4) return null;
+  return { base: new Uint32Array(color.buffer, color.byteOffset, rowCount), isBaseRedFirst: true, paints: [] };
+}
 
 function readPackedColors(
   color: NonNullable<HistogramColumns['color']>, format: HistogramColumns['colorFormat'], start: number, target: Uint32Array,

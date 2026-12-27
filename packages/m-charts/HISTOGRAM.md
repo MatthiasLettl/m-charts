@@ -161,12 +161,14 @@ keep a tooltip open.
 
 ## What to expect with many rows
 
-- All rows count, always. A histogram never works with a sample.
-- WebAssembly counts if every parameter has a `domain` and a typed array, with categories
-  numbered from 0. Otherwise JavaScript does, which is slower and gives the same bars.
-  `plot.getDiagnostics().aggregationBackend` tells which one worked.
-- The first image counts all rows once. The chart then puts them in order in the background, and
-  later views, selections and filters need no pass over the rows.
+- All rows count, always. From about 4 million rows on, the first image shows bars estimated from a
+  sample, and the exact ones take their place a moment later. Whatever reads the counts, such as
+  `commands.getRenderSnapshot()`, gets the exact ones at once.
+- The numbers behind a bar, such as `sourceIndices` or the counts per color, are only worked out when
+  you read them. Reading `sourceIndices` of a selection with millions of rows writes a list of that length.
+- Counting is fastest with typed arrays, and in shared memory on
+  [all processor cores](https://m-charts.matthiaslettl.com/docs/guides/speed/#use-all-processor-cores). With WebGPU, the graphics card counts
+  as well. [Who counts](PLOTS.md#who-counts) has the details.
 
 ## Histograms and bars
 

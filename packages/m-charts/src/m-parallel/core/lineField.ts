@@ -1,4 +1,5 @@
 import type { ParallelAxisViewports, ParallelBuffers } from './buffers.js';
+import { LineSource, sameSteps } from './keptLineCounts.js';
 import { lineRowTotal, type LineCountRequest, type LineRows } from './lineCounting.js';
 import { LINE_COUNT_LIMIT } from './lineDrawing.js';
 import {
@@ -26,6 +27,8 @@ const MIN_STEPS = 2;
 const WAITING_BYTES = 2 ** 26;
 /** Tables are kept if counting again takes longer than this. */
 const QUICK_COUNT_MS = 4;
+/** Most bytes for tables of earlier views, or one byte for each row. */
+const EARLIER_BYTES = 2 ** 27;
 /** Counts that take longer than two frames get a first picture from a sample of this many rows for all pairs together. */
 const DRAFT_COUNT_MS = 32;
 const DRAFT_ROWS = 2 ** 22;
@@ -38,7 +41,7 @@ export const LINE_LAYERS = 3;
 export interface LineTable {
   readonly a: AxisSteps;
   readonly b: AxisSteps;
-  readonly version: number;
+  version: number;
 }
 
 export interface LineCountTask<T> {
@@ -140,6 +143,9 @@ export class ParallelLineField<T extends LineTable, I> {
   private task: Task<T, I> | null = null;
   private width = 0;
   private readonly counted = new Set<string>();
+  /** Exact tables that no picture needs right now, the latest at the end. Going back to them takes no look at the rows. */
+  private readonly earlier: T[] = [];
+  private readonly sources = new WeakMap<T, LineSource>();
   /** Time for counting or drawing the rows since the last change. */
   countMs = 0;
 
@@ -219,15 +225,17 @@ export class ParallelLineField<T extends LineTable, I> {
       this.countMs += performance.now() - started;
       if (table === null) break;
       this.task = null;
-      const { kind, slot } = task;
+      const { axes, kind, layer, slot } = task;
       const old = slot[kind];
       slot[kind] = table;
-      if (old !== null) this.backend.releaseTable(old);
+      table.version = layer.version;
+      if (kind === 'rest') this.sources.set(table, new LineSource(layer, axes, tableBytes(table, layer), this.backend.countMs(layer) >= QUICK_COUNT_MS));
+      if (old !== null) this.releaseTable(old);
       if (kind !== 'draft') {
         this.releaseDraft(slot);
         this.counted.add(task.axes.join('\n'));
       }
-      bytes += tableBytes(table, task.layer);
+      bytes += tableBytes(table, layer);
       finished = true;
     }
     return finished;
@@ -326,6 +334,7 @@ export class ParallelLineField<T extends LineTable, I> {
   dispose(): void {
     this.cancelTask();
     for (const [key, slot] of this.slots) this.releaseSlot(key, slot);
+    for (const table of this.earlier.splice(0)) this.backend.releaseTable(table);
   }
 
   /** An order can have the same two axes next to each other more than once. */
@@ -445,9 +454,10 @@ export class ParallelLineField<T extends LineTable, I> {
         if (needed === null) continue;
         const request = { a: needed.a, axisA: a.name, axisB: b.name, b: needed.b, layer, motion: needed.motion };
         const create = (kind: Task<T, I>['kind'], share?: number): Task<T, I> => ({
-          a: a.range, axes: [a.name, b.name], b: b.range, grid: this.grid, isShort: layer.series !== undefined || this.countsSoon(request),
-          kind, layer, slot, task: this.backend.count({ ...request, share }),
+          a: a.range, axes: [a.name, b.name], b: b.range, grid: this.grid, isShort: layer.grows === true || this.countsSoon(request),
+          kind, layer, slot, task: (kind === 'rest' ? this.takeEarlier(request) : null) ?? this.backend.count({ ...request, share }),
         });
+        if (!needed.motion && this.findEarlier(request) >= 0) return create('rest');
         // All pairs get their first picture before the first exact one.
         const share = this.draftShare(slot, request, pair);
         if (share !== null) return create('draft', share);
@@ -455,6 +465,17 @@ export class ParallelLineField<T extends LineTable, I> {
       }
     }
     return createExact?.() ?? null;
+  }
+
+  private findEarlier({ a, axisA, axisB, b, layer }: LineCountRequest): number {
+    return this.earlier.findIndex((table) => sameSteps(table.a, a) && sameSteps(table.b, b) && this.sources.get(table)!.matches(layer, [axisA, axisB]));
+  }
+
+  private takeEarlier(request: LineCountRequest): LineCountTask<T> | null {
+    const at = this.findEarlier(request);
+    if (at < 0) return null;
+    const [table] = this.earlier.splice(at, 1) as [T];
+    return { cancel: () => this.releaseTable(table), run: () => table, started: true };
   }
 
   private isUseful({ a, axes, b, grid, isShort, kind, layer, task }: Task<T, I>): boolean {
@@ -475,18 +496,33 @@ export class ParallelLineField<T extends LineTable, I> {
     return rest !== null && tableBytes(rest, layer) <= layer.count * (layer.styled ? 6 : 4) && this.backend.countMs(layer) >= QUICK_COUNT_MS;
   }
 
+  /** Exact tables that take long to count stay for later, as long as there is room. */
+  private releaseTable(table: T): void {
+    const source = this.sources.get(table);
+    if (source === undefined || !source.isSlow) {
+      this.backend.releaseTable(table);
+      return;
+    }
+    this.earlier.push(table);
+    let left = Math.min(EARLIER_BYTES, source.recordCount);
+    for (let at = this.earlier.length - 1; at >= 0; at--) {
+      left -= this.sources.get(this.earlier[at]!)!.bytes;
+      if (left < 0) this.backend.releaseTable(this.earlier.splice(at, 1)[0]!);
+    }
+  }
+
   /** Frees the motion table, and the exact one too if `all`. */
   private releaseTables(slot: Slot<T, I>, all = true): void {
     this.releaseDraft(slot);
-    if (slot.motion !== null) this.backend.releaseTable(slot.motion);
+    if (slot.motion !== null) this.releaseTable(slot.motion);
     slot.motion = null;
     if (!all) return;
-    if (slot.rest !== null) this.backend.releaseTable(slot.rest);
+    if (slot.rest !== null) this.releaseTable(slot.rest);
     slot.rest = null;
   }
 
   private releaseDraft(slot: Slot<T, I>): void {
-    if (slot.draft !== null) this.backend.releaseTable(slot.draft);
+    if (slot.draft !== null) this.releaseTable(slot.draft);
     slot.draft = null;
   }
 

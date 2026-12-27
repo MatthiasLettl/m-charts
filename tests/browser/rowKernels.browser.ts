@@ -1,7 +1,50 @@
+import { decodeClientField } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
+import { createTextColumns, findTexts, type TextPredicate } from '../../packages/m-charts/src/client-data-view/core/textColumn.ts';
+import { createClientDataView, type ClientDataField, type ClientDataTransformation } from '../../packages/m-charts/src/client-data-view/index.ts';
+import { createColumnSource } from '../../packages/m-charts/src/m-table/core/columns.ts';
+import { filterOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
+import { getOrderedNumbers, sortRows } from '../../packages/m-charts/src/m-table/core/sort.ts';
+import type { TableColumnKind } from '../../packages/m-charts/src/m-table/core/types.ts';
+import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
 import {
-  createLineCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting,
+  createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting,
   type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+import { createRowGrouper } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
+import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
+import { sortColumn, type SortNumbers } from '../../packages/m-charts/src/plot-engine/core/sortThreads.ts';
+
+/** Other threads look through long columns before the chart starts, and see later changes of them. */
+export async function startLongHistogram(renderer: 'webgl2' | 'webgpu') {
+  const rowCount = 2 ** 25 + 5;
+  const columns = { bytes: new Uint8Array(new SharedArrayBuffer(rowCount)), floats: new Float32Array(new SharedArrayBuffer(rowCount * 4)) };
+  for (let row = 0; row < rowCount; row += 1) columns.bytes[row] = Math.imul(row, 0x9e3779b1) >>> 26;
+  columns.floats.set(columns.bytes);
+  const parameters = Object.keys(columns).map((key) => ({ key, kind: 'numeric' as const, label: key }));
+  const host = document.createElement('div');
+  host.style.cssText = 'width:900px;height:600px';
+  document.body.append(host);
+  const options = (first: number) => {
+    columns.bytes[0] = first;
+    columns.floats[0] = first;
+    return {
+      columns: { ids: { length: rowCount } as readonly string[], valuesByParameter: { ...columns } }, renderer,
+      spec: { mode: 'histogram' as const, parameters, subplots: parameters.map(({ key, label }) => ({ id: key, label, parameterKey: key })) },
+    };
+  };
+  const results = [];
+  for (const first of [0, 255]) {
+    const plot = await createHistogramPlot(host, options(first));
+    const { aggregation } = plot.commands.getStateSnapshot();
+    results.push({
+      counts: aggregation.subplots.map(({ bins }) => bins.reduce((sum, { totalCount }) => sum + totalCount, 0)),
+      maxima: aggregation.subplots.map(({ domain }) => domain?.max),
+    });
+    plot.dispose();
+  }
+  host.remove();
+  return { results, rowCount };
+}
 
 /**
  * Runs kernels over the same rows in shared and in ordinary memory. Only the
@@ -111,6 +154,39 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     oneThreadMs: time(() => oneRowCounter.count(0, rowCount)), threadsMs: time(() => allRowCounter.count(0, rowCount)),
   };
 
+  // The page does not wait for these.
+  const { codes } = shared;
+  const [later, measured, tallied] = await Promise.all([
+    createNumberCounter({ counted: codes, rows: { mask, op: 'mask' } })!.countLater(0, rowCount),
+    createRowRunner(kernels.combined!(shared))!.runLater(0, rowCount), allRowCounter.countLater(0, rowCount),
+  ]);
+  const byNumber = (values: Uint8Array) => createNumberCounter({ counted: values, rows: { mask, op: 'mask' } })!;
+  result.later = {
+    isSame: later !== null && tallied !== null && isSame(later, byNumber(plain.codes).count(0, rowCount)) && toText(tallied) === toText(oneRowCounter.count(0, rowCount)) &&
+      JSON.stringify(measured) === JSON.stringify(createRowRunner(kernels.combined!(plain))!.run(0, rowCount)),
+    oneThreadMs: time(() => byNumber(plain.codes).count(0, rowCount)), threadsMs: time(() => byNumber(codes).count(0, rowCount)),
+  };
+  result.later.isSame &&= await byNumber(plain.codes).countLater(0, rowCount) === null;
+
+  // Thousands of colors in each cell. More rows can follow, also after a count on this thread.
+  const group = ({ colors, x }: typeof plain) => {
+    const starts = Float64Array.from({ length: 9 }, (_, cell) => cell * 2 ** 21);
+    return createRowGrouper({ cells: { starts, values: x }, colors: { base: colors, paints: [] }, rows: { mask, op: 'mask' } }, [[1], [2, 3], [4], [5], [6], [7], [8]])!;
+  };
+  const half = KERNEL_ROWS * 40;
+  const oneGrouper = group(plain);
+  const startedAt = performance.now();
+  const grouped = runNow(oneGrouper.group([[0, rowCount]])).lists;
+  const oneThreadMs = performance.now() - startedAt;
+  const threaded = (await group(shared).groupLater(0, rowCount))!.lists;
+  const threadsMs = performance.now() - startedAt - oneThreadMs;
+  const followed = (await group(shared).groupLater(half, rowCount, runNow(oneGrouper.group([[0, half]])).parts))!.lists;
+  result.groups = {
+    isSame: grouped.length === 7 && grouped.every((list, index) => list.length > 6 * 10_000 &&
+      [threaded, followed].every((lists) => lists[index]!.length === list.length && isSame(list, lists[index]!))),
+    oneThreadMs, threadsMs,
+  };
+
   const calculate = ({ x, y }: typeof plain): RowWriting => ({
     number: { numbers: [{ op: 'column', values: x }, { op: 'column', values: y }], op: 'divide' }, rows: { mask, op: 'mask' },
   });
@@ -126,5 +202,247 @@ export async function compareThreads(rowCount: number, rounds = 5) {
       oneCodes.every((code, row) => code === allCodes[row] && code === plain.codes[row]),
     ...times,
   };
+  return result;
+}
+
+/** Sorts the same numbers on all cores and with the sort of the browser. */
+export async function compareSorts(rowCount: number) {
+  const random = (row: number, seed: number) => Math.imul(row + 1, seed) >>> 0;
+  const share = <T extends SortNumbers>(Type: new (buffer: SharedArrayBuffer) => T, length: number, value: (row: number) => bigint | number) => {
+    const values = new Type(new SharedArrayBuffer(length * (Type as unknown as { BYTES_PER_ELEMENT: number }).BYTES_PER_ELEMENT));
+    for (let row = 0; row < length; row += 1) values[row] = value(row) as number;
+    return values;
+  };
+  const numbers = (row: number) => random(row, 0x9e3779b1) / 7 - 3e8;
+  const columns: Record<string, SortNumbers> = {
+    // Nearly all of them share a key with others.
+    close: share(Float64Array, rowCount, (row) => row % 1000 === 0 ? 1e300 : 1 + random(row, 0x85ebca6b) / 2 ** 50),
+    codes: share(Uint8Array, rowCount, (row) => random(row, 0x27d4eb2f) >>> 27),
+    equal: share(Float32Array, rowCount, () => 2.5),
+    falling: share(Int32Array, rowCount, (row) => rowCount - row),
+    float: share(Float32Array, rowCount, numbers),
+    infinite: share(Float64Array, rowCount, (row) => row % 11 === 0 ? NaN : row % 13 === 0 ? Infinity : row % 17 === 0 ? -Infinity : numbers(row)),
+    integers: share(Int32Array, rowCount, (row) => random(row, 0x9e3779b1)),
+    // Doubles cannot tell many of these apart.
+    long: share(BigInt64Array, rowCount, (row) => (row % 3 === 0 ? -9_223_372_036_854_775_808n : 9_223_372_036_000_000_000n) + BigInt(random(row, 0x9e3779b1) % 4000)),
+    numbers: share(Float64Array, rowCount, numbers),
+    small: share(Float64Array, rowCount, (row) => row % 2 === 0 ? 0 : numbers(row) * 1e-320),
+    sorted: share(Float64Array, rowCount, (row) => row > rowCount - 9 ? NaN : row),
+    times: share(BigInt64Array, rowCount, (row) => 1_766_000_000_000_000_000n + BigInt(random(row, 0x85ebca6b)) * 1_000_003n),
+    unsigned: share(BigUint64Array, rowCount, (row) => BigInt(random(row, 0x27d4eb2f)) * BigInt(random(row, 0x9e3779b1))),
+    whole: share(Uint32Array, rowCount, (row) => random(row, 0x85ebca6b) % 90_000),
+    wide: share(Float64Array, rowCount, (row) => (random(row, 0x9e3779b1) / 2 ** 31 - 1) * 1.7e308),
+  };
+  createRowRunner({ max: 9e6, min: 1e5, op: 'range', values: columns.numbers as Float64Array })!.run(0, rowCount);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const some = share(Uint32Array, rowCount - 1000, (index) => index + (index % 2 === 0 ? 1 : -1) + 7) as Uint32Array;
+  const result: Record<string, { isSame: boolean; ms: number }> = {};
+  for (const [name, values] of Object.entries(columns)) for (const isDescending of [false, true]) for (const rows of [null, some]) {
+    const compare = (left: number, right: number) => {
+      const [a, b] = [values[left]!, values[right]!];
+      return a === b ? 0 : Number.isNaN(a) ? Number.isNaN(b) ? 0 : 1 : Number.isNaN(b) ? -1 : a < b === isDescending ? 1 : -1;
+    };
+    const startedAt = performance.now();
+    const sorted = runNow(sortColumn(values, { isDescending, rows }));
+    const ms = Number((performance.now() - startedAt).toFixed(1));
+    const own = rows ?? Uint32Array.from({ length: rowCount }, (_, row) => row);
+    // Rows in order, those with equal numbers in their own one, and each row once.
+    const place = new Uint32Array(rowCount).fill(0xffff_ffff);
+    own.forEach((row, index) => { place[row] = index; });
+    const order = sorted ?? own;
+    let isSame = sorted !== undefined && order.length === own.length;
+    for (let index = 0; index < order.length && isSame; index += 1) {
+      if (place[order[index]!] === 0xffff_ffff) isSame = false;
+      if (index > 0) {
+        const difference = compare(order[index - 1]!, order[index]!);
+        if (difference > 0 || difference === 0 && place[order[index - 1]!]! >= place[order[index]!]!) isSame = false;
+      }
+    }
+    result[`${name}${isDescending ? ' descending' : ''}${rows ? ' some' : ''}`] = { isSame, ms };
+  }
+  return result;
+}
+
+/** Sorts the columns of a table on all cores and on one. */
+export async function compareTableSorts(rowCount: number) {
+  const random = (row: number, seed: number) => Math.imul(row + 1, seed) >>> 0;
+  const create = (Memory: typeof ArrayBuffer) => {
+    const [codes, longCodes] = [new Uint8Array(new Memory(rowCount)), new Uint16Array(new Memory(rowCount * 2))];
+    const [flags, times] = [new Uint8Array(new Memory(rowCount)), new BigInt64Array(new Memory(rowCount * 8))];
+    const [numbers, unsigned] = [new Float64Array(new Memory(rowCount * 8)), new BigUint64Array(new Memory(rowCount * 8))];
+    for (let row = 0; row < rowCount; row += 1) {
+      codes[row] = random(row, 0x9e3779b1) >>> 28;
+      longCodes[row] = random(row, 0x85ebca6b) >>> 16;
+      flags[row] = random(row, 0x27d4eb2f) >>> 30;
+      times[row] = BigInt(random(row, 0x9e3779b1) - 2 ** 31) * 3_000_000_019n;
+      numbers[row] = row % 19 === 0 ? NaN : random(row, 0x85ebca6b) / 3;
+      unsigned[row] = BigInt(random(row, 0x27d4eb2f)) * BigInt(random(row, 0x9e3779b1));
+    }
+    const categories = Array.from({ length: 13 }, (_, code) => ({ encoded: code, label: `Item ${code * 7 % 11}`, value: `Item ${code * 7 % 11}` }));
+    const zone = { categories, columnKey: 'codes', domain: { max: 1, min: 0 }, kind: 'categorical', parameterName: 'codes', title: 'Codes' } as const;
+    const source = (values: ArrayLike<bigint | number>, kind: TableColumnKind, axis?: Parameters<typeof createColumnSource>[2]) => createColumnSource(values, rowCount, axis, kind);
+    return {
+      codes: source(codes, 'categorical', zone), flags: source(flags, 'boolean'), longCodes: source(longCodes, 'categorical'),
+      numbers: source(numbers, 'numeric'), times: source(times, 'datetime-ns'), unsigned: source(unsigned, 'numeric'),
+    };
+  };
+  const [plain, shared] = [create(ArrayBuffer), create(SharedArrayBuffer as unknown as typeof ArrayBuffer)];
+  createRowRunner({ max: 9e6, min: 1e5, op: 'range', values: shared.numbers.values as Float64Array })!.run(0, rowCount);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, (_, word) => Math.imul(word + 1, 0x9e3779b1));
+  if (rowCount % 32 > 0) mask[mask.length - 1]! &= 2 ** (rowCount % 32) - 1;
+  const result: Record<string, { isSame: boolean; oneThreadMs: number; threadsMs: number }> = {};
+  type Name = keyof typeof plain;
+  for (const names of [...Object.keys(plain).map((name) => [name]), ['codes', 'numbers'], ['flags', 'times', 'longCodes']] as Name[][]) for (const isDescending of [false, true]) {
+    const sort = (sources: typeof plain) => {
+      const startedAt = performance.now();
+      const rows = runNow(sortRows(names.map((name, index) => ({ isDescending: isDescending !== (index === 1), source: sources[name] })), rowCount))!;
+      return { ms: Math.round(performance.now() - startedAt), rows };
+    };
+    const [one, all] = [sort(plain), sort(shared)];
+    const [oneKept, allKept] = [one, all].map(({ rows }) => {
+      const { count, read } = runNow(filterOrder(rows, mask, rowCount));
+      return read(0, count);
+    }) as [Uint32Array, Uint32Array];
+    const isSame = (left: Uint32Array, right: Uint32Array) => left.length === right.length && left.every((row, index) => row === right[index]);
+    result[`${names.join()}${isDescending ? ' descending' : ''}`] = {
+      isSame: all.rows.buffer instanceof SharedArrayBuffer && isSame(one.rows, all.rows) && isSame(oneKept, allKept), oneThreadMs: one.ms, threadsMs: all.ms,
+    };
+  }
+  return result;
+}
+
+/** Calculates differences between sorted and grouped rows on all cores and on one. */
+export async function compareDifferences(rowCount: number) {
+  const random = (row: number, seed: number) => Math.imul(row + 1, seed) >>> 0;
+  const names = ['a', 'b', null, 'd', 'c'];
+  const create = (Memory: typeof ArrayBuffer): Record<string, ClientDataField> => {
+    const fill = <T extends SortNumbers>(Type: new (buffer: ArrayBuffer) => T, value: (row: number) => bigint | number) => {
+      const values = new Type(new Memory(rowCount * (Type as unknown as { BYTES_PER_ELEMENT: number }).BYTES_PER_ELEMENT));
+      for (let row = 0; row < rowCount; row += 1) values[row] = value(row) as number;
+      return values;
+    };
+    const price = (row: number) => random(row, 0x9e3779b1) / 2 ** 20 - 900;
+    return {
+      below: { kind: 'numeric', values: fill(Float32Array, (row) => row % 91 === 0 ? -Infinity : price(row)) },
+      category: { kind: 'categorical', values: Array.from({ length: rowCount }, (_, row) => names[random(row, 0x27d4eb2f) % 5]!) },
+      customer: { kind: 'numeric', values: fill(Uint32Array, (row) => random(row, 0x85ebca6b) % 70_000) },
+      encoded: decodeClientField(fill(Float64Array, (row) => row % 1000 === 0 ? NaN : random(row, 0x9e3779b1) >>> 4), { datetimeOriginNs: '1766000000123456789', encodedScaleMs: 1, kind: 'datetime-ns' }),
+      epoch: { kind: 'datetime-ns', values: fill(BigInt64Array, (row) => 1_766_000_000_000_000_000n + BigInt(random(row, 0x85ebca6b)) * 7n) },
+      price: { kind: 'numeric', values: fill(Float32Array, (row) => row % 89 === 0 ? NaN : row % 97 === 0 ? Infinity : price(row)) },
+      scaled: decodeClientField(fill(Float32Array, (row) => random(row, 0x27d4eb2f) >>> 12), { encodedOffset: 5, encodedScale: -0.5, kind: 'numeric' }),
+      sorted: { kind: 'numeric', values: fill(Float64Array, (row) => row >>> 2) },
+    };
+  };
+  const calculate = (fields: Record<string, ClientDataField>, transformation: Partial<Extract<ClientDataTransformation, { op: 'difference' }>>) => {
+    const startedAt = performance.now();
+    const view = createClientDataView({ dataset: { fields, rowCount }, state: {
+      filters: [{ id: 'filter', predicate: { field: 'customer', op: 'gt', value: 9000 } }],
+      transformations: [{ direction: 'backward', id: 'change', input: 'price', op: 'difference', output: 'change', ...transformation }],
+    } });
+    const { values } = view.evaluate().fields.change!;
+    return { ms: Math.round(performance.now() - startedAt), values: Float64Array.from(values as ArrayLike<number>) };
+  };
+  const [plain, shared] = [create(ArrayBuffer), create(SharedArrayBuffer as unknown as typeof ArrayBuffer)];
+  createRowRunner({ max: 9e6, min: 1e5, op: 'range', values: shared.price!.values as Float32Array })!.run(0, rowCount);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const result: Record<string, { isSame: boolean; oneThreadMs: number; threadsMs: number }> = {};
+  for (const transformation of [
+    { orderBy: 'below' }, { orderBy: 'category' }, { orderBy: 'encoded' }, { input: 'epoch', orderBy: 'epoch' }, { orderBy: 'price' }, { orderBy: 'scaled' }, { orderBy: 'sorted' },
+    { partitionBy: ['category'] }, { partitionBy: ['customer'] }, { input: 'epoch', partitionBy: ['price'] }, { partitionBy: ['sorted', 'category'] },
+    { orderBy: 'epoch', partitionBy: ['customer', 'category'] }, { direction: 'forward', orderBy: 'price', partitionBy: ['category'] },
+  ] as const) {
+    // Without this answer the library neither shares memory nor starts workers.
+    Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: false });
+    const one = calculate(plain, transformation as object);
+    delete (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated;
+    Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: true });
+    const all = calculate(shared, transformation as object);
+    result[JSON.stringify(transformation)] = {
+      isSame: one.values.some((value) => value >= 0) && one.values.every((value, row) => Object.is(value, all.values[row])), oneThreadMs: one.ms, threadsMs: all.ms,
+    };
+  }
+  return result;
+}
+
+/** Sorts a column with many different texts on all cores, and checks it with the collator of the browser. */
+export async function checkTextSorts(rowCount: number) {
+  const random = (row: number, seed: number) => Math.imul(row + 1, seed) >>> 0;
+  const words = ['north', 'South', 'river', 'Straße', 'öl', 'Zürich', 'item 7', 'item 12', 'Item', 'Ødegård', '文字', ''];
+  const create = (count: number, unknown: string) => Array.from({ length: rowCount }, (_, row) => {
+    const number = random(row, 0x9e3779b1) % count;
+    const word = (shift: number) => words[(random(number, 0x85ebca6b) >>> shift) % words.length]!;
+    return row % 97 === 0 ? null : row % 501 === 0 ? `${word(0)} ${unknown}` : `${word(0)} ${word(8)} ${random(number, 0x27d4eb2f) >>> 12}${word(16)}`;
+  });
+  const started = createRowRunner({ max: 9e6, min: 1e5, op: 'range', values: new Float64Array(new SharedArrayBuffer(rowCount * 8)) })!;
+  started.run(0, rowCount);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const result: Record<string, { hasRanks: boolean; isSorted: boolean; ms: number }> = {};
+  for (const [name, texts] of Object.entries({ different: create(2 ** 32, '😀'), few: create(10_000, 'x'), repeated: create(rowCount / 4, '👍 1') })) {
+    for (const isDescending of [false, true]) {
+      const { compare } = new Intl.Collator('de', { numeric: true });
+      const source = createColumnSource(texts, rowCount, undefined, 'categorical');
+      const startedAt = performance.now();
+      const rows = runNow(sortRows([{ isDescending, source }], rowCount, 'de'))!;
+      const ms = Math.round(performance.now() - startedAt);
+      const seen = new Uint8Array(rowCount);
+      let isSorted = rows.length === rowCount;
+      for (let index = 0; index < rowCount; index += 1) {
+        const row = rows[index]!;
+        seen[row] = 1;
+        if (index === 0) continue;
+        const [before, text] = [texts[rows[index - 1]!]!, texts[row]!];
+        const order = before === null || text === null ? Number(before === null) - Number(text === null) : compare(before, text) * (isDescending ? -1 : 1);
+        if (order > 0 || (order === 0 && rows[index - 1]! > row)) isSorted = false;
+      }
+      result[`${name}${isDescending ? ' descending' : ''}`] = { hasRanks: getOrderedNumbers(source, 'de') !== null, isSorted: isSorted && !seen.includes(0), ms };
+    }
+  }
+  return result;
+}
+
+/** Searches a column with many different texts on all cores, and row by row. */
+export async function compareTextFilters(rowCount: number) {
+  const random = (row: number, seed: number) => Math.imul(row + 1, seed) >>> 0;
+  const words = ['north', 'South', 'river', 'Straße', 'öl', 'ZÜRICH', '😀', 'İ', '', 'a\0b'];
+  const create = (count: number) => Array.from({ length: rowCount }, (_, row) => {
+    const word = (shift: number) => words[(random(row, 0x85ebca6b) >>> shift) % count]!;
+    return row % 97 === 0 ? null : `${word(0)} ${word(8)} ${random(row, 0x9e3779b1).toString(36)}${word(16)}`;
+  });
+  const result: Record<string, { count: number; fastMs: number; hasTexts: boolean; isSame: boolean; slowMs: number }> = {};
+  for (const [name, texts] of Object.entries({ ascii: create(3), mixed: create(words.length) })) {
+    const columns = createTextColumns();
+    findTexts(columns, texts, { op: 'eq', value: '' });
+    findTexts(columns, texts, { caseSensitive: false, op: 'contains', value: '' });
+    for (let round = 0; round < 200 && [columns.own, columns.lowered].some((known) => known.get(texts) === 'pending'); round += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    // The second look asks for texts in lower case.
+    findTexts(columns, texts, { caseSensitive: false, op: 'contains', value: '' });
+    for (let round = 0; round < 200 && columns.lowered.get(texts) === 'pending'; round += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    const lowered = texts.map((text) => text?.toLowerCase());
+    const needles = ['', 'r', 'river', 'North', 'north riv', 'öl', 'zürich', 'ß', '😀', '\ud83d', '\ufffd', 'i̇', 'a\0b', texts[1]!, texts[5]!.slice(-4), texts[7]!.slice(0, 9), 'h s', 'zz9'];
+    const predicates: TextPredicate[] = needles.flatMap((value) => [
+      ...(['contains', 'startsWith', 'endsWith'] as const).flatMap((op) => [{ op, value }, { caseSensitive: false, op, value }] as const), { op: 'eq', value } as const, { op: 'ne', value } as const,
+    ]);
+    for (const predicate of predicates) {
+      const { caseSensitive, op, value } = predicate;
+      const startedAt = performance.now();
+      const mask = findTexts(columns, texts, predicate);
+      const fastMs = performance.now() - startedAt;
+      const needle = caseSensitive === false ? value.toLowerCase() : value;
+      const expected = new Uint32Array(Math.ceil(rowCount / 32));
+      let count = 0;
+      for (let row = 0; row < rowCount; row += 1) {
+        const text = caseSensitive === false ? lowered[row] : texts[row];
+        if (text == null) continue;
+        const passes = op === 'eq' ? text === needle : op === 'ne' ? text !== needle : op === 'contains' ? text.includes(needle) : op === 'startsWith' ? text.startsWith(needle) : text.endsWith(needle);
+        if (!passes) continue;
+        count += 1;
+        expected[row >>> 5]! |= 1 << (row & 31);
+      }
+      result[`${name} ${op} ${JSON.stringify(value)}${caseSensitive === false ? ' any case' : ''}`] = {
+        count, fastMs, hasTexts: mask !== null, isSame: mask === null || mask.every((word, index) => word === expected[index]), slowMs: performance.now() - startedAt - fastMs,
+      };
+    }
+  }
   return result;
 }

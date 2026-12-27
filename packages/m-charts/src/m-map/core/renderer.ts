@@ -12,8 +12,10 @@ import type { MapColumns, MapLooks, MapMetricsEvent, MapPlotSpec } from './types
 
 /** A gesture ends when the view stays the same for this long. */
 const GESTURE_END_MS = 160;
-/** A steady stream still shows new rows this often. */
+/** New rows show this often when there are too many of them, or when a frame takes long. */
 const STREAM_PREVIEW_MS = 150;
+/** Between two frames of a stream there is this many times as much time for other work as the last one took. */
+const STREAM_REST = 2;
 /** With so many new rows between two frames of a stream, an image of all of them would come too late. */
 const RUSH_ROWS = 262_144;
 /** Sorting rows waits so long after each part of its work while something else is more urgent. */
@@ -55,6 +57,8 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   protected isDisposed = false;
   private animationFrame = 0;
   private gestureTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Rows of a stream that no frame shows. */
+  private hasNewRows = false;
   /** Whether images of all points are still on their way. */
   private hasSamples = false;
   private hasSize = false;
@@ -68,8 +72,10 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   /** Whether a stream adds rows faster than images can follow. */
   private isRushing = false;
   private readonly moving = new MovingImages(this, () => this.prepareLater());
-  /** Rows of a stream since its last frame. */
+  /** Rows of a stream since its timer started. */
   private newRows = 0;
+  /** From when on new rows can show at once. */
+  private nextPreviewAt = 0;
   private onMetrics: MapRendererOptions['onMetrics'];
   private onRender: MapRendererOptions['onRender'];
   private streamTimer: ReturnType<typeof setTimeout> | undefined;
@@ -175,8 +181,10 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     }
     this.moving.reset();
     this.scene.append(columns);
+    this.hasNewRows = true;
     this.newRows += columns.x.length - startPoint;
     if (this.newRows >= RUSH_ROWS) this.isRushing = true;
+    if (!this.isRushing && performance.now() >= this.nextPreviewAt) this.scheduleDraw();
     this.previewStream();
   }
 
@@ -192,11 +200,13 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   private previewStream(): void {
     this.streamTimer ??= setTimeout(() => {
       this.streamTimer = undefined;
+      const wasRushing = this.isRushing;
       this.isRushing = this.newRows >= RUSH_ROWS;
       this.newRows = 0;
       // A stream that pauses gets its image without another batch.
       if (this.isRushing) this.previewStream();
-      this.scheduleDraw();
+      if (this.hasNewRows || wasRushing) this.scheduleDraw();
+      else this.prepareLater();
     }, STREAM_PREVIEW_MS);
   }
 
@@ -286,7 +296,9 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
       phase: 'render',
       pointCount: this.scene.rowCount,
     });
+    this.hasNewRows = false;
     this.hasSamples = hasSamples;
+    this.nextPreviewAt = performance.now() + (performance.now() - startedAt) * STREAM_REST;
     if (moved === null) this.moving.measure(isPreview);
     if (isPreview || this.streamTimer !== undefined) clearTimeout(this.idleTimer);
     else this.prepareLater();

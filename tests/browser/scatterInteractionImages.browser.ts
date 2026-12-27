@@ -314,6 +314,79 @@ export async function pauseStream(renderer: 'webgl2' | 'webgpu', rows: number) {
   }
 }
 
+/**
+ * Small batches behind many rows, whose colors show which ones are on top. Compares the open stream with a
+ * plot of the same rows, and counts the rows that the pictures after the second batch draw.
+ */
+export async function growStream(renderer: 'webgl2' | 'webgpu', { batch = 10_000, hasOneColor = false, isZoomed = false, rows, selected = 0 }: {
+  batch?: number; hasOneColor?: boolean; isZoomed?: boolean; rows: number; selected?: number;
+}) {
+  const { ids, x, y, ...styles } = createColumns(rows, 0);
+  // Half of what is below shows through, so that a row that is drawn twice differs.
+  const color = styles.color.map((value) => (value & 0xffffff | 0x80000000) >>> 0);
+  const look = hasOneColor ? {} : { ...styles, color };
+  const first = rows - batch * 5;
+  let finish = () => {};
+  const isFinished = new Promise<void>((done) => { finish = done; });
+  let drawnRows = 0;
+  const restore: (() => void)[] = [];
+  const watch = (prototype: object | undefined, name: string, read: (parameters: number[]) => number) => {
+    if (prototype === undefined) return;
+    const target = prototype as Record<string, (...parameters: number[]) => unknown>;
+    const draw = target[name]!;
+    target[name] = function (...parameters) {
+      const count = read(parameters);
+      if (count > 4) drawnRows += count;
+      return draw.apply(this, parameters);
+    };
+    restore.push(() => { target[name] = draw; });
+  };
+  watch(WebGL2RenderingContext.prototype, 'drawArrays', (parameters) => parameters[2]!);
+  watch(WebGL2RenderingContext.prototype, 'drawArraysInstanced', (parameters) => parameters[3]!);
+  watch(globalThis.GPURenderPassEncoder?.prototype, 'draw', (parameters) => parameters[1] ?? 1);
+  const spec = { plots: [{ id: 'a', label: 'A', yKey: 'a' }, { id: 'b', label: 'B', yKey: 'b' }], xLabel: 'X' };
+  const viewport = { x: range(0, 1.3), yByPlot: { a: range(0, 1), b: range(0, 1.3) } };
+  const view = isZoomed ? { x: range(0.2), yByPlot: { a: range(0.1), b: range(0.3) } } : viewport;
+  const selectedSourceIndices = Uint32Array.from({ length: selected }, (_, index) => index * Math.floor(rows / selected));
+  async function* batches() {
+    for (let start = 0; start < rows;) {
+      const end = start === 0 ? first : start + batch;
+      const part = <T extends { slice(start: number, end: number): T }>(values: T) => values.slice(start, end);
+      if (start === first + batch) drawnRows = 0;
+      yield { columns: {
+        ids: Array.from({ length: end - start }, (_, row) => ids.at(start + row)!), x: part(x), y: { a: part(y.a), b: part(y.b) },
+        ...!hasOneColor && { color: part(color), colorFormat: styles.colorFormat, size: part(styles.size) },
+      } };
+      await wait(start <= first ? 700 : 60);
+      start = end;
+    }
+    await wait(500);
+    const drawn = drawnRows;
+    done({ drawn, open: await readScreen() });
+    await isFinished;
+  }
+  let done: (result: { drawn: number; open: Uint8Array }) => void = () => {};
+  const shown = new Promise<{ drawn: number; open: Uint8Array }>((resolve) => { done = resolve; });
+  const plot = await createScatterStreamingPlot(host, {
+    axisMode: 'xy', dataSource: { batches: batches(), domain: viewport, expectedCount: rows, spec }, mode: 'pan', renderer,
+    ...selected > 0 && { selectedSourceIndices }, viewport: view, viewportPolicy: 'preserve',
+  } as Parameters<typeof createScatterStreamingPlot>[1]);
+  const { drawn, open } = await shown;
+  restore.forEach((action) => action());
+  finish();
+  await plot.streaming.done;
+  await wait(700);
+  const finished = await readScreen();
+  plot.dispose();
+  const expected = await createScatterPlot(host, {
+    axisMode: 'xy', columns: { ids, x, y, ...look }, mode: 'pan', renderer, ...selected > 0 && { selectedSourceIndices }, spec, viewport: view,
+  } as Parameters<typeof createScatterPlot>[1]);
+  await wait(1_000);
+  const pixels = await readScreen();
+  expected.dispose();
+  return { colorCount: countColors(pixels), drawn, finished: compare(finished, pixels), newRows: rows - first - batch, open: compare(open, pixels) };
+}
+
 /** Pans an open stream while the GPU is busy. The X where the last view starts, and the one shown right after the GPU is done. */
 export async function panOpenStream(rows: number) {
   let isBusy = Promise.resolve();

@@ -3,7 +3,7 @@ import {
 } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
-import { countBits, countRowMask } from './rowMask.js';
+import { countBits, countRowMask, setRowMaskCount, type RowMask } from './rowMask.js';
 import type { ClientDataValue } from './types.js';
 
 /**
@@ -42,9 +42,23 @@ export function isNumberArray(values: unknown): values is NumberArray {
 
 /** Reads any column. The copy gives every loop the same kind of array, whatever the column has. */
 export function createBlockReader(values: ArrayLike<ClientDataValue>): BlockReader {
+  if (values instanceof BigInt64Array) return createEpochReader(values);
   if (!isNumberArray(values)) return createRowReader((row) => values[row]);
   const read: BlockReader = (start, count, out) => { out.set(values.subarray(start, start + count)); };
   return Object.assign(read, { number: { op: 'column', values } as const, values });
+}
+
+const HIGH = 2 ** 32;
+
+/** Adds the halves of each integer, which rounds once as a conversion does and needs no object per row. */
+function createEpochReader(values: BigInt64Array): BlockReader {
+  const halves = new Int32Array(values.buffer, values.byteOffset, values.length * 2);
+  return withNumber((start, count, out) => {
+    for (let index = 0; index < count; index += 1) {
+      const at = (start + index) * 2;
+      out[index] = halves[at + 1]! * HIGH + (halves[at]! >>> 0);
+    }
+  }, { op: 'column', values });
 }
 
 export function withNumber(read: BlockReader, number: NumberKernel | undefined): BlockReader {
@@ -230,6 +244,24 @@ export function createColumnZones(length: number, read: BlockReader): ColumnZone
   return zones;
 }
 
+/** The zones of a column that had only `known` rows before. */
+export function extendColumnZones(zones: ColumnZones, known: number, length: number, read: BlockReader): ColumnZones {
+  const first = Math.floor(known / zones.rows);
+  const start = first * zones.rows;
+  const rest: BlockReader = Object.assign(
+    (from: number, count: number, out: Float64Array) => { read(start + from, count, out); }, read.values && { values: read.values.subarray(start) },
+  );
+  const added = createColumnZones(length - start, rest);
+  if (added.rows !== zones.rows) return createColumnZones(length, read);
+  const join = <T extends Float64Array | Uint8Array>(before: T, after: T): T => {
+    const all = new (before.constructor as new (length: number) => T)(first + after.length);
+    all.set(before.subarray(0, first));
+    all.set(after, first);
+    return all;
+  };
+  return { max: join(zones.max, added.max), min: join(zones.min, added.min), rows: zones.rows, whole: join(zones.whole, added.whole) };
+}
+
 const SAMPLE_BLOCKS = 32;
 
 /** Whether blocks differ in a sample. Where each of them has values from everywhere, zones cannot decide one. */
@@ -267,14 +299,17 @@ function measureBlock(values: Float64Array, count: number, found: Float64Array):
 /** Turns the values of unmarked rows into no numbers. */
 const FACTORS = Float64Array.of(NaN, 1);
 
-/** The smallest and largest finite value of the marked rows, or undefined. Rows without a finite value in `other` do not count. */
+/**
+ * The smallest and largest finite value of the marked rows, or undefined. Rows without a finite value in `other` do not
+ * count, and neither do those before `from`, a multiple of `BLOCK_ROWS`.
+ */
 export function measureColumn(
-  length: number, read: BlockReader, mask?: Uint32Array, other?: BlockReader,
+  length: number, read: BlockReader, mask?: Uint32Array, other?: BlockReader, from = 0,
 ): { readonly max: number; readonly min: number } | undefined {
   if (length >= MIN_KERNEL_ROWS && read.values !== undefined && (other === undefined || other.values !== undefined)) {
     const rows: RowKernel[] = mask === undefined ? [] : [{ mask, op: 'mask' }];
     if (other !== undefined) rows.push({ max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: other.values! });
-    const range = createRowRunner({ arg: { args: rows, op: 'and' }, op: 'measure', values: read.values })?.run(0, length).ranges[0];
+    const range = createRowRunner({ arg: { args: rows, op: 'and' }, op: 'measure', values: read.values })?.run(from, length).ranges[0];
     if (range !== undefined) return range.min <= range.max ? { max: range.max, min: range.min } : undefined;
   }
   const values = new Float64Array(BLOCK_ROWS);
@@ -282,7 +317,7 @@ export function measureColumn(
   const found = new Float64Array(2);
   let min = Infinity;
   let max = -Infinity;
-  for (let start = 0; start < length; start += BLOCK_ROWS) {
+  for (let start = from; start < length; start += BLOCK_ROWS) {
     const count = Math.min(BLOCK_ROWS, length - start);
     if (mask !== undefined && isBlockEmpty(count, mask, start >>> 5)) continue;
     read(start, count, values);
@@ -309,7 +344,8 @@ const MEASURE_STEP_ROWS = 2 ** 22;
 
 /** The smallest and largest finite value of a column, with pauses. */
 export function* measureColumnInSteps(values: ArrayLike<number>): RowWork<{ readonly max: number; readonly min: number } | undefined> {
-  const runner = isNumberArray(values) ? createRowRunner({ arg: { op: 'all' }, op: 'measure', values }) : null;
+  const runner = values.length >= MIN_KERNEL_ROWS && isNumberArray(values)
+    ? createRowRunner({ arg: { op: 'all' }, op: 'measure', values }) : null;
   const read = createBlockReader(values);
   const [block, found] = [new Float64Array(BLOCK_ROWS), new Float64Array(2)];
   let [max, min] = [-Infinity, Infinity];
@@ -392,6 +428,7 @@ export function createShapeTest(x: ShapeColumn, y: ShapeColumn, polygon?: ShapeP
 }
 
 function createShapeKernel(x: ShapeColumn, y: ShapeColumn, polygon: ShapePolygon | undefined): RowKernel | undefined {
+  if (x.read.values !== undefined && x.read.values.length < MIN_KERNEL_ROWS) return undefined;
   const inX = createRangeKernel(x.read, x);
   const inY = createRangeKernel(y.read, y);
   if (inX === undefined || inY === undefined) return undefined;
@@ -495,12 +532,22 @@ export function createRowwiseTest(matches: (row: number) => boolean): BlockTest 
   };
 }
 
+/** Null for tests that take loops. */
+const createRunner = ({ kernel }: BlockTest, rowCount: number): RowRunner | null =>
+  kernel === undefined || rowCount < MIN_KERNEL_ROWS ? null : createRowRunner(kernel);
+
 /** Runs a test over rows from `from` to `to`, which starts at a block. Returns how many of them it marks. */
-export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array): number {
-  const runner: RowRunner | null = test.kernel === undefined || to - from < MIN_KERNEL_ROWS ? null : createRowRunner(test.kernel);
+export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array, runner = createRunner(test, to - from)): number {
   if (runner !== null) return runner.run(from, to, out).markedCount;
   runLoops(test, from, to, out);
   return countRowMask(out.subarray(from >>> 5, Math.ceil(to / 32)));
+}
+
+/** The rows that pass a test as a mask, which must not change any more. */
+export function findRows(test: BlockTest, rowCount: number): RowMask {
+  const runner = createRunner(test, rowCount);
+  const mask = runner?.createMask(rowCount) ?? new Uint32Array(Math.ceil(rowCount / 32));
+  return setRowMaskCount(mask, runBlocks(test, 0, rowCount, mask, runner));
 }
 
 function runLoops(test: BlockTest, from: number, to: number, out: Uint32Array): void {

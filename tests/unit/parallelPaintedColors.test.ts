@@ -7,7 +7,8 @@ import { createParallelClientDataView, evaluateParallelClientView } from '../../
 import { CpuLineCount, countActiveRows, gatherLines, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { createRowGrid, createRowSteps, readLineColors } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
 import { readColumnRange, type NumericColumn } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
-import { createPalette, getOnlyColumn, getPaintedRows } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.ts';
+import { createPalette, getPaintedRows } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.ts';
+import { getOnlyColumn } from '../../packages/m-charts/src/plot-engine/core/paintedColumns.ts';
 import { createColumnPacker, createStoredColumn } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
 import { createLineCounter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
@@ -73,7 +74,7 @@ function checkPalette(name: string, buffers: ParallelBuffers): void {
   assert.equal(palette !== null, palettes[name] !== null, `${name} has a palette`);
   if (palette === null) return;
   const words = new Uint32Array(Math.ceil(count / 2));
-  createColumnPacker({ domainsByAxis: { column: { ...range!, span: range!.max - range!.min } }, rawValuesByAxis: { column: column as Float32Array } }, 'column')(0, count, words);
+  createColumnPacker(column as Float32Array, range!)(0, count, words);
   const colors = new Uint32Array(count);
   painter.paint(0, count, colors);
   const expected = new Uint8Array(colors.buffer);

@@ -42,6 +42,7 @@ import {
   type ParallelHoverIndex,
   type ParallelParameter,
 } from '../core/index.js';
+import { extendInspection } from '../core/inspection.js';
 import type { ParallelFastBinding, ParallelFastPlotInstance } from './types.js';
 import { createParallelInspectionScheduler } from './inspectionScheduler.js';
 import type {
@@ -1272,7 +1273,7 @@ function applyResolvedInspection(
   lookupSource: 'fallback' | 'index' | 'none',
 ): void {
   plot.commands.setInspection(
-    nearest === null ? null : { ...nearest, source: 'local-nearest-segment' },
+    nearest === null ? null : extendInspection(nearest, { source: 'local-nearest-segment' as const }),
     {
       lookupSource,
       resolveMs,

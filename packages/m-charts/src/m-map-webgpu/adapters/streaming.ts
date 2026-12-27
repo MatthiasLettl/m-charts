@@ -1,3 +1,4 @@
+import { GrowingFields } from '../../client-data-view/core/growingFields.js';
 import { pumpStream } from '../../plot-engine/core/streamPump.js';
 import { closeIterator } from '../../plot-engine/core/streamSource.js';
 import {
@@ -8,17 +9,19 @@ import type { MapBounds, MapColumns, MapPlotSpec } from '../../m-map/core/types.
 import { extendMapDomain } from '../../m-map/core/viewport.js';
 import { getMapInternals } from '../../m-map/engine/createMapEngine.js';
 import type { MapPlotInstance } from '../../m-map/engine/types.js';
-import type { XyPlotSpec } from '../../xy-plot/core/types.js';
+import { getSeriesField } from '../../xy-plot/core/clientView.js';
+import type { XyColumns, XyPlotSpec } from '../../xy-plot/core/types.js';
 import { XyStreamStorage } from '../../xy-plot/engine/streamColumns.js';
 import {
-  normalizeStreamCapacity, readNextNonEmptyBatch, throwIfAborted, validateStreamBatch, validateStreamCountHint,
-  type XyStreamBatch, type XyStreamChart, type XyStreamProgress, type XyStreamSource,
+  normalizeStreamCapacity, readNextNonEmptyBatch, skipRows, throwIfAborted, validateStreamBatch, validateStreamCountHint,
+  type XyStreamBatch, type XyStreamChart, type XyStreamOptions, type XyStreamProgress, type XyStreamSource, type XyStreamingController,
 } from '../../xy-plot/engine/streaming.js';
+import { XyStreamView } from '../../xy-plot/engine/streamView.js';
 import { createMapWebgpuPlot } from '../engine/createMapWebgpuPlot.js';
 import type { MapWebgpuPlotInstance, MapWebgpuPlotOptions } from '../engine/types.js';
 
-/** Leave rows out instead of hiding them with `activeMask`. */
-export interface MapStreamBatch {
+/** Leave rows out or filter them with `clientView` instead of hiding them with `activeMask`. */
+export interface MapStreamBatch extends Pick<XyStreamBatch, 'fields'> {
   readonly columns: Omit<MapColumns, 'activeMask'>;
 }
 
@@ -31,14 +34,14 @@ export interface MapStreamSource extends Pick<XyStreamSource, 'expectedCount' | 
 
 export type MapStreamProgress = XyStreamProgress;
 
-export interface MapStreamingController extends StreamingViewportController<MapBounds | null> {
+export interface MapStreamingController extends StreamingViewportController<MapBounds | null>, Pick<XyStreamingController, 'view'> {
   readonly done: Promise<void>;
   abort(reason?: unknown): void;
   getColumns(): MapColumns;
   getProgress(): MapStreamProgress;
 }
 
-export interface MapWebgpuStreamingPlotOptions extends Omit<MapWebgpuPlotOptions, 'clientView' | 'columns' | 'spec'> {
+export interface MapWebgpuStreamingPlotOptions extends Omit<MapWebgpuPlotOptions, 'clientView' | 'columns' | 'spec'>, Pick<XyStreamOptions, 'clientView'> {
   readonly dataSource: MapStreamSource;
   readonly onStreamProgress?: (progress: MapStreamProgress) => void;
   /** Disable the default pause binding when the application owns interaction policy. */
@@ -68,7 +71,7 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
   mount: (host: HTMLElement, settings: MapWebgpuPlotOptions) => T | Promise<T>,
 ): Promise<MapStream<T>> {
   const {
-    dataSource, onStreamProgress, pauseViewportFollowingOnInteraction = true, signal,
+    clientView, dataSource, onStreamProgress, pauseViewportFollowingOnInteraction = true, signal,
     viewportPolicy = options.viewport === undefined && options.basemap === undefined ? 'expand' : 'preserve', ...plotOptions
   } = options;
   const { expectedCount, initialCapacity, spec } = dataSource;
@@ -103,6 +106,8 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
   };
   let plot: T;
   let storage: XyStreamStorage;
+  let fields: GrowingFields | undefined;
+  let view: XyStreamView | undefined;
   const getColumns = (start = 0) => storage.getColumns(start) as MapColumns;
   const getProgress = (complete = false): MapStreamProgress => ({
     capacity: storage.capacity, complete, ...(expectedCount !== undefined && { expectedCount }), loadedCount: storage.count,
@@ -113,16 +118,21 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
     if (start === null) throw new Error('A streamed map source ended before supplying a non-empty batch.');
     const first = readRotation(start);
     const count = validate(first, 0);
-    storage = new XyStreamStorage(first, {
-      capacity: normalizeStreamCapacity(expectedCount ?? initialCapacity, count), chart, idAt: dataSource.idAt, isExpected: expectedCount !== undefined,
-    });
+    const size = { capacity: normalizeStreamCapacity(expectedCount ?? initialCapacity, count), isExpected: expectedCount !== undefined };
+    storage = new XyStreamStorage(first, { ...size, chart, idAt: dataSource.idAt });
     storage.append(first);
     const columns = getColumns();
-    extendBounds(columns);
+    if (clientView !== undefined) {
+      fields = new GrowingFields(first.fields, { ...size, chart: chart.name });
+      fields.check(first.fields, count);
+      fields.append(first.fields);
+      view = new XyStreamView(clientView, columns as XyColumns, fields, getSeriesField);
+    }
+    extendBounds(view?.hasOwnPositions === true ? view.evaluation.interactionColumns as MapColumns : columns);
     progress = getProgress();
     onStreamProgress?.(progress);
     plot = await mount(hostElement, {
-      ...plotOptions, columns, spec,
+      ...plotOptions, ...(view && { clientView: view.binding }), columns, spec,
       ...(plotOptions.viewport === undefined && viewportPolicy === 'expand' && bounds !== null && { viewport: bounds }),
     });
   } catch (error) {
@@ -148,6 +158,20 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
 
   /** Rows that the map has. */
   let shownCount = storage.count;
+  let hadOwnPositions = view?.hasOwnPositions === true;
+  /** Adds the new rows to the client view. */
+  const appendToView = (current: XyStreamView, startPoint: number): MapColumns => {
+    const { evaluation: { interactionColumns }, keepsPositions } = current.append(storage.getColumns());
+    const { hasOwnPositions } = current;
+    let from = startPoint;
+    if (hasOwnPositions !== hadOwnPositions || !keepsPositions) {
+      bounds = dataSource.domain ?? null;
+      from = 0;
+    }
+    hadOwnPositions = hasOwnPositions;
+    extendBounds(skipRows(interactionColumns, from) as MapColumns);
+    return interactionColumns as MapColumns;
+  };
   const done = (async () => {
     try {
       await plot.interactive;
@@ -156,8 +180,8 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
           if (isDisposed) return;
           const startPoint = shownCount;
           shownCount = storage.count;
-          extendBounds(getColumns(startPoint));
-          getMapInternals(plot).append({ columns: getColumns(), startPoint });
+          if (view === undefined) extendBounds(getColumns(startPoint));
+          getMapInternals(plot).append({ columns: view === undefined ? getColumns() : appendToView(view, startPoint), startPoint });
           if (!isDisposed) tracking.updateBounds(bounds);
         },
         iterator,
@@ -170,7 +194,10 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
         store(next) {
           const batch = readRotation(next);
           const count = validate(batch, storage.count);
-          if (count > 0) storage.append(batch);
+          if (count === 0) return 0;
+          fields?.check(batch.fields, count);
+          storage.append(batch);
+          fields?.append(batch.fields);
           return count;
         },
       });
@@ -195,6 +222,7 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
     done,
     getColumns: () => getColumns(),
     getProgress: () => progress,
+    ...(view && { view: view.view }),
   };
   return Object.assign(plot, {
     dispose() {

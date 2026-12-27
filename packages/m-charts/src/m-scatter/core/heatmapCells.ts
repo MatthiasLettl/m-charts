@@ -2,7 +2,7 @@ import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { findStart, getNext, roundUp } from '../../plot-engine/core/numberSteps.js';
 import {
-  addPlaceCounts, createPlaceCounter, createPlaceCounts, createRowRunner, PLACE_ROWS,
+  addPlaceCounts, createPlaceCounter, createPlaceCounts, createRowRunner, MIN_KERNEL_ROWS, PLACE_ROWS,
   type KernelNumbers, type PlaceCounting, type PlaceCounts, type RowKernel,
 } from '../../plot-engine/core/rowKernels.js';
 import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
@@ -79,7 +79,7 @@ interface CellKernel {
 
 function createCellKernel({ columns: { activeMask, x }, grid, yValues: y }: HeatmapSource): CellKernel | null {
   const { xBinCount, xRange, yBinCount, yRange } = grid;
-  if (!isNumberArray(x) || !isNumberArray(y) || xBinCount * yBinCount > MAX_KERNEL_CELLS) return null;
+  if (x.length < MIN_KERNEL_ROWS || !isNumberArray(x) || !isNumberArray(y) || xBinCount * yBinCount > MAX_KERNEL_CELLS) return null;
   const roundStarts = (values: KernelNumbers, starts: Float64Array | null) => starts?.map((start) => roundUp(values, start)) ?? null;
   const [xStarts, yStarts] = [roundStarts(x, findBinStarts(xRange, xBinCount)), roundStarts(y, findBinStarts(yRange, yBinCount))];
   if (xStarts === null || yStarts === null || !isRising(xStarts) || !isRising(yStarts)) return null;

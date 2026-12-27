@@ -1,10 +1,13 @@
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { prepareRowKernels } from '../../plot-engine/core/rowKernels.js';
 import { getSourceColumn } from './fieldDecoding.js';
 import { createClientDataFingerprint } from './fingerprint.js';
 import { createEvaluation, extendEvaluation } from './evaluation.js';
 import { createCachedClientDataViewEvaluator } from './evaluator.js';
-import { assertRowMask, combineRowMasks, getRowMaskCount, isLinkedRowMask, isPreviewRowMask, markLinkedRowMask, type RowMask } from './rowMask.js';
+import { assertRowMask, combineRowMasks, getRowMaskCount, isLinkedRowMask, isPreviewRowMask, markLinkedRowMask, rowMaskLength, type RowMask } from './rowMask.js';
 import type {
+  ClientDataSet,
   ClientDataView,
   ClientDataViewChangeEvent,
   ClientDataViewChangeOperation,
@@ -17,37 +20,50 @@ import type {
 
 type EventName = 'change' | 'filterchange' | 'stylechange' | 'transformationchange';
 
-const linkAccess = new WeakMap<ClientDataView, {
+const viewAccess = new WeakMap<ClientDataView, {
   checkRowMask(mask: RowMask | null): void;
   getFilterMask(): RowMask;
   releaseRowMask(mask: RowMask | null): void;
+  /** Adds the rows of a stream. */
+  append(fields: ClientDataSet['fields'], rowCount: number): ClientDataViewEvaluation;
 }>();
+
+/**
+ * @internal The fields have new rows behind the ones that the view has already. Only these are evaluated, unless a
+ * transformation needs all of them. Nobody gets an event, as the state stays the same. A row mask hides new rows.
+ */
+export function appendClientViewRows(view: ClientDataView, fields: ClientDataSet['fields'], rowCount: number): ClientDataViewEvaluation {
+  return viewAccess.get(view)!.append(fields, rowCount);
+}
 
 /** @internal Rows that pass the view's own filters, without its row mask. */
 export function getClientViewFilterMask(view: ClientDataView): RowMask | undefined {
-  return linkAccess.get(view)?.getFilterMask();
+  return viewAccess.get(view)?.getFilterMask();
 }
 
 /** @internal Throws when the view would refuse this row mask. Nothing changes. */
 export function checkClientViewRowMask(view: ClientDataView, mask: RowMask | null): void {
-  linkAccess.get(view)?.checkRowMask(mask);
+  viewAccess.get(view)?.checkRowMask(mask);
 }
 
 /** @internal Remove a row mask, unless the view is disposed or has another mask by now. */
 export function releaseClientViewRowMask(view: ClientDataView, mask: RowMask | null): void {
-  linkAccess.get(view)?.releaseRowMask(mask);
+  viewAccess.get(view)?.releaseRowMask(mask);
 }
 
 export function createClientDataView(options: CreateClientDataViewOptions): ClientDataView {
   let state = freezeState(createInitialState(options));
   let dataset = options.dataset;
-  let evaluateState = createCachedClientDataViewEvaluator(dataset);
+  let evaluator = createCachedClientDataViewEvaluator(dataset);
   let rowMask: RowMask | null = null;
+  /** The same rows, with room for the ones that a stream has added since. */
+  let longRowMask: RowMask | null = null;
   /** Masked evaluations and the results of the view's own state behind them. */
   const unmasked = new WeakMap<ClientDataViewEvaluation, ClientDataViewEvaluation>();
   let mutationSequence = 0;
   let staging = false;
   let disposed = false;
+  let isStream = false;
   const validators = new Set<Parameters<ClientDataView['validateWith']>[0]>();
   const listeners = new Map<EventName, Set<ClientDataViewListener>>();
   let cachedEvaluation: ClientDataViewEvaluation | null = null;
@@ -55,18 +71,18 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
   void prepareRowKernels(Object.values(dataset.fields).map(getSourceColumn));
 
   function evaluate(nextState: ClientDataViewState): ClientDataViewEvaluation {
-    return withRowMask(evaluateState(nextState));
+    return withRowMask(evaluator.evaluate(nextState));
   }
 
   // The mask comes last, so linked charts never change transformed values or
   // styles, and a new mask costs no filter pass.
   function withRowMask(evaluation: ClientDataViewEvaluation): ClientDataViewEvaluation {
-    if (rowMask === null) return evaluation;
+    if (longRowMask === null) return evaluation;
     const { fields, metrics, revision, styles } = evaluation;
     // Without own filters, linked views have one mask and share what changes in it.
-    const activeMask = isLinkedRowMask(rowMask) && metrics.activeRowCount === dataset.rowCount
-      ? rowMask : combineRowMasks(evaluation.activeMask, rowMask, 'intersect');
-    if (isPreviewRowMask(rowMask)) markLinkedRowMask(activeMask, true);
+    const activeMask = isLinkedRowMask(longRowMask) && metrics.activeRowCount === dataset.rowCount
+      ? longRowMask : combineRowMasks(evaluation.activeMask, longRowMask, 'intersect');
+    if (isPreviewRowMask(longRowMask)) markLinkedRowMask(activeMask, true);
     const masked = createEvaluation({
       activeMask, fields, metrics: { ...metrics, activeRowCount: getRowMaskCount(activeMask) }, revision, styles,
     });
@@ -219,15 +235,16 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     dispose() { disposed = true; mutationSequence += 1; options.asyncEvaluator?.dispose?.(); listeners.clear(); validators.clear(); },
     updateFields(fields, datasetVersion) {
       if (staging) throw new Error('updateFields cannot run inside batchAsync.');
-      const oldDataset = dataset; const oldEvaluate = evaluateState;
+      if (isStream) throw new Error('The fields of a stream come with its batches.');
+      const oldDataset = dataset; const oldEvaluator = evaluator;
       dataset = { ...dataset, fields: { ...dataset.fields, ...fields }, datasetVersion: datasetVersion ?? dataset.datasetVersion };
       if (datasetVersion === undefined && dataset.datasetVersion?.startsWith('content-v1-')) {
         const originalIdentity = dataset.datasetVersion.split(':fields-')[0]!;
         dataset = { ...dataset, datasetVersion: `${originalIdentity}:fields-${createClientDataFingerprint(dataset)}` };
       }
-      evaluateState = createCachedClientDataViewEvaluator(dataset);
+      evaluator = createCachedClientDataViewEvaluator(dataset);
       try { commit({ ...state, datasetVersion: dataset.datasetVersion }, 'state', 'replace'); }
-      catch (error) { dataset = oldDataset; evaluateState = oldEvaluate; throw error; }
+      catch (error) { dataset = oldDataset; evaluator = oldEvaluator; throw error; }
     },
     replaceStateAsync,
     async batchAsync(action) {
@@ -336,10 +353,10 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       if (staging) throw new Error('setRowMask cannot run inside batchAsync.');
       if (mask === rowMask) return;
       if (mask !== null) assertRowMask(mask, dataset.rowCount);
-      const previousMask = rowMask;
-      rowMask = mask;
+      const known = [rowMask, longRowMask] as const;
+      rowMask = longRowMask = mask;
       try { commit(state, 'filter', 'replace', undefined, 'local', false); }
-      catch (error) { rowMask = previousMask; throw error; }
+      catch (error) { [rowMask, longRowMask] = known; throw error; }
     },
     updateFilter(id, filter) {
       commit(
@@ -374,18 +391,29 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       );
     },
   };
-  linkAccess.set(view, {
+  viewAccess.set(view, {
+    append(fields, rowCount) {
+      if (disposed) throw new Error('Client data view is disposed.');
+      isStream = true;
+      dataset = { ...dataset, fields, rowCount };
+      if (longRowMask !== null) longRowMask = extendColumn(longRowMask, rowMaskLength(rowCount));
+      const previous = cachedEvaluation;
+      const evaluation = evaluator.append(dataset, state);
+      cachedEvaluation = withRowMask(evaluation);
+      if (previous !== null && cachedEvaluation !== evaluation && continues(evaluation, unmasked.get(previous) ?? null)) markAppended(cachedEvaluation, previous);
+      return cachedEvaluation;
+    },
     checkRowMask(mask) {
       if (disposed) throw new Error('Client data view is disposed.');
       if (staging) throw new Error('setRowMask cannot run inside batchAsync.');
       const evaluation = view.evaluate();
-      const previousMask = rowMask;
-      rowMask = mask;
+      const previousMask = longRowMask;
+      longRowMask = mask;
       try {
         const revision = state.revision + 1;
         const next = withRowMask(extendEvaluation(unmasked.get(evaluation) ?? evaluation, { revision }));
         for (const validator of validators) validator(next, freezeState({ ...state, revision }));
-      } finally { rowMask = previousMask; }
+      } finally { longRowMask = previousMask; }
     },
     getFilterMask() {
       const evaluation = view.evaluate();

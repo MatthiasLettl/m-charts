@@ -13,10 +13,10 @@ export function createListedSelection(sourceIndices: Uint32Array): TableSelected
   return { count: sourceIndices.length, getFirst: (count) => sourceIndices.subarray(0, count), mask: null, sourceIndices };
 }
 
-export function createMaskedSelection(mask: RowMask): TableSelectedRows {
+export function createMaskedSelection(mask: RowMask, count = countRowMask(mask)): TableSelectedRows {
   let list: Uint32Array | undefined;
   return {
-    count: countRowMask(mask),
+    count,
     getFirst(count) {
       if (list !== undefined) return list.subarray(0, count);
       // Each word that is not empty has at least one of them.

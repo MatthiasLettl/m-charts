@@ -18,17 +18,36 @@ function isPart(mask: RowMask, all: RowMask): boolean {
 /** One bit per position in an order for the rows that a mask lets through. Only the parts that something needs are read. */
 export class RowFlags {
   readonly version = nextBufferVersion();
-  private readonly known: Uint8Array;
-  private readonly words: Uint32Array;
+  private known: Uint8Array;
+  private words: Uint32Array;
 
   /** `area` when all of the rows are in some blocks of the order. */
-  constructor(private readonly mask: RowMask, private readonly rows: Uint32Array, readonly length: number, area: RowArea | null = null) {
+  constructor(private mask: RowMask, private rows: Uint32Array, public length: number, area: RowArea | null = null) {
     this.known = new Uint8Array(Math.ceil(length / CHUNK_ROWS));
     if (area !== null && isPart(mask, area.mask)) {
       this.known.fill(1);
       for (const block of area.blocks) this.known[Math.floor(block * BLOCK_ROWS / CHUNK_ROWS)] = 0;
     }
     this.words = new Uint32Array(Math.max(1, Math.ceil(length / PART_ROWS)) * PART_FLAG_WORDS);
+  }
+
+  /** Positions with room in a buffer for all flags. */
+  get capacity(): number {
+    return this.words.length * 32;
+  }
+
+  /** Goes on with a mask that lets the same rows through, and with more rows behind them. */
+  extend(mask: RowMask, rows: Uint32Array, length: number): this {
+    const first = Math.floor(this.length / CHUNK_ROWS);
+    if (length > this.capacity) {
+      const words = new Uint32Array(Math.max(Math.ceil(length / PART_ROWS) * PART_FLAG_WORDS, this.words.length * 2));
+      words.set(this.words);
+      this.words = words;
+    }
+    const known = new Uint8Array(Math.ceil(length / CHUNK_ROWS));
+    known.set(this.known.subarray(0, first));
+    [this.known, this.length, this.mask, this.rows] = [known, length, mask, rows];
+    return this;
   }
 
   /** The words with the flags from the position `from`, a multiple of 32, to `to`. */

@@ -101,7 +101,9 @@ test('parallel hybrid: sparse representatives, style-only uploads, empty view an
   const diagnostics = await page.evaluate(() => window.parallelClientRegression.plot.getWebgpuDiagnostics());
   expect(diagnostics.renderMode).toBe('hybrid');
   expect(diagnostics.clientView?.activeRowCount).toBe(21);
-  expect(diagnostics.clientView!.viewUploadBytes).toBeLessThan(coordinateBytes);
+  // Two bytes for each row of the only axis that changed, then only its colors.
+  expect(coordinateBytes).toBe(4098 * 2);
+  expect(diagnostics.clientView!.viewUploadBytes).toBe(4097 * 4);
   expect(diagnostics.clientView!.sourceUploadBytes).toBe(0);
   expect(await page.evaluate(() => Array.from(window.parallelClientRegression.plot.commands.getStateSnapshot().selectedSourceIndices))).toEqual([4076, 4096]);
   expect((await canvas.screenshot()).equals(baseline)).toBe(false);

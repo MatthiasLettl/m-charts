@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDefaultLineAxes, createDefaultLineBindings, createLinePlot, type LinePlotInstance } from '@matthiaslettl/m-charts';
 
 import { createLazyIndexedArray } from '../../data/identity.ts';
-import { FIRST_STRANGE, HABITS, KILOWATTS, type Habit, type Homes } from '../../data/lab/homes.ts';
-import { loadLabRows } from '../../data/lab/loadLabRows.ts';
+import { FIRST_STRANGE, getHabit, HABITS, homeMaker, KILOWATTS, type Habit, type HomeRows } from '../../data/lab/homes.ts';
+import { loadRows } from '../../data/loadRows.ts';
 import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
@@ -43,7 +43,7 @@ const POWER = { ...KILOWATTS, shortest: 0.5 };
 const VIEWPORT = { x: { max: DAY.max, min: DAY.min }, yByPlot: { [ID]: { max: POWER.max, min: POWER.min } } };
 
 interface Look { readonly opacity: number; readonly shows: 'all' | 'strange' }
-interface Lines extends LabRun { readonly homes: Homes; readonly plot: LinePlotInstance; readonly redrawAxes: () => void; readonly setLook: (look: Look) => void }
+interface Lines extends LabRun { readonly rows: HomeRows; readonly plot: LinePlotInstance; readonly redrawAxes: () => void; readonly setLook: (look: Look) => void }
 
 export function LinesExperiment() {
   const t = useTexts(getLabTexts);
@@ -63,30 +63,26 @@ export function LinesExperiment() {
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Lines> => {
     onProgress(0);
-    const homes = await loadLabRows({ homes: count, kind: 'homes', steps }, signal, onProgress);
+    const rows = await loadRows(homeMaker, { homes: count, steps }, signal, { onProgress });
+    const habits = Uint8Array.from({ length: count }, (_, home) => getHabit(home, count));
     onProgress(null);
     // Below 0.01, rounding would change the colors.
     const toFaint = (strength: number) => 0.008 + strength / 500;
-    const describe = ({ opacity: strength, shows: what }: Look) => ({
-      plots: [{ id: ID, label: '', yKey: 'power' }],
-      series: Array.from(homes.habits, (code) => {
-        const habit = HABITS[code]!;
-        const isStrange = code >= FIRST_STRANGE;
-        return {
-          color: [...getColor(themeMode, habit), 255] as const, label: habit,
-          opacity: what === 'strange' && isStrange ? 1 : what === 'strange' ? toFaint(strength) : strength / 100, width: what === 'strange' && isStrange ? 2 : 1.25,
-        };
-      }),
-      xLabel: '',
-    });
+    const describe = ({ opacity: strength, shows: what }: Look) => {
+      const looks = HABITS.map((habit, code) => {
+        const isShown = what === 'strange' && code >= FIRST_STRANGE;
+        return { color: [...getColor(themeMode, habit), 255] as const, label: habit, opacity: isShown ? 1 : what === 'strange' ? toFaint(strength) : strength / 100, width: isShown ? 2 : 1.25 };
+      });
+      return { plots: [{ id: ID, label: '', yKey: 'power' }], series: Array.from(habits, (code) => looks[code]!), xLabel: '' };
+    };
     let look: Look = { opacity: OPACITY[size], shows: 'all' };
     const plot = await createLinePlot(host, {
-      axisMode: 'xy', canvasLabel: '', columns: { ids: createLazyIndexedArray(homes.hour.length, String), series: homes.home, x: homes.hour, y: { power: homes.power } },
+      axisMode: 'xy', canvasLabel: '', columns: { ids: createLazyIndexedArray(rows.hour.length, String), series: rows.home, x: rows.hour, y: { power: rows.power } },
       dataDomain: VIEWPORT, mode: 'zoom', navigatorCssPx: 0, onMetrics: (event) => { if (!signal.aborted) meter.metrics(event); }, renderer, requestTimestampQuery: true, signal, spec: describe(look), theme: getLineTheme(themeMode), viewport: VIEWPORT,
     });
     reportLoss(plot, fail);
     plot.on('viewportundorequest', () => plot.commands.setViewport(VIEWPORT, 'programmatic'));
-    plot.on('hoverchange', (event) => setHover(event === null ? null : { home: homes.home[event.point.sourceIndex]!, hour: homes.hour[event.point.sourceIndex]!, power: homes.power[event.point.sourceIndex]! }));
+    plot.on('hoverchange', (event) => setHover(event === null ? null : { home: rows.home[event.point.sourceIndex]!, hour: rows.hour[event.point.sourceIndex]!, power: rows.power[event.point.sourceIndex]! }));
     const axes = createDefaultLineAxes({ formatTick: ({ axis, value }) => formatRef.current(axis, value), yTickCount: 4, yTitle: false });
     plot.use(axes);
     const stopFitting = fitTicks(host, axes, 7);
@@ -101,7 +97,7 @@ export function LinesExperiment() {
         plot.dispose();
         setHover(null);
       },
-      homes, info: plot.getDiagnostics(), plot, redrawAxes: axes.redraw,
+      info: plot.getDiagnostics(), plot, redrawAxes: axes.redraw, rows,
       setLook(next) {
         if (next.opacity === look.opacity && next.shows === look.shows) return;
         look = next;
@@ -115,7 +111,7 @@ export function LinesExperiment() {
   // The numbers follow the language.
   useEffect(() => { run?.redrawAxes(); }, [run, t]);
   useEffect(() => { run?.setLook({ opacity, shows }); }, [opacity, run, shows]);
-  const habit = hover === null || run === null ? null : HABITS[run.homes.habits[hover.home]!]!;
+  const habit = hover === null || run === null ? null : HABITS[getHabit(hover.home, count)]!;
   return (
     <Stage
       busy={t('Reading {$count :number} electricity meters…', { count })}

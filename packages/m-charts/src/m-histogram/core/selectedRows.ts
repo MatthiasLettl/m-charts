@@ -43,6 +43,11 @@ export class SelectedRows {
     return this.mask !== null || this.work !== null;
   }
 
+  /** Whether `findMask` only has to return its result. */
+  get isFound(): boolean {
+    return this.work === null;
+  }
+
   /** Null for rows that are only known as a list. */
   *findMask(): RowWork<RowMask | null> {
     while (this.work !== null) {

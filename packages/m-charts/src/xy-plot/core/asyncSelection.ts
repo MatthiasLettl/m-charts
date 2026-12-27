@@ -93,7 +93,7 @@ export async function selectRows(
 
   // Looking for a sorted X column would block the page like the search itself.
   const { end, rows, run, start } = createRowSearch(columns, y, shape, false);
-  return await runInSlices(start, end, SLICE_MS, isCurrent, run) ? { backend: 'cpu', rows } : null;
+  return await runInSlices(start, end, SLICE_MS, isCurrent, run, [columns.x, y]) ? { backend: 'cpu', rows } : null;
 }
 
 function createGpuRequest(
