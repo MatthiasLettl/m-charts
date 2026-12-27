@@ -46,7 +46,8 @@ export async function runInSlices<T>(work: RowWork<T>, isCurrent: () => boolean,
   }
 }
 
-function nextFrame(): Promise<void> {
+/** @internal */
+export function nextFrame(): Promise<void> {
   if (typeof requestAnimationFrame !== 'function') return Promise.resolve();
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, MAX_FRAME_MS);

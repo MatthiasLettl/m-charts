@@ -68,6 +68,25 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   assert.ok(levels.prepareEnds(first + 1, 500_000, Infinity) && levels.first(first + 1, 500_000) === NO_POSITION);
 }
 
+// All cores read many blocks at once, from both ends.
+{
+  const count = 30_000_000;
+  const reads: number[] = [];
+  const reader = Object.assign((start: number, end: number) => {
+    reads.push(start);
+    const bits = new Uint32Array(Math.ceil((end - start) / 32));
+    if (start <= 12_000_000 && end > 12_000_000) bits[(12_000_000 - start) >>> 5] = 1;
+    return bits;
+  }, { isShared: true });
+  const values = new Float32Array(count);
+  assert.equal(new LineLevels(values, count, null, reader).last(0, count), 12_000_000);
+  assert.ok(reads.length <= 4, `${reads.length} reads`);
+  reads.length = 0;
+  const levels = new LineLevels(values, count, null, reader);
+  assert.ok(levels.prepareEnds(0, count, Infinity));
+  assert.ok(reads.length <= 6 && new Set(reads).size === reads.length, `${reads.length} reads`);
+}
+
 // Rows added at the end give the same index as building it once.
 {
   const y = Float64Array.from({ length: 20_000 }, random);

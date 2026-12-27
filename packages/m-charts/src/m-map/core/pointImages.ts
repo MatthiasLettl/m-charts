@@ -171,6 +171,11 @@ export class PointImages {
     return { frame: { ...frame, parts }, hasSamples };
   }
 
+  /** The view moves on, so the image would come too late. */
+  stop(): void {
+    this.work = null;
+  }
+
   dispose(): void {
     this.reset();
     clearTimeout(this.releaseTimer);

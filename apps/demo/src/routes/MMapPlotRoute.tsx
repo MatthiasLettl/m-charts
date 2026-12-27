@@ -11,6 +11,7 @@ import {
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
 import { FormulaPanel } from '../components/FormulaPanel.tsx';
 import { LargeFilters } from '../components/LargeFilters.tsx';
+import { LastFrameNumbers } from '../components/LastFrameNumbers.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { FLIGHTS_START_MS, listFlights, RAISED_FACTOR } from '../data/flights.ts';
 import { ALTITUDE_STYLES, createFlightBatches, loadCompactFlightColumns, loadFlightColumns } from '../data/mapDemoData.ts';
@@ -19,6 +20,7 @@ import { type DemoClientFields, loadDemoClientFields, useClientViewState, useDis
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
+import { createLastFrame } from '../state/lastFrame.ts';
 import { noteDrawing } from '../state/liveNumbers.ts';
 import { getFirstRows, goThroughRows, listRows } from '../state/selectedRows.ts';
 import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
@@ -184,7 +186,7 @@ export function MMapPlotRoute() {
   const [isZoomed, setIsZoomed] = useState(false);
   const [loaded, setLoaded] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
-  const [lastFrame, setLastFrame] = useState<{ detail?: string; drawCalls?: number; durationMs?: number } | null>(null);
+  const [lastFrame] = useState(createLastFrame);
   const [isMapMissing, setIsMapMissing] = useState(false);
   /** How many rows the visitor copied. */
   const [copied, setCopied] = useState<number | 'failed' | null>(null);
@@ -300,7 +302,7 @@ export function MMapPlotRoute() {
       created.on('renderstatechange', ({ message, state: status }) => setState({ message, status }));
       created.on('metrics', (event) => {
         noteDrawing(event);
-        if (event.phase === 'render') setLastFrame(event);
+        if (event.phase === 'render') lastFrame.set(event);
       });
       setMounted({ map, plot: created, renderer: created.renderer });
       setGpu(created.getDiagnostics());
@@ -323,7 +325,7 @@ export function MMapPlotRoute() {
       setLoaded(0);
       setState({ status: 'loading' });
     };
-  }, [clientView, columns, hasBasemap, isLarge, isStream, renderer, rows]);
+  }, [clientView, columns, hasBasemap, isLarge, isStream, lastFrame, renderer, rows]);
 
   const plot = mounted?.plot ?? null;
   // A stream keeps the spec it starts with.
@@ -625,9 +627,7 @@ export function MMapPlotRoute() {
                     <div><dt>{t('Renderer')}</dt><dd>{mounted?.renderer ?? t('pending')}</dd></div>
                     <div><dt>{t('GPU')}</dt><dd>{describeGpu(gpu, t)}</dd></div>
                     <div><dt>{t('State')}</dt><dd>{t.known(state.status)}</dd></div>
-                    <div><dt>{t('Drawn points')}</dt><dd>{lastFrame?.detail === undefined ? t('pending') : t.number((JSON.parse(lastFrame.detail) as { drawnPoints: number }).drawnPoints)}</dd></div>
-                    <div><dt>{t('Draw calls')}</dt><dd>{lastFrame?.drawCalls ?? t('pending')}</dd></div>
-                    <div><dt>{t('Time per frame on the CPU')}</dt><dd>{lastFrame?.durationMs === undefined ? t('pending') : `${t.fixed(lastFrame.durationMs, 1)} ms`}</dd></div>
+                    <LastFrameNumbers frame={lastFrame} />
                   </dl>
                 </div>
               </details>

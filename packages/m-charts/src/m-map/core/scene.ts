@@ -1,6 +1,7 @@
 import { getRowsCount, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, createRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
+import { mixBits } from '../../plot-engine/core/mixBits.js';
 import { boundColumns } from '../../xy-plot/core/columnCache.js';
 import { findRow } from '../../xy-plot/core/sourceSelection.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
@@ -53,7 +54,7 @@ const STROKE_MS = 16;
 const STROKE_POINT_MS = 1.5e-5;
 /** So many rows that are not in front take as long as a point. */
 const ROWS_PER_POINT = 4;
-const MIN_STROKE_POINTS = 32_768;
+const MIN_STROKE_POINTS = 16_384;
 /** Without a GPU a thousand long strokes take about 3 ms, and the page waits for them. The other ones follow in an image. */
 const SOFTWARE_SHARE = 1 / 256;
 /** Highlights of more rows only cover the visible area, and points then come from the rows of their layer. */
@@ -1000,6 +1001,8 @@ export class MapScene {
     const counts = cover === null ? null : cover.counts;
     /** Of the last ones, which stand for the ones behind them. An outline has none. */
     const lastRank = mask === undefined ? layers - 1 : NO_WAY + 1;
+    // By row, so that another scale has the same strokes. The ones of a smaller sample are all part of a larger one.
+    const maxHash = 2 ** 32 / thinning;
     for (let { run, place } = start; run < runs.length; run += 2, place = 0) {
       const end = Math.min(count, runs[run + 1]! * BLOCK_ROWS);
       // The last row goes on to the next one.
@@ -1009,6 +1012,8 @@ export class MapScene {
         if (!isInFront && !isOpen) continue;
         const entry = rows[at]!;
         const row = entry & ~STROKE_START;
+        const isPicked = isInFront && (thinning === 1 || mixBits(row) < maxHash) && (mask === undefined || hasPosition(mask, row));
+        if (!isPicked && !isOpen) continue;
         const distance = distances === null ? 0 : distances[row]!;
         const height = altitude === undefined ? 0 : toAltitude(altitude, row);
         if (out.count >= maxPoints) {
@@ -1016,9 +1021,7 @@ export class MapScene {
           return { place: at, run };
         }
         const hasNext = at + 1 < count && rows[at + 1]! < STROKE_START;
-        const isDrawn = isInFront && (hasNext || entry >= STROKE_START) &&
-          (thinning === 1 || isInSample(row, thinning)) && (mask === undefined || hasPosition(mask, row));
-        if (!isDrawn) {
+        if (!isPicked || (!hasNext && entry < STROKE_START)) {
           if (isOpen) out.add(x[at]!, y[at]!, row, false, distance, height);
           isOpen = false;
           continue;

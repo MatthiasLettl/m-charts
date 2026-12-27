@@ -632,7 +632,9 @@ export class LineScene {
       points.addDots();
       add(firstDot, points.count, 'mark');
       views.push({
-        area, background: [mixBackground(red, 0), mixBackground(green, 1), mixBackground(blue, 2)], contents: parts.map((part) => this.getContent(part, id)), id,
+        area, background: [mixBackground(red, 0), mixBackground(green, 1), mixBackground(blue, 2)],
+        // The selected rows of large tables are found over several frames.
+        contents: parts.filter((part) => part === 'lines' || this.contents.has(`${part}:${id}`)).map((part) => this.getContent(part, id)), id,
       });
     }
     this.hoverDirty = true;

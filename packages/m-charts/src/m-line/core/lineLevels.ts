@@ -13,8 +13,8 @@ const BLOCK_GROUPS = KERNEL_ROWS / PEAK_ROWS;
 const LEVELS = [0, 256, 320, 336, 340] as const;
 /** Rows whose peaks are found in a few milliseconds. */
 const STEP_BLOCKS = 64;
-/** Rows whose bits all cores read in about a millisecond. */
-const SHARED_BLOCKS = 512;
+/** Rows whose bits all cores read in a few milliseconds. */
+const SHARED_BLOCKS = 256;
 /** Marks a group without a value. */
 const NO_PEAK = 0xffff;
 /** Marks a place without a value. */
@@ -117,6 +117,12 @@ export class LineLevels {
     if (this.outdated !== null && this.outdated[block] === 1) this.readBits(block, block + 1);
   }
 
+  /** The same for the block before `end`, for whoever goes on to the ones before it, down to `first`. */
+  private needBitsBefore(end: number, first: number): void {
+    if (this.outdated === null || this.outdated[end - 1] !== 1) return;
+    this.readBits(this.readActive?.isShared ? Math.max(first, end - SHARED_BLOCKS) : end - 1, end);
+  }
+
   /** Few positions have got a value or lost it. */
   changeActive({ added, removed }: ActiveChange, readActive: ActiveReader): void {
     const { active, counts, outdated, unread, values } = this;
@@ -206,12 +212,13 @@ export class LineLevels {
     if (start >= end) return NO_POSITION;
     if (active === null) return end - 1;
     const firstWord = start >>> 5;
+    const firstBlock = Math.floor(firstWord / BLOCK_WORDS);
     let word = end - 1 >>> 5;
-    this.needBits(Math.floor(word / BLOCK_WORDS));
+    this.needBitsBefore(Math.floor(word / BLOCK_WORDS) + 1, firstBlock);
     let bits = active[word]! & (-1 >>> (31 - (end - 1 & 31)));
     while (bits === 0) {
       while (word % BLOCK_WORDS === 0 && word > firstWord) {
-        this.needBits(word / BLOCK_WORDS - 1);
+        this.needBitsBefore(word / BLOCK_WORDS, firstBlock);
         if (counts[word / BLOCK_WORDS - 1] !== 0) break;
         word -= BLOCK_WORDS;
       }
@@ -227,16 +234,17 @@ export class LineLevels {
   prepareEnds(start: number, end: number, deadline: number): boolean {
     const last = Math.ceil(end / KERNEL_ROWS) - 1;
     let isOver = false;
-    const hasRows = (block: number) => {
+    const hasRows = (block: number, firstBlock = block) => {
       // Blocks of the calls before take no time, so that every call gets further.
       const isNew = this.outdated?.[block] === 1;
-      const position = this.first(Math.max(start, block * KERNEL_ROWS), Math.min(end, (block + 1) * KERNEL_ROWS));
+      this.needBitsBefore(block + 1, firstBlock);
       isOver = isNew && performance.now() >= deadline;
-      return position !== NO_POSITION;
+      return (this.active === null || this.counts[block] !== 0) &&
+        this.first(Math.max(start, block * KERNEL_ROWS), Math.min(end, (block + 1) * KERNEL_ROWS)) !== NO_POSITION;
     };
     let first = Math.floor(start / KERNEL_ROWS);
     for (; first <= last && !hasRows(first); first += 1) if (isOver) return false;
-    for (let block = last; block > first && !hasRows(block); block -= 1) if (isOver) return false;
+    for (let block = last; block > first && !hasRows(block, first); block -= 1) if (isOver) return false;
     return true;
   }
 

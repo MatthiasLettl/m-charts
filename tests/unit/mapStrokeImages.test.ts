@@ -207,3 +207,13 @@ class FakeBackend implements MovingImageBackend {
   images.dispose();
   assert.ok(backend.images.every(({ isDisposed }) => isDisposed));
 }
+
+// Work for a view that is gone ends without an image.
+{
+  const backend = new FakeBackend();
+  const images = new StrokeImages(backend, () => {});
+  images.apply(scene.getFrame(false), { isComplete: false, isPreview: false });
+  images.stop();
+  await new Promise((resolve) => { setTimeout(resolve, 100); });
+  assert.equal(backend.images.length, 0);
+}
