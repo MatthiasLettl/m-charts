@@ -61,12 +61,17 @@ export async function* makeRowChunks<Request, Columns>(
     return answer;
   };
   const answers = Array.from({ length: threads.length * CHUNKS_AHEAD }, (_, chunk) => askFor(chunk));
-  for (let chunk = 0; ; chunk += 1) {
-    const { columns } = await answers[chunk % answers.length]!;
-    signal.throwIfAborted();
-    if (columns === undefined) return;
-    answers[chunk % answers.length] = askFor(chunk + answers.length);
-    yield columns as Columns;
+  try {
+    for (let chunk = 0; ; chunk += 1) {
+      const { columns } = await answers[chunk % answers.length]!;
+      signal.throwIfAborted();
+      if (columns === undefined) return;
+      answers[chunk % answers.length] = askFor(chunk + answers.length);
+      yield columns as Columns;
+    }
+  } finally {
+    // What the rows are made from may be large.
+    for (const { thread } of threads) thread.postMessage({ chunk: Infinity, job, kind: maker.kind, request: null } satisfies RowTask);
   }
 }
 

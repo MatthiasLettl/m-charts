@@ -22,7 +22,7 @@ const MAKERS = [
 ] as readonly unknown[] as readonly RowMaker<unknown>[];
 
 export interface RowTask {
-  /** Without `shared`, the chunk to make and send back, or null for all rows in one piece. */
+  /** Without `shared`, the chunk to make and send back, or null for all rows in one piece. Infinity ends the job. */
   readonly chunk: number | null;
   readonly job: number;
   readonly kind: string;
@@ -56,6 +56,11 @@ scope.onmessage = ({ data: { chunk, job, kind, request, shared } }) => {
   const send = (columns: RowColumns) => scope.postMessage({ chunk, columns, job }, Object.values(columns).map(({ buffer }) => buffer as ArrayBuffer));
   if (chunk === null) {
     send(makeRows(maker, request));
+    return;
+  }
+  if (chunk === Infinity) {
+    // The next job may have begun.
+    if (current?.job === job) current = null;
     return;
   }
   if (current?.job !== job) current = { ...maker.start(request), job };

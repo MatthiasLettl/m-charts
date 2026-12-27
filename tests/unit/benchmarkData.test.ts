@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 
 import { createWebgpuServerStreamResponse } from '../../api/webgpu-stream.ts';
 import { benchmarkRowMaker, getTimeSteps, SIGNAL_STEP, TIME_ORIGIN_NS } from '../../apps/demo/src/data/benchmarkRows.ts';
@@ -90,6 +92,33 @@ for (const isIsolated of [true, false]) {
   controller.abort();
   await assert.rejects(stopped.next(), { name: 'AbortError' });
   await assert.rejects(loadRows(benchmarkRowMaker, { columns: COLUMNS, rows: ROWS }, controller.signal), { name: 'AbortError' });
+}
+
+// The workers forget what the rows of a stream are made from when it ends or somebody stops it.
+{
+  setFlagsFromString('--expose-gc');
+  const collectGarbage = runInNewContext('gc') as () => void;
+  const maker = benchmarkRowMaker as { start: typeof benchmarkRowMaker.start };
+  const { start } = maker;
+  const started: WeakRef<object>[] = [];
+  maker.start = (request) => {
+    const job = start(request);
+    started.push(new WeakRef(job));
+    return { ...job, fill: (chunk, columns) => job.fill(chunk, columns) };
+  };
+  const open = () => makeRowChunks(benchmarkRowMaker, { columns: COLUMNS, rows: ROWS }, signal);
+  const stopped = open();
+  await stopped.next();
+  const next = open();
+  await next.next();
+  await stopped.return();
+  assert.deepEqual((await next.next()).value!.phase, whole.phase!.slice(CHUNK_ROWS, 2 * CHUNK_ROWS));
+  await next.return();
+  maker.start = start;
+  await new Promise((resolve) => { setTimeout(resolve, 20); });
+  collectGarbage();
+  assert.ok(started.length > 1);
+  assert.equal(started.filter((job) => job.deref() !== undefined).length, 0);
 }
 
 const secondary = await loadSecondaryRows(null, signal);
