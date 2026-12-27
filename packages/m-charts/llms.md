@@ -3767,7 +3767,16 @@ Cross-Origin-Embedder-Policy: require-corp
 ```
 
 They also keep out images, frames and scripts from other sites that do not agree to it, so try the page
-afterwards. If your site sets a content security policy, it needs `blob:` in
+afterwards. If they do keep something out that you need, browsers like Chrome and Edge take one other header instead,
+on computers from [version 137](https://chromestatus.com/feature/5141940204208128) and on Android from 146. It
+[isolates the page alone](https://github.com/WICG/document-isolation-policy#document-isolation-policy-in-a-nutshell), so windows
+and frames of other sites keep working, and their images load without cookies. Other browsers ignore it and use one core:
+
+```http
+Document-Isolation-Policy: isolate-and-credentialless
+```
+
+If your site sets a content security policy, it needs `blob:` in
 [`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
 
 ### Hundreds of millions of rows

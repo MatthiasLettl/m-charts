@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: 9fd22bc60961
+source: 8327a3721786
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
@@ -71,7 +71,14 @@ sind. Dein Server schickt dafür zwei Kopfzeilen:
 ::code{name="headers"}
 
 Sie halten auch Bilder, Frames und Skripte anderer Seiten fern, die dem nicht zustimmen. Probier deine Seite
-danach also aus. Setzt sie eine Content Security Policy, braucht diese `blob:` in
+danach also aus. Fehlt dann etwas, das du brauchst, nehmen Browser wie Chrome und Edge stattdessen eine andere Kopfzeile, auf
+Computern ab [Version 137](https://chromestatus.com/feature/5141940204208128) und auf Android ab 146. Sie
+[isoliert nur die Seite selbst](https://github.com/WICG/document-isolation-policy#document-isolation-policy-in-a-nutshell). Fenster und
+Frames anderer Seiten funktionieren weiter, und deren Bilder laden ohne Cookies. Andere Browser übergehen sie und nutzen einen Kern:
+
+::code{name="isolation"}
+
+Setzt deine Seite eine Content Security Policy, braucht diese `blob:` in
 [`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
 
 ## Hunderte Millionen Zeilen
