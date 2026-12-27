@@ -210,6 +210,8 @@ const MOVING_MARGIN = 0.125;
 const MAX_GESTURE_ROWS = 1_000_000;
 /** Fewer rows say little about the time for more of them. */
 const MIN_LEARNED_ROWS = 100_000;
+/** A careful guess for computers without a graphics card, so that the first picture of many rows does not stop them for seconds. */
+const SOFTWARE_ROW_MS = 9e-5;
 /** Wait after a complete frame before drawing an image with margins for the next gesture. */
 const NEXT_IMAGE_DELAY_MS = 150;
 /** A complete frame that keeps the GPU or the CPU busy for longer is slow. */
@@ -362,8 +364,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private shownViewport?: FastScatterViewport;
   /** Slow complete frames in a row during gestures. */
   private frameProbe?: { readonly sync: WebGLSync; timer: number };
-  /** How long the GPU takes for a row of a complete frame. Unknown before the first one. */
-  private msPerRow = 0;
+  /** How long the GPU takes for a row of a complete frame. Unknown before the first one, unless the CPU draws. */
+  private msPerRow: number;
+  private readonly isSoftware: boolean;
   /** A slow complete frame that the GPU draws in parts beside the canvas. */
   private partialFrame: PartialFrame | null = null;
   private canceledFrames = 0;
@@ -405,6 +408,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
     this.gl = gl;
     this.textureLimit = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    this.isSoftware = this.getGpuInfo().software === true;
+    this.msPerRow = this.isSoftware ? SOFTWARE_ROW_MS : 0;
     const setupStartedAt = performance.now();
     this.points = new ScatterWebglPoints(gl);
     const pointsMs = performance.now() - setupStartedAt;
@@ -781,7 +786,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (width === 0 || height === 0 || this.shownViewport === undefined) this.sizeCanvas();
     // Observers also report the size a new plot already has.
     if (canvasChanged || this.widthCssPx !== previousWidthCssPx || this.heightCssPx !== previousHeightCssPx) {
-      this.msPerRow = 0;
+      this.msPerRow = this.isSoftware ? SOFTWARE_ROW_MS : 0;
       this.dropImages();
     }
 
@@ -880,7 +885,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     isFirst = false,
   ): void {
     this.uploadStartedAt = performance.now();
-    this.msPerRow = 0;
+    this.msPerRow = this.isSoftware ? SOFTWARE_ROW_MS : 0;
     this.streamCapacity = 0;
     this.isStreaming = false;
     this.originRun.cancel();
@@ -1166,7 +1171,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private withImages(action: (images: ScatterInteractionImages) => void): void {
     if (this.images === null) return;
     try {
-      action(this.images ??= new ScatterInteractionImages(this.gl));
+      action(this.images ??= new ScatterInteractionImages(this.gl, this.isSoftware));
     } catch {
       this.images?.dispose();
       this.images = null;
