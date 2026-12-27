@@ -4,7 +4,7 @@ import type { RowWork } from './rowWork.js';
 import { DIGIT_BITS, DIGITS, MEASURED } from './sortSource.js';
 
 /** Rows that a worker takes at once. */
-const CHUNK_ROWS = 2 ** 17;
+export const CHUNK_ROWS = 2 ** 17;
 
 /** A number for each row. */
 export type SortNumbers = BigInt64Array | BigUint64Array | KernelNumbers;
@@ -13,9 +13,10 @@ export interface SortOptions {
   readonly isDescending?: boolean;
   /** The rows to sort, or all of them in their own order. Stays as it is. */
   readonly rows?: Uint32Array | null;
-  /** Sorts rows with nearly equal numbers in place, fewer than are worth the workers. */
-  sortFew(rows: Uint32Array): RowWork<unknown>;
 }
+
+/** From here on, workers sort some of the rows faster than one thread. */
+const MIN_SORT_ROWS = 2 ** 18;
 
 /**
  * Sorts rows by a number on all cores but the one of the page. Rows with equal numbers keep their order, and rows without
@@ -25,28 +26,35 @@ export interface SortOptions {
  *
  * Returns undefined when this page has no workers or a worker died, and null for rows that are in order already.
  */
-export function* sortOnWorkers(values: SortNumbers, options: SortOptions): RowWork<Uint32Array | null | undefined> {
-  if ((options.rows ?? values).length < MIN_THREAD_ROWS || !isShared(values)) return undefined;
+export function* sortColumn(values: SortNumbers, options: SortOptions = {}): RowWork<Uint32Array | null | undefined> {
+  const { rows = null } = options;
+  if (values.length < MIN_THREAD_ROWS || !isShared(values) || rows !== null && (rows.length < MIN_SORT_ROWS || !isShared(rows))) return undefined;
   if (!(values instanceof BigInt64Array || values instanceof BigUint64Array)) return yield* sortNumbers(values, options);
   // Their distances from one of them have the same order. Beyond 2 ** 53, some of the distances are rounded to the same number.
-  const { buffer, byteOffset, length } = values;
-  const words = values instanceof BigInt64Array ? new Int32Array(buffer, byteOffset, length * 2) : new Uint32Array(buffer, byteOffset, length * 2);
-  const distances = createSharedArray(Float64Array, length);
-  const low = new Uint32Array(buffer, byteOffset, length * 2);
-  const isSpread = yield* runOnWorkers({
-    chunkRows: CHUNK_ROWS, count: length, high: words, low, originHigh: words[1], originLow: low[0], phase: 'spread', values: distances,
-  }, Math.ceil(length / CHUNK_ROWS));
-  return isSpread ? yield* sortNumbers(distances, options, values) : undefined;
+  const distances = createSharedArray(Float64Array, values.length);
+  return (yield* spread(values, distances, null)) ? yield* sortNumbers(distances, options, values) : undefined;
+}
+
+/** Writes how far whole numbers are from the first one of some rows. */
+function spread(exact: BigInt64Array | BigUint64Array, values: KernelNumbers, rows: Uint32Array | null): RowWork<boolean> {
+  const { buffer, byteOffset } = exact;
+  const words = exact.length * 2;
+  const high = exact instanceof BigInt64Array ? new Int32Array(buffer, byteOffset, words) : new Uint32Array(buffer, byteOffset, words);
+  const low = new Uint32Array(buffer, byteOffset, words);
+  const origin = rows?.[0] ?? 0;
+  const count = rows?.length ?? exact.length;
+  return runOnWorkers({
+    chunkRows: CHUNK_ROWS, count, high, low, originHigh: high[origin * 2 + 1], originLow: low[origin * 2], phase: 'spread', rows, values,
+  }, Math.ceil(count / CHUNK_ROWS));
 }
 
 function* sortNumbers(
   values: KernelNumbers, options: SortOptions, exact: BigInt64Array | BigUint64Array | null = null,
 ): RowWork<Uint32Array | null | undefined> {
-  const { isDescending = false, rows = null, sortFew } = options;
+  const { isDescending = false, rows = null } = options;
   const count = rows?.length ?? values.length;
-  if (count < MIN_THREAD_ROWS || rows !== null && !isShared(rows)) return undefined;
   const chunkCount = Math.ceil(count / CHUNK_ROWS);
-  const measured = createSharedArray(Float64Array, chunkCount * MEASURED, count);
+  const measured = createSharedArray(Float64Array, chunkCount * MEASURED, values.length);
   const column = { chunkRows: CHUNK_ROWS, count, isDescending, rows, values };
   if (!(yield* runOnWorkers({ ...column, exact, measured, phase: 'measure' }, chunkCount))) return undefined;
   let [finiteCount, max, min, isSorted] = [0, -Infinity, Infinity, true];
@@ -67,8 +75,8 @@ function* sortNumbers(
   // Keeps the distance between the largest and between the smallest numbers there are within the range of a number.
   const unit = max - min === Infinity ? 0.25 : max - min < 1e-290 ? 2 ** 300 : 1;
   const scale = isExact || !(max > min) ? 1 : (last - 4) / (max * unit - min * unit);
-  let [keys, nextKeys, order, nextOrder] = Array.from({ length: 4 }, () => createSharedArray(Uint32Array, count)) as [Uint32Array, Uint32Array, Uint32Array, Uint32Array];
-  const places = createSharedArray(Uint32Array, chunkCount * DIGITS, count);
+  let [keys, nextKeys, order, nextOrder] = Array.from({ length: 4 }, () => createSharedArray(Uint32Array, count, values.length)) as [Uint32Array, Uint32Array, Uint32Array, Uint32Array];
+  const places = createSharedArray(Uint32Array, chunkCount * DIGITS, values.length);
   if (!(yield* runOnWorkers({ ...column, isFull, keys, last, low: min * unit, places, phase: 'keys', scale, unit }, chunkCount))) return undefined;
   for (let pass = 0; pass < passes; pass += 1) {
     const shift = pass * DIGIT_BITS;
@@ -94,14 +102,23 @@ function* sortNumbers(
   }
   if (isExact || isFull) return order;
 
-  // Numbers that share a key are next to each other now. Workers sort the short runs of them, and list the others.
-  const runs = createSharedArray(Uint32Array, 1 + 2 * Math.ceil(count / MIN_RUN), count);
+  // Numbers that share a key are next to each other now. The workers sort the short runs of them, and list the others.
+  const runs = createSharedArray(Uint32Array, 1 + 2 * Math.ceil(count / MIN_RUN), values.length);
   if (!(yield* runOnWorkers({ ...column, exact, keys, last, minRun: MIN_RUN, order, phase: 'ties', runs }, chunkCount))) return undefined;
-  for (let run = 0; run < runs[0]!; run += 1) {
+  const [runCount] = runs as unknown as [number];
+  if (runCount === 0) return order;
+  const chunkRows = Math.ceil(runCount / 256);
+  if (!(yield* runOnWorkers({
+    chunkRows, count: runCount, exact, isDescending, maxRun: CHUNK_ROWS, order, phase: 'sortRuns', runs, values,
+  }, Math.ceil(runCount / chunkRows)))) return undefined;
+  for (let run = 0; run < runCount; run += 1) {
     const some = order.subarray(runs[1 + run * 2], runs[2 + run * 2]);
-    const sorted = yield* sortNumbers(values, { ...options, rows: some }, exact);
-    if (sorted === undefined) yield* sortFew(some);
-    else if (sorted !== null) some.set(sorted);
+    if (some.length <= CHUNK_ROWS) continue;
+    // Numbers that were rounded to the same one are apart when they are close to the origin.
+    if (exact !== null && !(yield* spread(exact, values, some))) return undefined;
+    const sorted = yield* sortNumbers(values, { isDescending, rows: some }, exact);
+    if (sorted === undefined) return undefined;
+    if (sorted !== null) some.set(sorted);
   }
   return order;
 }
@@ -135,9 +152,9 @@ export function* numberOnWorkers(
 }
 
 /** Lets each chunk count something, and adds up what comes before it. */
-function* findPlaces(phase: string, step: Readonly<Record<string, unknown>>, rowCount: number) {
+export function* findPlaces(phase: string, step: Readonly<Record<string, unknown>>, rowCount: number, jobRows = rowCount) {
   const chunkCount = Math.ceil(rowCount / CHUNK_ROWS);
-  const places = createSharedArray(Uint32Array, chunkCount, rowCount);
+  const places = createSharedArray(Uint32Array, chunkCount, jobRows);
   if (!(yield* runOnWorkers({ ...step, chunkRows: CHUNK_ROWS, count: rowCount, phase, places }, chunkCount))) return undefined;
   let count = 0;
   for (let chunk = 0; chunk < chunkCount; chunk += 1) {

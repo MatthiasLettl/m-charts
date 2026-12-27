@@ -1,8 +1,8 @@
 import { createRowRunner, KERNEL_ROWS, MAX_KERNEL_PARTS, writeDifferences, writeRows, isAscending as checkOrder, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { createSharedArray, MIN_THREAD_ROWS } from '../../plot-engine/core/rowKernelThreads.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
-import { sortColumn, sortRows } from '../../plot-engine/core/sortRows.js';
-import { numberOnWorkers, type SortNumbers } from '../../plot-engine/core/sortThreads.js';
+import { sortRows } from '../../plot-engine/core/sortRows.js';
+import { numberOnWorkers, sortColumn, type SortNumbers } from '../../plot-engine/core/sortThreads.js';
 import { BLOCK_ROWS, isNumberArray, type BlockReader } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
 import { createNumberReader, derive, getColumnCodes, getTimeNumbers, type ColumnCache } from './fieldAccess.js';

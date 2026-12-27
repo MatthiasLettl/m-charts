@@ -170,7 +170,8 @@ fn readPairs(place: vec2u) -> u32 {
   let next = read(place + vec2u(1u, 0u));
   if (REACH == 32u) { return read(place) & next; }
   let own = read(place);
-  return own & ((own >> REACH) | (next << (32u - REACH)));
+  // The constant 32 is no valid shift, even where the code does not run.
+  return own & ((own >> (REACH & 31u)) | (next << ((32u - REACH) & 31u)));
 }
 
 @compute @workgroup_size(8, 8)

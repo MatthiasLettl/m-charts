@@ -1,8 +1,9 @@
 import { decodeClientField } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
 import { createClientDataView, type ClientDataField, type ClientDataTransformation } from '../../packages/m-charts/src/client-data-view/index.ts';
-import { createColumnSource, type TableColumnKind } from '../../packages/m-charts/src/m-table/core/columns.ts';
+import { createColumnSource } from '../../packages/m-charts/src/m-table/core/columns.ts';
 import { filterOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
-import { sortRows } from '../../packages/m-charts/src/m-table/core/sort.ts';
+import { getOrderedNumbers, sortRows } from '../../packages/m-charts/src/m-table/core/sort.ts';
+import type { TableColumnKind } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
 import {
   createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, writeRows, type LineCounter, type LineCounting,
@@ -10,8 +11,7 @@ import {
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { createRowGrouper } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
-import { sortColumn } from '../../packages/m-charts/src/plot-engine/core/sortRows.ts';
-import type { SortNumbers } from '../../packages/m-charts/src/plot-engine/core/sortThreads.ts';
+import { sortColumn, type SortNumbers } from '../../packages/m-charts/src/plot-engine/core/sortThreads.ts';
 
 /** Other threads look through long columns before the chart starts, and see later changes of them. */
 export async function startLongHistogram(renderer: 'webgl2' | 'webgpu') {
@@ -278,9 +278,10 @@ export async function compareTableSorts(rowCount: number) {
       unsigned[row] = BigInt(random(row, 0x27d4eb2f)) * BigInt(random(row, 0x9e3779b1));
     }
     const categories = Array.from({ length: 13 }, (_, code) => ({ encoded: code, label: `Item ${code * 7 % 11}`, value: `Item ${code * 7 % 11}` }));
+    const zone = { categories, columnKey: 'codes', domain: { max: 1, min: 0 }, kind: 'categorical', parameterName: 'codes', title: 'Codes' } as const;
     const source = (values: ArrayLike<bigint | number>, kind: TableColumnKind, axis?: Parameters<typeof createColumnSource>[2]) => createColumnSource(values, rowCount, axis, kind);
     return {
-      codes: source(codes, 'categorical', { categories, kind: 'categorical' }), flags: source(flags, 'boolean'), longCodes: source(longCodes, 'categorical'),
+      codes: source(codes, 'categorical', zone), flags: source(flags, 'boolean'), longCodes: source(longCodes, 'categorical'),
       numbers: source(numbers, 'numeric'), times: source(times, 'datetime-ns'), unsigned: source(unsigned, 'numeric'),
     };
   };
@@ -359,6 +360,42 @@ export async function compareDifferences(rowCount: number) {
     result[JSON.stringify(transformation)] = {
       isSame: one.values.some((value) => value >= 0) && one.values.every((value, row) => Object.is(value, all.values[row])), oneThreadMs: one.ms, threadsMs: all.ms,
     };
+  }
+  return result;
+}
+
+/** Sorts a column with many different texts on all cores, and checks it with the collator of the browser. */
+export async function checkTextSorts(rowCount: number) {
+  const random = (row: number, seed: number) => Math.imul(row + 1, seed) >>> 0;
+  const words = ['north', 'South', 'river', 'Straße', 'öl', 'Zürich', 'item 7', 'item 12', 'Item', 'Ødegård', '文字', ''];
+  const create = (count: number, unknown: string) => Array.from({ length: rowCount }, (_, row) => {
+    const number = random(row, 0x9e3779b1) % count;
+    const word = (shift: number) => words[(random(number, 0x85ebca6b) >>> shift) % words.length]!;
+    return row % 97 === 0 ? null : row % 501 === 0 ? `${word(0)} ${unknown}` : `${word(0)} ${word(8)} ${random(number, 0x27d4eb2f) >>> 12}${word(16)}`;
+  });
+  const started = createRowRunner({ max: 9e6, min: 1e5, op: 'range', values: new Float64Array(new SharedArrayBuffer(rowCount * 8)) })!;
+  started.run(0, rowCount);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const result: Record<string, { hasRanks: boolean; isSorted: boolean; ms: number }> = {};
+  for (const [name, texts] of Object.entries({ different: create(2 ** 32, '😀'), few: create(10_000, 'x'), repeated: create(rowCount / 4, '👍 1') })) {
+    for (const isDescending of [false, true]) {
+      const { compare } = new Intl.Collator('de', { numeric: true });
+      const source = createColumnSource(texts, rowCount, undefined, 'categorical');
+      const startedAt = performance.now();
+      const rows = runNow(sortRows([{ isDescending, source }], rowCount, 'de'))!;
+      const ms = Math.round(performance.now() - startedAt);
+      const seen = new Uint8Array(rowCount);
+      let isSorted = rows.length === rowCount;
+      for (let index = 0; index < rowCount; index += 1) {
+        const row = rows[index]!;
+        seen[row] = 1;
+        if (index === 0) continue;
+        const [before, text] = [texts[rows[index - 1]!]!, texts[row]!];
+        const order = before === null || text === null ? Number(before === null) - Number(text === null) : compare(before, text) * (isDescending ? -1 : 1);
+        if (order > 0 || (order === 0 && rows[index - 1]! > row)) isSorted = false;
+      }
+      result[`${name}${isDescending ? ' descending' : ''}`] = { hasRanks: getOrderedNumbers(source, 'de') !== null, isSorted: isSorted && !seen.includes(0), ms };
+    }
   }
   return result;
 }

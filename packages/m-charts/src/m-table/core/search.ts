@@ -4,6 +4,7 @@ import { createSharedArray, MIN_THREAD_ROWS, toShared } from '../../plot-engine/
 import { createColumnSource, type TableColumnSource } from './columns.js';
 import { createListedOrder, createMaskedOrder, createPlainOrder, hasRow, type TableRowOrder } from './rows.js';
 import { getOrderedNumbers, rankCodes, sortRows, type TableSortKey } from './sort.js';
+import type { TableColumnKind } from './types.js';
 import { runNow } from './work.js';
 
 type Key = bigint | number;
@@ -75,9 +76,7 @@ export function createSearchedOrder(
 
 function createSearchColumn({ isDescending, source }: TableSortKey, locale: string): SearchColumn | null {
   const { axis, kind, values } = source;
-  const isCode = kind === 'categorical' || kind === 'boolean';
-  if (isCode) {
-    if (!(values instanceof Uint8Array || values instanceof Uint16Array)) return null;
+  if ((kind === 'categorical' || kind === 'boolean') && (values instanceof Uint8Array || values instanceof Uint16Array)) {
     if (values instanceof Uint16Array && kind === 'categorical' && !(axis?.kind === 'categorical' && axis.categories.length <= MAX_CODES)) return null;
     const ranks = runNow(rankCodes(source, locale))!;
     const readKey = (code: number) => Number.isNaN(ranks[code]) ? null : ranks[code]!;
@@ -92,14 +91,15 @@ function createSearchColumn({ isDescending, source }: TableSortKey, locale: stri
       },
     };
   }
-  const numbers = getOrderedNumbers(source);
+  const numbers = getOrderedNumbers(source, locale);
   if (numbers === null || numbers.values instanceof BigUint64Array) return null;
   const { values: own } = numbers;
   const isReversed = isDescending !== numbers.isReversed;
+  const isText = (kind as TableColumnKind) === 'categorical';
   const gather = (rows: Uint32Array) => {
     const some = new (own.constructor as Float64ArrayConstructor)(rows.length);
     for (let index = 0; index < rows.length; index += 1) some[index] = own[rows[index]!] as number;
-    return createColumnSource(some, rows.length, axis, kind);
+    return isText ? createColumnSource(some, rows.length) : createColumnSource(some, rows.length, axis, kind);
   };
   if (own instanceof BigInt64Array) {
     const [min, max] = [-(1n << 63n), (1n << 63n) - 1n];
