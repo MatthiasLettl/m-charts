@@ -1,7 +1,7 @@
 import {
   createDefaultHistogramBindings, createDefaultScatterBindings, createHistogramClientDataView, createHistogramPlot, createPlotLink,
   createScatterClientDataView, createScatterPlot, createSharedGpu,
-  type HistogramPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu,
+  type ClientStyleRule, type HistogramPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu,
 } from '@matthiaslettl/m-charts';
 
 import { createLazyIndexedArray } from '../../data/identity.ts';
@@ -78,12 +78,11 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
 }): Promise<Wall> {
   const rowCount = rides.hour.length;
   const ids = createLazyIndexedArray(rowCount, String);
-  const palette = ZONE_COLORS[themeMode];
   const alpha = rowCount > 200_000 ? 150 : 200;
-  const color = Uint32Array.from(rides.zone, (zone) => {
-    const [red, green, blue] = palette[zone]!;
-    return ((red << 24) | (green << 16) | (blue << 8) | alpha) >>> 0;
-  });
+  const byZone: ClientStyleRule = {
+    channels: { color: { field: 'zone', op: 'categorical', values: Object.fromEntries(ZONE_COLORS[themeMode].map(([red, green, blue], zone) => [zone, (red << 24 | green << 16 | blue << 8 | alpha) >>> 0])) } },
+    id: 'zone',
+  };
   const sharedGpu: SharedGpu | undefined = renderer === 'webgpu' ? createSharedGpu() : undefined;
   const link = createPlotLink({ rowCount });
   const plots = new Map<string, WallPlot>();
@@ -121,10 +120,10 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
     const domain = { x: RIDE_DOMAINS[x], yByPlot: { [id]: RIDE_DOMAINS[y!] } };
     // With known ranges the chart does not look for them again whenever other rows show.
     const describe = (key: 'x' | 'y', column: RideColumn) => ({ columnKey: key, domain: RIDE_DOMAINS[column], kind: 'numeric' as const, parameterName: column, title: '' });
-    const columns = { axisByColumn: { x: describe('x', x), y: describe('y', y!) }, color, colorFormat: 'rgba32' as const, ids, x: rides[x], xKey: 'x', y: { y: rides[y!] } };
+    const columns = { axisByColumn: { x: describe('x', x), y: describe('y', y!) }, ids, x: rides[x], xKey: 'x', y: { y: rides[y!] } };
     const plot = await createScatterPlot(host, {
-      axisMode: 'xy', canvasLabel: '', clientView: { view: createScatterClientDataView({ columns }) }, columns, dataDomain: domain, heatmapBinSizePx: 5, mode: 'select', navigatorCssPx: 0, onMetrics: report(id),
-      opacityScale: 1, overviewMode: 'points', pointSizeScale: rowCount > 200_000 ? 0.28 : 0.4, renderer, requestTimestampQuery: false, sharedGpu, signal,
+      axisMode: 'xy', canvasLabel: '', clientView: { view: createScatterClientDataView({ columns, fields: { zone: { kind: 'numeric', values: rides.zone } }, state: { styles: [byZone] } }) }, columns, dataDomain: domain, heatmapBinSizePx: 5, mode: 'select', navigatorCssPx: 0, onMetrics: report(id),
+      opacityScale: 1, overviewMode: rowCount > 200_000 ? 'density' : 'points', pointSizeScale: rowCount > 200_000 ? 0.28 : 0.4, renderer, requestTimestampQuery: false, sharedGpu, signal,
       spec: { plots: [{ id, label: '', yKey: 'y' }], xLabel: '' }, theme: getFastScatterTheme(themeMode), viewport: domain, visualizationMode: look === 'heatmap' ? 'heatmap' : 'points',
     });
     plot.use(createDefaultScatterBindings({ easterEgg: false, gestures: { ...GESTURES, 'touch-pinch': false }, inputElement: host, pageScroll: true }));

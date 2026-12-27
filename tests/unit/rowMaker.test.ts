@@ -4,11 +4,16 @@ import { createHash } from 'node:crypto';
 import { benchmarkRowMaker, getTimeSteps, SIGNAL_RANGE, SIGNAL_STEP, TIME_ORIGIN_NS, TIME_STEP_MS } from '../../apps/demo/src/data/benchmarkRows.ts';
 import { suitsLines, type TableColumn } from '../../apps/demo/src/data/explorerTable.ts';
 import { flightRowMaker, listFlights } from '../../apps/demo/src/data/flights.ts';
+import { earthMaker } from '../../apps/demo/src/data/lab/earth.ts';
+import { starMaker } from '../../apps/demo/src/data/lab/galaxy.ts';
+import { homeMaker } from '../../apps/demo/src/data/lab/homes.ts';
+import { wallRideMaker } from '../../apps/demo/src/data/lab/rides.ts';
 import { rideRowMaker } from '../../apps/demo/src/data/rideTable.ts';
 import { rowFieldMaker } from '../../apps/demo/src/data/rowFields.ts';
 import {
-  arctangent, CHUNK_ROWS, cosine, createColumns, createRandomFrom, makeRows, randomAt, type RowColumns, type RowMaker, sine, sliceColumns,
+  arctangent, CHUNK_ROWS, cosine, createColumns, createRandomFrom, makeRows, randomAt, type RowColumns, type RowMaker, sine, sliceColumns, splitRows,
 } from '../../apps/demo/src/data/rowMaker.ts';
+import { CELL_STARTS, groupRows, planParts, sortPart } from '../../apps/demo/src/data/rowOrder.ts';
 import { createScatterFastRecord } from '../../apps/demo/src/data/sampleRecords.ts';
 import { createSampleTable, SAMPLE_CHARTS, type SampleId } from '../../apps/demo/src/data/sampleTables.ts';
 import { taxiRowMaker } from '../../apps/demo/src/data/taxiRides.ts';
@@ -21,35 +26,77 @@ const hash = (columns: unknown) => {
 };
 
 // Every device gets these rows, whichever worker makes which chunk. Change a sum only when the rows should change.
+// The rows of the lab have none, as they use `Math.sin` and the like, which each engine may round in its own way.
 const ROWS = 2 * CHUNK_ROWS + 4321;
-const TABLES: readonly (readonly [maker: unknown, request: unknown, sum: string])[] = [
+const TABLES: readonly (readonly [maker: unknown, request: unknown, sum: string | null])[] = [
   [benchmarkRowMaker, { columns: ['timeSteps', 'phase', 'accepted', 'signalSteps', 'signalValue', 'style', 'barColor', 'lineColor', 'timeMs', 'timeShare'], rows: ROWS }, '952836cd540f'],
   [flightRowMaker, { columns: ['altitude', 'color', 'heading', 'hour', 'latitude', 'longitude', 'phase', 'raised', 'series', 'speed', 'toLatitude', 'toLongitude'], rows: ROWS }, 'a272d58ea317'],
   [rideRowMaker, { rows: ROWS }, '11971dbce7e1'],
   [rowFieldMaker, { rows: ROWS }, 'b7fb508a897c'],
   [taxiRowMaker, { rows: ROWS }, 'be75d178e641'],
+  [earthMaker, { isDark: true, lights: ROWS - 36_000 }, null],
+  [starMaker, { rows: ROWS }, null],
+  [wallRideMaker, { rows: ROWS }, null],
   [turbineRowMaker, { columns: ['expected', 'gearbox', 'outside', 'power', 'sinceStart', 'time', 'wind'], rows: ROWS, turbines: 1 }, 'f17a3e85459c'],
   [turbineRowMaker, { columns: ['gearbox', 'power', 'series', 'time', 'wind'], rows: ROWS, turbines: FLEET_SIZE }, '749f29b74101'],
 ];
 for (const [unknownMaker, request, sum] of TABLES) {
   const maker = unknownMaker as RowMaker<unknown, RowColumns>;
   assert.equal(maker.countRows(request), ROWS);
-  const columns = createColumns(maker.getColumns(request), ROWS, (bytes) => new ArrayBuffer(bytes));
+  const create = () => createColumns(maker.getColumns(request), ROWS, (bytes) => new ArrayBuffer(bytes));
+  let columns = create();
   // Two workers, the last chunks first.
   const workers = [maker.start(request), maker.start(request)];
   const { starts } = workers[0]!;
   assert.equal(starts[starts.length - 1], ROWS);
   assert.ok(starts.length > 3);
+  const { order } = maker;
+  const cellStarts = new Uint32Array((starts.length - 1) * CELL_STARTS);
   for (let chunk = starts.length - 2; chunk >= 0; chunk -= 1) {
-    workers[chunk % 2]!.fill(chunk, sliceColumns(columns, starts[chunk]!, starts[chunk + 1]!));
+    const slice = sliceColumns(columns, starts[chunk]!, starts[chunk + 1]!);
+    workers[chunk % 2]!.fill(chunk, slice);
+    if (order !== undefined) groupRows(slice, order, cellStarts.subarray(chunk * CELL_STARTS, (chunk + 1) * CELL_STARTS));
+  }
+  if (order !== undefined) {
+    const sorted = create();
+    for (const part of planParts(cellStarts).toReversed()) sortPart(columns, sorted, order, starts, cellStarts, part);
+    columns = sorted;
   }
   assert.equal(hash(columns), hash(makeRows(maker, request)), maker.kind);
-  assert.equal(hash(columns), sum, maker.kind);
+  if (sum !== null) assert.equal(hash(columns), sum, maker.kind);
+}
+
+// Sorted in parts is the same as sorted at once. Rows with the same value stay in the order that they were made in.
+{
+  const values = Float32Array.from({ length: ROWS }, (_, row) => [-1, -0.25, 0, 1e-9, 0.5, 1, Math.fround(randomAt(3, row) * 2 - 1)][row % 7]!);
+  const maker: RowMaker<null> = {
+    countRows: () => ROWS, getColumns: () => ({ row: 'u32', value: 'f32' }), kind: 'test', order: { key: 'value', max: 1, min: -1 },
+    start: () => ({
+      fill(chunk, { row, value }) {
+        for (let index = 0; index < row!.length; index += 1) row![index] = chunk * CHUNK_ROWS + index;
+        value!.set(values.subarray(chunk * CHUNK_ROWS, chunk * CHUNK_ROWS + value!.length));
+      },
+      starts: splitRows(ROWS),
+    }),
+  };
+  const { row, value } = makeRows(maker, null);
+  const expected = Uint32Array.from(values.keys()).sort((left, right) => values[left]! - values[right]! || left - right);
+  assert.equal(Buffer.compare(Buffer.from(row!.buffer), Buffer.from(expected.buffer)), 0);
+  assert.ok(value!.every((next, place) => next === values[expected[place]!]));
+}
+
+// Homes come in whole days.
+{
+  const homes = { homes: 300, steps: 97 };
+  const { starts } = homeMaker.start(homes);
+  assert.ok(Array.from(starts).every((start) => start % homes.steps === 0));
+  assert.equal(starts[starts.length - 1], homeMaker.countRows(homes));
 }
 
 // No rows and few rows.
 for (const [unknownMaker, request] of TABLES) {
   const maker = unknownMaker as RowMaker<unknown, RowColumns>;
+  if (!Object.hasOwn(request as object, 'rows')) continue;
   for (const rows of [0, 1, 100]) {
     for (const [key, values] of Object.entries(makeRows(maker, { ...(request as object), rows }))) {
       assert.equal(values.length, rows, `${maker.kind} ${key}`);

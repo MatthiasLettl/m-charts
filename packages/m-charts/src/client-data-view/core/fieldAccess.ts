@@ -2,12 +2,14 @@ import {
   createBlockReader, createColumnZones, createRowReader, extendColumnZones, fillBlock, hasDifferentBlocks, isNumberArray, withKernel, withNumber,
   type BlockReader, type BlockTest, type ColumnZones, type NumberArray,
 } from './columnScan.js';
+import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { createRowRunner, writeRows, type KernelTimes } from '../../plot-engine/core/rowKernels.js';
 import { datetimeBigInt } from './expressions.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
 import { getFieldIdentity, getFormula, getValueFormula } from './formulaColumn.js';
+import { createTextColumns, type TextColumns } from './textColumn.js';
 import type { ClientDataField, ClientDataValue } from './types.js';
 
 /**
@@ -19,6 +21,7 @@ export interface ColumnCache {
   /** What else follows from some of them, see `derive`. */
   readonly derived: { readonly inputs: readonly object[]; readonly name: string; readonly value: unknown }[];
   readonly epochs: WeakMap<object, BigInt64Array | null>;
+  readonly texts: TextColumns;
   /** The same array can be numbers in one field and times in another. */
   readonly timeZones: ZoneMap;
   readonly zones: ZoneMap;
@@ -34,7 +37,7 @@ interface KnownZones {
 }
 
 export function createColumnCache(): ColumnCache {
-  return { codes: new WeakMap(), derived: [], epochs: new WeakMap(), timeZones: new WeakMap(), zones: new WeakMap() };
+  return { codes: new WeakMap(), derived: [], epochs: new WeakMap(), texts: createTextColumns(), timeZones: new WeakMap(), zones: new WeakMap() };
 }
 
 /** Each of them can take some bytes per row. */
@@ -53,6 +56,7 @@ export function derive<Value>({ derived }: ColumnCache, name: string, fields: re
 
 /** The rows of `previous` are the first ones of `next`, so that only the others have to be read. */
 export function followColumn(next: ClientDataField, previous: ClientDataField, { codes, epochs, timeZones, zones }: ColumnCache): void {
+  markAppended(getFieldIdentity(next), getFieldIdentity(previous));
   const [keys, knownKeys] = [next, previous].map((field) => [getColumnKey(field), getFieldDecoding(field)?.source]);
   for (const map of [codes, epochs, timeZones, zones] as readonly WeakMap<object, unknown>[]) {
     knownKeys!.forEach((key, index) => {

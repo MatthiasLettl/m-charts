@@ -1,10 +1,10 @@
-import { decodeBase64 } from './aggregationWasm.js';
+import { decodeBinary } from './binaryText.js';
 import {
   checkZones, compile, getKnownParts, getOutputLength, GROUP_BYTES, KERNEL_ROWS, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, SUMMARY_ROWS, TABLE_AT, TALLY_TABLES, TYPES, typeOf,
   type BlockKernel, type BlockOutput, type FormPainting, type GroupTable, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type KindCounting, type LineCounting,
   type LineSearch, type NumberCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
-import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
+import { ROW_KERNELS_WASM } from './rowKernelsBinary.js';
 import { createArrayLike, createSharedArray, isShared, prepareThreads, runOnOtherThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
@@ -53,7 +53,7 @@ let kernels: Kernels | null | undefined;
 function getKernels(): Kernels | null {
   if (kernels !== undefined) return kernels;
   try {
-    kernels = createKernels(new WebAssembly.Module(decodeBase64(ROW_KERNELS_WASM_BASE64)));
+    kernels = createKernels(new WebAssembly.Module(decodeBinary(ROW_KERNELS_WASM)));
   } catch {
     // An old browser, or a page whose rules do not allow WebAssembly.
     kernels = null;

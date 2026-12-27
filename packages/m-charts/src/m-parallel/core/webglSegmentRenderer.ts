@@ -313,8 +313,8 @@ export class ParallelWebgl2SegmentRenderer {
 
   private async followBrushes(): Promise<void> {
     this.isFollowing = true;
-    for (let shown: ParallelBrushIntervals | null = null; this.previewed !== shown;) {
-      shown = this.previewed!;
+    for (let shown: ParallelBrushIntervals | null = null; this.previewed !== null && this.previewed !== shown;) {
+      shown = this.previewed;
       const selection = new BrushSelection(this.buffers, shown);
       while (!selection.run(performance.now() + SELECTION_MS)) await yieldToPage();
       if (this.previewed === null || this.disposed) break;

@@ -64,7 +64,7 @@ import { getStreamPreviewMs, ScatterAggregationProvider, type ScatterAggregation
 import { createScatterSample } from '../../m-scatter/core/scatterSample.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
 import { defineRows, extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
-import { createRowPainter, createRowRunner } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../../m-scatter/core/nearOrigin.js';
@@ -3393,7 +3393,8 @@ async function createEncodedColumn(
 type KernelColumn = Float32Array | Float64Array | Int32Array | Uint32Array;
 
 const isKernelColumn = (values: ArrayLike<number>): values is KernelColumn =>
-  values instanceof Float64Array || values instanceof Float32Array || values instanceof Int32Array || values instanceof Uint32Array;
+  values.length >= MIN_KERNEL_ROWS &&
+  (values instanceof Float64Array || values instanceof Float32Array || values instanceof Int32Array || values instanceof Uint32Array);
 
 function measureValues(values: ArrayLike<number>, start: number, end: number): FastScatterRange {
   let min = Number.POSITIVE_INFINITY;

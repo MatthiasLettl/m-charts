@@ -1,7 +1,8 @@
 import {
-  createLinkHistory, getVisibleLinkedRows, hasPositionalRows, registerLinkAdapter, type LinkGesture,
+  createLinkHistory, getVisibleLinkedRowList, hasPositionalRows, registerLinkAdapter, type LinkGesture,
 } from '../../client-data-view/core/linkAdapter.js';
-import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { defineRows, extendWithRows, RowList } from '../../client-data-view/core/rowList.js';
+import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import type { ClientDataView } from '../../client-data-view/index.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
@@ -50,12 +51,14 @@ export function prepareTableBinding(options: TablePlotOptions): {
       const update = plot.update.bind(plot);
       const refresh = (changes: TablePlotUpdateOptions = {}) => {
         evaluation = read(spec, columns);
-        update({
-          ...(highlight !== null && { selectedSourceIndices: getVisibleLinkedRows(highlight, evaluation.activeMask) }),
-          ...changes, columns: evaluation.columns, spec,
-        });
+        const linked = highlight === null ? {} : defineRows({}, 'selectedSourceIndices', getVisibleLinkedRowList(highlight, evaluation.activeMask, getTableRowCount(columns)));
+        update(extendWithRows(extendWithRows(linked, changes), { columns: evaluation.columns, spec }));
       };
-      plot.update = ({ columns: next, ...changes }) => {
+      plot.update = (options) => {
+        // A copy would list the rows of a linked selection.
+        const changes: { -readonly [Key in keyof TablePlotUpdateOptions]: TablePlotUpdateOptions[Key] } = extendWithRows({}, options);
+        const { columns: next } = changes;
+        delete changes.columns;
         if (next !== undefined && next !== columns) {
           throw new TypeError('Table source columns are immutable while clientView is attached; recreate the view and plot for a new dataset.');
         }
@@ -122,7 +125,7 @@ function registerTableLink(
     rowCount,
     setHighlight,
     showSelection(rows) {
-      plot.update({ selectedSourceIndices: rowMaskToIndices(combineRowMasks(rows, view.evaluate().activeMask, 'intersect')) });
+      plot.update(defineRows({}, 'selectedSourceIndices', new RowList(combineRowMasks(rows, view.evaluate().activeMask, 'intersect'), rowCount)));
     },
     view,
   });

@@ -1,7 +1,7 @@
 ---
 title: WebGPU und WebGL2
 description: Auf welchem Weg ein Diagramm zeichnet, wie es sich entscheidet, und wann du selbst entscheiden solltest.
-source: 07c500f93a2c
+source: f7b0db662116
 ---
 
 Browser bieten zwei Wege zur Grafikkarte.
@@ -51,12 +51,13 @@ Alle Diagramme sehen mit beiden gleich aus. Geglättete Kanten können minimal a
 Unabhängig davon entscheidet `aggregationBackend`, wer die Balken eines Histogramms zählt:
 
 - `'auto'`, der Standard, nimmt [WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly)
-  und sonst JavaScript.
+  und sonst JavaScript. Mit WebGPU zählt ab etwa 4 Millionen Zeilen die Grafikkarte.
+- `'rust-wasm'` bleibt immer auf dem Prozessor, mit WebAssembly.
 - `'typescript'` nimmt immer JavaScript, zum Beispiel wenn deine Sicherheitsregeln WebAssembly
   verbieten.
 
-Beide liefern dieselben Zahlen. `plot.getDiagnostics().aggregationBackend` sagt, wer gezählt hat.
-Blasen und Heatmaps zählt JavaScript, das dafür genauso schnell ist.
+Alle liefern dieselben Zahlen. `plot.getDiagnostics().aggregationBackend` sagt, ob WebAssembly in diesem
+Browser funktioniert.
 
 ## Wenn die Grafikkarte verloren geht
 

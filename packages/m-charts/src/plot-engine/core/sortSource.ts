@@ -3,6 +3,9 @@ export const DIGITS = 2 ** DIGIT_BITS;
 /** What a chunk finds out about its values, see `measure`. */
 export const MEASURED = 4;
 
+/** Bytes of a text that make one number. */
+export const PREFIX_BYTES = 6;
+
 /** What a worker does in each step of `sortOnWorkers`. It is a text for the reason that `rowKernelThreads.ts` has. */
 export const SORT_SOURCE = `
 function toSortKey(value, { isDescending, isFull, last, low, scale, unit }) {
@@ -17,9 +20,61 @@ function isNewPart(keys, row, before) {
   }
   return 0;
 }
+function readPrefix(bytes, from, end) {
+  let value = 0;
+  for (let at = from; at < from + ${PREFIX_BYTES}; at += 1) value = value * 256 + (at < end ? bytes[at] : 0);
+  return value;
+}
+function isTied({ isLast, ranks, rows, values }, index) {
+  return (ranks[index] === ranks[index - 1] || ranks[index] === ranks[index + 1]) && (isLast || values[rows[index]] % 256 !== 0) ? 1 : 0;
+}
+function compareBytes(bytes, starts, left, right, skipped) {
+  let a = starts[left] + skipped, b = starts[right] + skipped;
+  const endA = starts[left + 1], endB = starts[right + 1];
+  for (; a < endA && b < endB; a += 1, b += 1) if (bytes[a] !== bytes[b]) return bytes[a] - bytes[b];
+  return Math.max(0, endA - a) - Math.max(0, endB - b);
+}
+let runKeys = [], runRows = [];
+/** Sorts a part of the rows on this thread, whatever its numbers are like. */
+function sortRun(rows, from, to, read, compareTies) {
+  const count = to - from;
+  if (runRows.length === 0 || runRows[0].length < count) {
+    const size = Math.max(count, 1024);
+    runKeys = [new Float64Array(size), new Float64Array(size)];
+    runRows = [new Uint32Array(size), new Uint32Array(size)];
+  }
+  let [keys, nextKeys] = runKeys, [own, nextOwn] = runRows;
+  for (let index = 0; index < count; index += 1) {
+    const row = rows[from + index], key = read(row);
+    let at = index;
+    for (; at % 8 > 0 && (keys[at - 1] > key || keys[at - 1] === key && compareTies(own[at - 1], row) > 0); at -= 1) {
+      keys[at] = keys[at - 1];
+      own[at] = own[at - 1];
+    }
+    keys[at] = key;
+    own[at] = row;
+  }
+  for (let size = 8; size < count; size *= 2) {
+    for (let start = 0; start < count; start += size * 2) {
+      const middle = Math.min(count, start + size), end = Math.min(count, start + size * 2);
+      let left = start, right = middle;
+      for (let place = start; place < end; place += 1) {
+        const isLeft = left < middle && (right >= end || keys[left] < keys[right] || keys[left] === keys[right] && compareTies(own[left], own[right]) <= 0);
+        const at = isLeft ? left++ : right++;
+        nextKeys[place] = keys[at];
+        nextOwn[place] = own[at];
+      }
+    }
+    [keys, nextKeys, own, nextOwn] = [nextKeys, keys, nextOwn, own];
+  }
+  for (let index = 0; index < count; index += 1) rows[from + index] = own[index];
+}
 const sortPhases = {
-  spread({ high, low, originHigh, originLow, values }, start, end) {
-    for (let row = start; row < end; row += 1) values[row] = (high[row * 2 + 1] - originHigh) * 4294967296 + (low[row * 2] - originLow);
+  spread({ high, low, originHigh, originLow, rows, values }, start, end) {
+    for (let index = start; index < end; index += 1) {
+      const row = rows ? rows[index] : index;
+      values[row] = (high[row * 2 + 1] - originHigh) * 4294967296 + (low[row * 2] - originLow);
+    }
   },
   measure({ exact, isDescending, measured, rows, values }, start, end, chunk) {
     let min = Infinity, max = -Infinity, finiteCount = 0, isSorted = 1;
@@ -95,6 +150,14 @@ const sortPhases = {
       }
     }
   },
+  sortRuns({ exact, isDescending, maxRun, order, runs, values }, start, end) {
+    const sign = isDescending ? -1 : 1;
+    const compareTies = exact ? (left, right) => exact[left] === exact[right] ? 0 : exact[left] < exact[right] ? -sign : sign : () => 0;
+    for (let run = start; run < end; run += 1) {
+      const from = runs[1 + run * 2], to = runs[2 + run * 2];
+      if (to - from <= maxRun) sortRun(order, from, to, (row) => sign * values[row], compareTies);
+    }
+  },
   countParts({ keys, places, rows }, start, end, chunk) {
     let count = 0;
     for (let index = Math.max(1, start); index < end; index += 1) count += isNewPart(keys, rows[index], rows[index - 1]);
@@ -106,6 +169,59 @@ const sortPhases = {
       if (index > 0) part += isNewPart(keys, rows[index], rows[index - 1]);
       codes[rows[index]] = part;
     }
+  },
+  prefix({ bytes, level, rows, starts, values }, start, end) {
+    for (let index = start; index < end; index += 1) {
+      const row = rows ? rows[index] : index;
+      values[row] = readPrefix(bytes, starts[row] + level * ${PREFIX_BYTES}, starts[row + 1]);
+    }
+  },
+  findStarts({ codes, found, rows, values }, start, end, chunk) {
+    let group = -1, part = -1;
+    for (let index = start; index < end; index += 1) {
+      const row = rows[index], before = rows[index - 1];
+      if (index === 0 || codes[row] !== codes[before]) group = part = index;
+      else if (values[row] !== values[before]) part = index;
+    }
+    found.set([group, part], chunk * 2);
+  },
+  rankParts({ codes, found, ranks, rows, values }, start, end, chunk) {
+    let group = found[chunk * 2], part = found[chunk * 2 + 1];
+    for (let index = start; index < end; index += 1) {
+      const row = rows[index], before = rows[index - 1];
+      if (index === 0 || codes[row] !== codes[before]) group = part = index;
+      else if (values[row] !== values[before]) part = index;
+      ranks[index] = codes[row] + part - group;
+    }
+  },
+  sortGroups({ bytes, codes, count, level, ranks, rows, starts }, start, end) {
+    const skipped = level * ${PREFIX_BYTES};
+    const read = (row) => readPrefix(bytes, starts[row] + skipped, starts[row + 1]);
+    const compareTies = (left, right) => compareBytes(bytes, starts, left, right, skipped);
+    let index = start;
+    // A group belongs to the chunk that it starts in.
+    if (index > 0) while (index < end && codes[rows[index]] === codes[rows[index - 1]]) index += 1;
+    while (index < end) {
+      const first = index, code = codes[rows[index]];
+      while (index < count && codes[rows[index]] === code) index += 1;
+      sortRun(rows, first, index, read, compareTies);
+      for (let at = first, part = first; at < index; at += 1) {
+        if (at > first && compareTies(rows[at - 1], rows[at]) !== 0) part = at;
+        ranks[at] = code + part - first;
+      }
+    }
+  },
+  assignRanks({ codes, ranks, rows }, start, end) {
+    for (let index = start; index < end; index += 1) codes[rows[index]] = ranks[index];
+  },
+  countTied(data, start, end, chunk) {
+    let count = 0;
+    for (let index = start; index < end; index += 1) count += isTied(data, index);
+    data.places[chunk] = count;
+  },
+  keepTied(data, start, end, chunk) {
+    let place = data.places[chunk];
+    for (let index = start; index < end; index += 1) if (isTied(data, index)) data.kept[place++] = data.rows[index];
   },
   countKept({ mask, places, rows }, start, end, chunk) {
     let count = 0;

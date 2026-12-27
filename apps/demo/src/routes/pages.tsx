@@ -1,38 +1,33 @@
-import { type ComponentType, lazy, useState } from 'react';
+import type { ComponentType } from 'react';
 
 import { prepareRowWorkers } from '../data/loadRows.ts';
+import { createLazyPage } from './lazyPage.tsx';
 
 const loaders = new Map<string, () => Promise<unknown>>();
 
 /** The start page does not wait for the code of the others. */
 function createPage(path: string, load: () => Promise<ComponentType>, { hasRows = false } = {}) {
-  let loaded: ComponentType | undefined;
-  const loadPage = async () => {
+  const { load: loadPage, Page } = createLazyPage(() => {
     // The workers start while the code loads.
     if (hasRows) prepareRowWorkers();
-    loaded = await load();
-    return { default: loaded };
-  };
+    return load();
+  });
   loaders.set(path, loadPage);
-  const LazyPage = lazy(loadPage);
-  return function Page() {
-    // `lazy` waits at least once, even for code that is there.
-    const [Content] = useState(() => loaded ?? LazyPage);
-    return <Content />;
-  };
+  return Page;
 }
 
-/**
- * Loads the code of a page before React starts. When React itself has to wait for it, it shows an empty page first, and
- * then holds back the next picture for 300 ms, which is `FALLBACK_THROTTLE_MS` of react-dom.
- */
+/** Loads the code of a page before React starts, see `createLazyPage`. */
 export const loadPage = async (pathname: string) => {
   // The page itself reports an error.
   await loaders.get(pathname.toLowerCase().replace(/\/+$/u, ''))?.().catch(() => undefined);
 };
 
 export const ExplorerPage = createPage('/explorer', async () => (await import('./ExplorerPage.tsx')).ExplorerPage, { hasRows: true });
-export const LabPage = createPage('/lab', async () => (await import('./LabPage.tsx')).LabPage);
+export const LabPage = createPage('/lab', async () => {
+  const [{ LabPage: Page }, { findExperiment }] = await Promise.all([import('./LabPage.tsx'), import('./lab/experiments.ts')]);
+  await findExperiment(new URLSearchParams(window.location.search)).load();
+  return Page;
+}, { hasRows: true });
 export const MHistogramPlotRoute = createPage('/m-histogram', async () => (await import('./MHistogramPlotRoute.tsx')).MHistogramPlotRoute, { hasRows: true });
 export const MLinePlotRoute = createPage('/m-line', async () => (await import('./MLinePlotRoute.tsx')).MLinePlotRoute, { hasRows: true });
 export const MMapPlotRoute = createPage('/m-map', async () => (await import('./MMapPlotRoute.tsx')).MMapPlotRoute, { hasRows: true });

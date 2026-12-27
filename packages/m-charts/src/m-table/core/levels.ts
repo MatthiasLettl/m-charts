@@ -10,7 +10,7 @@ export const BLOCK_ROWS = SUMMARY_ROWS;
 const COARSE_BLOCKS = 32;
 const COARSE_BLOCKS_PER_STEP = ROWS_PER_STEP / BLOCK_ROWS / COARSE_BLOCKS;
 /** Rows of one step of a kernel, enough for all cores. */
-const KERNEL_STEP = KERNEL_ROWS * 64;
+export const KERNEL_STEP = KERNEL_ROWS * 64;
 /** More different values share the last color. */
 export const MAX_CATEGORIES = 8;
 

@@ -247,6 +247,17 @@ for (const [name, state] of Object.entries(states)) {
   assertComplete(append(view, 91_000), 91_000, { filters, styles: view.getStyles(), transformations }, 'rows after a new style');
   assert.throws(() => view.updateFields({}), /come with its batches/u);
 
+  // The rows of each filter are kept while others change, and get longer with the stream.
+  const dragged = createClientDataView({ dataset: read(30_000), state: { ...states.formulas, filters: [...states.formulas!.filters, ...states.filters!.filters] } });
+  for (const [step, end] of [30_000, 30_000, 45_007, 45_007, 45_007, 70_000, 99_999].entries()) {
+    if (end > dragged.dataset.rowCount) appendClientViewRows(dragged, read(end).fields, end);
+    // Two filters take turns, one for each stage. Every third step brings the first rows of a filter back.
+    if (step % 2 === 0) dragged.updateFilter('range', { id: 'range', predicate: { field: 'number', max: 120, min: step % 3 * 20, op: 'between' } });
+    else dragged.updateFilter('result', { id: 'result', predicate: { field: 'product', op: 'gt', value: step % 3 }, stage: 'transformed' });
+    const { filters: current, styles: looks, transformations: steps } = dragged.getState();
+    assertComplete(dragged.evaluate(), end, { filters: current, styles: looks, transformations: steps }, `dragged filter, step ${step}`);
+  }
+
   // A row mask only knows the rows of its time.
   const mask = new Uint32Array(Math.ceil(91_000 / 32)).fill(0x5555_5555);
   mask[mask.length - 1] = 0x55;

@@ -1,18 +1,17 @@
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
-import { BLOCK_ROWS, createAllTest, findRows, runBlocks } from './columnScan.js';
+import { BLOCK_ROWS, createAllTest, runBlocks } from './columnScan.js';
 import { shareColumnCache } from './encoding.js';
 import { createEvaluation } from './evaluation.js';
 import { compileDataExpression, datetimeBigInt } from './expressions.js';
 import { createColumnCache, followColumn, type ColumnCache } from './fieldAccess.js';
 import { getFieldLength } from './fieldDecoding.js';
-import { isFormulaField } from './formulaColumn.js';
+import { createMaskTest, findFilteredRows, type FilterPart, type KnownRows } from './filterRows.js';
+import { getFieldIdentity, isFormulaField } from './formulaColumn.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
-import {
-  combineRowMasks, countRowMask, createFullRowMask, getRowMaskCount, rowMaskLength, setRowMaskCount, type RowMask,
-} from './rowMask.js';
+import { countRowMask, createFullRowMask, getRowMaskCount, rowMaskLength, setRowMaskCount, type RowMask } from './rowMask.js';
 import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
-import { evaluateTransformation, type KnownFormulas } from './transformations.js';
+import { evaluateTransformation, findFields, type KnownFormulas } from './transformations.js';
 import type {
   ClientDataField,
   ClientDataPredicate,
@@ -29,6 +28,8 @@ interface EvaluationCache {
   /** The mask without a filter, so that charts know it again. */
   allRows: RowMask | null;
   filters: string;
+  /** The rows of the last filters, of those that read the source and of all of them. */
+  knownRows: Record<'all' | 'source', KnownRows>;
   transformations: string;
   /** What the formulas of the state calculate, with or without a filter. */
   formulas: KnownFormulas;
@@ -85,46 +86,49 @@ function evaluateStages(
   const { rowCount } = dataset;
   const sourceFilters = state.filters.filter((filter) => filter.stage !== 'transformed');
   const transformedFilters = state.filters.filter((filter) => filter.stage === 'transformed');
-  const filtersKey = JSON.stringify(sourceFilters);
+  const predicateKeys = new Map(state.filters.map(({ predicate }) => [predicate, JSON.stringify(predicate)]));
+  const getFiltersKey = (filters: ClientDataViewState['filters']) =>
+    filters.map(({ predicate, ...rest }) => `${JSON.stringify(rest)} ${predicateKeys.get(predicate)!}`).join('\n');
+  const filtersKey = getFiltersKey(sourceFilters);
   const transformationsKey = JSON.stringify(state.transformations);
   const stylesKey = JSON.stringify(state.styles);
   const hasSameFilters = previous !== undefined && previous.filters === filtersKey;
   const hasTransforms = state.transformations.some((t) => t.enabled !== false);
   const hasSameTransformations = previous !== undefined && (hasSameFilters || !hasTransforms) && previous.transformations === transformationsKey;
-  const postFiltersKey = JSON.stringify(transformedFilters);
+  const postFiltersKey = getFiltersKey(transformedFilters);
   const hasSamePostFilters = hasSameFilters && hasSameTransformations && previous.postFilters === postFiltersKey;
   const hasSameStyles = hasSamePostFilters && previous.styles === stylesKey;
   const [reuseFilters, reuseTransformations, reusePostFilters, reuseStyles] =
     [hasSameFilters, hasSameTransformations, hasSamePostFilters, hasSameStyles].map((isSame) => isSame && !isLonger);
-  const knownRows = isLonger && previous !== undefined ? previous.evaluation.metrics.rowCount : 0;
+  const firstRows = isLonger && previous !== undefined ? previous.evaluation.metrics.rowCount : 0;
+  const knownRows = { ...previous?.knownRows ?? { all: [], source: [] } };
   /** The rows that match, or null without a filter. `known` has the first ones. `within` limits them. */
   const filter = (
-    filters: ClientDataViewState['filters'], fields: ClientDataSet['fields'], known: RowMask | undefined, within?: RowMask,
+    stage: 'all' | 'source', filters: ClientDataViewState['filters'], fields: ClientDataSet['fields'], known: RowMask | undefined, within?: RowMask,
   ): RowMask | null => {
-    const tests = filters.filter(({ enabled }) => enabled !== false)
-      .map(({ predicate }) => compileBlockTest(predicate, fields, validatedPredicate, columnCache));
-    if (tests.length === 0) return null;
-    const test = createAllTest(tests);
+    const parts = filters.filter(({ enabled }) => enabled !== false).map(({ predicate }): FilterPart => ({
+      compile: () => compileBlockTest(predicate, fields, validatedPredicate, columnCache),
+      inputs: findFields(predicate).map((name) => getFieldIdentity(requireField(fields, name))),
+      key: predicateKeys.get(predicate)!,
+    }));
+    if (parts.length === 0) return null;
+    if (within !== undefined) parts.unshift({ compile: () => createMaskTest(within), inputs: [within], key: '', mask: within });
     if (known === undefined) {
-      const mask = findRows(test, rowCount);
-      return within === undefined ? mask : combineRowMasks(mask, within, 'intersect');
+      const found = findFilteredRows(parts, rowCount, knownRows[stage]);
+      knownRows[stage] = found.known;
+      return found.mask;
     }
-    const from = knownRows - knownRows % BLOCK_ROWS;
+    const from = firstRows - firstRows % BLOCK_ROWS;
     const before = getRowMaskCount(known) - countRowMask(known.subarray(from >>> 5));
     const mask = extendColumn(known, rowMaskLength(rowCount), from >>> 5);
-    let count = runBlocks(test, from, rowCount, mask);
-    if (within !== undefined) {
-      for (let word = from >>> 5; word < mask.length; word += 1) mask[word]! &= within[word]!;
-      count = countRowMask(mask.subarray(from >>> 5));
-    }
-    return setRowMaskCount(mask, before + count);
+    return setRowMaskCount(mask, before + runBlocks(createAllTest(parts.map(({ compile }) => compile())), from, rowCount, mask));
   };
 
   const filterStartedAt = performance.now();
   let allRows = isLonger ? null : previous?.allRows ?? null;
   const knownMask = isLonger && hasSameFilters ? previous.sourceMask : undefined;
   const sourceMask = reuseFilters ? previous!.sourceMask
-    : filter(sourceFilters, dataset.fields, knownMask) ?? (allRows ??= createFullRowMask(rowCount, knownMask));
+    : filter('source', sourceFilters, dataset.fields, knownMask) ?? (allRows ??= createFullRowMask(rowCount, knownMask));
   let filterMs = reuseFilters ? 0 : performance.now() - filterStartedAt;
 
   const transformationStartedAt = performance.now();
@@ -156,8 +160,9 @@ function evaluateStages(
 
   const isAppended = keepsFirstRows && hasSameStyles;
   const postStartedAt = performance.now();
-  const activeMask = reusePostFilters ? previous!.evaluation.activeMask
-    : filter(transformedFilters, fields, isAppended ? previous!.evaluation.activeMask : undefined, sourceMask) ?? sourceMask;
+  const activeMask = reusePostFilters ? previous!.evaluation.activeMask : filter(
+    'all', transformedFilters, fields, isAppended ? previous!.evaluation.activeMask : undefined, sourceMask === allRows ? undefined : sourceMask,
+  ) ?? sourceMask;
   if (!reusePostFilters) filterMs += performance.now() - postStartedAt;
 
   const styleStartedAt = performance.now();
@@ -185,7 +190,7 @@ function evaluateStages(
   });
   if (isAppended) markAppended(evaluation, previous!.evaluation);
   return {
-    allRows, evaluation, filters: filtersKey, formulas, outputs, postFilters: postFiltersKey, sourceMask, styles: stylesKey,
+    allRows, evaluation, filters: filtersKey, formulas, knownRows, outputs, postFilters: postFiltersKey, sourceMask, styles: stylesKey,
     transformations: transformationsKey,
   };
 }
