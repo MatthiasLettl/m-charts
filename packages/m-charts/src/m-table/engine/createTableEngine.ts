@@ -57,8 +57,8 @@ const MAX_SYNC_SORT_ROWS = 200_000;
 /** A stream sorts its new rows in after this many times the last sort. */
 const SORT_PAUSE = 4;
 const MAX_SYNC_FILTER_ROWS = 2_000_000;
-/** Longer searches for single pages cost more than the whole order. */
-const MAX_SEARCH_MS = 100;
+/** Longer searches for single pages cost more than the whole order, which takes about as long per million rows. */
+const [MAX_SEARCH_MS, MAX_SEARCH_MS_PER_MILLION] = [100, 10];
 const COMPLETE_DELAY_MS = 150;
 /** A list of more rows does not fit into one array in most browsers. */
 const MAX_LISTED_ROWS = 2 ** 29 - 2 ** 14;
@@ -826,7 +826,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   /** Whether the order has to become a list: for a picture of all rows, or because the searches take long. */
   const needsList = () => searched !== null && canListRows() &&
-    (viewport.rowHeight < MIN_TEXT_ROW_HEIGHT || (selectedMask !== null && uncounted === searched) || searched.getSearchMs() > MAX_SEARCH_MS);
+    (viewport.rowHeight < MIN_TEXT_ROW_HEIGHT || (selectedMask !== null && uncounted === searched) ||
+      searched.getSearchMs() > Math.max(MAX_SEARCH_MS, rowCount / 1e6 * MAX_SEARCH_MS_PER_MILLION));
 
   /** Rows without a selection follow those that are counted. */
   function keepSelectedCounts({ counts: known, total }: NonNullable<typeof selectedCounts>): void {
