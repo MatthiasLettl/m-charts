@@ -76,9 +76,10 @@ export function TimeWindow({ columns, findRows, kept, link, onClose }: {
       <Button aria-label={isPlaying ? t('Pause') : t('Play')} className="size-8 shrink-0 pointer-coarse:size-9" onClick={() => setIsPlaying(!isPlaying)} size="icon" title={isPlaying ? t('Pause') : t('Play')}>
         {isPlaying ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
       </Button>
-      <ColumnSelect columns={columns.filter(({ kind }) => kind !== 'category')} label={t('The window moves through')} onChange={setKey} value={key} />
+      {/* A phone has the column and the button to close in the first line, the values and the width in the second one, and then the slider. */}
+      <ColumnSelect className="max-sm:max-w-none max-sm:flex-1 max-sm:basis-[calc(100%-7rem)]" columns={columns.filter(({ kind }) => kind !== 'category')} label={t('The window moves through')} onChange={setKey} value={key} />
       <input
-        aria-label={t('Place of the window')} aria-valuetext={text} className="window-slider min-w-40 flex-1 max-sm:order-1 max-sm:w-full max-sm:flex-none"
+        aria-label={t('Place of the window')} aria-valuetext={text} className="window-slider min-w-40 flex-1 max-sm:order-2 max-sm:w-full max-sm:flex-none"
         max={STEPS} min={0}
         onChange={({ target }) => {
           setIsPlaying(false);
@@ -86,9 +87,9 @@ export function TimeWindow({ columns, findRows, kept, link, onClose }: {
         }}
         style={{ '--window-width': `${width * 100}%` } as CSSProperties} type="range" value={place * STEPS}
       />
-      <span className="min-w-36 text-right text-sm font-semibold tabular-nums max-sm:min-w-0" data-testid="explorer-window-range">{text}</span>
+      <span className="min-w-36 text-right text-sm font-semibold tabular-nums max-sm:order-1 max-sm:mr-auto max-sm:min-w-0" data-testid="explorer-window-range">{text}</span>
       <select
-        aria-label={t('Width of the window')} className="h-7 min-h-0 border-transparent bg-muted py-0 pr-7 pl-2 text-sm shadow-none hover:border-border-strong pointer-coarse:h-9"
+        aria-label={t('Width of the window')} className="h-7 min-h-0 border-transparent bg-muted py-0 pr-7 pl-2 text-sm shadow-none hover:border-border-strong max-sm:order-1 pointer-coarse:h-9"
         onChange={({ target }) => setWidth(Number(target.value))} value={width}
       >
         {WIDTHS.map((share) => <option key={share} value={share}>{t.number(share, { style: 'percent' })}</option>)}

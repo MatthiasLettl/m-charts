@@ -62,6 +62,19 @@ test('a slider plays until somebody stops it', async ({ page }) => {
   expect(await slider.inputValue()).toBe(value);
 });
 
+test('the legend of the map hides while formulas color the flights', async ({ page }) => {
+  await open(page, 'map', '&basemap=none');
+  await expect(page.getByTestId('map-legend')).toBeVisible();
+  await page.getByRole('button', { name: 'Write my own' }).click();
+  await expect(page.getByTestId('map-legend')).toBeHidden();
+  await page.getByTestId('formula-color').fill('');
+  await expect(page.getByTestId('map-legend')).toBeVisible();
+  await page.getByTestId('formula-color').fill('speed / 900');
+  await expect(page.getByTestId('map-legend')).toBeHidden();
+  await page.getByTestId('formula-panel').getByRole('button', { name: 'Remove all' }).click();
+  await expect(page.getByTestId('map-legend')).toBeVisible();
+});
+
 for (const cores of [4, 12]) {
   test(`with ${cores} cores the preset ${cores < 8 ? 'keeps the rows' : 'starts with 10 million rows'}`, async ({ page }) => {
     test.skip(cores > 4 && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Computers without a GPU keep their rows too.');

@@ -304,7 +304,8 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
               disabled={isEmpty} onClick={() => setHasWindow(!hasWindow)} size="sm" title={t('Shows a part of the rows after the other in all charts.')} variant="outline"
             >
               <Play aria-hidden="true" />
-              {t('Play through')}
+              {/* Narrow phones have no room next to the other buttons. */}
+              <span className="max-[430px]:sr-only">{t('Play through')}</span>
             </Button>
           )}
         </div>

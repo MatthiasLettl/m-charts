@@ -15,7 +15,7 @@ import { StreamingViewportControls } from '../components/StreamingViewportContro
 import { FLIGHTS_START_MS, listFlights, RAISED_FACTOR } from '../data/flights.ts';
 import { ALTITUDE_STYLES, createFlightBatches, loadCompactFlightColumns, loadFlightColumns } from '../data/mapDemoData.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
-import { type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
+import { type DemoClientFields, loadDemoClientFields, useClientViewState, useDisposeClientView } from '../state/demoClientView.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
@@ -220,6 +220,9 @@ export function MMapPlotRoute() {
     view: createMapClientDataView({ ...data, datasetKey: 'map-demo', ...(isLarge && { state: { styles: ALTITUDE_STYLES } }) }),
   }), [data, isLarge]);
   useDisposeClientView(clientView?.view);
+  const styles = useClientViewState(clientView?.view)?.styles ?? [];
+  /** A rule of the visitor colors the marks by something else. */
+  const hasOwnColors = styles.some(({ channels, enabled, id }) => enabled !== false && channels.color !== undefined && !ALTITUDE_STYLES.some((style) => style.id === id));
 
   useEffect(() => {
     const host = hostRef.current;
@@ -448,7 +451,7 @@ export function MMapPlotRoute() {
                 />
                 {plot === null ? null : (
                   <MapOverlays
-                    flights={flights} getColumns={getColumns} gestures={gestures} hasAltitudes={layers.includes('paths') || layers.includes('positions')}
+                    flights={flights} getColumns={getColumns} gestures={gestures} hasAltitudes={!hasOwnColors && (layers.includes('paths') || layers.includes('positions'))}
                     onGestures={(next: MapGesturePreset) => changeLook({ gestures: next })} plot={plot}
                   />
                 )}
