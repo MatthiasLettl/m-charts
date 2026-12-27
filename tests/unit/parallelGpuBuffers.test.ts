@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+
+import type { ClientStyleRule } from '../../packages/m-charts/src/client-data-view/index.ts';
+import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
+import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
+import { createParallelClientDataView, evaluateParallelClientView } from '../../packages/m-charts/src/m-parallel/core/clientView.ts';
+import { ParallelGpuPages } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
+
+/** Buffers of a graphics card that only exist here, and that refuse what a real one refuses. */
+
+Object.assign(globalThis, {
+  GPUBufferUsage: { COPY_DST: 8, COPY_SRC: 4, INDIRECT: 256, MAP_READ: 1, STORAGE: 128, UNIFORM: 64, VERTEX: 32 },
+  GPUShaderStage: { COMPUTE: 4 }, GPUTextureUsage: { RENDER_ATTACHMENT: 16, TEXTURE_BINDING: 4 },
+});
+
+class FakeBuffer {
+  readonly bytes: Uint8Array;
+  isLive = true;
+  constructor(readonly size: number, private readonly live: Set<FakeBuffer>) {
+    this.bytes = new Uint8Array(size);
+    live.add(this);
+  }
+  destroy() { this.isLive = false; this.live.delete(this); }
+  getMappedRange() { return this.bytes.buffer; }
+  unmap() {}
+}
+
+/** Passes, pipelines and everything else that has no part in these tests. */
+const stub: unknown = new Proxy(() => stub, { get: (_target, key) => key === 'then' ? undefined : stub });
+
+function createDevice(limit = 2 ** 27) {
+  const live = new Set<FakeBuffer>();
+  const device = {
+    createBindGroup: () => stub, createBindGroupLayout: () => stub, createCommandEncoder: () => stub, createComputePipeline: () => stub, createComputePipelineAsync: async () => stub,
+    createPipelineLayout: () => stub, createShaderModule: () => stub, createTexture: () => stub, features: new Set(),
+    createBuffer({ size, usage }: GPUBufferDescriptor) {
+      assert.ok(size <= device.limits.maxBufferSize, `a buffer of ${size} bytes`);
+      assert.ok((usage & 128) === 0 || size <= device.limits.maxStorageBufferBindingSize, `a storage buffer of ${size} bytes`);
+      return new FakeBuffer(size, live);
+    },
+    limits: { maxBufferSize: limit * 2, maxStorageBufferBindingSize: limit, maxTextureDimension2D: 8_192 },
+    queue: {
+      onSubmittedWorkDone: async () => {}, submit() {},
+      writeBuffer(buffer: FakeBuffer, offset: number, data: ArrayBufferView | ArrayBuffer, from = 0, length?: number) {
+        const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data, from, length);
+        assert.ok(buffer.isLive, 'a buffer that exists');
+        assert.ok(offset % 4 === 0 && bytes.length % 4 === 0 && offset + bytes.length <= buffer.size, `${bytes.length} bytes at ${offset} in a buffer of ${buffer.size}`);
+        buffer.bytes.set(bytes, offset);
+      },
+    },
+  };
+  return { device: device as unknown as GPUDevice, live };
+}
+
+const count = 70_000;
+const axes = {
+  a: Float32Array.from({ length: count }, (_, row) => row * 7919 % 1_000),
+  b: Float32Array.from({ length: count }, (_, row) => row * 104_729 % 997),
+  large: Uint16Array.from({ length: count }, (_, row) => row * 31),
+  small: Uint8Array.from({ length: count }, (_, row) => row * 7),
+};
+const createBuffers = (valuesByAxis: Record<string, Float32Array | Uint8Array | Uint16Array>, length = count, color?: Uint8Array) => createParallelWebgpuBuffers({
+  axisOrder: Object.keys(valuesByAxis), ids: { length } as unknown as string[], valuesByAxis, ...(color && { color, colorFormat: 'rgba8' as const }),
+});
+const source = createBuffers(axes);
+const colored = createBuffers(axes, count, new Uint8Array(count * 4).fill(200));
+const fields = { more: { kind: 'numeric', values: axes.a.map((value) => 1_000 - value) } } as const;
+const pause = () => new Promise<void>((resolve) => { setTimeout(resolve); });
+
+const ramp = (field: string, max: number): ClientStyleRule => ({ channels: { color: { domain: [0, max], field, op: 'continuous', range: ['#102030', '#f0e0d0'] } }, id: 'color' });
+const faded: ClientStyleRule = { channels: { opacity: { domain: [0, 1_000], field: 'b', op: 'continuous', range: [0.2, 1] } }, id: 'opacity' };
+function paint(styles: readonly ClientStyleRule[], buffers = source): ParallelBuffers {
+  const view = createParallelClientDataView({ buffers, fields });
+  for (const style of styles) view.addStyle(style);
+  return evaluateParallelClientView({ view }, buffers).buffers;
+}
+/** Needs a column that no axis has, the colors of the data, and rows that only the CPU finds. */
+const formulas = paint([
+  { ...ramp('more', 1_000), when: { field: 'a', max: 700, min: 100, op: 'between' } }, faded,
+  { ...ramp('b', 900), id: 'some', when: { field: 'large', op: 'in', values: [31, 62] } },
+], colored);
+
+// Colors of a column with 65,536 values need a larger palette than those of one with 256.
+{
+  const { device, live } = createDevice();
+  const pages = new ParallelGpuPages(device, source, pause);
+  await pages.load();
+  const palette = async (style: ClientStyleRule) => {
+    pages.update(paint([style]));
+    await pages.loading;
+    return pages.colorResources(pages.pages[0]!)[1]!.buffer.size;
+  };
+  assert.equal(await palette(ramp('small', 255)), 1_024);
+  assert.equal(await palette(ramp('large', 65_535)), 262_144);
+  assert.equal(await palette(ramp('small', 200)), 262_144);
+  pages.dispose();
+  assert.equal(live.size, 0);
+}
+
+// Something newer can come at any step of a load. Only that one goes on, and nothing stays behind.
+{
+  const { now } = performance;
+  let time = 0;
+  // Each look at the clock is a pause later.
+  performance.now = () => time += 10;
+  const next = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+  const rowsOf = (pages: ParallelGpuPages) => pages.pages.map(({ count: rows, start }) => [start, rows]);
+  const readAll = (pages: ParallelGpuPages) => pages.pages.map((page) => Buffer.from((page.values as unknown as FakeBuffer).bytes));
+  const other = createBuffers({ ...axes, a: axes.b, b: axes.a });
+  const views = { formulas, other, palette: paint([ramp('large', 65_535)]) };
+  const fresh = new ParallelGpuPages(createDevice().device, other, next);
+  await fresh.load();
+  for (const step of [Promise.resolve.bind(Promise), next] as const) {
+    for (let steps = 0; steps < 24; steps++) {
+      const wait = async () => { for (let done = 0; done < steps; done++) await step(); };
+      for (const [name, view] of Object.entries(views)) {
+        const { device, live } = createDevice();
+        const pages = new ParallelGpuPages(device, source, next);
+        void pages.load();
+        await wait();
+        pages.update(view);
+        await wait();
+        pages.update(other);
+        await pages.loading;
+        assert.deepEqual(rowsOf(pages), [[0, count]], `${name}, step ${steps}`);
+        assert.deepEqual(readAll(pages), readAll(fresh), `values of ${name}, step ${steps}`);
+        pages.update(view);
+        await wait();
+        pages.dispose();
+        for (let more = 0; more < 3; more++) await next();
+        assert.equal(live.size, 0, `nothing is left of ${name} after step ${steps}`);
+      }
+    }
+  }
+  performance.now = now;
+}
+
+// Large parts of a stream take several pages, packed ones too.
+{
+  const names = Array.from({ length: 80 }, (_, axis) => `axis ${axis}`);
+  const columns = names.map((_, axis) => Float32Array.from({ length: 60_000 }, (_value, row) => (row * 7919 + axis * 31) % 1_000));
+  const until = (length: number) => createBuffers(Object.fromEntries(names.map((name, axis) => [name, columns[axis]!.subarray(0, length)])), length);
+  const [start, more] = [until(10_000), until(60_000)];
+  for (const name of names) markAppended(more.rawValuesByAxis[name] as object, start.rawValuesByAxis[name] as object);
+  const { device } = createDevice(2 ** 20);
+  const pages = new ParallelGpuPages(device, start, pause);
+  await pages.load();
+  pages.extend(more, []);
+  await pages.loading;
+  assert.equal(pages.rowCount, 60_000);
+  const words = pages.pages.flatMap(({ count: rows, values }) => [...new Uint16Array((values as unknown as FakeBuffer).bytes.buffer, 0, rows * 80)]);
+  const packed = Uint16Array.from(words);
+  const { device: other } = createDevice(2 ** 20);
+  const streamed = new ParallelGpuPages(other, {
+    ...more, webgpuPackedData: {
+      async *createPages() { yield { count: 60_000, densityStyles: new Uint32Array(30_000), start: 0, values: new Uint32Array(packed.buffer) }; },
+    },
+  }, pause);
+  await streamed.load();
+  assert.equal(streamed.rowCount, 60_000);
+  assert.deepEqual(streamed.pages.flatMap(({ count: rows, values }) => [...new Uint16Array((values as unknown as FakeBuffer).bytes.buffer, 0, rows * 80)]), words);
+}
