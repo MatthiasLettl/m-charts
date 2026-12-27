@@ -6,9 +6,10 @@ test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual We
 
 test.beforeEach(async ({ page }) => { await watchShaderBounds(page); });
 test.afterEach(async ({ page }) => {
-  const { checked, outside } = await readShaderBounds(page);
+  const { checked, outside, unused } = await readShaderBounds(page);
   expect(checked).toBeGreaterThan(5);
   expect(outside, 'No shader looks beyond the end of a buffer').toEqual({});
+  expect(unused, 'Safari makes no pipeline with a constant that nothing uses').toEqual([]);
 });
 
 test('the graphics card counts and selects the cells of a heat map exactly like a plain loop', async ({ page }) => {

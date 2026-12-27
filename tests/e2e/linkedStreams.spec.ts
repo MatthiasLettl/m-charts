@@ -10,7 +10,10 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       test.skip(!hardware && (renderer === 'webgpu' || options.rows > 3_000), 'Many rows need a GPU.');
       const errors: string[] = [];
       page.on('pageerror', (error) => errors.push(error.message));
-      page.on('console', (message) => { if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text()); });
+      // Chromium says so about every WebGL2 canvas without a graphics card, also about an empty page with one triangle.
+      page.on('console', (message) => {
+        if (['error', 'warning'].includes(message.type()) && !message.text().includes('GPU stall due to ReadPixels')) errors.push(message.text());
+      });
       await page.exposeFunction('takePicture', async () => (await page.screenshot()).toString('base64'));
       await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
       const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).streamLinked(options), { fixture, options: { ...options, renderer } });
