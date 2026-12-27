@@ -178,6 +178,11 @@ export class LineScene {
     return this.options.columns.x.length;
   }
 
+  /** Whether the first picture may show only some of the rows. */
+  get isLarge(): boolean {
+    return this.rowCount > MAX_WAITED_ROWS;
+  }
+
   /** Share of the points that a slow GPU draws while a view moves. Only the lines behind the others are left out. */
   setDrawShare(share: number): void {
     if (share === this.drawShare) return;
@@ -1030,7 +1035,7 @@ export class LineScene {
       this.work = { changedKeys: new Set(), columns, steps: createLineTable(columns, this.getSeriesCount(), yKeys, table) };
     }
     const { work } = this;
-    if (deadline === Infinity || columns.x.length <= MAX_WAITED_ROWS) {
+    if (deadline === Infinity || !this.isLarge) {
       this.adoptTable(work, runNow(work.steps));
       return;
     }

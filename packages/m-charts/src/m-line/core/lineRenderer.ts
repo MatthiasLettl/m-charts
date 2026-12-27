@@ -173,9 +173,10 @@ export abstract class LineRenderer implements XyRendererLike {
     this.scheduleDraw();
   }
 
-  /** Draws everything at once, however long it takes. */
+  /** Draws everything at once, however long it takes. Only the first picture of a large table gets its details with the next frames. */
   render(): void {
-    this.draw(Infinity);
+    this.draw(this.lastFrame === null && this.scene.isLarge ? performance.now() + FIRST_BUDGET_MS : Infinity);
+    if (this.hasSize && this.scene.isCoarse) this.scheduleFrame();
   }
 
   /** @internal */
