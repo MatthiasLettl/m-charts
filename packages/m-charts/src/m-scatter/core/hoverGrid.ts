@@ -28,7 +28,7 @@ const MAX_DIRECT_ROWS_ON_THREADS = 2 ** 27;
 /** A grid needs four bytes per row. With more rows, a kernel finds those near the pointer for every hover. */
 const MAX_GRID_ROWS = 2 ** 27;
 
-/** Up to so many rows are compared with each new one, so that only one of those at the same place stays. */
+/** Up to so many rows are compared with each new one, so that only one of those at the same place stays. More are sorted out together. */
 const MAX_COMPARED_ROWS = 32;
 
 /** The rows of one step that a kernel found. */
@@ -52,6 +52,13 @@ interface NearRows {
   readonly box: HoverBox;
   readonly end: number;
   readonly rows: readonly number[];
+  /** Decides which of the rows at the same place is one of them. */
+  readonly sourceIndex: NearColumns['sourceIndex'];
+}
+
+interface NearRow {
+  readonly distance: number;
+  row: number;
 }
 
 interface Entry {
@@ -85,12 +92,12 @@ export function prepareHoverRows(
 ): Promise<void> | null {
   const entry = getEntry(columns, yValues);
   if (entry.current !== null || getHoverRows(columns, yValues, box) !== null) return null;
-  const { activeMask, x: { length: end } } = columns;
+  const { activeMask, sourceIndex, x: { length: end } } = columns;
   const revision = getXRevision(columns.x);
   entry.wanted = box;
   return runInSlices(findNearestRows(columns, yValues, box, from, to), () => entry.wanted === box && getXRevision(columns.x) === revision)
     .then((rows) => {
-      if (rows !== null) entry.near = { activeMask, box, end, rows };
+      if (rows !== null) entry.near = { activeMask, box, end, rows, sourceIndex };
       requestGrid(columns, yValues, yKey);
     });
 }
@@ -98,7 +105,7 @@ export function prepareHoverRows(
 /** The rows that `prepareHoverRows` found for this box. */
 export function getHoverRows(columns: NearColumns, yValues: ArrayLike<number>, box: HoverBox): NearRows | null {
   const { near } = getEntry(columns, yValues);
-  return near !== null && near.activeMask === columns.activeMask && isSameBox(near.box, box) ? near : null;
+  return near !== null && near.activeMask === columns.activeMask && near.sourceIndex === columns.sourceIndex && isSameBox(near.box, box) ? near : null;
 }
 
 function isSameBox(left: HoverBox, right: HoverBox): boolean {
@@ -179,7 +186,7 @@ function* findNearestRows(
   // Rows this close to the best one stay, because the lookup rounds in another way.
   const slack = 1e-6 + 2 ** -48 * Math.max(Math.abs(xCenter) / xReach, Math.abs(yCenter) / yReach);
   if (!Number.isFinite(slack)) return yield* findRowsInBox(x, yValues, box, from, to);
-  let near: { readonly distance: number; row: number }[] = [];
+  let near: NearRow[] = [];
   let maxCount = MAX_COMPARED_ROWS;
   let best = 1;
   for (let start = from - from % 32, step = STEP_ROWS, end; start < to; start = end) {
@@ -192,7 +199,7 @@ function* findNearestRows(
     for (const row of rows) {
       if (activeMask !== undefined && (activeMask[row >>> 5]! & (1 << (row & 31))) === 0) continue;
       // Of rows at the same place, the one with the lowest source index is shown, and the first one of those.
-      const same = maxCount > MAX_COMPARED_ROWS ? undefined : near.find((other) => x[other.row] === x[row] && yValues[other.row] === yValues[row]);
+      const same = near.length > MAX_COMPARED_ROWS ? undefined : near.find((other) => x[other.row] === x[row] && yValues[other.row] === yValues[row]);
       if (same !== undefined) {
         if (sourceIndex !== undefined && sourceIndex[row]! < sourceIndex[same.row]! && isShown?.(row) !== false) same.row = row;
         continue;
@@ -201,13 +208,29 @@ function* findNearestRows(
       if (distance > best + slack || isShown?.(row) === false) continue;
       best = Math.min(best, distance);
       if (near.length === maxCount) {
-        near = near.filter((other) => other.distance <= best + slack);
-        maxCount = Math.max(maxCount, 2 * near.length);
+        near = keepClosest(near, best + slack, sourceIndex, x, yValues);
+        maxCount = Math.max(MAX_COMPARED_ROWS, 2 * near.length);
       }
       near.push({ distance, row });
     }
   }
-  return near.filter(({ distance }) => distance <= best + slack).map(({ row }) => row);
+  return keepClosest(near, best + slack, sourceIndex, x, yValues).map(({ row }) => row);
+}
+
+/** Only the rows that are close enough, and of those at the same place the one that is shown. */
+function keepClosest(
+  near: readonly NearRow[], maxDistance: number, sourceIndex: NearColumns['sourceIndex'], x: NearColumns['x'], yValues: ArrayLike<number>,
+): NearRow[] {
+  const places = new Map<number, Map<number, NearRow>>();
+  for (const entry of near) {
+    if (entry.distance > maxDistance) continue;
+    const [xValue, yValue] = [x[entry.row]!, yValues[entry.row]!];
+    let byY = places.get(xValue);
+    if (byY === undefined) places.set(xValue, byY = new Map());
+    const same = byY.get(yValue);
+    if (same === undefined || (sourceIndex !== undefined && sourceIndex[entry.row]! < sourceIndex[same.row]!)) byY.set(yValue, entry);
+  }
+  return [...places.values()].flatMap((byY) => [...byY.values()]);
 }
 
 function getEntry(columns: GridColumns, yValues: ArrayLike<number>): Entry {
