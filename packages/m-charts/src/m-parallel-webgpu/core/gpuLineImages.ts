@@ -128,7 +128,8 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     const { buffers: { recordCount }, rows } = layer;
     const { pages } = this;
     if (pages === null || pages.clamped || rows !== undefined || recordCount < GPU_COUNT_ROWS) return cpuCountMs(layer);
-    return pages.ready ? recordCount / this.rowsPerMs : Infinity;
+    // All pairs wait for new colors together.
+    return recordCount / this.rowsPerMs + pages.readyMs / Math.max(1, layer.buffers.axisCount - 1);
   }
 
   continues(request: LineCountRequest): boolean {
