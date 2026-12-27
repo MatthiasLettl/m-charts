@@ -1,8 +1,6 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
-import { MIN_KERNEL_ROWS, writeRows, type KernelNumbers, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
-import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
 import {
   createLinkHistory, equalRows, isVisibleLinkedRows, objectKey, registerLinkAdapter,
   type LinkGesture, type LinkRange,
@@ -11,7 +9,6 @@ import {
   normalizeParallelBrushIntervals, type ParallelActiveBrushInterval, type ParallelBrushIntervals, type ParallelBuffers,
 } from '../core/index.js';
 import { BrushSelection } from '../core/brushSelection.js';
-import { isNumericColumn } from '../core/columnRange.js';
 import { MarkedRows } from '../core/markedRows.js';
 import { getParallelInternals, isExplicitParallelSelection } from './createParallelEngine.js';
 import type { ParallelFastPlotInstance } from './types.js';
@@ -42,17 +39,30 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     return selection.rows;
   }
 
-  const getSteps = (axis: string) => createAxisSteps(getBuffers().domainsByAxis[axis]!);
+  function getSteps(axis: string) {
+    const { max, min } = getBuffers().domainsByAxis[axis]!;
+    const scale = max > min ? AXIS_STEP_COUNT / (max - min) : 0;
+    const toStep = (value: number) =>
+      Math.max(0, Math.min(AXIS_STEP_COUNT - 1, Math.floor((value - min) * scale)));
+    return { max, min, toStep };
+  }
 
   /** A range along one axis. The brushes on the other axes stay as they are. */
   function getRange(axis: string, brushes: readonly ParallelActiveBrushInterval[]): LinkRange {
     const values = getBuffers().rawValuesByAxis[axis]!;
-    const steps = getSteps(axis);
+    const { max, min, toStep } = getSteps(axis);
     const others = brushes.filter((brush) => brush.parameter !== axis);
     return {
       dimension: {
-        createSteps: () => readAxisSteps(values, rowCount, steps),
-        key: JSON.stringify([axis, objectKey(values), steps.min, steps.max]),
+        createSteps() {
+          const steps = new Int16Array(rowCount);
+          for (let row = 0; row < rowCount; row += 1) {
+            const value = values[row]!;
+            steps[row] = value >= min && value <= max ? toStep(value) : -1;
+          }
+          return steps;
+        },
+        key: JSON.stringify([axis, objectKey(values), min, max]),
         stepCount: AXIS_STEP_COUNT,
         values,
       },
@@ -184,41 +194,10 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
   };
 }
 
-interface AxisSteps {
-  readonly max: number;
-  readonly min: number;
-  readonly scale: number;
-  toStep(value: number): number;
-}
-
-/** @internal */
-export function createAxisSteps({ max, min }: { readonly max: number; readonly min: number }): AxisSteps {
-  const scale = max > min ? AXIS_STEP_COUNT / (max - min) : 0;
-  return { max, min, scale, toStep: (value) => Math.max(0, Math.min(AXIS_STEP_COUNT - 1, Math.floor((value - min) * scale))) };
-}
-
-/** @internal The step of each row, or -1 outside of the axis. */
-export function readAxisSteps(values: ArrayLike<number>, rowCount: number, { max, min, scale, toStep }: AxisSteps): Int16Array {
-  const steps = createArrayLike(Int16Array, rowCount, values);
-  if (rowCount >= MIN_KERNEL_ROWS && isNumericColumn(values) && writeAxisSteps(values, { max, min, scale }, steps)) return steps;
-  for (let row = 0; row < rowCount; row += 1) {
-    const value = values[row]!;
-    steps[row] = value >= min && value <= max ? toStep(value) : -1;
-  }
-  return steps;
-}
-
-/** False when this browser needs the slower way. */
-function writeAxisSteps(values: KernelNumbers, { max, min, scale }: Omit<AxisSteps, 'toStep'>, steps: Int16Array): boolean {
-  const number = (value: number): NumberKernel => ({ op: 'number', value });
-  const position: NumberKernel = { numbers: [{ numbers: [{ op: 'column', values }, number(min)], op: 'subtract' }, number(scale)], op: 'multiply' };
-  const step: NumberKernel = { numbers: [{ numbers: [{ number: position, op: 'floor' }, number(AXIS_STEP_COUNT - 1)], op: 'min' }, number(0)], op: 'max' };
-  // The bits of 65535 are the ones of -1.
-  const number16: NumberKernel = { number: step, op: 'pick', otherwise: number(65_535), rows: { max, min, op: 'range', values } };
-  return writeRows({ codes: Uint16Array, number: number16, rows: { op: 'all' } }, steps.length, new Uint16Array(steps.buffer, 0, steps.length)) !== null;
-}
-
-function mergeSteps(brushes: readonly ParallelActiveBrushInterval[], { max, min, toStep }: AxisSteps): (readonly [number, number])[] {
+function mergeSteps(
+  brushes: readonly ParallelActiveBrushInterval[],
+  { max, min, toStep }: { max: number; min: number; toStep(value: number): number },
+): (readonly [number, number])[] {
   const runs: [number, number][] = [];
   const ranges = brushes
     .filter((brush) => brush.max >= min && brush.min <= max)
