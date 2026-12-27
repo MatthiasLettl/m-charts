@@ -443,11 +443,12 @@ function planNumbers(
   const visible = clipToDomain(range, view) ?? (isWasm && view !== undefined ? normalizeRange({
     max: Math.min(range.max, view.max), min: Math.max(range.min, view.min),
   }) : null);
-  const resolution = resolveHistogramContinuousBinSize({
+  const wanted = resolveHistogramContinuousBinSize({
     parameter: prepared?.kind === 'continuous' ? prepared.parameter : parameter,
     requestedBinSize: getRequestedBinSize(binSizes, subplot.id, parameter.key),
     visibleRange: visible ?? range,
   });
+  const resolution = wanted.status === 'defaulted' ? { ...wanted, effectiveBinSize: numbers.wide.keepSize(wanted.effectiveBinSize, wanted.visibleRange) } : wanted;
   const plan = createContinuousBinPlan(range, resolution);
   const grid = createBinGrid(plan, visible && {
     max: Math.min(range.max, resolution.visibleRange.max),

@@ -1,8 +1,8 @@
 import { getCombinedRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { getNext } from '../../plot-engine/core/numberSteps.js';
-import { createRowGrouper, type GroupedRows } from '../../plot-engine/core/rowGroups.js';
-import { createRowRunner, MIN_KERNEL_ROWS, type RowGroups, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { createRowGrouper, type GroupedRows, type KnownGroups } from '../../plot-engine/core/rowGroups.js';
+import { createRowRunner, MIN_KERNEL_ROWS, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import {
@@ -20,6 +20,8 @@ const ROWS_PER_MARK = 1 << 20;
 /** A sample takes about a millisecond. Many parts find values that are only in some places. */
 const SAMPLE_PARTS = 64;
 const ROWS_PER_SAMPLE_PART = 1 << 14;
+/** Known colors that take as long as a new row. */
+const COLORS_PER_ROW = 4;
 /** The same with many colors, which take longer. */
 const COLORED_ROWS_PER_SAMPLE_PART = 1 << 12;
 
@@ -78,7 +80,7 @@ interface KnownStacks {
   readonly edges: ReadonlySet<number> | null;
   readonly mask: RowMask | null;
   /** For more rows. Only a kernel has them. */
-  readonly parts?: readonly RowGroups[];
+  readonly parts?: readonly KnownGroups[];
   readonly rowCount: number;
   readonly stacks: readonly BinStack[];
 }
@@ -180,6 +182,7 @@ export class BinRows {
   private readonly last: Record<'all' | 'colored' | 'counts', KnownCounts | null> = { all: null, colored: null, counts: null };
   /** The same bins with only the first rows and many colors, until these are stacked. */
   private earlierStacks: BinRows | null = null;
+  private hasGaps: boolean | undefined;
   private hasStacks = false;
   /** As a list, so that null is an answer as well. */
   private shared: [SharedBins | null] | undefined;
@@ -212,6 +215,7 @@ export class BinRows {
 
   /** Rows that a count has to look at. */
   countOpenRows(request: BinRequest): number {
+    if (this.followsStacks(request)) return 0;
     const rows = findKnownRows(request);
     return rows !== null && this.isCounted(rows) ? 0
       : this.values.length - ((this.getSource(request) ?? this).findEarlier(request)?.rowCount ?? 0);
@@ -227,7 +231,12 @@ export class BinRows {
 
   /** Whether a count takes so long that the page should not wait for it. */
   isLongCount(request: BinRequest): boolean {
-    return this.countOpenColors(request) >= MIN_COLORED_ROWS_TO_WAIT || this.countOpenRows(request) >= MIN_ROWS_TO_WAIT;
+    const { colors, mask } = request;
+    const openCount = this.countOpenColors(request);
+    // New rows also move the colors that are there.
+    const known = openCount > 0 && isMany(colors) ? this.findEarlierStacks(colors, mask)?.stacks ?? [] : [];
+    return openCount + known.reduce((sum, { length }) => sum + length, 0) / COLORS_PER_ROW >= MIN_COLORED_ROWS_TO_WAIT ||
+      this.countOpenRows(request) >= MIN_ROWS_TO_WAIT;
   }
 
   count(request: BinRequest): BinCounting {
@@ -239,8 +248,8 @@ export class BinRows {
     const counting = new BinCounting(this.findCounts(request), this.means, async () => {
       if (!this.isLongCount(request)) return null;
       const rows = (await runInSlices(this.prepare(request), () => true))!;
-      if (!this.isCounted(rows) && !(await this.countLater(request, rows))) return null;
-      if (isMany(colors) && !(await this.stackLater(colors, mask))) return null;
+      if (!this.isCounted(rows) && !this.followsStacks(request) && !(await this.countLater(request, rows))) return null;
+      if (isMany(colors) && this.findStacks(colors, mask) === null && !(await this.stackLater(colors, mask))) return null;
       return runNow(this.sumRows(request, rows, runNow(this.findBins(request, rows))));
     });
     if (isMany(colors) && this.findStacks(colors, mask) === null) return counting;
@@ -325,10 +334,24 @@ export class BinRows {
 
   /** Counts only what has changed since the last time. */
   private *findBins(request: BinRequest, rows: CountedRows): RowWork<BinCounts> {
+    const { colors, mask } = request;
+    if (isMany(colors) && this.followsStacks(request) && !this.isCounted(rows)) {
+      const stacks = this.findStacks(colors, mask) ?? (yield* this.stackAllRows(colors, mask));
+      return this.keep(request, rows, {
+        counts: Uint32Array.from(stacks, (stack) => stack.length > 0 ? stack.getEnd(stack.length - 1) : 0),
+        dropped: 0, firstRows: new Uint32Array(0), firstValues: new Float64Array(0), marked: null,
+      });
+    }
     const source = this.getSource(request);
     const classCount = rows.colors?.classes ? rows.colors.palette.length : 0;
     return this.keep(request, rows, source !== null && !this.hasCounts(rows, rows.marks)
       ? sumNumbers(yield* source.findBins(request, rows), source.grid, this.grid, classCount) : yield* this.follow(request, rows));
+  }
+
+  /** Whether the stacks of many colors tell the counts as well. They miss values between two bins, which only rounding can leave there. */
+  private followsStacks({ colors, marks }: BinRequest): boolean {
+    if (!isMany(colors) || marks !== null) return false;
+    return !(this.hasGaps ??= createBinCells(this.grid, this.values)?.bins.includes(-1) ?? true);
   }
 
   private *follow(request: BinRequest, rows: CountedRows): RowWork<BinCounts> {
@@ -444,8 +467,8 @@ export class BinRows {
     const start = Math.min(this.values.length, Math.ceil(earlier.rowCount / 32) * 32);
     const between = runNow(this.stackInLoop(colors, mask, [[earlier.rowCount, start]]));
     const hasParts = earlier.edges === null || (shared !== null && [...shared.edges].every((bin) => earlier.edges!.has(bin)));
-    const parts = hasParts && earlier.parts ? earlier.parts : [grouper.pack(earlier.stacks.map(({ groups }) => groups))];
-    return { grouper, known: [...parts, grouper.pack(between.map(({ groups }) => groups))], shared, start };
+    const parts = hasParts && earlier.parts ? earlier.parts : [earlier.stacks.map(({ groups }) => groups)];
+    return { grouper, known: [...parts, between.map(({ groups }) => groups)], shared, start };
   }
 
   /** Only for some bins, if given. */
@@ -457,7 +480,7 @@ export class BinRows {
     cells.bins.forEach((bin, cell) => { if (bin >= 0 && bins?.has(bin) !== false) lists[bin]!.push(cell); });
     const shown = toKernel(mask, values.length);
     const rows = bins === undefined ? shown : { args: [shown, { args: findRanges(cells, bins, values), op: 'or' }], op: 'and' } as const;
-    return createRowGrouper({ cells, colors: painting, rows }, lists);
+    return createRowGrouper({ cells, colors: painting, rows }, lists, bins !== undefined);
   }
 
   private *stackRows(colors: ManyColors, mask: RowMask | null, parts: readonly RowPart[]): RowWork<readonly BinStack[]> {
@@ -581,9 +604,15 @@ export class WideBins {
     this.all.extend(all);
   }
 
+  /** The width of the last bins that only differ from this one because rounding gives each step of a gesture another width. */
+  keepSize(size: number, { max, min }: HistogramRange): number {
+    const most = size / (max - min) * Math.max(Math.abs(min), Math.abs(max)) * MAX_ROUNDING;
+    return [...this.views].reverse().find((view) => Math.abs(view.size - size) <= most)?.size ?? size;
+  }
+
   /** Null for the first view with bins of this width, as the next one can have others. */
   find(grid: BinGrid, { max, min }: HistogramRange): SharedBins | null {
-    const hasMoved = this.views.some((view) => Math.abs(view.size / grid.size - 1) < SAME_SIZE && (view.min !== grid.min || view.max !== grid.max));
+    const hasMoved = this.views.some((view) => view.size === grid.size && (view.min !== grid.min || view.max !== grid.max));
     this.views = [...this.views.filter((view) => view.size !== grid.size), grid].slice(-MAX_VIEWS);
     const known = this.all && matchBins(this.values, grid, this.all);
     const binCount = Math.max(1, Math.ceil((max - min) / grid.size));
@@ -595,8 +624,8 @@ export class WideBins {
   }
 }
 
-/** Widths of the same bins differ a little after each move, as they follow from the ends of the view. */
-const SAME_SIZE = 1e-9;
+/** Relative to the ends of a view. */
+const MAX_ROUNDING = 8 * Number.EPSILON;
 const MAX_VIEWS = 4;
 /** All of them together have many more colors than those in view. */
 const MAX_WIDE_BINS = 1 << 10;

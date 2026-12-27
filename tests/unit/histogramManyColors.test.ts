@@ -70,7 +70,7 @@ for (const [rowCount, Type, colorCount] of [
     const first = runNow(grouper.group([[0, half]]));
     const second = runNow(grouper.group([[half, rowCount]], first.parts));
     assert.ok(JSON.stringify(second.lists.map(listGroups)) === JSON.stringify(expected), `${text}, in two parts`);
-    const packed = runNow(grouper.group([[half, rowCount]], [grouper.pack(first.lists)]));
+    const packed = runNow(grouper.group([[half, rowCount]], [first.lists]));
     assert.ok(JSON.stringify(packed.lists.map(listGroups)) === JSON.stringify(expected), `${text}, from lists`);
   }
 }

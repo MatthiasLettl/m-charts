@@ -711,16 +711,17 @@ pub unsafe extern "C" fn split_groups(
 /// See `groups::merge`.
 ///
 /// # Safety
-/// `spare` needs the same room as `groups`, and `slots` more places than there are groups.
+/// `spare` needs room for all but the `known` groups, and `slots` more places than those.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn merge_groups(
     groups: *mut groups::Group,
+    known: usize,
     count: usize,
     spare: *mut groups::Group,
     slots: *mut u32,
     bits: u32,
 ) -> usize {
-    unsafe { groups::merge(groups, count, spare, slots, bits) }
+    unsafe { groups::merge(groups, known, count, spare, slots, bits) }
 }
 
 /// See `hide::hide`.
