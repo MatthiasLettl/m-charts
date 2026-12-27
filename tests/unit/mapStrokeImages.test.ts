@@ -86,6 +86,35 @@ const strokes = frame.parts.filter(isStroke);
   assert.deepEqual(readAll(marks!), expected);
 }
 
+// Directions and direct routes as well, on every kind of map.
+{
+  const total = 60_000;
+  const columns = {
+    ids: [], x: x.subarray(0, total),
+    y: { bearing: Float32Array.from({ length: total }, (_, row) => row * 7 % 360), endLat: y.subarray(total, 2 * total), endLng: x.subarray(total, 2 * total), lat: y.subarray(0, total) },
+  };
+  for (const layer of [{ angleKey: 'bearing', length: 9_000, type: 'ray', yKey: 'lat' }, { endXKey: 'endLng', endYKey: 'endLat', type: 'segment', yKey: 'lat' }] as const) {
+    for (const projection of ['mercator', 'globe'] as const) {
+      const software = new MapScene({ columns, spec: resolveMapSpec({ layers: [layer] }) }, { projection, ...createCamera(5) });
+      software.useSoftware();
+      software.resize(800, 600, 1);
+      software.finishOrders();
+      for (const isPreview of [true, false]) {
+        const [part, ...others] = software.getFrame(isPreview).parts.filter(isStroke);
+        assert.equal(others.length, 0);
+        assert.ok(part!.count > 1_000 && part!.count < 40_000 && part!.weight > 1, `${layer.type}, ${projection}: ${part!.count}`);
+        if (isPreview) continue;
+        let strokeCount = 0;
+        for (const { count, points: { data } } of part!.all!(() => 5_000)) {
+          assert.ok(count < 5_200, `${layer.type}, ${projection}: ${count} in one step`);
+          for (let point = 0; point < count; point += 1) if ((data as Uint32Array)[point * 6 + 3] === 0) strokeCount += 1;
+        }
+        assert.equal(strokeCount, total);
+      }
+    }
+  }
+}
+
 interface FakeImage extends MapImage { isDisposed: boolean; readonly count: number }
 class FakeBackend implements MovingImageBackend {
   count = 0;
