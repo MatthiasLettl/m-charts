@@ -75,14 +75,16 @@ function* sortNumbers(
   // Keeps the distance between the largest and between the smallest numbers there are within the range of a number.
   const unit = range === Infinity ? 0.25 : range < 1e-290 ? 2 ** 300 : 1;
   const scale = max > min ? (last - 4) / (max * unit - min * unit) : 1;
-  const createKeys = () => createSharedArray<Uint16Array | Uint32Array>(isWhole && range < 2 ** 16 ? Uint16Array : Uint32Array, count, values.length);
-  const createOrder = () => createSharedArray(Uint32Array, count, values.length);
   const places = createSharedArray(Uint32Array, chunkCount * DIGITS, values.length);
-  let keys = createKeys();
+  let keys = takeArray(count, values.length);
   if (!(yield* runOnWorkers({ ...column, isWhole, keys, last, low: min * unit, places, phase: 'keys', scale, unit }, chunkCount))) return undefined;
-  let spareKeys: typeof keys | null = null;
+  let spareKeys: Uint32Array | null = null;
   let order!: Uint32Array;
   let spareOrder: Uint32Array | null = null;
+  const finish = () => {
+    keepArrays([keys, spareKeys, spareOrder]);
+    return order;
+  };
   for (let pass = 0; pass < passes; pass += 1) {
     const shift = pass * DIGIT_BITS;
     if (pass > 0 && !(yield* runOnWorkers({ chunkRows: CHUNK_ROWS, count, keys, phase: 'count', places, shift }, chunkCount))) return undefined;
@@ -100,8 +102,8 @@ function* sortNumbers(
     }
     if (isSame && pass > 0) continue;
     // After the last pass, only equal keys of other numbers need another look.
-    const nextKeys: typeof keys | null = isWhole && pass === passes - 1 ? null : spareKeys ?? createKeys();
-    const nextOrder: Uint32Array = spareOrder ?? createOrder();
+    const nextKeys: Uint32Array | null = isWhole && pass === passes - 1 ? null : spareKeys ?? takeArray(count, values.length);
+    const nextOrder: Uint32Array = spareOrder ?? takeArray(count, values.length);
     if (!(yield* runOnWorkers({
       chunkRows: CHUNK_ROWS, count, keys, nextKeys, nextOrder, order: pass === 0 ? rows : order, phase: 'move', places, shift,
     }, chunkCount))) return undefined;
@@ -109,13 +111,13 @@ function* sortNumbers(
     if (nextKeys !== null) [spareKeys, keys] = [keys, nextKeys];
     yield;
   }
-  if (isWhole) return order;
+  if (isWhole) return finish();
 
   // Numbers that share a key are next to each other now. The workers sort the short runs of them, and list the others.
   const runs = createSharedArray(Uint32Array, 1 + 2 * Math.ceil(count / MIN_RUN), values.length);
   if (!(yield* runOnWorkers({ ...column, exact, keys, last, minRun: MIN_RUN, order, phase: 'ties', runs }, chunkCount))) return undefined;
   const [runCount] = runs as unknown as [number];
-  if (runCount === 0) return order;
+  if (runCount === 0) return finish();
   const chunkRows = Math.ceil(runCount / 256);
   if (!(yield* runOnWorkers({
     chunkRows, count: runCount, exact, isDescending, maxRun: CHUNK_ROWS, order, phase: 'sortRuns', runs, values,
@@ -129,7 +131,28 @@ function* sortNumbers(
     if (sorted === undefined) return undefined;
     if (sorted !== null) some.set(sorted);
   }
-  return order;
+  return finish();
+}
+
+/** Arrays of the last sorts. Browsers give shared memory back late, so the next sort of about as many rows uses it again. */
+let kept: WeakRef<SharedArrayBuffer>[] = [];
+const MAX_KEPT = 4;
+
+function takeArray(length: number, rowCount: number): Uint32Array {
+  const bytes = length * 4;
+  for (const own of kept) {
+    const buffer = own.deref();
+    if (buffer === undefined || buffer.byteLength < bytes || buffer.byteLength > bytes * 2) continue;
+    kept = kept.filter((other) => other !== own);
+    return new Uint32Array(buffer, 0, length);
+  }
+  return createSharedArray(Uint32Array, length, rowCount);
+}
+
+/** Nobody may use them afterwards. */
+export function keepArrays(arrays: readonly (Uint32Array | null)[]): void {
+  const own = arrays.flatMap((array) => array === null ? [] : [new WeakRef(array.buffer as unknown as SharedArrayBuffer)]);
+  kept = [...own, ...kept].slice(0, MAX_KEPT);
 }
 
 /** Longer runs are not sorted by insertion. */
