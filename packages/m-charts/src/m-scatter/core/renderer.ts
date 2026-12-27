@@ -28,7 +28,6 @@ import {
 import {
   createFastScatterLayout,
   rectToDevicePixels,
-  scatterPlotOrigin,
   type FastScatterPlotRect,
 } from './transforms.js';
 import { getSelectedPointSize } from './alphaPolicy.js';
@@ -47,6 +46,7 @@ import type {
   FastScatterEasterEggPlaybackOptions,
   FastScatterHeatmapAggregationSet,
   FastScatterHeatmapPalette,
+  FastScatterHeatmapSubplotAggregation,
   FastScatterController,
   FastScatterControllerOptions,
   FastScatterMetricsEvent,
@@ -57,11 +57,9 @@ import type {
   FastScatterViewport,
   FastScatterVisualizationMode,
 } from './types.js';
+import { WebglRecords } from '../../plot-engine/core/webglRecords.js';
 import {
-  createFastScatterBubbleProgram,
-  createFastScatterHeatmapProgram,
-  type FastScatterBubbleProgram,
-  type FastScatterHeatmapProgram,
+  createScatterBubbleProgram, createScatterHeatmapProgram, type ScatterBubbleProgram, type ScatterHeatmapProgram,
 } from './webgl/programs.js';
 import { ScatterWebglPoints, toGlRect, type ScatterPointLook } from './webgl/pointLayer.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from './densityOverview.js';
@@ -92,11 +90,11 @@ interface PointScene {
 }
 
 interface BubbleBuffers {
-  readonly buffer: WebGLBuffer;
-  readonly instanceCount: number;
+  readonly count: number;
   readonly origin: { readonly x: number; readonly y: number };
+  /** For instances, or as a texture without a graphics card. */
+  readonly records: WebGLBuffer | WebglRecords;
   readonly source: BubbleSource;
-  readonly vao: WebGLVertexArrayObject;
 }
 
 interface BubblePlot {
@@ -106,23 +104,12 @@ interface BubblePlot {
   readonly yKey: string;
 }
 
-interface HeatmapAggregateBuffers {
-  origin: ReturnType<typeof scatterPlotOrigin>;
-  centerXBuffer: WebGLBuffer;
-  centerYBuffer: WebGLBuffer;
-  cellHeightPx: number;
-  cellWidthPx: number;
-  colorBuffer: WebGLBuffer;
-  halfHeightAxisBuffer: WebGLBuffer;
-  halfWidthAxisBuffer: WebGLBuffer;
-  hoveredBuffer: WebGLBuffer;
-  instanceCount: number;
-  plotId: string;
-  selectedFractionBuffer: WebGLBuffer;
-  subtleBorderAlpha: number;
-  uploadBytes: number;
-  vao: WebGLVertexArrayObject;
-  yKey: string;
+interface Heatmap {
+  readonly borderAlpha: number;
+  readonly cellHeightPx: number;
+  readonly cellWidthPx: number;
+  readonly cells: WebglRecords;
+  readonly subplot: FastScatterHeatmapSubplotAggregation;
 }
 
 interface AggregateUploadMetrics {
@@ -177,14 +164,6 @@ interface PartialFrame {
   readonly viewport: FastScatterViewport;
 }
 
-const UNIT_QUAD_TRIANGLES = new Float32Array([
-  -1, -1,
-  1, -1,
-  -1, 1,
-  -1, 1,
-  1, -1,
-  1, 1,
-]);
 const DEFAULT_THEME: FastScatterTheme = {
   alphaScaleMultiplier: 1,
   backgroundColor: [1, 1, 1, 1],
@@ -195,6 +174,7 @@ const DEFAULT_THEME: FastScatterTheme = {
   selectedOverlayColor: [0.98, 0.72, 0.08, 0.95],
   subplotBackgroundColor: [0.965, 0.975, 0.988, 1],
 };
+const HEATMAP_CELL_BYTES = 16;
 /** A gesture ends when the viewport stays the same for this long. */
 const GESTURE_END_MS = 200;
 /** A view keeps moving when the next one comes within this time. */
@@ -298,8 +278,9 @@ const MIN_BACKGROUND_ROWS = 2 ** 23;
 
 export class FastScatterWebglRenderer implements FastScatterController {
   private readonly canvas: HTMLCanvasElement;
-  private readonly bubbleProgram: FastScatterBubbleProgram;
-  private readonly heatmapProgram: FastScatterHeatmapProgram;
+  private readonly bubbleArray: WebGLVertexArrayObject;
+  private readonly bubbleProgram: ScatterBubbleProgram;
+  private readonly heatmapProgram: ScatterHeatmapProgram;
   private readonly gl: WebGL2RenderingContext;
   private readonly textureLimit: number;
   private readonly gpuTimer: WebglGpuTimer;
@@ -307,7 +288,6 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private coverage?: WebglCoverage | null;
   private readonly points: ScatterWebglPoints;
   private releaseTimer?: number;
-  private readonly unitQuadBuffer: WebGLBuffer;
   private aggregateBuffersDirty = true;
   private aggregateColorsDirty = false;
   private aggregationBackend: 'typescript' | 'external' = 'typescript';
@@ -324,7 +304,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private readonly selectionRun = new WorkRun<SelectionBits>();
   private bubbleBuffers: BubbleBuffers[] = [];
   private bubblePlots: BubblePlot[] = [];
-  private heatmapBuffers: HeatmapAggregateBuffers[] = [];
+  private heatmaps: readonly Heatmap[] = [];
   private lastAggregation: FastScatterAggregationSet | null = null;
   private lastAggregateUploadMetrics: AggregateUploadMetrics | null = null;
   private plotColumns: readonly PlotColumn[] = [];
@@ -413,8 +393,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const setupStartedAt = performance.now();
     this.points = new ScatterWebglPoints(gl, this.isSoftware);
     const pointsMs = performance.now() - setupStartedAt;
-    this.bubbleProgram = createFastScatterBubbleProgram(gl);
-    this.heatmapProgram = createFastScatterHeatmapProgram(gl);
+    this.bubbleProgram = createScatterBubbleProgram(gl, !this.isSoftware);
+    this.heatmapProgram = createScatterHeatmapProgram(gl);
     this.gpuTimer = createWebglGpuTimer(gl);
     this.emitMetrics({
       durationMs: performance.now() - setupStartedAt,
@@ -442,14 +422,16 @@ export class FastScatterWebglRenderer implements FastScatterController {
         },
       }),
     });
-    this.unitQuadBuffer = gl.createBuffer();
+    this.bubbleArray = gl.createVertexArray();
+    gl.bindVertexArray(this.bubbleArray);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribDivisor(0, 1);
+    gl.bindVertexArray(null);
     this.hoverSourceIndex = normalizeHoverSourceIndex(
       options.hoverSourceIndex,
       options.columns,
     );
     this.selectedRows = getRows(options, 'selectedSourceIndices') ?? this.selectedRows;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.unitQuadBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, UNIT_QUAD_TRIANGLES, gl.STATIC_DRAW);
     this.uploadColumnsWithMetrics(options.columns, options.spec, true);
     this.updateSelection();
   }
@@ -884,9 +866,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.deleteAggregateBuffers();
     this.deleteEasterEgg();
     this.aggregationProvider.reset();
-    gl.deleteBuffer(this.unitQuadBuffer);
     this.densityLayer?.dispose();
     gl.deleteProgram(this.bubbleProgram.program);
+    gl.deleteVertexArray(this.bubbleArray);
     gl.deleteProgram(this.heatmapProgram.program);
     this.emitMetrics({ phase: 'dispose' });
   }
@@ -1263,7 +1245,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const isBubble = displayMode === 'bubble';
     const durationMs = isBubble ? Math.max(cpuMs, this.bubblesMs) : cpuMs;
     const isLive = points ? !this.exceedsFrameBudget : durationMs <= SLOW_FRAME_MS &&
-      (!isBubble || this.bubbleBuffers.reduce((sum, { instanceCount }) => sum + instanceCount, 0) <= MAX_LIVE_BUBBLES);
+      (!isBubble || this.bubbleBuffers.reduce((sum, { count }) => sum + count, 0) <= MAX_LIVE_BUBBLES);
     const { heightPx: height, widthPx: width } = this;
     this.imageShown = false;
     this.shownViewport = viewport;
@@ -1873,7 +1855,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private showAggregation(
     renderPlan: FastScatterSubplotRenderPlan, displayMode: 'bubble' | 'heatmap', aggregation: FastScatterAggregationSet | null,
   ): void {
-    this.deleteHeatmapBuffers();
+    if (aggregation?.kind !== 'heatmap') this.showHeatmaps([]);
     this.hasNewBubbles = aggregation?.kind === 'bubble';
     // An image in work uses the last ones.
     if (this.hasNewBubbles) this.images?.cancelBuild();
@@ -1919,13 +1901,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         uploadBytes,
       };
     } else {
-      this.heatmapBuffers = aggregation.subplots.map((subplot) =>
-        this.createHeatmapAggregateBuffers(
-          subplot,
-          this.options.theme ?? DEFAULT_THEME,
-          normalizeFastScatterHeatmapPalette(this.options.heatmapPalette),
-        ),
-      );
+      this.showHeatmaps(aggregation.subplots);
       this.lastAggregateUploadMetrics = {
         aggregateBuildMs: aggregation.metrics.aggregateBuildMs,
         aggregateDrawCalls: 0,
@@ -1934,7 +1910,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         totalCellCount: aggregation.totalCellCount,
         totalPopulatedCellCount: aggregation.totalPopulatedCellCount,
         totalVisiblePointCount: sumHeatmapVisiblePointCount(aggregation.subplots),
-        uploadBytes: sumUploadBytes(this.heatmapBuffers),
+        uploadBytes: aggregation.totalCellCount * HEATMAP_CELL_BYTES,
       };
     }
   }
@@ -1954,8 +1930,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
       gl.clear(gl.COLOR_BUFFER_BIT);
       const plot = this.bubblePlots.find(({ plotId, yKey }) => plotId === item.plotId && yKey === item.yKey);
       if (plot === undefined || item.plotId === skipPlotId) continue;
-      for (let first = 0; first < plot.buffers.instanceCount;) {
-        const count = Math.min(getMaxRows(), plot.buffers.instanceCount - first);
+      for (let first = 0; first < plot.buffers.count;) {
+        const count = Math.min(getMaxRows(), plot.buffers.count - first);
         this.drawBubbles(item, target, plot, first, count);
         first += count;
         yield count;
@@ -1967,7 +1943,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     { deviceRect, sharedXRange, yRange }: FastScatterSubplotRenderPlanItem, target: ScatterPointTarget,
     { buffers, radii }: BubblePlot, first: number, count: number,
   ): void {
-    const { bubbleProgram: { attributes, program, uniforms }, gl, pixelRatio } = this;
+    const { bubbleProgram: { program, uniforms }, gl, pixelRatio } = this;
     const theme = this.options.theme ?? DEFAULT_THEME;
     const [red, green, blue, alpha] = theme.bubbleColor ?? BUBBLE_UNIFORM_COLOR_RGBA8;
     const mix = theme.colorMixColor ?? [255, 255, 255];
@@ -1987,10 +1963,18 @@ export class FastScatterWebglRenderer implements FastScatterController {
     gl.uniform2f(uniforms.yRange, yRange.min - buffers.origin.y, yRange.max - buffers.origin.y);
     gl.uniform4f(uniforms.radii, radii.single * pixelRatio, radii.perRow * pixelRatio, radii.max * pixelRatio, isAllBubbles(buffers.source) ? 1 : 0);
     gl.uniform2f(uniforms.viewportSizePx, deviceRect.widthCssPx, deviceRect.heightCssPx);
-    gl.bindVertexArray(buffers.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.buffer);
-    gl.vertexAttribPointer(attributes.bubble, 4, gl.FLOAT, false, 0, first * BUBBLE_INSTANCE_BYTES);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, UNIT_QUAD_TRIANGLES.length / 2, count);
+    const { records } = buffers;
+    if (records instanceof WebglRecords) {
+      gl.uniform1i(uniforms.bubbles, 0);
+      records.bind(0);
+      gl.bindVertexArray(null);
+      gl.drawArrays(gl.TRIANGLES, first * 6, count * 6);
+      return;
+    }
+    gl.bindVertexArray(this.bubbleArray);
+    gl.bindBuffer(gl.ARRAY_BUFFER, records);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, first * BUBBLE_INSTANCE_BYTES);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
   }
 
   private drawHeatmapAggregates({
@@ -2005,54 +1989,42 @@ export class FastScatterWebglRenderer implements FastScatterController {
     userOpacityScale: number;
   }): number {
     const gl = this.gl;
-    const hoverOverlayColor = getHoverOverlayColor(theme);
-    const borderColor = getHeatmapBorderColor(theme);
+    const { program, uniforms } = this.heatmapProgram;
     let drawCalls = 0;
 
-    gl.useProgram(this.heatmapProgram.program);
-    gl.uniform4f(this.heatmapProgram.uniforms.hoverOverlayColor, ...hoverOverlayColor);
-    gl.uniform1f(this.heatmapProgram.uniforms.opacityScale, userOpacityScale);
-    gl.uniform4f(
-      this.heatmapProgram.uniforms.selectedOverlayColor,
-      ...theme.selectedOverlayColor,
-    );
+    gl.useProgram(program);
+    gl.bindVertexArray(null);
+    gl.uniform1i(uniforms.cells, 0);
+    gl.uniform4f(uniforms.borderColor, ...getHeatmapBorderColor(theme));
+    gl.uniform4f(uniforms.hoverOverlayColor, ...getHoverOverlayColor(theme));
+    gl.uniform1f(uniforms.opacityScale, userOpacityScale);
+    gl.uniform4f(uniforms.selectedOverlayColor, ...theme.selectedOverlayColor);
 
     for (const item of renderPlan.items) {
       if (item.plotId === skipPlotId) {
         continue;
       }
-      const buffers = this.findHeatmapBuffers(item.plotId, item.yKey);
-      if (buffers === null) {
+      const heatmap = this.heatmaps.find(({ subplot }) => subplot.plotId === item.plotId && subplot.yKey === item.yKey);
+      if (heatmap === undefined) {
         continue;
       }
 
+      const { xBinCount, xBinSize, xRange, yBinCount, yBinSize, yRange } = heatmap.subplot;
+      const { height, width, x: left, y: bottom } = toGlRect(item.deviceRect, this.heightPx);
+      const view = this.options.viewport.x;
+      const xCells = (view.max - view.min) / xBinSize / width;
+      const yCells = (item.yRange.max - item.yRange.min) / yBinSize / height;
       applyDeviceViewport(gl, this.heightPx, item.deviceRect);
       gl.clearColor(...theme.subplotBackgroundColor);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.uniform2f(
-        this.heatmapProgram.uniforms.xRange,
-        this.options.viewport.x.min - buffers.origin.x,
-        this.options.viewport.x.max - buffers.origin.x,
+      gl.uniform1f(uniforms.borderAlpha, heatmap.borderAlpha);
+      gl.uniform2f(uniforms.cellSizePx, heatmap.cellWidthPx, heatmap.cellHeightPx);
+      gl.uniform4f(
+        uniforms.grid, (view.min - xRange.min) / xBinSize - left * xCells, (item.yRange.min - yRange.min) / yBinSize - bottom * yCells, xCells, yCells,
       );
-      gl.uniform2f(
-        this.heatmapProgram.uniforms.yRange,
-        item.yRange.min - buffers.origin.y,
-        item.yRange.max - buffers.origin.y,
-      );
-      gl.uniform1f(this.heatmapProgram.uniforms.borderAlpha, buffers.subtleBorderAlpha);
-      gl.uniform4f(this.heatmapProgram.uniforms.borderColor, ...borderColor);
-      gl.uniform2f(
-        this.heatmapProgram.uniforms.cellSizePx,
-        buffers.cellWidthPx,
-        buffers.cellHeightPx,
-      );
-      gl.bindVertexArray(buffers.vao);
-      gl.drawArraysInstanced(
-        gl.TRIANGLES,
-        0,
-        UNIT_QUAD_TRIANGLES.length / 2,
-        buffers.instanceCount,
-      );
+      gl.uniform2i(uniforms.gridSize, xBinCount, yBinCount);
+      heatmap.cells.bind(0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
       drawCalls += 1;
     }
 
@@ -2075,316 +2047,51 @@ export class FastScatterWebglRenderer implements FastScatterController {
       let buffers = [...previous, ...this.bubbleBuffers].find((candidate) => candidate.source === source);
       if (buffers === undefined) {
         buffers = this.createBubbleBuffers(source);
-        uploadBytes += buffers.instanceCount * BUBBLE_INSTANCE_BYTES;
+        uploadBytes += buffers.count * BUBBLE_INSTANCE_BYTES;
       }
       if (!this.bubbleBuffers.includes(buffers)) this.bubbleBuffers.push(buffers);
       return { ...plot, buffers };
     });
     for (const buffers of previous) {
       if (this.bubbleBuffers.includes(buffers)) continue;
-      this.gl.deleteBuffer(buffers.buffer);
-      this.gl.deleteVertexArray(buffers.vao);
+      if (buffers.records instanceof WebglRecords) buffers.records.dispose();
+      else this.gl.deleteBuffer(buffers.records);
     }
     return uploadBytes;
   }
 
   private createBubbleBuffers(source: BubbleSource): BubbleBuffers {
     const { gl } = this;
-    const { attributes } = this.bubbleProgram;
     const { data, origin } = takeBubbleInstances(source);
-    const buffer = createRequiredBuffer(gl, 'bubbles');
-    const vao = gl.createVertexArray();
-    if (vao === null) throw new Error('Fast scatter WebGL2 bubble vertex array could not be allocated.');
-    gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.unitQuadBuffer);
-    gl.enableVertexAttribArray(attributes.corner);
-    gl.vertexAttribPointer(attributes.corner, 2, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(attributes.bubble);
-    gl.vertexAttribPointer(attributes.bubble, 4, gl.FLOAT, false, 0, 0);
-    gl.vertexAttribDivisor(attributes.bubble, 1);
-    gl.bindVertexArray(null);
-    return { buffer, instanceCount: source.aggregateCount, origin, source, vao };
-  }
-
-  private createHeatmapAggregateBuffers(
-    aggregation: FastScatterHeatmapAggregationSet['subplots'][number],
-    theme: FastScatterTheme,
-    palette: FastScatterHeatmapPalette,
-  ): HeatmapAggregateBuffers {
-    const origin = scatterPlotOrigin(this.options.viewport, aggregation.plotId);
-    const populatedCellIndices = collectPopulatedHeatmapCellIndices(aggregation);
-    const gl = this.gl;
-    const centerXBuffer = createRequiredBuffer(
-      gl,
-      `heat-map centerX buffer for ${aggregation.plotId}`,
-    );
-    const centerYBuffer = createRequiredBuffer(
-      gl,
-      `heat-map centerY buffer for ${aggregation.plotId}`,
-    );
-    const halfWidthAxisBuffer = createRequiredBuffer(
-      gl,
-      `heat-map half-width buffer for ${aggregation.plotId}`,
-    );
-    const halfHeightAxisBuffer = createRequiredBuffer(
-      gl,
-      `heat-map half-height buffer for ${aggregation.plotId}`,
-    );
-    const colorBuffer = createRequiredBuffer(
-      gl,
-      `heat-map color buffer for ${aggregation.plotId}`,
-    );
-    const selectedFractionBuffer = createRequiredBuffer(
-      gl,
-      `heat-map selected fraction buffer for ${aggregation.plotId}`,
-    );
-    const hoveredBuffer = createRequiredBuffer(
-      gl,
-      `heat-map hovered buffer for ${aggregation.plotId}`,
-    );
-    const centerX = new Float32Array(populatedCellIndices.length);
-    const centerY = new Float32Array(populatedCellIndices.length);
-    const halfWidthAxis = new Float32Array(populatedCellIndices.length);
-    const halfHeightAxis = new Float32Array(populatedCellIndices.length);
-    const selectedFractions = new Float32Array(populatedCellIndices.length);
-    const hovered = new Uint8Array(populatedCellIndices.length);
-
-    for (let index = 0; index < populatedCellIndices.length; index += 1) {
-      const cellIndex = populatedCellIndices[index] ?? 0;
-      const xBin = cellIndex % aggregation.xBinCount;
-      const yBin = Math.floor(cellIndex / aggregation.xBinCount);
-      centerX[index] = (aggregation.xRange.min - origin.x) + (xBin + 0.5) * aggregation.xBinSize;
-      centerY[index] = (aggregation.yRange.min - origin.y) + (yBin + 0.5) * aggregation.yBinSize;
-      halfWidthAxis[index] = aggregation.xBinSize * 0.5;
-      halfHeightAxis[index] = aggregation.yBinSize * 0.5;
-      selectedFractions[index] =
-        clampUnitFraction(
-          (aggregation.selectedCounts[cellIndex] ?? 0) /
-            Math.max(1, aggregation.counts[cellIndex] ?? 0),
-        );
-      hovered[index] = aggregation.hovered[cellIndex] ?? 0;
+    const records = this.isSoftware ? new WebglRecords(gl, 'Scatter bubbles') : gl.createBuffer();
+    if (records instanceof WebglRecords) records.write(data);
+    else {
+      gl.bindBuffer(gl.ARRAY_BUFFER, records);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
     }
-
-    const colors = createFastScatterHeatmapColors(
-      aggregation.counts,
-      populatedCellIndices,
-      theme,
-      palette,
-    );
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, centerXBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, centerX, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, centerYBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, centerY, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, halfWidthAxisBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, halfWidthAxis, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, halfHeightAxisBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, halfHeightAxis, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, colorBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, colors, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, selectedFractionBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, selectedFractions, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, hoveredBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, hovered, gl.STATIC_DRAW);
-
-    const cellWidthPx =
-      aggregation.xBinCount <= 0
-        ? aggregation.plotWidthPx
-        : aggregation.plotWidthPx / aggregation.xBinCount;
-    const cellHeightPx =
-      aggregation.yBinCount <= 0
-        ? aggregation.plotHeightPx
-        : aggregation.plotHeightPx / aggregation.yBinCount;
-
-    return {
-      centerXBuffer,
-      centerYBuffer,
-      cellHeightPx,
-      cellWidthPx,
-      colorBuffer,
-      halfHeightAxisBuffer,
-      halfWidthAxisBuffer,
-      hoveredBuffer,
-      instanceCount: populatedCellIndices.length,
-      origin,
-      plotId: aggregation.plotId,
-      selectedFractionBuffer,
-      subtleBorderAlpha: resolveFastScatterHeatmapBorderAlpha(
-        cellWidthPx,
-        cellHeightPx,
-        theme,
-      ),
-      uploadBytes:
-        centerX.byteLength +
-        centerY.byteLength +
-        halfWidthAxis.byteLength +
-        halfHeightAxis.byteLength +
-        colors.byteLength +
-        selectedFractions.byteLength +
-        hovered.byteLength,
-      vao: this.createHeatmapVertexArray({
-        centerXBuffer,
-        centerYBuffer,
-        colorBuffer,
-        halfHeightAxisBuffer,
-        halfWidthAxisBuffer,
-        hoveredBuffer,
-        selectedFractionBuffer,
-      }),
-      yKey: aggregation.yKey,
-    };
+    return { count: source.aggregateCount, origin, records, source };
   }
 
-  private createHeatmapVertexArray({
-    centerXBuffer,
-    centerYBuffer,
-    colorBuffer,
-    halfHeightAxisBuffer,
-    halfWidthAxisBuffer,
-    hoveredBuffer,
-    selectedFractionBuffer,
-  }: {
-    centerXBuffer: WebGLBuffer;
-    centerYBuffer: WebGLBuffer;
-    colorBuffer: WebGLBuffer;
-    halfHeightAxisBuffer: WebGLBuffer;
-    halfWidthAxisBuffer: WebGLBuffer;
-    hoveredBuffer: WebGLBuffer;
-    selectedFractionBuffer: WebGLBuffer;
-  }): WebGLVertexArrayObject {
-    const gl = this.gl;
-    const vao = gl.createVertexArray();
-    if (vao === null) {
-      throw new Error('Fast scatter WebGL2 heat-map vertex array could not be allocated.');
-    }
-
-    gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.unitQuadBuffer);
-    gl.enableVertexAttribArray(this.heatmapProgram.attributes.corner);
-    gl.vertexAttribPointer(
-      this.heatmapProgram.attributes.corner,
-      2,
-      gl.FLOAT,
-      false,
-      0,
-      0,
-    );
-    gl.vertexAttribDivisor(this.heatmapProgram.attributes.corner, 0);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, centerXBuffer);
-    gl.enableVertexAttribArray(this.heatmapProgram.attributes.centerX);
-    gl.vertexAttribPointer(
-      this.heatmapProgram.attributes.centerX,
-      1,
-      gl.FLOAT,
-      false,
-      0,
-      0,
-    );
-    gl.vertexAttribDivisor(this.heatmapProgram.attributes.centerX, 1);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, centerYBuffer);
-    gl.enableVertexAttribArray(this.heatmapProgram.attributes.centerY);
-    gl.vertexAttribPointer(
-      this.heatmapProgram.attributes.centerY,
-      1,
-      gl.FLOAT,
-      false,
-      0,
-      0,
-    );
-    gl.vertexAttribDivisor(this.heatmapProgram.attributes.centerY, 1);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, colorBuffer);
-    gl.enableVertexAttribArray(this.heatmapProgram.attributes.color);
-    gl.vertexAttribPointer(
-      this.heatmapProgram.attributes.color,
-      4,
-      gl.UNSIGNED_BYTE,
-      true,
-      0,
-      0,
-    );
-    gl.vertexAttribDivisor(this.heatmapProgram.attributes.color, 1);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, halfWidthAxisBuffer);
-    gl.enableVertexAttribArray(this.heatmapProgram.attributes.halfWidthAxis);
-    gl.vertexAttribPointer(
-      this.heatmapProgram.attributes.halfWidthAxis,
-      1,
-      gl.FLOAT,
-      false,
-      0,
-      0,
-    );
-    gl.vertexAttribDivisor(this.heatmapProgram.attributes.halfWidthAxis, 1);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, halfHeightAxisBuffer);
-    gl.enableVertexAttribArray(this.heatmapProgram.attributes.halfHeightAxis);
-    gl.vertexAttribPointer(
-      this.heatmapProgram.attributes.halfHeightAxis,
-      1,
-      gl.FLOAT,
-      false,
-      0,
-      0,
-    );
-    gl.vertexAttribDivisor(this.heatmapProgram.attributes.halfHeightAxis, 1);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, selectedFractionBuffer);
-    gl.enableVertexAttribArray(this.heatmapProgram.attributes.selectedFraction);
-    gl.vertexAttribPointer(
-      this.heatmapProgram.attributes.selectedFraction,
-      1,
-      gl.FLOAT,
-      false,
-      0,
-      0,
-    );
-    gl.vertexAttribDivisor(this.heatmapProgram.attributes.selectedFraction, 1);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, hoveredBuffer);
-    gl.enableVertexAttribArray(this.heatmapProgram.attributes.hovered);
-    gl.vertexAttribPointer(
-      this.heatmapProgram.attributes.hovered,
-      1,
-      gl.UNSIGNED_BYTE,
-      false,
-      0,
-      0,
-    );
-    gl.vertexAttribDivisor(this.heatmapProgram.attributes.hovered, 1);
-
-    return vao;
-  }
-
-  private findHeatmapBuffers(plotId: string, yKey: string): HeatmapAggregateBuffers | null {
-    return this.heatmapBuffers.find(
-      (buffers) => buffers.plotId === plotId && buffers.yKey === yKey,
-    ) ?? null;
+  private showHeatmaps(subplots: readonly FastScatterHeatmapSubplotAggregation[]): void {
+    const theme = this.options.theme ?? DEFAULT_THEME;
+    const palette = normalizeFastScatterHeatmapPalette(this.options.heatmapPalette);
+    const unused = this.heatmaps.map(({ cells }) => cells);
+    this.heatmaps = subplots.map((subplot) => {
+      const cells = unused.shift() ?? new WebglRecords(this.gl, 'Heat map cells');
+      cells.write(createHeatmapCells(subplot, theme, palette));
+      const cellWidthPx = subplot.plotWidthPx / Math.max(1, subplot.xBinCount);
+      const cellHeightPx = subplot.plotHeightPx / Math.max(1, subplot.yBinCount);
+      return { borderAlpha: resolveFastScatterHeatmapBorderAlpha(cellWidthPx, cellHeightPx, theme), cellHeightPx, cellWidthPx, cells, subplot };
+    });
+    for (const cells of unused) cells.dispose();
   }
 
   private deleteAggregateBuffers(): void {
     this.showBubbles([]);
-    this.deleteHeatmapBuffers();
+    this.showHeatmaps([]);
     this.lastAggregation = null;
     this.lastAggregateUploadMetrics = null;
-  }
-
-  private deleteHeatmapBuffers(): void {
-    for (const buffers of this.heatmapBuffers) {
-      this.gl.deleteVertexArray(buffers.vao);
-      this.gl.deleteBuffer(buffers.centerXBuffer);
-      this.gl.deleteBuffer(buffers.centerYBuffer);
-      this.gl.deleteBuffer(buffers.colorBuffer);
-      this.gl.deleteBuffer(buffers.halfWidthAxisBuffer);
-      this.gl.deleteBuffer(buffers.halfHeightAxisBuffer);
-      this.gl.deleteBuffer(buffers.selectedFractionBuffer);
-      this.gl.deleteBuffer(buffers.hoveredBuffer);
-    }
-    this.heatmapBuffers = [];
   }
 
   private deleteEasterEgg(): void {
@@ -2782,16 +2489,23 @@ function collectPopulatedHeatmapCellIndices(
   return indices;
 }
 
-function createRequiredBuffer(
-  gl: WebGL2RenderingContext,
-  label: string,
-): WebGLBuffer {
-  const buffer = gl.createBuffer();
-  if (buffer === null) {
-    throw new Error(`Fast scatter WebGL2 ${label} could not be allocated.`);
-  }
-
-  return buffer;
+/** Four numbers per cell for the heat map shader. Cells without rows have no opacity. */
+function createHeatmapCells(
+  subplot: FastScatterHeatmapSubplotAggregation, theme: FastScatterTheme, palette: FastScatterHeatmapPalette,
+): Float32Array {
+  const { cellCount, counts, hovered, selectedCounts } = subplot;
+  const populated = collectPopulatedHeatmapCellIndices(subplot);
+  const colors = createFastScatterHeatmapColors(counts, populated, theme, palette);
+  const cells = new Float32Array(cellCount * HEATMAP_CELL_BYTES / Float32Array.BYTES_PER_ELEMENT);
+  populated.forEach((cell, index) => {
+    const color = index * 4;
+    const offset = cell * 4;
+    cells[offset] = colors[color]! << 16 | colors[color + 1]! << 8 | colors[color + 2]!;
+    cells[offset + 1] = colors[color + 3]! / 255;
+    cells[offset + 2] = clampUnitFraction((selectedCounts[cell] ?? 0) / Math.max(1, counts[cell] ?? 0));
+    cells[offset + 3] = hovered[cell] ?? 0;
+  });
+  return cells;
 }
 
 export function getHoverOverlayColor(
@@ -2836,12 +2550,6 @@ function sumHeatmapVisiblePointCount(
   }
 
   return total;
-}
-
-function sumUploadBytes(
-  buffers: readonly Pick<HeatmapAggregateBuffers, 'uploadBytes'>[],
-): number {
-  return buffers.reduce((total, buffer) => total + buffer.uploadBytes, 0);
 }
 
 function countCommonBits(a: Uint32Array, b: Uint32Array): number {

@@ -153,6 +153,14 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(share).toBeGreaterThan(0.0001);
     expect(moved).toBeGreaterThan(0.0001);
   });
+  test(`${renderer} draws each cell of a heatmap at its place`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const { cells, largest, selectedPixels } = await page.evaluate(async ({ images, renderer }) =>
+      (await import(images)).drawOwnHeatmap(renderer), { images, renderer });
+    expect(cells).toBeGreaterThan(20);
+    expect(largest).toBeLessThanOrEqual(2);
+    expect(selectedPixels).toBeGreaterThan(100);
+  });
   test(`${renderer} draws bubbles that lie exactly on the edge of the view`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     expect(await page.evaluate(async ({ images, renderer }) => (await import(images)).drawEdgeBubble(renderer), { images, renderer }))
