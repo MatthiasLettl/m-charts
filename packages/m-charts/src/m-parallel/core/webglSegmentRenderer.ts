@@ -24,7 +24,7 @@ import {
   type ParallelRenderMode,
   type ParallelResolvedRenderMode,
 } from './density.js';
-import { countVisibleRows, createMarkedLayer, gatherLines, hasSameLines, keepMarkedLines, lineRowTotal, markLongerLayer, sampleLineRows, type LineRows } from './lineCounting.js';
+import { countVisibleRows, createMarkedLayer, gatherLines, hasSameLines, hasSameMarks, keepMarkedLines, lineRowTotal, markLongerLayer, sampleLineRows, type LineRows } from './lineCounting.js';
 import { createLineComposite, type LineComposite } from './lineDrawing.js';
 import { ParallelLineField } from './lineField.js';
 import { LineFieldLoop } from './lineFieldLoop.js';
@@ -396,7 +396,7 @@ export class ParallelWebgl2SegmentRenderer {
       ...(this.usesSegments() ? { masks: this.segmentMasks! } : {}),
       styled: buffers.styleBuffers !== undefined, version: 0,
     });
-    for (const layer of [1, 2]) this.markLayer(layer);
+    for (const layer of [1, 2]) this.markLayer(layer, false, true);
     this.field?.setAxes(buffers, this.viewports);
   }
 
@@ -408,8 +408,8 @@ export class ParallelWebgl2SegmentRenderer {
     this.markLayer(layer, continues(marked, previous));
   }
 
-  /** `isLonger` says that a stream has only added rows. */
-  private markLayer(layer: number, isLonger = false): void {
+  /** `isLonger` says that a stream has only added rows, and `isNew` that they belong to other data. */
+  private markLayer(layer: number, isLonger = false, isNew = false): void {
     const { buffers, filters: { [layer]: filter }, rows: { [layer]: previous } } = this;
     this.filters[layer] = buffers.activeMask;
     const marked = (layer === 2 ? this.previewedRows : null) ?? this.marked[layer];
@@ -418,6 +418,7 @@ export class ParallelWebgl2SegmentRenderer {
       return;
     }
     const rows = createMarkedLayer(buffers, marked);
+    if (!isNew && hasSameMarks(previous!, rows)) return;
     if (rows !== null && this.usesSegments()) {
       const listed = rows.rows ?? getRowMaskIndices(rows.buffers.activeMask!);
       this.setRows(layer, { ...rows, buffers, masks: keepMarkedLines(this.segmentMasks!, listed), rows: listed, version: 0 });
