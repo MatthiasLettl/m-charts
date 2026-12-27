@@ -104,8 +104,10 @@ export class ParallelWebgl2HoverOverlayRenderer {
     const gl = acquireWebgl2(canvas, {
       alpha: true,
       antialias: false,
+      depth: false,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: options.preserveDrawingBuffer === true,
+      stencil: true,
     });
 
     if (!gl) {
@@ -168,7 +170,7 @@ export class ParallelWebgl2HoverOverlayRenderer {
 
     gl.viewport(0, 0, width, height);
     gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
     if (this.rows.count === 0 || !this.axisSpan) {
       gl.flush();
@@ -189,6 +191,10 @@ export class ParallelWebgl2HoverOverlayRenderer {
     );
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    // Two lines hide all but 1/400 of what is below, so more of them on a pixel cost time and change nothing.
+    gl.enable(gl.STENCIL_TEST);
+    gl.stencilFunc(gl.GREATER, 2, 255);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
     gl.lineWidth(this.rows.count > 1 ? 1 : 2);
     let drawCallCount = 0;
