@@ -175,6 +175,7 @@ export class ParallelLineField<T extends LineTable, I> {
 
   setAxes(buffers: ParallelBuffers, viewports: ParallelAxisViewports, moving = false): void {
     const previous = new Map(this.axes.map((axis) => [axis.name, axis.range]));
+    const isMoved = previous.size > 0 && buffers.axisOrder.some((name, axis) => this.axes[axis]?.name !== name);
     this.axes = buffers.axisOrder.map((name) => ({ name, ...resolveLineRange(buffers, name, viewports) }));
     let changed = false;
     for (const { name, range } of this.axes) {
@@ -187,6 +188,8 @@ export class ParallelLineField<T extends LineTable, I> {
       const now = performance.now();
       this.steps = !moving && now - this.lastChange < LINE_PAUSE_MS ? this.steps + 1 : 0;
       this.lastChange = now;
+    }
+    if (changed || isMoved) {
       this.counted.clear();
       this.countMs = 0;
     }

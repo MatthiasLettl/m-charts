@@ -55,11 +55,16 @@ export function hasSameHover(left: MarkedRows, right: MarkedRows): boolean {
   return left === right || left.count === right.count && left.count < 4096 && right.rows.every((row, index) => row === left.rows[index]);
 }
 
+/** Whether the same brushes find the rows of both among the same visible ones. */
+export function hasSameBrushes(left: MarkedRows, right: MarkedRows): boolean {
+  return left.activeMask === right.activeMask && JSON.stringify(left.brushes) === JSON.stringify(right.brushes);
+}
+
 /** Whether the picture stays the same. Masks are only the same if they are one object. */
 export function hasSameRows(left: MarkedRows | null | undefined, right: MarkedRows): boolean {
   if (left == null || left.count !== right.count) return false;
   if (left === right || left.count === 0) return true;
-  if (left.brushes !== undefined || right.brushes !== undefined) return left.brushes === right.brushes && left.activeMask === right.activeMask;
+  if (left.brushes !== undefined || right.brushes !== undefined) return hasSameBrushes(left, right);
   if (left.mask !== undefined || right.mask !== undefined) return left.mask === right.mask;
   const [rows, others] = [left.rows, right.rows];
   for (let index = 0; index < rows.length; index++) if (rows[index] !== others[index]) return false;

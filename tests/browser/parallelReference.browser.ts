@@ -675,11 +675,13 @@ export async function compareMovedAxes({ renderer, rows }: { renderer: 'webgl2' 
   const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
   const column = () => Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : row % 40 === 0 ? Number.NaN : (random() + random()) * 50);
   const valuesByAxis = { a: column(), b: column(), c: Uint8Array.from({ length: rows }, () => random() * 101), d: column() };
-  const orders = { first: ['a', 'b', 'c', 'd'], next: ['c', 'a', 'd', 'b'] };
+  // The last one keeps two axes next to each other and comes with another brush.
+  const orders = { first: ['a', 'b', 'c', 'd'], next: ['c', 'a', 'd', 'b'], last: ['c', 'a', 'b', 'd'] };
+  const brushes = { first: { a: { max: 60, min: 30 } }, last: { a: { max: 75, min: 50 } } };
   const host = document.querySelector<HTMLElement>('#host')!;
   const wait = () => new Promise((resolve) => setTimeout(resolve, 700));
   const field = (name: string) => ({ field: name, op: 'field' as const });
-  const create = async (axisOrder: string[]) => {
+  const create = async (axisOrder: string[], brushIntervals = brushes.first) => {
     const buffers = createParallelPlotBuffers({ axisOrder, ids: { length: rows } as unknown as string[], valuesByAxis });
     const view = createParallelClientDataView({ buffers, state: {
       filters: [{ id: 'c', predicate: { field: 'c', max: 90, min: 5, op: 'between' } }],
@@ -688,7 +690,7 @@ export async function compareMovedAxes({ renderer, rows }: { renderer: 'webgl2' 
     } });
     const plot = await createParallelPlot(host, { buffers, clientView: { fieldByAxis: { d: 'sum' }, view }, renderMode: 'density', renderer });
     plot.commands.setAxisViewports({ b: { max: 80, min: 20 } });
-    plot.commands.commitBrushIntervals({ a: { max: 60, min: 30 } });
+    plot.commands.commitBrushIntervals(brushIntervals);
     await wait();
     return { buffers, plot };
   };
@@ -727,19 +729,26 @@ export async function compareMovedAxes({ renderer, rows }: { renderer: 'webgl2' 
     try { plot.update({ buffers: { ...buffers, rawValuesByAxis: { ...buffers.rawValuesByAxis } } }); } catch (error) { refused = (error as Error).name; }
     plot.update({ buffers });
     await wait();
-    shots = [before, moved, await read(plot)];
+    const back = await read(plot);
+    plot.update({ brushIntervals: brushes.last, buffers: { ...buffers, axisOrder: orders.last } });
+    await wait();
+    shots = [before, moved, back, await read(plot)];
     layouts.push(soon!);
   } finally {
     plot.dispose();
   }
+  const other = await create(orders.last, brushes.last);
+  const last = await read(other.plot);
+  other.plot.dispose();
   const direct = await create(orders.next);
   try {
     const expected = await read(direct.plot);
-    const [before, moved, back] = shots as [typeof expected, typeof expected, typeof expected];
+    const [before, moved, back, both] = shots as [typeof expected, typeof expected, typeof expected, typeof expected];
     const facts = ({ axes, brushes, rows, selected }: typeof expected) => ({ axes, brushes, rows, selected });
     return {
       back: facts(back), before: facts(before), changed: compare(before.pixels, moved.pixels), direct: facts(expected), events,
-      far: compare(moved.pixels, expected.pixels), farBack: compare(back.pixels, before.pixels), moved: facts(moved), refused, soon: layouts.at(-1),
+      far: compare(moved.pixels, expected.pixels), farBack: compare(back.pixels, before.pixels), farBoth: compare(both.pixels, last.pixels),
+      both: facts(both), last: facts(last), moved: facts(moved), refused, soon: layouts.at(-1),
     };
   } finally {
     direct.plot.dispose();

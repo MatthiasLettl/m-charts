@@ -132,8 +132,11 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(result.moved.axes).toBe('cadb');
       expect(result.moved.rows.length).toBeGreaterThan(0);
       expect(result.back).toEqual(result.before);
+      expect(result.both).toEqual(result.last);
+      expect(result.both.selected).not.toBe(result.before.selected);
       expect(result.far).toBeLessThan(0.001);
       expect(result.farBack).toBeLessThan(0.001);
+      expect(result.farBoth).toBeLessThan(0.001);
     });
   }
 
