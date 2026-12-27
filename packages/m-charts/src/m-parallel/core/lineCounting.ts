@@ -525,9 +525,9 @@ export function countVisibleRows(buffers: ParallelBuffers): number {
   return activeMask !== undefined && boundParallelBuffers.has(buffers) ? getRowMaskCount(activeMask) : countActiveRows(activeMask, recordCount);
 }
 
-/** Whether every line is the same. Its axes can have another order, so the counts between two of them stay right. */
+/** Whether every line is the same. Its axes can have another order, so the counts between two of them stay right. An app can write other numbers into its own arrays. */
 export function hasSameLines(left: ParallelBuffers, right: ParallelBuffers): boolean {
-  return left.rawValuesByAxis === right.rawValuesByAxis && left.styleBuffers === right.styleBuffers &&
+  return boundParallelBuffers.has(right) && left.rawValuesByAxis === right.rawValuesByAxis && left.styleBuffers === right.styleBuffers &&
     left.activeMask === right.activeMask && left.recordCount === right.recordCount;
 }
 

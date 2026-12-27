@@ -427,6 +427,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       context.release();
       return;
     }
+    // The device before this one can be lost since before the chart had it.
+    this.releaseGpu();
     const gpu = this.gpu = this.createGpu(context);
     if (resolveInteractive !== undefined) void gpu.loop.interactive.then(resolveInteractive);
     void gpu.pages.load();
