@@ -549,6 +549,26 @@ export async function inspectSparseAggregates(renderer: ResolvedPlotRenderer, ag
   } finally { plot.dispose(); }
 }
 
+/** An app may fit the bars as soon as it hears of new ones, which is in the middle of drawing them. */
+export async function redrawDuringUpload(renderer: ResolvedPlotRenderer) {
+  const plot = await createHistogramPlot(host, { ...histogram, renderer });
+  const zoomTo = (max: number) => plot.commands.setViewport({ subplotById: { x: { x: { min: 0, max }, y: unit } } });
+  try {
+    zoomTo(0.1);
+    const drawn: (number | undefined)[] = [];
+    let isNested = false;
+    plot.on('metrics', ({ phase, visibleBinCount }) => {
+      if (phase === 'render') drawn.push(visibleBinCount);
+      if (phase !== 'buffer-upload' || isNested) return;
+      isNested = true;
+      zoomTo(0.1);
+    });
+    zoomTo(1);
+    checkGL(renderer);
+    return drawn;
+  } finally { plot.dispose(); }
+}
+
 export async function inspectBarComputation(renderer: ResolvedPlotRenderer) {
   const bars = {
     aggregation: normalizeHistogramBarSeries({
