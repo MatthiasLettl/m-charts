@@ -67,9 +67,9 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { getLargeSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useRowCheck } from '../state/demoRows.ts';
+import { isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes, useRowCheck } from '../state/demoRows.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
-import { LargeScatterFilters } from '../components/LargeScatterFilters.tsx';
+import { LargeFilters } from '../components/LargeFilters.tsx';
 import { describeRouteVariant } from '../state/demoRouteMeta.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type DemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
@@ -556,11 +556,7 @@ export function MScatterPlotRoute() {
   const mixedTableFixtureUrl = useMemo(() => resolveFastPlotFixtureUrl(searchParams), [searchParams]);
   const schemaFixture = useMemo(() => resolveScatterFastSchemaUrls(searchParams), [searchParams]);
   const hasRowsParam = searchParams.has(ROWS_PARAM);
-  // Compact columns are for one table on WebGPU, in memory that the page shares with its workers.
-  const largeSizes = useMemo(
-    () => (webgpuStreamKind === null && tableMode === 'single' && requestedRenderer !== 'webgl2' && globalThis.crossOriginIsolated ? getLargeSizes() : []),
-    [requestedRenderer, tableMode, webgpuStreamKind],
-  );
+  const largeSizes = useLargeSizes(webgpuStreamKind === null && tableMode === 'single' && requestedRenderer !== 'webgl2');
   const webgpuPointCount = useMemo(() => parseDemoRows(searchParams, undefined, largeSizes), [largeSizes, searchParams]);
   const isLarge = isLargeSize(webgpuPointCount);
   const xMode = useMemo(
@@ -2857,7 +2853,7 @@ export function MScatterPlotRoute() {
                 </div>
               </dl>
             </section>
-            {largeView !== null && <LargeScatterFilters view={largeView} />}
+            {largeView !== null && <LargeFilters chart="scatter" view={largeView} />}
             {clientView !== null && <FormulaPanel chart="scatter" onMove={fitClientViewViewport} rows={clientView.dataset.rowCount} view={clientView} />}
             <section className="control-section scatter-fast-display-controls">
               <h2>{t('Display')}</h2>
@@ -4007,7 +4003,7 @@ export function MScatterPlotRoute() {
 async function loadLargeScatterDataset(
   startedAt: number, rows: number, signal: AbortSignal, onProgress: (share: number) => void,
 ): Promise<Omit<LoadedDatasetState, 'status'>> {
-  const { byteLength, columns, look, spec } = await loadLargeRows(rows, () => loadLargeScatterColumns(rows, signal, onProgress));
+  const { byteLength, columns, look, spec } = await loadLargeRows(rows, [2, 2, 1], () => loadLargeScatterColumns(rows, signal, onProgress));
   const loadTimeMs = performance.now() - startedAt;
   return {
     adaptedDataset: { columns, hoverIndex: null, spec },

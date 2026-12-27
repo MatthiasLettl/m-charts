@@ -64,9 +64,9 @@ const countSteps = (part: unknown, steps: ReadonlyMap<string, number>): number =
   return Object.values(part).reduce((sum: number, inner) => sum + countSteps(inner, steps), op === undefined ? 0 : 1);
 };
 // Every preset works with the columns that the page names.
-for (const chart of Object.keys(FORMULA_CHARTS) as FormulaChart[]) {
+for (const [chart, isLarge] of (Object.keys(FORMULA_CHARTS) as FormulaChart[]).flatMap((name) => [[name, false], [name, true]] as const)) {
   const { channels, getFields, preset } = FORMULA_CHARTS[chart];
-  const fields = getFields(1000);
+  const fields = getFields(1000, isLarge);
   const { problems, rules } = createFormulaRules(preset, fields);
   assert.deepEqual(problems, {}, chart);
   assert.equal(rules.filters.length, 2, chart);

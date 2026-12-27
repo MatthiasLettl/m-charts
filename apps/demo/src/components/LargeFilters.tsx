@@ -13,11 +13,11 @@ const FILTERS = [
   { id: 'demo-boolean', label: 'Accepted only', predicate: { field: 'look', op: 'in', values: [1, 3, 5, 7] } },
 ] as const satisfies readonly { readonly id: string; readonly label: string; readonly predicate: ClientDataPredicate }[];
 
-export function LargeScatterFilters({ view }: { readonly view: ClientDataViewInstance }) {
+export function LargeFilters({ chart, view }: { readonly chart: 'histogram' | 'parallel' | 'scatter'; readonly view: ClientDataViewInstance }) {
   const t = useTexts(getScatterTexts);
   const active = useClientViewState(view)?.filters ?? [];
   return (
-    <section className="control-section" data-testid="scatter-large-filters">
+    <section className="control-section" data-testid={`${chart}-large-filters`}>
       <h2>{t('Filters')}</h2>
       <div className="route-focus-controls">
         {FILTERS.map(({ id, label, predicate }) => {

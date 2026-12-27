@@ -107,17 +107,19 @@ import {
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
 import { DatasetControls } from '../components/DatasetControls.tsx';
+import { LargeFilters } from '../components/LargeFilters.tsx';
 import { describeRouteVariant, parseStreamKind } from '../state/demoRouteMeta.ts';
-import { parseDemoRows, ROWS_PARAM, useRowCheck } from '../state/demoRows.ts';
+import { isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes, useRowCheck } from '../state/demoRows.ts';
 import { loadSecondaryRows, PRIMARY_TABLE } from '../data/benchmarkTables.ts';
-import { loadParallelData, openParallelStream, type ParallelData } from '../data/parallelData.ts';
+import { getLargeViewOptions } from '../data/largeRows.ts';
+import { loadLargeParallelData, loadParallelData, openParallelStream, type ParallelData } from '../data/parallelData.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getParallelTexts, type ParallelTexts } from '../intl/texts/parallel.ts';
 import { translateAll } from '../intl/translateAll.ts';
 import { LOCALES } from '../intl/language.ts';
 
 type ParallelFastDatasetLoadState =
-  | { status: 'loading' }
+  | { status: 'loading'; share?: number }
   | { message: string; status: 'error' }
   | {
       status: 'loaded';
@@ -136,6 +138,8 @@ type ParallelFastDatasetLoadState =
     };
 
 type LoadedScatterFastFixture = Awaited<ReturnType<typeof loadScatterFastFixture>>;
+
+const NO_ROWS = new Uint32Array(0);
 
 interface ParallelFastTableMetadata {
   tableCount: number;
@@ -470,10 +474,9 @@ export function MParallelPlotRoute() {
   const plotInteractionActive = isPlotInteractionGateActive(plotInteractionGate);
   const plotInteractionActiveRef = useRef(plotInteractionActive);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
-  const webgpuPointCount = useMemo(
-    () => parseDemoRows(searchParams),
-    [searchParams],
-  );
+  const largeSizes = useLargeSizes(tableMode === 'single' && parseStreamKind(searchParams) === null && renderer !== 'webgl2');
+  const webgpuPointCount = useMemo(() => parseDemoRows(searchParams, undefined, largeSizes), [largeSizes, searchParams]);
+  const isLarge = isLargeSize(webgpuPointCount);
   const hasRowsParam = searchParams.has(ROWS_PARAM);
   const webgpuStreamingKind = parseStreamKind(searchParams);
   const webgpuStreaming = webgpuStreamingKind !== null;
@@ -496,11 +499,13 @@ export function MParallelPlotRoute() {
   const clientDatasetVersion = datasetState.status === 'loaded' && datasetState.datasetKind === 'generated'
     ? (datasetState.dataset as ParallelData).version : undefined;
   const clientFields = datasetState.status === 'loaded' ? datasetState.clientFields : undefined;
-  const clientViewBinding = useMemo<ParallelClientViewBinding | undefined>(() =>
-    clientFields === undefined || readyBuffers === null ? undefined : {
+  const largeFields = datasetState.status === 'loaded' && datasetState.datasetKind === 'generated' ? (datasetState.dataset as ParallelData).largeFields : undefined;
+  const clientViewBinding = useMemo<ParallelClientViewBinding | undefined>(() => (largeFields !== undefined && readyBuffers !== null
+    ? { view: createParallelClientDataView({ buffers: readyBuffers, datasetVersion: clientDatasetVersion, fingerprint: false, ...getLargeViewOptions('parallel', largeFields) }) }
+    : clientFields === undefined || readyBuffers === null ? undefined : {
       view: createParallelClientDataView({ buffers: readyBuffers, datasetKey: 'parallel-webgpu-demo',
         datasetVersion: clientDatasetVersion, fingerprint: clientDatasetVersion === undefined, fields: clientFields }),
-    }, [readyBuffers, clientFields, clientDatasetVersion]);
+    }), [readyBuffers, clientFields, clientDatasetVersion, largeFields]);
   useDisposeClientView(clientViewBinding?.view);
   const clientViewState = useClientViewState(clientViewBinding?.view);
   const clientDisplayBuffers = useMemo(() => clientViewBinding === undefined || readyBuffers === null
@@ -614,11 +619,13 @@ export function MParallelPlotRoute() {
                   datasetKind: 'scatter-fast-benchmark' as const,
                   metrics: { fetchMs: dataset.fetchMs, parseMs: dataset.parseMs + dataset.decodeMs },
                 }))
-              : await loadGeneratedParallelDataset(
+              : isLarge ? await loadGeneratedParallelDataset(
+                  webgpuPointCount, [], null, signal, (share) => { if (isActive) setDatasetState({ share, status: 'loading' }); },
+                ) : await loadGeneratedParallelDataset(
                   webgpuPointCount, isMulti ? await loadSecondaryRows(mixedTableFixtureUrl, signal) : [], webgpuStreamingKind, signal,
                 );
         const recordCount = getParallelFastRouteRecordCount(loaded.dataset, tableMode);
-        const clientFields = webgpuStreaming ? undefined : await loadDemoClientFields(recordCount, signal);
+        const clientFields = webgpuStreaming || isLarge ? undefined : await loadDemoClientFields(recordCount, signal);
 
         if (!isActive) {
           return;
@@ -658,10 +665,16 @@ export function MParallelPlotRoute() {
     return () => {
       isActive = false;
       controller.abort();
+      // Large rows and the ones after them do not fit into the memory together.
+      if (isLarge) {
+        setDatasetState({ status: 'loading' });
+        setBufferState({ status: 'idle' });
+      }
     };
   }, [
     datasetOverrideUrl,
     hasRowsParam,
+    isLarge,
     mixedTableFixtureUrl,
     schemaFixtureDataUrl,
     schemaFixtureUrl,
@@ -880,14 +893,16 @@ export function MParallelPlotRoute() {
       }
 
       const commitStartedAt = performance.now();
+      // A list of the rows of a large table would take as long as it is.
+      const sourceIndices = isLarge ? NO_ROWS : event.sourceIndices;
       const selectedSampleIds = sampleParallelSelectedIdsFromSourceIndices(
         readyBuffers,
-        event.sourceIndices,
+        sourceIndices,
         6,
       );
 
-      selectedSourceIndicesRef.current = event.sourceIndices;
-      setClientSelectedIndices(event.sourceIndices);
+      selectedSourceIndicesRef.current = sourceIndices;
+      setClientSelectedIndices(sourceIndices);
       selectedIdsCacheRef.current = null;
 
       setSelectionState((currentSelectionState) => ({
@@ -910,7 +925,7 @@ export function MParallelPlotRoute() {
         selectionFreshness: 'exact',
         source: event.source,
         sourceIndexCreationMs: event.sourceIndexCreationMs,
-        sourceIndexSample: Array.from(event.sourceIndices.slice(0, 8)),
+        sourceIndexSample: Array.from(sourceIndices.slice(0, 8)),
       }));
       setDiagnostics((currentDiagnostics) => ({
         ...currentDiagnostics,
@@ -922,7 +937,7 @@ export function MParallelPlotRoute() {
         selectionFreshness: 'exact',
       }));
     },
-    [readyBuffers],
+    [isLarge, readyBuffers],
   );
 
   const showBrushIntervals = useCallback(
@@ -1176,7 +1191,7 @@ export function MParallelPlotRoute() {
           <section className="parallel-main-panel" aria-label={t('Parallel fast chart panel')}>
             {datasetState.status === 'loading' && typeof webglCapacityError !== 'string' ? (
               <div className="workspace-placeholder" role="status">
-                {t('Loading parallel dataset...')}
+                {t('Loading parallel dataset...')}{datasetState.share === undefined ? null : ` ${t.number(datasetState.share, { maximumFractionDigits: 0, style: 'percent' })}`}
               </div>
             ) : null}
             {datasetState.status === 'error' ? (
@@ -1305,6 +1320,7 @@ export function MParallelPlotRoute() {
               <div className="scatter-webgpu-dataset-controls">
                 <DatasetControls
                   chart="parallel"
+                  largeSizes={largeSizes}
                   pointCount={webgpuPointCount}
                   renderer={expectedRenderer}
                   streamKind={webgpuStreamingKind}
@@ -1321,6 +1337,7 @@ export function MParallelPlotRoute() {
                         ? t('The browser decodes the JSON response in batches and draws each batch as it arrives.')
                         : webgpuStreaming
                         ? t('You can zoom, brush and inspect the rows already loaded while the remaining batches arrive.')
+                        : isLarge ? t('Compact columns: two bytes for the time, four for the value and one for the phase, which also tells the color.')
                         : t('Includes the original record colors from the shared dataset.')}
                     </p>
                     <p className="compact-note">
@@ -1367,6 +1384,7 @@ export function MParallelPlotRoute() {
                 ) : null}
               </dl>
             </section>
+            {clientViewBinding && largeFields !== undefined && <LargeFilters chart="parallel" view={clientViewBinding.view} />}
             {clientViewBinding && readyBuffers && <FormulaPanel chart="parallel" rows={readyBuffers.recordCount} view={clientViewBinding.view} />}
             <section className="control-section">
               <h2>{t('Viewport')}</h2>
@@ -1442,16 +1460,18 @@ export function MParallelPlotRoute() {
                 >
                   {t('Clear selection')}
                 </button>
-                <button
-                  disabled={selectionState.selectedCount === 0}
-                  onClick={handleExportSelectedIds}
-                  type="button"
-                >
-                  {t('Export selected records')}
-                </button>
+                {isLarge ? null : (
+                  <button
+                    disabled={selectionState.selectedCount === 0}
+                    onClick={handleExportSelectedIds}
+                    type="button"
+                  >
+                    {t('Export selected records')}
+                  </button>
+                )}
               </div>
             </section>
-            {clientViewBinding && <ClientViewControls chart="parallel" sourceDomains={readyBuffers?.domainsByAxis} transformedDomains={clientDisplayBuffers?.domainsByAxis} view={clientViewBinding.view} selectedSourceIndices={clientSelectedIndices}
+            {clientViewBinding && largeFields === undefined && <ClientViewControls chart="parallel" sourceDomains={readyBuffers?.domainsByAxis} transformedDomains={clientDisplayBuffers?.domainsByAxis} view={clientViewBinding.view} selectedSourceIndices={clientSelectedIndices}
               uploads={clientUploads}
               onApplied={(action) => {
                 if (action === 'reset' || action === 'selection' || action === 'import') {
@@ -3120,9 +3140,12 @@ async function loadGeneratedParallelDataset(
   secondary: Awaited<ReturnType<typeof loadSecondaryRows>>,
   streamKind: 'function' | 'local' | null,
   signal: AbortSignal,
+  onLargeProgress?: (share: number) => void,
 ): Promise<{ dataset: ParallelData; datasetKind: 'generated'; metrics: { fetchMs: number; parseMs: number } }> {
   const startedAt = performance.now();
-  const dataset = streamKind === null
+  const dataset = onLargeProgress !== undefined
+    ? await loadLargeRows(rows, [2, 4, 1], () => loadLargeParallelData(rows, signal, onLargeProgress))
+    : streamKind === null
     ? await loadParallelData(rows, secondary, signal)
     : await openParallelStream({ kind: streamKind, rows, secondary, signal });
   return { dataset, datasetKind: 'generated', metrics: { fetchMs: performance.now() - startedAt, parseMs: 0 } };

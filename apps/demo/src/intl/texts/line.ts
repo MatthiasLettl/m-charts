@@ -4,6 +4,7 @@ import { sampleGerman } from './samples.ts';
 import { workbenchGerman } from './workbench.ts';
 
 export const getLineTexts = createTexts({
+  'Compact columns: four bytes for the time and two for each value.': 'Kompakte Spalten: vier Bytes für die Zeit und zwei für jeden Wert.',
   ...gesturesGerman,
   ...sampleGerman,
   ...workbenchGerman,

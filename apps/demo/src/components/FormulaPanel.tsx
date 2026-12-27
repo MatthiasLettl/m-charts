@@ -12,7 +12,7 @@ import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getFormulaTexts } from '../intl/texts/formulas.ts';
 import { cn } from '../lib/utils.ts';
 import { useClientViewState } from '../state/demoClientView.ts';
-import { getDemoSizes, ROWS_PARAM } from '../state/demoRows.ts';
+import { getDemoSizes, isLargeSize, ROWS_PARAM } from '../state/demoRows.ts';
 import { beginStep } from '../state/liveNumbers.ts';
 import { Button } from './ui/button.tsx';
 
@@ -41,7 +41,7 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
   const t = useTexts(getFormulaTexts);
   const [searchParams, setSearchParams] = useSearchParams();
   const { channels, getFields, preset } = FORMULA_CHARTS[chart];
-  const fields = useMemo(() => getFields(rows), [getFields, rows]);
+  const fields = useMemo(() => getFields(rows, isLargeSize(rows)), [getFields, rows]);
   /** Null while the panel is off. */
   const [state, setState] = useState<PanelState | null>(() => (searchParams.has(FORMULAS_PARAM) ? start(remembered.get(chart) ?? preset) : null));
   const [isPlaying, setIsPlaying] = useState(false);

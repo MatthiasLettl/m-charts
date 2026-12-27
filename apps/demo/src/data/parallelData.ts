@@ -1,6 +1,7 @@
 import {
   createClientDataFingerprint,
   createParallelWebgpuBuffers,
+  type ClientDataField,
   type ParallelAxisDomains,
   type ParallelBuffers,
   type ParallelFastAxisSpec,
@@ -16,6 +17,7 @@ import {
 } from './benchmarkTables.ts';
 import type { FastRouteTableMode } from './fastRouteDataMode.ts';
 import { createLazyIndexedArray } from './identity.ts';
+import { loadLargeColumns, LOOKS } from './largeRows.ts';
 import type { MixedTableRecord } from './mixedTableFixtures.ts';
 
 const PHASE_AXIS: ParallelFastAxisSpec = {
@@ -138,6 +140,8 @@ function nameTimes(buffers: ParallelBuffers, rows: number, secondary: readonly M
 
 export interface ParallelData {
   readonly buffers: ParallelBuffers;
+  /** Fields of a table that is too large for the panel with all rules. */
+  readonly largeFields?: Readonly<Record<string, ClientDataField>>;
   readonly streamingSource?: ParallelWebgpuStreamSource;
   readonly tableNames: readonly string[];
   readonly tableRecordCounts: Readonly<Record<string, number>>;
@@ -164,6 +168,27 @@ export async function loadParallelData(rows: number, secondary: readonly MixedTa
     version: createClientDataFingerprint({
       fields: { source: { kind: 'categorical', values: [JSON.stringify({ rows, secondary })] } }, rowCount: 1,
     }),
+  };
+}
+
+const LARGE_AXES = [
+  { key: 'coarseTime', kind: 'numeric', label: 'Time step' },
+  { categories: LOOKS.map((label, order) => ({ label, order, value: order })), key: 'look', kind: 'categorical', label: 'Process phase' },
+  SIGNAL_AXIS,
+] satisfies ParallelFastAxisSpec[];
+
+/** Three axes. */
+export async function loadLargeParallelData(rows: number, signal: AbortSignal, onProgress: (share: number) => void): Promise<ParallelData> {
+  const values = await loadLargeColumns(rows, signal, onProgress);
+  const domains = { coarseTime: { max: values.coarseTime.at(-1)!, min: 0 }, look: { max: LOOKS.length - 0.5, min: -0.5 }, signalValue: SIGNAL_RANGE };
+  const axisOrder = LARGE_AXES.map(({ key }) => key);
+  const buffers = createParallelWebgpuBuffers({ ...nameRows(rows, []), axes: LARGE_AXES, axisOrder, valuesByAxis: values }, {
+    preparedDomainsByAxis: Object.fromEntries(Object.entries(domains).map(([key, { max, min }]) => [key, { max, min, span: max - min }])) as ParallelAxisDomains,
+    preparedMissingValueCountByAxis: Object.fromEntries(axisOrder.map((key) => [key, 0])),
+    trustedEncodedTypedColumns: true,
+  });
+  return {
+    buffers, largeFields: { look: { kind: 'numeric', values: values.look } }, ...describeTables(rows, []), version: `large-${rows}`,
   };
 }
 
