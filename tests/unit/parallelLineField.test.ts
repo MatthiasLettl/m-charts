@@ -28,6 +28,7 @@ function createField() {
   let duration = 1;
   let countMs = 4;
   let continues = false;
+  let hasQuickDraft = false;
   let isBehind = false;
   let drawMs = 0;
   const drawn: string[] = [];
@@ -36,6 +37,7 @@ function createField() {
     isBehind: () => isBehind,
     countMs: () => countMs,
     continues: () => continues,
+    hasQuickDraft: () => hasQuickDraft,
     count({ a, axisA, axisB, b, layer, motion, share }: LineCountRequest) {
       const kind = share !== undefined ? 'draft' : motion ? 'motion' : 'exact';
       if (share !== undefined) assert.ok(share > 0 && share <= 1 / 4);
@@ -75,14 +77,14 @@ function createField() {
   field.resize(900, 600);
   const take = () => log.splice(0);
   const sources = () => {
-    const { pictures, ...state } = field.update();
-    return { ...state, sources: pictures.map(({ images }) => images[0]?.source ?? null) };
+    const { changed, complete, exact, pictures } = field.update();
+    return { changed, complete, exact, sources: pictures.map(({ images }) => images[0]?.source ?? null) };
   };
   return {
     field, live, sources, take, setDuration: (next: number) => { duration = next; },
     setDrawing: (next: { drawMs?: number; isBehind?: boolean }) => { ({ drawMs = drawMs, isBehind = isBehind } = next); },
     takeDrawn: () => drawn.splice(0),
-    setSpeed: (next: { continues?: boolean; countMs: number }) => { countMs = next.countMs; continues = next.continues ?? false; },
+    setSpeed: (next: { continues?: boolean; countMs: number; hasQuickDraft?: boolean }) => { ({ continues = false, countMs, hasQuickDraft = false } = next); },
   };
 }
 
@@ -288,6 +290,25 @@ function createField() {
   assert.equal(sources().exact, true);
 }
 
+// Counts of about a frame only need a sample first while the rows change again and again, and only if it is quick.
+for (const [countMs, hasQuickDraft, expected] of [[8, true, 'draft'], [8, false, 'exact'], [5, true, 'exact']] as const) {
+  const { field, setSpeed, take } = createField();
+  setSpeed({ countMs, hasQuickDraft });
+  const change = (version: number) => {
+    field.setLayer(0, rows(version));
+    field.work(time + 3);
+    const log = take();
+    field.work(Infinity);
+    take();
+    time += 16;
+    return log;
+  };
+  for (const version of [1, 2]) assert.deepEqual(change(version), ['ab', 'bc', 'cd'].map((pair) => `exact ${pair}${version > 1 ? ' v2' : ''}`));
+  for (const version of [3, 4]) assert.deepEqual(change(version), ['ab', 'bc', 'cd'].map((pair) => `${expected} ${pair} v${version}`));
+  time += 400;
+  assert.deepEqual(change(5), ['exact ab v5', 'exact bc v5', 'exact cd v5']);
+}
+
 // When counting takes long, a sample of the rows gives all pairs their first picture, until each has its exact one.
 {
   const { field, live, setDuration, setSpeed, sources, take } = createField();
@@ -311,8 +332,10 @@ function createField() {
   assert.deepEqual([take(), sources().sources[0]], [[], 'exact ab v1']);
   // New rows need samples again, for the new range.
   field.setLayer(0, rows(2));
+  assert.equal(field.update().current, false);
   field.work(time + 8);
   assert.deepEqual(take(), ['cancel ab', 'draft ab v2', 'draft bc v2', 'draft cd v2']);
+  assert.equal(field.update().current, true, 'a sample has the latest rows as well');
   assert.equal(sources().sources[0], 'draft ab v2');
   field.setAxes(buffers, { a: { max: 60, min: 0 } });
   field.work(time + 8);
@@ -483,6 +506,35 @@ for (const { grows, isBehind } of [{ grows: false, isBehind: true }, { grows: tr
   unseen.skip();
   await unseen.interactive;
   assert.equal(unseen.complete, false, 'a hidden plot does not hold up its start');
+}
+
+// Something new does not wait for the work on what was there before, and somebody can wait for the first picture of it alone.
+{
+  const state = { changed: false, complete: true, current: false, exact: false, pictures: [] };
+  const never = new Promise<void>(() => {});
+  let works = 0;
+  const loop = new LineFieldLoop({ hurries: () => false, rest() {}, update: () => state, waiting: () => never, work: () => { works++; return false; } }, () => 1);
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 20));
+  loop.draw();
+  const done: string[] = [];
+  void loop.settle(true).then(() => { done.push('first'); });
+  void loop.settle().then(() => { done.push('all'); });
+  works = 0;
+  await pause();
+  assert.deepEqual([works, done], [0, []], 'it waits for work that is under way');
+  loop.refresh();
+  loop.refresh();
+  await pause();
+  assert.deepEqual([works, done], [1, []]);
+  state.current = true;
+  loop.refresh();
+  await pause();
+  assert.deepEqual([works, done], [2, ['first']]);
+  state.exact = true;
+  loop.refresh();
+  await pause();
+  assert.deepEqual([works, done], [3, ['first', 'all']]);
+  loop.dispose();
 }
 
 // All unit files share one process.
