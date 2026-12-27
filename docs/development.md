@@ -35,22 +35,29 @@ The demo routes are:
 - `/explorer`: a scatter plot or lines, histograms and parallel
   coordinates of the same rows, linked with `createPlotLink`. It starts with a
   million made-up taxi rides, or 200,000 on phones and computers with up to four
-  cores or without a GPU. `?points=` sets the number of rows, up to 5,000,000,
+  cores or without a GPU. `?points=` sets the number of rows, up to 25,000,000, or
+  100,000,000 with WebGPU and shared memory on strong computers.
   `?sample=wind` opens made-up readings of three wind turbines as lines, and
   `?sample=flights` made-up flights on a map.
   The last panel shows the rows as lines between axes, or as a table.
   Zooming changes one chart, a selection marks the same rows in all of them, and
   filters hide rows everywhere. For that the page keeps the selection itself,
-  draws it with `selectedSourceIndices`, and gives only filters to the link. The
+  draws it with `selectedSourceIndices`, and gives only filters to the link.
+  A second client data view finds the rows of filters and selections on all cores
+  (`rowFinder.ts`). "Play through" moves a window through the time or another column and
+  filters all charts with it for every picture. The
   first chart draws points, bubbles, a heat map or lines, and a map if the table
   has longitudes and latitudes. Files whose values follow each other in time start
   with lines. Files with places start with points, because the pictures of a map
   come from a service that learns the area in view.
   "Open your file" or dropping a file reads CSV and Parquet in a worker, without
   uploading it.
-  It shows the first 5 million rows and 50 million values of a file, or 1 and 10
-  million on those smaller devices, and leaves out columns that are neither
+  It shows up to 100 million rows and 600 million values of a file on strong computers, 25
+  and 150 million on others, and 1 and 10 million on those smaller devices. It leaves out columns that are neither
   numbers, dates nor a few repeated values. Every chart can show any column.
+  The first rows of a file on a server show while the rest is on its way. Live charts cannot
+  be linked, so charts of more rows start behind the running ones, take over their zoom,
+  selection, filters and sizes (`ChartsState`), and then take their place.
   Old `/linked` URLs redirect here
 - `/lab`: nine experiments with up to a billion rows, one of them a test of the device,
   one per file in `apps/demo/src/routes/lab`. `?experiment=` opens one of
@@ -75,10 +82,16 @@ The demo routes are:
 - Data parameters work the same on both renderers:
   - `?points=1000000|10000000|25000000|100000000` sets the number of rows, a million without
     it. The controls offer what the device has memory for. Every other number works in a link.
-    `/m-scatter` also takes 250 million and a billion rows of one table, on strong computers
-    with WebGPU. These have compact columns (`loadLargeScatterColumns`): one chart, five bytes
-    per row and three filters. The page asks the graphics card for the memory before it makes
-    them, and never reads `sourceIndices` of a selection, which could take 4 GB.
+    On strong computers with WebGPU and shared memory, one table can have 250 million rows,
+    and a billion in all pages but the map and the table. These have compact columns
+    (`data/largeRows.ts`, `useLargeSizes`) and three filters. Chrome allows about 2.1 GB for
+    one shared array, so a billion rows have at most two bytes per value. The page asks the
+    graphics card for the memory before it makes them, and never reads `sourceIndices` of a
+    selection, which could take 4 GB.
+  - `?formulas=1` turns on "Everything at once": every row gets its look, filters and own
+    columns from formulas, which `data/formulas` turns into rules of the client data view.
+    One kernel of the library runs up to 64 steps, and longer formulas are slow, so
+    `demoFormulas.test.ts` keeps the presets below that.
   - `?tables=multi` adds the secondary tables; `/m-histogram?histMode=bar`
     shows pre-aggregated bars.
   - `/m-line` shows the measurements of a wind turbine. `?turbines=50`
@@ -92,7 +105,8 @@ The demo routes are:
     that filter it with a left drag and select rows with a right drag. `?sort=`,
     `?columns=`, `?gestures=charts|tables`, `?rowColor=mark|background|text`,
     `?checkboxes=off` and `?view=overview` set its look, and `?webgpuData=stream-local`
-    appends rows live.
+    appends rows live. `?table=people` searches up to 10 million different names, one filter
+    for every key.
   - `?webgpuData=stream-local` shows the same rows while the workers make them, also with
     `tables=multi`. `?webgpuData=stream-http` fetches 100,000 rows in four files without
     telling the chart how many come. `?webgpuData=stream-function` reads the
@@ -105,6 +119,9 @@ The demo routes are:
   but hidden on incompatible X axes.
 - Parallel committed axis ranges use `pf.<axis>.min`/`pf.<axis>.max` and
   survive reload.
+- The pulse button in the top bar shows live numbers: the rows, the renderer, the cores, and
+  how long the last step took (`state/liveNumbers.ts`). A step starts with an input and ends
+  with the frame after the next picture of a chart. Off, they measure nothing.
 - `?theme=light|dark` works on demo routes. Without it, the demo follows the
   light or dark mode of the device
 - `?lang=de` shows the demo in German. Without it, the demo is English

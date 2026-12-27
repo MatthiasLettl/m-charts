@@ -3,20 +3,25 @@ import { useSearchParams } from 'react-router-dom';
 import {
   calculateLineDomain, createDefaultLineAxes, createDefaultLineBindings, createDefaultLineViewport, createLineClientDataView,
   createLinePlot, createLineStreamingPlot, stepLineWidthScale,
-  type LineColumns, type LinePlotInstance, type LinePlotSpec, type LineViewport, type StreamingViewportController,
+  type ClientDataField, type LineColumns, type LinePlotInstance, type LinePlotSpec, type LineViewport, type StreamingViewportController,
 } from '@matthiaslettl/m-charts';
 
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
+import { FormulaPanel } from '../components/FormulaPanel.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { formatTick } from '../data/explorerTable.ts';
-import { createTurbineBatches, loadServerSource, loadTurbineColumns } from '../data/lineDemoData.ts';
+import { movesRows } from '../data/formulas/rules.ts';
+import { createTurbineBatches, getMissingLines, loadCompactTurbineColumns, loadServerSource, loadTurbineColumns } from '../data/lineDemoData.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
-import { createTurbineSpec, createTurbineViewport, FLEET_SIZE, TIME_FORMAT, TURBINE_FORMATS } from '../data/windTurbines.ts';
-import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
+import {
+  COMPACT_FORMATS, createCompactViewport, createTurbineSpec, createTurbineViewport, FLEET_SIZE, getCompactTimeFormat, TIME_FORMAT, TURBINE_FORMATS,
+} from '../data/windTurbines.ts';
+import { loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { parseStreamKind } from '../state/demoRouteMeta.ts';
-import { getDemoSizes, parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
+import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
+import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { getLineTheme } from '../theme/plotTheme.ts';
@@ -84,6 +89,8 @@ const ONE_TURBINE_ITEMS = [
   { detail: 'From 11 October the turbine sent nothing for a day. A week later it stood still, although the wind blew.', label: 'Gaps and standstill' },
   TOUCH_ITEM,
 ] as const;
+/** Compact columns have no gaps. */
+const LARGE_ITEMS = ONE_TURBINE_ITEMS.filter(({ label }) => label !== 'Gaps and standstill');
 const FLEET_ITEMS = [
   { detail: 'One column holds all turbines, and another one says whose row it is. Three of them behave differently.', label: 'Many lines' },
   { detail: 'Hold Shift and move the mouse to see which turbine a line belongs to.', label: 'Name a line' },
@@ -91,21 +98,25 @@ const FLEET_ITEMS = [
   TOUCH_ITEM,
 ] as const;
 
-interface Request { readonly rows: number; readonly streamKind: StreamKind; readonly turbines: number }
-type Data = { readonly columns: LineColumns; readonly fields: DemoClientFields; readonly request: Request } | null;
+interface Request {
+  /** Whether the columns are compact, for more rows than usual. */
+  readonly isLarge: boolean;
+  readonly rows: number;
+  readonly streamKind: StreamKind;
+  readonly turbines: number;
+}
+type Data = { readonly columns: LineColumns; readonly fields: Readonly<Record<string, ClientDataField>>; readonly request: Request } | null;
 interface Mounted { readonly plot: LinePlotInstance; readonly renderer: ResolvedDemoRenderer }
 
-function readRequest(params: URLSearchParams): Request {
-  return {
-    rows: parseDemoRows(params),
-    streamKind: parseStreamKind(params),
-    turbines: params.get('turbines') === String(FLEET_SIZE) ? FLEET_SIZE : 1,
-  };
+const readKind = (params: URLSearchParams) => ({ streamKind: parseStreamKind(params), turbines: params.get('turbines') === String(FLEET_SIZE) ? FLEET_SIZE : 1 });
+function readRequest(params: URLSearchParams, largeSizes: readonly number[]): Request {
+  const rows = parseDemoRows(params, largeSizes);
+  return { isLarge: isLargeSize(rows), rows, ...readKind(params) };
 }
 
-function createSpec(t: LineTexts, { turbines }: Request, themeMode: ThemeMode, hidden: ReadonlySet<string>): LinePlotSpec {
+function createSpec(t: LineTexts, { isLarge, rows, turbines }: Request, themeMode: ThemeMode, hidden: ReadonlySet<string>): LinePlotSpec {
   const { lineColors } = getLineTheme(themeMode);
-  return createTurbineSpec(t, turbines, lineColors, themeMode === 'dark' ? [161, 161, 170, 255] : [82, 82, 91, 255], hidden);
+  return createTurbineSpec(t, turbines, lineColors, themeMode === 'dark' ? [161, 161, 170, 255] : [82, 82, 91, 255], isLarge ? new Set([...getMissingLines(rows), ...hidden]) : hidden);
 }
 
 const toPlotLook = ({ area, connectGaps, opacity, width }: LineLook) => ({
@@ -117,8 +128,10 @@ export function MLinePlotRoute() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
-  const [request] = useState(() => readRequest(searchParams));
-  const { rows, streamKind, turbines } = request;
+  const { streamKind: kindNow, turbines: turbinesNow } = readKind(searchParams);
+  const largeSizes = useLargeSizes(kindNow === null && turbinesNow === 1 && renderer !== 'webgl2');
+  const [request] = useState(() => readRequest(searchParams, largeSizes));
+  const { isLarge, rows, streamKind, turbines } = request;
   const isServerStream = streamKind === 'function';
   /** Other rows start the page anew, see `DataPage`. The look and the theme stay. */
   const openRequest = (change: (params: URLSearchParams) => void) => {
@@ -142,6 +155,9 @@ export function MLinePlotRoute() {
   /** The small preview below the charts does not know the formulas of the page. */
   const [isMoved, setIsMoved] = useState(false);
   const [loaded, setLoaded] = useState(0);
+  const [share, setShare] = useState<number | null>(null);
+  /** For tables with so many rows that a list of the selected ones would take as long as it is. */
+  const [largeCount, setLargeCount] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
   const [lastFrame, setLastFrame] = useState<{ detail?: string; drawCalls?: number; durationMs?: number } | null>(null);
   /** How many rows the visitor copied. */
@@ -159,17 +175,25 @@ export function MLinePlotRoute() {
   useEffect(() => {
     if (streamKind !== null) return;
     const loading = new AbortController();
-    Promise.all([loadTurbineColumns({ rows, turbines }, loading.signal), loadDemoClientFields(rows, loading.signal)]).then(([columns, fields]) => {
-      if (!loading.signal.aborted) setData({ columns, fields, request });
-    }, (error: unknown) => {
-      if (!loading.signal.aborted) setState({ message: String(error), status: 'error' });
+    const { signal } = loading;
+    const load = async (): Promise<Data> => {
+      if (isLarge) {
+        const columns = await loadLargeRows(rows, [], () => loadCompactTurbineColumns(rows, signal, setShare));
+        // Formulas count with numbers, not with dates.
+        return { columns, fields: { timeSteps: { kind: 'numeric', values: columns.x as Uint16Array | Uint32Array } }, request };
+      }
+      const [columns, fields] = await Promise.all([loadTurbineColumns({ rows, turbines }, signal), loadDemoClientFields(rows, signal)]);
+      return { columns, fields, request };
+    };
+    load().then((next) => { if (!signal.aborted) setData(next); }, (error: unknown) => {
+      if (!signal.aborted) setState({ message: isLarge && error instanceof Error ? error.message : String(error), status: 'error' });
     });
     return () => loading.abort();
-  }, [request, rows, streamKind, turbines]);
+  }, [isLarge, request, rows, streamKind, turbines]);
 
   const columns = data?.columns;
   const clientView = useMemo(() => (data === null ? undefined : {
-    view: createLineClientDataView({ ...data, asyncEvaluator: createDemoAsyncEvaluator(), datasetKey: 'line-demo' }),
+    view: createLineClientDataView({ columns: data.columns, datasetKey: 'line-demo', fields: data.fields }),
   }), [data]);
   useDisposeClientView(clientView?.view);
 
@@ -235,16 +259,22 @@ export function MLinePlotRoute() {
         if (controller !== null || event.phase !== 'commit') return;
         window.clearTimeout(urlTimer);
         // A link does not hold the formulas, so it would open where nothing is.
-        const isMoved = clientView!.view.getTransformations().length > 0;
+        const isMoved = hasMovedRows(clientView!.view, columns!);
         urlTimer = window.setTimeout(() => writeView(isMoved ? null : zoomRef.current?.get() ?? null), URL_DELAY_MS);
       });
       created.on('viewportundorequest', () => zoomRef.current?.undo());
-      created.on('selectionchange', ({ sourceIndices }) => setSelected(sourceIndices));
+      created.on('selectionchange', (event) => {
+        if (isLarge) setLargeCount(event.selectedCount);
+        else setSelected(event.sourceIndices);
+      });
       created.on('linewidthadjustrequest', ({ delta, lineWidthScale }) => {
         setLook((current) => ({ ...current, width: stepLineWidthScale(lineWidthScale, delta) }));
       });
       created.on('renderstatechange', ({ message, state: status }) => setState({ message, status }));
-      created.on('metrics', (event) => { if (event.phase === 'render') setLastFrame(event); });
+      created.on('metrics', (event) => {
+        noteDrawing(event);
+        if (event.phase === 'render') setLastFrame(event);
+      });
       setMounted({ plot: created, renderer: created.renderer });
       setGpu(created.getDiagnostics());
       setStreaming(controller);
@@ -265,20 +295,22 @@ export function MLinePlotRoute() {
       setLoaded(0);
       setState({ status: 'loading' });
     };
-  }, [clientView, columns, isServerStream, renderer, rows, streamKind, streamTexts, turbines]);
+  }, [clientView, columns, isLarge, isServerStream, renderer, rows, streamKind, streamTexts, turbines]);
 
   const plot = mounted?.plot ?? null;
+  const formats = isLarge ? COMPACT_FORMATS : TURBINE_FORMATS;
+  const timeFormat = isLarge ? getCompactTimeFormat(rows) : TIME_FORMAT;
   useEffect(() => {
     const axes = plot?.use(createDefaultLineAxes({
       formatTick: ({ axis, label, plotId, value }) => {
         if (isServerStream) return t.label(label);
         const { x, yByPlot } = plot.commands.getStateSnapshot().viewport;
-        return axis === 'x' ? formatTick(TIME_FORMAT, value, x, t.locale)
-          : formatTick(TURBINE_FORMATS.wind!, value, yByPlot[plotId] ?? { max: 1, min: 0 }, t.locale);
+        if (axis === 'x') return formatTick(timeFormat, value, x, t.locale);
+        return formatTick(formats[plotId === 'temperature' ? 'gearbox' : plotId] ?? formats.wind!, value, yByPlot[plotId] ?? { max: 1, min: 0 }, t.locale);
       },
     }));
     return () => axes?.dispose();
-  }, [isServerStream, plot, t]);
+  }, [formats, isServerStream, plot, t, timeFormat]);
   // A stream keeps the spec it starts with.
   useEffect(() => {
     if (streamKind === null && plot !== null) plot.update({ dataDomain: getHome(clientView!.view, columns!, spec), spec });
@@ -308,7 +340,7 @@ export function MLinePlotRoute() {
   const fitView = () => {
     if (plot === null || clientView === undefined || columns === undefined) return;
     const home = getHome(clientView.view, columns, spec);
-    setIsMoved(clientView.view.getTransformations().length > 0);
+    setIsMoved(hasMovedRows(clientView.view, columns));
     plot.update({ dataDomain: home });
     zoomRef.current = trackZoom(home, home, (view) => plot.commands.setViewport(view, 'programmatic'), setIsZoomed);
     showAll();
@@ -316,6 +348,7 @@ export function MLinePlotRoute() {
   const clearSelection = () => {
     plot?.commands.clearSelection();
     setSelected(NO_ROWS);
+    setLargeCount(0);
     setCopied(null);
   };
   const toggleLine = useCallback((key: string) => setHidden((current) => {
@@ -324,7 +357,7 @@ export function MLinePlotRoute() {
     return next;
   }), []);
 
-  const overview = useMemo(() => (columns === undefined ? null : { path: createOverview(columns.y.wind!, turbines), x: TIME_FORMAT.domain }), [columns, turbines]);
+  const overview = useMemo(() => (columns === undefined ? null : { path: createOverview(columns.y.wind!, turbines), x: timeFormat.domain }), [columns, timeFormat, turbines]);
   const legendThemeMode = streamKind === null ? themeMode : streamThemeMode;
   const legend = useMemo(() => createLegend(t, request, createSpec(t, request, legendThemeMode, new Set()), hidden), [hidden, legendThemeMode, request, t]);
   // The view of a stream fits its rows closely, which leaves no room on the chart.
@@ -342,6 +375,7 @@ export function MLinePlotRoute() {
       setCopied('failed');
     }
   };
+  const selectedCount = isLarge ? largeCount : selected.length;
   const rowCount = streamKind === null ? columns?.x.length ?? 0 : loaded;
   const isBusy = state.status === 'loading' && state.message === undefined;
   const plots = createSpec(t, request, themeMode, new Set()).plots;
@@ -352,6 +386,7 @@ export function MLinePlotRoute() {
         gpu={gpu}
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={mounted?.renderer ?? null}
+        rows={rowCount || null}
         title="m-line"
         variant={isServerStream ? t('Server stream') : streamKind !== null ? t('Streaming') : turbines > 1 ? t('{$count :number} series', { count: turbines }) : t('One table')}
       />
@@ -367,7 +402,7 @@ export function MLinePlotRoute() {
                   data-record-count={rowCount}
                   data-render-state={state.status}
                   data-renderer={mounted === null ? undefined : `${mounted.renderer}-line`}
-                  data-selected-count={selected.length}
+                  data-selected-count={selectedCount}
                   data-testid="line-route-host"
                   ref={hostRef}
                   role="img"
@@ -375,17 +410,17 @@ export function MLinePlotRoute() {
                 />
                 {plot === null ? null : (
                   <LineOverlays
-                    formats={isServerStream ? {} : TURBINE_FORMATS}
+                    formats={isServerStream ? {} : formats}
                     legend={isServerStream ? [] : legend}
                     legendRow={legendRow}
                     onToggle={toggleLine}
                     overview={isMoved ? null : overview}
                     plot={plot}
-                    xFormat={isServerStream ? null : TIME_FORMAT}
+                    xFormat={isServerStream ? null : timeFormat}
                   />
                 )}
-                {isBusy ? <div className="histogram-fast-render-status" role="status">{t('Loading {$count :number} rows', { count: isServerStream ? 5000 : rows })}</div> : null}
-                {state.status === 'error' ? <div className="histogram-fast-render-error" role="alert">{state.message ?? t('The chart could not start.')}</div> : null}
+                {isBusy ? <div className="histogram-fast-render-status" role="status">{t('Loading {$count :number} rows', { count: isServerStream ? 5000 : rows })}{share === null ? null : ` · ${t.number(share, { maximumFractionDigits: 0, style: 'percent' })}`}</div> : null}
+                {state.status === 'error' ? <div className="histogram-fast-render-error" role="alert">{state.message === undefined ? t('The chart could not start.') : t.known(state.message)}</div> : null}
               </div>
             </div>
           </section>
@@ -417,21 +452,23 @@ export function MLinePlotRoute() {
                 <Choice
                   label={t('Rows')}
                   onChange={(value) => openRequest((params) => params.set(ROWS_PARAM, value))}
-                  options={getDemoSizes().map((count) => [String(count), t.compact(count)])}
+                  options={[...getDemoSizes(), ...largeSizes].map((count) => [String(count), t.compact(count)])}
                   testId="line-rows"
                   value={String(rows)}
                 />
               )}
               <dl className="metrics-grid">
                 <div><dt>{t('Rows')}</dt><dd data-testid="line-row-count">{rowCount === 0 ? t('loading') : t.number(rowCount)}</dd></div>
-                <div><dt>{t('Values')}</dt><dd>{rowCount === 0 ? t('loading') : t.number(rowCount * (isServerStream ? 1 : turbines > 1 ? 3 : 5))}</dd></div>
+                <div><dt>{t('Values')}</dt><dd>{rowCount === 0 ? t('loading') : t.number(rowCount * (isServerStream ? 1 : turbines > 1 ? 3 : columns === undefined ? 5 : Object.keys(columns.y).length))}</dd></div>
               </dl>
               <p className="compact-note">
                 {isServerStream ? null : turbines > 1
                   ? t('Made-up measurements of a wind farm over one month.')
                   : t('Made-up measurements of a wind turbine over one month.')}
+                {isLarge ? ` ${t('Compact columns: four bytes for the time and two for each value.')}` : null}
               </p>
             </section>
+            {clientView === undefined ? null : <FormulaPanel chart="line" onMove={fitView} rows={rows} view={clientView.view} />}
             <section className="control-section">
               <h2>{t('Display')}</h2>
               <Choice
@@ -480,21 +517,21 @@ export function MLinePlotRoute() {
               </div>
             </section>
             <StreamingViewportControls controller={streaming} />
-            <InteractionCheatSheet groups={translateAll(SHORTCUT_GROUPS, t)} tryItems={translateAll(isServerStream ? [TOUCH_ITEM] : turbines > 1 ? FLEET_ITEMS : ONE_TURBINE_ITEMS, t)} />
+            <InteractionCheatSheet groups={translateAll(SHORTCUT_GROUPS, t)} tryItems={translateAll(isServerStream ? [TOUCH_ITEM] : turbines > 1 ? FLEET_ITEMS : isLarge ? LARGE_ITEMS : ONE_TURBINE_ITEMS, t)} />
             <section className="control-section">
               <h2>{t('Current selection')}</h2>
               <dl className="selection-grid">
-                <div><dt>{t('Selected rows')}</dt><dd data-testid="line-selected-count">{selected.length === 0 ? t('none') : t.number(selected.length)}</dd></div>
+                <div><dt>{t('Selected rows')}</dt><dd data-testid="line-selected-count">{selectedCount === 0 ? t('none') : t.number(selectedCount)}</dd></div>
               </dl>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
+              {isLarge ? null : <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>}
+              <button className="secondary-link" disabled={selectedCount === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
               <p className="histogram-fast-export-status" role="status">
                 {copied === null ? '' : copied === 'failed' ? t('The browser did not allow copying.')
                   : copied > MAX_EXPORT_ROWS ? t('Copied the first {$count :number} rows as CSV.', { count: MAX_EXPORT_ROWS })
                     : t('Copied {$count :number} rows as CSV.', { count: copied })}
               </p>
             </section>
-            {clientView === undefined ? null : (
+            {clientView === undefined || isLarge ? null : (
               <ClientViewControls
                 chart="line"
                 onApplied={(action) => {
@@ -529,9 +566,13 @@ export function MLinePlotRoute() {
   );
 }
 
+const hasMovedRows = (view: ReturnType<typeof createLineClientDataView>, { xKey = 'x', y }: LineColumns) => movesRows(view.getState(), [xKey, ...Object.keys(y)]);
+
 /** The month of the turbines, or where the formulas of the page move it. */
 function getHome(view: ReturnType<typeof createLineClientDataView>, columns: LineColumns, spec: LinePlotSpec) {
-  if (view.getTransformations().length === 0) return createTurbineViewport();
+  // The axis of a compact column counts steps, so a formula cannot take its place.
+  if ('axisByColumn' in columns) return createCompactViewport(columns.x.length);
+  if (!hasMovedRows(view, columns)) return createTurbineViewport();
   const { fields } = view.evaluate();
   const read = (key: string) => fields[key]!.values as Float64Array;
   const y = Object.fromEntries(Object.keys(columns.y).map((key) => [key, read(key)]));

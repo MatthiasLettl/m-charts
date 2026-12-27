@@ -101,12 +101,14 @@ function FlightTooltip({ columns, flight, hover, layout }: {
 }) {
   const t = useTexts(getMapTexts);
   const read = (key: string) => columns?.y[key]?.[hover.sourcePointIndex] ?? Number.NaN;
+  /** Compact columns leave some out. */
+  const has = (key: string) => columns?.y[key] !== undefined;
   const hour = read('hour');
   return (
     <Tooltip layout={layout} place={hover.canvasPoint} subtitle={t('{$from} to {$to}', { from: t.known(flight.from), to: t.known(flight.to) })} testId="map-tooltip" title={t('Flight {$name}', { name: flight.name })}>
-      <Value label={t('Time (UTC)')} value={Number.isFinite(hour) ? new Date(FLIGHTS_START_MS + hour * 3_600_000).toISOString().slice(11, 19) : t('missing')} />
+      {has('hour') ? <Value label={t('Time (UTC)')} value={Number.isFinite(hour) ? new Date(FLIGHTS_START_MS + hour * 3_600_000).toISOString().slice(11, 19) : t('missing')} /> : null}
       <Value label={t('Altitude')} value={`${t.number(Math.round(read('altitude')))} m`} />
-      <Value label={t('Speed')} value={`${t.number(Math.round(read('speed')))} km/h`} />
+      {has('speed') ? <Value label={t('Speed')} value={`${t.number(Math.round(read('speed')))} km/h`} /> : null}
       {flight.note === undefined ? null : <Value label={t('Note')} value={t.known(flight.note)} />}
       {hover.stackCount > 1 ? <Value label={t('Here')} value={t('{$count :number} positions', { count: hover.stackCount })} /> : null}
     </Tooltip>
