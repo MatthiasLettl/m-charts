@@ -139,12 +139,20 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   }
 
   count(request: LineCountRequest): LineCountTask<GpuLineTable> {
-    const { layer: { buffers: { recordCount }, count, styled }, share } = request;
-    const isOnGpu = this.countsOnGpu(request);
-    // Rows that a filter hides are quick to skip.
-    const sample = isOnGpu && share !== undefined ? this.pages!.openSample(DRAFT_ROWS * Math.min(4, recordCount / count), styled) : null;
-    return isOnGpu && (share === undefined || sample !== null) ? this.countOnGpu(request, sample)
+    const isDraft = request.share !== undefined;
+    const sample = isDraft ? this.openSample(request) : null;
+    return (isDraft ? sample !== null : this.countsOnGpu(request)) ? this.countOnGpu(request, sample)
       : this.countOnCpu(request.layer.brushes === undefined ? request : { ...request, layer: this.findBrushedRows(request.layer) });
+  }
+
+  hasQuickDraft(request: LineCountRequest): boolean {
+    return this.openSample(request) !== null;
+  }
+
+  private openSample(request: LineCountRequest): readonly PageRows[] | null {
+    const { layer: { buffers: { recordCount }, count, styled } } = request;
+    // Some of them may be hidden.
+    return this.countsOnGpu(request) ? this.pages!.openSample(DRAFT_ROWS * Math.min(2, recordCount / count), styled) : null;
   }
 
   private findBrushedRows(layer: LineRows): LineRows {
