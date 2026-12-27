@@ -39,6 +39,8 @@ interface Galaxy extends LabRun {
   readonly change: (stars: Stars) => Promise<void>;
   readonly dim: () => void;
   readonly getStars: () => Stars;
+  /** Stays with the stars that show, whatever is on its way. */
+  readonly keep: () => void;
   readonly setTheme: (themeMode: ThemeMode) => Promise<void>;
   readonly sky: Sky;
 }
@@ -107,6 +109,7 @@ export function GalaxyExperiment() {
     dim();
     setStars(current.x.length);
     let wanted = current;
+    let paintedTheme = startTheme;
     /** Shows the latest stars in the latest theme. */
     const paint = async () => {
       const [next, theme] = [wanted, shownTheme];
@@ -120,16 +123,17 @@ export function GalaxyExperiment() {
       // Large ones take a moment to reach the graphics card.
       const arrived = new Promise<void>((resolve) => {
         const stop = sky.plot.on('metrics', ({ phase, pointCount }) => {
-          if (phase !== 'buffer-upload' || pointCount !== next.x.length) return;
+          if (next === current && (phase !== 'buffer-upload' || pointCount !== next.x.length)) return;
           stop();
           resolve();
         });
       });
       sky.plot.update({ columns: toColumns(next, color), theme: getSkyTheme(theme) });
       current = next;
+      paintedTheme = theme;
       dim();
       await arrived;
-      if (!signal.aborted) setStars(next.x.length);
+      if (!signal.aborted && next === current) setStars(next.x.length);
     };
     return {
       async change(next) {
@@ -137,9 +141,13 @@ export function GalaxyExperiment() {
         try {
           await paint();
         } catch (error) {
-          wanted = current;
+          if (wanted === next) wanted = current;
           throw error;
         }
+      },
+      keep() {
+        wanted = current;
+        if (paintedTheme !== shownTheme) paint().catch(() => {});
       },
       dim, dispose: sky.dispose, getStars: () => current, info: sky.plot.getDiagnostics(),
       async setTheme(next) {
@@ -211,6 +219,7 @@ export function GalaxyExperiment() {
     }
     return () => {
       loading.abort();
+      run.keep();
       setArriving(null);
     };
   }, [points, run]);

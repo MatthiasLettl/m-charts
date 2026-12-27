@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { openAsBlob } from 'node:fs';
 
 import {
-  createLegend, createRowColors, findPlaces, formatTick, formatValue, roundDomain, roundIntegerDomain, sampleRows, suggestCharts, type TableColumn,
+  createLegend, findPlaces, formatTick, formatValue, roundDomain, roundIntegerDomain, sampleRows, suggestCharts, type TableColumn,
 } from '../../apps/demo/src/data/explorerTable.ts';
+import { createRowColors } from '../../apps/demo/src/data/rowColors.ts';
+import { getExplorerTexts } from '../../apps/demo/src/intl/texts/explorer.ts';
 import { fitBarNames } from '../../apps/demo/src/routes/explorer/barNames.ts';
+import { translateFile, translateLabel } from '../../apps/demo/src/routes/explorer/translateTable.ts';
 import { CsvRows, readTableFile, TableFileError, type ReadLimits } from '../../apps/demo/src/data/readTableFile.ts';
 
 const EN = 'en-US';
@@ -163,6 +166,21 @@ assert.equal((await read('d,v\n31/5/2024,1\n1/6/2024,2')).columns[0]!.origin, Da
   const { columns } = await read(['c,n', 'NA,1', 'None,2', 'Other,3', ',4', '(empty),5', 'NA,6'].join('\n'));
   assert.deepEqual(names(columns[0]), ['NA', 'None', 'Other', '(empty) *', '(empty)', 'NA']);
 }
+// The page only translates the names that it made up.
+{
+  const german = getExplorerTexts('de');
+  const shown = async (text: string) => {
+    const table = { ...await read(text), name: 'test', rowsLabel: 'rows' };
+    return translateFile(table, german).columns.map(({ categories, label }) => [label, ...categories ?? []]);
+  };
+  assert.deepEqual(await shown('zone,,Column 9\nA,1,2\n,1,2\nB,3,4'), [['zone', 'A', 'B', '(leer)'], ['Spalte 2'], ['Column 9'], ['Zeilennummer']]);
+  assert.deepEqual((await shown('zone,b\n(leer),1\n,1\n(empty),3'))[0], ['zone', '(empty)', '(leer)', '(leer) *']);
+  assert.deepEqual((await shown('zone,b\n(empty),1\n(3 others),1\nA,3'))[0], ['zone', '(3 others)', '(empty)', 'A']);
+  const many = Array.from({ length: 300 }, (_, row) => `${row % 3 === 0 && row < 90 ? `rare ${row}` : row % 2 === 0 ? 'A' : 'B'},1`);
+  assert.deepEqual((await shown(`zone,b\n${many.join('\n')}`))[0]!.slice(-1), ['(9 weitere)']);
+  const { leftOut, unnamed } = await read(`a,\n${Array.from({ length: 300 }, (_, row) => `${row},text ${row}`).join('\n')}`);
+  assert.deepEqual(leftOut.map((label) => translateLabel(label, { unnamed }, german)), ['Spalte 2']);
+}
 // Details show the value of the file, also where single precision ends.
 {
   const { columns, unreadable } = await read(['id,amount,time,share', '1234567,1234567.89,1700000001,0.123456789',
@@ -291,7 +309,7 @@ for (const [min, max, from, to, steps] of [
   assert.deepEqual(charts.histograms.map(label), ['weight', 'id', 'Row number']);
   assert.deepEqual(charts.axes.map(label), ['when', 'kind', 'size', 'weight', 'id', 'Row number']);
   const kind = table.columns[2]!;
-  const colors = createRowColors(kind, 30);
+  const colors = createRowColors(kind);
   assert.notDeepEqual(colors.slice(0, 4), colors.slice(4, 8));
   assert.deepEqual(colors.slice(0, 4), colors.slice(8, 12));
   assert.deepEqual(createLegend(kind, EN, String).map((item) => item.label), ['a', 'b']);

@@ -99,7 +99,8 @@ export class GpuLinePipelines {
     const label = `parallel line ${name}`;
     return {
       compute: {
-        constants: name === 'unpack' ? {} : { CHANNELS: channels, ...(isCrowded && { CROWDED: 1 }) }, entryPoint: name,
+        // Safari makes no pipeline if a constant is set that the entry point does not use.
+        constants: name === 'unpack' || name === 'rowsInside' ? {} : { CHANNELS: channels, ...(isCrowded && { CROWDED: 1 }) }, entryPoint: name,
         module: this.device.createShaderModule({ code: COMPUTE_STEPS[name], label }),
       },
       label, layout: 'auto',

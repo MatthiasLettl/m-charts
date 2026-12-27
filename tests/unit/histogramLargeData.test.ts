@@ -4,6 +4,7 @@ import { createRowMask } from '../../packages/m-charts/src/client-data-view/core
 import { materializeHistogramBinSourceIndices } from '../../packages/m-charts/src/m-histogram/core/aggregation.js';
 import { assignBins, countBins, measureNumbers, type NumberColumn } from '../../packages/m-charts/src/m-histogram/core/binCounts.js';
 import { classifyValue } from '../../packages/m-charts/src/m-histogram/core/binGrid.js';
+import { BinRows } from '../../packages/m-charts/src/m-histogram/core/binRows.js';
 import { encodeColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.js';
 import { collectSourceIndices, getCollectedMask } from '../../packages/m-charts/src/m-histogram/core/sourceIndices.js';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
@@ -171,4 +172,34 @@ for (const size of [100, 60_000]) {
   assert.deepEqual(rows, expected);
   assert.equal(getCollectedMask(rows) !== undefined, size > 100);
   assert.deepEqual(collectSourceIndices([rows]), expected);
+}
+
+// The first rows of a bin, whichever way the numbers go. Equal ones need no look at all rows.
+{
+  const values = { equal: () => 2, falling: (row: number) => 3 - row / rowCount * 3, rising: (row: number) => row / rowCount * 3, scattered: () => random() * 3 };
+  const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, () => random() * 2 ** 32);
+  let looks = 0;
+  const { findBin } = BinRows.prototype;
+  BinRows.prototype.findBin = function (row) {
+    looks += 1;
+    return findBin.call(this, row);
+  };
+  for (const [name, create] of Object.entries(values)) {
+    const column = Float32Array.from(createRows(create));
+    const rows = column.reduce<number[]>((list, value, row) => {
+      if (value >= 2 && (mask[row >>> 5]! >>> (row & 31) & 1) === 1) list.push(row);
+      return list;
+    }, []);
+    const sorted = [...rows].sort((left, right) => column[left]! - column[right]! || left - right);
+    for (const usesKernels of [true, false]) {
+      const bins = new BinRows(column, { binCount: 3, firstBin: 0, last: 3, max: 3, min: 0, origin: 0, size: 1 }, { usesKernels });
+      for (const limit of [5, 2_000, Infinity]) {
+        looks = 0;
+        assert.deepEqual([...bins.read(2, mask, { isOrdered: true, limit })], sorted.slice(0, limit), `${name}, the first ${limit}`);
+        assert.ok(name !== 'equal' || limit === Infinity || looks < rowCount / 2, `${looks} looks for ${limit} rows`);
+        assert.deepEqual([...bins.read(2, mask, { isOrdered: false, limit })], rows.slice(0, limit), `${name}, any ${limit}`);
+      }
+    }
+  }
+  BinRows.prototype.findBin = findBin;
 }

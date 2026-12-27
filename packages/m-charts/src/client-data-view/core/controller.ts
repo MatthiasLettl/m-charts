@@ -24,6 +24,7 @@ const viewAccess = new WeakMap<ClientDataView, {
   checkRowMask(mask: RowMask | null): void;
   getFilterMask(): RowMask;
   releaseRowMask(mask: RowMask | null): void;
+  startStream(): void;
   /** Adds the rows of a stream. */
   append(fields: ClientDataSet['fields'], rowCount: number, mask?: RowMask | null): ClientDataViewEvaluation;
 }>();
@@ -37,6 +38,13 @@ export function appendClientViewRows(
   view: ClientDataView, fields: ClientDataSet['fields'], rowCount: number, mask?: RowMask | null,
 ): ClientDataViewEvaluation {
   return viewAccess.get(view)!.append(fields, rowCount, mask);
+}
+
+/** @internal The view of a stream. Its rows only come from `appendClientViewRows`, so nothing can replace their values. */
+export function createStreamedClientView(options: CreateClientDataViewOptions): ClientDataView {
+  const view = createClientDataView(options);
+  viewAccess.get(view)!.startStream();
+  return view;
 }
 
 /** @internal Rows that pass the view's own filters, without its row mask. */
@@ -429,6 +437,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     releaseRowMask(mask) {
       if (!disposed && mask !== null && rowMask === mask) view.setRowMask(null);
     },
+    startStream() { isStream = true; },
   });
   return view;
 }

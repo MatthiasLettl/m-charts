@@ -22,7 +22,7 @@ import {
   type LineRange,
   type RowGrid,
 } from './lineTables.js';
-import { intersectRows, type MarkedRows } from './markedRows.js';
+import { intersectRows, LISTED_ROWS, type MarkedRows } from './markedRows.js';
 import { getPaintedRows, getStoredColors, openColorStore, paintListedRows, type ColorStore } from './paintedStyles.js';
 
 /** Rows between two looks at the clock, about a fifth of a millisecond. */
@@ -31,8 +31,6 @@ const ROWS_PER_STEP = 65_536;
 const KERNEL_STEP = 2 ** 20;
 const SHARED_STEP = 2 ** 23;
 const CELLS_PER_STEP = 262_144;
-/** Fewer marked rows are read one by one from a list. */
-const LISTED_ROWS = 2 ** 17;
 
 /** Kernels count about this many rows, for estimates, and colored ones take longer. */
 const CPU_ROWS_PER_MS = 600_000;
@@ -420,7 +418,8 @@ export function createMarkedLayer(buffers: ParallelBuffers, marked: MarkedRows):
     rows = normalizeLineRows(buffers, marked.rows);
     count = rows.length;
     if (count > LISTED_ROWS) mask = createRowMask(rows, recordCount);
-  } else {
+  } else if (count <= LISTED_ROWS && marked.activeMask === activeMask) rows = marked.rows;
+  else {
     if (mask.length < rowMaskLength(recordCount)) {
       // A stream has brought more rows.
       const longer = new Uint32Array(rowMaskLength(recordCount));
@@ -430,7 +429,7 @@ export function createMarkedLayer(buffers: ParallelBuffers, marked: MarkedRows):
     if (marked.activeMask !== activeMask) ({ count, mask } = intersectRows(mask, activeMask, recordCount));
   }
   if (count === 0) return null;
-  // The list of an app can change later.
+  // Apps can change their own lists and the ones of events.
   if (count <= LISTED_ROWS) return { buffers, count, rows: rows === undefined ? getRowMaskIndices(mask!) : rows === marked.rows ? rows.slice() : rows, styled: false };
   const own = { ...buffers, activeMask: mask };
   // Nobody else has this mask, so that it stays as it is.
@@ -526,9 +525,9 @@ export function countVisibleRows(buffers: ParallelBuffers): number {
   return activeMask !== undefined && boundParallelBuffers.has(buffers) ? getRowMaskCount(activeMask) : countActiveRows(activeMask, recordCount);
 }
 
-/** Whether every line is the same. Its axes can have another order, so the counts between two of them stay right. */
+/** Whether every line is the same. Its axes can have another order, so the counts between two of them stay right. An app can write other numbers into its own arrays. */
 export function hasSameLines(left: ParallelBuffers, right: ParallelBuffers): boolean {
-  return left.rawValuesByAxis === right.rawValuesByAxis && left.styleBuffers === right.styleBuffers &&
+  return boundParallelBuffers.has(right) && left.rawValuesByAxis === right.rawValuesByAxis && left.styleBuffers === right.styleBuffers &&
     left.activeMask === right.activeMask && left.recordCount === right.recordCount;
 }
 

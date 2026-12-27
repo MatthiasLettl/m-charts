@@ -96,6 +96,7 @@ const lineChart: XyChart<LineXyOptions, LineRenderer> = {
   hoverAtRow: (row, plotId, context) => context.getRenderer()?.getRowHover(row, plotId) ?? null,
   name: 'Line',
   overlayClassName: 'line-plot-engine-overlay',
+  prepareHover: (_plotId, context) => context.getRenderer()?.waitForRows() ?? null,
   stateSnapshot: ({ lineWidthScale = 1, opacityScale = 1, visualizationMode = 'line' }):
   Pick<LineStateSnapshot, 'lineWidthScale' | 'opacityScale' | 'visualizationMode'> =>
     ({ lineWidthScale, opacityScale, visualizationMode }),

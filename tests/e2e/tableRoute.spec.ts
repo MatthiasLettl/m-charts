@@ -297,9 +297,13 @@ test('live rides arrive at the end, and scrolling away stops following them', as
   await expect.poll(async () => await count() - await newest(), { timeout: 20_000 }).toBeLessThan(200);
   // The same button also ends a zoom, and still follows the rows that come next.
   await drag(page, await cell(page, 'driver', 1), await cell(page, 'driver', 3));
-  const zoomed = await newest();
-  await expect.poll(async () => await count() - zoomed).toBeGreaterThan(0);
-  expect(await newest()).toBe(zoomed);
+  // The page lists the rows of the picture a moment after it is drawn.
+  await expect(async () => {
+    const zoomed = await newest();
+    const arrived = await count();
+    await expect.poll(count).toBeGreaterThan(arrived + 5);
+    expect(await newest()).toBe(zoomed);
+  }).toPass({ timeout: 20_000 });
   await page.getByTestId('table-reset-viewport').click();
   const resumed = await count();
   await expect.poll(count, { timeout: 20_000 }).toBeGreaterThan(resumed);

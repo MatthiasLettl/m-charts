@@ -11,7 +11,7 @@ import {
 } from '../../plot-engine/core/index.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
-import { BrushSelection } from '../core/brushSelection.js';
+import { addBrushedRows, getMarkedRows } from '../core/brushSelection.js';
 import { boundParallelBuffers } from '../core/keptLineCounts.js';
 import {
   normalizeParallelBrushIntervals,
@@ -28,7 +28,6 @@ import type {
   ParallelWebgl2HoverUpdateMetrics,
   ParallelWebgl2RendererDrawMetrics,
 } from '../core/index.js';
-import { getMarkedRows } from '../core/brushSelection.js';
 import { getInspectedRows, getListedRows, listRows } from '../core/inspection.js';
 import { MarkedRows } from '../core/markedRows.js';
 import type { ParallelBrushSelectionResult, ParallelBuffers, ParallelWebgl2SelectedUpdateMetrics } from '../core/index.js';
@@ -473,11 +472,9 @@ export function createParallelEngine(
     if (openSelectionRequest === selectionRequestSequence || brushed === null || selected !== brushed.rows ||
       brushed.rowCount >= buffers.recordCount || getActiveBrushes(intervals, buffers).length === 0) return;
     const startedAt = performance.now();
-    const selection = new BrushSelection(buffers, intervals, brushed);
-    selection.run(Infinity);
-    const { result } = selection;
+    const result = addBrushedRows(buffers, intervals, brushed);
     brushed.rowCount = buffers.recordCount;
-    if (result.selectedCount === selected.count) return;
+    if (result === null) return;
     brushed.rows = getMarkedRows(result);
     markAppended(brushed.rows, selected);
     commitSelectionResult(
@@ -1451,6 +1448,8 @@ export function createParallelEngine(
           axisViewports = cloneAxisViewports(optionsState.axisViewports);
           axisViewportPreviewOrigin = null;
           const requestedBuffers = optionsState.buffers;
+          // Labels of moved axes do not wait for the picture.
+          const hasMoved = previousBuffers.axisOrder !== requestedBuffers.axisOrder;
           const activeRenderer = renderer;
           if (inspection || hoverState.sourceIndex !== null || hoverRows !== undefined) {
             setInspectionState(null, { source: 'command' });
@@ -1485,11 +1484,11 @@ export function createParallelEngine(
             syncBrushOverlay();
             emitRenderState('ready');
             scheduleRender();
-            emitLayoutChange('data');
+            if (!hasMoved) emitLayoutChange('data');
           }, (error: unknown) => {
             if (!disposed && renderer === activeRenderer && optionsState.buffers === requestedBuffers) handleSetupError(error, 'Client-view buffer update failed.');
           });
-          if (previousBuffers.axisOrder !== requestedBuffers.axisOrder) {
+          if (hasMoved) {
             syncBrushOverlay();
             emitLayoutChange('data');
           }

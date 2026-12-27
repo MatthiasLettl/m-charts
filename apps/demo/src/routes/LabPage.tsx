@@ -64,12 +64,7 @@ export function LabPage() {
         )}
         overviewTo={createThemeAwareTo('/', search, themePreference)}
         renderer={info?.renderer ?? (requested === 'auto' ? last : requested)}
-        sentence={(
-          <>
-            <span className="xl:hidden">{t('Lab: millions of points to play with')}</span>
-            <span className="hidden xl:inline">{t('Lab: play with millions of points, and see how far this device goes')}</span>
-          </>
-        )}
+        sentence={[t('Lab: millions of points to play with'), t('Lab: play with millions of points, and see how far this device goes')]}
       />
       <nav aria-label={t('Experiments')} className="relative flex shrink-0 gap-1 overflow-x-auto border-b border-border bg-card px-2 [scrollbar-width:none] sm:px-3" ref={tabsRef}>
         {EXPERIMENTS.map(({ Icon, id: experiment, name }) => (

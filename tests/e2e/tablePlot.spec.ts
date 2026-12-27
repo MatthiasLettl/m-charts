@@ -324,6 +324,8 @@ test('boxes, colors and elements of the application', async ({ page }) => {
   await expect(page.getByRole('button', { exact: true, name: 'i3' })).toBeVisible();
   const owner = page.locator('[role=row][aria-rowindex="5"]');
   await expect(owner).toContainText('Name 3');
+  // Rows for screen readers follow a little later.
+  await expect(owner).toHaveAttribute('aria-owns', /./);
   await expect(page.locator(`[id="${await owner.getAttribute('aria-owns')}"]`)).toHaveText('i3');
   // A finger on a button scrolls the table, and only a tap belongs to the button.
   await call(page, 'takeLog');
@@ -592,6 +594,18 @@ test('marks of many sorted rows need no list of all of them', async ({ page }) =
   await call(page, 'close');
 });
 
+test('sorted times are marked and counted without room for a list of all rows', async ({ page }) => {
+  expect(await call(page, 'markTimes')).toEqual({
+    early: true, few: [0, 1], half: { box: true, marks: [181, 273] }, rows: [1, 2, 0], shrinkLists: 0, triedList: true,
+  });
+  await call(page, 'close');
+});
+
+test('a copy has the rows in the order that shows while another one is sorted', async ({ page }) => {
+  expect(await call(page, 'copyWhileSorting')).toEqual({ isOrdering: true, text: 't4\t1\nt3\t2\nt2\t3' });
+  await call(page, 'close');
+});
+
 test('many rows are sorted in the background', async ({ page }) => {
   await call(page, 'open', { count: 400_000 });
   await page.mouse.click(X.value, 18);
@@ -656,6 +670,12 @@ test('a stream appends rows and follows them until somebody scrolls', async ({ p
   expect(await call(page, 'streamOtherEncoding')).toEqual({
     error: 'Streamed table column "zone" changed its encoding between batches.', isWider: true, rows: 2,
   });
+  await call(page, 'close');
+
+  // Other labels move the rows before, and so does the first label of a code.
+  expect(await call(page, 'streamLabels', ['a', 'b'], ['b', 'a'])).toEqual([1, 3, 5]);
+  await call(page, 'close');
+  expect(await call(page, 'streamLabels', ['b'], ['b', 'a'])).toEqual([1, 3, 5]);
   await call(page, 'close');
 
   // New rows that already are in order are there once.

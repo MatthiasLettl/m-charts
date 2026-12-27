@@ -8,7 +8,7 @@ const GROUP: usize = 8;
 const FULL: u8 = 255;
 const TOLERANCE: f64 = 0.02;
 const MIN_CUT_CELLS: f64 = 24.0;
-const MIN_UNIT: f64 = 1e-6;
+const MIN_UNIT: f64 = 1e-150;
 /// Bits of the width in a style, and their steps per pixel of a radius.
 const WIDTH_BITS: u32 = 13;
 const WIDTH_STEPS: f64 = 64.0;
@@ -90,7 +90,8 @@ fn floor(value: f64) -> usize {
 #[inline(always)]
 fn ceil(value: f64) -> usize {
     let whole = value as usize;
-    whole + usize::from(whole as f64 != value && value > 0.0)
+    // Places far below the picture are above the largest number.
+    whole.saturating_add(usize::from(whole as f64 != value && value > 0.0))
 }
 
 #[inline(always)]
@@ -257,7 +258,7 @@ impl Cover {
             let first = floor(top.min(baseline) / self.cell_px - TOLERANCE);
             let end = ceil(bottom.max(baseline) / self.cell_px + TOLERANCE).min(self.rows);
             let is_visible = top <= bottom
-                && baseline == baseline
+                && !baseline.is_nan()
                 && first < end
                 && unsafe {
                     self.update_group(group);
@@ -350,7 +351,8 @@ impl Cover {
                 // Patterns along X come after the other ones.
                 let height = if dash > DOT_CODE { 0.0 } else { height };
                 distance += from * sqrt(width * width + height * height);
-                distance -= floor(distance / period) as f64 * period;
+                distance -=
+                    f64x2_extract_lane::<0>(f64x2_floor(f64x2_splat(distance / period))) * period;
             }
             write(Point {
                 x: (x + from * width) as f32,
@@ -476,7 +478,7 @@ impl Cover {
             }
         }
         let first = column;
-        column = strip.first + (strip.end.saturating_sub(strip.first) + 1) / 2 * 2;
+        column = strip.first + strip.end.saturating_sub(strip.first).div_ceil(2) * 2;
         while column > first {
             column -= 2;
             let (near, far) = visit(column);

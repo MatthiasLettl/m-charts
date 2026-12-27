@@ -40,7 +40,8 @@ const RESTORE_MS = 1000;
 
 /** One plot, created again whenever `create` or `colors` change, or when the browser drops it. */
 export function PlotHost<View>({ colors, columnsKey, controls, create, cursor = 'cursor-crosshair', group, id, mode = 'points', onStep, resetSlot, steps }: {
-  colors: Uint8Array | null;
+  /** Undefined while the first ones are on their way. */
+  colors: Uint8Array | null | undefined;
   /** See `KeptView`. */
   columnsKey: string;
   controls: Controls;
@@ -79,6 +80,7 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, cursor = 
   }, [group, mode, plot, steps]);
 
   useEffect(() => {
+    if (colors === undefined) return;
     const creation = new AbortController();
     const { details, link, queue, report, setup, views } = group;
     let created: ExplorerPlot<View> | null = null;

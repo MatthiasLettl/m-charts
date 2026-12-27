@@ -154,7 +154,7 @@ export function MMapPlotRoute() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
-  const largeSizes = useLargeSizes(!isStreamed(searchParams) && renderer !== 'webgl2', MAX_LARGE_ROWS);
+  const largeSizes = useLargeSizes(!isStreamed(searchParams) && renderer !== 'webgl2', { limit: MAX_LARGE_ROWS, rowBytes: Math.max(...LARGE_ROW_BYTES) });
   const [{ isLarge, isStream, rows }] = useState(() => readRequest(searchParams, largeSizes));
   const flights = useMemo(() => listFlights(rows), [rows]);
   /** Other rows start the page anew, see `DataPage`. The view, the look and the theme stay. */

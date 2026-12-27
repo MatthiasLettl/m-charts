@@ -346,7 +346,7 @@ export async function mountXyStream<
           return batchCount;
         },
       });
-      await gate.finish();
+      await gate.finish(abortController.signal);
       await finishXyEngineData(plot);
       progress = { ...progress, complete: true };
       onStreamProgress?.(progress);

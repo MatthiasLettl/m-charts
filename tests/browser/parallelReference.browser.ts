@@ -332,22 +332,42 @@ export async function compareBrushWithoutRows({ renderer }: { renderer: 'webgl2'
   };
 }
 
-/** Whether rows that an app writes into the same array again look like those of a new chart, and whether they changed the picture. */
-export async function compareRefilledRows({ renderer, rows }: { renderer: 'webgl2' | 'webgpu'; rows: number }) {
-  const buffers = createParallelPlotBuffers({
-    axisOrder: ['a', 'b'], ids: { length: rows } as unknown as string[], valuesByAxis: {
-      a: Float32Array.from({ length: rows }, (_, row) => row / rows), b: Float32Array.from({ length: rows }, (_, row) => row * 53 % 101),
-    },
-  });
+/** Whether numbers that an app writes into the same array again look like those of a new chart, and whether they changed the picture. */
+export async function compareRefilledArrays({ renderer, rows }: { renderer: 'webgl2' | 'webgpu'; rows: number }) {
   const host = document.querySelector<HTMLElement>('#host')!;
-  const takePictures = async (command: 'setPreselectedSourceIndices' | 'setSelectedSourceIndices', starts: readonly number[]) => {
-    const plot = await createParallelPlot(host, { buffers, renderMode: 'density', renderer });
+  const a = Float32Array.from({ length: rows }, (_, row) => row / rows);
+  const activeMask = new Uint32Array(Math.ceil(rows / 32));
+  const own = { ...createParallelPlotBuffers({
+    axisOrder: ['a', 'b'], ids: { length: rows } as unknown as string[], valuesByAxis: { a, b: Float32Array.from({ length: rows }, (_, row) => row * 53 % 101) },
+  }), activeMask };
+  const list = new Uint32Array(rows / 10);
+  const show = (isShown: (row: number) => boolean) => {
+    activeMask.fill(0);
+    for (let row = 0; row < rows; row++) if (isShown(row)) activeMask[row >>> 5]! |= 1 << (row & 31);
+  };
+  const fill = (isOther: boolean) => {
+    list.forEach((_, index) => { list[index] = index * 5 + (isOther ? rows / 2 : 0); });
+    return list;
+  };
+  type Plot = Awaited<ReturnType<typeof createParallelPlot>>;
+  const changes: Record<string, (plot: Plot, isOther: boolean) => void> = {
+    preselected: (plot, isOther) => plot.commands.setPreselectedSourceIndices(fill(isOther)),
+    selected: (plot, isOther) => plot.commands.setSelectedSourceIndices(fill(isOther)),
+    values: (plot, isOther) => {
+      a.forEach((_, row) => { a[row] = (row / rows) ** (isOther ? 2 : 1); });
+      plot.update({ buffers: { ...own, rawValuesByAxis: { ...own.rawValuesByAxis } } });
+    },
+    visible: (plot, isOther) => {
+      show((row) => row < rows / 2 === isOther);
+      plot.update({ buffers: { ...own } });
+    },
+  };
+  const takePictures = async (change: typeof changes[string], steps: readonly boolean[]) => {
+    const plot = await createParallelPlot(host, { buffers: own, renderMode: 'density', renderer });
     try {
-      const list = new Uint32Array(rows / 10);
       const pictures: string[] = [];
-      for (const start of starts) {
-        list.forEach((_, index) => { list[index] = index * 5 + start; });
-        plot.commands[command](list);
+      for (const isOther of steps) {
+        change(plot, isOther);
         await new Promise((resolve) => setTimeout(resolve, 300));
         plot.commands.render();
         pictures.push(host.querySelector('canvas')!.toDataURL());
@@ -358,12 +378,58 @@ export async function compareRefilledRows({ renderer, rows }: { renderer: 'webgl
     }
   };
   const results: Record<string, { changes: boolean; isRight: boolean }> = {};
-  for (const command of ['setPreselectedSourceIndices', 'setSelectedSourceIndices'] as const) {
-    const [first, second] = await takePictures(command, [0, rows / 2]);
-    const [fresh] = await takePictures(command, [rows / 2]);
-    results[command] = { changes: first !== second, isRight: second === fresh };
+  for (const [name, change] of Object.entries(changes)) {
+    show(() => true);
+    const [first, second] = await takePictures(change, [false, true]);
+    const [fresh] = await takePictures(change, [true]);
+    results[name] = { changes: first !== second, isRight: second === fresh };
   }
   return results;
+}
+
+/** Takes the first graphics card away `delay` milliseconds after a chart got it. Nothing may go on there, and the picture comes from the next one. */
+export async function loseDevice({ delay, rows }: { delay: number; rows: number }) {
+  const { requestDevice } = GPUAdapter.prototype;
+  const devices: { isDestroyed: boolean; late: number }[] = [];
+  GPUAdapter.prototype.requestDevice = async function (...args) {
+    const device = await requestDevice.apply(this, args);
+    const known = { isDestroyed: false, late: 0 };
+    const isFirst = devices.push(known) === 1;
+    const info = { message: 'test', reason: 'unknown' };
+    Object.defineProperty(device, 'lost', {
+      value: !isFirst ? new Promise(() => {}) : delay === 0 ? Promise.resolve(info) : new Promise((resolve) => { setTimeout(resolve, delay, info); }),
+    });
+    const { createBuffer, destroy } = device;
+    device.createBuffer = (options) => {
+      if (known.isDestroyed) known.late++;
+      return createBuffer.call(device, options);
+    };
+    device.destroy = () => {
+      known.isDestroyed = true;
+      return destroy.call(device);
+    };
+    return device;
+  };
+  const column = (step: number) => Float32Array.from({ length: rows }, (_, row) => row * step % 101);
+  const buffers = createParallelPlotBuffers({
+    axisOrder: ['a', 'b'], ids: { length: rows } as unknown as string[], valuesByAxis: { a: column(37), b: column(53) },
+  });
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const takePicture = async () => {
+    const plot = await createParallelPlot(host, { buffers, renderMode: 'density', renderer: 'webgpu' });
+    await new Promise((resolve) => setTimeout(resolve, 400 + delay));
+    plot.commands.render();
+    const picture = host.querySelector('canvas')!.toDataURL();
+    plot.dispose();
+    return picture;
+  };
+  try {
+    const picture = await takePicture();
+    const used = devices.length;
+    return { devices: devices.slice(0, used), isSame: await takePicture() === picture, used };
+  } finally {
+    GPUAdapter.prototype.requestDevice = requestDevice;
+  }
 }
 
 /** Share of pixels that differ between a plot whose rows arrive in thousands of small pages and one that packs them itself. */
@@ -632,6 +698,13 @@ export async function compareDraggedBrushes(
     plot.commands.commitBrushIntervals(first);
     await wait();
     const committed = read(plot);
+    // A preview without a brush shows what committing it would, and only until it is cancelled.
+    plot.commands.previewBrushIntervals({});
+    await wait();
+    const none = read(plot);
+    plot.commands.cancelBrushPreview();
+    await wait();
+    const kept = read(plot);
     plot.commands.previewBrushIntervals(last);
     await wait();
     const other = read(plot);
@@ -641,7 +714,7 @@ export async function compareDraggedBrushes(
     return {
       events,
       cancelled: farPixels(cancelled, without), changed: farPixels(dragged, without), committed: farPixels(read(plot), expected),
-      dragged: farPixels(dragged, committed), other: farPixels(other, expected),
+      dragged: farPixels(dragged, committed), kept: farPixels(kept, committed), none: farPixels(none, without), other: farPixels(other, expected),
       selected: plot.commands.getStateSnapshot().selection.selectedCount, selectedCount,
     };
   } finally {
@@ -767,7 +840,7 @@ export async function compareMovedAxes({ renderer, rows }: { renderer: 'webgl2' 
     plot.update({ brushIntervals: brushes.last, buffers: { ...buffers, axisOrder: orders.last } });
     await wait();
     shots = [before, moved, back, await read(plot)];
-    layouts.push(soon!);
+    layouts.unshift(soon!);
   } finally {
     plot.dispose();
   }
@@ -782,7 +855,7 @@ export async function compareMovedAxes({ renderer, rows }: { renderer: 'webgl2' 
     return {
       back: facts(back), before: facts(before), changed: compare(before.pixels, moved.pixels), direct: facts(expected), events,
       far: compare(moved.pixels, expected.pixels), farBack: compare(back.pixels, before.pixels), farBoth: compare(both.pixels, last.pixels),
-      both: facts(both), last: facts(last), moved: facts(moved), refused, soon: layouts.at(-1),
+      both: facts(both), last: facts(last), moved: facts(moved), refused, layouts,
     };
   } finally {
     direct.plot.dispose();

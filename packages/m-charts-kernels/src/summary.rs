@@ -6,37 +6,56 @@ pub const GROUP: usize = 128;
 /// Kinds of values that are told apart, one for all others, and one for missing values, which nobody reads.
 const KINDS: usize = 16;
 
+/// Groups that take turns, two in each vector. An addition waits for the one before it in its group.
+const PAIRS: usize = 4;
+
 /// Puts four numbers for each group in place of the numbers of its rows: how many of them there are, the largest one,
-/// their sum and the smallest one.
+/// their sum and the smallest one. Adds one row after the other, as a loop does, since the order can change a sum.
 pub fn summarize(numbers: &mut Numbers, rows: usize) {
-    numbers[rows..rows.next_multiple_of(GROUP)].fill(f64::NAN);
-    for group in 0..rows.div_ceil(GROUP) {
-        let first = unsafe { numbers.as_ptr().add(group * GROUP).cast::<v128>() };
-        let mut count = i64x2_splat(0);
-        // Each step waits for the last one of its turn, so there are four of them.
-        let mut max = [f64x2_splat(f64::NEG_INFINITY); 4];
-        let mut min = [f64x2_splat(f64::INFINITY); 4];
-        let mut sum = [f64x2_splat(0.0); 4];
-        for four in 0..GROUP / 8 {
-            for turn in 0..4 {
-                let value = unsafe { v128_load(first.add(four * 4 + turn)) };
-                let is_there = f64x2_eq(value, value);
-                count = i64x2_sub(count, is_there);
-                sum[turn] = f64x2_add(sum[turn], v128_and(value, is_there));
-                // The number that is there already stays when the other one is none.
-                max[turn] = f64x2_pmax(max[turn], value);
-                min[turn] = f64x2_pmin(min[turn], value);
+    const ROWS: usize = PAIRS * 2 * GROUP;
+    numbers[rows..rows.next_multiple_of(ROWS)].fill(f64::NAN);
+    for (part, start) in (0..rows).step_by(ROWS).enumerate() {
+        let mut count = [i64x2_splat(0); PAIRS];
+        let mut max = [f64x2_splat(f64::NEG_INFINITY); PAIRS];
+        let mut min = [f64x2_splat(f64::INFINITY); PAIRS];
+        let mut sum = [f64x2_splat(0.0); PAIRS];
+        let values = &numbers[start..][..ROWS];
+        for row in (0..GROUP).step_by(2) {
+            for pair in 0..PAIRS {
+                let two = |group: usize| unsafe {
+                    v128_load(values.as_ptr().add(group * GROUP + row).cast())
+                };
+                let (first, second) = (two(pair * 2), two(pair * 2 + 1));
+                let both = [
+                    i64x2_shuffle::<0, 2>(first, second),
+                    i64x2_shuffle::<1, 3>(first, second),
+                ];
+                for value in both {
+                    let is_there = f64x2_eq(value, value);
+                    count[pair] = i64x2_sub(count[pair], is_there);
+                    sum[pair] = f64x2_add(sum[pair], v128_and(value, is_there));
+                    // The number that is there already stays when the other one is none.
+                    max[pair] = f64x2_pmax(max[pair], value);
+                    min[pair] = f64x2_pmin(min[pair], value);
+                }
             }
         }
-        let max = f64x2_pmax(f64x2_pmax(max[0], max[1]), f64x2_pmax(max[2], max[3]));
-        let min = f64x2_pmin(f64x2_pmin(min[0], min[1]), f64x2_pmin(min[2], min[3]));
-        let sum = f64x2_add(f64x2_add(sum[0], sum[1]), f64x2_add(sum[2], sum[3]));
-        numbers[group * 4..][..4].copy_from_slice(&[
-            (i64x2_extract_lane::<0>(count) + i64x2_extract_lane::<1>(count)) as f64,
-            f64x2_extract_lane::<0>(max).max(f64x2_extract_lane::<1>(max)),
-            f64x2_extract_lane::<0>(sum) + f64x2_extract_lane::<1>(sum),
-            f64x2_extract_lane::<0>(min).min(f64x2_extract_lane::<1>(min)),
-        ]);
+        for pair in 0..PAIRS {
+            let count =
+                f64x2_convert_low_u32x4(i32x4_shuffle::<0, 2, 0, 2>(count[pair], count[pair]));
+            let out = unsafe {
+                numbers
+                    .as_mut_ptr()
+                    .add((part * PAIRS + pair) * 8)
+                    .cast::<v128>()
+            };
+            unsafe {
+                v128_store(out, i64x2_shuffle::<0, 2>(count, max[pair]));
+                v128_store(out.add(1), i64x2_shuffle::<0, 2>(sum[pair], min[pair]));
+                v128_store(out.add(2), i64x2_shuffle::<1, 3>(count, max[pair]));
+                v128_store(out.add(3), i64x2_shuffle::<1, 3>(sum[pair], min[pair]));
+            }
+        }
     }
 }
 

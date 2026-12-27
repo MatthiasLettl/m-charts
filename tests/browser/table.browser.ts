@@ -380,6 +380,78 @@ export async function streamOtherEncoding() {
   return { error, isWider: readWidth() > before, rows: plot.commands.getLayout().rowCount };
 }
 
+/** The first rows after a later batch has other labels for some codes, or the first one for a code that is there already. */
+export async function streamLabels(before: readonly string[], after: readonly string[]) {
+  const createBatch = (count: number, labels: readonly string[]) => ({
+    columns: {
+      axisByColumn: {
+        zone: {
+          categories: labels.map((label, encoded) => ({ encoded, label, value: `z${encoded}` })), columnKey: 'zone', domain: { max: 1, min: 0 }, kind: 'categorical' as const,
+          parameterName: 'zone', title: 'Zone',
+        },
+      },
+      values: { zone: Uint8Array.from({ length: count }, (_, row) => row % 2) },
+    },
+  });
+  const batches = {
+    async *[Symbol.asyncIterator]() {
+      yield createBatch(900, before);
+      await settle(300);
+      yield createBatch(2, after);
+    },
+  };
+  const streamed = await createTableStreamingPlot(host, { dataSource: { batches }, sort: [{ columnId: 'zone', direction: 'ascending' }] });
+  plot = streamed;
+  await streamed.streaming.done;
+  return firstRows(3);
+}
+
+/** What a copy has while the rows still show in their last order. */
+export async function copyWhileSorting() {
+  const count = 250_000;
+  const values = { text: Array.from({ length: count }, (_, row) => `t${row % 5}`), value: Uint32Array.from({ length: count }, (_, row) => count - row) };
+  plot = await createTablePlot(host, { columns: { values }, sort: [{ columnId: 'value', direction: 'ascending' }] });
+  plot.commands.selectRows({ from: 0, to: 2 });
+  plot.commands.setSort([{ columnId: 'text', direction: 'ascending' }]);
+  const { isOrdering } = plot.commands.getStateSnapshot();
+  return { isOrdering, text: plot.commands.getSelectionText() };
+}
+
+/** Marks of sorted times on a device without memory for a list of all rows, and whether fewer rows need such a list. */
+export async function markTimes() {
+  const count = 1_500_000;
+  const time = BigInt64Array.from({ length: count }, (_, row) => BigInt((row * 7919) % 1_000_003));
+  plot = await createTablePlot(host, { checkboxes: true, columns: { values: { time } }, sort: [{ columnId: 'time', direction: 'ascending' }] });
+  const { commands } = plot;
+  const box = host.querySelector<HTMLInputElement>('.table-plot-select-all input')!;
+  const { Uint32Array: List } = globalThis;
+  let lists = 0;
+  globalThis.Uint32Array = new Proxy(List, {
+    construct(target, args: readonly unknown[]) {
+      if (args.length === 1 && args[0] === count) {
+        lists += 1;
+        throw new RangeError('Array buffer allocation failed');
+      }
+      return Reflect.construct(target, args);
+    },
+  });
+  try {
+    commands.selectRows({ from: 0, to: 3 });
+    await settle(30);
+    const early = box.indeterminate;
+    await settle(1200);
+    const few = readMarks();
+    commands.selectRows({ from: count / 2, to: count * 0.75 });
+    await settle(1200);
+    const half = { box: box.indeterminate, marks: readMarks() };
+    const listsBefore = lists;
+    plot.update({ columns: { values: { time: BigInt64Array.of(3n, 1n, 2n) } } });
+    return { early, few, half, rows: await firstRows(3), shrinkLists: lists - listsBefore, triedList: listsBefore > 0 };
+  } finally {
+    globalThis.Uint32Array = List;
+  }
+}
+
 /** Whether the overview of a stream ends up as that of the same rows at once. */
 export async function streamOverview(sort: TablePlotOptions['sort'] = []) {
   const count = 300_000;

@@ -14,8 +14,10 @@ export const FORMULA_PROBLEMS = {
   call: '{$name} needs {$count} values.',
   column: '{$name} needs a column of the data.',
   end: 'The formula is not finished.',
+  long: 'The formula is too long.',
   name: 'There is no column or function called {$name}.',
   number: 'This has to be a number, not a condition.',
+  result: 'A calculation without columns has no result, such as {$name}.',
   sign: 'Something is missing before {$name}.',
   taken: 'A column cannot be called {$name}.',
   test: 'This has to be a condition, such as {$name}.',
@@ -45,11 +47,34 @@ const WORDS = ['and', 'not', 'or', ...FORMULA_FUNCTIONS];
 export const canBeName = (text: string, { constants }: Pick<FormulaScope, 'constants'>) =>
   /^[a-z_]\w*$/iu.test(text) && !WORDS.includes(text.toLowerCase()) && !constants.has(text.toLowerCase());
 
-const literal = (value: ClientDataScalar): ClientDataExpression => ({ op: 'literal', value });
+/** Steps of a formula. Some functions use their input twice, so a few letters can stand for millions. */
+const MAX_STEPS = 500;
+function countSteps(part: unknown, known = new Map<object, number>()): number {
+  if (typeof part !== 'object' || part === null) return 0;
+  let steps = known.get(part);
+  if (steps === undefined) {
+    steps = Object.values(part).reduce<number>((sum, value) => sum + countSteps(value, known), 'op' in part ? 1 : 0);
+    known.set(part, steps);
+  }
+  return steps;
+}
+
+function literal(value: ClientDataScalar): ClientDataExpression {
+  if (typeof value === 'number' && !Number.isFinite(value)) throw new FormulaError('result', '1 / 0');
+  return { op: 'literal', value };
+}
 const readLiteral = (expression: ClientDataExpression) => (expression.op === 'literal' && typeof expression.value === 'number' ? expression.value : null);
 
 const NEUTRAL: Partial<Record<BinaryOp, number>> = { add: 0, divide: 1, multiply: 1, power: 1, subtract: 0 };
-/** Works constants out at once, so that sliders cost no time per row. Charts are only quick with formulas of up to 64 steps. */
+/** Factors that never round, like the ones divided by them. */
+function isPowerOfTwo(value: number): boolean {
+  const size = Math.abs(value);
+  return size > 0 && size < Infinity && 2 ** Math.round(Math.log2(size)) === size;
+}
+/**
+ * Works constants out at once, so that sliders cost no time per row. Charts are only quick with formulas of up to 64 steps.
+ * Every result stays the same to its last digit, as people compare them: 49 / 49 is 1, but 49 times 1 / 49 is not.
+ */
 export function binary(op: BinaryOp, left: ClientDataExpression, right: ClientDataExpression): ClientDataExpression {
   const [a, b] = [readLiteral(left), readLiteral(right)];
   if (a !== null && b !== null) {
@@ -57,9 +82,11 @@ export function binary(op: BinaryOp, left: ClientDataExpression, right: ClientDa
   }
   if (b === null) return a !== null && (op === 'add' || op === 'multiply') ? binary(op, right, left) : { left, op, right };
   if (b === NEUTRAL[op]) return left;
-  if (op === 'divide' && b !== 0) return binary('multiply', left, literal(1 / b));
-  // Two factors in a row are one, and so are two summands.
-  if ((op === 'add' || op === 'multiply') && left.op === op && readLiteral(left.right) !== null) return binary(op, left.left, binary(op, left.right, right));
+  if (op === 'divide' && isPowerOfTwo(b) && isPowerOfTwo(1 / b)) return binary('multiply', left, literal(1 / b));
+  if (op === 'multiply' && left.op === op) {
+    const factor = readLiteral(left.right);
+    if (factor !== null && (isPowerOfTwo(factor) || isPowerOfTwo(b)) && factor * b / b === factor) return binary(op, left.left, literal(factor * b));
+  }
   if (op === 'subtract') return binary('add', left, literal(-b));
   return { left, op, right };
 }
@@ -102,6 +129,7 @@ function compare(left: ClientDataExpression, comparison: keyof typeof MIRRORED, 
 /** Reads `text` from left to right. What binds weakest comes first. */
 function parse(text: string, { constants, fields, ranges }: FormulaScope): Value {
   const tokens = tokenize(text);
+  if (tokens.length > MAX_STEPS) throw new FormulaError('long');
   let at = 0;
   const peek = (sign: string) => tokens[at]?.type !== 'text' && tokens[at]?.text.toLowerCase() === sign;
   const take = (...signs: string[]) => (signs.some(peek) ? tokens[at++]!.text.toLowerCase() : null);
@@ -216,6 +244,7 @@ function parse(text: string, { constants, fields, ranges }: FormulaScope): Value
 
   const value = readAny();
   if (at < tokens.length) throw new FormulaError('sign', tokens[at]!.text);
+  if (countSteps(value) > MAX_STEPS) throw new FormulaError('long');
   return value;
 }
 

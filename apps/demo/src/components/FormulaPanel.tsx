@@ -46,6 +46,7 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
   /** Null while the panel is off. */
   const [state, setState] = useState<PanelState | null>(() => (searchParams.has(FORMULAS_PARAM) ? start(remembered.get(chart) ?? preset) : null));
   const [isPlaying, setIsPlaying] = useState(false);
+  const [hasFailed, setHasFailed] = useState(false);
   const settled = useMemo(() => (state === null ? null : settleFormulas(state.formulas, state.valid, fields)), [fields, state]);
   const rules = settled?.rules ?? NO_RULES;
   const latestMove = useRef(onMove);
@@ -57,8 +58,12 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
     // The page itself may add rules when it starts, and these have to come last.
     const frame = requestAnimationFrame(() => {
       const movedBefore = getAxisColumns(view, fields);
-      void view.replaceStateAsync(replaceFormulaRules(view.exportState(), rules)).then((isApplied) => {
+      view.replaceStateAsync(replaceFormulaRules(view.exportState(), rules)).then((isApplied) => {
+        setHasFailed(false);
         if (isApplied && getAxisColumns(view, fields) !== movedBefore) latestMove.current?.();
+      }).catch((error: unknown) => {
+        console.error(error);
+        setHasFailed(true);
       });
     });
     return () => cancelAnimationFrame(frame);
@@ -129,6 +134,7 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
       <p className="m-0 text-xs text-muted-foreground tabular-nums" data-testid="formula-rows" role="status">
         {t('{$shown :number} of {$count :number} rows', { count: rows, shown: activeRowCount })}
       </p>
+      {hasFailed ? <p className="m-0 text-xs text-destructive" data-testid="formula-failed" role="alert">{t('The chart could not follow the formulas, so it stays as it was.')}</p> : null}
       <div className="grid gap-1.5">
         {SLIDERS.map((name) => (
           <label className="grid grid-cols-[1.75rem_1fr_2.25rem] items-center gap-1.5 text-xs" key={name}>

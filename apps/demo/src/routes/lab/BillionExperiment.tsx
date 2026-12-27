@@ -77,6 +77,8 @@ export function BillionExperiment() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const outlineRef = useRef<SVGPathElement>(null);
   const flightRef = useRef<AbortController | null>(null);
+  /** The newest shape. One is counted at a time. */
+  const shapeRef = useRef<Omit<Selection, 'found'> | null>(null);
   const themeRef = useRef(themeMode);
   useEffect(() => { themeRef.current = themeMode; });
 
@@ -197,45 +199,44 @@ export function BillionExperiment() {
       'touch-drag': tool === 'lasso' ? 'select' : 'pan', 'touch-tap': false,
     });
   }, [sky, tool]);
+  const clearSelection = useCallback(() => {
+    shapeRef.current = null;
+    setSelection(null);
+  }, []);
   useEffect(() => {
     if (run === null) return;
     const { sky: { plot }, stars } = run;
-    /** The newest shape that waits for its number. One is counted at a time. */
-    let next: { readonly corners: readonly Corner[]; readonly isDone: boolean } | null = null;
     let isCounting = false;
-    let isActive = true;
     const countNext = async () => {
       if (isCounting) return;
       isCounting = true;
-      while (next !== null && isActive) {
-        const { corners, isDone } = next;
-        next = null;
-        const found = await stars.select(corners);
-        if (isActive && (isDone || next === null)) setSelection({ corners, found, isDone });
+      let last: typeof shapeRef.current = null;
+      while (shapeRef.current !== null && shapeRef.current !== last) {
+        const shape = last = shapeRef.current;
+        const found = await stars.select(shape.corners);
+        // Someone cleared it or drew on in the meantime.
+        if (shapeRef.current === shape) setSelection({ ...shape, found });
       }
       isCounting = false;
     };
     const follow = (isDone: boolean) => ({ defaultAction, range }: { readonly defaultAction: string; readonly range?: { readonly points?: readonly Corner[] } }) => {
       if (defaultAction !== 'select' || range?.points === undefined) return;
-      next = { corners: range.points, isDone };
+      shapeRef.current = { corners: range.points, isDone };
       void countNext();
     };
     const stops = [
       plot.on('viewportchange', ({ phase, reason }) => { if (reason !== 'programmatic' && phase === 'preview') stopFlight(); }),
       plot.on('brushstart', () => {
         stopFlight();
-        setSelection(null);
+        clearSelection();
       }),
-      plot.on('brushpreview', follow(false)), plot.on('brushcommit', follow(true)), plot.on('brushcancel', () => {
-        next = null;
-        setSelection(null);
-      }),
+      plot.on('brushpreview', follow(false)), plot.on('brushcommit', follow(true)), plot.on('brushcancel', clearSelection),
     ];
     return () => {
-      isActive = false;
+      shapeRef.current = null;
       for (const stop of stops) stop();
     };
-  }, [run, stopFlight]);
+  }, [clearSelection, run, stopFlight]);
   // The outline of the selection stays on its stars.
   const outline = selection?.isDone === true ? selection.corners : null;
   useEffect(() => {
@@ -309,7 +310,7 @@ export function BillionExperiment() {
       ) : selection !== null ? (
         <p className={PILL} data-testid="lab-selected" role={selection.isDone ? 'status' : undefined}>
           {t('{$count :number} stars selected in {$time :number} ms', { count: selection.found.stars, time: Math.max(1, Math.round(selection.found.milliseconds)) })}
-          <Button aria-label={t('Clear selection')} className="size-7 rounded-full" onClick={() => setSelection(null)} size="icon" variant="ghost"><X aria-hidden="true" /></Button>
+          <Button aria-label={t('Clear selection')} className="size-7 rounded-full" onClick={clearSelection} size="icon" variant="ghost"><X aria-hidden="true" /></Button>
         </p>
       ) : isLess ? (
         <p className={`${PILL} py-2 pr-4`} data-testid="lab-less" role="status">{t('There is not enough memory for more than {$count :number} stars.', { count: starCount })}</p>

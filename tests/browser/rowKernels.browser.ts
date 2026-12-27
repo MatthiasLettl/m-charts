@@ -5,7 +5,7 @@ import { createColumnSource } from '../../packages/m-charts/src/m-table/core/col
 import { countSelectedRows, createSelectionMarks, searchSelectionMarks } from '../../packages/m-charts/src/m-table/core/levels.ts';
 import { filterOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
 import { createSearchedOrder } from '../../packages/m-charts/src/m-table/core/search.ts';
-import { getOrderedNumbers, sortRows } from '../../packages/m-charts/src/m-table/core/sort.ts';
+import { getOrderedNumbers, sortRows, sortSomeRows } from '../../packages/m-charts/src/m-table/core/sort.ts';
 import { countSeries, findLineRows, type LineRows } from '../../packages/m-charts/src/m-line/core/lineRows.ts';
 import type { TableColumnKind } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/aggregation.ts';
@@ -248,7 +248,14 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   ];
   // The page can need the other threads in between, and can stop a count that nobody needs any more.
   let isCounting = true;
-  const quiet = group(shared, 'x codes').groupLater(0, rowCount).finally(() => { isCounting = false; });
+  const { signal } = new AbortController();
+  // A signal that lives as long as a chart does not keep the memory of a job.
+  let listeners = 0;
+  const [add, remove] = [signal.addEventListener.bind(signal), signal.removeEventListener.bind(signal)];
+  Object.assign(signal, {
+    addEventListener: (...args: Parameters<typeof add>) => { listeners += 1; add(...args); }, removeEventListener: (...args: Parameters<typeof remove>) => { listeners -= 1; remove(...args); },
+  });
+  const quiet = group(shared, 'x codes').groupLater(0, rowCount, undefined, signal).finally(() => { isCounting = false; });
   const markAll = (columns: typeof plain) => {
     const rows = new Uint32Array(Math.ceil(rowCount / 32));
     createRowRunner(kernels.combined!(columns))!.run(0, rowCount, rows);
@@ -261,6 +268,7 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     await new Promise((resolve) => { setTimeout(resolve); });
   }
   followed.push(readLists((await quiet)!));
+  isMarkedAlike &&= listeners === 0;
   const stop = new AbortController();
   const stopped = group(shared, 'x codes').groupLater(0, rowCount, undefined, stop.signal);
   setTimeout(() => { stop.abort(); }, 2);
@@ -488,7 +496,9 @@ export async function compareTableSorts(rowCount: number) {
     const source = (values: ArrayLike<bigint | number>, kind: TableColumnKind, axis?: Parameters<typeof createColumnSource>[2]) => createColumnSource(values, rowCount, axis, kind);
     return {
       codes: source(codes, 'categorical', zone), flags: source(flags, 'boolean'), longCodes: source(longCodes, 'categorical'),
-      numbers: source(numbers, 'numeric'), times: source(times, 'datetime-ns'), unsigned: source(unsigned, 'numeric'),
+      numbers: source(numbers, 'numeric'),
+      rounded: source(numbers, 'numeric', { columnKey: 'rounded', domain: { max: 1, min: 0 }, encodedOffset: -1.7e18, encodedScale: -1, kind: 'numeric', parameterName: 'rounded', title: 'Rounded' }),
+      times: source(times, 'datetime-ns'), unsigned: source(unsigned, 'numeric'),
     };
   };
   const [plain, shared] = [create(ArrayBuffer), create(SharedArrayBuffer as unknown as typeof ArrayBuffer)];
@@ -510,11 +520,34 @@ export async function compareTableSorts(rowCount: number) {
       return read(0, count);
     }) as [Uint32Array, Uint32Array];
     const isSame = (left: Uint32Array, right: Uint32Array) => left.length === right.length && left.every((row, index) => row === right[index]);
+    // Both ways can share a mistake.
+    const { kind, read } = plain[names[0]!];
+    const isSorted = kind === 'categorical' || all.rows.every((row, position) => {
+      if (position === 0) return true;
+      const [value, before] = [read(row), read(all.rows[position - 1]!)];
+      return value === before ? names.length > 1 || row > all.rows[position - 1]! : value == null || (before != null && value > before !== isDescending);
+    });
     result[`${names.join()}${isDescending ? ' descending' : ''}`] = {
-      isSame: all.rows.buffer instanceof SharedArrayBuffer && isSame(one.rows, all.rows) && isSame(oneKept, allKept), oneThreadMs: one.ms, threadsMs: all.ms,
+      isSame: all.rows.buffer instanceof SharedArrayBuffer && isSorted && isSame(one.rows, all.rows) && isSame(oneKept, allKept), oneThreadMs: one.ms, threadsMs: all.ms,
     };
   }
   return result;
+}
+
+/** How many rows are at a wrong place when a column in the middle of a sort changes nothing. */
+export async function countLostRows(rowCount: number) {
+  const create = (read: (row: number) => number) => {
+    const values = new Int32Array(new SharedArrayBuffer(rowCount * 4));
+    for (let row = 0; row < rowCount; row += 1) values[row] = read(row);
+    return { isDescending: false, source: createColumnSource(values, rowCount) };
+  };
+  const keys = [create((row) => row), create(() => 0), create((row) => rowCount - row)];
+  createRowRunner({ max: 9, min: 1, op: 'range', values: keys[0]!.source.values as Int32Array })!.run(0, rowCount);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const rows = new Uint32Array(new SharedArrayBuffer(rowCount * 4));
+  for (let row = 0; row < rowCount; row += 1) rows[row] = row;
+  const sorted = runNow(sortSomeRows(keys, rows, rowCount))!;
+  return sorted.reduce((count, row, position) => count + Number(row !== position), 0);
 }
 
 /** Calculates differences between sorted and grouped rows on all cores and on one. */
@@ -663,8 +696,8 @@ export async function compareLinkSteps(rowCount: number) {
     for (let row = 0; row < rowCount; row += 1) shared[row] = special[row] ?? (row % 3 === 0 ? Math.imul(row, 0x9e3779b1) >>> 25 : (Math.imul(row, 0x9e3779b1) >>> 0) / 2 ** 25 - 10);
     const plain = shared.slice();
     const compare = async (name: string, create: (values: typeof plain) => Generator<unknown, Int16Array | Int32Array, void>) => {
-      // The threads start with the first job.
-      await prepareRowKernels([shared]);
+      // The threads start with the first job, which takes longer on a busy computer.
+      await prepareRowKernels([shared], Infinity);
       const [found, expected] = [shared, plain].map((values) => {
         const work = create(values);
         for (let step; ;) if ((step = work.next()).done) return step.value;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 
-import { appendClientViewRows, createClientDataView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
+import { appendClientViewRows, createClientDataView, createStreamedClientView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
 import { projectClientField, type ClientProjection } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
 import { evaluateClientDataView } from '../../packages/m-charts/src/client-data-view/core/evaluator.ts';
 import { isRowMarked } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
@@ -248,6 +248,7 @@ for (const [name, state] of Object.entries(states)) {
   view.addStyle({ channels: { color: { op: 'constant', value: '#010203' } }, id: 'last', when: { field: 'flag', op: 'eq', value: true } });
   assertComplete(append(view, 91_000), 91_000, { filters, styles: view.getStyles(), transformations }, 'rows after a new style');
   assert.throws(() => view.updateFields({}), /come with its batches/u);
+  assert.throws(() => createStreamedClientView({ dataset: read(30_000) }).updateFields({}), /come with its batches/u, 'before its second batch');
 
   // The rows of each filter are kept while others change, and get longer with the stream.
   const dragged = createClientDataView({ dataset: read(30_000), state: { ...states.formulas, filters: [...states.formulas!.filters, ...states.filters!.filters] } });

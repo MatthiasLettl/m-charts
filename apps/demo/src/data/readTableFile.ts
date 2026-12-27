@@ -2,7 +2,7 @@ import type { FileMetaData } from 'hyparquet';
 
 import { CsvBytes } from './csvBytes.ts';
 import { roundDomain, type TableColumn } from './explorerTable.ts';
-import { ColumnMerge, writeColumns } from './mergeColumns.ts';
+import { ColumnMerge, createValues, writeColumns } from './mergeColumns.ts';
 import { decideTexts, isName, MAX_SAMPLE_ROWS, SAMPLE_SIZE, type ColumnContent } from './readings.ts';
 import { createPartReader, type ColumnReport, type CsvReport, type ParquetFile, type PartReader } from './tableParts.ts';
 import { createBlobSource, createStreamSource, streamSource, transcode, type ByteSource, type TableInput } from './tableSource.ts';
@@ -27,6 +27,8 @@ export interface ReadNotes {
   readonly shortRows: number;
   /** Lines before the table, such as a title. */
   readonly skippedLines: number;
+  /** Labels of columns without a name in the file. */
+  readonly unnamed: readonly string[];
   /** Whether the header has no name for the first column, so that its names count from the second one. */
   readonly unnamedFirst: boolean;
   /** Values that do not fit their column, such as "tbd" among numbers, or that no plot can draw. */
@@ -63,8 +65,6 @@ export class TableFileError extends Error {
   }
 }
 
-/** A longer quoted cell is more likely a stray quote. */
-const MAX_QUOTED_LENGTH = 1_000_000;
 const MAX_COLUMNS = 100;
 
 export interface ReadOptions {
@@ -81,8 +81,8 @@ export interface ReadOptions {
   };
 }
 
-type FileNotes = Pick<ReadNotes, 'longRows' | 'shortRows' | 'skippedLines' | 'unnamedFirst'>;
-const NO_NOTES: FileNotes = { longRows: 0, shortRows: 0, skippedLines: 0, unnamedFirst: false };
+type FileNotes = Pick<ReadNotes, 'longRows' | 'shortRows' | 'skippedLines' | 'unnamed' | 'unnamedFirst'>;
+const NO_NOTES: FileNotes = { longRows: 0, shortRows: 0, skippedLines: 0, unnamed: [], unnamedFirst: false };
 
 /** What the readers found so far, and how the caller gets it. */
 class TableBuilder {
@@ -146,7 +146,7 @@ class TableBuilder {
       else ambiguousNumbers.push({ label: merge.label, text: merge.example!, value: merge.getExampleValue(isOther) });
     });
     // Lets the visitor see the order of the rows, and gives a file with one column a second axis.
-    const rows = rowCount <= 2 ** 24 ? new Float32Array(rowCount) : new Float64Array(rowCount);
+    const rows = createValues(rowCount <= 2 ** 24 ? 'single' : 'double', rowCount, isShared);
     for (let row = 0; row < rowCount; row += 1) rows[row] = row + 1;
     const extent = { max: rowCount, min: 1 };
     columns.push({ domain: roundDomain(extent), extent, integer: true, key: 'row', kind: 'number', label: 'Row number', missing: 0, values: rows });
@@ -229,7 +229,7 @@ export function findLayout(text: string, isWhole: boolean): CsvLayout {
   return { ...layout, header: null, skippedLines: first, start: above + first, width };
 }
 
-/** Splits CSV text that arrives in pieces into rows, with quoted cells as in RFC 4180. */
+/** Splits CSV text that arrives in pieces into rows, with quoted cells as in RFC 4180. `csv-wasm` reads the whole file. */
 export class CsvRows {
   private rest = '';
 
@@ -260,9 +260,7 @@ export class CsvRows {
           let close = text.indexOf('"', at + 1);
           while (close !== -1 && text[close + 1] === '"') close = text.indexOf('"', close + 2);
           // A quote at the very end could be the first half of an escaped one.
-          if (!isLast && (close === -1 ? text.length - at < MAX_QUOTED_LENGTH : close === text.length - 1)) {
-            return text.slice(rowStart);
-          }
+          if (!isLast && (close === -1 || close === text.length - 1)) return text.slice(rowStart);
           if (close !== -1) {
             quoted = text.slice(at + 1, close).replaceAll('""', '"');
             at = close + 1;
@@ -332,6 +330,7 @@ async function readRows(
   const { first: firstBytes, max: maxBytes, overlap } = options.partBytes ?? PART_BYTES;
   const { delimiter, header, skippedLines, start: headerRows, unnamedFirst, width } = layout;
   const labels = nameColumns(header ?? Array.from({ length: width }, () => ''));
+  const unnamed = labels.filter((_, index) => (header?.[index] ?? '').trim() === '');
   const columnCount = Math.min(labels.length, MAX_COLUMNS);
   const maxRows = Math.min(limits.rows, Math.floor(limits.values / columnCount));
   const format = { delimiter, encoding, width };
@@ -352,7 +351,7 @@ async function readRows(
   for (const reader of readers) track(reader.openCsv(format, columnCount).then(() => { idle.push(reader); }));
   const again: RunningPart[] = [];
   let [checked, next, start, skip, longRows, shortRows, isFull] = [0, 0, firstRow, headerRows, 0, 0, false];
-  const getNotes = () => ({ longRows, shortRows, skippedLines, unnamedFirst });
+  const getNotes = () => ({ longRows, shortRows, skippedLines, unnamed, unnamedFirst });
   const readPart = async (part: RunningPart, reader: PartReader) => {
     const { from, id, known, to } = part;
     const offset = known?.start ?? from - 1;
@@ -387,7 +386,8 @@ async function readRows(
       checked += 1;
       source.release(Math.min(start, part.to - 1));
       if (source.expectedSize !== null) onProgress(Math.min(1, start / source.expectedSize));
-      table.showRows(getNotes);
+      // The last rows show with the result.
+      if (!isFull && (source.size === null || start < source.size)) table.showRows(getNotes);
     }
     if (isFull) break;
     const isDone = source.size !== null && next >= source.size;
@@ -504,7 +504,8 @@ async function readParquet(
         column.add({ column: 0, id: doneGroups * names.length + index, reader, rowCount: end - start }, report);
       });
       table.rowCount = end;
-      table.showRows(() => NO_NOTES);
+      // The last rows show with the result.
+      if (doneGroups + 1 < groups.length) table.showRows(() => NO_NOTES);
     }
   };
   await runJobs(readers, [...names.keys()], (column, reader) => read(column, 0, groups.length, reader));
@@ -539,7 +540,9 @@ async function openUrl(url: URL): Promise<{ readonly size: number | null; readon
 
 /** The size of a file whose parts the server sends one by one, or null if it does not. */
 async function findRanges(url: URL, size: number | null): Promise<number | null> {
-  const response = await fetch(url, { headers: { range: 'bytes=0-3' } });
+  // Some servers refuse this question to other websites. The answer with the whole file is already on its way.
+  const response = await fetch(url, { headers: { range: 'bytes=0-3' } }).catch(() => null);
+  if (response === null) return null;
   await response.body?.cancel();
   return response.status !== 206 ? null : Number(/\/(\d+)$/u.exec(response.headers.get('content-range') ?? '')?.[1] ?? size ?? 0) || null;
 }
