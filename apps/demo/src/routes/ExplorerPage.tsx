@@ -8,8 +8,8 @@ import {
   isSmallDevice, loadSampleTable, loadTableAddress, loadTableFile, nameAddress, parseAddress, TableReadError, type FileTable,
 } from '../data/loadTable.ts';
 import { createSampleTable, SAMPLE_CHARTS, type SampleId } from '../data/sampleTables.ts';
-import { useDemoRenderer, type DemoRenderer } from '../state/demoRenderer.ts';
-import { getDemoSizes, getLargeSizes } from '../state/demoRows.ts';
+import { useDemoRenderer } from '../state/demoRenderer.ts';
+import { getDemoSizes, useLargeSizes } from '../state/demoRows.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { AddressButton } from './explorer/AddressButton.tsx';
@@ -22,8 +22,8 @@ import { getExplorerTexts, type ExplorerText, type ExplorerTexts } from '../intl
 
 const ROW_COUNTS = [200_000, 1_000_000, 5_000_000] as const;
 /** Every row has a place on the graphics card in each chart, so these are only for devices with enough memory. */
-const listRowCounts = (renderer: DemoRenderer): readonly number[] => [
-  ...ROW_COUNTS, ...getDemoSizes(renderer !== 'webgl2' && globalThis.crossOriginIsolated && getLargeSizes().length > 0 ? 100_000_000 : 25_000_000).filter((size) => size >= 25_000_000),
+const listRowCounts = (isStrong: boolean): readonly number[] => [
+  ...ROW_COUNTS, ...getDemoSizes(isStrong ? 100_000_000 : 25_000_000).filter((size) => size >= 25_000_000),
 ];
 
 const SAMPLE_IDS: readonly SampleId[] = ['rides', 'wind', 'flights'];
@@ -109,7 +109,8 @@ export function ExplorerPage() {
   const [renderer] = useDemoRenderer();
   const [searchParams, setSearchParams] = useSearchParams();
   const [defaultCount] = useState(() => (isSmallDevice() ? ROW_COUNTS[0] : ROW_COUNTS[1]));
-  const rowCounts = useMemo(() => listRowCounts(renderer), [renderer]);
+  const isStrong = useLargeSizes(renderer !== 'webgl2').length > 0;
+  const rowCounts = useMemo(() => listRowCounts(isStrong), [isStrong]);
   const points = Number(searchParams.get('points'));
   const rowCount = Number.isInteger(points) && points > 0 ? Math.min(points, rowCounts.at(-1)!) : defaultCount;
   const sampleId = SAMPLE_IDS.find((id) => id === searchParams.get('sample')) ?? 'rides';
@@ -222,7 +223,10 @@ export function ExplorerPage() {
       add(await loadTableAddress(url, signal, onProgress, add));
     });
     return () => {
+      // Another file may be on its way by now.
+      if (readerRef.current === reader) setReading(null);
       reader.abort();
+      setProblem(null);
       setOpened((before) => (before?.address === address ? null : before));
     };
   }, [address, attempt, read, show]);

@@ -642,6 +642,33 @@ test('a file on a server shows its first rows while the rest is on its way', asy
   }
 });
 
+test('going back during a download ends it and shows the sample again', async ({ page }) => {
+  const { close, host } = await serveHalves();
+  try {
+    await page.goto('/explorer?renderer=webgl2&points=5000');
+    await ready(page);
+    const enter = async (address: string) => {
+      await page.getByRole('button', { name: 'Open from a server' }).click();
+      await page.getByLabel('Address of a CSV or Parquet file').fill(address);
+      await page.getByRole('button', { exact: true, name: 'Open' }).click();
+    };
+    await enter(`http://${host}/my%20rides.csv`);
+    await expect(page.getByTestId('linked-count')).toHaveText([/^1\d\d,\d{3} of /u], { timeout: 25_000 });
+    await expect(page.getByRole('status')).toContainText('Reading my rides.csv…');
+    await page.goBack();
+    await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 simulated rides');
+    await expect(page.getByText('Reading my rides.csv…')).toHaveCount(0);
+
+    // Neither does a problem stay without its file.
+    await enter(`http://${host}/missing.csv`);
+    await expect(page.getByRole('alert')).toContainText('There is no file at this address.');
+    await page.goBack();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  } finally {
+    close();
+  }
+});
+
 test('later rows of a file can take a column away and bring another one', async ({ page }) => {
   // In the second half every place is another text, which no chart can show. The weight starts after the 3.9 MB that show first,
   // but within the 4.2 MB that decide what a column holds.
