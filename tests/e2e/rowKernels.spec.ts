@@ -72,7 +72,9 @@ test('a histogram starts with the counts of other threads, and later sees change
   const { results, rowCount } = await page.evaluate(
     async (fixture) => (await import(fixture)).startLongHistogram('webgl2'), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
   );
-  expect(results).toEqual([63, 255].map((max) => ({ counts: [rowCount, rowCount], maxima: [max, max] })));
+  // One column has a domain of its own, which leaves out some rows.
+  const inside = Array.from({ length: rowCount }, (_, row) => Math.imul(row, 0x9e3779b1) >>> 26).filter((value) => value <= 31).length;
+  expect(results).toEqual([63, 255].map((max) => ({ counts: [rowCount, rowCount, max === 63 ? inside : inside - 1], maxima: [max, max, 31] })));
 });
 
 test('linked charts get the same steps from all cores as from a loop', async ({ page }) => {

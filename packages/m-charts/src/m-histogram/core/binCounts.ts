@@ -54,13 +54,7 @@ export function hasRow(mask: RowMask | null, row: number): boolean {
 /** Covers the values from `min` to `max`. */
 export function* measureNumbers(values: NumberColumn, min: number, max: number, usesKernels: boolean): RowWork<ColumnExtent> {
   const all = usesKernels && values.length >= MIN_KERNEL_ROWS ? yield* measureRows(values, { op: 'all' }) : null;
-  if (all !== null) {
-    const isInside = !(all.min < min || all.max > max);
-    const inside = isInside ? all : (yield* measureRows(values, { max, min, op: 'range', values }))!;
-    return {
-      invalidCount: values.length - all.finiteCount, max: inside.max, min: inside.min, outsideCount: all.finiteCount - inside.finiteCount,
-    };
-  }
+  if (all !== null) return toExtent(values, all, isWithin(all, min, max) ? all : (yield* measureRows(values, { max, min, op: 'range', values }))!);
   let [invalidCount, high, low, outsideCount] = [0, -Infinity, Infinity, 0];
   for (let row = 0; row < values.length; row += 1) {
     const value = values[row]!;
@@ -74,11 +68,21 @@ export function* measureNumbers(values: NumberColumn, min: number, max: number, 
   return { invalidCount, max: high, min: low, outsideCount };
 }
 
-/** Measures all rows on other cores. Null when the page has to do it. */
-export async function measureNumbersLater(values: NumberColumn): Promise<ColumnExtent | null> {
-  const extent = (await createRowRunner({ arg: { op: 'all' }, op: 'measure', values })?.runLater(0, values.length))?.ranges[0];
-  return extent ? { invalidCount: values.length - extent.finiteCount, max: extent.max, min: extent.min, outsideCount: 0 } : null;
+/** The same as `measureNumbers` on other cores. Null when the page has to do it. */
+export async function measureNumbersLater(values: NumberColumn, min: number, max: number): Promise<ColumnExtent | null> {
+  const measure = async (rows: RowKernel) => (await createRowRunner({ arg: rows, op: 'measure', values })?.runLater(0, values.length))?.ranges[0] ?? null;
+  const all = await measure({ op: 'all' });
+  const inside = all === null || isWithin(all, min, max) ? all : await measure({ max, min, op: 'range', values });
+  return all && inside && toExtent(values, all, inside);
 }
+
+type MeasuredRows = KernelResult['ranges'][number];
+
+const isWithin = (all: MeasuredRows, min: number, max: number) => !(all.min < min || all.max > max);
+
+const toExtent = ({ length }: NumberColumn, all: MeasuredRows, inside: MeasuredRows): ColumnExtent => ({
+  invalidCount: length - all.finiteCount, max: inside.max, min: inside.min, outsideCount: all.finiteCount - inside.finiteCount,
+});
 
 /** The same as `measureNumbers`, from the counts of `createNumberGrid`. */
 export function measureCounts(counts: Uint32Array, { min: first }: BinGrid, min: number, max: number): ColumnExtent {
@@ -96,7 +100,7 @@ export function measureCounts(counts: Uint32Array, { min: first }: BinGrid, min:
   return { invalidCount: 0, max: high, min: low, outsideCount };
 }
 
-function* measureRows(values: NumberColumn, rows: RowKernel): RowWork<KernelResult['ranges'][number] | null> {
+function* measureRows(values: NumberColumn, rows: RowKernel): RowWork<MeasuredRows | null> {
   const runner = createRowRunner({ arg: rows, op: 'measure', values });
   if (runner === null) return null;
   const result = { finiteCount: 0, max: -Infinity, min: Infinity };

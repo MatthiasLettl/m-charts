@@ -1311,7 +1311,7 @@ that can be counted, and a **subplot** shows one of them:
 
 A parameter is `numeric`, `categorical`, `boolean` or `datetime-ns`. Categories come
 as numbers, and `categories` names them, as in the example above. If you know the range
-of a column, pass it as `domain`, which saves a scan.
+of a column, pass it as `domain`, so that the first bars do not wait for a scan.
 
 For new data, pass a new `columns` object:
 
@@ -2537,7 +2537,8 @@ column when they should filter each other.
 
 `getCount()` and `getRowMask()` without an id combine all selections. With an
 id they answer for that plot. `getSelection(id)` returns the rows of one
-selection.
+selection. If you only want to know whether there is one, `hasSelection(id)`
+does not list its rows.
 
 ### Select from your application
 
@@ -3740,8 +3741,8 @@ acceleration when available" is off.
   `Uint16Array` or `Int16Array` for small whole numbers. They take less memory, also on the graphics card
   with WebGPU, and filters and counts read them faster. A browser gives one array 2 to 4 GB at most, so a
   billion rows need columns of one or two bytes.
-- **Pass what you know.** `dataDomain` in scatter plots and lines and `domain` in histograms
-  each save a scan over all rows.
+- **Pass what you know.** `dataDomain` in scatter plots and lines and `domain` for the bars of a table
+  save a scan over all rows. With `domain`, the first bars of a histogram do not wait for one.
 - **Prepare in a worker,** so that the page stays usable while loading. See
   [Large files](https://m-charts.matthiaslettl.com/docs/guides/loading-data.md#large-files).
 
@@ -5887,7 +5888,8 @@ How to use it is described in [Linked plots](https://m-charts.matthiaslettl.com/
 | `cancelPreview` | `() => void` | Drop a running preview. Committed selections stay as they are. |
 | `dispose` | `() => void` | Disconnects all charts and clears the link. |
 | `getCount` | `(id?: string) => number` | Number of rows that match, see `getRowMask`. |
-| `getSelection` | `(id: string) => Uint32Array \| null` | The rows of one selection, or null when there is none. |
+| `getSelection` | `(id: string) => Uint32Array \| null` | The rows of one selection, or null when there is none. `hasSelection` does not list them. |
+| `hasSelection` | `(id: string) => boolean` | Whether there is a selection with this id. |
 | `getRowMask` | `(id?: string) => RowMask \| null` | The rows a plot shows because of the link, or null without a restriction. Without an id this combines all selections. |
 | `on` | `(type: 'change', listener: (event: PlotLinkChangeEvent) => void) => Unsubscribe` | Calls the listener after every change. Returns a function that stops listening. |
 | `prepare` | `(id: string, dimension?: string) => void` | Prepare instant previews before a gesture starts, for example when a view becomes visible. A gesture prepares them itself otherwise. `dimension` is a histogram subplot id or a parallel axis and defaults to all of the plot. |

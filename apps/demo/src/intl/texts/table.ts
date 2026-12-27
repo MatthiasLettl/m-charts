@@ -87,7 +87,7 @@ export const getTableTexts = createTexts({
 
   'Rides': 'Fahrten',
   'Live rides': 'Live',
-  'Compact columns: five of them, 14 bytes per ride.': 'Kompakte Spalten: fünf mit 14 Bytes pro Fahrt.',
+  'Compact columns: {$bytes :number} bytes per ride, with the pickup in whole minutes.': 'Kompakte Spalten: {$bytes :number} Bytes pro Fahrt, der Start auf ganze Minuten genau.',
   'Made-up taxi rides of one month.': 'Erfundene Taxifahrten eines Monats.',
   'The stored rides arrive first, then a few new ones at a time.': 'Zuerst kommen die gespeicherten Fahrten, danach immer ein paar neue.',
   'Visible': 'Sichtbar',

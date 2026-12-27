@@ -23,10 +23,11 @@ import { sortColumn, type SortNumbers } from '../../packages/m-charts/src/plot-e
 /** Other threads look through long columns before the chart starts, and see later changes of them. */
 export async function startLongHistogram(renderer: 'webgl2' | 'webgpu') {
   const rowCount = 2 ** 25 + 5;
-  const columns = { bytes: new Uint8Array(new SharedArrayBuffer(rowCount)), floats: new Float32Array(new SharedArrayBuffer(rowCount * 4)) };
+  const floats = new Float32Array(new SharedArrayBuffer(rowCount * 4));
+  const columns = { bytes: new Uint8Array(new SharedArrayBuffer(rowCount)), floats, limited: new Float32Array(floats.buffer) };
   for (let row = 0; row < rowCount; row += 1) columns.bytes[row] = Math.imul(row, 0x9e3779b1) >>> 26;
   columns.floats.set(columns.bytes);
-  const parameters = Object.keys(columns).map((key) => ({ key, kind: 'numeric' as const, label: key }));
+  const parameters = Object.keys(columns).map((key) => ({ key, kind: 'numeric' as const, label: key, ...(key === 'limited' && { domain: { max: 31, min: 0 } }) }));
   const host = document.createElement('div');
   host.style.cssText = 'width:900px;height:600px';
   document.body.append(host);
