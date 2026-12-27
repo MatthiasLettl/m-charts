@@ -60,7 +60,7 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
     return bits.slice(start / 32, Math.ceil(end / 32));
   });
   let steps = 1;
-  for (; !levels.prepareEnds(0, count, -Infinity); steps += 1) assert.ok(reads.length <= steps);
+  for (; !levels.prepareEnds(0, count, -Infinity); steps += 1) assert.ok(reads.length <= steps + 1);
   assert.ok(steps > 10 && reads.every(([start, end]) => end <= 450_000 || start >= 650_000), `${steps}`);
   const readCount = reads.length;
   assert.deepEqual([levels.first(0, count), levels.last(0, count), reads.length], [first, last, readCount]);

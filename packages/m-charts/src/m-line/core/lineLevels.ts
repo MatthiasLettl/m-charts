@@ -226,11 +226,17 @@ export class LineLevels {
   /** Reads what `first` and `last` need. Returns false when time is up. */
   prepareEnds(start: number, end: number, deadline: number): boolean {
     const last = Math.ceil(end / KERNEL_ROWS) - 1;
-    const hasRows = (block: number) =>
-      this.first(Math.max(start, block * KERNEL_ROWS), Math.min(end, (block + 1) * KERNEL_ROWS)) !== NO_POSITION;
+    let isOver = false;
+    const hasRows = (block: number) => {
+      // Blocks of the calls before take no time, so that every call gets further.
+      const isNew = this.outdated?.[block] === 1;
+      const position = this.first(Math.max(start, block * KERNEL_ROWS), Math.min(end, (block + 1) * KERNEL_ROWS));
+      isOver = isNew && performance.now() >= deadline;
+      return position !== NO_POSITION;
+    };
     let first = Math.floor(start / KERNEL_ROWS);
-    for (; first <= last && !hasRows(first); first += 1) if (performance.now() >= deadline) return false;
-    for (let block = last; block > first && !hasRows(block); block -= 1) if (performance.now() >= deadline) return false;
+    for (; first <= last && !hasRows(first); first += 1) if (isOver) return false;
+    for (let block = last; block > first && !hasRows(block); block -= 1) if (isOver) return false;
     return true;
   }
 
