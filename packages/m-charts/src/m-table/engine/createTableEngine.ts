@@ -1,4 +1,5 @@
-import { combineRowMasks, countRowMask, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { getRows, getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
+import { combineRowMasks, countRowMask, createRowMask, equalRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import {
@@ -901,6 +902,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     requestRender();
   }
 
+  /** A list of the same length may be the one that the table gave out before. */
+  const isSelected = (rows: Rows) => rows instanceof RowList ? rows.mask === selection.mask : rows.length === selection.count && rows === selection.sourceIndices;
+  const hasSelected = (rows: Rows) => getRowsCount(rows) === selection.count && (rows instanceof RowList && selection.mask !== null
+    ? equalRowMasks(rows.mask, selection.mask) : equalIndices(selection.sourceIndices, listRows(rows)));
+
   /** `rows` are the rows of this gesture, also the ones that a client view hides. `late` are selected ones that a stream can still add. */
   function commitSelection(
     rows: RowMask, kind: TableSelectionKind, tool: TableSelectionEvent['tool'], startedAt: number, keepsHidden = false, late: Uint32Array = EMPTY,
@@ -1300,9 +1306,12 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const nextColumns = changes.columns ?? columns;
     const hasOwnSpec = optionsState.spec !== undefined || changes.spec !== undefined;
     const nextSpec = changes.spec ?? (hasOwnSpec || changes.columns === undefined ? spec : createDefaultTableSpec(nextColumns));
-    const { hoverSourceIndex, selectedSourceIndices: nextSelection, viewport: nextViewport } = changes;
+    const { hoverSourceIndex, viewport: nextViewport } = changes;
+    // Linked rows come as a mask, and reading the property would list them.
+    const nextSelection = getRows(changes, 'selectedSourceIndices');
     const previousOptions = optionsState;
-    optionsState = { ...optionsState, ...Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined)) };
+    const names = Object.keys(changes).filter((name) => name !== 'selectedSourceIndices') as (keyof TablePlotUpdateOptions)[];
+    optionsState = { ...optionsState, ...Object.fromEntries(names.map((name) => [name, changes[name]]).filter(([, value]) => value !== undefined)) };
     if ('theme' in changes) optionsState.theme = changes.theme;
     const isNewData = nextColumns !== columns || nextSpec !== spec || optionsState.locale !== before.locale;
     // An application can fill the same arrays again. Those of a client view stay as they are.
@@ -1329,15 +1338,16 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     // Another language, unit or formula also needs other widths. Filters and sorts do not.
     const hasNewValues = isNewData && resolved.some(({ source }) => !before.resolved.some((column) => column.source === source));
     if (hasNewValues || hasNewFont || nextSpec !== before.spec || optionsState.locale !== before.locale) fitAutoWidths();
-    // A list of the same length may be the one that the table gave out before.
-    const isSameCount = nextSelection?.length === selection.count;
-    if (nextSelection !== undefined && !(isSameCount && nextSelection === selection.sourceIndices)) {
+    if (nextSelection !== undefined && !isSelected(nextSelection)) {
       const isLinked: boolean = isVisibleLinkedRows(nextSelection);
-      if (!isLinked && !(isSameCount && equalIndices(selection.sourceIndices, nextSelection))) {
+      if (!isLinked && !hasSelected(nextSelection)) {
         ownSelections.delete(instance);
         committedMask = null;
       }
-      setSelection(createListedSelection(nextSelection), toMask(nextSelection));
+      if (nextSelection instanceof RowList) {
+        const mask = resizeRowMask(nextSelection.mask, rowCount);
+        setSelection(createMaskedSelection(mask, nextSelection.count), nextSelection.count === 0 ? null : mask);
+      } else setSelection(createListedSelection(nextSelection), toMask(nextSelection));
     } else if (before.rowCount !== rowCount || before.columns.sourceIndex !== columns.sourceIndex || (isRefilled && columns.sourceIndex !== undefined)) {
       // Without numbers of their own, rows that are gone can never come back.
       const { sourceIndices } = selection;
