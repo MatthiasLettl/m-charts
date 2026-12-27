@@ -1,4 +1,5 @@
 import type { FastScatterPointColumns, FastScatterRange, FastScatterViewport } from './types.js';
+import { getXRevision } from './xOrder.js';
 
 /**
  * How a scatter plot shows more than a million visible points. `points` draws
@@ -46,16 +47,17 @@ function getSampleRows(rowCount: number): Uint32Array {
   return sampleRows;
 }
 
-const samplesByColumn = new WeakMap<ArrayLike<number>, { readonly rowCount: number; readonly values: Float64Array }>();
+/** By the revision of X, as an app can write other values into the same arrays. */
+const samplesByRevision = new WeakMap<object, WeakMap<ArrayLike<number>, Float64Array>>();
 
 /** Next to each other, as every frame reads them. */
-function getSamples(column: ArrayLike<number>, rowCount: number): Float64Array {
-  let known = samplesByColumn.get(column);
-  if (known?.rowCount !== rowCount) {
-    const values = Float64Array.from(getSampleRows(rowCount), (row) => column[row]!);
-    samplesByColumn.set(column, known = { rowCount, values });
-  }
-  return known!.values;
+function getSamples(x: FastScatterPointColumns['x'], column: ArrayLike<number>): Float64Array {
+  const revision = getXRevision(x);
+  let samples = samplesByRevision.get(revision);
+  if (samples === undefined) samplesByRevision.set(revision, samples = new WeakMap());
+  let values = samples.get(column);
+  if (values === undefined) samples.set(column, values = Float64Array.from(getSampleRows(x.length), (row) => column[row]!));
+  return values;
 }
 
 /** Estimates how many rows a plot shows. The same rows are tested every time. */
@@ -70,7 +72,7 @@ export function estimateVisibleScatterPoints(
   if (values === undefined) return 0;
   // Few rows can still get other values.
   const isSampled = rowCount > SAMPLE_ROWS;
-  const [xs, ys] = isSampled ? [getSamples(x, rowCount), getSamples(values, rowCount)] : [x, values];
+  const [xs, ys] = isSampled ? [getSamples(x, x), getSamples(x, values)] : [x, values];
   const rows = isSampled && activeMask !== undefined ? getSampleRows(rowCount) : null;
   const samples = Math.min(rowCount, SAMPLE_ROWS);
   let visible = 0;

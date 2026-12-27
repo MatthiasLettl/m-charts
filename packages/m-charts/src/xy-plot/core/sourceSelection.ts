@@ -33,7 +33,7 @@ export function findRow(source: Uint32Array, id: number): number {
   let low = 0;
   let high = index.length;
   while (low < high) {
-    const mid = (low + high) >>> 1;
+    const mid = low + Math.floor((high - low) / 2);
     if (source[index[mid]!]! < id) low = mid + 1;
     else high = mid;
   }

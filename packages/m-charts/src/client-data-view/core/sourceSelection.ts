@@ -55,7 +55,7 @@ export function* createSourceSelectionInSteps(ids: SourceIds | undefined, rowCou
       let lo = 0;
       let hi = far.length;
       while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
+        const mid = lo + Math.floor((hi - lo) / 2);
         if (far[mid]! < id) lo = mid + 1;
         else hi = mid;
       }
