@@ -205,8 +205,9 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
     const mask = selection.getRows();
     if (mask === null) return;
     limitsRef.current = [...(active.has(LIMIT) ? limitsRef.current : []), selection.get().areas];
-    setFilter(LIMIT, mask);
+    // In this order nobody marks the rows once more.
     selection.clear();
+    setFilter(LIMIT, mask);
   };
 
   const getSize = (id: string, column = '') => {
