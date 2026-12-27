@@ -116,15 +116,21 @@ export class WebglMarkCuts {
     this.timer = window.setTimeout(go, isUrgent ? 0 : LATER_MS);
   }
 
-  /** Binds the empty image for the sampled rows. */
-  begin({ columns, rows }: MarkCuts): void {
+  /** Starts with an empty image for the sampled rows. */
+  begin(cuts: MarkCuts): void {
     const { gl } = this;
-    this.image = this.ensureTarget(this.image, gl.RGBA16F, columns, rows);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.image.framebuffer);
-    gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(0, 0, columns, rows);
+    this.image = this.ensureTarget(this.image, gl.RGBA16F, cuts.columns, cuts.rows);
+    this.bindImage(cuts);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+
+  /** Binds the image for more of the sampled rows. */
+  bindImage({ columns, rows }: MarkCuts): void {
+    const { gl } = this;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.image!.framebuffer);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, 0, columns, rows);
   }
 
   /** Works the table out from the image. */

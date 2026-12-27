@@ -362,8 +362,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private images?: ScatterInteractionImages | null;
   private imageShown = false;
   private lastCompleteFrame = { at: 0, durationMs: 0 };
-  /** How long the GPU took for the last bubbles. */
-  private bubblesMs = 0;
+  /** How long the GPU took for each unit of work of the last bubbles. */
+  private bubbleUnitMs = 0;
   /** Whether no image shows the last bubbles yet. */
   private hasNewBubbles = false;
   /** The image that is in work or was drawn last. */
@@ -1156,13 +1156,26 @@ export class FastScatterWebglRenderer implements FastScatterController {
       { rowCount: this.options.columns.x.length }, margin);
   }
 
+  private get bubbleUnits(): number {
+    return this.bubblePlots.reduce((sum, plot) => sum + plot.buffers.count * this.getBubbleUnits(plot), 0);
+  }
+
   private get bubbleCount(): number {
     return this.bubbleBuffers.reduce((sum, { count }) => sum + count, 0);
   }
 
   /** How long the GPU probably needs for the bubbles. */
   private getBubblesMs(): number {
-    return Math.max(this.bubblesMs, this.isSoftware ? this.bubbleCount * SOFTWARE_BUBBLE_MS : 0);
+    return Math.max(Math.max(MIN_LEARNED_UNITS, this.bubbleUnits) * this.bubbleUnitMs, this.isSoftware ? this.bubbleCount * SOFTWARE_BUBBLE_MS : 0);
+  }
+
+  private learnBubbleSpeed(durationMs: number): void {
+    this.bubbleUnitMs = durationMs / Math.max(MIN_LEARNED_UNITS, this.bubbleUnits);
+  }
+
+  /** Work for a bubble of a single row. Larger ones grow at the same rate. */
+  private getBubbleUnits({ radii }: BubblePlot): number {
+    return getMarkUnits((2 * radii.single * this.pixelRatio) ** 2);
   }
 
   /** Infinite as long as nothing is known about more rows than a gesture may draw. */
@@ -1258,7 +1271,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
     this.partialFrame = null;
     if (this.imageStart !== null) this.learnSpeed(performance.now() - this.imageStart.at, this.imageStart.units);
-    else if (partialFrame !== null) this.bubblesMs = performance.now() - partialFrame.at;
+    else if (partialFrame !== null) this.learnBubbleSpeed(performance.now() - partialFrame.at);
     if (this.gestureActive || this.followsBrush) {
       this.hasNewImage = true;
       this.scheduleDraw();
@@ -1541,7 +1554,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       canGrow: aggregateMode === null && densityFullCounts === null && this.selectedPointCount === 0, rowCount: pointCount,
     });
     if (aggregateMode === 'bubble' && partialFrame === null) {
-      this.startFrameProbe((durationMs) => { this.bubblesMs = durationMs; });
+      this.startFrameProbe((durationMs) => this.learnBubbleSpeed(durationMs));
     } else if (aggregateMode === null && partialFrame === null && (this.gestureActive || this.followsBrush || this.exceedsFrameBudget)) {
       const units = this.getUnitsToDraw(renderPlan);
       this.startFrameProbe((durationMs) => this.learnSpeed(durationMs, units));
@@ -1785,10 +1798,15 @@ export class FastScatterWebglRenderer implements FastScatterController {
           this.markCuts!.begin(cuts);
           const step = getSortedStep(totalRows) * cuts.sampleStep;
           const first = start - start % step;
-          const count = Math.ceil((end - first) / step);
-          this.points.draw({ ...plot, count, cuts: { ...cuts, isImage: true }, rect: ownRect, start: first, step }, scene.look);
-          this.markCuts!.finish(cuts);
-          yield { kind: 'marks', units: count * SAMPLED_ROW_UNITS };
+          const sampledRows = Math.ceil((end - first) / step);
+          for (let row = 0; row < sampledRows;) {
+            const count = Math.min(sampledRows - row, Math.max(MIN_PART_ROWS, Math.floor(getUnits('marks') / SAMPLED_ROW_UNITS)));
+            this.markCuts!.bindImage(cuts);
+            this.points.draw({ ...plot, count, cuts: { ...cuts, isImage: true }, rect: ownRect, start: first + row * step, step }, scene.look);
+            row += count;
+            if (row === sampledRows) this.markCuts!.finish(cuts);
+            yield { kind: 'marks', units: count * SAMPLED_ROW_UNITS };
+          }
         }
         const phases = iterateCoveragePhases(start, end, {
           firstMarks,
@@ -2060,11 +2078,12 @@ export class FastScatterWebglRenderer implements FastScatterController {
       gl.clear(gl.COLOR_BUFFER_BIT);
       const plot = this.bubblePlots.find(({ plotId, yKey }) => plotId === item.plotId && yKey === item.yKey);
       if (plot === undefined || item.plotId === skipPlotId) continue;
+      const unitsPerBubble = this.getBubbleUnits(plot);
       for (let first = 0; first < plot.buffers.count;) {
-        const count = Math.min(getUnits(), plot.buffers.count - first);
+        const count = Math.min(Math.max(MIN_PART_ROWS, Math.floor(getUnits() / unitsPerBubble)), plot.buffers.count - first);
         this.drawBubbles(item, target, plot, first, count);
         first += count;
-        yield { kind: 'bubbles', units: count };
+        yield { kind: 'bubbles', units: count * unitsPerBubble };
       }
     }
   }

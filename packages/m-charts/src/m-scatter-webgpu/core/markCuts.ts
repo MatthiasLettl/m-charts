@@ -96,10 +96,12 @@ export class WebgpuMarkCuts {
     return targets === null ? 0 : targets.image.width * targets.image.height * 8 + targets.table.width * targets.table.height * 4 + targets.parts.size;
   }
 
-  /** Returns what adds the commands for the image and the table, and what draws the rows of each phase. */
+  /** Returns what adds the commands for rows of the image and for the table, and what draws the rows of each phase. */
   prepare(points: GPUBindGroup, cuts: MarkCuts, start: number, end: number, sortedStep: number, phases: readonly CoverageWordPhase[]): {
     readonly draw: (pass: GPURenderPassEncoder, index: number) => void;
+    readonly encodeSample: (encoder: GPUCommandEncoder, first: number, count: number) => void;
     readonly encodeTable: (encoder: GPUCommandEncoder) => void;
+    readonly sampledRows: number;
   } {
     const { device } = this;
     const { band, cutLayout, image, table, tableLayout } = pipelines.get(device)!;
@@ -132,16 +134,19 @@ export class WebgpuMarkCuts {
         // See `bandVertex`.
         pass.draw(bands * 6 - 2, phases[index]!.count);
       },
-      encodeTable: (encoder) => {
+      encodeSample: (encoder, firstSample, count) => {
         const imagePass = encoder.beginRenderPass({
-          colorAttachments: [{ clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store', view: imageView }], label: 'm-scatter-webgpu/cut-image',
+          colorAttachments: [{ clearValue: [0, 0, 0, 0], loadOp: firstSample === 0 ? 'clear' : 'load', storeOp: 'store', view: imageView }],
+          label: 'm-scatter-webgpu/cut-image',
         });
         imagePass.setViewport(0, 0, columns, rows, 0, 1);
         imagePass.setPipeline(image);
         imagePass.setBindGroup(0, points);
         imagePass.setBindGroup(1, partGroup, [0]);
-        imagePass.draw(4, Math.ceil((end - first) / step));
+        imagePass.draw(4, count, 0, firstSample);
         imagePass.end();
+      },
+      encodeTable: (encoder) => {
         const tablePass = encoder.beginComputePass({ label: 'm-scatter-webgpu/cut-table' });
         tablePass.setPipeline(table);
         // The table does not read them, but the groups after them do not move.
@@ -151,6 +156,7 @@ export class WebgpuMarkCuts {
         tablePass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
         tablePass.end();
       },
+      sampledRows: Math.ceil((end - first) / step),
     };
   }
 

@@ -2169,7 +2169,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         const layer = getLayer();
         const steps = layer.prepare({
           buffers: getPointBuffers(gpu, plot),
-          ...(usesCuts && { cuts: { end, marks: cuts, sortedStep, start } }),
+          ...(usesCuts && { cuts: { end, marks: cuts, maxSampledRows: getMaxMarks(frame.sliceMs, SAMPLED_ROW_UNITS), sortedStep, start } }),
           height: imageHeight,
           maxRadiusPx: gpu.styles.maxPointSize * sizeScale * (selectedPass ? 1.65 : 1) + (selectedPass ? 3 : 0),
           phases,
@@ -2177,9 +2177,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           width: imageWidth,
         });
         let hasLevels = false;
-        for (const { encode, phase } of steps) {
+        for (const { encode, phase, sampledRows = 0 } of steps) {
           hasLevels ||= phase?.isRefreshed === true;
-          yield phase === null ? { mark: visibleCount / sortedStep / cuts!.sampleStep * SAMPLED_ROW_UNITS }
+          yield phase === null ? { mark: sampledRows * SAMPLED_ROW_UNITS }
             : hasLevels ? { mark: imageWidth * imageHeight * PHASE_UNITS_PER_PX, row: phase.count }
               : { mark: phase.count * units, ...(!usesCuts && { row: phase.count }) };
           encode(frame.encoder);

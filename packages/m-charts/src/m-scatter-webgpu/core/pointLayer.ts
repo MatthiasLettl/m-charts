@@ -19,7 +19,14 @@ export interface ScatterPointBuffers {
 export interface ScatterPointPass {
   readonly buffers: ScatterPointBuffers;
   /** Cuts the marks of the phases that go above each other. */
-  readonly cuts?: { readonly end: number; readonly marks: MarkCuts; readonly sortedStep: number; readonly start: number };
+  readonly cuts?: {
+    readonly end: number;
+    readonly marks: MarkCuts;
+    /** Rows of the image that a step can have. */
+    readonly maxSampledRows: number;
+    readonly sortedStep: number;
+    readonly start: number;
+  };
   readonly height: number;
   readonly maxRadiusPx: number;
   readonly phases: readonly CoverageWordPhase[];
@@ -31,6 +38,7 @@ export interface ScatterPointStep {
   readonly encode: (encoder: GPUCommandEncoder) => void;
   /** Null for what cuts need before the first phase. */
   readonly phase: CoverageWordPhase | null;
+  readonly sampledRows?: number;
 }
 
 /** Buffers of the points that compute shaders read. */
@@ -150,14 +158,25 @@ export class ScatterPointLayer {
       pass.setBindGroup(0, marks);
     };
     const cut = cuts && this.cuts.prepare(marks, cuts.marks, cuts.start, cuts.end, cuts.sortedStep, phases);
-    const steps = phases.map((phase, index): ScatterPointStep => ({
+    const steps: ScatterPointStep[] = [];
+    for (let first = 0; cut && first < cut.sampledRows; first += cuts.maxSampledRows) {
+      const sampledRows = Math.min(cuts.maxSampledRows, cut.sampledRows - first);
+      steps.push({
+        encode: (encoder) => {
+          cut.encodeSample(encoder, first, sampledRows);
+          if (first + sampledRows === cut.sampledRows) cut.encodeTable(encoder);
+        },
+        phase: null, sampledRows,
+      });
+    }
+    steps.push(...phases.map((phase, index): ScatterPointStep => ({
       encode: (encoder) => {
         if (cut && phase.isAbove) coverage.encodeMarks(encoder, index === 0, (pass) => cut.draw(pass, index), true);
         else coverage.encodePhase(encoder, index, phase, { cull, cullPipeline, draw, levelCount });
       },
       phase,
-    }));
-    return cut ? [{ encode: cut.encodeTable, phase: null }, ...steps] : steps;
+    })));
+    return steps;
   }
 
   draw(pass: GPURenderPassEncoder, format: GPUTextureFormat, x: number, y: number): void {
