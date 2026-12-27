@@ -60,6 +60,8 @@ const MAX_SYNC_FILTER_ROWS = 2_000_000;
 /** Longer searches for single pages cost more than the whole order. */
 const MAX_SEARCH_MS = 100;
 const COMPLETE_DELAY_MS = 150;
+/** A list of more rows does not fit into one array in most browsers. */
+const MAX_LISTED_ROWS = 2 ** 29 - 2 ** 14;
 const MAX_AUTO_WIDTH = 320;
 const WIDTH_SAMPLE_ROWS = 100;
 const MAX_SAMPLE_LOOKUPS = 50;
@@ -150,6 +152,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   /** Set while `order` finds each row when somebody looks at it. */
   let searched: SearchedOrder | null = null;
   let isCompleting = false;
+  /** So many rows were too many for the memory of this device. */
+  let unlistedRows = Infinity;
   let completeTimer: ReturnType<typeof setTimeout> | undefined;
   disposables.defer(() => clearTimeout(completeTimer));
   let sorted: SortedRows | null = null;
@@ -636,11 +640,15 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     });
   }
 
+  /** Without a list of all rows, each page of them stays a search of its own. */
+  const canListRows = () => rowCount <= MAX_LISTED_ROWS && rowCount < unlistedRows;
+
   /** Finds the whole order in the background, for pictures of all rows and for those who look around a lot. */
   function completeOrder(): void {
     completeTimer = undefined;
-    if (disposed || searched === null || isCompleting) return;
+    if (disposed || searched === null || isCompleting || !canListRows()) return;
     const version = orderVersion;
+    const count = rowCount;
     const before = order;
     isCompleting = true;
     const work = findOrder(intersectMasks(columns.activeMask, viewport.rows?.mask));
@@ -654,6 +662,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         if (!readSortKeys().isKnown) sortInLater();
       }
       requestRender();
+    }).catch((error: unknown) => {
+      isCompleting = false;
+      if (!(error instanceof RangeError)) throw error;
+      unlistedRows = count;
     });
   }
 
@@ -832,7 +844,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (disposed || renderer === null) return;
     const startedAt = performance.now();
     const isOverviewShown = viewport.rowHeight < MIN_TEXT_ROW_HEIGHT;
-    if (searched !== null && (isOverviewShown || selectedMask !== null || searched.getSearchMs() > MAX_SEARCH_MS)) {
+    if (searched !== null && canListRows() && (isOverviewShown || selectedMask !== null || searched.getSearchMs() > MAX_SEARCH_MS)) {
       // Not for every batch of a stream or every step of a filter.
       if (!isCompleting) completeTimer ??= setTimeout(completeOrder, COMPLETE_DELAY_MS);
     }
@@ -1480,7 +1492,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       emitter.emit('rowschange', { reason: 'data', rowCount: order.count });
       // New rows find their place in the whole order much faster than a search does.
       if (searched === null) sortInLater();
-      else completeOrder();
+      else if (canListRows()) completeOrder();
+      else void refreshOrder('data');
     },
     createPositionMask: (from, to) => order.mark(from, to, rowCount),
     finishAppend() {

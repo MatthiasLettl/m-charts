@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: 1cc0b4ae85dd
+source: 8327a3721786
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
@@ -14,9 +14,11 @@ auf jedem guten Rechner. Diese Seite ist für die Fälle, in denen das nicht rei
 | Handys | 1 Million |
 | Bürolaptops ohne eigene Grafikkarte | 5 Millionen |
 | Aktuelle Laptops und Desktop-Rechner | 25 Millionen, mit genug Arbeitsspeicher bis 100 Millionen |
+| Starke Rechner mit WebGPU | [Bis zu einer Milliarde](#hunderte-millionen-zeilen) |
 
 Zwei Zahlen entscheiden. **Speicher:** Jede Zeile braucht 4 Byte pro `Float32`-Spalte in deiner Seite und
-etwa noch einmal so viel auf der Grafikkarte. **Pixel:** Ein großes Fenster auf einem hochauflösenden
+etwa noch einmal so viel auf der Grafikkarte. Kleinere Typen brauchen weniger, und Farben und Größen aus
+[Regeln](/guides/filter-and-style/) fast nichts. **Pixel:** Ein großes Fenster auf einem hochauflösenden
 Bildschirm kostet mehr als zusätzliche Zeilen. Gemessene Zahlen stehen in den
 [Messungen](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), und der
 [Gerätetest](https://m-charts.matthiaslettl.com/lab) der Demo findet die Grenze deines eigenen Rechners.
@@ -42,7 +44,10 @@ falls verfügbar“ aus.
 
 - **Sortiere nach X.** Linien starten dann schneller, und Streudiagramme finden den Punkt unter dem Zeiger
   sofort.
-- **Nimm `Float32Array`**, wo sieben Stellen reichen.
+- **Nimm den kleinsten Typ, der reicht:** `Float32Array`, wo sieben Stellen genügen, und `Uint8Array`,
+  `Uint16Array` oder `Int16Array` für kleine ganze Zahlen. Sie brauchen weniger Speicher, mit WebGPU auch
+  auf der Grafikkarte, und Filter und Zählungen lesen sie schneller. Ein Browser gibt einem Array höchstens
+  2 bis 4 GB. Für eine Milliarde Zeilen brauchst du deshalb Spalten mit einem oder zwei Bytes.
 - **Übergib, was du weißt.** `dataDomain` bei Streudiagrammen und Linien und `domain` bei Histogrammen
   sparen je einen Durchlauf über alle Zeilen.
 - **Bereite sie in einem Worker vor,** damit die Seite beim Laden bedienbar bleibt. Mehr dazu unter
@@ -66,8 +71,27 @@ sind. Dein Server schickt dafür zwei Kopfzeilen:
 ::code{name="headers"}
 
 Sie halten auch Bilder, Frames und Skripte anderer Seiten fern, die dem nicht zustimmen. Probier deine Seite
-danach also aus. Setzt sie eine Content Security Policy, braucht diese `blob:` in
+danach also aus. Fehlt dann etwas, das du brauchst, nehmen Browser wie Chrome und Edge stattdessen eine andere Kopfzeile, auf
+Computern ab [Version 137](https://chromestatus.com/feature/5141940204208128) und auf Android ab 146. Sie
+[isoliert nur die Seite selbst](https://github.com/WICG/document-isolation-policy#document-isolation-policy-in-a-nutshell). Fenster und
+Frames anderer Seiten funktionieren weiter, und deren Bilder laden ohne Cookies. Andere Browser übergehen sie und nutzen einen Kern:
+
+::code{name="isolation"}
+
+Setzt deine Seite eine Content Security Policy, braucht diese `blob:` in
 [`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
+
+## Hunderte Millionen Zeilen
+
+Eine Milliarde Zeilen schafft jedes Diagramm außer der Karte, die bei etwa 200 Millionen endet. Auf einem Apple
+M4 Pro ist ein Streudiagramm mit einer Milliarde Punkten nach weniger als zwei Sekunden da. Einen neuen Filter zeigt
+es dann in einem Bruchteil davon. Dafür braucht es ein paar Dinge:
+
+- **Spalten mit einem oder zwei Bytes** in gemeinsamem Speicher. Zwei `Uint16Array` für den Ort und ein `Uint8Array`
+  für die Farbe sind bei einer Milliarde Zeilen 5 GB.
+- **WebGPU** und eine Grafikkarte, auf der dieselben Spalten noch einmal Platz haben. WebGL2 braucht 4 Byte pro Wert.
+- **Keine Liste aller Zeilen.** Lies bei einer großen Auswahl nicht `sourceIndices`, denn das kostet 4 Byte pro Zeile.
+  Die Zahl steht in `selectedCount`, und die Maske einer [Verknüpfung](/guides/linked-plots/) braucht ein Bit pro Zeile.
 
 ## Speicher
 

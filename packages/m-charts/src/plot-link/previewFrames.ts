@@ -29,8 +29,8 @@ export class PreviewFrames {
   private hasRun = false;
   private start = 0;
 
-  /** `rowCount` gives a first guess of how long a plot draws. */
-  constructor(private readonly rowCount: number) {}
+  /** The rows give a first guess of how long a plot draws. */
+  constructor(private readonly getRowCount: () => number) {}
 
   /** The plots have drawn by now, as they asked for this frame before the link did. */
   begin(timestamp: number): void {
@@ -89,7 +89,7 @@ export class PreviewFrames {
 
   private getCost(target: object): Cost {
     let cost = this.costs.get(target);
-    if (cost === undefined) this.costs.set(target, cost = { apply: SHORT_MS, draw: this.rowCount / 1_000_000, slowSteps: 0 });
+    if (cost === undefined) this.costs.set(target, cost = { apply: SHORT_MS, draw: this.getRowCount() / 1_000_000, slowSteps: 0 });
     return cost;
   }
 }

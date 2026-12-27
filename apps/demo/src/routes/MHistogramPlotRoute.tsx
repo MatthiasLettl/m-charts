@@ -84,7 +84,7 @@ import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/agg
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { LargeFilters } from '../components/LargeFilters.tsx';
 import { describeRouteVariant, parseStreamKind } from '../state/demoRouteMeta.ts';
-import { isLargeSize, loadLargeRows, MAX_HISTOGRAM_STREAM_ROWS, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
+import { isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
 import { describeGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
@@ -308,7 +308,7 @@ export function MHistogramPlotRoute() {
   const hasRowsParam = searchParams.has(ROWS_PARAM);
   const largeSizes = useLargeSizes(histMode === 'histogram' && tableMode === 'single' && parseStreamKind(searchParams) === null && requestedRenderer !== 'webgl2');
   const webgpuPointCount = useMemo(
-    () => parseDemoRows(searchParams, parseStreamKind(searchParams) === null ? undefined : MAX_HISTOGRAM_STREAM_ROWS, largeSizes),
+    () => parseDemoRows(searchParams, largeSizes),
     [largeSizes, searchParams],
   );
   const isLarge = isLargeSize(webgpuPointCount);

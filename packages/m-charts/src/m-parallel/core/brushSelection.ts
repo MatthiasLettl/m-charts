@@ -18,6 +18,8 @@ const STEP_ROWS = 2 ** 22;
 interface BrushRows {
   key: string;
   mask: RowMask;
+  /** The visible ones of them. */
+  marked?: MarkedRows;
 }
 
 /** Rows inside the latest brushes, also hidden ones, as long as the values cannot change. Another filter then costs no pass over the columns. */
@@ -41,6 +43,14 @@ function createBrushTest({ rawValuesByAxis }: ParallelBuffers, brushes: readonly
   }));
 }
 
+/** The rows inside of the brushes from `first` on, a multiple of 32, also hidden ones. */
+export function findNewBrushedRows(buffers: ParallelBuffers, brushes: readonly ParallelActiveBrushInterval[], first: number): RowMask {
+  const { recordCount } = buffers;
+  const mask = new Uint32Array(rowMaskLength(recordCount));
+  runBlocks(createBrushTest(buffers, brushes), first, recordCount, mask);
+  return mask.subarray(first / 32);
+}
+
 /** Finds the rows inside of the brushes on every brushed axis, in steps that keep the page responsive. */
 export class BrushSelection {
   private readonly activeBrushes: ParallelActiveBrushInterval[];
@@ -55,7 +65,8 @@ export class BrushSelection {
   /** With `earlier` rows, a stream has only added rows since. */
   constructor(private readonly buffers: ParallelBuffers, intervals: ParallelBrushIntervals, earlier?: { rowCount: number; rows: MarkedRows }) {
     this.activeBrushes = normalizeParallelBrushIntervals(intervals, buffers.axisOrder);
-    this.key = JSON.stringify(this.activeBrushes);
+    // The order of the axes changes no rows.
+    this.key = this.activeBrushes.map((brush) => JSON.stringify(brush)).sort().join();
     const known = boundParallelBuffers.has(buffers) ? brushRows.get(buffers.rawValuesByAxis) : undefined;
     const isKnown = known?.key === this.key;
     this.mask = isKnown ? known.mask : new Uint32Array(rowMaskLength(buffers.recordCount));
@@ -83,19 +94,26 @@ export class BrushSelection {
 
   /** Rows inside of the brushes, also hidden ones unless there were earlier rows. */
   get rows(): RowMask {
-    const { buffers, hasHidden, key, mask } = this;
-    if (hasHidden && boundParallelBuffers.has(buffers)) brushRows.set(buffers.rawValuesByAxis, { key, mask });
+    const { buffers: { rawValuesByAxis }, buffers, hasHidden, key, mask } = this;
+    if (hasHidden && boundParallelBuffers.has(buffers) && brushRows.get(rawValuesByAxis)?.mask !== mask) brushRows.set(rawValuesByAxis, { key, mask });
     return mask;
   }
 
   get result(): ParallelBrushSelectionResult {
     const { activeBrushes, buffers, key } = this;
-    const { activeMask, recordCount } = buffers;
+    const { activeMask, rawValuesByAxis, recordCount } = buffers;
     const known = results.get(buffers);
     if (known?.key === key) return known.result;
     const started = performance.now();
-    const { count, mask } = intersectRows(this.rows, activeMask, recordCount);
-    const marked = new MarkedRows(count, () => getRowMaskIndices(mask), mask, activeMask);
+    const { rows } = this;
+    const kept = brushRows.get(rawValuesByAxis);
+    let marked = kept?.mask === rows && kept.marked?.activeMask === activeMask ? kept.marked : undefined;
+    if (marked === undefined) {
+      const { count, mask } = intersectRows(rows, activeMask, recordCount);
+      marked = new MarkedRows(count, () => getRowMaskIndices(mask), mask, activeMask);
+      if (kept?.mask === rows) kept.marked = marked;
+    }
+    const { count } = marked;
     const result: ParallelBrushSelectionResult = {
       activeBrushes,
       selectedCount: count,

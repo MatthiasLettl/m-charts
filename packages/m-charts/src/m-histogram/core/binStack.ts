@@ -28,7 +28,7 @@ export class BinStack {
 
   private readonly getSample = once((): readonly Pick<HistogramColorStackSegment, 'color' | 'count'>[] => {
     if (this.length <= MAX_SAMPLED_COLORS) return this.segments;
-    const count = this.getEnd(this.length - 1) / MAX_SAMPLED_COLORS;
+    const count = this.rowCount / MAX_SAMPLED_COLORS;
     let index = 0;
     return Array.from({ length: MAX_SAMPLED_COLORS }, (_, step) => {
       index = this.find((step + 0.5) * count, index);
@@ -43,17 +43,29 @@ export class BinStack {
     const values = new Float64Array(groups.buffer);
     let end = 0;
     sorted.forEach(([color, { count, row, value }], index) => {
-      const at = index * GROUP_WORDS;
-      const start = Math.round(end);
-      // Those of an estimate are no whole numbers.
+      values[index * GROUP_WORDS / 2] = value;
+      groups[index * GROUP_WORDS + ROW_WORD] = row;
+      setCount(groups, index, color, end, count);
       end += count;
-      values[at / 2] = value;
-      groups[at + COLOR_WORD] = color;
-      groups[at + END_WORD] = Math.round(end);
-      groups[at + COUNT_WORD] = Math.round(end) - start;
-      groups[at + ROW_WORD] = row;
     });
     return new BinStack(groups);
+  }
+
+  /** What a part of the bar probably looks like. */
+  estimatePart(share: number): BinStack {
+    const { sample } = this;
+    const groups = new Uint32Array(sample.length * GROUP_WORDS);
+    let end = 0;
+    sample.forEach(({ color, count }, index) => {
+      setCount(groups, index, color, end, count * share);
+      end += count * share;
+    });
+    return new BinStack(groups);
+  }
+
+  /** Rows of all colors. */
+  get rowCount(): number {
+    return this.length === 0 ? 0 : this.getEnd(this.length - 1);
   }
 
   /** The first row with the smallest value of a color. */
@@ -93,6 +105,15 @@ export class BinStack {
     }
     return low;
   }
+}
+
+/** Counts of an estimate are no whole numbers. */
+function setCount(groups: Uint32Array, index: number, color: number, start: number, count: number): void {
+  const at = index * GROUP_WORDS;
+  const end = Math.round(start + count);
+  groups[at + COLOR_WORD] = color;
+  groups[at + END_WORD] = end;
+  groups[at + COUNT_WORD] = end - Math.round(start);
 }
 
 const stacks = new WeakMap<HistogramBin, BinStack>();

@@ -11,11 +11,6 @@ export interface FastScatterEasterEggPointLayout {
   points: readonly FastScatterEasterEggPoint[];
 }
 
-export interface FastScatterEasterEggRange {
-  max: number;
-  min: number;
-}
-
 export interface FastScatterEasterEggPlayback {
   layout: FastScatterEasterEggPointLayout;
   options: Required<Pick<
@@ -223,28 +218,6 @@ export function createFastScatterEasterEggColorArray(
   }
 
   return colors;
-}
-
-export function projectFastScatterEasterEggPosition(
-  normalizedX: number,
-  normalizedY: number,
-  xRange: FastScatterEasterEggRange,
-  yRange: FastScatterEasterEggRange,
-): { x: number; y: number } {
-  return {
-    x: projectFastScatterEasterEggAxisValue(normalizedX, xRange),
-    y: projectFastScatterEasterEggAxisValue(normalizedY, yRange),
-  };
-}
-
-function projectFastScatterEasterEggAxisValue(
-  normalizedValue: number,
-  range: FastScatterEasterEggRange,
-): number {
-  const span = Number.isFinite(range.max - range.min) && range.max !== range.min
-    ? range.max - range.min
-    : 1;
-  return range.min + normalizedValue * span;
 }
 
 function normalizeEasterEggWord(word: string): string {

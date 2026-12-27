@@ -4,7 +4,7 @@ export type NumberColumn =
   | BigInt64Array | Float32Array | Float64Array | Int8Array | Int16Array | Int32Array
   | Uint8Array | Uint8ClampedArray | Uint16Array | Uint32Array;
 
-/** Longer arrays get longer in place, where the browser can do that. Browsers allow about a hundred of them. */
+/** Longer arrays get longer in place, where the page may share memory. Browsers allow about a hundred of them. */
 const MIN_MEMORY_BYTES = 2 ** 25;
 /** An array of its own cannot be longer in most browsers. */
 const MAX_ARRAY_BYTES = 2 ** 31 - 2 ** 16;
@@ -25,10 +25,10 @@ const show = <T extends NumberColumn>(like: T, buffer: ArrayBufferLike): T =>
   new (like.constructor as new (buffer: ArrayBufferLike, start: number, length: number) => T)(buffer, 0, Math.floor(buffer.byteLength / like.BYTES_PER_ELEMENT));
 
 /** A room for `length` numbers, and for many more in shared memory, whose earlier views stay valid when it grows. */
-function createRoom<T extends NumberColumn>(like: T, length: number, isWhole = false): Room<T> {
+function createRoom<T extends NumberColumn>(like: T, length: number): Room<T> {
   const bytes = length * like.BYTES_PER_ELEMENT;
   // All cores can read shared memory. A page that may not share it could no longer send such a column to a worker.
-  if (bytes >= MIN_MEMORY_BYTES && (!isWhole || bytes > MAX_ARRAY_BYTES || typeof SharedArrayBuffer !== 'undefined')) {
+  if (bytes >= MIN_MEMORY_BYTES && (bytes > MAX_ARRAY_BYTES || typeof SharedArrayBuffer !== 'undefined')) {
     const pages = Math.ceil(bytes / PAGE_BYTES);
     const maximum = Math.min(MAX_PAGES, pages * 16);
     try {
@@ -59,7 +59,7 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
   /** `isExpected` says that the source announced this many rows, so that nothing prepares for more. */
   constructor(like: T, rows: number, { isExpected = false, width = 1 }: { readonly isExpected?: boolean; readonly width?: number } = {}) {
     this.isExpected = isExpected;
-    this.room = createRoom(like, rows * width, isExpected);
+    this.room = createRoom(like, rows * width);
     this.width = width;
   }
 
@@ -85,20 +85,26 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
     const length = rows * this.width;
     if (length > this.room.values.length) this.grow(length);
     this.setLength(length, Math.min(this.length, kept * this.width));
-    return this.view();
+    // Whoever remembers something about an array must not find it for other numbers.
+    return kept === rows ? this.view() : this.show(length);
   }
 
   accepts(values: unknown): values is T {
     return (values as T | undefined)?.constructor === this.room.values.constructor;
   }
 
-  /** The rows from `start` on, without a copy. */
-  view(start = 0): T {
-    const { last, length, room: { values } } = this;
-    if (start > 0) return values.subarray(start * this.width, length) as T;
-    if (last?.length === length) return last;
-    const next = values.subarray(0, length) as T;
-    if (last !== null) markAppended(next, last);
+  /** The rows from `start` to `end`, without a copy. */
+  view(start = 0, end = this.rowCount): T {
+    const { last, room: { values }, width } = this;
+    const length = end * width;
+    // Only rows that follow the ones of the last call continue them.
+    if (start > 0 || length < (last?.length ?? 0)) return values.subarray(start * width, length) as T;
+    return last?.length === length ? last : this.show(length);
+  }
+
+  private show(length: number): T {
+    const next = this.room.values.subarray(0, length) as T;
+    if (this.last !== null) markAppended(next, this.last);
     return this.last = next;
   }
 
@@ -223,14 +229,14 @@ export class PartList<T> {
     }
   }
 
-  /** Reads single items without the detour of `view`. */
-  createReader(): (index: number) => T | undefined {
-    return (index) => this.parts.read(index, readItem) as T | undefined;
+  /** Reads a single item without the detour of `view`. */
+  read(index: number): T | undefined {
+    return this.parts.read(index, readItem) as T | undefined;
   }
 
-  /** The items from `start` on, as an array that later ones do not change. */
-  view(start = 0): readonly T[] {
-    return createReadonlyArrayView(this.length - start, (index) => this.parts.read(start + index, readItem) as T | undefined);
+  /** The items from `start` to `end`, as an array that later ones do not change. */
+  view(start = 0, end = this.length): readonly T[] {
+    return createReadonlyArrayView(end - start, (index) => this.read(start + index));
   }
 }
 

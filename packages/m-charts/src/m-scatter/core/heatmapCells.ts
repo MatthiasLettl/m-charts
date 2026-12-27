@@ -180,16 +180,23 @@ export function* countMarkedCells(source: HeatmapSource, rows: RowMask, start: n
   const { columns: { activeMask, x }, grid, yValues } = source;
   const cellCount = grid.xBinCount * grid.yBinCount;
   const cells = createPlaceCounts(cellCount);
-  const firstWord = start >>> 5;
-  if (yield* countWithKernel(source, cells, firstWord * 32, end, rows)) return cells.counts;
   const { counts } = cells;
+  // Kernels start with a whole word of a mask.
+  const firstWord = Math.ceil(start / 32);
+  for (let row = start; row < Math.min(end, firstWord * 32); row += 1) {
+    if (((rows[row >>> 5] ?? 0) & (activeMask === undefined ? -1 : activeMask[row >>> 5] ?? 0) & (1 << (row & 31))) === 0) continue;
+    const cell = getCell(grid, x[row]!, yValues[row]!);
+    if (cell >= 0) counts[cell]! += 1;
+  }
+  if (yield* countWithKernel(source, cells, firstWord * 32, end, rows)) return counts;
   const endWord = Math.min(rows.length, Math.ceil(end / 32));
   for (let first = firstWord; first < endWord; first += BLOCK_ROWS / 32) {
     yield;
     for (let index = first; index < Math.min(endWord, first + BLOCK_ROWS / 32); index += 1) {
       for (let word = rows[index]! & (activeMask === undefined ? -1 : activeMask[index] ?? 0); word !== 0; word &= word - 1) {
         const row = index * 32 + 31 - Math.clz32(word & -word);
-        const cell = getCell(grid, x[row]!, yValues[row]!);
+        // Bits can also belong to later rows.
+        const cell = row < end ? getCell(grid, x[row]!, yValues[row]!) : -1;
         if (cell >= 0) counts[cell]! += 1;
       }
     }

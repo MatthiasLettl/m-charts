@@ -105,7 +105,7 @@ There are three ways to style points, from simple to flexible:
 
 ## Bubbles, heatmap and density
 
-A plot shows every point in view, also with 25 million of them. Points that others cover
+A plot shows every point in view, also with hundreds of millions of them. Points that others cover
 completely are left out while drawing, which changes nothing in the picture
 ([how it works](https://m-charts.matthiaslettl.com/docs/explanation/how-it-works/#nothing-that-others-cover)).
 
@@ -184,7 +184,9 @@ To zoom with the wheel instead, [change the gesture](GESTURES.md#gestures).
 - Every point in view shows, in both renderers and however many rows there are.
 - Later rows lie on top of earlier ones. There is one exception: if more than a million
   visible rows are sorted by X and have their own colors, a fixed mixed order takes
-  its place. Otherwise the points on the right would cover those on the left.
+  its place. Otherwise the points on the right would cover those on the left. WebGPU and WebGL2 mix differently.
+- While many new rows are on their way to the graphics card, you see an even sample of them. The exact picture
+  follows a moment later.
 - Selections and counts always cover all rows.
 - While the view moves, a plot with many points moves the last image until the next one is
   complete. This goes for gestures and for your own animations.

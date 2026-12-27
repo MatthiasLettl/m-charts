@@ -155,6 +155,21 @@ export function* collectBubbles(
   return bubbles;
 }
 
+/** Sorts the numbers of some places by X, then Y. */
+export function* sortPlaces(order: Uint32Array, x: Float64Array, y: Float64Array): RowWork<void> {
+  yield* sortRowsInSteps(order, x);
+  for (let start = 0, next = ROWS_PER_STEP; start < order.length;) {
+    let end = start + 1;
+    while (end < order.length && x[order[end]!] === x[order[start]!]) end += 1;
+    if (end - start > ROWS_PER_STEP) yield* sortRowsInSteps(order.subarray(start, end), y);
+    else if (end - start > 1) sortRows(order.subarray(start, end), y);
+    start = end;
+    if (start < next) continue;
+    next = start + ROWS_PER_STEP;
+    yield;
+  }
+}
+
 /** Brings bubbles into the order of X, then Y. */
 export function* arrangeBubbles(
   { x: xValues }: Pick<BubbleColumns, 'x'>, yValues: ArrayLike<number>, { counts, firstRows, selectedCounts, total }: FoundBubbles,
@@ -172,17 +187,7 @@ export function* arrangeBubbles(
     if (counts[index] === 1) singletonCount += 1;
     if (index % ROWS_PER_STEP === 0) yield;
   }
-  yield* sortRowsInSteps(order, x);
-  for (let start = 0, next = ROWS_PER_STEP; start < count;) {
-    let end = start + 1;
-    while (end < count && x[order[end]!] === x[order[start]!]) end += 1;
-    if (end - start > ROWS_PER_STEP) yield* sortRowsInSteps(order.subarray(start, end), y);
-    else if (end - start > 1) sortRows(order.subarray(start, end), y);
-    start = end;
-    if (start < next) continue;
-    next = start + ROWS_PER_STEP;
-    yield;
-  }
+  yield* sortPlaces(order, x, y);
   const result = {
     aggregateCount: count,
     centerX: new Float64Array(count),
@@ -226,6 +231,8 @@ export interface BubbleQuery {
   /** About how many rows are in view. */
   readonly rowEstimate: number;
   readonly selection: SelectionBits | null;
+  /** The first row to count, a multiple of 32. */
+  readonly start?: number;
   readonly x: ArrayLike<number>;
   readonly yKey: string;
   readonly yValues: ArrayLike<number>;

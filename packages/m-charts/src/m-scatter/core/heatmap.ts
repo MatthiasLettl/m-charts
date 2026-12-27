@@ -1,13 +1,13 @@
 import { getRowsCount, type Rows } from '../../client-data-view/core/rowList.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { runInSlices } from '../../client-data-view/core/slices.js';
-import { createPlaceCounts, type PlaceCounts } from '../../plot-engine/core/rowKernels.js';
+import { addPlaceCounts, createPlaceCounts, type PlaceCounts } from '../../plot-engine/core/rowKernels.js';
 import { waitFor, type RowWork } from '../../plot-engine/core/rowWork.js';
 import {
   addHeatmapRow, countCells, countMarkedCells, createCellSearch, FIRST_ROWS, getCell, type HeatmapGrid, type HeatmapSource,
 } from './heatmapCells.js';
 import { BLOCK_ROWS, createRowBlock, isAscending } from './rowBlocks.js';
-import type { SelectedRows } from './selectionBits.js';
+import type { SelectedRows, SelectionKey } from './selectionBits.js';
 import { getVisibleRows } from './visibleRows.js';
 import { isScatterXSorted } from './xOrder.js';
 import type { FastScatterHeatmapSubplotAggregation, FastScatterPointColumns } from './types.js';
@@ -25,7 +25,9 @@ interface HeatmapRows extends HeatmapSource, PlaceCounts {
 const rowsByAggregation = new WeakMap<FastScatterHeatmapSubplotAggregation, HeatmapRows>();
 
 /** What a heat map has counted, for a pass that only adds the rows after them. */
-export type CountedHeatmapRows = Pick<HeatmapRows, 'counts' | 'end' | 'firstRows' | 'grid' | 'lastRows' | 'start'>;
+export type CountedHeatmapRows = Pick<HeatmapRows, 'counts' | 'end' | 'firstRows' | 'grid' | 'lastRows' | 'start'> & {
+  readonly selected?: { readonly counts: Uint32Array; readonly key: SelectionKey };
+};
 
 /** With fewer rows, the processor is done before the GPU has answered. */
 const MIN_COUNTER_ROWS = 2 ** 20;
@@ -55,7 +57,7 @@ type HeatmapCounts = Pick<
 export function* countHeatmapRows(
   columns: HeatmapColumns, yValues: ArrayLike<number> | undefined, grid: HeatmapGrid,
   selected: Rows | undefined, selectedRows: SelectedRows, hoverRows: readonly number[], previous?: CountedHeatmapRows,
-  counter?: (rows: HeatmapRows) => ReturnType<HeatmapCounter>,
+  counter?: (rows: Parameters<HeatmapCounter>[1]) => ReturnType<HeatmapCounter>,
 ): RowWork<HeatmapCounts & {
   attach(aggregation: FastScatterHeatmapSubplotAggregation): void;
   readonly counted?: CountedHeatmapRows;
@@ -66,30 +68,35 @@ export function* countHeatmapRows(
     return { attach: () => undefined, counts: new Uint32Array(cellCount), hovered, populatedCellCount: 0, selectedCounts: new Uint32Array(cellCount) };
   }
   const { sourceIndex, x, xOrder } = columns;
+  const key = selectedRows.getKey(selected);
   // An order from the app tells nothing about the rows themselves.
   const { end, start } = getVisibleRows(x, grid.xRange, xOrder === undefined && isScatterXSorted(x));
   const known = previous !== undefined && previous.start === start && previous.end <= end && isSameGrid(previous.grid, grid) ? previous : null;
+  const from = known?.end ?? start;
+  const hasSelection = getRowsCount(selected) > 0;
+  const knownSelected = known?.selected?.key === key ? known.selected : undefined;
+  /** Rows before it are in all counts already. */
+  const first = hasSelection && knownSelected === undefined ? start : from;
   let cells: PlaceCounts = known === null ? createPlaceCounts(cellCount)
     : { counts: known.counts.slice(), firstRows: known.firstRows.slice(), lastRows: known.lastRows.slice() };
-  let rows: HeatmapRows = { ...cells, columns, end, grid, sourceIndex, start, yValues };
-  const hasSelection = getRowsCount(selected) > 0;
-  let selectedCounts: Uint32Array | undefined = hasSelection ? undefined : new Uint32Array(cellCount);
-  const openRows = end - (hasSelection ? start : known?.end ?? start);
-  const counted = yield* waitFor(openRows < MIN_COUNTER_ROWS ? null : counter?.(rows) ?? null);
+  const source = { columns, end, grid, yValues };
+  const selectedCounts = knownSelected?.counts.slice() ?? new Uint32Array(cellCount);
+  const counted = yield* waitFor(end - first < MIN_COUNTER_ROWS ? null : counter?.({ ...source, start: first }) ?? null);
+  const bits = hasSelection ? (yield* selectedRows.find(selected!, columns)).bitset : undefined;
   if (counted !== null) {
-    const { counts, firstRows, lastRows } = counted;
-    cells = { counts, firstRows, lastRows };
-    rows = { ...rows, ...cells };
-    const bits = hasSelection ? (yield* selectedRows.find(selected!, columns)).bitset : undefined;
-    if (hasSelection) ({ selectedCounts } = counted);
+    if (first < from) cells = createPlaceCounts(cellCount);
+    addPlaceCounts(cells, counted);
+    const isSelectionCounted = bits !== undefined && counted.selectedCounts !== undefined;
+    if (isSelectionCounted) addCounts(selectedCounts, counted.selectedCounts!);
     for (const row of counted.closeRows) {
       const cell = getCell(grid, x[row]!, yValues[row]!);
       if (cell < 0) continue;
       addHeatmapRow(cells, cell, row);
-      if (selectedCounts !== undefined && bits !== undefined) selectedCounts[cell]! += (bits[row >>> 5] ?? 0) >>> (row & 31) & 1;
+      if (isSelectionCounted) selectedCounts[cell]! += (bits[row >>> 5] ?? 0) >>> (row & 31) & 1;
     }
-  } else if (known === null || known.end < end) yield* countCells(rows, cells, known?.end ?? start, end);
-  selectedCounts ??= yield* countMarkedCells(rows, (yield* selectedRows.find(selected!, columns)).bitset, start, end);
+  } else yield* countCells(source, cells, from, end);
+  if (bits !== undefined && counted?.selectedCounts === undefined) addCounts(selectedCounts, yield* countMarkedCells(source, bits, first, end));
+  const rows: HeatmapRows = { ...cells, columns, end, grid, sourceIndex, start, yValues };
   const { counts } = cells;
   for (const row of hoverRows) {
     const cell = getCell(grid, x[row]!, yValues[row]!);
@@ -100,8 +107,13 @@ export function* countHeatmapRows(
   return {
     attach: (aggregation) => { rowsByAggregation.set(aggregation, rows); },
     // An app can transfer the other ones to a worker.
-    counted: { ...rows, counts: counts.slice() }, counts, hovered, populatedCellCount, selectedCounts,
+    counted: { ...rows, counts: counts.slice(), ...(hasSelection && { selected: { counts: selectedCounts.slice(), key } }) },
+    counts, hovered, populatedCellCount, selectedCounts,
   };
+}
+
+function addCounts(counts: Uint32Array, added: Uint32Array): void {
+  for (let index = 0; index < counts.length; index += 1) counts[index]! += added[index]!;
 }
 
 function isSameGrid(left: HeatmapGrid, right: HeatmapGrid): boolean {

@@ -1,4 +1,5 @@
 import { GrowingFields } from '../../client-data-view/core/growingFields.js';
+import { StreamGate, type AdmittedRows } from '../../client-data-view/core/streamGate.js';
 import { pumpStream } from '../../plot-engine/core/streamPump.js';
 import { closeIterator } from '../../plot-engine/core/streamSource.js';
 import {
@@ -108,7 +109,7 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
   let storage: XyStreamStorage;
   let fields: GrowingFields | undefined;
   let view: XyStreamView | undefined;
-  const getColumns = (start = 0) => storage.getColumns(start) as MapColumns;
+  const getColumns = (start?: number, end?: number) => storage.getColumns(start, end) as MapColumns;
   const getProgress = (complete = false): MapStreamProgress => ({
     capacity: storage.capacity, complete, ...(expectedCount !== undefined && { expectedCount }), loadedCount: storage.count,
   });
@@ -158,10 +159,12 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
 
   /** Rows that the map has. */
   let shownCount = storage.count;
+  let shownColumns = getColumns();
   let hadOwnPositions = view?.hasOwnPositions === true;
   /** Adds the new rows to the client view. */
-  const appendToView = (current: XyStreamView, startPoint: number): MapColumns => {
-    const { evaluation: { interactionColumns }, keepsPositions } = current.append(storage.getColumns());
+  const appendToView = (current: XyStreamView, startPoint: number, { mask, rowCount }: AdmittedRows): MapColumns => {
+    shownColumns = getColumns(0, rowCount);
+    const { evaluation: { interactionColumns }, keepsPositions } = current.append(shownColumns as XyColumns, mask);
     const { hasOwnPositions } = current;
     let from = startPoint;
     if (hasOwnPositions !== hadOwnPositions || !keepsPositions) {
@@ -172,18 +175,27 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
     extendBounds(skipRows(interactionColumns, from) as MapColumns);
     return interactionColumns as MapColumns;
   };
+  const gate = new StreamGate({
+    flush() {
+      if (isDisposed) return;
+      const rows = gate.take();
+      const startPoint = shownCount;
+      if (rows.rowCount === startPoint) return;
+      shownCount = rows.rowCount;
+      if (view === undefined) extendBounds(getColumns(startPoint));
+      getMapInternals(plot).append({ columns: view === undefined ? getColumns() : appendToView(view, startPoint, rows), startPoint });
+      if (!isDisposed) tracking.updateBounds(bounds);
+    },
+    getReceivedCount: () => storage.count,
+    getShownCount: () => shownCount,
+    isDisposed: () => isDisposed,
+  });
+  if (view !== undefined) gate.register(plot);
   const done = (async () => {
     try {
       await plot.interactive;
       await pumpStream({
-        flush() {
-          if (isDisposed) return;
-          const startPoint = shownCount;
-          shownCount = storage.count;
-          if (view === undefined) extendBounds(getColumns(startPoint));
-          getMapInternals(plot).append({ columns: view === undefined ? getColumns() : appendToView(view, startPoint), startPoint });
-          if (!isDisposed) tracking.updateBounds(bounds);
-        },
+        flush: () => gate.flush(),
         iterator,
         onStored() {
           if (isDisposed) return;
@@ -201,10 +213,12 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
           return count;
         },
       });
+      await gate.finish();
       progress = getProgress(true);
       onStreamProgress?.(progress);
     } finally {
       // A partial map stays useful after a failure or an abort.
+      gate.close();
       if (!isDisposed) getMapInternals(plot).finish();
       close();
     }
@@ -220,7 +234,7 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
       close();
     },
     done,
-    getColumns: () => getColumns(),
+    getColumns: () => gate.isLinked ? shownColumns : getColumns(),
     getProgress: () => progress,
     ...(view && { view: view.view }),
   };

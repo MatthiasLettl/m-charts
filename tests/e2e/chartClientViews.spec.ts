@@ -79,7 +79,7 @@ for (const mode of ['direct', 'density', 'auto'] as const) test(`parallel ${mode
   await page.evaluate(() => { const { plot, view } = window.parallelClientRegression; plot.commands.clearBrushes(); view!.replaceState({ ...view!.exportState(), filters: [], styles: [], transformations: [] }); });
   await settleParallel(page);
   expect((await page.locator('.parallel-fast-webgpu-canvas-base').screenshot({ path: test.info().outputPath('parallel-reset.png') })).equals(baseline)).toBe(true);
-  expect(await page.evaluate(() => { try { const { plot, buffers } = window.parallelClientRegression; plot.update({ buffers: { ...buffers } }); return false; } catch { return true; } })).toBe(true);
+  expect(await page.evaluate(() => { try { const { plot, buffers } = window.parallelClientRegression; plot.update({ buffers: { ...buffers, rawValuesByAxis: { ...buffers.rawValuesByAxis } } }); return false; } catch { return true; } })).toBe(true);
 });
 
 test('parallel hybrid: sparse representatives, style-only uploads, empty view and reset', async ({ page }) => {

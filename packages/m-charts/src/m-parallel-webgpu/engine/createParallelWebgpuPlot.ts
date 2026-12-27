@@ -78,7 +78,7 @@ export function createParallelWebgpuPlot(
       return nextRenderer;
     },
     hoverRendererFactory(canvas, buffers, rendererOptions) {
-      return new ParallelCanvasHoverRenderer(canvas, buffers, rendererOptions,
+      return new ParallelCanvasHoverRenderer(canvas, buffers, rendererOptions, undefined,
         (target, rows, color) => renderer?.drawHoverGroup(target, rows, color) ?? false);
     },
   });

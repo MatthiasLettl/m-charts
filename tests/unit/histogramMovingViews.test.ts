@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+
+import type { RowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { BinRows } from '../../packages/m-charts/src/m-histogram/core/binRows.ts';
+import type { HistogramAggregationSet, HistogramColumns, HistogramPlotSpec } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
+import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
+
+/** The most rows that a count of many colors had to read. */
+let readRows = 0;
+const { count: countRows } = BinRows.prototype;
+BinRows.prototype.count = function (request) {
+  readRows = Math.max(readRows, this.countOpenColors(request));
+  return countRows.call(this, request);
+};
+
+let seed = 7;
+const random = () => {
+  seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
+  return (seed >>> 0) / 2 ** 32;
+};
+const ROWS = 120_000;
+const FIRST = 70_000;
+const spec: HistogramPlotSpec = {
+  mode: 'histogram', parameters: [{ domain: { max: 100, min: 0 }, key: 'x', kind: 'numeric', label: 'X' }], subplots: [{ id: 'x', label: 'X', parameterKey: 'x' }],
+};
+const describe = ({ subplots: [subplot] }: HistogramAggregationSet) => JSON.stringify(subplot!.bins.map(({ descriptor, stack, totalCount }) => ({ descriptor, stack, totalCount })));
+const color = Uint32Array.from({ length: ROWS }, () => (Math.floor(random() * 40_000) * 6113 << 8 | 0xff) >>> 0);
+const masks = [0.7, 0.4].map((share) => Uint32Array.from({ length: Math.ceil(ROWS / 32) }, () => Array.from({ length: 32 }, () => random() < share).reduce((bits, bit) => bits << 1 | Number(bit), 0)));
+
+for (const Type of [Float32Array, Float64Array, Uint8Array]) {
+  // Many values are exactly at the edge of a bin or of a view.
+  const x = Type.from({ length: ROWS }, () => random() < 0.3 ? Math.round(random() * 100) : random() * 110 - 5);
+  const read = (count: number, activeMask: RowMask | undefined): HistogramColumns => ({
+    activeMask, color: color.subarray(0, count), colorFormat: 'rgba32', ids: { length: count } as readonly string[], valuesByParameter: { x: x.subarray(0, count) },
+  });
+  for (const binSize of [undefined, 2.5]) {
+    const moving = new AutoHistogramAggregationProvider('auto');
+    let columns = read(FIRST, masks[0]);
+    const check = (name: string, view: { readonly max: number; readonly min: number } | null, most: number) => {
+      const request = {
+        plotSpec: spec, ...(binSize && { binSizes: [{ binSize, mode: 'continuous' as const, parameterKey: 'x', subplotId: 'x' }] }),
+        ...(view && { viewport: { subplotById: { x: { x: view, y: { max: 1, min: 0 } } } } }),
+      };
+      readRows = 0;
+      const found = describe(moving.build(columns, request));
+      const label = `${Type.name}, bins of ${binSize}, ${name}`;
+      assert.ok(readRows <= most, `${label}: ${readRows} rows were read`);
+      // The other widths of bins differ in their last digits.
+      assert.ok(found === describe(new AutoHistogramAggregationProvider('typescript').build(columns, request)), label);
+    };
+    const views = [10, 17.3, 24, 25, 40, 3].map((min) => ({ max: min + 45.7, min }));
+    check('everything', null, FIRST);
+    views.forEach((view, step) => check(`view ${step}`, view, step < 2 ? FIRST * 2 : FIRST / 4));
+    const append = (count: number, activeMask = columns.activeMask) => {
+      const next = read(count, activeMask);
+      markAppended(next, columns);
+      markAppended(next.color!, columns.color!);
+      columns = next;
+    };
+    for (let count = FIRST + 9_001, step = 0; count <= ROWS; count += 9_001, step += 1) {
+      append(count);
+      check(`${count} rows`, views[5]!, count / 4);
+      check(`${count} rows and another view`, views[step % 5]!, count / 4);
+    }
+    // Another filter counts the view on its own, and the first move after it all bins.
+    columns = { ...columns, activeMask: masks[1] };
+    check('another filter', views[2]!, ROWS);
+    check('another filter and view', views[3]!, ROWS * 2);
+    check('another filter and one more view', views[0]!, ROWS / 4);
+    check('everything again', null, ROWS);
+    moving.dispose();
+  }
+}

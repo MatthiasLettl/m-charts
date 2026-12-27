@@ -20,6 +20,7 @@ mod order;
 mod paint;
 mod path;
 mod peaks;
+mod picture;
 mod polygon;
 mod scan;
 mod strokes;
@@ -151,6 +152,8 @@ const GROUP: u32 = 47;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
 const KEEP_NEAR: u32 = 50;
+const SAVE: u32 = 51;
+const RECALL: u32 = 52;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -583,6 +586,16 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     numbers[number_depth][..rows].fill(op.min);
                     number_depth += 1;
                 }
+                // Numbers that a program needs again wait in places that its stack does not reach.
+                SAVE => {
+                    let (stack, saved) = numbers.split_at_mut(op.a as usize);
+                    saved[0][..rows].copy_from_slice(&stack[number_depth - 1][..rows]);
+                }
+                RECALL => {
+                    let (stack, saved) = numbers.split_at_mut(op.a as usize);
+                    stack[number_depth][..rows].copy_from_slice(&saved[0][..rows]);
+                    number_depth += 1;
+                }
                 STEP => {
                     // The second operand is a number of its own, one for each row, or not there.
                     let (is_same, value) = (op.b == 0, [op.min; 2]);
@@ -759,16 +772,17 @@ pub unsafe extern "C" fn split_groups(
 /// See `groups::merge`.
 ///
 /// # Safety
-/// `spare` needs the same room as `groups`, and `slots` more places than there are groups.
+/// `spare` needs room for all but the `known` groups, and `slots` more places than those.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn merge_groups(
     groups: *mut groups::Group,
+    known: usize,
     count: usize,
     spare: *mut groups::Group,
     slots: *mut u32,
     bits: u32,
 ) -> usize {
-    unsafe { groups::merge(groups, count, spare, slots, bits) }
+    unsafe { groups::merge(groups, known, count, spare, slots, bits) }
 }
 
 /// See `hide::hide`.
@@ -859,4 +873,44 @@ pub unsafe extern "C" fn find_texts(
             *out.add((first + row) / 32) |= 1 << ((first + row) % 32);
         });
     }
+}
+
+/// Reads the lines through one row of cells, see `picture::cells`.
+///
+/// # Safety
+/// `view` has the room that `linePainter.ts` gives it, here and in the functions below.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn line_cells(view: &picture::View, row: usize) {
+    unsafe { picture::cells(view, row) }
+}
+
+/// Draws one half of a picture of lines, see `picture::half`.
+///
+/// # Safety
+/// See `line_cells`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn line_half(view: &picture::View) {
+    unsafe { picture::half(view) }
+}
+
+/// Adds single lines to a picture, see `picture::strokes`.
+///
+/// # Safety
+/// See `line_cells`. `strokes` points to `count` lines.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn line_strokes(
+    view: &picture::View,
+    strokes: *const picture::Stroke,
+    count: usize,
+) {
+    unsafe { picture::strokes(view, core::slice::from_raw_parts(strokes, count)) }
+}
+
+/// Colors a picture of lines by their shares, see `picture::means`.
+///
+/// # Safety
+/// See `line_cells`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn line_means(view: &picture::View) {
+    unsafe { picture::means(view) }
 }

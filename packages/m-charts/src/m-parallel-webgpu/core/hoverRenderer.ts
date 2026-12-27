@@ -30,7 +30,9 @@ export class ParallelCanvasHoverRenderer implements ParallelFastHoverRendererLik
     private readonly canvas: HTMLCanvasElement,
     private buffers: ParallelBuffers,
     options: ParallelWebgl2HoverOverlayRendererOptions,
-    private readonly drawGpuGroup?: (canvas: HTMLCanvasElement, rows: MarkedRows, color: readonly number[]) => boolean,
+    drawGpuGroup?: (canvas: HTMLCanvasElement, indices: Uint32Array, color: readonly number[]) => boolean,
+    /** @internal The same without a list of the rows. */
+    private readonly drawGpuRows = drawGpuGroup && ((target: HTMLCanvasElement, rows: MarkedRows, color: readonly number[]) => drawGpuGroup(target, rows.rows, color)),
   ) {
     this.theme = options.theme;
   }
@@ -53,7 +55,7 @@ export class ParallelCanvasHoverRenderer implements ParallelFastHoverRendererLik
     const { count } = this.rows;
     if (count > 0 && this.buffers.axisCount > 0) {
       const color = this.theme?.selectedColor ?? DEFAULT_HOVER;
-      if (count >= 4096 && this.drawGpuGroup?.(this.canvas, this.rows, color)) {
+      if (count >= 4096 && this.drawGpuRows?.(this.canvas, this.rows, color)) {
         return { drawCallCount: 1, redrawMs: performance.now() - startedAt };
       }
       context.strokeStyle = `rgba(${Math.round(color[0] * 255)}, ${Math.round(color[1] * 255)}, ${Math.round(color[2] * 255)}, ${color[3]})`;

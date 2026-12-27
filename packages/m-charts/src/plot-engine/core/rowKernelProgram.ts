@@ -1,3 +1,5 @@
+import { SharedNumbers } from './sharedNumbers.js';
+
 /**
  * What the kernels in `packages/m-charts-kernels` can do, and how a description
  * of it becomes a program for them.
@@ -380,6 +382,8 @@ const GROUP = 47;
 const PACK = 40;
 const COUNT_LINES = 41;
 const KEEP_NEAR = 50;
+const SAVE = 51;
+const RECALL = 52;
 /** Where a table of counts is, from the start of its program. */
 export const TABLE_AT = 2 ** 20;
 /** Behind the sums of colored lines is room for smaller ones, as in `lines.rs`. */
@@ -479,12 +483,18 @@ const isIn = <T extends string>(names: readonly T[], op: string): op is T => (na
 
 /** Null for more columns or levels than a program can have, or for cells that are too close to each other. */
 export function compile(kernel: BlockKernel, base: number): KernelProgram | null {
+  const shared = new SharedNumbers();
+  const program = translate(kernel, base, shared);
+  // Only the whole program tells what it calculates several times, and how many places its stack leaves for that.
+  return program !== null && shared.plan(MAX_NUMBERS) ? translate(kernel, base, shared) : program;
+}
+
+function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): KernelProgram | null {
   const columns: ProgramColumn[] = [];
   let measureCount = 0;
   let depth = 0;
   let deepest = 0;
   let numberDepth = 0;
-  let deepestNumber = 0;
   let isPossible = true;
   const slot = (values: KernelColumn, shift = 0): number => {
     const known = columns.findIndex((column) => column.values === values && column.shift === shift);
@@ -495,10 +505,23 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
     deepest = Math.max(deepest, depth);
     return [step];
   };
+  const pushNumber = () => {
+    numberDepth += 1;
+    shared.reach(numberDepth);
+  };
   const calculate = (node: NumberKernel): Step[] => {
+    const place = shared.recall(node);
+    if (place !== null) {
+      pushNumber();
+      return [{ a: place, code: RECALL }];
+    }
+    const steps = calculateNew(node);
+    const kept = shared.keep(node);
+    return kept === null ? steps : [...steps, { a: kept, code: SAVE }];
+  };
+  const calculateNew = (node: NumberKernel): Step[] => {
     if (node.op === 'column' || node.op === 'number') {
-      numberDepth += 1;
-      deepestNumber = Math.max(deepestNumber, numberDepth);
+      pushNumber();
       return [node.op === 'number' ? { code: NUMBER, min: node.value } : { a: slot(node.values), b: typeOf(node.values), code: NUMBERS_OF }];
     }
     if (node.op === 'pick') {
@@ -514,8 +537,7 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
       const [from, to] = node.times.map((time) => 'epochs' in time ? 0n : time.origin) as [bigint, bigint];
       const steps = [node.times[1], node.times[0]].flatMap((time) => {
         if ('number' in time) return calculate(time.number);
-        numberDepth += 1;
-        deepestNumber = Math.max(deepestNumber, numberDepth);
+        pushNumber();
         return [{ a: slot(time.epochs), code: BITS_OF }];
       });
       numberDepth -= 1;
@@ -569,7 +591,7 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
       }
       case 'places': {
         const steps = write(node.arg);
-        const last = [...paintAll(node.places), { code: KEEP_PLACES, table: toBytes(node.marks) }];
+        const last = shared.skip(() => [...paintAll(node.places), { code: KEEP_PLACES, table: toBytes(node.marks) }]);
         return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
       }
       case 'polygon': return [
@@ -582,11 +604,12 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
       case 'and':
       case 'or': {
         if (node.args.length === 0) return push({ a: Number(node.op === 'and'), code: FILL });
-        const [first, ...rest] = node.args.map((arg, index) => {
+        const first = write(node.args[0]!);
+        const rest = shared.skip(() => node.args.slice(1).map((arg) => {
           const steps = write(arg);
-          if (index > 0) depth -= 1;
+          depth -= 1;
           return steps;
-        }) as [Step[], ...Step[][]];
+        }));
         // The rows of the first tests can already decide a whole block.
         return first.concat(rest.reduceRight<Step[]>((later, steps) => {
           const last = [...steps, { code: node.op === 'and' ? AND : OR }, ...later];
@@ -597,11 +620,13 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
   };
   const paint = (node: CellPaint | RowPaint): Step[] => {
     if (node.op === 'formula') {
-      const last = [...calculate(node.number), { code: PAINT_NUMBERS, table: createRampTable(node.ramp) }];
-      const steps = [...write(node.rows), { a: last.length, code: SKIP_NONE }, ...last];
+      const rows = write(node.rows);
+      const paintNumbers = () => [...calculate(node.number), { code: PAINT_NUMBERS, table: createRampTable(node.ramp) }];
+      const isWhole = node.rows.op === 'all';
+      const last = isWhole ? paintNumbers() : shared.skip(paintNumbers);
       depth -= 1;
       numberDepth -= 1;
-      return steps;
+      return [...rows, ...(isWhole ? [] : [{ a: last.length, code: SKIP_NONE }]), ...last];
     }
     const rows = node.op === 'ramp'
       ? write({ args: [node.rows, { max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: node.values }], op: 'and' })
@@ -728,7 +753,7 @@ export function compile(kernel: BlockKernel, base: number): KernelProgram | null
     'cells' in kernel ? 'colors' in kernel ? group(kernel) : tally(kernel) : 'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? writeNumbers(kernel) :
     'paints' in kernel ? paintRows(kernel) : 'axes' in kernel ? findLines(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) :
     'counted' in kernel ? countNumbers(kernel) : countLines(kernel);
-  if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
+  if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || shared.deepest > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
 
   // Tables follow the steps, each at a multiple of 16 bytes.
   let size = steps.length * OP_BYTES;

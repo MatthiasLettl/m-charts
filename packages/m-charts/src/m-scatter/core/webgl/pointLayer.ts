@@ -6,6 +6,7 @@ import {
   COLOR_COLUMNS, createColorPacker, createFormPacker, DEFAULT_FORM, FORM_COLUMNS, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
   getFormStyle, getLargestSize, hasColumn, hasOwnForms, hasPainting, isPackedColor, isSameColor, ROTATION_STEPS,
 } from '../pointStyles.js';
+import { boundScatterColumns } from '../columnCache.js';
 import { describeColumn, findPaintColumn, getValueBytes, MAX_KEPT_BYTES, type ColumnLayer, type PaintColumn } from '../paintJob.js';
 import { RampValues, writeInBlocks } from '../rampValues.js';
 import { findLargestSize, planColors, planForms, type StylePlan } from '../stylePlan.js';
@@ -357,7 +358,7 @@ export class ScatterWebglPoints {
   private squares: Program | null = null;
   private readonly x: Column;
 
-  constructor(private readonly gl: WebGL2RenderingContext) {
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly isSoftware = false) {
     this.maxMarkPx = Number((gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array)[1]);
     this.maxTexture = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
     this.points = this.createProgram(false);
@@ -379,6 +380,8 @@ export class ScatterWebglPoints {
   /** The same with pauses. Nothing can be drawn before the end, or without styles before `writeStyles`. */
   *writeColumns(columns: FastScatterPointColumns, plots: readonly ScatterPlotColumn[], hasStyles = true): RowWork<{ readonly bytes: number }> {
     this.deletePlots();
+    // Only the columns of a client view never change. An application can have filled its arrays again.
+    if (!boundScatterColumns.has(columns)) this.deleteStyles();
     this.capacity = 0;
     const count = columns.x.length;
     this.x.origin = scatterColumnOrigin(columns.x);
@@ -553,7 +556,7 @@ export class ScatterWebglPoints {
     const start = next.colors === null ? 0 : from;
     next.colors = { buffer: next.colors?.buffer ?? this.gl.createBuffer(), keys };
     if (isPackedColor(columns)) {
-      next.bytes += this.write(next.colors.buffer!, (columns.color as Uint8Array).subarray(start * 4, count * 4), start, count);
+      next.bytes += yield* this.writeParts(next.colors.buffer!, columns.color as Uint8Array, 4, start, count);
       return;
     }
     const chunk = new Uint32Array(Math.min(CHUNK_ROWS, count - start));
@@ -602,8 +605,9 @@ export class ScatterWebglPoints {
     });
   }
 
-  /** The words of all rows, worked out on the GPU. Null when only the page can do it. */
+  /** The words of all rows, worked out on the GPU. Null when only the page can do it, or does it faster. */
   private *paint(plan: StylePlan, columns: FastScatterPointColumns, next: NextStyles): RowWork<WebGLBuffer | null> {
+    if (this.isSoftware) return null;
     this.painter ??= new WebglStylePainter(this.gl);
     const count = columns.x.length;
     const painted = yield* this.painter.paint(plan, count, this.capacity, (layer) => this.getColumn(layer, count, next));
@@ -648,7 +652,7 @@ export class ScatterWebglPoints {
   /** The words that are on the GPU, if they stay the same up to `from`, or for all rows without it. */
   private getKnownRows(name: 'colors' | 'forms', keys: readonly unknown[], from: number): StyleRows | null {
     const known = this[name];
-    return known !== null && known.lookup === undefined && (from > 0 || known.keys.every((key, index) => key !== undefined && key === keys[index]))
+    return known !== null && known.lookup === undefined && (from > 0 || known.keys.every((key, index) => key === keys[index]))
       ? known : null;
   }
 
@@ -951,26 +955,29 @@ export class ScatterWebglPoints {
   }
 
   private *writeValues({ buffer, origin = 0 }: Column, values: ArrayLike<number>, start: number, end: number): RowWork<number> {
-    const isDirect = origin === 0 && values instanceof Float32Array;
-    if (isDirect && end - start <= CHUNK_ROWS) return this.write(buffer, values.subarray(start, end), start, end);
+    if (origin === 0 && values instanceof Float32Array) return yield* this.writeParts(buffer, values, 1, start, end);
     const chunk = new Float32Array(Math.min(CHUNK_ROWS, end - start));
-    return yield* this.writeChunks(buffer, chunk, start, end, (target, row, rows) => {
-      if (isDirect) target.set(values.subarray(row, row + rows));
-      else subtract(target, values, row, rows, origin);
-    });
+    return yield* this.writeChunks(buffer, chunk, start, end, (target, row, rows) => subtract(target, values, row, rows, origin));
   }
 
-  /** Every column has four bytes per row. */
-  private write(buffer: WebGLBuffer, values: Float32Array | Uint8Array, start: number, end: number): number {
+  /** Values as they are, four bytes per row. */
+  private *writeParts(buffer: WebGLBuffer, values: Float32Array | Uint8Array, perRow: number, start: number, end: number): RowWork<number> {
+    const { gl } = this;
+    this.allocate(buffer, start, end);
+    for (let row = start; row < end; row += CHUNK_ROWS) {
+      const rows = Math.min(CHUNK_ROWS, end - row);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, row * 4, values, row * perRow, rows * perRow);
+      yield;
+    }
+    return Math.max(0, end - start) * 4;
+  }
+
+  /** Keeps the rows before `start`, if there are any. */
+  private allocate(buffer: WebGLBuffer, start: number, end: number, capacity = this.capacity): void {
     const { gl } = this;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    if (start === 0 && this.capacity <= end) {
-      gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW);
-    } else {
-      if (start === 0) gl.bufferData(gl.ARRAY_BUFFER, this.capacity * 4, gl.DYNAMIC_DRAW);
-      gl.bufferSubData(gl.ARRAY_BUFFER, start * 4, values);
-    }
-    return values.byteLength;
+    if (start === 0) gl.bufferData(gl.ARRAY_BUFFER, Math.max(capacity, end) * 4, capacity > end ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
   }
 
   private *writeChunks<T extends Float32Array | Uint32Array>(
@@ -978,11 +985,7 @@ export class ScatterWebglPoints {
     capacity = this.capacity,
   ): RowWork<number> {
     const { gl } = this;
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    if (start === 0) {
-      const isGrowing = capacity > end;
-      gl.bufferData(gl.ARRAY_BUFFER, Math.max(capacity, end) * 4, isGrowing ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
-    }
+    this.allocate(buffer, start, end, capacity);
     for (let row = start; row < end; row += chunk.length) {
       const rows = Math.min(chunk.length, end - row);
       fill(chunk, row, rows);

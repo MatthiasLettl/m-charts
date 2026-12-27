@@ -1,6 +1,8 @@
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
+import { readWebglGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import { getListedRows, InspectionColumn } from './inspection.js';
+import { markLine, markOf, MAX_MARKS } from './lineMarks.js';
 import { hasSameHover, type MarkedRows } from './markedRows.js';
 import {
   type ParallelAxisViewports,
@@ -34,10 +36,11 @@ export interface ParallelWebgl2HoverOverlayRendererOptions {
 
 /** Large groups go to the graphics card in parts with this many heights. */
 const MAX_BATCH_PLACES = 2 ** 22;
+const PLACES = 65_535;
 const VERTEX_SHADER_SOURCE = `#version 300 es
-in vec2 a_axes;
-in float a_start;
-in float a_end;
+layout(location = 0) in vec2 a_axes;
+layout(location = 1) in float a_start;
+layout(location = 2) in float a_end;
 
 uniform float u_axisSpan;
 
@@ -61,6 +64,27 @@ void main() {
 }
 `;
 
+/** Pixels of lines from which marking them is faster than drawing each line, without a graphics card. */
+const MIN_MARKED_PIXELS = 2 ** 16;
+const MARKS_VERTEX_SOURCE = `#version 300 es
+void main() {
+  gl_Position = vec4(float((gl_VertexID << 1) & 2) * 2.0 - 1.0, float(gl_VertexID & 2) * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+/** The pixels that have at least this mark, see `markOf`. */
+const MARKS_FRAGMENT_SOURCE = `#version 300 es
+precision highp float;
+uniform highp usampler2D u_marks;
+uniform uint u_mark;
+uniform vec4 u_color;
+out vec4 outColor;
+void main() {
+  if (texelFetch(u_marks, ivec2(gl_FragCoord.xy), 0).r < u_mark) discard;
+  outColor = u_color;
+}
+`;
+
 const NO_ROWS = new Uint32Array(0);
 
 const DEFAULT_THEME: ParallelFastTheme = {
@@ -71,7 +95,6 @@ const DEFAULT_THEME: ParallelFastTheme = {
 };
 
 export class ParallelWebgl2HoverOverlayRenderer {
-  private readonly attributes: { readonly axes: number; readonly end: number; readonly start: number };
   private readonly axisSpan: number;
   private readonly expandedRouting: boolean;
   private readonly canvas: HTMLCanvasElement;
@@ -83,6 +106,9 @@ export class ParallelWebgl2HoverOverlayRenderer {
   private viewports: ParallelAxisViewports = {};
   private buffers: ParallelBuffers;
   private dirty = false;
+  private readonly isSoftware: boolean;
+  /** For lines whose pixels are marked by the CPU. */
+  private marks: { readonly program: WebGLProgram; readonly texture: WebGLTexture } | null = null;
   private readonly program: WebGLProgram;
   private theme: ParallelFastTheme;
   private readonly uniforms: {
@@ -115,12 +141,11 @@ export class ParallelWebgl2HoverOverlayRenderer {
     }
 
     const program = createProgram(gl, VERTEX_SHADER_SOURCE, FRAGMENT_SHADER_SOURCE);
-    const [axes, start, end] = ['a_axes', 'a_start', 'a_end'].map((name) => gl.getAttribLocation(program, name)) as [number, number, number];
     const axisSpanLocation = gl.getUniformLocation(program, 'u_axisSpan');
     const colorLocation = gl.getUniformLocation(program, 'u_color');
     const positionBuffer = gl.createBuffer();
 
-    if (Math.min(axes, start, end) < 0 || !axisSpanLocation || !colorLocation) {
+    if (!axisSpanLocation || !colorLocation) {
       gl.deleteProgram(program);
       throw new Error('WebGL2 hover overlay shader bindings could not be resolved.');
     }
@@ -129,9 +154,9 @@ export class ParallelWebgl2HoverOverlayRenderer {
       throw new Error('WebGL2 hover overlay buffers could not be allocated.');
     }
 
-    for (const attribute of [axes, start, end]) gl.vertexAttribDivisor(attribute, 1);
-    this.attributes = { axes, end, start };
+    for (const attribute of [0, 1, 2]) gl.vertexAttribDivisor(attribute, 1);
     this.gl = gl;
+    this.isSoftware = readWebglGpuInfo(gl).software === true;
     this.positionBuffer = positionBuffer;
     this.program = program;
     this.uniforms = {
@@ -148,6 +173,8 @@ export class ParallelWebgl2HoverOverlayRenderer {
   dispose(): void {
     this.gl.deleteBuffer(this.positionBuffer);
     this.gl.deleteProgram(this.program);
+    this.gl.deleteProgram(this.marks?.program ?? null);
+    this.gl.deleteTexture(this.marks?.texture ?? null);
   }
 
   draw(): ParallelWebgl2HoverDrawMetrics | null {
@@ -180,20 +207,20 @@ export class ParallelWebgl2HoverOverlayRenderer {
       };
     }
 
-    gl.useProgram(this.program);
-    gl.uniform1f(this.uniforms.axisSpan, this.axisSpan);
-    gl.uniform4f(
-      this.uniforms.color,
-      this.theme.selectedColor[0],
-      this.theme.selectedColor[1],
-      this.theme.selectedColor[2],
-      0.95,
-    );
+    const [red, green, blue] = this.theme.selectedColor;
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    if (this.isSoftware && this.rows.count * width >= MIN_MARKED_PIXELS) {
+      this.drawMarks(width, height, [red, green, blue, 0.95]);
+      gl.flush();
+      return { drawCallCount: MAX_MARKS, redrawMs: performance.now() - redrawStartedAt };
+    }
+    gl.useProgram(this.program);
+    gl.uniform1f(this.uniforms.axisSpan, this.axisSpan);
+    gl.uniform4f(this.uniforms.color, red, green, blue, 0.95);
     // Two lines hide all but 1/400 of what is below, so more of them on a pixel cost time and change nothing.
     gl.enable(gl.STENCIL_TEST);
-    gl.stencilFunc(gl.GREATER, 2, 255);
+    gl.stencilFunc(gl.GREATER, MAX_MARKS, 255);
     gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
     gl.lineWidth(this.rows.count > 1 ? 1 : 2);
@@ -213,32 +240,64 @@ export class ParallelWebgl2HoverOverlayRenderer {
   }
 
   private drawUploaded({ count, isExpanded }: { readonly count: number; readonly isExpanded: boolean }): number {
-    const { attributes: { axes, end, start }, axisSpan, gl } = this;
+    const { axisSpan, gl } = this;
     if (count === 0) return 0;
-    gl.enableVertexAttribArray(start);
-    gl.enableVertexAttribArray(end);
+    gl.enableVertexAttribArray(1);
+    gl.enableVertexAttribArray(2);
     if (isExpanded) {
-      gl.enableVertexAttribArray(axes);
-      gl.vertexAttribPointer(axes, 2, gl.FLOAT, false, 16, 0);
-      gl.vertexAttribPointer(start, 1, gl.FLOAT, false, 16, 8);
-      gl.vertexAttribPointer(end, 1, gl.FLOAT, false, 16, 12);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+      gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 8);
+      gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 16, 12);
       gl.drawArraysInstanced(gl.LINES, 0, 2, count);
       return 1;
     }
     // The heights of one axis follow those of the axis before.
-    gl.disableVertexAttribArray(axes);
+    gl.disableVertexAttribArray(0);
     for (let axis = 0; axis < axisSpan; axis++) {
-      gl.vertexAttrib2f(axes, axis, axis + 1);
-      gl.vertexAttribPointer(start, 1, gl.UNSIGNED_SHORT, true, 0, axis * count * 2);
-      gl.vertexAttribPointer(end, 1, gl.UNSIGNED_SHORT, true, 0, (axis + 1) * count * 2);
+      gl.vertexAttrib2f(0, axis, axis + 1);
+      gl.vertexAttribPointer(1, 1, gl.UNSIGNED_SHORT, true, 0, axis * count * 2);
+      gl.vertexAttribPointer(2, 1, gl.UNSIGNED_SHORT, true, 0, (axis + 1) * count * 2);
       gl.drawArraysInstanced(gl.LINES, 0, 2, count);
     }
     return axisSpan;
   }
 
-  /** Writes all rows to the buffer, one part after the other. Returns the number of bytes. */
-  private uploadParts(draw?: (part: { readonly count: number; readonly isExpanded: boolean }) => void): number {
-    const { buffers, gl, viewports } = this;
+  /** Draws the pixels of all lines at once, as a computer without a graphics card takes long for each single line. */
+  private drawMarks(width: number, height: number, color: readonly [number, number, number, number]): void {
+    const { axisSpan, gl } = this;
+    const target = { height, marks: new Uint8Array(width * height), width };
+    this.forEachPart((data, count, isExpanded) => {
+      if (isExpanded) {
+        for (let at = 0; at < data.length; at += 4) {
+          markLine(target, data[at]! / axisSpan * width, data[at + 2]! * height, data[at + 1]! / axisSpan * width, data[at + 3]! * height);
+        }
+        return;
+      }
+      for (let axis = 0; axis < axisSpan; axis++) for (let at = axis * count; at < (axis + 1) * count; at++) {
+        markLine(target, axis / axisSpan * width, data[at]! / PLACES * height, (axis + 1) / axisSpan * width, data[at + count]! / PLACES * height);
+      }
+    });
+    this.marks ??= { program: createProgram(gl, MARKS_VERTEX_SOURCE, MARKS_FRAGMENT_SOURCE), texture: gl.createTexture()! };
+    const { program, texture } = this.marks;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, width, height, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, target.marks);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.useProgram(program);
+    gl.uniform4f(gl.getUniformLocation(program, 'u_color'), ...color);
+    for (const attribute of [0, 1, 2]) gl.disableVertexAttribArray(attribute);
+    gl.disable(gl.STENCIL_TEST);
+    for (let lines = 1; lines <= MAX_MARKS; lines++) {
+      gl.uniform1ui(gl.getUniformLocation(program, 'u_mark'), markOf(lines));
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+  }
+
+  /** The places of all rows, or the segments of `writeExpanded`, one part after the other. */
+  private forEachPart(run: (data: Float32Array | Uint16Array, count: number, isExpanded: boolean, isAll: boolean) => void): void {
+    const { buffers, viewports } = this;
     const { activeMask, axisOrder, recordCount } = buffers;
     let { rows } = this.rows;
     if (this.rows.activeMask !== activeMask || activeMask === undefined) {
@@ -249,18 +308,25 @@ export class ParallelWebgl2HoverOverlayRenderer {
     const isExpanded = this.expandedRouting && Object.values(viewports).every((viewport) => viewport == null);
     const columns = axisOrder.map((axis) => new InspectionColumn(buffers, axis, viewports));
     const partRows = Math.max(1, Math.floor(MAX_BATCH_PLACES / axisOrder.length));
-    let bytes = 0;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
-    this.uploaded = null;
     for (let from = 0; from < rows.length; from += partRows) {
       const part = rows.subarray(from, from + partRows);
       const data = isExpanded ? writeExpanded(buffers, part, this.axisSpan) : writePlaces(columns, part);
-      const uploaded = { count: isExpanded ? data.length / 4 : part.length, isExpanded };
+      run(data, isExpanded ? data.length / 4 : part.length, isExpanded, rows.length <= partRows);
+    }
+  }
+
+  /** Writes all rows to the buffer, one part after the other. Returns the number of bytes. */
+  private uploadParts(draw?: (part: { readonly count: number; readonly isExpanded: boolean }) => void): number {
+    const { gl } = this;
+    let bytes = 0;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+    this.uploaded = null;
+    this.forEachPart((data, count, isExpanded, isAll) => {
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
       bytes += data.byteLength;
-      if (rows.length <= partRows) this.uploaded = uploaded;
-      draw?.(uploaded);
-    }
+      if (isAll) this.uploaded = { count, isExpanded };
+      draw?.({ count, isExpanded });
+    });
     this.dirty = false;
     return bytes;
   }

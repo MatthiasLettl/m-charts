@@ -420,8 +420,7 @@ const batch = {
 };
 ```
 
-Collect values for a moment instead of sending each on its own. Five batches per second
-look smooth and leave time for everything else.
+Batches can have any size. The chart puts together what arrives between two pictures.
 
 ### 2. The chart
 
@@ -559,7 +558,7 @@ There are three ways to style points, from simple to flexible:
 
 ### Bubbles, heatmap and density
 
-A plot shows every point in view, also with 25 million of them. Points that others cover
+A plot shows every point in view, also with hundreds of millions of them. Points that others cover
 completely are left out while drawing, which changes nothing in the picture
 ([how it works](https://m-charts.matthiaslettl.com/docs/explanation/how-it-works.md#nothing-that-others-cover)).
 
@@ -638,7 +637,9 @@ To zoom with the wheel instead, [change the gesture](https://m-charts.matthiasle
 - Every point in view shows, in both renderers and however many rows there are.
 - Later rows lie on top of earlier ones. There is one exception: if more than a million
   visible rows are sorted by X and have their own colors, a fixed mixed order takes
-  its place. Otherwise the points on the right would cover those on the left.
+  its place. Otherwise the points on the right would cover those on the left. WebGPU and WebGL2 mix differently.
+- While many new rows are on their way to the graphics card, you see an even sample of them. The exact picture
+  follows a moment later.
 - Selections and counts always cover all rows.
 - While the view moves, a plot with many points moves the last image until the next one is
   complete. This goes for gestures and for your own animations.
@@ -1062,19 +1063,20 @@ Mountains and buildings never hide your data, since the plot lies above the map.
 
 - **Points.** Up to 3 million points per layer are drawn at once. Above that, you
   first see an even sample, and as soon as the view rests the plot adds all other
-  rows within a moment. Hover and selection always use all rows, and every selected
+  rows within a moment. Points that others cover completely are left out, which changes
+  nothing in the picture. Hover and selection always use all rows, and every selected
   point shows.
-- **Paths.** Rows that are less than a pixel away from the one before are left
-  out, since nobody could see them. The plot prepares these levels while it is idle.
-  Until one is ready you see a coarser one for a moment. Above about 1 million
-  visible rows, corners of a few pixels are left out as well, and above 4 million
-  or when many paths are very short, you see an even sample of the ways between rows.
+- **Paths.** At rest, every way between two rows shows, except those that others hide and
+  steps of less than half a pixel. The first picture has the ways in front, and the rest
+  follows, up to a few seconds later if one path with 100 million rows crosses the whole map.
+  The page stays usable in the meantime.
 - **Directions and direct routes.** Up to 500,000 per layer are drawn one by one,
   and fewer when they are long curves or cross a globe. Above that, the plot draws
   an even sample, also at rest. Hover and selection use all rows here too.
 - **While the view moves,** a slow graphics card gets fewer points. When that is not enough on a flat
   map without heights, the plot moves its last picture and draws the next one in short steps. At the
-  edges, new places then follow a moment later.
+  edges, new places then follow a moment later. Without a graphics card, a moving map shows a small
+  part of its marks, and the full picture follows once it rests.
 
 The [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#maps)
 have measurements up to 100 million rows.
@@ -1497,7 +1499,9 @@ const buffers = createParallelPlotBuffers({
 An axis is `numeric`, `categorical`, `boolean` or `datetime-ns`. `axisOrder` decides
 which axes to show and in which order. A row with a missing value runs through a
 separate lane below the axes. For new data, create new buffers and pass them to
-`plot.update({ buffers })`.
+`plot.update({ buffers })`. With a [client data view](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md), only the order of the axes can
+change that way: `plot.update({ buffers: { ...buffers, axisOrder } })` moves them and keeps filters, colors and
+brushes. For new data, create the view and the chart again.
 
 ### Axes and brushes
 
@@ -1549,7 +1553,8 @@ neighboring axes how many rows go from each pixel to each other pixel, and draws
 counts. Every row is in the picture, and lines with a large share of the rows stay sharp.
 
 While someone drags an axis or zooms, the chart draws from the same counts, so it stays
-fluid with 25 million rows as well.
+fluid with 100 million rows as well. After a filter or a new color, the first picture can come from a
+sample, and the exact one replaces it a moment later.
 
 Counting rows per pair of axes and drawing these counts is also how
 [Stumpfegger and others](https://doi.org/10.1016/j.cag.2022.10.008) (2022) show billions of rows. They
@@ -1582,11 +1587,11 @@ plot.on('lineopacityadjustrequest', ({ adjustment, currentScale }) => {
 
 ## Tables
 
-Scroll, sort, select and zoom up to 25 million rows, with the gestures and links of the charts.
+Scroll, sort, select and zoom hundreds of millions of rows, with the gestures and links of the charts.
 
 `createTablePlot` shows rows and columns with the values of the other charts. It has
-their data format, gestures, commands and events, and stays fluid with 25 million
-rows. Zoom out until all rows fit, and the text turns into bars and colors.
+their data format, gestures, commands and events, and stays fluid with hundreds of
+millions of rows. Zoom out until all rows fit, and the text turns into bars and colors.
 
 ```html
 <div id="chart" style="height: 420px"></div>
@@ -1990,7 +1995,8 @@ and has larger targets for fingers.
 - After a sort, the table looks at a sample of the rows to estimate which values are in view, and
   finds their rows in one pass. The idea comes from
   [Floyd and Rivest](https://doi.org/10.1145/360680.360691) (1975). The order of all rows follows in the
-  background, with a radix sort in steps of 8 ms.
+  background, with a radix sort. Above about 500 million rows, a list of all rows would not fit into the memory
+  of a browser, so the table goes on looking for the rows in view.
 - A selection is one bit per row. It only becomes a list when you read `sourceIndices`.
 - The overview reads prepared summaries of 128 rows each, for every column. They
   are made in the background once you zoom out, in at most 5 ms per frame.
@@ -2128,7 +2134,7 @@ body of a response is a stream as well.
 
 ### From a server, only what is needed
 
-A chart takes tens of millions of rows, and a database may have more. Then load the aggregate or
+A chart takes many millions of rows, and a database may have more. Then load the aggregate or
 the range that people look at. `viewportchange` with `phase: 'commit'` tells you the
 visible range, and the `filters` in `selectionchange` describe a selection as conditions
 for your query:
@@ -2372,7 +2378,8 @@ create the view, and it rejects rules for other data.
 
 ### Without blocking the page
 
-A change takes a moment with millions of rows. A worker keeps the page responsive:
+Most changes take a few milliseconds, also with millions of rows, so you rarely need this. If many rules for
+many rows take longer, a worker keeps the page responsive:
 
 ```ts
 import { createClientDataViewWorkerEvaluator, createScatterClientDataView } from '@matthiaslettl/m-charts';
@@ -2489,10 +2496,12 @@ link.on('change', () => console.log(`${link.getCount()} rows match`));
 `connect` returns a disposable that unlinks the chart. Disposing a chart unlinks it
 too. Both also remove its selection.
 
+Without `rowCount`, the link takes the number of rows from its charts and grows with
+[live charts](https://m-charts.matthiaslettl.com/docs/guides/streaming.md#link-live-charts).
+
 `connect` throws for charts without a client view, with another number of rows, with a
-`sourceIndex` column that reorders the rows, for live streams and for bars that were
-counted before. It also throws when a `validateWith` check of a view refuses the rows,
-and then changes nothing.
+`sourceIndex` column that reorders the rows and for bars that were counted before. It also throws when
+a `validateWith` check of a view refuses the rows, and then changes nothing.
 
 ### How selections combine
 
@@ -2641,7 +2650,8 @@ If the device is lost, all of its plots are affected.
 
 Measured times are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
-The [live demo](https://m-charts.matthiaslettl.com/explorer) links these charts for a million rows.
+The [live demo](https://m-charts.matthiaslettl.com/explorer) links these charts for a million rows, and for up to 100 million
+if your computer allows it. Its button "Play through" moves a filter with every picture.
 
 The ways to combine selections (crossfilter, intersect, union and single) and the
 counts prepared in advance for instant previews follow ideas from
@@ -2889,13 +2899,14 @@ const plot = await createScatterStreamingPlot(host, {
 plot.use(createDefaultScatterBindings());
 ```
 
-- **Collect values.** A batch every 100 to 500 milliseconds is better than one per row.
+- **Batches of any size.** The chart puts small ones together before it draws. A batch costs what
+  it brings, however many rows are there already.
 - **Keep the types.** Every batch needs the same columns with the same kinds of arrays.
 - **`expectedCount`** is optional and saves memory copies. Scatter plots, lines, maps and
   tables may receive more. Histograms and parallel coordinates check the number at the end.
-- **`idAt`** makes the ids of scatter plots, lines and maps from the row number:
-  `idAt: (row) => String(row)`. This saves memory. Every batch still needs a list with one entry
-  per row, which may be empty: `ids: new Array(count).fill('')`.
+- **`idAt`** makes the ids from the row number: `idAt: (row) => String(row)`. This saves memory.
+  Every batch still needs a list with one entry per row, which may be empty:
+  `ids: new Array(count).fill('')`. Tables need no ids.
 - **Pass a signal to your source.** A function that waits for the next message cannot be stopped
   from outside. Without the signal, the socket above would stay open after `dispose()`.
 
@@ -2943,6 +2954,31 @@ plot.dispose(); // removes the chart
 `plot.streaming.abort()` stops loading as well, but cannot wake a source that is waiting.
 
 `done` also rejects when your iterable throws. The rows so far stay visible.
+
+### From your server
+
+The fastest way is binary: the numbers of the columns, without JSON. `readColumnBatches` reads them while
+they arrive:
+
+```ts
+import { createScatterStreamingPlot, readColumnBatches } from '@matthiaslettl/m-charts';
+
+const response = await fetch('/api/rides');
+const parts = readColumnBatches(response.body!, {
+  columns: { time: Float64Array, fare: Float32Array }, rowsPerBlock: 65_536,
+});
+async function* readRides() {
+  for await (const { columns, ids } of parts) yield { columns: { ids, x: columns.time, y: { fare: columns.fare } } };
+}
+const plot = await createScatterStreamingPlot(host, {
+  dataSource: { batches: readRides(), spec: { xLabel: 'Time', plots: [{ id: 'fare', label: 'Fare', yKey: 'fare' }] } },
+  mode: 'zoom', axisMode: 'xy',
+});
+```
+
+The server sends blocks of `rowsPerBlock` rows, and in each block one column after the other, here
+65,536 times 8 bytes and then 65,536 times 4 bytes. The lowest byte of a number comes first, as in the memory of
+common computers. Only the last block may be shorter. The next part is read when the chart is ready for it.
 
 ### From JSON
 
@@ -2995,14 +3031,32 @@ plot.streaming.view?.updateFilter('fast', { id: 'fast', predicate: { op: 'gte', 
 
 Columns that the chart does not draw come with the batches as `fields`, each time the same ones:
 `{ columns, fields: { speed: { kind: 'numeric', values: speeds } } }`. `plot.streaming.view` changes the
-rules at any time, and only that goes through all rows. A new batch only costs what it brings, except for
-differences between rows, which follow the order of all of them.
+rules at any time, and only that goes through all rows. A new batch only costs what it brings. For
+differences between rows this holds as long as the rows arrive in their order.
 
-### Link the charts afterwards
+- **Names.** `xField` and `yFieldByKey` name the fields for X and Y, for example a computed one. Histograms have
+  `fieldByParameter`, parallel coordinates `fieldByAxis` and tables `fieldByKey`.
+- **Hidden rows count for the range** that the chart follows.
+- **New rows report no `change`** of the view. `updateFields` does not work here, since the stream brings the values.
 
-A live chart cannot be [linked](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md) to others. When loading is done,
-`plot.streaming.getColumns()` returns all rows, or `getBuffers()` for parallel coordinates. Create
-normal charts with them.
+### Link live charts
+
+Create a [link](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md) without `rowCount`, and it follows the streams of its charts. Each of them needs a
+`clientView`, which may be empty:
+
+```ts
+const link = createPlotLink();
+link.connect('points', scatter);
+link.connect('histogram', histogram);
+```
+
+Row `i` must be the same record in every stream. New rows wait for the slowest stream, so that all charts
+show the same ones. While someone drags a selection, they come once per second at most. A brush on a parallel
+axis and selected histogram bars also select among the new rows. Any other selection keeps the rows it had.
+
+When loading is done, `plot.streaming.getColumns()` returns all rows, or `getBuffers()` for parallel
+coordinates. On a page that [uses all processor cores](https://m-charts.matthiaslettl.com/docs/guides/speed.md#use-all-processor-cores), columns of 32 MB
+and more are in shared memory, which a `Blob` does not take. Copy them with `slice()` for a download.
 
 ---
 
@@ -3647,9 +3701,11 @@ any good computer. This page is for the cases where that is not enough.
 | Phones | 1 million |
 | Office laptops without a separate graphics card | 5 million |
 | Current laptops and desktop computers | 25 million, and up to 100 million with enough memory |
+| Strong computers with WebGPU | [Up to a billion](https://m-charts.matthiaslettl.com/docs/guides/speed.md#hundreds-of-millions-of-rows) |
 
 Two numbers decide. **Memory:** each row takes 4 bytes per `Float32` column in your page, and
-about the same on the graphics card. **Pixels:** a large window on a high-resolution screen
+about the same on the graphics card. Smaller types take less, and colors and sizes from
+[rules](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md) take almost nothing. **Pixels:** a large window on a high-resolution screen
 costs more than more rows do. Measured numbers are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), and the
 [device test](https://m-charts.matthiaslettl.com/lab) of the demo finds the limit of your own
@@ -3662,7 +3718,7 @@ virtual machines and some company laptops draw with the processor.
 
 ```ts
 const { gpu, renderer, software } = plot.getDiagnostics();
-if (software) element.textContent = 'Your browser draws without a graphics card. Large data will be slow.';
+if (software) element.textContent = 'Your browser draws without a graphics card. Very large data will be slow.';
 console.log(renderer, gpu);
 ```
 
@@ -3680,7 +3736,10 @@ acceleration when available" is off.
 
 - **Sort by X.** Lines start faster then, and scatter plots find the point under the pointer at
   once.
-- **Use `Float32Array`** where seven digits are enough.
+- **Use the smallest type that fits:** `Float32Array` where seven digits are enough, and `Uint8Array`,
+  `Uint16Array` or `Int16Array` for small whole numbers. They take less memory, also on the graphics card
+  with WebGPU, and filters and counts read them faster. A browser gives one array 2 to 4 GB at most, so a
+  billion rows need columns of one or two bytes.
 - **Pass what you know.** `dataDomain` in scatter plots and lines and `domain` in histograms
   each save a scan over all rows.
 - **Prepare in a worker,** so that the page stays usable while loading. See
@@ -3709,8 +3768,29 @@ Cross-Origin-Embedder-Policy: require-corp
 ```
 
 They also keep out images, frames and scripts from other sites that do not agree to it, so try the page
-afterwards. If your site sets a content security policy, it needs `blob:` in
+afterwards. If they do keep something out that you need, browsers like Chrome and Edge take one other header instead,
+on computers from [version 137](https://chromestatus.com/feature/5141940204208128) and on Android from 146. It
+[isolates the page alone](https://github.com/WICG/document-isolation-policy#document-isolation-policy-in-a-nutshell), so windows
+and frames of other sites keep working, and their images load without cookies. Other browsers ignore it and use one core:
+
+```http
+Document-Isolation-Policy: isolate-and-credentialless
+```
+
+If your site sets a content security policy, it needs `blob:` in
 [`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
+
+### Hundreds of millions of rows
+
+A billion rows work in every chart but maps, which end at about 200 million. On an Apple M4 Pro, a scatter plot
+with a billion points starts within two seconds and then answers a new filter in a fraction of one. That needs a
+few things:
+
+- **Columns of one or two bytes** in shared memory. Two `Uint16Array` for the position and one `Uint8Array` for the
+  color are 5 GB for a billion rows.
+- **WebGPU**, and a graphics card with room for the same columns. WebGL2 needs 4 bytes for each value.
+- **No list of all rows.** Do not read `sourceIndices` of a large selection, which takes 4 bytes per row.
+  `selectedCount` has the number, and a mask of a [link](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md) takes one bit per row.
 
 ### Memory
 
@@ -3805,7 +3885,7 @@ If you need a change that others could use as well, an
 
 What happens between your columns and the picture, and which work the library avoids.
 
-Drawing 10 million rows in a browser is not a question of one trick. Most of the speed
+Drawing 100 million rows in a browser is not a question of one trick. Most of the speed
 comes from work that never happens.
 
 ### Columns instead of objects
@@ -3858,7 +3938,8 @@ Ten million points in a window of two million pixels mostly lie on top of each o
 last ones, and the others cost time without changing the picture. So a scatter plot draws its rows
 in portions, starting with those on top, and notes which pixels are full. The graphics card asks
 these notes first and leaves out every point that would only touch full pixels. The picture is the
-same as if every point had been drawn, one after the other.
+same as if every point had been drawn, one after the other. A map does the same with points and paths, on the
+processor and before they reach the graphics card.
 
 The method comes from
 [Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang and others, 1997): draw what
@@ -3874,7 +3955,7 @@ Kass and Miller, 1993), asks such summaries of the depth. Charts with thousands 
 | Scatter | Every visible point, except those that others cover |
 | Bubbles, heatmap and density | Every row is counted |
 | Lines | The first, lowest, highest and last value per pixel column, except where other lines cover them |
-| Map | Every visible point, except those that others cover. An even sample of more than 4 million visible rows of paths, or 500,000 directions |
+| Map | Every visible point and way, except those that others cover. An even sample of more than 500,000 directions or direct routes |
 | Histogram | Every row is counted |
 | Parallel coordinates | Every row counts for each pair of axes. Lines with a large share of the rows are drawn as lines |
 | Table | Only the rows in view, or bars over many rows in the overview |
@@ -3956,7 +4037,9 @@ A table draws text on a normal canvas. It needs neither, takes no `renderer`, an
 | Several charts | Can [share one device](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md#share-one-gpu-device) and their columns | Each has its own |
 | Rectangles and lassos in the background | On the graphics card in scatter plots from 100,000 rows on | In slices on the processor |
 
-All charts look the same with both. Smoothed edges can differ slightly.
+All charts look the same with both. Smoothed edges can differ slightly, and so can colors by a rule, by one of 256
+steps. With more than a million rows that are sorted by X, another point can
+[lie on top](https://m-charts.matthiaslettl.com/docs/guides/scatter.md#what-to-expect-with-many-points).
 
 ### Who counts
 
@@ -5791,8 +5874,8 @@ How to use it is described in [Linked plots](https://m-charts.matthiaslettl.com/
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `rowCount` (required) | `number` | Number of rows that all linked charts share. |
 | `resolve` | `'crossfilter' \| 'intersect' \| 'single' \| 'union'` | Defaults to `crossfilter`. |
+| `rowCount` | `number` | Number of rows that all linked charts share. Without it, the link reads the number from its charts and follows their streams. New rows wait until every linked stream has them, so that all charts show the same rows. Brushes on parallel axes and selected histogram bars also select among new rows. Any other selection is a list of rows and has none of them. |
 | `previewRowLimit` | `number` | While a gesture is running, plots that draw single rows follow it up to this many rows. Above it they change when the gesture ends. Histograms follow ranges on one column at any size. Without a limit, plots with more than 10,000,000 rows follow as long as the browser keeps up. |
 
 ### Methods
@@ -6004,8 +6087,8 @@ How to use it is described in [Live data](https://m-charts.matthiaslettl.com/doc
 ### Options
 
 The functions with `Streaming` in their name take the options of the normal chart. Left out is what
-the source brings: `columns`, `spec`, `dataDomain`, `buffers` of parallel coordinates, `aggregation` of
-histograms, and `clientView`. In addition:
+the source brings: `columns`, `spec`, `dataDomain`, `buffers` of parallel coordinates and `aggregation` of
+histograms. In addition:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
@@ -6014,6 +6097,15 @@ histograms, and `clientView`. In addition:
 | `pauseViewportFollowingOnInteraction` | `boolean` | Default true: following stops when someone zooms or pans. False leaves it to your application. |
 | `onStreamProgress` | `(progress: XyStreamProgress) => void` | Called after every batch. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. Stops loading when it is aborted. |
+
+`clientView` has no `view` here, since the stream makes it from its rows:
+
+| Chart | Fields of `clientView` |
+| --- | --- |
+| Scatter, lines, map | `state`, `xField`, `yFieldByKey`, `onListenerError` |
+| Histogram | `state`, `fieldByParameter`, `onListenerError` |
+| Parallel coordinates | `state`, `fieldByAxis`, `onListenerError` |
+| Table | `state`, `fieldByKey`, `onListenerError` |
 
 ### The source
 
@@ -6033,8 +6125,8 @@ The others differ in what they know in advance:
 | Chart | Fields |
 | --- | --- |
 | Map | As above. `domain` is an area with `x` and `y`, each with `min` and `max`. |
-| Histogram | `batches`, `spec`, `expectedCount`, `initialCapacity` |
-| Parallel coordinates | `batches`, `domainsByAxis`, `expectedCount`, `initialCapacity`, `missingValueCountByAxis` |
+| Histogram | `batches`, `spec`, `expectedCount`, `idAt`, `initialCapacity` |
+| Parallel coordinates | `batches`, `domainsByAxis`, `expectedCount`, `idAt`, `initialCapacity`, `missingValueCountByAxis` |
 | Table | `batches`, `spec`, `expectedCount`, `initialCapacity` |
 
 ### The controller
@@ -6071,6 +6163,7 @@ or `axisviewportchange` in parallel coordinates.
 
 | Function | Result |
 | --- | --- |
+| `readColumnBatches(body, { columns, rowsPerBlock, signal })` | Batches of columns from a [binary response](https://m-charts.matthiaslettl.com/docs/guides/streaming.md#from-your-server) |
 | `createScatterJsonRecordBatchSource(stream, { schema })` | Batches of rows from `{ "records": [ … ] }` |
 | `createScatterStreamSourceFromRecordBatches(batches)` | A source for `createScatterStreamingPlot` |
 

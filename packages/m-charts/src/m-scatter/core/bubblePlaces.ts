@@ -167,7 +167,7 @@ function moveBit(from: Uint32Array, to: Uint32Array, row: number): void {
   to[row >>> 5]! |= bit;
 }
 
-function isPlace(x: number, y: number): boolean {
+export function isPlace(x: number, y: number): boolean {
   return x - x === 0 && y - y === 0;
 }
 
@@ -180,7 +180,7 @@ export function createPlaceFinder(x: Float64Array, y: Float64Array): (x: number,
 }
 
 /** Growing columns, one row per place, and an open addressing table over them. */
-class PlaceTable {
+export class PlaceTable {
   count = 0;
   counts = new Uint32Array(0);
   firstRows = new Uint32Array(0);
@@ -190,24 +190,25 @@ class PlaceTable {
   /** Numbers of the places plus 1, since new memory is 0. */
   private slots = new Uint32Array(4);
 
-  /** Needs `reserve` before. */
-  add(x: number, y: number, hash: number, row: number): void {
+  /** Needs `reserve` before. Returns the number of the place. */
+  add(x: number, y: number, hash: number, row: number, count = 1): number {
     const mask = this.slots.length - 1;
     let slot = hash & mask;
     for (let place = this.slots[slot]! - 1; place >= 0; place = this.slots[slot]! - 1) {
       if (this.x[place] === x && this.y[place] === y) {
-        this.counts[place]! += 1;
-        return;
+        this.counts[place]! += count;
+        return place;
       }
       slot = (slot + 1) & mask;
     }
     const place = this.count++;
-    this.counts[place] = 1;
+    this.counts[place] = count;
     this.firstRows[place] = row;
     this.hashes[place] = hash;
     this.x[place] = x;
     this.y[place] = y;
     this.slots[slot] = place + 1;
+    return place;
   }
 
   find(x: number, y: number): number {
@@ -256,17 +257,19 @@ class PlaceTable {
       }
       return to;
     }
-    this.counts = yield* copy(this.counts, new Uint32Array(capacity));
-    this.firstRows = yield* copy(this.firstRows, new Uint32Array(capacity));
-    this.hashes = yield* copy(this.hashes, new Uint32Array(capacity));
-    this.x = yield* copy(this.x, new Float64Array(capacity));
-    this.y = yield* copy(this.y, new Float64Array(capacity));
+    const counts = yield* copy(this.counts, new Uint32Array(capacity));
+    const firstRows = yield* copy(this.firstRows, new Uint32Array(capacity));
+    const hashes = yield* copy(this.hashes, new Uint32Array(capacity));
+    const x = yield* copy(this.x, new Float64Array(capacity));
+    const y = yield* copy(this.y, new Float64Array(capacity));
+    // Whoever stops in between leaves a table that still works.
+    Object.assign(this, { counts, firstRows, hashes, x, y });
   }
 
   private *fillSlots(placeCount: number): RowWork<void> {
     let size = 4;
     while (size < placeCount * 2) size *= 2;
-    const slots = this.slots = new Uint32Array(size);
+    const slots = new Uint32Array(size);
     const { count, hashes } = this;
     for (let place = 0; place < count; place += 1) {
       let slot = hashes[place]! & (size - 1);
@@ -274,6 +277,7 @@ class PlaceTable {
       slots[slot] = place + 1;
       if (place % ROWS_PER_STEP === 0) yield;
     }
+    this.slots = slots;
   }
 }
 
@@ -360,7 +364,7 @@ function mix(xLow: number, xHigh: number, yLow: number, yHigh: number): number {
   return (hash ^ (hash >>> 13)) >>> 0;
 }
 
-function hashBlock(block: RowBlock, hashes: Uint32Array, length: number): void {
+export function hashBlock(block: RowBlock, hashes: Uint32Array, length: number): void {
   const x = new Uint32Array(block.x.buffer);
   const y = new Uint32Array(block.y.buffer);
   for (let index = 0; index < length; index += 1) {
@@ -374,7 +378,7 @@ function hashBlock(block: RowBlock, hashes: Uint32Array, length: number): void {
 const pair = new Float64Array(2);
 const pairBits = new Uint32Array(pair.buffer);
 
-function hashPlace(x: number, y: number): number {
+export function hashPlace(x: number, y: number): number {
   pair[0] = x + 0;
   pair[1] = y + 0;
   return mix(pairBits[0]!, pairBits[1]!, pairBits[2]!, pairBits[3]!);

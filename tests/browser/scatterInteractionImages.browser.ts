@@ -1,5 +1,7 @@
 import { createScatterClientDataView, createScatterPlot, createScatterStreamingPlot } from '@matthiaslettl/m-charts/plots';
-import { buildFastScatterBubbleAggregation } from '@matthiaslettl/m-charts/scatter';
+import {
+  buildFastScatterBubbleAggregation, buildFastScatterHeatmapAggregation, createFastScatterHeatmapColors,
+} from '@matthiaslettl/m-charts/scatter';
 
 type Mode = 'points' | 'density' | 'selection' | 'bubble' | 'heatmap';
 interface Frame { cached: boolean; drawCalls: number }
@@ -617,6 +619,92 @@ export async function drawOwnBubbles(renderer: 'webgl2' | 'webgpu') {
     plot.dispose();
   }
   return { moved, shares };
+}
+
+/** Drags a plot before its first picture is there. The most rows in one draw, and how much the last picture differs from that of a plot at rest. */
+export async function dragBeforeFirstPicture(visualizationMode: 'bubble' | 'points', rows: number) {
+  const columns = createColumns(rows, 0);
+  const view = (step: number) => ({ x: range(step * 0.01, 1), yByPlot: { a: range(0, 0.9) } });
+  const mount = (viewport: ReturnType<typeof view>) => createScatterPlot(host, {
+    axisMode: 'xy', columns, mode: 'pan', pointSizeScale: 0.1, renderer: 'webgl2', spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' },
+    viewport, visualizationMode,
+  } as unknown as Parameters<typeof createScatterPlot>[1]);
+  const settle = async (draws: readonly unknown[]) => {
+    for (let count = -1; count !== draws.length;) {
+      count = draws.length;
+      await wait(1_500);
+    }
+    return readScreen();
+  };
+  const moved = await mount(view(0));
+  const { draws } = watchDraws(host.querySelector('canvas')!);
+  for (let step = 1; step <= 20; step += 1) {
+    moved.commands.setViewport(view(step), 'drag', 'preview');
+    await nextFrame();
+  }
+  moved.commands.setViewport(view(20), 'drag', 'commit');
+  const picture = await settle(draws);
+  moved.dispose();
+  const still = await mount(view(20));
+  const expected = await settle(watchDraws(host.querySelector('canvas')!).draws);
+  still.dispose();
+  return { colorCount: countColors(picture), mostRows: Math.max(...draws.map(({ rows: count }) => count)), share: compare(picture, expected).share };
+}
+
+/** The largest difference between a heatmap of an app, seen through a view that is not its own, and the color that a plain loop finds for each pixel. */
+export async function drawOwnHeatmap(renderer: 'webgl2' | 'webgpu') {
+  const rows = 400;
+  const columns = { ids: [], x: new Float64Array(rows), y: { a: new Float64Array(rows) } };
+  // Numbers that 32-bit floats would round to the same place.
+  const first = 1.7e12;
+  for (let row = 0; row < rows; row += 1) {
+    columns.x[row] = first + (row * 7.3) % 100;
+    columns.y.a[row] = (row * row * 0.37) % 60;
+  }
+  const aggregation = buildFastScatterHeatmapAggregation(columns, {
+    heatBinPx: 40, mode: 'heatmap', subplots: [{ plotHeightPx: 300, plotId: 'a', plotWidthPx: 700, yKey: 'a', yRange: range(0, 100) }],
+    xRange: range(first, 100),
+  });
+  const [subplot] = aggregation.subplots;
+  const { cellCount, counts, xBinCount, xBinSize, yBinCount, yBinSize } = subplot!;
+  const populated = Array.from({ length: cellCount }, (_, cell) => cell).filter((cell) => counts[cell]! > 0);
+  const colors = createFastScatterHeatmapColors(counts, populated);
+  const selected = populated[5]!;
+  subplot!.selectedCounts[selected] = counts[selected]!;
+  const view = { x: { max: first + 71.7, min: first - 12.3 }, yByPlot: { a: { max: 83.1, min: -20.9 } } };
+  const plot = await createScatterPlot(host, {
+    aggregation, axisMode: 'xy', columns, mode: 'pan', renderer, visualizationMode: 'heatmap',
+    spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport: view,
+  } as unknown as Parameters<typeof createScatterPlot>[1]);
+  await (plot as { ready?: Promise<void> }).ready;
+  await wait(300);
+  const pixels = await readScreen();
+  const { heightCssPx: height, widthCssPx: width, xCssPx, yCssPx } = plot.commands.getPlotRectAtPoint(400, 200)!;
+  plot.dispose();
+  const background = [246, 249, 252];
+  let largest = 0;
+  let selectedPixels = 0;
+  const seen = new Set<number>();
+  for (let y = 0; y < Math.floor(height); y += 1) {
+    for (let x = 0; x < Math.floor(width); x += 1) {
+      const column = ((x + 0.5) / width * (view.x.max - view.x.min) + view.x.min - first) / xBinSize;
+      const row = ((1 - (y + 0.5) / height) * (view.yByPlot.a.max - view.yByPlot.a.min) + view.yByPlot.a.min) / yBinSize;
+      const [columnShare, rowShare] = [column - Math.floor(column), row - Math.floor(row)];
+      // Cells have borders.
+      if (Math.min(columnShare, 1 - columnShare, rowShare, 1 - rowShare) < 0.12) continue;
+      const cell = Math.floor(row) * xBinCount + Math.floor(column);
+      const isInside = column >= 0 && row >= 0 && column < xBinCount && row < yBinCount;
+      const index = isInside ? populated.indexOf(cell) : -1;
+      const alpha = index < 0 ? 0 : colors[index * 4 + 3]! / 255;
+      const pixel = ((y + yCssPx) * host.clientWidth + x + xCssPx) * 4;
+      const difference = Math.max(...background.map((value, channel) =>
+        Math.abs(pixels[pixel + channel]! - (index < 0 ? value : value * (1 - alpha) + colors[index * 4 + channel]! * alpha))));
+      if (cell === selected && isInside) selectedPixels += difference > 4 ? 1 : 0;
+      else largest = Math.max(largest, difference);
+      if (index >= 0) seen.add(cell);
+    }
+  }
+  return { cells: seen.size, largest, selectedPixels };
 }
 
 /** A bubble at the right edge of a view whose middle and width do not add up to that edge again. How much of the picture it is. */

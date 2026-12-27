@@ -37,6 +37,8 @@ export interface FastScatterWebgpuRendererLifecycle {
   onContextLost?(info: GPUDeviceLostInfo): void;
   onContextRestored?(): void;
   onError?(error: unknown): void;
+  /** Shows data again after an error. */
+  onRecovered?(): void;
 }
 
 export interface FastScatterWebgpuPackedStylePage {

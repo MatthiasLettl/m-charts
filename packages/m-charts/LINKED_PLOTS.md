@@ -91,10 +91,12 @@ link.on('change', () => console.log(`${link.getCount()} rows match`));
 `connect` returns a disposable that unlinks the chart. Disposing a chart unlinks it
 too. Both also remove its selection.
 
+Without `rowCount`, the link takes the number of rows from its charts and grows with
+[live charts](STREAMING.md#link-live-charts).
+
 `connect` throws for charts without a client view, with another number of rows, with a
-`sourceIndex` column that reorders the rows, for live streams and for bars that were
-counted before. It also throws when a `validateWith` check of a view refuses the rows,
-and then changes nothing.
+`sourceIndex` column that reorders the rows and for bars that were counted before. It also throws when
+a `validateWith` check of a view refuses the rows, and then changes nothing.
 
 ## How selections combine
 
@@ -243,7 +245,8 @@ If the device is lost, all of its plots are affected.
 
 Measured times are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
-The [live demo](https://m-charts.matthiaslettl.com/explorer) links these charts for a million rows.
+The [live demo](https://m-charts.matthiaslettl.com/explorer) links these charts for a million rows, and for up to 100 million
+if your computer allows it. Its button "Play through" moves a filter with every picture.
 
 The ways to combine selections (crossfilter, intersect, union and single) and the
 counts prepared in advance for instant previews follow ideas from
@@ -262,8 +265,8 @@ How to use it is described in [Linked plots](#linked-plots).
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `rowCount` (required) | `number` | Number of rows that all linked charts share. |
 | `resolve` | `'crossfilter' \| 'intersect' \| 'single' \| 'union'` | Defaults to `crossfilter`. |
+| `rowCount` | `number` | Number of rows that all linked charts share. Without it, the link reads the number from its charts and follows their streams. New rows wait until every linked stream has them, so that all charts show the same rows. Brushes on parallel axes and selected histogram bars also select among new rows. Any other selection is a list of rows and has none of them. |
 | `previewRowLimit` | `number` | While a gesture is running, plots that draw single rows follow it up to this many rows. Above it they change when the gesture ends. Histograms follow ranges on one column at any size. Without a limit, plots with more than 10,000,000 rows follow as long as the browser keeps up. |
 
 ### Methods

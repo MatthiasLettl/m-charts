@@ -90,7 +90,7 @@ const LARGE_ROW_BYTES = [4, 4];
 const isLiveRequest = (params: URLSearchParams) => readTableDataset(params) === 'live';
 
 function readRequest(params: URLSearchParams, largeSizes: readonly number[]): Request {
-  const rows = parseDemoRows(params, undefined, largeSizes);
+  const rows = parseDemoRows(params, largeSizes);
   return { isLarge: isLargeSize(rows), isLive: isLiveRequest(params), rows };
 }
 

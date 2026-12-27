@@ -36,14 +36,23 @@ fn hash(key: u64, bits: u32) -> usize {
 
 impl Group {
     #[inline(always)]
+    fn is_before(&self, other: &Group) -> bool {
+        self.first_value < other.first_value
+            || (self.first_value == other.first_value && self.first_row < other.first_row)
+    }
+
+    #[inline(always)]
     fn add(&mut self, other: &Group) {
         self.count += other.count;
-        if other.first_value < self.first_value
-            || (other.first_value == self.first_value && other.first_row < self.first_row)
-        {
+        if other.is_before(self) {
             self.first_value = other.first_value;
             self.first_row = other.first_row;
         }
+    }
+
+    #[inline(always)]
+    fn color(&self) -> u64 {
+        self.key & 0xffff_ffff
     }
 
     /// Eight bits of the first value and then the first row, from the lowest ones on.
@@ -131,46 +140,50 @@ pub unsafe fn split(groups: &mut Groups, starts: &mut [u32], out: *mut Group) {
     groups.used = 0;
 }
 
+const MARK_BITS: u32 = 16;
+static mut MARKS: [u64; 1 << (MARK_BITS - 6)] = [0; 1 << (MARK_BITS - 6)];
+
 static mut DIGITS: [[u32; 256]; 12] = [[0; 256]; 12];
 
-/// Merges the groups of a cell with the same color and orders them by their first value and row. Returns their number.
-pub unsafe fn merge(
-    groups: *mut Group,
-    count: usize,
-    spare: *mut Group,
-    slots: *mut u32,
-    bits: u32,
-) -> usize {
-    let (slots, digits) = unsafe {
-        let digits = &mut *(&raw mut DIGITS).cast::<[[u32; 256]; 12]>();
-        (core::slice::from_raw_parts_mut(slots, 1 << bits), digits)
-    };
+/// The group with a color, or the free slot for it.
+#[inline(always)]
+fn look_up(groups: &[Group], slots: &[u32], bits: u32, color: u64) -> Result<usize, usize> {
+    let mut slot = hash(color, bits);
+    loop {
+        // A mask keeps the slot inside.
+        let place = unsafe { *slots.get_unchecked(slot) } as usize;
+        if place == 0 {
+            return Err(slot);
+        }
+        if groups[place - 1].key == color {
+            return Ok(place - 1);
+        }
+        slot = (slot + 1) & (slots.len() - 1);
+    }
+}
+
+/// Merges the groups with the same color. Returns their number.
+fn unite(groups: &mut [Group], slots: &mut [u32], bits: u32) -> usize {
     slots.fill(0);
     let mut used = 0;
-    for at in 0..count {
-        let group = unsafe { *groups.add(at) };
-        let color = group.key & 0xffff_ffff;
-        let mut slot = hash(color, bits);
-        loop {
-            if slots[slot] == 0 {
-                unsafe {
-                    *groups.add(used) = Group {
-                        key: color,
-                        ..group
-                    }
-                };
+    for at in 0..groups.len() {
+        let group = groups[at];
+        let key = group.color();
+        match look_up(groups, slots, bits, key) {
+            Ok(known) => groups[known].add(&group),
+            Err(slot) => {
+                groups[used] = Group { key, ..group };
                 used += 1;
                 slots[slot] = used as u32;
-                break;
             }
-            let known = unsafe { &mut *groups.add(slots[slot] as usize - 1) };
-            if known.key == color {
-                known.add(&group);
-                break;
-            }
-            slot = (slot + 1) & (slots.len() - 1);
         }
     }
+    used
+}
+
+/// Orders groups by their first value and row. Returns where they are then.
+unsafe fn order(groups: *mut Group, used: usize, spare: *mut Group) -> *mut Group {
+    let digits = unsafe { &mut *(&raw mut DIGITS).cast::<[[u32; 256]; 12]>() };
     let (mut from, mut to) = (groups, spare);
     let list = |from: *mut Group| unsafe { core::slice::from_raw_parts_mut(from, used) };
     digits.as_flattened_mut().fill(0);
@@ -195,11 +208,81 @@ pub unsafe fn merge(
         }
         (from, to) = (to, from);
     }
-    let mut end = 0;
-    for (at, group) in list(from).iter().enumerate() {
-        end += group.count;
-        let key = group.key | u64::from(end) << 32;
-        unsafe { *groups.add(at) = Group { key, ..*group } };
+    from
+}
+
+/// Merges the groups of a cell with the same color and orders them by their first value and row. The first `known` ones
+/// have been merged before, so they only move to make room for others. Returns the number of all.
+pub unsafe fn merge(
+    groups: *mut Group,
+    known: usize,
+    count: usize,
+    spare: *mut Group,
+    slots: *mut u32,
+    bits: u32,
+) -> usize {
+    let (added, slots) = unsafe {
+        let slots = core::slice::from_raw_parts_mut(slots, 1 << bits);
+        let added = core::slice::from_raw_parts_mut(groups.add(known), count - known);
+        (added, slots)
+    };
+    let used = unite(added, slots, bits);
+    // Few of the known colors are among the new ones. A bit for each hash tells most of the others apart.
+    let marks = unsafe { &mut *(&raw mut MARKS).cast::<[u64; 1 << (MARK_BITS - 6)]>() };
+    let mark_bits = (bits + 4).clamp(6, MARK_BITS);
+    marks[..(1 << mark_bits) / 64].fill(0);
+    for group in &added[..used] {
+        let at = hash(group.key, mark_bits);
+        marks[at / 64] |= 1 << (at % 64);
     }
-    used
+    let mut kept = 0;
+    for at in 0..known {
+        let group = unsafe { &mut *groups.add(at) };
+        let mark = hash(group.color(), mark_bits);
+        let is_marked = marks[mark / 64 % marks.len()] >> (mark % 64) & 1 == 1;
+        if is_marked && let Ok(place) = look_up(added, slots, bits, group.color()) {
+            let other = &mut added[place];
+            if other.is_before(group) {
+                other.count += group.count;
+                continue;
+            }
+            group.count += other.count;
+            other.count = 0;
+        }
+        if kept < at {
+            unsafe { *groups.add(kept) = *group };
+        }
+        kept += 1;
+    }
+    let mut left = 0;
+    for at in 0..used {
+        if added[at].count > 0 {
+            added[left] = added[at];
+            left += 1;
+        }
+    }
+    let count = kept + left;
+    unsafe {
+        let sorted = order(added.as_mut_ptr(), left, spare);
+        if sorted != spare {
+            core::ptr::copy_nonoverlapping(sorted, spare, left);
+        }
+        // From the end on, so that nothing is overwritten before it has moved.
+        while left > 0 {
+            let last = *spare.add(left - 1);
+            let first = core::slice::from_raw_parts(groups, kept)
+                .partition_point(|group| group.is_before(&last));
+            core::ptr::copy(groups.add(first), groups.add(first + left), kept - first);
+            kept = first;
+            left -= 1;
+            *groups.add(kept + left) = last;
+        }
+    }
+    let mut end = 0;
+    for at in 0..count {
+        let group = unsafe { &mut *groups.add(at) };
+        end += group.count;
+        group.key = group.color() | u64::from(end) << 32;
+    }
+    count
 }

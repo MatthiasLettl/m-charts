@@ -8,7 +8,7 @@ test('the graphics card counts and selects the cells of a heat map exactly like 
   const result = await page.evaluate(
     async (fixture) => (await import(fixture)).compareHeatmapCounts(1_100_017), `/@fs${resolve('tests/browser/scatterGpuCounts.browser.ts')}`,
   );
-  expect(result).toEqual({ checked: 14, errors: [], wrong: [] });
+  expect(result).toEqual({ checked: 18, errors: [], wrong: [] });
 });
 
 test('the graphics card leaves out only rows that are alone at their place', async ({ page }) => {
@@ -28,4 +28,17 @@ test('the graphics card finds the bubbles of a view exactly like a plain loop', 
   );
   expect({ errors, wrong }).toEqual({ errors: [], wrong: [] });
   for (const [name, count] of Object.entries(passes)) expect(count, name).toBeGreaterThan(0);
+});
+
+test('the graphics card counts only the new rows of a stream', async ({ page }) => {
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  const { errors, starts, wrong } = await page.evaluate(
+    async (fixture) => (await import(fixture)).compareStreamedCounts(2_700_017), `/@fs${resolve('tests/browser/scatterGpuCounts.browser.ts')}`,
+  );
+  expect({ errors, wrong }).toEqual({ errors: [], wrong: [] });
+  for (const hasSelection of [false, true]) {
+    expect(starts[`heatmap ${hasSelection}`]).toEqual([0, 1_500_000]);
+    // The first count of a view looks for the bubbles in view and then for all.
+    expect(starts[`bubble ${hasSelection}`].slice(-2)).toEqual([1_100_128, 1_500_000]);
+  }
 });

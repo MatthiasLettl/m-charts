@@ -138,7 +138,10 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     ) return null;
     const startedAt = performance.now();
     this.syncCanvasSize();
-    const buffers = this.uploadBuffersIfNeeded();
+    this.uploadBuffersIfNeeded();
+    const buffers = this.currentBuffers;
+    // A listener of the upload can draw newer counts or remove the plot.
+    if (this.disposed || buffers === null) return null;
     const { device, canvasContext } = this.context;
     const encoder = device.createCommandEncoder({ label: 'histogram frame encoder' });
     const timingFrame = this.gpuTimer?.beginFrame();
@@ -370,8 +373,8 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     };
   }
 
-  private uploadBuffersIfNeeded(): HistogramRendererBuffers {
-    if (!this.buffersDirty && this.currentBuffers !== null) return this.currentBuffers;
+  private uploadBuffersIfNeeded(): void {
+    if (!this.buffersDirty && this.currentBuffers !== null) return;
     const buffers = buildHistogramRendererBuffers({
       ...this.options,
       devicePixelRatio: this.devicePixelRatio,
@@ -428,7 +431,6 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
       uploadBytes: buffers.metrics.uploadBytes,
       visibleBinCount: buffers.metrics.visibleBinCount,
     });
-    return buffers;
   }
 
   private syncCanvasSize(): void {
