@@ -1,7 +1,12 @@
+import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
+import { GrowingFields, type ClientDataFields, type StreamClientView } from '../../client-data-view/core/growingFields.js';
+import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn, PartList, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
 import { pumpStream } from '../../plot-engine/core/streamPump.js';
 import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
+import { createHistogramClientDataSet, type HistogramClientViewBinding } from '../../m-histogram/core/clientView.js';
+import { appendToHistogramBinding } from '../../m-histogram/engine/clientBinding.js';
 import type { HistogramPlotInstance } from '../../m-histogram/engine/types.js';
 import {
   bindStreamingViewportInteractions,
@@ -24,6 +29,13 @@ import type {
 
 export interface HistogramWebgpuStreamBatch {
   readonly columns: HistogramColumns;
+  /** More columns for `clientView`, which every batch has to bring. The parameters are fields as well, by their keys. */
+  readonly fields?: ClientDataFields;
+}
+
+export interface HistogramStreamClientView extends StreamClientView {
+  /** Fields of the parameters, as for a chart without a stream. */
+  readonly fieldByParameter?: Readonly<Record<string, string>>;
 }
 
 export interface HistogramWebgpuStreamSource {
@@ -45,6 +57,8 @@ export interface HistogramWebgpuStreamProgress {
 
 export interface HistogramWebgpuStreamingController extends StreamingViewportController<HistogramViewport> {
   readonly done: Promise<void>;
+  /** The view of `clientView`, whose filters, formulas and styles can change at any time. */
+  readonly view?: ClientDataView;
   abort(reason?: unknown): void;
   getColumns(): HistogramColumns;
   getProgress(): HistogramWebgpuStreamProgress;
@@ -59,7 +73,9 @@ export interface HistogramWebgpuStreamingPlotInstance
 }
 
 export interface HistogramWebgpuStreamingPlotOptions
-  extends Omit<HistogramWebgpuPlotOptions, 'aggregation' | 'columns' | 'spec'> {
+  extends Omit<HistogramWebgpuPlotOptions, 'aggregation' | 'clientView' | 'columns' | 'spec'> {
+  /** Filters, formulas and styles for the rows of the stream. */
+  readonly clientView?: HistogramStreamClientView;
   readonly dataSource: HistogramWebgpuStreamSource;
   readonly onStreamProgress?: (progress: HistogramWebgpuStreamProgress) => void;
   readonly signal?: AbortSignal;
@@ -87,6 +103,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
   mount: (host: HTMLElement, settings: HistogramWebgpuPlotOptions) => T | Promise<T>,
 ): Promise<Omit<T, 'update'> & Pick<HistogramWebgpuStreamingPlotInstance, 'streaming' | 'update'>> {
   const {
+    clientView,
     dataSource,
     onStreamProgress,
     signal,
@@ -122,11 +139,21 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
   let firstCount: number;
   let columns: HistogramColumns;
   let storage: HistogramStreamStorage;
+  let fields: GrowingFields | undefined;
+  let binding: HistogramClientViewBinding | undefined;
+  const readFields = () => createHistogramClientDataSet({ columns, fields: fields!.view() }).fields;
   try {
     firstCount = validateBatch(first.columns, dataSource.spec, null);
     storage = new HistogramStreamStorage(first.columns, dataSource, firstCount);
     storage.append(first.columns);
     columns = storage.getColumns();
+    if (clientView !== undefined) {
+      const { fieldByParameter, onListenerError, state } = clientView;
+      fields = new GrowingFields(first.fields, { capacity: storage.capacity, chart: 'histogram', isExpected: dataSource.expectedCount !== undefined });
+      fields.check(first.fields, firstCount);
+      fields.append(first.fields);
+      binding = { fieldByParameter, view: createClientDataView({ dataset: { fields: readFields(), rowCount: firstCount }, onListenerError, state }) };
+    }
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
     closeIterator(iterator);
@@ -140,6 +167,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
     onStreamProgress?.(progress);
     const mounting = mount(hostElement, {
       ...plotOptions,
+      ...(binding && { clientView: binding }),
       columns,
       spec: dataSource.spec,
       ...(requestedViewport === undefined ? {} : { viewport: requestedViewport }),
@@ -194,8 +222,13 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
           const startedAt = performance.now();
           const next = storage.getColumns();
           markAppended(next, columns);
+          if (next.color !== undefined) markAppended(next.color, columns.color!);
           columns = next;
-          originalUpdate({ columns, viewport: currentViewport });
+          if (binding === undefined) originalUpdate({ columns, viewport: currentViewport });
+          else {
+            appendClientViewRows(binding.view, readFields(), columns.ids.length);
+            appendToHistogramBinding(binding, columns, { viewport: currentViewport });
+          }
           if (disposed) return;
           viewportTracking.updateBounds(plot.commands.getDataViewport());
           plot.commands.render();
@@ -210,9 +243,12 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
           onStreamProgress?.(progress);
         },
         signal: abortController.signal,
-        store({ columns: batch }) {
+        store({ columns: batch, fields: added }) {
           const count = validateBatch(batch, dataSource.spec, columns);
-          if (count > 0) storage.append(batch);
+          if (count === 0) return 0;
+          fields?.check(added, count);
+          storage.append(batch);
+          fields?.append(added);
           return count;
         },
       });
@@ -238,6 +274,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
     done,
     getColumns: () => storage.getColumns(),
     getProgress: () => progress,
+    ...(binding && { view: binding.view }),
   };
   const originalDispose = plot.dispose.bind(plot);
   return Object.assign(plot, {

@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/brushSelection.ts';
-import { createParallelFastBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
+import { createParallelFastBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import {
+  extendInspection,
+  getInspectedRows,
+  getListedRows,
   inspectParallelColumns,
   resolveParallelHoverPairRange,
   resolveParallelInspectionGeometry,
 } from '../../packages/m-charts/src/m-parallel/core/inspection.ts';
+import { KERNEL_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 // The fast search rules most rows out before it measures them. Compare it with measuring every row.
 let seed = 7;
@@ -80,5 +84,55 @@ assert.ok(found > 200, `most places have rows (${found})`);
   assert.ok(buffers.rawValuesByAxis.x instanceof Float32Array);
   assert.equal(selectParallelRecordIdsByBrushes(buffers, { time: { max: time + 1, min: time - 1 } }).selectedCount, 2);
   assert.ok(await inspectParallelColumns(buffers, { ...size, axisPosition: 0, normalizedValue: 0.5 }, {}, () => true));
+}
+// A kernel finds exactly the rows of the loop, also for values outside of a domain, infinite ones and axes with a single value.
+{
+  const ROWS = KERNEL_ROWS + 5_003;
+  const special = [NaN, Infinity, -Infinity, 0, -0, 100, 100.001, -1e-7, 250, -80, 1e30];
+  const types = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array];
+  const mask = Uint32Array.from({ length: Math.ceil(ROWS / 32) }, () => random() < 0.2 ? 0 : Math.floor(random() * 2 ** 32));
+  let hitCount = 0;
+  for (const [index, Type] of types.entries()) {
+    const create = (Column: typeof Type, origin = 0) => Column.from({ length: ROWS }, () =>
+      origin + (random() < 0.05 ? special[Math.floor(random() * special.length)]! : random() * 100));
+    const values = {
+      a: create(Type), b: create(types[(index + 3) % types.length]!), c: create(Float64Array, 1e12), d: new Type(ROWS).fill(7), e: create(Float32Array, 1e5),
+    } as Record<string, Float64Array>;
+    const axisOrder = Object.keys(values);
+    const domains = { a: [0, 100], b: [0, 100], c: [1e12, 1e12 + 100], d: [7, 7], e: [1e5, 1e5 + 100] } as Record<string, [number, number]>;
+    const far = {
+      ...createParallelFastBuffers({ axisOrder, ids: { length: ROWS } as unknown as string[], valuesByAxis: Object.fromEntries(axisOrder.map((key) => [key, new Float32Array(ROWS)])) }),
+      activeMask: index % 2 === 0 ? mask : undefined, normalizedValuesByAxis: {}, normalizedValuesDerivedFromRaw: true, rawValuesByAxis: values,
+      domainsByAxis: Object.fromEntries(axisOrder.map((key) => [key, { max: domains[key]![1], min: domains[key]![0], span: domains[key]![1] - domains[key]![0] }])),
+    } as ParallelBuffers;
+    const views = Object.fromEntries(Object.entries(values).map(([key, column]) => [key, { __parallelCompactGetValue: (row: number) => column[row]!, length: ROWS }]));
+    const loop = { ...far, rawValuesByAxis: views as unknown as ParallelBuffers['rawValuesByAxis'] };
+    for (const viewports of [{}, { a: { max: 60, min: 40 }, c: { max: 1e12 + 1, min: 1e12 }, d: { max: 8, min: 6 }, e: { max: 1e5 + 50, min: 1e5 + 49.9 } }]) {
+      for (const [axisPosition, normalizedValue] of [[0.3, 0.4], [1, 0.62], [1.5, -0.0625], [2.004, 0.5], [2.6, -0.03125], [3, 0.5], [3.7, 1.0625], [4, 0.1]] as const) {
+        const query = { axisPosition, maxDistancePx: 3, normalizedValue, plotHeightPx: 700, plotWidthPx: 1600 };
+        const [hit, expected] = await Promise.all([far, loop].map((rows) => inspectParallelColumns(rows, query, viewports, () => true)));
+        const label = `${Type.name} ${JSON.stringify(viewports)} at ${axisPosition}, ${normalizedValue}`;
+        const read = (result: typeof hit) => result && [result.recordIndex, result.distancePx, result.segmentStartAxis, result.sourceIndices!.length];
+        assert.deepEqual(read(hit!), read(expected!), label);
+        assert.deepEqual(hit?.sourceIndices, expected?.sourceIndices, label);
+        assert.equal(hit && getInspectedRows(hit)!.count, expected && expected.sourceIndices!.length, label);
+        hitCount += hit?.sourceIndices!.length ?? 0;
+      }
+    }
+  }
+  assert.ok(hitCount > 100_000, `there are many hits (${hitCount})`);
+}
+
+// A copy with more fields lists its rows no earlier than the result, and its list leads back to the same rows.
+{
+  const result = (await inspectParallelColumns(buffers, { ...size, axisPosition: 0.4, normalizedValue: 0.3 }, {}, () => true))!;
+  const copy = extendInspection(result, { source: 'test' });
+  const rows = getInspectedRows(result)!;
+  assert.equal(getInspectedRows(copy), rows);
+  assert.equal(copy.sourceIndices, result.sourceIndices);
+  assert.equal(copy.source, 'test');
+  assert.equal(rows.first, result.sourceIndices![0]);
+  assert.equal(getListedRows(result.sourceIndices!), rows);
+  assert.equal(getInspectedRows({ ...result }), rows);
 }
 console.log('parallel inspection search tests passed');

@@ -1,3 +1,4 @@
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createRowRunner, KERNEL_ROWS, MAX_KERNEL_PARTS, writeDifferences, writeRows, isAscending as checkOrder, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { createSharedArray, MIN_THREAD_ROWS } from '../../plot-engine/core/rowKernelThreads.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
@@ -5,11 +6,11 @@ import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { numberOnWorkers, sortColumn, type SortNumbers } from '../../plot-engine/core/sortThreads.js';
 import { BLOCK_ROWS, isNumberArray, type BlockReader } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
-import { createNumberReader, derive, getColumnCodes, getTimeNumbers, type ColumnCache } from './fieldAccess.js';
+import { createNumberReader, derive, getColumnCodes, getTimeNumbers, getUsedValues, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, isFieldDecoded } from './fieldDecoding.js';
 import { getFormula } from './formulaColumn.js';
 import { canonicalValue, compareValues, toBoolean } from './predicates.js';
-import type { RowMask } from './rowMask.js';
+import { isRowMarked, type RowMask } from './rowMask.js';
 import type { ClientDataField, ClientDataValue } from './types.js';
 
 /** The rows that a difference looks at. */
@@ -32,11 +33,15 @@ interface RowParts {
 /**
  * The difference between each active row and the active one before or after it.
  * The order and the parts of all rows stay the same with another filter, so
- * only the differences are calculated again then.
+ * only the differences are calculated again then. `known` is the result for the
+ * first rows. The new one continues it, unless new rows come before or change some of them.
  */
 export function calculateDifferences(
-  { direction, input, missingValue, order, parts: partFields }: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number,
+  fields: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number, known?: Float64Array,
 ): Float64Array {
+  const appended = known && appendDifferences(fields, activeMask, cache, rowCount, known);
+  if (appended) return appended;
+  const { direction, input, missingValue, order, parts: partFields } = fields;
   const parts = derive(cache, 'parts', partFields, () => findParts(partFields, cache, rowCount));
   const { codes, count } = parts;
   // A kernel needs the rows of many parts one part after the other.
@@ -71,6 +76,66 @@ export function calculateDifferences(
   return values;
 }
 
+/** The last active row of each part, for the rows that come after it. */
+interface LastRows {
+  readonly last: Map<number, number>;
+  /** By field, the part of each value and of each code. */
+  readonly partsByCode: readonly number[][];
+  readonly partsByKey: readonly Map<ClientDataValue, number>[];
+  /** The part of each pair of parts, where several fields tell it. */
+  readonly partsByPair: Map<number, number>;
+}
+
+const lastRows = new WeakMap<Float64Array, LastRows>();
+
+/** Looks only at the rows behind those of `known`. Null when these do not just come after the ones before. */
+function appendDifferences(
+  { direction, input, missingValue, order, parts }: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number, known: Float64Array,
+): Float64Array | null {
+  const from = known.length;
+  let state = lastRows.get(known);
+  if (direction === 'forward' || (order !== undefined && !isInOrder(order, state === undefined ? 0 : Math.max(0, from - 1)))) return null;
+  const columns = parts.map((field) => getColumnCodes(field, cache));
+  if (columns.includes(null)) return null;
+  const isNew = state === undefined;
+  state ??= { last: new Map(), partsByCode: parts.map(() => []), partsByKey: parts.map(() => new Map()), partsByPair: new Map() };
+  const { last, partsByCode, partsByKey, partsByPair } = state;
+  const findPart = (row: number): number => {
+    let part = 0;
+    for (let index = 0; index < columns.length; index += 1) {
+      const { codes, values } = columns[index] as ColumnCodes;
+      const code = codes[row]!;
+      const own = partsByCode[index]![code] ??= getNumber(partsByKey[index]!, getPartKey(values[code], parts[index]!.kind));
+      part = index === 0 ? own : getNumber(partsByPair, part * MAX_CODES + own);
+    }
+    return part;
+  };
+  if (isNew) for (let row = 0; row < from; row += 1) if (isRowMarked(activeMask, row)) last.set(findPart(row), row);
+  const missing = missingValue === 'zero' ? 0 : NaN;
+  const subtract = createSubtraction(input, rowCount, true);
+  const values = extendColumn(known, rowCount);
+  for (let row = from; row < rowCount; row += 1) {
+    if (!isRowMarked(activeMask, row)) {
+      values[row] = NaN;
+      continue;
+    }
+    const part = findPart(row);
+    const previous = last.get(part);
+    const difference = previous === undefined ? NaN : subtract(row, previous);
+    values[row] = difference - difference === 0 ? difference : missing;
+    last.set(part, row);
+  }
+  lastRows.set(values, state);
+  return values;
+}
+
+/** The number of a key, or the next one for a new key. */
+function getNumber<Key>(numbers: Map<Key, number>, key: Key): number {
+  let number = numbers.get(key);
+  if (number === undefined) numbers.set(key, number = numbers.size);
+  return number;
+}
+
 function getDifferenceKernel(input: ClientDataField): BigInt64Array | NumberKernel | undefined {
   if (input.kind === 'numeric') return createNumberReader(input).number;
   if (!isFieldDecoded(input) && input.values instanceof BigInt64Array) return input.values;
@@ -86,18 +151,17 @@ function getEpochHalves(field: ClientDataField): Int32Array | null {
   return new Int32Array(buffer, byteOffset, length * 2);
 }
 
-/** The value of one row less the value of another, or NaN when one of them has none. */
-function createSubtraction(input: ClientDataField, rowCount: number): (row: number, other: number) => number {
+/** The value of one row less the value of another, or NaN when one of them has none. `isForFew` does not copy a column for some of its rows. */
+function createSubtraction(input: ClientDataField, rowCount: number, isForFew = false): (row: number, other: number) => number {
   const read = input.kind === 'numeric' ? createNumberReader(input) : getTimeNumbers(input)?.read;
-  if (read !== undefined) {
-    const numbers = getNumbers(input, read, rowCount);
-    return (row, other) => numbers[row]! - numbers[other]!;
-  }
+  const numbers = findNumbers(input) ?? (read === undefined || isForFew ? undefined : copyNumbers(read, rowCount));
+  if (numbers !== undefined) return (row, other) => numbers[row]! - numbers[other]!;
   const halves = getEpochHalves(input);
   if (halves !== null) {
     return (row, other) => (halves[row * 2 + 1]! - halves[other * 2 + 1]!) * HIGH + ((halves[row * 2]! >>> 0) - (halves[other * 2]! >>> 0));
   }
   const readRow = createFieldReader(input);
+  if (input.kind === 'numeric') return (row, other) => (finiteNumeric(readRow(row)) ?? NaN) - (finiteNumeric(readRow(other)) ?? NaN);
   return (row, other) => {
     const time = datetimeBigInt(readRow(row));
     const otherTime = datetimeBigInt(readRow(other));
@@ -105,11 +169,11 @@ function createSubtraction(input: ClientDataField, rowCount: number): (row: numb
   };
 }
 
-/** The whole column as numbers. Copies only what is no such column yet. */
-function getNumbers(field: ClientDataField, read: BlockReader, rowCount: number): ArrayLike<number> {
+/** The numbers of a field, where a column has them. */
+function findNumbers(field: ClientDataField): ArrayLike<number> | undefined {
   const formula = getFormula(field);
   if (formula !== undefined) return formula.column.getValues();
-  return field.kind === 'numeric' && !isFieldDecoded(field) && isNumberArray(field.values) ? field.values : copyNumbers(read, rowCount);
+  return field.kind === 'numeric' && !isFieldDecoded(field) && isNumberArray(field.values) ? field.values : undefined;
 }
 
 function copyNumbers(read: BlockReader, rowCount: number): Float64Array {
@@ -156,17 +220,9 @@ const getPart = ({ codes, table }: CodeParts): NumberKernel =>
 function findFieldParts(field: ClientDataField, cache: ColumnCache): CodeParts | null {
   const known = getColumnCodes(field, cache);
   if (known === null) return null;
-  const { codes, values } = known;
-  // A column of numbers has a code for each number of its type.
-  const largest = values.length < 256 ? undefined : createRowRunner({ arg: { op: 'all' }, op: 'measure', values: codes })?.run(0, codes.length).ranges[0]?.max;
   const parts = new Map<ClientDataValue, number>();
-  const table = Float64Array.from(largest === undefined ? values : values.slice(0, largest + 1), (value) => {
-    const key = getPartKey(value, field.kind);
-    const part = parts.get(key) ?? parts.size;
-    parts.set(key, part);
-    return part;
-  });
-  return { codes, count: parts.size, table: parts.size === table.length ? undefined : table };
+  const table = Float64Array.from(getUsedValues(known), (value) => getNumber(parts, getPartKey(value, field.kind)));
+  return { codes: known.codes, count: parts.size, table: parts.size === table.length ? undefined : table };
 }
 
 /** The same for two values exactly when they compare as equal. */
@@ -250,12 +306,12 @@ function createRowNumbers(rowCount: number): Uint32Array {
   return rows;
 }
 
-/** Whether a quick look at the column behind a field tells that its values ascend. */
-function isInOrder(field: ClientDataField): boolean {
+/** Whether a quick look at the column behind a field tells that its values ascend, from a row on. */
+function isInOrder(field: ClientDataField, from = 0): boolean {
   if (field.kind !== 'numeric' && field.kind !== 'datetime-ns') return false;
   const halves = getEpochHalves(field);
   if (halves !== null) {
-    for (let at = 2; at < halves.length; at += 2) {
+    for (let at = 2 * from + 2; at < halves.length; at += 2) {
       const change = halves[at + 1]! - halves[at - 1]!;
       if (change < 0 || change === 0 && (halves[at]! >>> 0) < (halves[at - 2]! >>> 0)) return false;
     }
@@ -264,7 +320,7 @@ function isInOrder(field: ClientDataField): boolean {
   const decoding = getFieldDecoding(field);
   if (decoding?.numbers?.isFalling) return false;
   const values = decoding === undefined ? field.kind === 'numeric' ? createNumberReader(field).values : undefined : decoding.numbers?.read.values;
-  return values !== undefined && checkOrder(values) === true;
+  return values !== undefined && checkOrder(from === 0 ? values : values.subarray(from)) === true;
 }
 
 /** Numbers in the order of the values that all cores can sort. Null when that needs a closer look at the missing ones. */

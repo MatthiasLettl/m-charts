@@ -225,6 +225,78 @@ export async function countRaggedPixels({ height: cssHeight, renderer }: { heigh
   }
 }
 
+/** Highlighted lines that are missing in places, and highlighted pixels next to no line, both as shares and more than a pixel off. */
+export async function compareHoveredLines({ renderer }: { renderer: 'webgl2' | 'webgpu' }) {
+  const rows = 60_000;
+  let seed = 29;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const names = ['a', 'b', 'c', 'd'];
+  const special = [Number.NaN, Infinity, -Infinity, 130, -20];
+  const valuesByAxis = Object.fromEntries(names.map((name) => [name, Float32Array.from({ length: rows }, (_, row) =>
+    row < 2 ? row * 100 : random() < 0.05 ? special[row % special.length]! : random() * 100)]));
+  const viewports: ParallelAxisViewports = { b: { max: 60, min: 20 } };
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const plot = await createParallelPlot(host, {
+    buffers: createParallelPlotBuffers({
+      axisOrder: names, ids: { length: rows } as unknown as string[], valuesByAxis,
+    }, { preparedDomainsByAxis: Object.fromEntries(names.map((name) => [name, { max: 100, min: 0, span: 100 }])) }),
+    renderer,
+  });
+  try {
+    plot.commands.setAxisViewports(viewports);
+    const { height: plotHeightPx, width: plotWidthPx } = host.getBoundingClientRect();
+    const found = await plot.commands.resolveInspectionAtPoint({ axisPosition: 1.5, maxDistancePx: 4, normalizedValue: 0.5, plotHeightPx, plotWidthPx });
+    const hovered = Uint32Array.from({ length: 40 }, (_, index) => 2 + index * 1_499);
+    const pictures = [];
+    for (const sourceIndices of [found!.sourceIndices!, hovered]) {
+      plot.commands.setInspection({ ...found!, source: 'local-nearest-segment', sourceIndices });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      plot.commands.render();
+      const canvas = host.querySelectorAll('canvas')[1]!;
+      const { height, width } = canvas;
+      const copy = new OffscreenCanvas(width, height).getContext('2d')!;
+      copy.drawImage(canvas, 0, 0);
+      const { data } = copy.getImageData(0, 0, width, height);
+      const place = (value: number, name: string) => {
+        const { max, min } = viewports[name] ?? { max: 100, min: 0 };
+        const share = (value - min) / (max - min);
+        const outside = viewports[name] ? [0.06, 0.99] : [0.04 + Math.max(0, share + 0.0625) / 0.0625 * 0.04, 0.96 + Math.min(1, (share - 1) / 0.0625) * 0.03];
+        return (1 - (!Number.isFinite(value) ? 0.04 : share < 0 ? outside[0]! : share > 1 ? outside[1]! : 0.08 + share * 0.88)) * height;
+      };
+      const near = new Uint8Array(width * height);
+      let missing = 0, steps = 0;
+      const isPainted = (x: number, y: number) => {
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (data[((y + dy) * width + x + dx) * 4 + 3]! > 0) return true;
+        return false;
+      };
+      for (const row of sourceIndices) {
+        for (let pair = 0; pair + 1 < names.length; pair++) {
+          const [a, b] = [names[pair]!, names[pair + 1]!].map((name) => place(valuesByAxis[name]![row]!, name)) as [number, number];
+          const spacing = width / (names.length - 1);
+          const count = Math.ceil(Math.max(spacing, Math.abs(b - a)));
+          for (let step = 0; step <= count; step++) {
+            const x = Math.min(width - 2, Math.max(1, Math.floor((pair + step / count) * spacing)));
+            const y = Math.min(height - 2, Math.max(1, Math.floor(a + (b - a) * step / count)));
+            for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) near[Math.max(0, (y + dy) * width + x + dx)] = 1;
+            steps++;
+            if (!isPainted(x, y)) missing++;
+          }
+        }
+      }
+      let extra = 0, painted = 0;
+      for (let at = 0; at < near.length; at++) {
+        if (data[at * 4 + 3]! === 0) continue;
+        painted++;
+        if (!near[at]) extra++;
+      }
+      pictures.push({ extra: extra / painted, missing: missing / steps, painted: painted / near.length, rows: sourceIndices.length });
+    }
+    return pictures;
+  } finally {
+    plot.dispose();
+  }
+}
+
 /** How far the lines stand out from the background: at first, with a brush but no selected rows, and with both set at once. */
 export async function compareBrushWithoutRows({ renderer }: { renderer: 'webgl2' | 'webgpu' }) {
   const rows = 5_000;

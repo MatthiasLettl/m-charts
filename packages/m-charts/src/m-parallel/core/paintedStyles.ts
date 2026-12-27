@@ -1,8 +1,12 @@
+import { markAppended } from '../../plot-engine/core/appendedRows.js';
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createColumn, paintAll, replaceColumns, type KernelColumn } from '../../plot-engine/core/paintedColumns.js';
 import { createRowPainter, type RowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelStyleBuffers } from './buffers.js';
 
 interface PaintedRows {
+  /** The array of all colors, if something has read it. */
+  color?: Uint32Array;
   readonly painter: RowPainter;
   readonly painting: RowPainting;
 }
@@ -17,22 +21,28 @@ export function getPaintedRows(styles: ParallelStyleBuffers | undefined): Painte
 /**
  * Styles whose array of colors is only written when something reads it, which
  * takes four bytes per row. Undefined when this browser cannot paint a part of the rows.
+ * `known` has the colors of the first rows.
  */
-export function createPaintedStyles(painting: RowPainting, rowCount: number): ParallelStyleBuffers | undefined {
+export function createPaintedStyles(painting: RowPainting, rowCount: number, known?: ParallelStyleBuffers): ParallelStyleBuffers | undefined {
   const painter = createRowPainter(painting);
   if (painter === null) return undefined;
-  let color: Uint8Array | undefined;
+  const earlier = getPaintedRows(known);
+  const rows: PaintedRows = { color: earlier?.color, painter, painting };
+  let bytes: Uint8Array | undefined;
   const styles: ParallelStyleBuffers = {
     get color() {
-      if (color === undefined) {
-        color = new Uint8Array(rowCount * 4);
-        painter.paint(0, rowCount, new Uint32Array(color.buffer));
+      if (bytes === undefined) {
+        const from = rows.color === undefined ? 0 : rows.color.length & ~31;
+        const color = rows.color = rows.color === undefined ? new Uint32Array(rowCount) : extendColumn(rows.color, rowCount, from);
+        painter.paint(from, rowCount, color);
+        bytes = new Uint8Array(color.buffer, color.byteOffset, color.byteLength);
       }
-      return color;
+      return bytes;
     },
     colorFormat: 'rgba8', opacity: new Float32Array(0), styledRecordCount: rowCount,
   };
-  paintedRows.set(styles, { painter, painting });
+  paintedRows.set(styles, rows);
+  if (earlier !== undefined) markAppended(styles, known!);
   return styles;
 }
 

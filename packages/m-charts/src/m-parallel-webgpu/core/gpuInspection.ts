@@ -1,4 +1,6 @@
+import { getRowMaskIndices, setRowMaskCount } from '../../client-data-view/core/rowMask.js';
 import type { ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
+import { MarkedRows } from '../../m-parallel/core/markedRows.js';
 import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { ParallelGpuHoverOverlay } from './gpuHoverOverlay.js';
 import type { ParallelGpuPage } from './gpuPages.js';
@@ -24,8 +26,8 @@ export interface ParallelGpuHit {
   distancePx: number;
   /** Version of the overlay that already shows these rows, if any. */
   preparedVersion?: number;
+  rows: MarkedRows;
   sourceIndex: number;
-  sourceIndices: Uint32Array;
 }
 
 /** Finds rows under the pointer among the rows in graphics memory. */
@@ -130,9 +132,8 @@ export class ParallelGpuInspection {
       const distancePx = Math.sqrt(new Float32Array(mapped, 0, 1)[0]!);
       const sourceIndex = words[1]!;
       if (sourceIndex >= recordCount || distancePx > query.maxDistancePx) return null;
-      const sourceIndices = new Uint32Array(words[2]!);
-      expandHoverMask(words, sourceIndices);
-      return { distancePx, preparedVersion: prepared?.version, sourceIndex, sourceIndices };
+      const matches = setRowMaskCount(words.slice(4), words[2]!);
+      return { distancePx, preparedVersion: prepared?.version, rows: new MarkedRows(words[2]!, () => getRowMaskIndices(matches), matches), sourceIndex };
     } finally {
       read.unmap();
       if (this.disposed || this.scratch !== undefined) destroyScratch(scratch);
@@ -143,15 +144,12 @@ export class ParallelGpuInspection {
   /** Draws rows that `find` has returned on another canvas. */
   drawGroup(
     canvas: HTMLCanvasElement, pages: readonly ParallelGpuPage[], mask: GPUBuffer | null, recordCount: number, axisCount: number,
-    sourceIndices: Uint32Array, preparedVersion: number | undefined, color: readonly number[],
+    rows: MarkedRows, preparedVersion: number | undefined, color: readonly number[],
   ): void {
     this.overlay ??= new ParallelGpuHoverOverlay(this.device, this.format);
     if (preparedVersion !== undefined && this.overlay.drawPrepared(canvas, preparedVersion, axisCount, color)) return;
     const membership = new Uint32Array(4 + Math.ceil(recordCount / 32));
-    for (let index = 0; index < sourceIndices.length; index++) {
-      const row = sourceIndices[index]!;
-      membership[4 + (row >>> 5)]! |= 1 << (row & 31);
-    }
+    membership.set(rows.mask!, 4);
     this.overlay.draw(canvas, { axisBuffer: this.axes, axisCount, color, mask, membership, pages });
   }
 
@@ -185,16 +183,4 @@ export class ParallelGpuInspection {
 
 function destroyScratch({ groups, read, result, uniforms }: HoverScratch): void {
   for (const buffer of [groups, read, result, uniforms]) buffer.destroy();
-}
-
-/** Lists the rows behind a header of four words, in order. */
-function expandHoverMask(result: Uint32Array, matches: Uint32Array): void {
-  let matchIndex = 0;
-  for (let word = 4; word < result.length; word++) {
-    let bits = result[word]!;
-    while (bits !== 0) {
-      matches[matchIndex++] = (word - 4) * 32 + 31 - Math.clz32(bits & -bits);
-      bits = (bits & (bits - 1)) >>> 0;
-    }
-  }
 }

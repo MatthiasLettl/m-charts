@@ -1,16 +1,17 @@
+import { extendList } from '../../plot-engine/core/growingColumn.js';
 import { KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { createRowReader, withNumber, type BlockReader } from './columnScan.js';
 import { calculateCodes, type CodeContext } from './codeFormula.js';
 import { calculateDifferences } from './differences.js';
 import { compileDataExpression, datetimeBigInt, finiteNumeric } from './expressions.js';
 import { createNumberReader, getTimeNumbers, type ColumnCache } from './fieldAccess.js';
-import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
+import { createFieldReader, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
 import {
-  createFormulaColumn, createFormulaField, createValueColumn, createValueField, getFieldIdentity, writeNumbers, type FormulaColumn, type ValueColumn,
+  createFormulaColumn, createFormulaField, createValueColumn, createValueField, getFieldIdentity, getFormula, getValueFormula, writeNumbers, type FormulaColumn, type ValueColumn,
 } from './formulaColumn.js';
 import { compileNumberBlocks } from './numberBlocks.js';
 import { compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
-import { getRowMaskIndices, type RowMask } from './rowMask.js';
+import { isRowMarked, type RowMask } from './rowMask.js';
 import type { ClientDataField, ClientDataTransformation, ClientDataValue } from './types.js';
 
 type Fields = Readonly<Record<string, ClientDataField>>;
@@ -28,24 +29,30 @@ interface TransformationContext {
 /** By their definition, with the fields they read. */
 export type KnownFormulas = Map<string, { readonly column: FormulaColumn | ValueColumn; readonly inputs: readonly object[] }>;
 
-/** Calculates the active rows. All others have no value. */
-export function evaluateTransformation(transformation: ClientDataTransformation, context: TransformationContext): ClientDataField {
+/** Calculates the active rows. All others have no value. `known` is the result for the first rows, which have not changed. */
+export function evaluateTransformation(
+  transformation: ClientDataTransformation, context: TransformationContext, known?: ClientDataField,
+): ClientDataField {
   const { activeMask, cache, compileNested, fields, formulas, rowCount } = context;
   /** A filter does not change the column of a formula. */
   const reuse = <Column extends FormulaColumn | ValueColumn>(create: () => Column): Column => {
     const key = JSON.stringify(transformation);
     const inputs = findFields(transformation).map((name) => getFieldIdentity(requireField(fields, name)));
-    const known = formulas?.known.get(key);
-    const column = known?.inputs.length === inputs.length && known.inputs.every((input, index) => input === inputs[index])
-      ? known.column as Column : create();
+    const last = formulas?.known.get(key);
+    const column = last?.inputs.length === inputs.length && last.inputs.every((input, index) => input === inputs[index])
+      ? last.column as Column : create();
     formulas?.used.set(key, { column, inputs });
     return column;
   };
   /** `readRow` gives the value of a single row. */
   const calculate = (read: BlockReader, readRow: (row: number) => ClientDataValue): ClientDataField => {
     const { number } = read;
-    return number === undefined || rowCount < KERNEL_ROWS ? { kind: 'numeric', values: writeNumbers(read, number, activeMask, rowCount) }
-      : createFormulaField(reuse(() => createFormulaColumn(read, number, rowCount)), activeMask, readRow);
+    const knownColumn = known && getFormula(known)?.column;
+    if (number === undefined || rowCount < KERNEL_ROWS) {
+      const first = knownColumn === undefined ? known?.values as Float64Array | undefined : undefined;
+      return { kind: 'numeric', values: writeNumbers(read, number, activeMask, rowCount, first) };
+    }
+    return createFormulaField(reuse(() => createFormulaColumn(read, number, rowCount, knownColumn)), activeMask, readRow, known);
   };
   if (transformation.op === 'calculate') {
     const { expression } = transformation;
@@ -56,12 +63,16 @@ export function evaluateTransformation(transformation: ClientDataTransformation,
     const { kind, read } = compileDataExpression(expression, fields, compileNested);
     if (readNumbers !== null) return calculate(readNumbers, read);
     if (rowCount >= KERNEL_ROWS) {
-      const column = reuse(() => createValueColumn(kind, rowCount, kind === 'datetime-ns' ? null : calculateCodes(expression, blocks), read));
-      return createValueField(column, activeMask);
+      const knownColumn = known && getValueFormula(known)?.column;
+      const column = reuse(() => createValueColumn(
+        kind, rowCount, kind === 'datetime-ns' ? null : calculateCodes(expression, blocks, knownColumn?.codes), read, knownColumn,
+      ));
+      return createValueField(column, activeMask, known);
     }
-    const values = new Array<ClientDataValue>(rowCount).fill(null);
-    for (const row of getRowMaskIndices(activeMask)) values[row] = read(row);
-    return { kind, values };
+    const from = known === undefined ? 0 : getFieldLength(known);
+    const values = new Array<ClientDataValue>(rowCount - from).fill(null);
+    for (let row = from; row < rowCount; row += 1) if (isRowMarked(activeMask, row)) values[row - from] = read(row);
+    return { kind, values: known === undefined ? values : extendList(known.values, values) };
   }
   const input = requireField(fields, transformation.input);
   if (input.kind !== 'numeric' && input.kind !== 'datetime-ns') {
@@ -71,7 +82,9 @@ export function evaluateTransformation(transformation: ClientDataTransformation,
   }
   if (transformation.op === 'difference') {
     const [order, ...parts] = [transformation.orderBy, ...transformation.partitionBy ?? []].map((name) => name === undefined ? undefined : requireField(fields, name));
-    return { kind: 'numeric', values: calculateDifferences({ ...transformation, input, order, parts: parts as ClientDataField[] }, activeMask, cache, rowCount) };
+    return { kind: 'numeric', values: calculateDifferences(
+      { ...transformation, input, order, parts: parts as ClientDataField[] }, activeMask, cache, rowCount, known?.values as Float64Array | undefined,
+    ) };
   }
   const { factor, offset } = transformation;
   const read = input.kind === 'numeric' ? createNumberReader(input) : createEpochReader(input);

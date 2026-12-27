@@ -2,7 +2,7 @@ import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.j
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
-import { getRowMaskIndices } from '../../client-data-view/core/rowMask.js';
+import { getRowMaskIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { BrushSelection, getMarkedRows } from './brushSelection.js';
 import { inspectParallelColumns, type ParallelInspectionQuery } from './inspection.js';
 import {
@@ -24,11 +24,11 @@ import {
   type ParallelRenderMode,
   type ParallelResolvedRenderMode,
 } from './density.js';
-import { countActiveRows, createMarkedLayer, gatherLines, keepMarkedLines, lineRowTotal, sampleLineRows, type LineRows } from './lineCounting.js';
+import { countVisibleRows, createMarkedLayer, gatherLines, keepMarkedLines, lineRowTotal, markLongerLayer, sampleLineRows, type LineRows } from './lineCounting.js';
 import { createLineComposite, type LineComposite } from './lineDrawing.js';
 import { ParallelLineField } from './lineField.js';
 import { LineFieldLoop } from './lineFieldLoop.js';
-import { createRowGrid } from './lineTables.js';
+import { createRowGrid, hasSameDomains } from './lineTables.js';
 import { hasSameRows, MarkedRows } from './markedRows.js';
 import { WebglLineImages, type WebglLineImage, type WebglLineTable } from './webglLineImages.js';
 
@@ -137,6 +137,9 @@ export class ParallelWebgl2SegmentRenderer {
   private previewed: ParallelBrushIntervals | null = null;
   private previewedRows: MarkedRows | null = null;
   private isFollowing = false;
+  private isStream = false;
+  /** The visible rows when each layer was marked. */
+  private readonly filters: (RowMask | undefined)[] = [];
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -199,11 +202,16 @@ export class ParallelWebgl2SegmentRenderer {
 
   /** @internal Shows rows that a stream has added at the end of the same axes. Returns false if they need a call of `draw`. */
   appendRows(buffers: ParallelBuffers): boolean {
+    const previous = this.buffers;
     this.buffers = buffers;
+    this.isStream = true;
     this.renderMode = this.updateMode();
-    this.setRows(0, {
-      buffers, count: buffers.recordCount, series: this.rows[0]?.series ?? {}, styled: buffers.styleBuffers !== undefined, version: 0,
-    });
+    this.setRows(0, { buffers, count: countVisibleRows(buffers), styled: buffers.styleBuffers !== undefined, version: 0 });
+    if (!hasSameDomains(previous, buffers)) {
+      this.version++;
+      this.field?.setAxes(buffers, this.viewports);
+    }
+    for (const layer of [1, 2]) if ((this.marked[layer]?.listEnd ?? 0) > previous.recordCount) this.markLayer(layer, true);
     this.loop?.refresh();
     return this.loop !== null;
   }
@@ -382,7 +390,7 @@ export class ParallelWebgl2SegmentRenderer {
   private updateRows(): void {
     const { buffers } = this;
     this.setRows(0, {
-      buffers, count: countActiveRows(buffers.activeMask, buffers.recordCount),
+      buffers, count: countVisibleRows(buffers),
       ...(this.usesSegments() ? { masks: this.segmentMasks! } : {}),
       styled: buffers.styleBuffers !== undefined, version: 0,
     });
@@ -394,12 +402,14 @@ export class ParallelWebgl2SegmentRenderer {
     const previous = this.marked[layer]!;
     if (hasSameRows(previous, marked)) return;
     this.marked[layer] = marked;
-    if (layer === 1 || this.previewedRows === null) this.markLayer(layer, continues(marked, previous) ? this.rows[layer]?.series ?? {} : undefined);
+    if (layer !== 1 && this.previewedRows !== null) return;
+    this.markLayer(layer, continues(marked, previous));
   }
 
-  /** `series` is for rows that a stream adds to the ones before. */
-  private markLayer(layer: number, series?: object): void {
-    const { buffers } = this;
+  /** `isLonger` says that a stream has only added rows. */
+  private markLayer(layer: number, isLonger = false): void {
+    const { buffers, filters: { [layer]: filter }, rows: { [layer]: previous } } = this;
+    this.filters[layer] = buffers.activeMask;
     const marked = (layer === 2 ? this.previewedRows : null) ?? this.marked[layer];
     if (marked == null) {
       if (this.rows[layer] !== null) this.setRows(layer, null);
@@ -409,11 +419,14 @@ export class ParallelWebgl2SegmentRenderer {
     if (rows !== null && this.usesSegments()) {
       const listed = rows.rows ?? getRowMaskIndices(rows.buffers.activeMask!);
       this.setRows(layer, { ...rows, buffers, masks: keepMarkedLines(this.segmentMasks!, listed), rows: listed, version: 0 });
-    } else this.setRows(layer, rows && { ...rows, series, version: 0 });
+    } else {
+      if (isLonger) markLongerLayer(rows, previous!, buffers.activeMask, filter);
+      this.setRows(layer, rows && { ...rows, version: 0 });
+    }
   }
 
   private setRows(layer: number, rows: LineRows | null): void {
-    this.rows[layer] = rows === null ? null : { ...rows, layer, version: ++this.rowsVersion };
+    this.rows[layer] = rows === null ? null : { ...rows, grows: this.isStream, layer, version: ++this.rowsVersion };
     this.field?.setLayer(layer, this.rows[layer]!);
   }
 

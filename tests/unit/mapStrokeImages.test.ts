@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+
+import type { MovingImageBackend, MovingImageStep } from '../../packages/m-charts/src/m-map/core/movingImages.ts';
+import { MapScene, type MapFrame, type MapImage, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
+import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
+import { NO_WAY } from '../../packages/m-charts/src/m-map/core/strokeCulling.ts';
+import { StrokeImages } from '../../packages/m-charts/src/m-map/core/strokeImages.ts';
+
+const PATHS = 3_000;
+const PATH_ROWS = 500;
+const rowCount = PATHS * PATH_ROWS;
+const [x, y, series] = [new Float64Array(rowCount), new Float64Array(rowCount), new Uint16Array(rowCount)];
+let seed = 1;
+const random = () => (seed = seed * 16_807 % 2_147_483_647) / 2_147_483_647;
+for (let path = 0, row = 0; path < PATHS; path += 1) {
+  let [atX, atY] = [random() * 10, 45 + random() * 5];
+  for (let index = 0; index < PATH_ROWS; index += 1, row += 1) {
+    [x[row], y[row], series[row]] = [atX, atY, path];
+    atX = Math.min(10, Math.max(0, atX + (random() - 0.5) * 0.1));
+    atY = Math.min(50, Math.max(45, atY + (random() - 0.5) * 0.06));
+  }
+}
+const createCamera = (center: number) => ({ viewport: { center: { x: center, y: 47.5 }, zoom: 6 } });
+const createScene = () => {
+  const scene = new MapScene({
+    columns: { ids: [], series, x, y: { lat: y } },
+    spec: resolveMapSpec({
+      layers: [{ connect: 'series', type: 'line', yKey: 'lat' }],
+      series: Array.from({ length: PATHS }, (_, path) => ({ color: '#36f', id: `${path}`, opacity: 0.2 })),
+    }),
+  }, createCamera(5));
+  scene.resize(800, 600, 1);
+  scene.finishOrders();
+  return scene;
+};
+const isStroke = (part: MapFrame['parts'][number]): part is MapStrokePart => part.kind === 'stroke';
+/** Path and place of every stroke. */
+const readWays = ({ count, points: { data } }: MapStrokePart): string[] => {
+  const ways: string[] = [];
+  for (let index = 0; index + 1 < count; index += 1) {
+    const at = index * 6;
+    if (data[at + 3] !== 0) ways.push(`${data[at + 3]! >>> 16} ${data.subarray(at, at + 2).join()} ${data.subarray(at + 6, at + 8).join()}`);
+  }
+  return ways;
+};
+const scene = createScene();
+const frame = scene.getFrame(false);
+const strokes = frame.parts.filter(isStroke);
+
+// All parts together are every visible stroke once, from back to front.
+{
+  const { cover } = scene.getDrawnLevel(scene.getLayers()[0]!);
+  const own = readWays(strokes[0]!);
+  const sizes: number[] = [];
+  const all: string[] = [];
+  // The next part uses the same memory.
+  for (const part of strokes[0]!.all!(() => 50_000)) {
+    sizes.push(part.count);
+    for (const way of readWays(part)) all.push(way);
+  }
+  assert.ok(sizes.length > 20 && Math.max(...sizes) < 51_000, `${Math.max(...sizes)}`);
+  assert.equal(all.length, cover!.ranks.reduce((sum, rank) => sum + (rank === NO_WAY ? 0 : 1), 0));
+  assert.equal(new Set(all).size, all.length);
+  assert.ok(own.length < all.length);
+  const paths = all.map((way) => Number.parseInt(way, 10));
+  assert.ok(paths.every((path, index) => index === 0 || path >= paths[index - 1]!));
+}
+
+interface FakeImage extends MapImage { isDisposed: boolean; readonly count: number }
+class FakeBackend implements MovingImageBackend {
+  count = 0;
+  readonly images: FakeImage[] = [];
+
+  beginMovingImage(): boolean {
+    this.count = 0;
+    return true;
+  }
+
+  drawMovingImageStep({ parts }: MapFrame, { count, draws }: MovingImageStep): void {
+    // Renderers look up the depth of a part there.
+    assert.deepEqual(draws.map(({ part }) => parts.indexOf(part)), draws.map((_, index) => index));
+    this.count += count;
+  }
+
+  endMovingImage(): FakeImage {
+    const image: FakeImage = { count: this.count, dispose: () => { image.isDisposed = true; }, isDisposed: false };
+    this.images.push(image);
+    return image;
+  }
+
+  releaseMovingImageWork(): void {}
+
+  waitForGpu(): Promise<unknown> {
+    return Promise.resolve();
+  }
+}
+
+// The strokes in front come first, and an image of all of them takes their place.
+{
+  const backend = new FakeBackend();
+  let onReady = () => {};
+  const nextImage = () => new Promise<void>((resolve) => { onReady = resolve; });
+  const images = new StrokeImages(backend, () => { onReady(); });
+  const isReady = nextImage();
+  const first = images.apply(frame, { isComplete: false, isPreview: false });
+  assert.deepEqual([first.hasSamples, first.frame.parts], [true, frame.parts]);
+  await isReady;
+  const next = images.apply(scene.getFrame(false), { isComplete: false, isPreview: false });
+  assert.equal(next.hasSamples, false);
+  assert.deepEqual(next.frame.parts.map(({ kind }) => kind), ['image']);
+  assert.equal(backend.images.length, 1);
+  assert.ok(backend.images[0]!.count > strokes[0]!.count);
+  // A gesture shows the strokes.
+  assert.deepEqual(images.apply(frame, { isComplete: false, isPreview: true }).frame.parts, frame.parts);
+  assert.ok(backend.images[0]!.isDisposed);
+
+  // A picture of the map has no time to wait.
+  assert.deepEqual(images.apply(frame, { isComplete: true, isPreview: false }).frame.parts.map(({ kind }) => kind), ['image']);
+  // The steps have other sizes, and share a point.
+  assert.ok(Math.abs(backend.images[1]!.count - backend.images[0]!.count) < 20);
+
+  // Another view stops the work for the one before.
+  scene.setCamera(createCamera(5.1));
+  const isMoved = nextImage();
+  images.apply(scene.getFrame(false), { isComplete: false, isPreview: false });
+  assert.ok(backend.images[1]!.isDisposed);
+  scene.setCamera(createCamera(5.2));
+  images.apply(scene.getFrame(false), { isComplete: false, isPreview: false });
+  await isMoved;
+  assert.equal(backend.images.length, 3);
+  images.dispose();
+  assert.ok(backend.images.every(({ isDisposed }) => isDisposed));
+}

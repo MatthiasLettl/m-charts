@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { LineLevels, NO_POSITION } from '../../packages/m-charts/src/m-line/core/lineLevels.ts';
 import {
   appendLineRows, appendLineValues, createActiveBits, createLineRows, createLineValues, createStreamedRows, findNearPosition, findPosition,
-  findRowPosition, moveLineValues,
+  findRowPosition, moveLineValues, type LineRows, type LineValues,
 } from '../../packages/m-charts/src/m-line/core/lineRows.ts';
 import { isSortedXRange } from '../../packages/m-charts/src/xy-plot/core/xOrder.ts';
 import type { LineColumns } from '../../packages/m-charts/src/m-line/core/types.ts';
@@ -192,6 +192,24 @@ assert.throws(
   /Series codes must be below 65536/u,
 );
 
+interface StreamedLines { readonly column: LineValues; readonly levels: LineLevels; readonly rows: LineRows }
+
+/** Adds rows as a line plot does. */
+function appendRows({ column, levels, rows }: StreamedLines, columns: LineColumns, from: number): StreamedLines {
+  const known = appendLineRows(rows, columns, from);
+  const roomy = known === null ? createStreamedRows(rows, columns.x.length) : rows;
+  const moved = known === null ? moveLineValues(column, rows, roomy) : column;
+  const changes = known ?? appendLineRows(roomy, columns, from)!;
+  const next = appendLineValues(moved, columns.y.a!, changes);
+  const { order, size } = changes.rows;
+  if (known === null) return { column: next, levels: new LineLevels(next.values, size, createActiveBits(next, order, undefined, 0, size)), rows: changes.rows };
+  for (let range = 0; range < changes.ranges.length; range += 2) {
+    const [start, end] = [changes.ranges[range]!, changes.ranges[range + 1]!];
+    levels.update(next.values, size, start, end, createActiveBits(next, order, undefined, start, end));
+  }
+  return { column: next, levels, rows: changes.rows };
+}
+
 // Streamed rows of many series are where sorting all of them would put them, whatever order they arrive in.
 for (const [seriesCount, lateness] of [[1, 0], [1, 5], [7, 0], [7, 40], [300, 3]] as const) {
   const total = 6_000;
@@ -211,22 +229,7 @@ for (const [seriesCount, lateness] of [[1, 0], [1, 5], [7, 0], [7, 40], [300, 3]
     const from = count;
     count = Math.min(total, count + 1 + Math.floor(random() * 700));
     const columns = read(count);
-    let changes = appendLineRows(rows, columns, from);
-    if (changes === null) {
-      const roomy = createStreamedRows(rows, count);
-      column = moveLineValues(column, rows, roomy);
-      changes = appendLineRows(roomy, columns, from)!;
-      rows = changes.rows;
-      column = appendLineValues(column, columns.y.a!, changes);
-      levels = new LineLevels(column.values, rows.size, createActiveBits(column, rows.order, undefined, 0, rows.size));
-    } else {
-      rows = changes.rows;
-      column = appendLineValues(column, columns.y.a!, changes);
-      for (let range = 0; range < changes.ranges.length; range += 2) {
-        const [start, end] = [changes.ranges[range]!, changes.ranges[range + 1]!];
-        levels.update(column.values, rows.size, start, end, createActiveBits(column, rows.order, undefined, start, end));
-      }
-    }
+    ({ column, levels, rows } = appendRows({ column, levels, rows }, columns, from));
     const fresh = createLineRows(columns);
     assert.equal(rows.starts.length, fresh.starts.length);
     for (let code = 0; code < fresh.starts.length; code += 1) {
@@ -243,6 +246,38 @@ for (const [seriesCount, lateness] of [[1, 0], [1, 5], [7, 0], [7, 40], [300, 3]
         active.length === 0 ? [undefined, undefined] : [Math.min(...active), Math.max(...active)]);
       assert.equal(levels.isComplete(start, end), active.length === own.length);
       if (own.length > 0) assert.equal(findRowPosition(rows, columns, own[own.length >> 1]!), start + (own.length >> 1));
+    }
+  }
+}
+
+{
+  // Batches that fill whole blocks, which are read again only when somebody asks for them.
+  const total = 400_000;
+  const x = Float64Array.from({ length: total }, (_, row) => row - (row % 5_000 === 0 ? 9 : 0));
+  const y = Float32Array.from({ length: total }, (_, row) => row % 997 === 0 ? Number.NaN : random());
+  const series = Uint8Array.from({ length: total }, (_, row) => row % 3);
+  const read = (count: number): LineColumns => ({ ids: [], series: series.subarray(0, count), x: x.subarray(0, count), y: { a: y.subarray(0, count) } });
+  let count = 40_000;
+  let rows = createLineRows(read(count));
+  let column = createLineValues(read(count).y.a!, rows);
+  let levels = new LineLevels(column.values, rows.size, createActiveBits(column, rows.order, undefined, 0, rows.size));
+  while (count < total) {
+    const from = count;
+    count = Math.min(total, count + 1 + Math.floor(random() * 90_000));
+    ({ column, levels, rows } = appendRows({ column, levels, rows }, read(count), from));
+    for (let check = 0; check < 12; check += 1) {
+      const code = check % 3;
+      const start = rows.starts[code]! + Math.floor(random() * (rows.ends[code]! - rows.starts[code]!));
+      const end = Math.min(rows.ends[code]!, start + 1 + Math.floor(random() * 60_000));
+      let [low, high] = [Infinity, -Infinity];
+      for (let position = start; position < end; position += 1) {
+        const value = y[rows.order![position]!]!;
+        if (value < low) low = value;
+        if (value > high) high = value;
+      }
+      levels.find(start, end);
+      assert.equal(levels.min === NO_POSITION ? Infinity : column.values[levels.min], low);
+      assert.equal(levels.max === NO_POSITION ? -Infinity : column.values[levels.max], high);
     }
   }
 }

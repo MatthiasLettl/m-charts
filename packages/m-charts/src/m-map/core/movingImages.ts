@@ -35,15 +35,18 @@ export interface MovingImageStep {
   readonly kind: MapPart['kind'];
 }
 
-/** What a renderer does for one image at a time. */
+/** What images are for: gestures, or all strokes of a view at rest. */
+export type MovingImagePurpose = 'moving' | 'strokes';
+
+/** What a renderer does for one image of each purpose at a time. */
 export interface MovingImageBackend {
   /** False when there is no GPU to draw with. */
-  beginMovingImage(frame: MapFrame): boolean;
+  beginMovingImage(frame: MapFrame, purpose: MovingImagePurpose): boolean;
   /** Draws above everything that the steps before it have drawn. */
-  drawMovingImageStep(frame: MapFrame, step: MovingImageStep): void;
-  endMovingImage(): MapImage;
+  drawMovingImageStep(frame: MapFrame, step: MovingImageStep, purpose: MovingImagePurpose): void;
+  endMovingImage(purpose: MovingImagePurpose): MapImage;
   /** Frees what only drawing needs. */
-  releaseMovingImageWork(): void;
+  releaseMovingImageWork(purpose: MovingImagePurpose): void;
   /** Resolves when the GPU is done with everything so far. */
   waitForGpu(): Promise<unknown>;
 }
@@ -149,7 +152,7 @@ export class MovingImages {
     this.work = null;
     const work = this.createWork(scene, true);
     if (work === null || !this.begin(work)) return;
-    for (const step of createMovingSteps(work.frame.parts, () => Infinity)) this.backend.drawMovingImageStep(work.frame, step);
+    for (const step of createMovingSteps(work.frame.parts, () => Infinity)) this.backend.drawMovingImageStep(work.frame, step, 'moving');
     this.finish(work);
   }
 
@@ -173,7 +176,7 @@ export class MovingImages {
       }
       isBegun = true;
       const startedAt = performance.now();
-      this.backend.drawMovingImageStep(frame, step);
+      this.backend.drawMovingImageStep(frame, step, 'moving');
       await this.backend.waitForGpu();
       gpuMs += this.finishStep(step, performance.now() - startedAt);
     }
@@ -204,15 +207,15 @@ export class MovingImages {
 
   private begin({ frame }: Moved): boolean {
     clearTimeout(this.releaseTimer);
-    return this.backend.beginMovingImage(frame);
+    return this.backend.beginMovingImage(frame, 'moving');
   }
 
   private finish(work: Moved): void {
-    const image = this.backend.endMovingImage();
+    const image = this.backend.endMovingImage('moving');
     this.front?.image.dispose();
     this.front = { ...work, image };
     this.releaseTimer = setTimeout(() => {
-      if (this.work === null) this.backend.releaseMovingImageWork();
+      if (this.work === null) this.backend.releaseMovingImageWork('moving');
     }, RELEASE_DELAY_MS);
   }
 }

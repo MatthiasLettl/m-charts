@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 
 import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { IS_START, openPathBlock, STROKE_START } from '../../packages/m-charts/src/m-map/core/pathBlock.ts';
-import { PathLevels, type PathLevel, type PathView } from '../../packages/m-charts/src/m-map/core/pathLevels.ts';
+import { PathLevels, type PathLevel } from '../../packages/m-charts/src/m-map/core/pathLevels.ts';
 import { PathTable } from '../../packages/m-charts/src/m-map/core/pathTable.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
-import { MapScene } from '../../packages/m-charts/src/m-map/core/scene.ts';
+import { MapScene, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { selectMapRows } from '../../packages/m-charts/src/m-map/core/selection.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
+import type { PathView } from '../../packages/m-charts/src/m-map/core/strokeCulling.ts';
 import type { MapColumns } from '../../packages/m-charts/src/m-map/core/types.ts';
 import { isPointInPolygon } from '../../packages/m-charts/src/xy-plot/core/selection.ts';
 
@@ -112,7 +114,10 @@ for (const track of tracks) for (const shown of [undefined, mask]) {
   // A small view reads only the rows around it, but every way through it.
   const [originX, originY] = [x[1000]!, y[1000]!];
   const area = { maxX: 3e6, maxY: 2e6, minX: -3e6, minY: -2e6 };
-  const view: PathView = { area, isPreview: false, maxPoints: 1_000_000, originX, originY, shift: 0 };
+  const view: PathView = {
+    area, camera: Object.assign(new MapCamera({ viewport: { center: { x: 10, y: 48 }, zoom: 10 } }, 800, 600), { originX, originY }), copies: [0],
+    detail: null, isOnScreen: false, isPreview: false, layers: 4, maxPoints: 1_000_000, pixelRatio: 1, shift: 0, visible: area,
+  };
   const placeOf = new Uint32Array(rowCount);
   for (let place = 0; place < rowCount; place += 1) placeOf[table.getRow(place)] = place;
   const isNear = (row: number, next: number) => {
@@ -144,22 +149,90 @@ for (const track of tracks) for (const shown of [undefined, mask]) {
   assert.deepEqual(waiting.table.blocks, table.blocks);
 }
 
-// Without squares that leave out rows, a view shows some of the ways.
+/** The series on top of every pixel, for pixels that are half a pixel away from the ones of the scene. */
+function paint(scene: MapScene, part: MapStrokePart, series: ArrayLike<number>): Int32Array {
+  const [width, height] = [scene.camera.width, scene.camera.height];
+  const pixels = new Int32Array(width * height).fill(-1);
+  const { camera } = scene;
+  const { data: words } = part.points;
+  const floats = new Float32Array(words.buffer);
+  const { rows } = Reflect.get(scene.getLayers()[0]!, 'points') as { readonly rows: Uint32Array };
+  const project = (at: number): readonly [number, number, boolean] => {
+    const isVisible = camera.project(words[at]!, words[at + 1]!, floats[at + 5]);
+    return [camera.x + 0.5, camera.y + 0.5, isVisible];
+  };
+  for (let index = 0; index + 1 < part.count; index += 1) {
+    const at = index * 6;
+    if ((words[at + 3]! & 0x1fff) === 0) continue;
+    const [fromX, fromY, isVisible] = project(at);
+    const [toX, toY, isNextVisible] = project(at + 6);
+    if (!isVisible || !isNextVisible) continue;
+    const steps = Math.min(5000, Math.ceil(Math.max(Math.abs(toX - fromX), Math.abs(toY - fromY)) * 2));
+    for (let step = 0; step <= steps; step += 1) {
+      const x = Math.floor(fromX + (toX - fromX) * step / Math.max(1, steps));
+      const y = Math.floor(fromY + (toY - fromY) * step / Math.max(1, steps));
+      // Later paths are in front.
+      if (x >= 0 && x < width && y >= 0 && y < height) pixels[y * width + x] = Math.max(pixels[y * width + x]!, series[rows[index]!]!);
+    }
+  }
+  return pixels;
+}
+
+// With too many strokes for a frame, only the ones that others hide are missing, and nothing has the color of a neighbor.
 {
-  const count = 5_000_000;
-  const [x, y] = [new Uint32Array(count), new Uint32Array(count)];
-  for (let row = 0; row < count; row += 1) [x[row], y[row]] = [random() * 2 ** 32, random() * 2 ** 32];
-  const table = new PathTable({ altitude: undefined, points: new PointOrder({ count, valid: null, x, y }), series: undefined, seriesCount: 1 });
-  const path = new PathLevels(table, undefined, false);
-  const view: PathView = { area: null, isPreview: false, maxPoints: 1_000_000, originX: 0, originY: 0, shift: 20 };
-  assert.ok(!path.choose(view).isReady);
-  while (!path.advance());
-  const { isReady, level } = path.choose(view);
-  assert.ok(isReady && level.count > 3_000_000 && level.count < 4_000_000, `${level.count} rows`);
-  const starts = readWays(level).filter(([, next]) => next >= 0);
-  assert.ok(starts.length > 1_500_000 && starts.every(([row, next]) => next === row + 1));
-  const { level: part } = path.choose({ ...view, area: { maxX: 2 ** 28, maxY: 2 ** 28, minX: 0, minY: 0 } });
-  assert.ok(part.count > 300_000 && part.count < 4_000_000, `${part.count} rows`);
+  const [flights, positions] = [2500, 200];
+  const total = flights * positions;
+  const [x, lat, alt, series] = [new Float64Array(total), new Float64Array(total), new Float64Array(total), new Uint16Array(total)];
+  const airports = Array.from({ length: 40 }, () => ({ x: random() * 300 - 150, y: random() * 100 - 40 }));
+  for (let flight = 0; flight < flights; flight += 1) {
+    const [from, to] = [airports[Math.floor(random() * 40)]!, airports[Math.floor(random() ** 3 * 40)]!];
+    const bend = (random() - 0.5) * 20;
+    for (let position = 0; position < positions; position += 1) {
+      const row = flight * positions + position;
+      const share = position / (positions - 1);
+      x[row] = from.x + (to.x - from.x) * share;
+      lat[row] = from.y + (to.y - from.y) * share + Math.sin(share * Math.PI) * bend;
+      alt[row] = Math.sin(share * Math.PI) * 11_000;
+      series[row] = flight;
+    }
+  }
+  const data: MapColumns = { ids: [], series, x, y: { alt, lat } };
+  const views: readonly (readonly [string, MapCameraState, boolean])[] = [
+    ['flat', { viewport: { center: { x: 0, y: 10 }, zoom: 3 } }, false],
+    ['high', { viewport: { center: { x: 0, y: 10 }, pitch: 40, zoom: 3 } }, true],
+    ['horizon', { viewport: { bearing: 30, center: { x: 0, y: 10 }, pitch: 80, zoom: 3 } }, false],
+    ['globe', { projection: 'globe', viewport: { center: { x: 0, y: 10 }, zoom: 3 } }, false],
+  ];
+  for (const [name, camera, isHigh] of views) {
+    const scenes = [0, 1].map(() => {
+      const scene = new MapScene({
+        columns: data, spec: resolveMapSpec({ layers: [{ ...(isHigh && { altitudeKey: 'alt' }), type: 'line', yKey: 'lat' }] }),
+      }, camera);
+      scene.resize(700, 500, 1);
+      return scene;
+    }) as [MapScene, MapScene];
+    // One has room for some strokes, and the other one for all.
+    scenes.forEach((scene, index) => {
+      const getPathView = Reflect.get(scene, 'getPathView') as (...parameters: unknown[]) => PathView;
+      Reflect.set(scene, 'getPathView', (...parameters: unknown[]) => ({
+        ...getPathView.apply(scene, parameters), ...(index === 0 ? { maxPoints: 200_000 } : { detail: null, maxPoints: 1e8 }),
+      }));
+    });
+    const [culled, all] = scenes.map((scene) => {
+      scene.finishOrders();
+      return scene.getFrame(false).parts[0] as MapStrokePart;
+    }) as [MapStrokePart, MapStrokePart];
+    assert.ok(all.count > 400_000 && culled.count < 300_000, `${name}: ${culled.count} of ${all.count} points`);
+    const [left, right] = [paint(scenes[0], culled, series), paint(scenes[1], all, series)];
+    let [covered, empty, wrong] = [0, 0, 0];
+    for (let pixel = 0; pixel < right.length; pixel += 1) {
+      covered += Number(right[pixel]! >= 0);
+      empty += Number(right[pixel]! >= 0 && left[pixel]! < 0);
+      wrong += Number(left[pixel] !== right[pixel]);
+    }
+    // Strokes only touch the corners of the others.
+    assert.ok(covered > 100_000 && empty < covered * 0.02 && wrong < covered * 0.03, `${name}: ${empty} empty and ${wrong} wrong of ${covered} pixels`);
+  }
 }
 
 // A lasso finds every row whose point or whose way to the next one touches it, and hidden rows by their point.

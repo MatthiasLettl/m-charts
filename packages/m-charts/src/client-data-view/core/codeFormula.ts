@@ -1,8 +1,9 @@
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
-import { createRowRunner, KERNEL_ROWS, writeRows, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import { KERNEL_ROWS, writeRows, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { createRowwiseTest, withKernel, type BlockTest } from './columnScan.js';
 import { compileDataExpression } from './expressions.js';
-import { getColumnCodes, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
+import { getColumnCodes, getUsedValues, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
 import type { NumberBlockContext } from './numberBlocks.js';
 import { compilePredicate } from './predicates.js';
 import { findFields } from './transformations.js';
@@ -36,14 +37,14 @@ interface Combinations extends Pick<NumberBlockContext, 'compileRows' | 'fields'
 /** @internal */
 export type CodeContext = NumberBlockContext & { readonly cache: ColumnCache; readonly rowCount: number };
 
-/** Null when the results have to be calculated row by row. */
-export function calculateCodes(expression: ClientDataExpression, context: CodeContext): ColumnCodes | null {
+/** Null when the results have to be calculated row by row. `known` has the results of the first rows. */
+export function calculateCodes(expression: ClientDataExpression, context: CodeContext, known?: ColumnCodes | null): ColumnCodes | null {
   const combinations = combine(findParts(expression), context);
   if (combinations === null) return null;
   const { compileRows, count, fields, number, only } = combinations;
   const { kind, read } = compileDataExpression(expression, fields, compileRows);
   // The codes of an answer are zero and one, as in a column of numbers.
-  const places = new Map<ClientDataValue, number>(kind === 'boolean' ? [[false, 0], [true, 1]] : []);
+  const places = new Map<ClientDataValue, number>(known ? known.values.map((value, place) => [value, place]) : kind === 'boolean' ? [[false, 0], [true, 1]] : []);
   const table = Float64Array.from({ length: count }, (_, combination) => {
     const value = read(combination) ?? null;
     const place = places.get(value) ?? places.size;
@@ -52,10 +53,13 @@ export function calculateCodes(expression: ClientDataExpression, context: CodeCo
   });
   const values = [...places.keys()];
   // Each value of the field has a result of its own.
-  if (only !== undefined && kind !== 'boolean' && values.length === count) return { codes: only.codes, values };
+  if (only !== undefined && kind !== 'boolean' && values.length === count && table.every((place, code) => place === code)) return { codes: only.codes, values };
   const Type = values.length <= 256 ? Uint8Array : Uint16Array;
-  const codes = createSharedArray<Uint8Array | Uint16Array>(Type, context.rowCount);
-  return writeRows({ codes: Type, number: { number, op: 'lookup', table }, rows: { op: 'all' } }, context.rowCount, codes) && { codes, values };
+  const { rowCount } = context;
+  const isKnown = known?.codes instanceof Type;
+  const from = isKnown ? known.codes.length - known.codes.length % 32 : 0;
+  const codes = isKnown ? extendColumn(known.codes, rowCount, from) : createSharedArray<Uint8Array | Uint16Array>(Type, rowCount);
+  return writeRows({ codes: Type, number: { number, op: 'lookup', table }, rows: { op: 'all' } }, rowCount, codes, from) && { codes, values };
 }
 
 /** The rows where two results compare like this, or null when they have to be calculated row by row. */
@@ -130,9 +134,4 @@ function combine({ conditions, names }: Parts, context: CodeContext): Combinatio
   };
 }
 
-/** A column of codes can have a value for each number of its type, of which the rows only use some. */
-function readCodes({ codes, values }: ColumnCodes): Input {
-  const largest = values.length < 256 ? undefined
-    : createRowRunner({ arg: { op: 'all' }, op: 'measure', values: codes })?.run(0, codes.length).ranges[0]?.max;
-  return { number: { op: 'column', values: codes }, values: largest === undefined ? values : values.slice(0, largest + 1) };
-}
+const readCodes = (column: ColumnCodes): Input => ({ number: { op: 'column', values: column.codes }, values: getUsedValues(column) });
