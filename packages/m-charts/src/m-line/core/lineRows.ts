@@ -453,7 +453,7 @@ export function createActiveBits(
   if (mask === undefined && isComplete) return null;
   if (start % 32 === 0 && end - start >= MIN_KERNEL_ROWS && isNumberArray(values)) {
     const marks = mask === undefined ? undefined : order === null ? mask.slice(start / 32, rowMaskLength(end)) : gatherMarks(mask, order.subarray(start, end));
-    if (marks !== null && isComplete) return marks!;
+    if (marks !== null && (isComplete || marks?.every((word) => word === 0))) return marks!;
     const args: RowKernel[] = [{ max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: values.subarray(start, end) }];
     if (marks != null) args.push({ mask: marks, op: 'mask' });
     const bits = new Uint32Array(rowMaskLength(end - start));

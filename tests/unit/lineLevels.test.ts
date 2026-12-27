@@ -48,6 +48,35 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   }
 }
 
+// All cores read many bits at once, but slow ones not so many that a frame waits for them. Every bit is read once.
+{
+  const blockRows = 32_768;
+  const count = 300 * blockRows;
+  const bits = Uint32Array.from({ length: count / 32 }, (_, word) => word % 5 === 0 ? 0 : 0xffff_ffff);
+  const { now } = performance;
+  let clock = 0;
+  performance.now = () => clock;
+  for (const [msPerBlock, minBlocks, maxBlocks] of [[1, 1, 32], [0, 100, 512]] as const) {
+    const sizes: number[] = [];
+    let readEnd = 0;
+    const read = (start: number, end: number) => {
+      assert.equal(start, readEnd);
+      readEnd = end;
+      sizes.push((end - start) / blockRows);
+      clock += sizes.at(-1)! * msPerBlock;
+      return bits.slice(start / 32, end / 32);
+    };
+    const levels = new LineLevels(new Float32Array(count), count, null, Object.assign(read, { isShared: true }));
+    for (let step = 0; !levels.prepare(0, count, 0); step += 1) assert.ok(step < 300);
+    assert.equal(readEnd, count);
+    const largest = Math.max(...sizes);
+    assert.ok(largest >= minBlocks && largest <= maxBlocks, `${largest} blocks at once`);
+    assert.ok(msPerBlock === 0 || sizes.at(-1)! <= 16);
+    assert.deepEqual([levels.first(0, count), levels.firstMissing(32, count), levels.first(160 * 40_000, count)], [32, 160, 160 * 40_000 + 32]);
+  }
+  performance.now = now;
+}
+
 // The first and the last position of a line are found in steps, and only the bits up to them are read.
 {
   const count = 1_000_000;
