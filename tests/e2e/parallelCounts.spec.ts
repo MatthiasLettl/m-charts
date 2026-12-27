@@ -17,6 +17,8 @@ for (const { crowded, rows, styled } of [
       { differs: 0, heavyDiffers: 0, isKept: false },
       // Only the changed rows are added and taken away.
       { differs: 0, heavyDiffers: 0, isKept: true },
+      // A draft has the same rows as one of the CPU.
+      ...(rows < 2 ** 24 ? [{ differs: 0, heavyDiffers: 0, unitDiffers: 0 }] : []),
     ]);
     // The few cells of crowded rows are all drawn as lines.
     if (crowded) expect(results[0].heavy).toBeGreaterThan(1000);
@@ -55,7 +57,7 @@ for (const own of ['nothing', 'colors', 'opacities'] as const) {
     const { errors, results } = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).comparePaintings(options), { fixture, options: { own, rows } });
     expect(errors).toEqual([]);
     // Stored steps can only move a value over the edge between two steps of a color.
-    const all = ['places', 'waves', 'twoColumns', 'again'];
+    const all = ['places', 'waves', 'twoColumns', 'again', 'soon'];
     const some = ['formula', 'open'];
     for (const name of own === 'opacities' ? all : [...some, ...all]) {
       expect(results[name].most, name).toBeLessThanOrEqual(1);
@@ -66,6 +68,11 @@ for (const own of ['nothing', 'colors', 'opacities'] as const) {
       if (isFirst) expect(results[name].bytes, name).toBeGreaterThan(rows * 4.1);
       else expect(results[name].bytes, name).not.toBe(rows * 4);
     }
+    // Some rows have their final colors before all others.
+    for (const [name, { early }] of Object.entries(results as Record<string, { early: number | null }>)) expect(early ?? 0, name).toBe(0);
+    expect(results.soon.early).toBe(0);
+    // Not without the shader, or without the columns that it reads.
+    expect([results.late.early, results.again.early]).toEqual([null, null]);
     // Kernels paint until a new shader is ready.
     expect(results.late.most).toBeLessThanOrEqual(1);
     expect(results.late.bytes).toBeGreaterThan(rows * 0.5);

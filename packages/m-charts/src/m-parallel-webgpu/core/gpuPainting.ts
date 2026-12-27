@@ -4,6 +4,8 @@ import type { ParallelGpuPage, StoredColumn } from './gpuPages.js';
 const WORKGROUP_ROWS = 256;
 /** Two lines of groups, see `LINE_COUNT_LINES`. */
 const LINES = 2;
+/** Distance between the uniforms of two parts of a page. */
+const UNIFORM_STEP = 256;
 /** Numbers of a painting that fit into a uniform buffer everywhere. */
 const MAX_NUMBERS = 2 ** 14;
 /** Shaders that stay ready for paintings that somebody may go back to. */
@@ -25,6 +27,8 @@ struct Uniforms {
   rowStep: u32,
   columnStep: u32,
   maskWords: u32,
+  /** The first row to paint. */
+  start: u32,
 }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<uniform> numbers: array<vec4<u32>, ${numbers.length / 4}>;
@@ -74,8 +78,9 @@ fn paint(row: u32) -> u32 {
 
 @compute @workgroup_size(${WORKGROUP_ROWS})
 fn paintRows(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-  let row = (group.x * ${LINES}u + group.y) * ${WORKGROUP_ROWS}u + local;
-  if (row >= uniforms.rows) { return; }
+  let index = (group.x * ${LINES}u + group.y) * ${WORKGROUP_ROWS}u + local;
+  if (index >= uniforms.rows) { return; }
+  let row = uniforms.start + index;
   colors[row] = turn(paint(row));
 }
 `;
@@ -367,10 +372,11 @@ export class GpuPainting {
   private readonly shader: Shader;
   private readonly uniforms: GPUBuffer;
 
-  constructor(private readonly device: GPUDevice, plan: PaintPlan, pageRows: number) {
+  /** Paints up to `parts` parts of a page at once. */
+  constructor(private readonly device: GPUDevice, plan: PaintPlan, pageRows: number, parts = 1) {
     this.maskWords = Math.ceil(pageRows / 32);
     const { STORAGE, UNIFORM } = GPUBufferUsage;
-    this.uniforms = this.createBuffer(16, UNIFORM);
+    this.uniforms = this.createBuffer(parts * UNIFORM_STEP, UNIFORM);
     this.masks = this.createBuffer(plan.masks.length * this.maskWords * 4, STORAGE);
     this.numbers = this.createBuffer(plan.numbers.byteLength, UNIFORM);
     this.palettes = this.createBuffer(plan.palettes.byteLength, STORAGE);
@@ -384,23 +390,30 @@ export class GpuPainting {
     return this.shader.pipeline !== null;
   }
 
-  /** Writes which rows of the next page a rule has. */
-  setMask(index: number, rows: Uint32Array<ArrayBuffer>): void {
-    this.device.queue.writeBuffer(this.masks, index * this.maskWords * 4, rows);
+  /** Writes which rows of the next page a rule has, from one of them on. */
+  setMask(index: number, rows: Uint32Array<ArrayBuffer>, from = 0): void {
+    this.device.queue.writeBuffer(this.masks, (index * this.maskWords + from / 32) * 4, rows);
   }
 
-  paint({ base, columnStep, count, others, rowStep, values }: ParallelGpuPage, colors: GPUBuffer): void {
+  paint({ base, columnStep, count, others, rowStep, values }: ParallelGpuPage, colors: GPUBuffer, parts: readonly { count: number; start: number }[] = [{ count, start: 0 }]): void {
     const { device, maskWords, masks, numbers, palettes, shader, uniforms } = this;
     const pipeline = shader.pipeline!;
-    device.queue.writeBuffer(uniforms, 0, Uint32Array.of(count, rowStep, columnStep, maskWords));
+    const data = new Uint32Array(parts.length * UNIFORM_STEP / 4);
+    parts.forEach((part, index) => data.set([part.count, rowStep, columnStep, maskWords, part.start], index * UNIFORM_STEP / 4));
+    device.queue.writeBuffer(uniforms, 0, data);
     const encoder = device.createCommandEncoder({ label: 'parallel row colors' });
     const pass = encoder.beginComputePass({ label: 'parallel row colors' });
     pass.setPipeline(pipeline);
-    pass.setBindGroup(0, device.createBindGroup({
-      entries: [uniforms, numbers, values, others ?? values, masks, palettes, base ?? values, colors].map((buffer, binding) => ({ binding, resource: { buffer } })),
-      layout: pipeline.getBindGroupLayout(0),
-    }));
-    pass.dispatchWorkgroups(Math.ceil(count / WORKGROUP_ROWS / LINES), LINES);
+    parts.forEach((part, index) => {
+      pass.setBindGroup(0, device.createBindGroup({
+        entries: [
+          { binding: 0, resource: { buffer: uniforms, offset: index * UNIFORM_STEP, size: 32 } },
+          ...[numbers, values, others ?? values, masks, palettes, base ?? values, colors].map((buffer, at) => ({ binding: at + 1, resource: { buffer } })),
+        ],
+        layout: pipeline.getBindGroupLayout(0),
+      }));
+      pass.dispatchWorkgroups(Math.ceil(part.count / WORKGROUP_ROWS / LINES), LINES);
+    });
     pass.end();
     device.queue.submit([encoder.finish()]);
   }

@@ -10,7 +10,8 @@ import { createParallelPlotBuffers } from '../../packages/m-charts/src/plots/ind
 
 /**
  * Counts rows with shaders and on the CPU, and once more after some rows were hidden and others shown. Crowded rows have the
- * same few cells as their neighbors. Returns how many words of the tables and of the cells drawn as lines differ.
+ * same few cells as their neighbors. The last count is a draft from some of the rows. Returns how many words of the tables and
+ * of the cells drawn as lines differ.
  */
 export async function compareCounts({ crowded, rows, styled }: { crowded: boolean; rows: number; styled: boolean }) {
   const device = await (await navigator.gpu.requestAdapter())!.requestDevice();
@@ -47,12 +48,13 @@ export async function compareCounts({ crowded, rows, styled }: { crowded: boolea
   };
   const width = styled ? 5 : 2;
   const results = [];
-  for (const [version, activeMask] of masks.entries()) {
+  // From 2^24 rows on, the CPU keeps fewer bits of the colors of a draft.
+  for (const [version, activeMask] of rows < 2 ** 24 ? [...masks, masks[0]].entries() : masks.entries()) {
     const own = { ...buffers, activeMask };
     boundParallelBuffers.add(own);
     const request: LineCountRequest = {
       a: createRowSteps({ max: 60_000, min: 9_000 }, grid), axisA: 'a', axisB: 'b', b: createRowSteps({ max: 255, min: 0 }, grid),
-      layer: { buffers: own, count: rows, layer: 0, styled, version }, motion: false,
+      layer: { buffers: own, count: rows, layer: 0, styled, version }, motion: false, ...(version === 2 && { share: 2 ** 19 / rows }),
     };
     const isKept = images.continues(request);
     const task = images.count(request);
@@ -67,6 +69,7 @@ export async function compareCounts({ crowded, rows, styled }: { crowded: boolea
     results.push({
       cells: expected.table.length, differs: expected.table.reduce((sum, word, at) => sum + Number(word >>> 0 !== drawn[at]), 0),
       heavy: heavy[1].length, heavyDiffers: Number(heavy[0].join('\n') !== heavy[1].join('\n')), isKept, lines: expected.table.at(-1)! >>> 0,
+      unitDiffers: Number(Math.abs(expected.unit / table.unit - 1) > 1e-9), waited: Number(task.waiting !== null),
     });
   }
   images.dispose();
@@ -158,7 +161,10 @@ export async function comparePages({ rows }: { rows: number }) {
   return { errors, results };
 }
 
-/** Paints styles with a shader and with kernels. Returns the largest difference of a part of a color, how many rows have one, and how many bytes went to the graphics card. */
+/**
+ * Paints styles with a shader and with kernels. Returns the largest difference of a part of a color, how many rows have one, and how
+ * many bytes went to the graphics card. `early` tells how many rows of a sample had other colors than at the end, or null without a sample.
+ */
 export async function comparePaintings({ own, rows }: { own: 'colors' | 'nothing' | 'opacities'; rows: number }) {
   const device = await (await navigator.gpu.requestAdapter())!.requestDevice();
   const errors: string[] = [];
@@ -226,25 +232,33 @@ export async function comparePaintings({ own, rows }: { own: 'colors' | 'nothing
   const binding = { view };
   const pages = new ParallelGpuPages(device, evaluateParallelClientView(binding, buffers).buffers, () => new Promise((resolve) => { setTimeout(resolve); }));
   await pages.load();
-  const results: Record<string, { bytes: number; differs: number; most: number }> = {};
-  for (const [name, own] of [...Object.entries(styles), ['again', styles.late!] as const]) {
+  const read = async (source: GPUBuffer, from = 0, size = source.size) => {
+    const copy = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(source, from, copy, 0, size);
+    device.queue.submit([encoder.finish()]);
+    await copy.mapAsync(GPUMapMode.READ);
+    return new Uint8Array(copy.getMappedRange());
+  };
+  const results: Record<string, { bytes: number; differs: number; early: number | null; most: number }> = {};
+  for (const [name, own] of [...Object.entries(styles), ['again', styles.late!] as const, ['soon', styles.waves!] as const]) {
     if (name === 'late') buildLater();
     if (name === 'again') await new Promise((resolve) => { setTimeout(resolve, 500); });
     view.replaceState({ ...view.exportState(), styles: own });
     const next = evaluateParallelClientView(binding, buffers).buffers;
     const before = pages.uploadBytes;
     pages.update(next);
+    const parts = pages.openSample(100_000, true);
+    const sample = parts?.map(async ({ count, page, start }) => ({ colors: await read(page.colors!, start * 4, count * 4), first: page.start + start }));
+    const sampleBytes = pages.uploadBytes - before;
     await pages.loading;
     const expected = new Uint8Array(rows * 4);
     getPaintedRows(next.styleBuffers)!.painter.paint(0, rows, new Uint32Array(expected.buffer));
+    const all = new Uint8Array(rows * 4);
     let [differs, most] = [0, 0];
     for (const { colors, count, start } of pages.pages) {
-      const copy = device.createBuffer({ size: colors!.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-      const encoder = device.createCommandEncoder();
-      encoder.copyBufferToBuffer(colors!, 0, copy, 0, colors!.size);
-      device.queue.submit([encoder.finish()]);
-      await copy.mapAsync(GPUMapMode.READ);
-      const painted = new Uint8Array(copy.getMappedRange());
+      const painted = await read(colors!);
+      all.set(painted.subarray(0, count * 4), start * 4);
       for (let row = 0; row < count; row++) {
         let own = 0;
         for (let part = 0; part < 4; part++) own = Math.max(own, Math.abs(painted[row * 4 + part]! - expected[(start + row) * 4 + part]!));
@@ -252,7 +266,9 @@ export async function comparePaintings({ own, rows }: { own: 'colors' | 'nothing
         differs += Number(own > 0);
       }
     }
-    results[name] = { bytes: pages.uploadBytes - before, differs, most };
+    let early: number | null = null;
+    for (const { colors, first } of await Promise.all(sample ?? [])) early = (early ?? 0) + colors.reduce((sum, part, at) => sum + Number(part !== all[first * 4 + at]), 0);
+    results[name] = { bytes: pages.uploadBytes - before - sampleBytes, differs, early, most };
   }
   pages.dispose();
   device.destroy();

@@ -16,7 +16,7 @@ import {
 import { intersectRows } from '../../m-parallel/core/markedRows.js';
 import { normalizeParallelBrushIntervals, type ParallelBrushIntervals, type ParallelBuffers } from '../../m-parallel/core/buffers.js';
 import { promptGpuSignal, waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
-import type { ParallelGpuPage, ParallelGpuPages } from './gpuPages.js';
+import type { PageRows, ParallelGpuPage, ParallelGpuPages } from './gpuPages.js';
 import { GpuLinePipelines } from './gpuLinePipelines.js';
 import { LINE_BRUSH_LIMIT, LINE_COUNT_LINES, LINE_VALUE_STEPS } from './lineShaders.js';
 
@@ -40,16 +40,12 @@ const MASK_UPLOAD_WORDS = 2 ** 18;
 /** A stream can bring thousands of small pages, and each takes a place in the arena. */
 const PAGES_PER_PASS = 1024;
 
+/** Rows of a first picture. */
+const DRAFT_ROWS = 2 ** 19;
+
 /** Groups of 32 rows from all over the data that tell whether neighbors often have the same cells, and how many cells a crowd has there. */
 const CROWD_LOOKS = 64;
 const CROWD_CELLS = 16;
-
-/** Rows of one page to count from `start` on, or words of the masks with the changed rows of it. */
-interface PageRows {
-  count: number;
-  page: ParallelGpuPage;
-  start: number;
-}
 
 export interface GpuLineTable extends LineTable {
   readonly buffer: GPUBuffer;
@@ -143,7 +139,11 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   }
 
   count(request: LineCountRequest): LineCountTask<GpuLineTable> {
-    return request.share === undefined && this.countsOnGpu(request) ? this.countOnGpu(request)
+    const { layer: { buffers: { recordCount }, count, styled }, share } = request;
+    const isOnGpu = this.countsOnGpu(request);
+    // Rows that a filter hides are quick to skip.
+    const sample = isOnGpu && share !== undefined ? this.pages!.openSample(DRAFT_ROWS * Math.min(4, recordCount / count), styled) : null;
+    return isOnGpu && (share === undefined || sample !== null) ? this.countOnGpu(request, sample)
       : this.countOnCpu(request.layer.brushes === undefined ? request : { ...request, layer: this.findBrushedRows(request.layer) });
   }
 
@@ -469,11 +469,14 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     };
   }
 
-  private countOnGpu(request: LineCountRequest): LineCountTask<GpuLineTable> {
+  /** Counts all rows, or only those of a sample. */
+  private countOnGpu(request: LineCountRequest, sample: readonly PageRows[] | null): LineCountTask<GpuLineTable> {
     const { a, b, layer, motion } = request;
     const { buffers } = layer;
     const channels = layer.styled ? 4 : 1;
-    const colorShift = channels === 4 ? lineColorShift(buffers.recordCount) : 0;
+    const total = sample === null ? buffers.recordCount : sample.reduce((sum, { count }) => sum + count, 0);
+    const share = total / buffers.recordCount;
+    const colorShift = channels === 4 ? lineColorShift(total) : 0;
     const pages = this.pages!;
     const width = lineTableSize(a);
     const height = lineTableSize(b);
@@ -492,6 +495,11 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     let byWords = false;
     let rowsLeft: PageRows[] = [];
     const plan = () => {
+      if (sample !== null) {
+        byWords = isCrowded;
+        rowsLeft = byWords ? sample.map(({ count, page, start }) => pageWords(page, page.start + start, page.start + start + count)) : [...sample];
+        return;
+      }
       if (this.countsGeneration !== pages.generation) this.gpuCounts.clear();
       this.countsGeneration = pages.generation;
       const earlier = this.gpuCounts.take(request);
@@ -500,7 +508,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       const from = earlier !== null && 'from' in earlier ? earlier.from : 0;
       changes = before !== null || layer.brushes !== undefined;
       byWords = changes || isCrowded && from === 0;
-      rowsLeft = byWords ? pageWords(pages.pages, buffers.recordCount) : pageRows(pages.pages, from, buffers.recordCount, this.rowsPerMs * PART_MS);
+      rowsLeft = byWords ? allPageWords(pages.pages, buffers.recordCount) : pageRows(pages.pages, from, buffers.recordCount, this.rowsPerMs * PART_MS);
     };
     /** Counts as many of the rows that are left as fit into a part of a frame. Returns how many. */
     const encodePart = (table: GPUBuffer): number => {
@@ -534,7 +542,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     const task = {
       get failed() { return pages.generation !== generation || pages.clamped; },
       started: false,
-      waiting: pages.loading as Promise<void> | null,
+      waiting: sample === null ? pages.loading : null,
       cancel: () => {
         done = true;
         if (packed !== null) this.releaseBuffer(packed);
@@ -569,13 +577,14 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
           packed = null;
         }
         const unit = channels === 4 ? 255 / 2 ** colorShift : 1;
+        const lines = layer.count * share;
         // Only the graphics card knows how many rows a brush has.
         const isBrushed = layer.brushes !== undefined;
-        const threshold = isBrushed ? 0 : heavyThreshold(layer.count, motion, Math.ceil(unit));
-        const limit = Math.max(1, Math.min(isBrushed ? Infinity : layer.count, heavyCellLimit(motion)));
+        const threshold = isBrushed ? 0 : heavyThreshold(lines, motion, Math.ceil(unit));
+        const limit = Math.max(1, Math.min(isBrushed ? Infinity : Math.ceil(lines), heavyCellLimit(motion)));
         const heavy = this.createHeavyCells(limit * (channels + 1));
         if (counts !== null) this.commands().copyBufferToBuffer(counts, 0, buffer, 0, size);
-        else if (this.gpuCounts.follows(request)) {
+        else if (sample === null && this.gpuCounts.follows(request)) {
           counts = this.createTable(size, false);
           this.commands().copyBufferToBuffer(buffer, 0, counts, 0, size);
         }
@@ -583,9 +592,9 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
         counts = null;
         this.encodeSums(buffer, heavy, { limit, threshold }, width, height, channels);
         this.flush();
-        if (rows >= MEASURED_ROWS) void this.waitForRows(rows);
+        if (sample === null && rows >= MEASURED_ROWS) void this.waitForRows(rows);
         done = true;
-        return { a, b, buffer, channels, heavy, light: threshold !== 1, unit, version: layer.version };
+        return { a, b, buffer, channels, heavy, light: threshold !== 1, unit: unit * share, version: layer.version };
       },
     };
     const ready = () => { task.waiting = null; };
@@ -606,7 +615,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   /** The number of visible rows inside of the brushes of a layer. */
   async countRows(layer: LineRows): Promise<number> {
     const { device, pages } = this;
-    const parts = pageWords(pages!.pages, layer.buffers.recordCount);
+    const parts = allPageWords(pages!.pages, layer.buffers.recordCount);
     const pipeline = this.pipelines.compute('rowsInside', 1);
     const sums = this.createBuffer(1024, GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE, 'parallel row counts');
     const read = this.createBuffer(1024, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ, 'parallel row counts');
@@ -749,11 +758,10 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
 
   /** Arguments of a draw call for lines, followed by the cells. */
   private createHeavyCells(words: number, lines = 0, cells: Uint32Array = new Uint32Array(0)): GPUBuffer {
-    const buffer = this.createBuffer((4 + words) * 4, GPUBufferUsage.COPY_SRC | GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE, 'parallel heavy cells', true);
-    const data = new Uint32Array(buffer.getMappedRange());
-    data.set([2, lines]);
-    data.set(cells, 4);
-    buffer.unmap();
+    const { COPY_DST, COPY_SRC, INDIRECT, STORAGE } = GPUBufferUsage;
+    const buffer = this.createBuffer((4 + words) * 4, COPY_DST | COPY_SRC | INDIRECT | STORAGE, 'parallel heavy cells');
+    this.device.queue.writeBuffer(buffer, 0, Uint32Array.of(2, lines));
+    this.device.queue.writeBuffer(buffer, 16, cells as Uint32Array<ArrayBuffer>);
     this.gpuBytes += buffer.size;
     return buffer;
   }
@@ -885,11 +893,14 @@ function pageRows(pages: readonly ParallelGpuPage[], from: number, to: number, l
 }
 
 /** The words of masks with the rows before `to`, page by page. */
-function pageWords(pages: readonly ParallelGpuPage[], to: number): PageRows[] {
-  return pages.filter((page) => page.start < to).map((page) => {
-    const start = page.start >>> 5;
-    return { count: Math.ceil(Math.min(to, page.start + page.count) / 32) - start, page, start };
-  });
+function allPageWords(pages: readonly ParallelGpuPage[], to: number): PageRows[] {
+  return pages.filter((page) => page.start < to).map((page) => pageWords(page, page.start, Math.min(to, page.start + page.count)));
+}
+
+/** The words with some rows of a page. The first and the last one can have others as well. */
+function pageWords(page: ParallelGpuPage, from: number, to: number): PageRows {
+  const start = Math.floor(from / 32);
+  return { count: Math.ceil(to / 32) - start, page, start };
 }
 
 function targetBytes({ format, height, width }: GPUTexture): number {

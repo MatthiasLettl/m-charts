@@ -1,6 +1,7 @@
 import { createBlockReader, measureColumn } from '../../client-data-view/core/columnScan.js';
 import type { ParallelBuffers, ParallelRawValuesByAxis, ParallelWebgpuPackedPage } from '../../m-parallel/core/index.js';
 import { readLineColors, readLineValues } from '../../m-parallel/core/lineTables.js';
+import { sampleRuns } from '../../m-parallel/core/lineCounting.js';
 import { isNumericColumn, partlyShownColumns, readColumnRange, type NumericColumn } from '../../m-parallel/core/columnRange.js';
 import { PARALLEL_DENSITY_VALUE_STEPS } from '../../m-parallel/core/density.js';
 import { createPalette, getPaintedRows } from '../../m-parallel/core/paintedStyles.js';
@@ -62,6 +63,18 @@ export interface ParallelGpuPage {
   values: GPUBuffer;
 }
 
+/** Rows of one page to go through from `start` on. */
+export interface PageRows {
+  count: number;
+  page: ParallelGpuPage;
+  start: number;
+}
+
+/** How a shader paints the rows, and the columns for it that no axis has. */
+interface ColorPlan extends PaintPlan {
+  readonly others: readonly PaintColumn[];
+}
+
 interface Range {
   readonly max: number;
   readonly min: number;
@@ -102,9 +115,15 @@ export class ParallelGpuPages {
   private needsColors = true;
   /** When the page had time for other work. */
   private paused = 0;
+  /** Time for other work since painting began. */
+  private pausedMs = 0;
   /** Time that a shader took for each row the last time, with the rules that come from the CPU. */
   private paintedMs = 0;
   private isPainting = false;
+  /** How to paint the current colors, once something has asked for it. */
+  private plan: ColorPlan | null | undefined;
+  /** Rows that have their new colors before all others, or null if they have to wait for them. */
+  private sample: { readonly parts: readonly PageRows[] | null; readonly rows: number } | null = null;
   /** Memory for the next part, while something loads. */
   private words: Uint32Array | null = null;
   /** Axes with other values than the ones in graphics memory. */
@@ -175,6 +194,42 @@ export class ParallelGpuPages {
   load(): Promise<void> {
     this.needsValues = true;
     return this.run();
+  }
+
+  /** About this many rows from all over the data that shaders can count at once, also while the others wait for their colors. Null if there are none yet. */
+  openSample(rows: number, styled: boolean): readonly PageRows[] | null {
+    const { buffers: { recordCount } } = this;
+    if (this.clamped || this.needsValues || this.stale.size > 0 || this.rowCount !== recordCount) return null;
+    const cut = () => cutPages(this.pages, sampleRuns(recordCount, rows / recordCount));
+    if (!styled || !this.needsColors) return cut();
+    if (this.sample === null || this.sample.rows < rows) this.sample = { parts: this.paintSample(cut()), rows };
+    return this.sample.parts;
+  }
+
+  /** Returns the same parts once their rows have the new colors. */
+  private paintSample(parts: readonly PageRows[]): readonly PageRows[] | null {
+    const plan = this.openPlan();
+    if (plan === null || !this.hasColumns(plan)) return null;
+    const { device, pages } = this;
+    const painting = new GpuPainting(device, plan, Math.max(...pages.map(({ count }) => count)), parts.length);
+    if (painting.isReady) {
+      const rules = plan.masks.map((kernel) => createRowRunner(kernel)!);
+      const rows = new Uint32Array(rules.length === 0 ? 0 : Math.ceil(this.rowCount / 32));
+      for (const page of pages) {
+        const own = parts.filter((part) => part.page === page);
+        if (own.length === 0) continue;
+        for (const [index, rule] of rules.entries()) {
+          for (const { count, start } of own) {
+            const from = page.start + start;
+            rule.run(from, from + count, rows);
+            painting.setMask(index, rows.subarray(from / 32, Math.ceil((from + count) / 32)), start);
+          }
+        }
+        painting.paint(page, this.colorBuffer(page, page.capacity), own);
+      }
+    }
+    painting.dispose();
+    return painting.isReady ? parts : null;
   }
 
   /** Loads what is missing or has changed. */
@@ -369,6 +424,8 @@ export class ParallelGpuPages {
 
   private run(): Promise<void> {
     const version = ++this.version;
+    this.plan = undefined;
+    this.sample = null;
     this.paused = performance.now();
     const loading = Promise.resolve().then(() => this.loadRest(() => this.version === version)).finally(() => {
       if (this.version !== version) return;
@@ -423,9 +480,11 @@ export class ParallelGpuPages {
 
   /** Gives the page time for other work now and then. Returns false if something else is to load by now. */
   private async rest(current: () => boolean): Promise<boolean> {
-    if (performance.now() - this.paused < LOAD_MS) return true;
+    const from = performance.now();
+    if (from - this.paused < LOAD_MS) return true;
     await this.pause();
     this.paused = performance.now();
+    this.pausedMs += this.paused - from;
     return current();
   }
 
@@ -475,7 +534,7 @@ export class ParallelGpuPages {
 
   /** Returns false if something else is to load by now. */
   private async loadColors(current: () => boolean): Promise<boolean> {
-    const plan = this.colorColumn === null ? this.planColors() : null;
+    const plan = this.openPlan();
     if (plan === null) {
       this.release('others');
       this.release('base');
@@ -512,8 +571,13 @@ export class ParallelGpuPages {
     return true;
   }
 
+  private openPlan(): ColorPlan | null {
+    if (this.plan === undefined) this.plan = this.colorColumn === null ? this.planColors() : null;
+    return this.plan;
+  }
+
   /** How a shader can paint the rows from the columns, or null if that would be less exact. */
-  private planColors(): PaintPlan & { readonly others: readonly PaintColumn[] } | null {
+  private planColors(): ColorPlan | null {
     const { buffers: { axisOrder, rawValuesByAxis }, wholeRanges } = this;
     const painting = getPaintedRows(this.buffers.styleBuffers)?.painting;
     if (painting === undefined || this.isStream || this.clamped) return null;
@@ -545,21 +609,37 @@ export class ParallelGpuPages {
     return known;
   }
 
-  private async paintColors(
-    { base, masks, numbers, others, palettes }: PaintPlan & { readonly others: readonly PaintColumn[] }, painting: GpuPainting, current: () => boolean,
-  ): Promise<boolean> {
+  /** Whether the pages have everything that a plan reads. */
+  private hasColumns({ base, others }: ColorPlan): boolean {
+    return this.hasBase(base) && this.hasOthers(others) && this.pages.every((page) => (page.others !== null || others.length === 0) && (page.base !== null || base === null));
+  }
+
+  private hasBase(base: Uint32Array | null): boolean {
+    // A view of the same memory can be another one each time.
+    return base?.buffer === this.base?.buffer && base?.byteOffset === this.base?.byteOffset;
+  }
+
+  private hasOthers(others: readonly PaintColumn[]): boolean {
+    return others.length === this.others.length && others.every(({ values }, index) => values === this.others[index]!.values);
+  }
+
+  private async paintColors(plan: ColorPlan, painting: GpuPainting, current: () => boolean): Promise<boolean> {
+    const { base, masks, numbers, others, palettes } = plan;
     const rules = masks.map((kernel) => createRowRunner(kernel)!);
     const rows = new Uint32Array(rules.length === 0 ? 0 : Math.ceil(this.rowCount / 32));
     this.uploadBytes += palettes.byteLength + numbers.byteLength;
-    if (others.length !== this.others.length || others.some(({ values }, index) => values !== this.others[index]!.values)) this.release('others');
+    const isNew = !this.hasColumns(plan);
+    if (!this.hasOthers(others)) this.release('others');
     this.others = others;
-    // A view of the same memory can be another one each time.
-    if (base?.buffer !== this.base?.buffer || base?.byteOffset !== this.base?.byteOffset) this.release('base');
+    if (!this.hasBase(base)) this.release('base');
     this.base = base;
-    const isNew = this.pages.some((page) => page.others === null && others.length > 0 || page.base === null && base !== null);
-    const started = performance.now();
     this.isPainting = !isNew;
     try {
+      // A first picture from a sample goes before all rows.
+      await this.pause();
+      if (!current()) return false;
+      const started = performance.now();
+      this.pausedMs = 0;
       for (const page of this.pages) {
         const { capacity, columnStep, count, start } = page;
         if (others.length > 0 && page.others === null) {
@@ -591,7 +671,7 @@ export class ParallelGpuPages {
         painting.paint(page, this.colorBuffer(page, capacity));
         if (!await this.rest(current)) return false;
       }
-      if (!isNew) this.paintedMs = (performance.now() - started) / this.rowCount;
+      if (!isNew) this.paintedMs = (performance.now() - started - this.pausedMs) / this.rowCount;
       return current();
     } finally {
       this.isPainting = false;
@@ -690,6 +770,15 @@ export class ParallelGpuPages {
     }
     this.clamped = false;
   }
+}
+
+/** The parts of the pages with some runs of rows. */
+function cutPages(pages: readonly ParallelGpuPage[], runs: readonly { from: number; total: number }[]): PageRows[] {
+  return pages.flatMap((page) => runs.flatMap(({ from, total }) => {
+    const start = Math.max(0, from - page.start);
+    const count = Math.min(page.count, total - page.start) - start;
+    return count > 0 ? [{ count, page, start }] : [];
+  }));
 }
 
 /** Writes rows as shares of their domains in 1/65534 steps. Returns whether a value lies outside of its domain. */
