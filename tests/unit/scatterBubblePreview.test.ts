@@ -21,7 +21,9 @@ function createColumns(rowCount = ROWS) {
   };
 }
 
-test('a preview of the bubbles estimates the counts from a sample', () => {
+test('a preview of the bubbles estimates the counts from a sample', (context) => {
+  // A busy computer would read fewer rows in the time there is.
+  context.mock.method(performance, 'now', () => 0);
   const [subplot] = createBubblePreview(createColumns(), request)!.subplots;
   const countAt = (x: number) => subplot!.counts[subplot!.centerX.indexOf(x)]!;
   // The pattern in the order of the rows must not favor one of the places.
