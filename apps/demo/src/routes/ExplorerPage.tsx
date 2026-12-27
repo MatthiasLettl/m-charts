@@ -330,6 +330,7 @@ export function ExplorerPage() {
         openButton={openButton}
         overviewTo={createThemeAwareTo('/', search, themePreference)}
         renderer={drawn?.renderer ?? null}
+        rows={(opened?.table ?? sample).rowCount || null}
         sentence={opened !== null ? null : (
           <>
             <span className="xl:hidden">{t('Charts for millions of points')}</span>

@@ -1,10 +1,11 @@
 import { RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { PlotLink } from '@matthiaslettl/m-charts';
+import type { PlotLink, ScatterPlotInstance } from '@matthiaslettl/m-charts';
 
 import { Button } from '../../components/ui/button.tsx';
 import { cn } from '../../lib/utils.ts';
+import { noteDrawing } from '../../state/liveNumbers.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { Boxes } from './Boxes.tsx';
 import type { DetailsStore } from './detailsStore.ts';
@@ -111,6 +112,8 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, cursor = 
         }
         created = next;
         next.connect(link);
+        // TypeScript cannot call a union of their types.
+        (next.instance as ScatterPlotInstance).on('metrics', (event) => noteDrawing(event, id));
         setPlot(next);
         report(id, 'ready', next);
       } catch (error) {

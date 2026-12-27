@@ -17,6 +17,7 @@ import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { parseStreamKind } from '../state/demoRouteMeta.ts';
 import { getDemoSizes, parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
+import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { getLineTheme } from '../theme/plotTheme.ts';
@@ -244,7 +245,10 @@ export function MLinePlotRoute() {
         setLook((current) => ({ ...current, width: stepLineWidthScale(lineWidthScale, delta) }));
       });
       created.on('renderstatechange', ({ message, state: status }) => setState({ message, status }));
-      created.on('metrics', (event) => { if (event.phase === 'render') setLastFrame(event); });
+      created.on('metrics', (event) => {
+        noteDrawing(event);
+        if (event.phase === 'render') setLastFrame(event);
+      });
       setMounted({ plot: created, renderer: created.renderer });
       setGpu(created.getDiagnostics());
       setStreaming(controller);
@@ -352,6 +356,7 @@ export function MLinePlotRoute() {
         gpu={gpu}
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={mounted?.renderer ?? null}
+        rows={rowCount || null}
         title="m-line"
         variant={isServerStream ? t('Server stream') : streamKind !== null ? t('Streaming') : turbines > 1 ? t('{$count :number} series', { count: turbines }) : t('One table')}
       />

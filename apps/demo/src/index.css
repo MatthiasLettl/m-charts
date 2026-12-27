@@ -14,6 +14,7 @@
  * override styles.css.
  */
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./components/LiveNumbers.tsx";
 @source "./components/ui";
 @source "./intl";
 @source "./lib";

@@ -69,6 +69,7 @@ import {
   type InteractionAxis,
 } from '../state/viewSearchParams.ts';
 import { LANGUAGE_PARAM_NAME } from '../intl/language.ts';
+import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { createHistogramRendererTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -613,6 +614,7 @@ export function MHistogramPlotRoute() {
   );
 
   const handleMetrics = useCallback((event: HistogramMetricsEvent) => {
+    noteDrawing(event);
     setMetrics(event);
     metricsHistoryRef.current = [...metricsHistoryRef.current.slice(-63), event];
   }, []);
@@ -1865,6 +1867,7 @@ export function MHistogramPlotRoute() {
         gpu={resolvedRenderer === null ? null : plotDiagnostics}
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={resolvedRenderer}
+        rows={datasetState.status === 'loaded' ? datasetState.metadata.recordCount : null}
         title="m-histogram"
         variant={t(describeRouteVariant({
           barMode: histMode === 'bar',

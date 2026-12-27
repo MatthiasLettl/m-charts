@@ -97,6 +97,7 @@ import {
   parseParallelAxisViewportsSearchParams,
   serializeParallelAxisViewportsSearchParams,
 } from '../state/parallelViewSearchParams.ts';
+import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { getParallelFastTheme } from '../theme/plotTheme.ts';
@@ -751,6 +752,7 @@ export function MParallelPlotRoute() {
   }, [datasetState, tableMode]);
 
   const handleRendererMetricsChange = (event: ParallelFastRendererMetricsEvent) => {
+    noteDrawing(event);
     const clientDiagnostics = chartHandleRef.current?.getWebgpuDiagnostics()?.clientView;
     setClientUploads(clientDiagnostics === undefined ? undefined : {
       sourceUploadBytes: clientDiagnostics.sourceUploadBytes,
@@ -1161,6 +1163,7 @@ export function MParallelPlotRoute() {
         gpu={gpu}
         overviewTo={createThemeAwareTo('/', location.search, themePreference)}
         renderer={resolvedRenderer}
+        rows={diagnostics.recordCount || null}
         title="m-parallel"
         variant={t(describeRouteVariant({
           streamKind: webgpuStreamingKind,

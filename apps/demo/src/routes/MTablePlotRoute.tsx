@@ -19,6 +19,7 @@ import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { getDemoSizes, parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
 import { getRuleId } from '../state/ruleIds.ts';
+import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -311,7 +312,9 @@ export function MTablePlotRoute() {
       created.on('gesture', ({ gesture, point }) => {
         if (gesture === 'right-click' && point !== undefined) setMenu(commands.getCellAtPoint(point));
       });
-      created.on('metrics', ({ durationMs, phase }) => {
+      created.on('metrics', (event) => {
+        const { durationMs, phase } = event;
+        noteDrawing(event, 'table');
         if (durationMs === undefined) return;
         if (phase === 'render') setDrawn((before) => ({ ...before, renderMs: durationMs }));
         if (phase === 'order') setDrawn((before) => ({ ...before, orderMs: durationMs }));
@@ -446,6 +449,7 @@ export function MTablePlotRoute() {
         gpu={drawnBy?.gpu.software === true ? drawnBy.gpu : null}
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer="canvas2d"
+        rows={rowCount || null}
         title="m-table"
         variant={isLive ? t('Streaming') : t('One table')}
       />

@@ -17,6 +17,7 @@ import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, 
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { getDemoSizes, parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
+import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { getMapTheme } from '../theme/plotTheme.ts';
@@ -273,7 +274,10 @@ export function MMapPlotRoute() {
         if (phase === 'commit') setMarkers((current) => current.map((item) => (item.id === marker.id ? marker : item)));
       });
       created.on('renderstatechange', ({ message, state: status }) => setState({ message, status }));
-      created.on('metrics', (event) => { if (event.phase === 'render') setLastFrame(event); });
+      created.on('metrics', (event) => {
+        noteDrawing(event);
+        if (event.phase === 'render') setLastFrame(event);
+      });
       setMounted({ map, plot: created, renderer: created.renderer });
       setGpu(created.getDiagnostics());
       setStreaming(getStreamingViewport(created));
@@ -398,6 +402,7 @@ export function MMapPlotRoute() {
         gpu={gpu}
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={mounted?.renderer ?? null}
+        rows={rowCount || null}
         title="m-map"
         variant={isStream ? t('Streaming') : t('One table')}
       />

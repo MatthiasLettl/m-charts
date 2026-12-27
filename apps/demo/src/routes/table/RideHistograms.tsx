@@ -12,6 +12,7 @@ import { cn } from '../../lib/utils.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getTableTexts } from '../../intl/texts/table.ts';
 import type { DemoRenderer } from '../../state/demoRenderer.ts';
+import { noteDrawing } from '../../state/liveNumbers.ts';
 import { createHistogramRendererTheme } from '../../theme/plotTheme.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import type { HistogramColumn } from './rideFilters.ts';
@@ -72,6 +73,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
         return;
       }
       created = next;
+      next.on('metrics', (event) => noteDrawing(event, key));
       next.use(createDefaultHistogramBindings({
         gestures: {
           'ctrl+drag': RANGE, 'ctrl+right-drag': RANGE, 'double-click': 'clear', drag: RANGE, 'meta+drag': RANGE, move: 'inspect', 'right-drag': RANGE,

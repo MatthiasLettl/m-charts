@@ -58,6 +58,7 @@ import {
   type PrototypeSearchState,
   type ViewportState,
 } from '../state/viewSearchParams.ts';
+import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { getFastScatterTheme } from '../theme/plotTheme.ts';
@@ -2270,6 +2271,7 @@ export function MScatterPlotRoute() {
         gpu={gpu}
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={resolvedRenderer}
+        rows={datasetState.status === 'loaded' ? datasetState.bufferBuildMetrics.recordCount : null}
         title="m-scatter"
         variant={t(describeRouteVariant({
           streamKind: webgpuStreamKind,
@@ -5765,6 +5767,7 @@ function PlaceholderChartShell({
           latestEngineHandlersRef.current.onRenderStateChange(state, message);
         }),
         plot.on('metrics', (metrics) => {
+          noteDrawing(metrics);
           if (
             webgpu && metrics.phase === 'render' &&
             parseMetricDetail(metrics.detail).cachedInteractionFrame === true
