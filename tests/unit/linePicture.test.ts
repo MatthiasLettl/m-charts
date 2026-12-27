@@ -76,7 +76,7 @@ for (const alpha of [1, 0.8]) {
   assert.ok(cutCount > 100, `${cutCount} shorter segments of opacity ${alpha}`);
 }
 
-const [widthPx, heightPx] = [420, 220];
+let [widthPx, heightPx] = [420, 220];
 /** Positions have fewer digits on the GPU. */
 const TOLERANCE = 0.03;
 
@@ -117,54 +117,73 @@ function drawPixels({ draws }: LineFrame): Uint32Array {
   return Uint32Array.from(uncertain, (index, pixel) => index > opaque[pixel]! || isAreaUncertain[pixel] === 1 ? 0
     : (Math.round(color[pixel * 3]!) << 16 | Math.round(color[pixel * 3 + 1]!) << 8 | Math.round(color[pixel * 3 + 2]!)) + 1);
 
+  function paint(pixel: number, rgba: number, alpha: number): void {
+    const at = pixel * 3;
+    color[at] = color[at]! * (1 - alpha) + (rgba & 255) * alpha;
+    color[at + 1] = color[at + 1]! * (1 - alpha) + (rgba >>> 8 & 255) * alpha;
+    color[at + 2] = color[at + 2]! * (1 - alpha) + (rgba >>> 16 & 255) * alpha;
+  }
+
   /** Fills between a segment and the baseline. */
   function drawArea({ baselinePx, opacity, scissor, transform }: LineDraw, floats: Float32Array, words: Uint32Array, point: number): void {
-    const style = words[point * 5 + 3]!;
+    const at = point * 5;
+    const style = words[at + 3]!;
     if ((style & 8191) === 0) return;
-    const [x0, x1] = [0, 5].map((at) => floats[point * 5 + at]! * transform.scaleX + transform.x) as [number, number];
-    const [y0, y1] = [1, 6].map((at) => floats[point * 5 + at]! * transform.scaleY + transform.y) as [number, number];
-    const rgba = words[point * 5 + 2]!;
+    const x0 = floats[at]! * transform.scaleX + transform.x;
+    const x1 = floats[at + 5]! * transform.scaleX + transform.x;
+    const y0 = floats[at + 1]! * transform.scaleY + transform.y;
+    const y1 = floats[at + 6]! * transform.scaleY + transform.y;
+    const index = style >>> 16;
+    const rgba = words[at + 2]!;
     const alpha = (rgba >>> 24) / 255 * opacity;
-    for (let column = Math.max(scissor.x, Math.ceil(x0 - 0.5)); column < Math.min(scissor.x + scissor.width, x1 - 0.5); column += 1) {
+    const lastColumn = Math.min(scissor.x + scissor.width, x1 - 0.5);
+    for (let column = Math.max(scissor.x, Math.ceil(x0 - 0.5)); column < lastColumn; column += 1) {
       const y = y0 + (y1 - y0) * (column + 0.5 - x0) / (x1 - x0);
-      const [from, to] = [Math.min(y, baselinePx), Math.max(y, baselinePx)];
+      const from = Math.min(y, baselinePx);
+      const to = Math.max(y, baselinePx);
       const lastRow = Math.min(scissor.y + scissor.height, to + TOLERANCE - 0.5);
       for (let row = Math.max(scissor.y, Math.ceil(from - TOLERANCE - 0.5)); row < lastRow; row += 1) {
         const pixel = row * widthPx + column;
-        if (style >>> 16 <= areaDepth[pixel]!) continue;
+        if (index <= areaDepth[pixel]!) continue;
         if (row + 0.5 < from + TOLERANCE || row + 0.5 > to - TOLERANCE) {
           isAreaUncertain[pixel] = 1;
           continue;
         }
         if (alpha === 1) isAreaUncertain[pixel] = 0;
-        areaDepth[pixel] = style >>> 16;
-        for (let channel = 0; channel < 3; channel += 1) {
-          color[pixel * 3 + channel] = color[pixel * 3 + channel]! * (1 - alpha) + (rgba >>> channel * 8 & 255) * alpha;
-        }
+        areaDepth[pixel] = index;
+        paint(pixel, rgba, alpha);
       }
     }
   }
 
   function drawSegment({ scissor, transform }: LineDraw, floats: Float32Array, words: Uint32Array, point: number): void {
-    const style = words[point * 5 + 3]!;
+    const at = point * 5;
+    const style = words[at + 3]!;
     const radius = (style & 8191) / 64;
     if (radius === 0) return;
-    const toX = (at: number) => floats[at * 5]! * transform.scaleX + transform.x;
-    const toY = (at: number) => floats[at * 5 + 1]! * transform.scaleY + transform.y;
-    const [x0, y0, x1, y1] = [toX(point), toY(point), toX(point + 1), toY(point + 1)];
-    const getDistance = createStrip([x0, y0, x1, y1], radius, radius);
-    const rgba = words[point * 5 + 2]!;
+    const x0 = floats[at]! * transform.scaleX + transform.x;
+    const x1 = floats[at + 5]! * transform.scaleX + transform.x;
+    const y0 = floats[at + 1]! * transform.scaleY + transform.y;
+    const y1 = floats[at + 6]! * transform.scaleY + transform.y;
+    const length = Math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2);
+    const unitX = length === 0 ? 1 : (x1 - x0) / length;
+    const unitY = length === 0 ? 0 : (y1 - y0) / length;
+    const index = style >>> 16;
+    const rgba = words[at + 2]!;
     const alpha = (rgba >>> 24) / 255;
     const firstRow = Math.max(scissor.y, Math.floor(Math.min(y0, y1) - radius - 1));
     const lastRow = Math.min(scissor.y + scissor.height, Math.ceil(Math.max(y0, y1) + radius + 1));
     const firstColumn = Math.max(scissor.x, Math.floor(Math.min(x0, x1) - radius - 1));
     const lastColumn = Math.min(scissor.x + scissor.width, Math.ceil(Math.max(x0, x1) + radius + 1));
     for (let row = firstRow; row < lastRow; row += 1) {
+      const down = row + 0.5 - y0;
       for (let column = firstColumn; column < lastColumn; column += 1) {
         const pixel = row * widthPx + column;
-        const index = style >>> 16;
         if (index <= depth[pixel]!) continue;
-        const distance = getDistance(column + 0.5, row + 0.5);
+        const right = column + 0.5 - x0;
+        const along = right * unitX + down * unitY;
+        // As in `createStrip`, which would be slow for so many segments.
+        const distance = Math.max(Math.abs(down * unitX - right * unitY), Math.max(-along, along - length)) - radius;
         if (distance > TOLERANCE) continue;
         if (distance > -TOLERANCE) {
           uncertain[pixel] = Math.max(uncertain[pixel]!, index);
@@ -175,9 +194,7 @@ function drawPixels({ draws }: LineFrame): Uint32Array {
           isAreaUncertain[pixel] = 0;
         }
         depth[pixel] = index;
-        for (let channel = 0; channel < 3; channel += 1) {
-          color[pixel * 3 + channel] = color[pixel * 3 + channel]! * (1 - alpha) + (rgba >>> channel * 8 & 255) * alpha;
-        }
+        paint(pixel, rgba, alpha);
       }
     }
   }
@@ -275,6 +292,8 @@ for (const [low, high] of [[-10, 20], [6.5, 12.8], [-2.8, 3.5]] as const) {
 }
 
 // An area reaches from its line to the baseline, also where the view shows neither of them. An edge of the view moves with it.
+// So many large areas take long to draw here, so the view is smaller.
+[widthPx, heightPx] = [260, 120];
 for (const [low, high] of [[1, 9], [15, 16], [-6, -5]] as const) {
   const columns = createColumns(300, 100, () => low + random() * (high - low));
   for (const areaBaseline of [0, 5, 30, Number.NaN, 'bottom', 'top'] as const) {
@@ -291,6 +310,7 @@ for (const [low, high] of [[1, 9], [15, 16], [-6, -5]] as const) {
     }
   }
 }
+[widthPx, heightPx] = [420, 220];
 
 // New rows give the same picture as all rows at once, in a view that stays and in one that follows them. Some come late.
 for (const isFollowing of [false, true]) {

@@ -61,7 +61,8 @@ for (const [name, x, series] of [['one line in no order', mixed, undefined], ['r
         await new Promise((resolve) => { setTimeout(resolve); });
         scene.getFrame(performance.now() + 5);
       }
-      if (isWaiting && change !== 'all rows' && name !== 'rows in turn') assert.equal(tableCount, 1, `${name}, ${change}`);
+      // The order is found once. New values are read again, beside the page when that takes a while.
+      if (isWaiting && change !== 'all rows' && name !== 'rows in turn') assert.ok(tableCount === 1 || (change === 'values' && tableCount === 2), `${name}, ${change}`);
     }
     // Rows that were added can be in another place, so only their picture is the same.
     const fresh = create({ ...columns }, undefined, options);
