@@ -33,6 +33,7 @@ Object.defineProperty(globalThis, 'Worker', { configurable: true, value: TestWor
 const setIsolated = (value: boolean) => Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value });
 
 const httpRows = makeRows(benchmarkRowMaker, { columns: HTTP_STREAM_COLUMNS, rows: HTTP_STREAM_ROWS });
+const { fetch } = globalThis;
 globalThis.fetch = async (input) => {
   const path = new URL(String(input), 'https://demo.example').pathname;
   if (path === WEBGPU_SERVER_STREAM_ENDPOINT) return createWebgpuServerStreamResponse(new Request(`https://demo.example${path}`));
@@ -173,4 +174,6 @@ for (const [kind, rows, firstId] of [['function', WEBGPU_SERVER_STREAM_COUNT, 's
   assert.deepEqual(await collect(source.batches, ({ columns }) => numbers(columns.y.signalValue)), [...httpRows.signalSteps!]);
 }
 
+// All tests run in one process, and the next ones load files.
+globalThis.fetch = fetch;
 console.log('Benchmark data tests passed');
