@@ -143,6 +143,10 @@ function check(fields: Record<string, ClientDataField>, differences: readonly Pa
 for (const values of [Float64Array.of(-Infinity, -1, 1), Float64Array.of(-1, 1, Infinity), BigInt64Array.of(2n ** 53n + 1n, 2n ** 53n, 5n)]) {
   check({ input: { kind: 'numeric', values: Float64Array.of(10, 20, 40) }, order: { kind: 'numeric', values: values as unknown as readonly bigint[] } }, [{ orderBy: 'order' }]);
 }
+// A missing value comes before numbers, and after large integers.
+for (const values of [[3, 1, null, 2, 4], [3n, 1n, null, 2n, 4n]]) {
+  check({ input: { kind: 'numeric', values: Float64Array.of(10, 20, 40, 80, 160) }, order: { kind: 'numeric', values } }, [{ orderBy: 'order' }]);
+}
 
 // The order of a few rows does not need the ones that a filter hides.
 {

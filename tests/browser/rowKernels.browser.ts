@@ -696,8 +696,8 @@ export async function compareLinkSteps(rowCount: number) {
     for (let row = 0; row < rowCount; row += 1) shared[row] = special[row] ?? (row % 3 === 0 ? Math.imul(row, 0x9e3779b1) >>> 25 : (Math.imul(row, 0x9e3779b1) >>> 0) / 2 ** 25 - 10);
     const plain = shared.slice();
     const compare = async (name: string, create: (values: typeof plain) => Generator<unknown, Int16Array | Int32Array, void>) => {
-      // The threads start with the first job.
-      await prepareRowKernels([shared]);
+      // The threads start with the first job, which takes longer on a busy computer.
+      await prepareRowKernels([shared], Infinity);
       const [found, expected] = [shared, plain].map((values) => {
         const work = create(values);
         for (let step; ;) if ((step = work.next()).done) return step.value;

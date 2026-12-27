@@ -478,6 +478,7 @@ function placeMissing(known: KernelNumbers, field: ClientDataField): KernelNumbe
   const numbers = Float64Array.from(known);
   // Texts of `canonicalValue` decide between a number and anything else, and a decoded time is none.
   const isDecodedTime = field.kind === 'datetime-ns' && isFieldDecoded(field);
+  let hasNull = false;
   for (let row = 0; row < numbers.length; row += 1) {
     if (Number.isFinite(numbers[row])) continue;
     const value = read(row);
@@ -485,11 +486,15 @@ function placeMissing(known: KernelNumbers, field: ClientDataField): KernelNumbe
     else if (field.kind === 'datetime-ns') {
       if (!Number.isNaN(value)) return null;
       numbers[row] = max + room;
-    } else if (value === null) numbers[row] = min - room;
-    else if (value === Infinity) numbers[row] = max + room;
+    } else if (value === null) {
+      numbers[row] = min - room;
+      hasNull = true;
+    } else if (value === Infinity) numbers[row] = max + room;
     else if (Number.isNaN(value)) numbers[row] = max + room * 1.5;
     else if (value === undefined) numbers[row] = max + room * 2;
     else return null;
   }
+  // The texts of numbers come after the one of null, and those of bigints before it.
+  for (let row = 0; hasNull && row < numbers.length; row += 1) if (typeof read(row) === 'bigint') return null;
   return numbers;
 }
