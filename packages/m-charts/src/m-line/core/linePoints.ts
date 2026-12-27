@@ -128,8 +128,6 @@ export class LinePoints {
   isFrontFirst = false;
   /** Changes with the points. */
   version = 0;
-  /** Points are only added while this stays the same. */
-  generation = 0;
   words = new Uint32Array(0);
   /** Rows without a neighbor: x, y, color and style of each. */
   private readonly dots: number[] = [];
@@ -166,7 +164,6 @@ export class LinePoints {
     this.hasDashes = false;
     this.isOpaque = true;
     this.maxWidthPx = 0;
-    this.generation += 1;
     this.version += 1;
   }
 
@@ -184,11 +181,6 @@ export class LinePoints {
   /** The points for the GPU. Lines that let others shine through come from back to front. */
   getUpload(): Float32Array {
     return this.isReversed ? this.toReversed() : this.floats;
-  }
-
-  /** The first point that is missing on the GPU, which has `count` points of a generation. */
-  getFirstNew(generation: number, count: number): number {
-    return generation === this.generation && !this.isReversed ? count : 0;
   }
 
   /** Whether the first lines are the last ones on the GPU. */

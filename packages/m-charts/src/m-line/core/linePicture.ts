@@ -275,11 +275,19 @@ export class LinePicture {
   }
 }
 
+/** Some of the lines of a strip. */
+interface LineChunk {
+  readonly areas: LinePoints;
+  readonly lines: LinePoints;
+  readonly marks: LinePoints;
+}
+/** Each chunk takes its own draw call. The points of a smaller one go to the GPU again with the next ones. */
+const MIN_CHUNK_POINTS = 2 ** 14;
+
 /** Some columns of a picture. */
 export class LineStrip {
-  readonly areas = new LinePoints();
-  readonly lines: LinePoints;
-  readonly marks = new LinePoints();
+  /** From front to back, so that new lines only need new chunks. */
+  readonly chunks: LineChunk[] = [];
   isComplete = false;
   /** First column with older rows. */
   validEnd = Infinity;
@@ -300,6 +308,7 @@ export class LineStrip {
   /** Not needed any more once all lines are there. */
   private cover: LineCover | null;
   private readonly dashes: LineDashLooks;
+  private readonly endShare: number;
   private readonly groupPx: number;
   private readonly isVisible: Uint8Array;
   private readonly maxPoints: number;
@@ -322,9 +331,7 @@ export class LineStrip {
     this.dashes = dashes;
     this.maxPoints = maxPoints;
     this.cover = new LineCover(this.area.right, bottom, minWidthPx, 2 * maxReachPx);
-    this.lines = new LinePoints(this.cover, maxWidthPx > THIN_LINE_PX ? 0 : 1);
-    for (const points of [this.areas, this.lines, this.marks]) points.isFrontFirst = true;
-    this.areas.isFaded = content.areaOpacity < 1;
+    this.endShare = maxWidthPx > THIN_LINE_PX ? 0 : 1;
     const { groupCount, groupPx } = this.cover;
     this.groupPx = groupPx;
     this.edges = Float64Array.from({ length: groupCount + 1 }, (_, group) => (group * groupPx - left) / xScale);
@@ -336,26 +343,39 @@ export class LineStrip {
   }
 
   get pointCount(): number {
-    return this.areas.count + this.lines.count + this.marks.count;
+    let count = 0;
+    for (const { areas, lines, marks } of this.chunks) count += areas.count + lines.count + marks.count;
+    return count;
   }
 
   /** Adds lines from front to back. Returns false when time is up. */
   build(deadline: number): boolean {
     const { content: { layers }, cover } = this;
     if (this.isComplete || cover === null) return true;
+    let chunk = this.chunks.at(-1);
+    if (chunk === undefined || chunk.lines.isFinal) this.chunks.push(chunk = this.createChunk(cover));
     while (this.nextLayer < layers.length) {
-      if (!this.addLayer(layers[this.nextLayer]!, cover, deadline)) break;
+      if (!this.addLayer(layers[this.nextLayer]!, cover, chunk, deadline)) break;
       this.nextLayer += 1;
       if (performance.now() >= deadline) break;
     }
-    this.lines.addDots(this.marks);
+    const { areas, lines, marks } = chunk;
+    lines.addDots(marks);
     this.isComplete = this.nextLayer === layers.length;
-    for (const points of [this.areas, this.lines, this.marks]) {
+    const isFinal = this.isComplete || areas.count + lines.count + marks.count >= MIN_CHUNK_POINTS;
+    for (const points of [areas, lines, marks]) {
       points.version += 1;
-      points.isFinal = this.isComplete;
+      points.isFinal = isFinal;
     }
     if (this.isComplete) this.cover = null;
     return this.isComplete;
+  }
+
+  private createChunk(cover: LineCover): LineChunk {
+    const chunk = { areas: new LinePoints(), lines: new LinePoints(cover, this.endShare), marks: new LinePoints() };
+    for (const points of Object.values(chunk)) points.isFrontFirst = true;
+    chunk.areas.isFaded = this.content.areaOpacity < 1;
+    return chunk;
   }
 
   getTransform({ left, top, xMin, xScale, yMax, yScale }: LineArea): LineTransform {
@@ -369,11 +389,11 @@ export class LineStrip {
 
   release(): void {
     this.cover = null;
-    for (const points of [this.areas, this.lines, this.marks]) points.release();
+    for (const { areas, lines, marks } of this.chunks) for (const points of [areas, lines, marks]) points.release();
   }
 
   /** Returns false when time is up before its rows are read. */
-  private addLayer(layer: LineLayer, cover: LineCover, deadline: number): boolean {
+  private addLayer(layer: LineLayer, cover: LineCover, { areas, lines }: LineChunk, deadline: number): boolean {
     const { area, bounds, content: { connectGaps, order, x }, isVisible, rowStarts } = this;
     const { breaks, dotWidthPx, hasArea, index, levels, seriesEnd, seriesStart, style, y } = layer;
     const { groupCount, groupPx } = cover;
@@ -389,7 +409,7 @@ export class LineStrip {
     const visibleCount = isScanned ? this.findGroups(layer, cover, start, end) : this.findGroupsWithGaps(layer, cover, start, end);
     if (visibleCount === 0 && !hasArea) return true;
 
-    const share = (this.pointCount + this.lines.dotPointCount) / this.maxPoints;
+    const share = (this.pointCount + lines.dotPointCount) / this.maxPoints;
     const columnPx = COLUMN_STEPS.find(([limit]) => share < limit)![1];
     // Finding the peaks of a line with few more rows takes longer than drawing them.
     const isDense = end - start > 2 * POINTS_PER_COLUMN * area.right / columnPx;
@@ -413,12 +433,12 @@ export class LineStrip {
       }
     };
     if (visibleCount > 0) {
-      addVisible(this.lines);
+      addVisible(lines);
       cover.finishLine();
     }
     if (hasArea && this.findAreaGroups(layer, cover)) {
-      addVisible(this.areas);
-      this.areas.dropDots();
+      addVisible(areas);
+      areas.dropDots();
     }
     return true;
   }

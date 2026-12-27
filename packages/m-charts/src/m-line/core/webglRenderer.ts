@@ -1,6 +1,5 @@
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
-import { writeToBuffer } from '../../plot-engine/core/webglBuffer.js';
 import { WebglRecords, WebglStrips } from '../../plot-engine/core/webglRecords.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 import { LINE_POINT_BYTES, LINE_POINT_WORDS, type LinePoints } from './linePoints.js';
@@ -25,9 +24,6 @@ interface Program {
 interface PointBuffer {
   readonly buffer: WebGLBuffer;
   byteLength: number;
-  /** Number of points, and what they belong to. */
-  count: number;
-  generation: number;
   version: number;
 }
 
@@ -241,20 +237,12 @@ export class LineWebglRenderer extends LineRenderer {
     if (target === undefined) {
       const buffer = gl.createBuffer();
       if (buffer === null) throw new Error('The line buffers could not be allocated.');
-      this.buffers.set(points, target = { buffer, byteLength: 0, count: 0, generation: -1, version: -1 });
+      this.buffers.set(points, target = { buffer, byteLength: 0, version: -1 });
     }
     if (target.version === points.version) return 0;
     target.version = points.version;
     const byteLength = points.count * LINE_POINT_BYTES;
     gl.bindBuffer(gl.ARRAY_BUFFER, target.buffer);
-    const firstNew = points.getFirstNew(target.generation, target.count);
-    target.count = points.count;
-    target.generation = points.generation;
-    if (firstNew > 0 && !points.isFinal && byteLength <= target.byteLength) {
-      const start = firstNew * LINE_POINT_WORDS;
-      if (points.count > firstNew) writeToBuffer(gl, target.byteLength, start * 4, points.floats, start, points.count * LINE_POINT_WORDS - start);
-      return byteLength - start * 4;
-    }
     const floats = points.getUpload();
     if (points.isFinal) {
       gl.bufferData(gl.ARRAY_BUFFER, floats, gl.STATIC_DRAW, 0, byteLength / 4);

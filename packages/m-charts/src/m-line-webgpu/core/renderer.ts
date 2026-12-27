@@ -14,10 +14,7 @@ const DEPTH_FORMAT = 'depth24plus';
 const UNIFORM_BYTES = 48;
 
 interface PointBuffer {
-  buffer: GPUBuffer;
-  /** Number of points, and what they belong to. */
-  count: number;
-  generation: number;
+  readonly buffer: GPUBuffer;
   version: number;
 }
 
@@ -287,7 +284,6 @@ function upload(device: GPUDevice, buffers: Map<LinePoints, PointBuffer>, points
   let target = buffers.get(points);
   if (target?.version === points.version) return 0;
   const byteLength = points.count * LINE_POINT_BYTES;
-  let firstNew = target === undefined ? 0 : points.getFirstNew(target.generation, target.count);
   if (target === undefined || target.buffer.size < byteLength) {
     target?.buffer.destroy();
     // Points per frame change while zooming, so leave some room.
@@ -295,17 +291,12 @@ function upload(device: GPUDevice, buffers: Map<LinePoints, PointBuffer>, points
     const buffer = device.createBuffer({
       label: 'line points', size: count * LINE_POINT_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.VERTEX,
     });
-    buffers.set(points, target = { buffer, count: 0, generation: -1, version: -1 });
-    firstNew = 0;
+    buffers.set(points, target = { buffer, version: -1 });
   }
-  target.count = points.count;
-  target.generation = points.generation;
   target.version = points.version;
-  const start = firstNew * LINE_POINT_BYTES;
-  const floats = (firstNew > 0 ? points.floats : points.getUpload()) as Float32Array<ArrayBuffer>;
-  if (byteLength > start) device.queue.writeBuffer(target.buffer, start, floats, start / 4, (byteLength - start) / 4);
+  if (byteLength > 0) device.queue.writeBuffer(target.buffer, 0, points.getUpload() as Float32Array<ArrayBuffer>, 0, byteLength / 4);
   if (points.isFinal) points.dropCopy();
-  return byteLength - start;
+  return byteLength;
 }
 
 /** A scissor outside of the canvas is an error in WebGPU. */
