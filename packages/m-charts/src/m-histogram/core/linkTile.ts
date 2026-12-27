@@ -3,14 +3,14 @@ import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMa
 import type { RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
 import {
-  copyHistogramSubplot, createBinGrid, createCategoryBinRows, createContinuousBinPlan,
+  copyHistogramSubplot, createBinGrid, createCategoryBinRows, createContinuousBinPlan, getReadyBins,
 } from './aggregation.js';
 import { isCategoryParameter, measureHistogramDomain, normalizeRange } from './aggregationPlanner.js';
 import { getHistogramRows, type HistogramRows } from './histogramRows.js';
 import { assignBins, countBins, hasRow, type NumberColumn } from './binCounts.js';
 import type { BinGrid } from './binGrid.js';
 import { BinRows } from './binRows.js';
-import type { RowColors } from './colorClasses.js';
+import { isMany, type RowColors } from './colorClasses.js';
 import type {
   HistogramAggregationSet, HistogramBin, HistogramColorStackSegment, HistogramColumns, HistogramParameterSpec,
   HistogramSubplotBins,
@@ -98,16 +98,17 @@ export function createHistogramTile(
   },
   { always, base, dimension, maxCellCount }: LinkTileRequest,
 ): LinkTile | null {
-  const { aggregation, columns, selected } = input;
+  const { columns, selected } = input;
+  const { subplots } = getReadyBins(input.aggregation);
   const rows = getHistogramRows(columns);
   const colors = rows.getColors(columns) ?? { classes: null, palette: new Uint32Array(1) };
-  if (typeof colors === 'function' || colors.palette.length > MAX_COLOR_COUNT) return null;
+  if (isMany(colors) || colors.palette.length > MAX_COLOR_COUNT) return null;
   const colorCount = colors.palette.length;
   // The last channel counts selected rows.
   const channelCount = colorCount + (selected === null ? 0 : 1);
   const offsets: number[] = [];
   let width = 0;
-  for (const subplot of aggregation.subplots) {
+  for (const subplot of subplots) {
     offsets.push(width);
     width += subplot.bins.length * channelCount;
   }
@@ -121,7 +122,7 @@ export function createHistogramTile(
     const mask = always === null || base === null ? base : combineRowMasks(always, base, 'union');
     return {
       classes: createStepClasses(steps, stepCount, always, colors), mask,
-      grids: aggregation.subplots.flatMap((subplot, index) => {
+      grids: subplots.flatMap((subplot, index) => {
         const parameter = input.parameters.find((candidate) => candidate.key === subplot.parameterKey);
         if (parameter === undefined || columns.valuesByParameter[parameter.key] === undefined) return [];
         return { ...getBinnedValues(rows, parameter, subplot), offset: offsets[index]! };
@@ -174,6 +175,7 @@ export function createHistogramTile(
     cellCount,
     ...(isReady ? {} : { work }),
     show(ranges) {
+      const aggregation = getReadyBins(input.aggregation);
       const counts = sums.slice(0, width);
       for (const [start, end] of ranges) {
         if (end === 0) continue;

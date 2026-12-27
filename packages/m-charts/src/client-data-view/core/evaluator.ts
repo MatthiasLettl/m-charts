@@ -1,11 +1,11 @@
-import { createAllTest, runBlocks } from './columnScan.js';
+import { createAllTest, findRows } from './columnScan.js';
 import { shareColumnCache } from './encoding.js';
 import { createEvaluation } from './evaluation.js';
 import { compileDataExpression, datetimeBigInt } from './expressions.js';
 import { createColumnCache, type ColumnCache } from './fieldAccess.js';
 import { getFieldLength } from './fieldDecoding.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
-import { combineRowMasks, createFullRowMask, getRowMaskCount, setRowMaskCount, type RowMask } from './rowMask.js';
+import { combineRowMasks, createFullRowMask, getRowMaskCount, type RowMask } from './rowMask.js';
 import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
 import { evaluateTransformation, type KnownFormulas } from './transformations.js';
 import type {
@@ -21,6 +21,8 @@ import type {
 } from './types.js';
 
 interface EvaluationCache {
+  /** The mask without a filter, so that charts know it again. */
+  allRows: RowMask | null;
   filters: string;
   transformations: string;
   /** What the formulas of the state calculate, with or without a filter. */
@@ -74,13 +76,13 @@ function evaluateStages(
   const filter = (filters: ClientDataViewState['filters'], fields: ClientDataSet['fields']): RowMask | null => {
     const tests = filters.filter(({ enabled }) => enabled !== false)
       .map(({ predicate }) => compileBlockTest(predicate, fields, validatedPredicate, columnCache));
-    if (tests.length === 0) return null;
-    const mask = new Uint32Array(Math.ceil(rowCount / 32));
-    return setRowMaskCount(mask, runBlocks(createAllTest(tests), 0, rowCount, mask));
+    return tests.length === 0 ? null : findRows(createAllTest(tests), rowCount);
   };
 
   const filterStartedAt = performance.now();
-  const sourceMask = reuseFilters ? previous.sourceMask : filter(sourceFilters, dataset.fields) ?? createFullRowMask(rowCount);
+  let allRows = previous?.allRows ?? null;
+  const sourceMask = reuseFilters ? previous.sourceMask
+    : filter(sourceFilters, dataset.fields) ?? (allRows ??= createFullRowMask(rowCount));
   let filterMs = reuseFilters ? 0 : performance.now() - filterStartedAt;
 
   const transformationStartedAt = performance.now();
@@ -119,6 +121,7 @@ function evaluateStages(
     );
   const styleMs = reuseStyles ? 0 : performance.now() - styleStartedAt;
   return {
+    allRows,
     filters: filtersKey,
     postFilters: postFiltersKey,
     sourceMask,

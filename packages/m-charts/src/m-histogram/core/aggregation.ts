@@ -6,8 +6,9 @@ import {
 import { hasRow } from './binCounts.js';
 import { estimateBins, type KnownBins } from './binEstimate.js';
 import type { BinGrid } from './binGrid.js';
-import { BinRows, createCategoryGrid, MIN_ROWS_TO_WAIT, type BinCounting, type BinRequest, type CountedBins, type ReadOptions } from './binRows.js';
+import { BinRows, createCategoryGrid, type BinCounting, type BinRequest, type CountedBins, type ReadOptions } from './binRows.js';
 import { resolveHistogramContinuousBinSize } from './binSizePolicy.js';
+import { createStackedBin, getBinStack } from './binStack.js';
 import { HistogramRows } from './histogramRows.js';
 import { copyFields, once } from './lazyFields.js';
 import type { SelectedRows } from './selectedRows.js';
@@ -142,6 +143,11 @@ export function getPendingCounts(aggregation: HistogramAggregationSet): PendingC
   return pending === undefined || pending.isDone ? null : pending;
 }
 
+/** @internal For who needs the bins and not their counts. While some are missing, these have the counts of an estimate. */
+export function getReadyBins(aggregation: HistogramAggregationSet): HistogramAggregationSet {
+  return getPendingCounts(aggregation)?.estimate ?? aggregation;
+}
+
 /** @internal Whether its counts only fill the frames until the real ones are there. */
 export function isEstimate(aggregation: HistogramAggregationSet): boolean {
   return estimates.has(aggregation);
@@ -212,7 +218,7 @@ export function buildHistogramBins(
   const filter: SubplotFilter = {
     colors: rows.getColors(columns),
     hovered: rows.getHoveredRows(normalizeOptionalSourceIndex(request.hoverSourceIndex), columns.sourceIndex),
-    mask: columns.activeMask ?? null,
+    mask: rows.getActiveMask(columns),
     marks: rows.getSelectedRows(request.selectedRows ?? request.selectedSourceIndices, columns),
     sourceIndex: columns.sourceIndex,
   };
@@ -257,7 +263,7 @@ function createPendingCounts(
   });
   const estimate: HistogramAggregationSet = {
     metrics: sumMetrics(subplots.map(({ bins }) => ({
-      ...EMPTY_METRICS, binCount: bins.length, colorSegmentCount: bins.reduce((sum, { stack }) => sum + stack.length, 0),
+      ...EMPTY_METRICS, binCount: bins.length, colorSegmentCount: bins.reduce((sum, bin) => sum + (getBinStack(bin) ?? bin.stack).length, 0),
     }))),
     mode: 'histogram', pointCount: aggregation.pointCount, subplots,
   };
@@ -307,7 +313,7 @@ function updateSubplot(
   const overview = last?.overview && isWider(last.overview, last) ? last.overview : last;
   // Older bars are no longer needed.
   if (overview !== null) overview.overview = null;
-  if (!canWait || typeof filter.colors === 'function' || current.bins.countOpenRows(filter) < MIN_ROWS_TO_WAIT) counting.read();
+  if (!canWait || !current.bins.isLongCount(filter)) counting.read();
   const estimate = counting.isDone ? null : last?.plan.key === current.key ? last.subplot.bins
     : estimateSubplot(current, filter, [last, overview]);
   // A count that has not started yet has lost its turn.
@@ -322,9 +328,7 @@ function estimateSubplot({ bins, describe, visible = WHOLE_RANGE }: SubplotPlan,
   if (!bars.some(({ visible: { max, min } }) => min <= visible.min && max >= visible.max)) {
     const { counted: { counts, marked, stacks }, rowsPerSample } = bins.sample(filter);
     bars.push({
-      bins: Array.from(counts, (totalCount, bin) => ({
-        descriptor: describe(bin), selectedCount: marked?.[bin] ?? 0, stack: stacks?.[bin] ?? [], totalCount,
-      })),
+      bins: Array.from(counts, (totalCount, bin) => createStackedBin({ descriptor: describe(bin), selectedCount: marked?.[bin] ?? 0, totalCount }, stacks?.[bin])),
       rowsPerSample, visible,
     });
   }
@@ -361,17 +365,16 @@ function createSubplotResult(
     let colorSegmentCount = 0;
     const bins = Array.from(counts, (count, bin): HistogramBin => {
       // Without a color column, leave the stack empty so the theme's bar color applies.
-      const stack = stacks?.[bin] ?? [];
-      colorSegmentCount += stack.length;
+      const stack = stacks?.[bin];
+      colorSegmentCount += stack?.length ?? 0;
       offset += count;
-      return {
+      return createStackedBin({
         descriptor: plan.describe(bin),
         hovered: hovered.has(bin),
         membership: { count, offset: offset - count, sourceIndicesAvailable: isAvailable },
         selectedCount: marked?.[bin] ?? 0,
-        stack,
         totalCount: count,
-      };
+      }, stack);
     });
     return {
       bins,
@@ -445,7 +448,7 @@ function planNumbers(
     min: Math.max(range.min, resolution.visibleRange.min),
   });
   return {
-    bins: new BinRows(numbers.values, grid, rows.means, () => numbers.measureInSteps(range)),
+    bins: new BinRows(numbers.values, grid, rows.means, () => numbers.measureInSteps(range), numbers.byNumber),
     describe: (bin) => createContinuousBinDescriptor(subplot.id, parameter.key, bin, plan),
     getPopulated() {
       const { max, min } = numbers.measure(range);

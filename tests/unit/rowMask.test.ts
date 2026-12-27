@@ -18,6 +18,17 @@ const right = createRowMask([31, 99, 50], 100);
 assert.deepEqual([...rowMaskToIndices(combineRowMasks(left, right, 'intersect'))], [31, 99]);
 assert.deepEqual([...rowMaskToIndices(combineRowMasks(left, right, 'union'))], [0, 31, 32, 50, 99]);
 assert.deepEqual([...rowMaskToIndices(combineRowMasks(left, right, 'subtract'))], [0, 32]);
+// Long masks take a kernel, unless the other one is shorter.
+{
+  const words = 2 ** 13 + 1;
+  const [first, second] = [0x9e3779b1, 0x85ebca6b].map((factor) => Uint32Array.from({ length: words }, (_, word) => Math.imul(word + 1, factor)));
+  for (const other of [second!, second!.subarray(0, 5)]) {
+    const combine = (operation: 'intersect' | 'subtract' | 'union') => combineRowMasks(first!, other, operation);
+    assert.deepEqual(combine('intersect'), first!.map((word, at) => word & (other[at] ?? 0)));
+    assert.deepEqual(combine('union'), first!.map((word, at) => word | (other[at] ?? 0)));
+    assert.deepEqual(combine('subtract'), first!.map((word, at) => word & ~(other[at] ?? 0)));
+  }
+}
 assert.throws(() => createRowMask([100], 100), TypeError);
 assert.throws(() => createRowMask([1.5], 100), TypeError);
 for (const rowCount of [NaN, -1, 2 ** 32]) assert.throws(() => createRowMask([], rowCount), TypeError);
@@ -58,6 +69,14 @@ assert.deepEqual([...view.evaluate().activeSourceIndices], [0, 1, 3]);
 }
 view.setRowMask(null);
 assert.equal(view.evaluate().metrics.activeRowCount, 5);
+// Without a filter, charts get the mask that they know already.
+{
+  const { activeMask } = view.evaluate();
+  view.addFilter({ id: 'min', predicate: { op: 'gte', field: 'v', value: 2 } });
+  assert.deepEqual([view.evaluate().metrics.activeRowCount, ...view.evaluate().activeSourceIndices], [4, 1, 2, 3, 4]);
+  view.removeFilter('min');
+  assert.equal(view.evaluate().activeMask, activeMask);
+}
 
 // A rejected mask leaves the previous result and filter mask in place.
 const stop = view.validateWith((evaluation) => { if (evaluation.metrics.activeRowCount === 0) throw new Error('empty'); });

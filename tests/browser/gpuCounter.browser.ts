@@ -49,7 +49,7 @@ export async function compareGpuCounts(rowCount: number) {
   const rows = Array.from({ length: rowCount }, (_, row) => row);
   const pick = (share: number) => createRowMask(rows.filter((row) => row % 5000 > 700 && random() < share), rowCount);
   const [mask, marks] = [pick(0.7), pick(0.1)];
-  const [few, many] = [3, 700].map((count) => {
+  const [few, many] = [3, 200].map((count) => {
     const colors = Uint32Array.from({ length: count }, () => random() * 2 ** 32);
     return encodeColors(rowCount, (_, target) => { for (let index = 0; index < target.length; index += 1) target[index] = colors[Math.floor(random() * count)]!; });
   }) as [CountedRows['colors'], CountedRows['colors']];
@@ -82,6 +82,16 @@ export async function compareGpuCounts(rowCount: number) {
         if (toText(expected) !== toText(found)) wrong.push(`${name} ${index} ${key}`);
       }
     }
+    // An application has written other values into the same arrays.
+    values.fill(values[1]!, 0, rowCount >>> 1);
+    const hidden = mask.slice();
+    await counter.count(values, grids[0]!, { colors: null, marks: null, mask: hidden });
+    hidden.fill(0, 0, 1000);
+    counter.forget();
+    await waitForColumn(counter, values, grids[0]!);
+    const [expected, found] = [runNow(countBins(values, grids[0]!, { colors: null, marks: null, mask: hidden }, false)), await counter.count(values, grids[0]!, { colors: null, marks: null, mask: hidden })];
+    checked += 1;
+    if (JSON.stringify([...expected.counts]) !== JSON.stringify([...found!.counts])) wrong.push(`${name} refilled`);
     counter.dispose();
   }
   device.destroy();
@@ -95,7 +105,7 @@ export async function timeGpuCounts(rowCount: number, isWide: boolean, binCount:
   for (let row = 0; row < rowCount; row += 1) values[row] = (Math.imul(row, 0x9e3779b1) >>> 0) / 2 ** 32;
   const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, (_, word) => Math.imul(word + 1, 0x9e3779b1));
   const marks = mask.map((bits) => bits & 0x0f0f_0f0f);
-  const colors = [3, 700].map((count) => encodeColors(rowCount, (start, target) => {
+  const colors = [3, 200].map((count) => encodeColors(rowCount, (start, target) => {
     for (let index = 0; index < target.length; index += 1) target[index] = Math.imul(start + index, 0x85ebca6b) >>> 8 & 0xffff ? (start + index) % count : 0;
   }));
   const counter = new GpuCounter({ device });

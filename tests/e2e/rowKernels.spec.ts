@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 
-// Browsers only share memory between threads on isolated pages.
 test.beforeEach(async ({ page }) => {
+  // Browsers only share memory between threads on isolated pages.
   await page.route('**/*', async (route) => {
     const response = await route.fetch();
     await route.fulfill({
@@ -42,4 +42,11 @@ test('differences are the same on all cores as on one', async ({ page }) => {
   );
   expect(Object.entries(result).filter(([, { isSame }]) => !isSame)).toEqual([]);
   expect(Object.keys(result)).toHaveLength(13);
+});
+
+test('a histogram starts with the counts of other threads, and later sees changed columns', async ({ page }) => {
+  const { results, rowCount } = await page.evaluate(
+    async (fixture) => (await import(fixture)).startLongHistogram('webgl2'), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  expect(results).toEqual([63, 255].map((max) => ({ counts: [rowCount, rowCount], maxima: [max, max] })));
 });

@@ -7,7 +7,7 @@ import {
 } from '../../client-data-view/index.js';
 import { composeClientRowColors, createClientRowPainting, uniformClientColor } from '../../client-data-view/core/chartProjection.js';
 import { createRowPainter, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
-import { classifyColors, encodeColors, hasOtherColor, type RowColors } from './colorClasses.js';
+import { classifyColors, encodeColors, hasOtherColor, type ManyColors, type RowColors } from './colorClasses.js';
 import { registerHistogramColors, registerHistogramProjection } from './histogramRows.js';
 import type { HistogramColumns, HistogramValueColumn } from './types.js';
 
@@ -54,7 +54,7 @@ export function evaluateHistogramClientView(
   const mapping = JSON.stringify(binding.fieldByParameter);
   const reuseValues = previous?.source === source && previous.fields === evaluation.fields && previous.mapping === mapping;
   let parameters = reuseValues ? previous.result.columns.parameters : source.parameters;
-  const valuesByParameter: Record<string, HistogramValueColumn> = reuseValues ? previous.result.columns.valuesByParameter : {};
+  let valuesByParameter: Record<string, HistogramValueColumn> = reuseValues ? previous.result.columns.valuesByParameter : {};
   if (!reuseValues) for (const key of Object.keys(source.valuesByParameter)) {
     const field = evaluation.fields[binding.fieldByParameter?.[key] ?? key];
     if (field === undefined) throw new TypeError(`Histogram client-view field for "${key}" is missing.`);
@@ -83,6 +83,11 @@ export function evaluateHistogramClientView(
     }
   }
 
+  // A filter makes new fields for formulas, but their numbers stay the same.
+  const before = previous?.source === source && previous.mapping === mapping ? previous.result.columns : null;
+  if (before !== null && Object.keys(valuesByParameter).every((key) => valuesByParameter[key] === before.valuesByParameter[key]) &&
+    JSON.stringify(parameters) === JSON.stringify(before.parameters)) ({ parameters, valuesByParameter } = before);
+
   const sourceStyleMode = binding.view.getState().sourceStyleMode ?? 'preserve';
   const fallback = JSON.stringify(defaultColor);
   const reuseStyles = previous?.source === source && previous.result.styles === evaluation.styles && previous.result.sourceStyleMode === sourceStyleMode && previous.fallback === fallback;
@@ -91,7 +96,7 @@ export function evaluateHistogramClientView(
     ...source, activeMask: evaluation.activeMask, parameters, valuesByParameter, colorFormat: colors.format,
     get color() { return colors.getColors(); },
   };
-  if (colors.classes !== undefined) registerHistogramColors(columns, colors.classes);
+  if (colors.rows !== undefined) registerHistogramColors(columns, colors.rows);
   registerHistogramProjection(columns);
   const result = extendEvaluation(evaluation, { columns, sourceStyleMode });
   colorsByEvaluation.set(result, colors);
@@ -100,8 +105,8 @@ export function evaluateHistogramClientView(
 }
 
 interface ViewColors {
-  /** The same colors without one for each row. */
-  readonly classes?: RowColors;
+  /** The same colors without an array of them. */
+  readonly rows?: ManyColors | RowColors;
   readonly format: HistogramColumns['colorFormat'];
   getColors(): HistogramColumns['color'];
 }
@@ -122,38 +127,37 @@ function createColors(
   const uniform = hasStyles ? uniformClientColor(evaluation, preserve, sourceColor, defaultColor) : packedDefault;
   if (uniform !== undefined) {
     return isUncolored && uniform === packedDefault ? none
-      : createLazyColors(rowCount, { classes: null, palette: Uint32Array.of(uniform) }, (colors) => colors.fill(uniform));
+      : {
+        format: 'rgba32', getColors: createLazyColors(rowCount, (colors) => colors.fill(uniform)),
+        ...(rowCount < KERNEL_ROWS ? {} : { rows: { classes: null, palette: Uint32Array.of(uniform) } }),
+      };
   }
   const isPacked = sourceColor instanceof Uint32Array || colorFormat === 'rgba32';
   const painting = rowCount < KERNEL_ROWS ? null : createClientRowPainting(evaluation, preserve, sourceColor, isPacked, defaultColor);
-  const classes = painting && classifyColors(painting, () => {
-    const painter = createRowPainter({ base: painting.base, isBaseRedFirst: painting.isBaseRedFirst, paints: [] });
-    return painter && encodeColors(rowCount, (start, target) => { painter.paint(start, start + target.length, target, 0); });
-  });
-  if (classes !== null) {
-    // Rules that color no row leave an uncolored source uncolored, with identical stacks.
-    if (isUncolored && !hasOtherColor(painting!, rowCount, packedDefault)) return none;
-    return createLazyColors(rowCount, classes, (colors) => createRowPainter(painting!)!.paint(0, rowCount, colors));
-  }
   const painter = painting && createRowPainter(painting);
+  if (painting !== null && painter !== null) {
+    // Rules that color no row leave an uncolored source uncolored, with identical stacks.
+    if (isUncolored && !hasOtherColor(painting, rowCount, packedDefault)) return none;
+    const classes = classifyColors(painting, () => {
+      const basePainter = createRowPainter({ base: painting.base, isBaseRedFirst: painting.isBaseRedFirst, paints: [] });
+      return basePainter && encodeColors(rowCount, (start, target) => { basePainter.paint(start, start + target.length, target, 0); });
+    });
+    const getColors = createLazyColors(rowCount, (colors) => { painter.paint(0, rowCount, colors); });
+    return { format: 'rgba32', getColors, rows: classes ?? { painting, read: (row) => getColors()[row]! } };
+  }
   const colors = new Uint32Array(rowCount);
-  if (painter !== null) painter.paint(0, rowCount, colors);
-  else {
-    const rgba = composeClientRowColors(evaluation, preserve, sourceColor, isPacked, defaultColor)!;
-    for (let row = 0; row < rowCount; row += 1) {
-      const at = row * 4;
-      colors[row] = (rgba[at]! << 24) | (rgba[at + 1]! << 16) | (rgba[at + 2]! << 8) | rgba[at + 3]!;
-    }
+  const rgba = composeClientRowColors(evaluation, preserve, sourceColor, isPacked, defaultColor)!;
+  for (let row = 0; row < rowCount; row += 1) {
+    const at = row * 4;
+    colors[row] = (rgba[at]! << 24) | (rgba[at + 1]! << 16) | (rgba[at + 2]! << 8) | rgba[at + 3]!;
   }
   return isUncolored && colors.every((color) => color === packedDefault) ? none : { format: 'rgba32', getColors: () => colors };
 }
 
-/** Few rows have an array at once, as nobody waits for it. */
-function createLazyColors(rowCount: number, classes: RowColors, write: (colors: Uint32Array) => void): ViewColors {
+function createLazyColors(rowCount: number, write: (colors: Uint32Array) => void): () => Uint32Array {
   let colors: Uint32Array | undefined;
-  const getColors = () => {
+  return () => {
     if (colors === undefined) write(colors = new Uint32Array(rowCount));
     return colors;
   };
-  return { ...(rowCount < KERNEL_ROWS ? {} : { classes }), format: 'rgba32', getColors };
 }

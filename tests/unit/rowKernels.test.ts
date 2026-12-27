@@ -7,7 +7,7 @@ import {
 import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH } from '../../packages/m-charts/src/client-data-view/core/polygonGrid.ts';
 import { countRowMask, createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import {
-  createKernelZones, createRowCounter, createRowPacker, createRowPainter, createRowRunner, hasRowKernels, KERNEL_ROWS, type KernelNumbers, type RowKernel,
+  createKernelZones, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, hasRowKernels, KERNEL_ROWS, type KernelNumbers, type RowKernel,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 let seed = 11;
@@ -53,6 +53,15 @@ for (const Type of types) {
       assert.equal(measured.min + 0, inside.reduce((low, value) => Math.min(low, value), Infinity) + 0);
       assert.equal(measured.max + 0, inside.reduce((high, value) => Math.max(high, value), -Infinity) + 0);
       assert.equal(measured.finiteCount, inside.length);
+    }
+    if (values.BYTES_PER_ELEMENT < 4 && !(values instanceof Uint8ClampedArray)) {
+      const shown = mark(count, () => random() < pick([0.1, 1]));
+      for (const rows of [{ op: 'all' }, { mask: shown, op: 'mask' }] as const) {
+        const first = values instanceof Int8Array || values instanceof Int16Array ? -(2 ** (8 * values.BYTES_PER_ELEMENT - 1)) : 0;
+        const expected = new Int32Array(256 ** values.BYTES_PER_ELEMENT);
+        values.forEach((value, row) => { expected[value - first]! += rows.op === 'all' ? 1 : shown[row >>> 5]! >>> (row & 31) & 1; });
+        assert.deepEqual(createNumberCounter({ counted: values, rows })!.count(0, count), expected);
+      }
     }
     const steps = { offset: pick([0.5, 100, -3]), origin: pick([0, 1e9, -0.25]), scale: pick([1, 0, 1e-3, 3e4]), values };
     const position = (row: number) => (values[row]! - steps.origin) * steps.scale + steps.offset;

@@ -1,6 +1,7 @@
 import { createScatterGlWithStyles } from '../m-scatter/engine/createScatterPlot.js';
 import { readStylePages } from './scatterStyles.js';
 import type { ScatterPlotInstance as ScatterInstance } from '../m-scatter/engine/index.js';
+import { lookThroughColumns } from '../m-histogram/core/histogramRows.js';
 import { createHistogramPlot as createHistogramGl, type HistogramPlotInstance as HistogramInstance } from '../m-histogram/engine/index.js';
 import { mountParallelGl } from '../m-parallel/engine/createParallelPlot.js';
 import type { ParallelPlotInstance as ParallelInstance } from '../m-parallel/engine/index.js';
@@ -84,14 +85,16 @@ export async function createMapPlot(host: HTMLElement, options: MapPlotOptions):
 export async function createHistogramPlot(host: HTMLElement, options: HistogramPlotOptions): Promise<HistogramPlotInstance> {
   const { renderer, signal, ...rest } = options;
   const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
-  const plot = await mountPlot<HistogramInstance>({ renderer, signal }, settings.columns,
+  const { aggregationBackend, columns, spec } = settings;
+  const forget = columns !== undefined && spec.mode === 'histogram' && aggregationBackend === 'auto' ? await lookThroughColumns(columns, spec) : null;
+  const plot = await mountPlot<HistogramInstance>({ renderer, signal }, columns,
     () => {
       // Expose the same aggregation counters on both renderers.
       const gpu = createHistogramWebgpuPlot(host, settings);
       return Object.assign(gpu, { getAggregationDiagnostics: () => gpu.getWebgpuDiagnostics().aggregation });
     },
     () => createHistogramGl(host, settings),
-  );
+  ).finally(() => forget?.());
   // A plot can switch between raw columns and supplied bars on update.
   // The provider's last computation then describes the previous dataset.
   const getDiagnostics = plot.getDiagnostics;
