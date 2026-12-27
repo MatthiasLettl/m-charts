@@ -119,7 +119,10 @@ export class PathParts {
       if (part === undefined) continue;
       while (!part.table.advance()) yield;
       this.next = this.next.filter((other) => other !== part);
-      this.show(part);
+      // A frame can have shown others with the same rows meanwhile.
+      const { end, start } = part.table.rows;
+      const isNext = start === this.shownRows || this.parts.some(({ table: { rows } }) => rows.start === start);
+      if (isNext && end > this.shownRows) this.show(part);
     }
     return this.parts;
   }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import type { MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { MapScene, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
-import { selectMapRows } from '../../packages/m-charts/src/m-map/core/selection.ts';
+import { selectMapRows, selectMapRowsAsync } from '../../packages/m-charts/src/m-map/core/selection.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import type { MapColumns, MapLayerSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
@@ -172,6 +172,35 @@ for (const name of ['directions', 'tracks', 'tracks over gaps']) {
     const [first, ...others] = read();
     assert.deepEqual([first!.points, first!.points.version, others.length], [base!.points, version, 1], name);
     assert.ok(others[0]!.count <= 2.2 * (count - 200_000), `${name}: ${others[0]!.count} points for ${count - 200_000} rows`);
+  }
+}
+
+// A selection takes several frames. Meanwhile the rows of a stream find their places between the others, and an application can ask for a frame at once.
+const shape = { kind: 'screen', points: [{ x: 200, y: 100 }, { x: 700, y: 200 }, { x: 400, y: 500 }] } as const;
+for (const name of ['directions', 'points', 'tracks', 'tracks over gaps']) {
+  const own = cases[name]!;
+  for (const [joinAt, finishAt] of [[1, Infinity], [3, 3]] as const) {
+    const scene = createScene(200_000, own);
+    readFrame(scene);
+    scene.finishOrders();
+    scene.append(getColumns(280_000, own));
+    let pauses = 0;
+    // Every step takes longer than the selection may block the page.
+    performance.now = () => (clock += 10);
+    const selected = await selectMapRowsAsync(scene, columnsBefore!, shape, () => {
+      pauses += 1;
+      if (pauses >= joinAt) {
+        scene.joinRows();
+        scene.prepareOrders(0);
+      }
+      if (pauses === finishAt) scene.finishOrders();
+      return true;
+    });
+    performance.now = () => clock;
+    assert.ok(pauses > 9, name);
+    assert.ok(isSame(selected, selectMapRows(createScene(280_000, own), columnsBefore!, shape)), `${name}: selection`);
+    const parts = scene.getLayers()[0]!.path?.parts.map(({ table: { rows } }) => rows) ?? [];
+    assert.ok(parts.every(({ start }, index) => start === (parts[index - 1]?.end ?? 0)), `${name}: no row is in two parts`);
   }
 }
 

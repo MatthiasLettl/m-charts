@@ -929,7 +929,7 @@ export class MapScene {
     const getAll = (level: ChosenLevel): StrokeImage['all'] => (own, getMaxPoints) => this.createWays(own, level, pieceUnits, getMaxPoints);
     // Until the image has all strokes, a sample of them is as good as another one.
     if (chosen?.isReady === true && !isPreview && isPainted && last?.isReduced === true && last.key === key && last.count >= MIN_STROKE_POINTS &&
-        chosen.level.count > room.most && containsArea(last.area, last, visible, camera)) {
+        (chosen.level.readAll !== undefined || chosen.level.count > room.most) && containsArea(last.area, last, visible, camera)) {
       strokes.image = { ...last, all: getAll(chosen), isReduced: false, level: chosen.level, view: chosen.view };
       return strokes;
     }
@@ -1018,7 +1018,7 @@ export class MapScene {
     const thinning = size <= most ? 1 : Math.ceil(size * 2 / most);
     out.clear();
     this.addWays(state, out, level, { layers, mask, pieceUnits, thinning }, visible, { place: 0, run: 0 }, Infinity);
-    const isSample = thinning > 1 || size < (whole?.sizes[0] ?? 0);
+    const isSample = thinning > 1 || size < (whole?.sizes[0] ?? 0) || chosen.level.readAll !== undefined;
     return { hasAll: !isSample && size === total && level === chosen.level, isSample };
   }
 
@@ -1075,12 +1075,23 @@ export class MapScene {
 
   /** All strokes of a level in parts with a number of points, from back to front. The next part uses the same memory. */
   private createWays(state: LayerState, chosen: ChosenLevel, pieceUnits: number, getMaxPoints: () => number, mask?: RowMask): Iterable<MapStrokePart> {
-    const { level: { blocks }, view: { area, camera: { originX, originY } } } = chosen;
-    const visible = findBlocks(blocks, area, originX, originY);
-    let next: WayPlace | null = { place: 0, run: 0 };
+    const { level, view, view: { area, camera: { originX, originY } } } = chosen;
+    const parts = (level.readAll?.(view) ?? [level])[Symbol.iterator]();
+    let part = level;
+    let visible: readonly number[] = [];
+    let next: WayPlace | null = null;
     return this.createSteps(state, (points) => {
-      next = this.addWays(state, points, chosen.level, { layers: NO_WAY, mask, pieceUnits, thinning: 1 }, visible, next!, getMaxPoints());
-      return next !== null;
+      for (const maxPoints = getMaxPoints(); points.count < maxPoints;) {
+        if (next === null) {
+          const { done, value } = parts.next();
+          if (done === true) return false;
+          part = value;
+          visible = findBlocks(part.blocks, area, originX, originY);
+          next = { place: 0, run: 0 };
+        }
+        next = this.addWays(state, points, part, { layers: NO_WAY, mask, pieceUnits, thinning: 1 }, visible, next, maxPoints);
+      }
+      return true;
     });
   }
 
