@@ -4,7 +4,7 @@ import { Link, useLocation } from 'react-router-dom';
 
 import { SegmentedControl, SegmentedControlItem } from '../../components/ui/segmented-control.tsx';
 import { cn, FOCUS_OUTLINE } from '../../lib/utils.ts';
-import { getDemoSizes } from '../../state/demoRows.ts';
+import { getDemoSizes, useLargeSizes } from '../../state/demoRows.ts';
 import {
   getOverviewRendererChoice, setOverviewRendererChoice, type OverviewRenderer,
 } from '../../state/overviewRendererChoice.ts';
@@ -68,7 +68,7 @@ const FAMILIES = [
   {
     description: 'Scroll, sort, and select every row, or flatten the rows until all of them fit on the screen.',
     hasRenderer: false, hasServerStream: false, id: 'table', title: 'Table',
-    many: ['All rows at a glance', { sort: 'fare.desc', view: 'overview' }],
+    many: ['All rows at a glance', { sort: 'fare.desc', view: 'overview' }], other: ['Search names', { table: 'people' }],
   },
 ] as const satisfies readonly ChartFamily[];
 
@@ -90,6 +90,7 @@ export function ChartGallery() {
     setOverviewRendererChoice(value);
     setChoice(value);
   };
+  const isStrong = renderer === 'webgpu' && navigator.hardwareConcurrency > 4 && !matchMedia('(pointer: coarse)').matches;
   const createTarget = (id: string, values: Params) => {
     const params = new URLSearchParams(search);
     for (const [key, value] of Object.entries({ renderer, ...values })) params.set(key, value);
@@ -120,6 +121,7 @@ export function ChartGallery() {
             [t('Streaming'), { ...MILLION, webgpuData: 'stream-local' }],
             ...('hasServerStream' in family ? [] : [[t('Server stream'), { webgpuData: 'stream-function' }] as const]),
             ...('other' in family ? [[t(family.other[0]), family.other[1]] as const] : []),
+            [t('Formulas'), { formulas: '1', points: isStrong ? '10000000' : MILLION.points }],
           ];
           return (
             <article
@@ -191,6 +193,7 @@ function RendererChoice({ onChoose, renderer, support }: {
 }) {
   const t = useTexts(getOverviewTexts);
   const id = useId();
+  const largeSizes = useLargeSizes(true);
   return (
     <SegmentedControl
       aria-label={t('Renderer')}
@@ -209,7 +212,7 @@ function RendererChoice({ onChoose, renderer, support }: {
           value={value}
         >
           <span className="text-[0.8125rem] font-semibold">{RENDERER_LABEL[value]}</span>
-          <span id={`${id}-${value}`}>{value === 'webgpu' ? t(WEBGPU_STATUS[support], { count: t.compact(getDemoSizes().at(-1)!) }) : t('in every browser')}</span>
+          <span id={`${id}-${value}`}>{value === 'webgpu' ? t(WEBGPU_STATUS[support], { count: t.compact(largeSizes.at(-1) ?? getDemoSizes().at(-1)!) }) : t('in every browser')}</span>
         </SegmentedControlItem>
       ))}
     </SegmentedControl>
