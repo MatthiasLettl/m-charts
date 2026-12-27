@@ -16,8 +16,6 @@ export const COVERED_ALPHA = 1 - 1 / 512;
 export const MIN_COVERAGE_ROWS = 200_000;
 /** Marks of the first phase. About as many cover a dense part of a plot. */
 const FIRST_PHASE_MARKS = 262_144;
-/** New marks after which looking for covered pixels again pays off. */
-const REFRESH_MARKS = 131_072;
 /** Larger marks are always drawn. */
 export const MAX_COVERAGE_LEVELS = 7;
 /** Phases take a multiple of this many rows, except for the last ones. */
@@ -65,6 +63,8 @@ export interface CoverageWordPhase extends CoveragePhase {
 }
 
 interface CoverageOptions {
+  /** Marks of the first phase. Looking for covered pixels again pays off after half as many. */
+  readonly firstMarks?: number;
   readonly order?: CoverageOrder;
   /** Estimates how many of the rows are visible at all. */
   readonly share?: number;
@@ -75,7 +75,7 @@ interface CoverageOptions {
  * do not cover. The limit can change while the phases are drawn.
  */
 export function* iterateCoveragePhases(
-  start: number, end: number, { getMaxRows, order = 'last-first', share = 1 }: CoverageOptions & { getMaxRows(): number },
+  start: number, end: number, { firstMarks = FIRST_PHASE_MARKS, getMaxRows, order = 'last-first', share = 1 }: CoverageOptions & { getMaxRows(): number },
 ): Generator<CoveragePhase, void> {
   const getLimit = () => Math.max(1, Math.floor(getMaxRows() / COVERAGE_BLOCK_ROWS)) * COVERAGE_BLOCK_ROWS;
   if (order === 'sorted' && end - start <= MAX_SORTED_ROWS) {
@@ -87,7 +87,7 @@ export function* iterateCoveragePhases(
     return;
   }
   const visibleShare = Math.min(1, Math.max(1e-6, share));
-  let size = Math.ceil(FIRST_PHASE_MARKS / visibleShare / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS;
+  let size = Math.ceil(firstMarks / visibleShare / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS;
   let marks = 0;
   let step = order === 'sorted' ? MAX_STEP : 1;
   while (order === 'any' && step < MAX_STEP && (end - start) / step > size) step *= 2;
@@ -103,7 +103,7 @@ export function* iterateCoveragePhases(
       const most = Math.min(getLimit(), size, left);
       // Whole blocks are left for the other phases, so that shaders can read masks by the word.
       const count = left - Math.ceil((left - most) / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS;
-      const isRefreshed = marks >= REFRESH_MARKS;
+      const isRefreshed = marks >= firstMarks / 2;
       if (isRefreshed) marks = 0;
       left -= count;
       yield {
@@ -130,19 +130,19 @@ export function createCoveragePhases(
  * not matter, each phase can go above the ones before it, which needs no second image.
  */
 export function createScatteredPhases(
-  start: number, end: number, { maxRows, share = 1 }: { readonly maxRows: number; readonly share?: number },
+  start: number, end: number, { firstMarks = FIRST_PHASE_MARKS, maxRows, share = 1 }: Omit<CoverageOptions, 'order'> & { readonly maxRows: number },
 ): CoverageWordPhase[] {
   const first = start - start % WORD_ROWS;
   const wordCount = Math.ceil((end - first) / WORD_ROWS);
   const limit = Math.max(1, Math.floor(maxRows / WORD_ROWS));
-  const size = Math.min(limit, FIRST_PHASE_MARKS / WORD_ROWS / Math.min(1, Math.max(1e-6, share)));
+  const size = Math.min(limit, firstMarks / WORD_ROWS / Math.min(1, Math.max(1e-6, share)));
   const stride = Math.max(1, Math.floor(wordCount / size)) | 1;
   const groups = Math.ceil(wordCount / stride);
   const lastWords = wordCount - (groups - 1) * stride;
   const maxRun = Math.max(1, Math.floor(limit / groups));
   const phases: CoverageWordPhase[] = [];
   for (let offset = 0; offset < stride;) {
-    const run = Math.min(Math.max(1, offset), maxRun, stride - offset);
+    const run = Math.min(Math.max(1, offset * 3), maxRun, stride - offset);
     const inLast = Math.min(run, Math.max(0, lastWords - offset));
     // The last word can have fewer rows.
     const missing = inLast > 0 && offset + inLast === lastWords ? first + wordCount * WORD_ROWS - end : 0;

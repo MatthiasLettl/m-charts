@@ -234,7 +234,9 @@ const UPLOAD_FLUSH_CHUNKS = 16;
 const MAX_UPLOAD_STAGING_BYTES =
   UPLOAD_FLUSH_CHUNKS * UPLOAD_CHUNK_POINTS * 4;
 /** Rows of a frame that are in work at once. */
-const PHASE_ROWS = { max: 2 ** 23, min: 2 ** 18 } as const;
+const PHASE_ROWS = { max: 2 ** 24, min: 2 ** 18 } as const;
+/** More of the largest marks would take longer than an image of the screen. */
+const FIRST_PHASE_MARKS = 65_536;
 /** The GPU gets about this much of a frame at once, so that cached frames can come in between. */
 const EXACT_SLICE_MS = 16;
 /** The same during a gesture, which needs a cached frame for each image of the screen. */
@@ -1984,9 +1986,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         const maxRows = getMaxPhaseRows(frame.sliceMs);
         const markShare = selectedPass ? share * gpu.selectedCount / options.columns.x.length : share;
         const phases = selectedPass || gpu.styles.hasOneColor
-          ? createScatteredPhases(visibleRange.start, visibleRange.end, { maxRows, share: markShare })
+          ? createScatteredPhases(visibleRange.start, visibleRange.end, { firstMarks: FIRST_PHASE_MARKS, maxRows, share: markShare })
           : createCoveragePhases(visibleRange.start - visibleRange.start % 32, visibleRange.end, {
-              maxRows, order: gpu.xSorted ? 'sorted' : 'last-first', share: markShare,
+              firstMarks: FIRST_PHASE_MARKS, maxRows, order: gpu.xSorted ? 'sorted' : 'last-first', share: markShare,
             });
         const steps = layer.prepare({
           buffers: getPointBuffers(gpu, plot),
