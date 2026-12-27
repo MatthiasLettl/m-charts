@@ -3,9 +3,10 @@ import { BLOCK_ROWS } from './buffers.js';
 import { createHiddenPoints, MAX_BOXES, type HiddenPoints, type HiddenView } from './hiddenPoints.js';
 import { WORLD_UNITS } from './mercator.js';
 import type { RowFlags } from './rowFlags.js';
+import type { PointTable } from './rowScan.js';
 import { FoundPoints, type ShownPoints } from './shownPoints.js';
 import type { Blocks } from './spatialOrder.js';
-import { TablePoints, type PointTable } from './tablePoints.js';
+import { TablePoints } from './tablePoints.js';
 
 /** Leaving out fewer rows than half of them is not worth it. */
 const MIN_ROWS = 4_000_000;

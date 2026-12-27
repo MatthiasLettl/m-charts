@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+
+import { countRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
+import { MapScene } from '../../packages/m-charts/src/m-map/core/scene.ts';
+import { selectMapRows, selectMapRowsAsync, type MapSelectionShape } from '../../packages/m-charts/src/m-map/core/selection.ts';
+import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
+import type { MapColumns, MapPlotSpec, MapViewport } from '../../packages/m-charts/src/m-map/core/types.ts';
+
+let state = 11;
+const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+
+const total = 300_007;
+/** Around the world more than once, with rows that have no position. */
+const longitudes = Float64Array.from({ length: total }, (_, row) => (row % 997 === 0 ? Number.NaN : row % 5 === 0 ? 170 + random() * 20 : random() * 1100 - 550));
+const latitudes = Float64Array.from({ length: total }, (_, row) => (row % 991 === 0 ? Number.NaN : row % 7 === 0 ? 90 - random() * 0.01 : random() * 182 - 91));
+const heights = Float32Array.from({ length: total }, () => random() * 400_000);
+longitudes.set([180, -180, 540, -540, 179.999_999_99, 0, 0, 0], 100);
+latitudes.set([10, 10, 10, 10, 10, 90, -90, 90.000_000_05], 100);
+const activeMask = Uint32Array.from({ length: Math.ceil(total / 32) }, () => random() * 2 ** 32);
+
+const tables: Record<string, (columns: { x: ArrayLike<number>; lat: ArrayLike<number> }) => MapColumns> = {
+  doubles: ({ x, lat }) => ({ activeMask, ids: [], x: x as Float64Array, y: { height: heights, lat: lat as Float64Array } }),
+  floats: ({ x, lat }) => ({ ids: [], x: Float32Array.from(x), y: { height: heights, lat: Float32Array.from(lat) } }),
+  // No kernel reads these.
+  lists: ({ x, lat }) => ({ ids: [], x: Array.from(x) as never, y: { height: heights, lat: Array.from(lat) as never } }),
+};
+const views: Record<string, { readonly altitudeKey?: string; readonly projection?: 'globe'; readonly viewport: MapViewport }> = {
+  'around the antimeridian': { viewport: { center: { x: 175, y: 20 }, zoom: 2.4 } },
+  'close to a pole': { viewport: { center: { x: 20, y: 84 }, zoom: 3 } },
+  globe: { projection: 'globe', viewport: { center: { x: -170, y: 60 }, zoom: 1.6 } },
+  'several worlds': { viewport: { center: { x: 0, y: 0 }, zoom: 0 } },
+  tilted: { viewport: { bearing: 35, center: { x: 175, y: 45 }, pitch: 60, zoom: 4 } },
+  'with heights': { altitudeKey: 'height', viewport: { bearing: 35, center: { x: 10, y: 45 }, pitch: 45, zoom: 4 } },
+};
+const star = Array.from({ length: 14 }, (_, index) => {
+  const reach = index % 2 === 0 ? 260 : 110;
+  return { x: 400 + reach * Math.cos(index * Math.PI / 7), y: 300 + reach * Math.sin(index * Math.PI / 7) };
+});
+const shapes: Record<string, MapSelectionShape> = {
+  'a box over the antimeridian': { kind: 'ground', points: [{ x: 172, y: -20 }, { x: 188, y: -20 }, { x: 188, y: 25 }, { x: 172, y: 25 }] },
+  'a tiny triangle': { kind: 'screen', points: [{ x: 400, y: 300 }, { x: 402, y: 300 }, { x: 401, y: 303 }] },
+  everything: { kind: 'ground', points: [{ x: -180, y: -90 }, { x: 180, y: -90 }, { x: 180, y: 90 }, { x: -180, y: 90 }] },
+  lasso: { kind: 'screen', points: star },
+};
+
+for (const [table, create] of Object.entries(tables)) {
+  const columns = create({ lat: latitudes, x: longitudes });
+  await Promise.all(Object.entries(views).map(async ([view, { altitudeKey, projection, viewport }]) => {
+    const createScene = () => {
+      const spec: MapPlotSpec = { layers: [{ altitudeKey, type: 'point', yKey: 'lat' }], ...(projection && { projection }) };
+      const scene = new MapScene({ columns, spec: resolveMapSpec(spec) }, { viewport });
+      scene.resize(800, 600, 1);
+      return scene;
+    };
+    const [scene, sorted] = [createScene(), createScene()];
+    sorted.finishOrders();
+    // The order of the rows gives the same selection as a look at the table.
+    for (const [name, shape] of Object.entries(shapes)) {
+      const expected = selectMapRows(sorted, columns, shape);
+      assert.ok(name === 'a tiny triangle' || countRowMask(expected) > 0, `${view}, ${name}`);
+      assert.deepEqual(selectMapRows(scene, columns, shape), expected, `${table}, ${view}, ${name}`);
+      assert.deepEqual(await selectMapRowsAsync(scene, columns, shape, () => true), expected);
+    }
+    for (let index = 0; index < 5; index += 1) {
+      const pointer = { source: 'pointer', x: random() * 800, y: random() * 600 } as const;
+      const [found, expected] = [scene, sorted].map((own) => {
+        const hover = lookupMapRow(own, columns, pointer);
+        // Of marks at the same place the one in front counts, which depends on the order.
+        return hover && [hover.distancePx, hover.stackCount, hover.canvasPoint];
+      });
+      assert.deepEqual(found, expected, `${table}, ${view}, ${JSON.stringify(pointer)}`);
+    }
+    assert.ok(!scene.getLayers()[0]!.order.isReady);
+  }));
+}
