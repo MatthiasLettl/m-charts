@@ -1,3 +1,4 @@
+import { BinStack, createStackedBin, getBinStack, type ColorCount } from './binStack.js';
 import type { HistogramBin, HistogramBinDescriptor, HistogramRange } from './types.js';
 
 /** Bars that are already counted, or an estimate of them. */
@@ -23,21 +24,20 @@ interface NewBins {
 export function estimateBins({ binCount, describe, visible }: NewBins, known: readonly KnownBins[]): readonly HistogramBin[] {
   return Array.from({ length: binCount }, (_, index): HistogramBin => {
     const descriptor = describe(index);
-    const colors = new Map<number, number>();
+    const colors = new Map<number, ColorCount>();
     let selectedCount = 0;
     let totalCount = 0;
     addShares(known, Math.max(descriptor.min, visible.min), Math.min(descriptor.max, visible.max), (bin, share) => {
-      for (const { color, count } of bin.stack) colors.set(color, (colors.get(color) ?? 0) + count * share);
+      for (const { color, count } of getBinStack(bin)?.sample ?? bin.stack) {
+        const known = colors.get(color);
+        if (known === undefined) colors.set(color, { count: count * share, row: colors.size, value: 0 });
+        else known.count += count * share;
+      }
       selectedCount += (bin.selectedCount ?? 0) * share;
       totalCount += bin.totalCount * share;
     });
-    let startCount = 0;
-    const stack = Array.from(colors, ([color, count]) => {
-      const segment = { color, count, endCount: startCount + count, startCount };
-      startCount += count;
-      return segment;
-    });
-    return { descriptor, selectedCount, stack, totalCount };
+    const stack = colors.size === 0 ? undefined : BinStack.fromCounts(colors);
+    return createStackedBin({ descriptor, selectedCount, totalCount: stack?.getEnd(stack.length - 1) ?? totalCount }, stack);
   });
 }
 

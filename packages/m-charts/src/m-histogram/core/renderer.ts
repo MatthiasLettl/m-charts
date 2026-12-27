@@ -2,6 +2,8 @@ import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.j
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 import { isEstimate } from './aggregation.js';
+import { getBinStack } from './binStack.js';
+import { createSeparatorColor, drawStackPixels, QuadList, SEPARATOR_LINE_WIDTH_CSS_PX, unpackColor } from './stackPixels.js';
 import { histogramAxisToPixel } from './transforms.js';
 import type {
   HistogramAggregationSet,
@@ -43,6 +45,8 @@ export interface HistogramRendererHoverBin {
 
 export interface HistogramRendererBufferBuildInput {
   readonly aggregation: HistogramAggregationSet;
+  /** Without it, bars with many colors have all of them, also those between two pixels. */
+  readonly devicePixelRatio?: number;
   readonly hoverBin?: HistogramRendererHoverBin | null;
   readonly layout: HistogramLayout;
   readonly selectedBinKeys?: readonly string[];
@@ -74,7 +78,6 @@ export interface HistogramRendererBuffers {
 export interface HistogramRendererOptions
   extends HistogramRendererBufferBuildInput {
   readonly canvas: HTMLCanvasElement;
-  readonly devicePixelRatio?: number;
   readonly onMetrics?: (metrics: HistogramMetricsEvent) => void;
 }
 
@@ -159,7 +162,8 @@ const OUT_OF_RANGE_EDGE_INSET_CSS_PX = 3;
 const OUT_OF_RANGE_EDGE_MARKER_LONG_CSS_PX = 24;
 const OUT_OF_RANGE_EDGE_MARKER_SHORT_CSS_PX = 4;
 const OUT_OF_RANGE_Y_MARKER_WIDTH_CSS_PX = 10;
-const SEPARATOR_LINE_WIDTH_CSS_PX = 1;
+/** With more colors in a bar, only those that a pixel shows are drawn. */
+const MAX_WHOLE_STACK = 64;
 
 const VERTEX_SHADER_SOURCE = `#version 300 es
 in vec2 a_corner;
@@ -328,6 +332,7 @@ export class HistogramWebglRenderer {
 
     if (
       aggregationChanged ||
+      devicePixelRatioChanged ||
       layoutChanged ||
       viewportChanged ||
       themeChanged ||
@@ -488,6 +493,7 @@ export class HistogramWebglRenderer {
     const startedAt = now();
     const buffers = buildHistogramRendererBuffers({
       ...this.options,
+      devicePixelRatio: this.devicePixelRatio,
       hoverBin: this.hoverBin,
       selectedBinKeys: this.selectedBinKeys,
     });
@@ -578,6 +584,7 @@ export class HistogramWebglRenderer {
 
 export function buildHistogramRendererBuffers({
   aggregation,
+  devicePixelRatio,
   hoverBin,
   layout,
   selectedBinKeys,
@@ -589,8 +596,8 @@ export function buildHistogramRendererBuffers({
     selectedBinKeys === undefined || selectedBinKeys.length === 0
       ? null
       : new Set(selectedBinKeys);
-  const rects: number[] = [];
-  const colors: number[] = [];
+  const rects = new QuadList();
+  const colors = new QuadList();
   const metrics: MutableBufferMetrics = {
     backgroundInstanceCount: 0,
     barInstanceCount: 0,
@@ -618,6 +625,8 @@ export function buildHistogramRendererBuffers({
       colors,
       hoverBin,
       metrics,
+      // The canvas has a whole number of pixels.
+      pixelRatio: devicePixelRatio && Math.max(1, Math.floor(layout.heightCssPx * devicePixelRatio)) / layout.heightCssPx,
       plotRect,
       rects,
       selectedBinKeySet,
@@ -636,8 +645,8 @@ export function buildHistogramRendererBuffers({
     });
   }
 
-  const rectBuffer = new Float32Array(rects);
-  const colorBuffer = new Float32Array(colors);
+  const rectBuffer = rects.view();
+  const colorBuffer = colors.view();
   const uploadBytes = rectBuffer.byteLength + colorBuffer.byteLength;
 
   return {
@@ -687,11 +696,12 @@ export function resolveHistogramRendererTheme(
 }
 
 function addBarInstances(input: {
-  readonly colors: number[];
+  readonly colors: QuadList;
   readonly hoverBin?: HistogramRendererHoverBin | null;
   readonly metrics: MutableBufferMetrics;
+  readonly pixelRatio: number | undefined;
   readonly plotRect: HistogramPlotRect;
-  readonly rects: number[];
+  readonly rects: QuadList;
   readonly selectedBinKeySet: ReadonlySet<string> | null;
   readonly subplot: HistogramSubplotBins;
   readonly theme: Required<HistogramRendererTheme>;
@@ -723,8 +733,9 @@ function addBarInstances(input: {
         : selectedCount;
     }
 
-    const beforeBarInstances = input.metrics.barInstanceCount;
-    const stack = createRenderableStack(bin);
+    const beforeSegments = input.metrics.stackSegmentCount;
+    const isDrawn = addStackPixels(input, bin, xRange);
+    const stack = isDrawn ? [] : createRenderableStack(bin);
     const renderedSegmentRects: HistogramPlotRect[] = [];
     const renderedSegmentColors: HistogramRendererColor[] = [];
 
@@ -744,7 +755,7 @@ function addBarInstances(input: {
       const fillColor =
         segment.color === null
           ? input.theme.defaultBarColor
-          : packedRgba32ToColor(segment.color);
+          : unpackColor(segment.color);
       addRectInstance(
         input.rects,
         input.colors,
@@ -757,7 +768,7 @@ function addBarInstances(input: {
       renderedSegmentColors.push(fillColor);
     }
 
-    if (input.metrics.barInstanceCount > beforeBarInstances) {
+    if (input.metrics.stackSegmentCount > beforeSegments) {
       input.metrics.visibleBinCount += 1;
       addBarSeparators(
         input.rects,
@@ -778,11 +789,33 @@ function addBarInstances(input: {
   }
 }
 
+/** Returns whether the bar has so many colors that this is the way to draw it. */
+function addStackPixels(
+  { colors, metrics, pixelRatio, plotRect, rects, viewport }: Parameters<typeof addBarInstances>[0],
+  bin: HistogramBin,
+  xRange: { readonly max: number; readonly min: number },
+): boolean {
+  const stack = getBinStack(bin);
+  if (stack === undefined || stack.length <= MAX_WHOLE_STACK || !pixelRatio) return false;
+  const rect = axisRectToCssRect({ axisXMax: xRange.max, axisXMin: xRange.min, axisYMax: bin.totalCount, axisYMin: 0, plotRect, viewport });
+  if (rect === null) return true;
+  const pixels = drawStackPixels(stack, {
+    bottom: rect.yCssPx + rect.heightCssPx, pixelRatio, plotBottom: plotRect.yCssPx + plotRect.heightCssPx, plotTop: plotRect.yCssPx,
+    range: viewport.y, top: rect.yCssPx, width: rect.widthCssPx, x: rect.xCssPx,
+  });
+  rects.append(pixels.rects);
+  colors.append(pixels.colors);
+  metrics.barInstanceCount += pixels.barCount;
+  metrics.separatorInstanceCount += pixels.separatorCount;
+  metrics.stackSegmentCount += pixels.segmentCount;
+  return true;
+}
+
 function addOutOfRangeMarkerInstances(input: {
-  readonly colors: number[];
+  readonly colors: QuadList;
   readonly metrics: MutableBufferMetrics;
   readonly plotRect: HistogramPlotRect;
-  readonly rects: number[];
+  readonly rects: QuadList;
   readonly subplot: HistogramSubplotBins;
   readonly theme: Required<HistogramRendererTheme>;
   readonly viewport: HistogramViewport['subplotById'][string];
@@ -823,10 +856,10 @@ function addOutOfRangeMarkerInstances(input: {
 
 function addVerticalOutOfRangeMarkers(
   input: {
-    readonly colors: number[];
+    readonly colors: QuadList;
     readonly metrics: MutableBufferMetrics;
     readonly plotRect: HistogramPlotRect;
-    readonly rects: number[];
+    readonly rects: QuadList;
     readonly theme: Required<HistogramRendererTheme>;
     readonly viewport: HistogramViewport['subplotById'][string];
   },
@@ -896,10 +929,10 @@ function addVerticalOutOfRangeMarkers(
 
 function addEdgeOutOfRangeMarker(
   input: {
-    readonly colors: number[];
+    readonly colors: QuadList;
     readonly metrics: MutableBufferMetrics;
     readonly plotRect: HistogramPlotRect;
-    readonly rects: number[];
+    readonly rects: QuadList;
     readonly theme: Required<HistogramRendererTheme>;
   },
   side: 'left' | 'right',
@@ -932,9 +965,9 @@ function addEdgeOutOfRangeMarker(
 
 function addOutOfRangeMarkerRect(
   input: {
-    readonly colors: number[];
+    readonly colors: QuadList;
     readonly metrics: MutableBufferMetrics;
-    readonly rects: number[];
+    readonly rects: QuadList;
     readonly theme: Required<HistogramRendererTheme>;
   },
   rect: HistogramPlotRect,
@@ -985,10 +1018,10 @@ function createRenderableStack(
 
 function addSelectedOverlay(
   input: {
-    readonly colors: number[];
+    readonly colors: QuadList;
     readonly metrics: MutableBufferMetrics;
     readonly plotRect: HistogramPlotRect;
-    readonly rects: number[];
+    readonly rects: QuadList;
     readonly theme: Required<HistogramRendererTheme>;
     readonly viewport: HistogramViewport['subplotById'][string];
   },
@@ -1024,11 +1057,11 @@ function addSelectedOverlay(
 
 function addHoverOverlay(
   input: {
-    readonly colors: number[];
+    readonly colors: QuadList;
     readonly hoverBin?: HistogramRendererHoverBin | null;
     readonly metrics: MutableBufferMetrics;
     readonly plotRect: HistogramPlotRect;
-    readonly rects: number[];
+    readonly rects: QuadList;
     readonly subplot: HistogramSubplotBins;
     readonly theme: Required<HistogramRendererTheme>;
     readonly viewport: HistogramViewport['subplotById'][string];
@@ -1068,8 +1101,8 @@ function addHoverOverlay(
 }
 
 function addGridInstances(
-  rects: number[],
-  colors: number[],
+  rects: QuadList,
+  colors: QuadList,
   plotRect: HistogramPlotRect,
   color: HistogramRendererColor,
   metrics: MutableBufferMetrics,
@@ -1097,8 +1130,8 @@ function addGridInstances(
 }
 
 function addBarSeparators(
-  rects: number[],
-  colors: number[],
+  rects: QuadList,
+  colors: QuadList,
   segmentRects: readonly HistogramPlotRect[],
   segmentColors: readonly HistogramRendererColor[],
   metrics: MutableBufferMetrics,
@@ -1213,8 +1246,8 @@ function axisRectToCssRect(input: {
 }
 
 function addRectInstance(
-  rects: number[],
-  colors: number[],
+  rects: QuadList,
+  colors: QuadList,
   rect: HistogramPlotRect,
   color: HistogramRendererColor,
 ): void {
@@ -1256,29 +1289,11 @@ function normalizeSelectedCount(
   return Math.min(totalCount, Math.floor(selectedCount));
 }
 
-function createSeparatorColor(
-  color: HistogramRendererColor,
-): HistogramRendererColor {
-  const luminance =
-    color[0] * 0.2126 + color[1] * 0.7152 + color[2] * 0.0722;
-
-  return luminance < 0.45 ? [1, 1, 1, 0.42] : [0.04, 0.08, 0.12, 0.26];
-}
-
 function findHistogramSubplot(
   subplots: readonly HistogramSubplotBins[],
   subplotId: string,
 ): HistogramSubplotBins | null {
   return subplots.find((subplot) => subplot.subplotId === subplotId) ?? null;
-}
-
-function packedRgba32ToColor(packed: number): HistogramRendererColor {
-  return [
-    ((packed >>> 24) & 0xff) / 255,
-    ((packed >>> 16) & 0xff) / 255,
-    ((packed >>> 8) & 0xff) / 255,
-    (packed & 0xff) / 255,
-  ];
 }
 
 function normalizeColor(

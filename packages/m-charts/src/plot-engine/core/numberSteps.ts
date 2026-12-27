@@ -39,7 +39,9 @@ const bits32 = new Int32Array(float32.buffer);
 
 /** The smallest number from `value` on that the column can hold, as far as it matters for a comparison. */
 export function roundUp(values: ArrayLike<number>, value: number): number {
-  return values instanceof Float32Array ? roundUpToFloat(value) : value;
+  if (values instanceof Float32Array) return roundUpToFloat(value);
+  // Adding zero turns -0 into 0.
+  return ArrayBuffer.isView(values) && !(values instanceof Float64Array) ? Math.ceil(value) + 0 : value;
 }
 
 /** The smallest 32-bit float from `value` on. */

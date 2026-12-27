@@ -3,7 +3,7 @@ import {
 } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
-import { countBits, countRowMask } from './rowMask.js';
+import { countBits, countRowMask, setRowMaskCount, type RowMask } from './rowMask.js';
 import type { ClientDataValue } from './types.js';
 
 /**
@@ -42,9 +42,23 @@ export function isNumberArray(values: unknown): values is NumberArray {
 
 /** Reads any column. The copy gives every loop the same kind of array, whatever the column has. */
 export function createBlockReader(values: ArrayLike<ClientDataValue>): BlockReader {
+  if (values instanceof BigInt64Array) return createEpochReader(values);
   if (!isNumberArray(values)) return createRowReader((row) => values[row]);
   const read: BlockReader = (start, count, out) => { out.set(values.subarray(start, start + count)); };
   return Object.assign(read, { number: { op: 'column', values } as const, values });
+}
+
+const HIGH = 2 ** 32;
+
+/** Adds the halves of each integer, which rounds once as a conversion does and needs no object per row. */
+function createEpochReader(values: BigInt64Array): BlockReader {
+  const halves = new Int32Array(values.buffer, values.byteOffset, values.length * 2);
+  return withNumber((start, count, out) => {
+    for (let index = 0; index < count; index += 1) {
+      const at = (start + index) * 2;
+      out[index] = halves[at + 1]! * HIGH + (halves[at]! >>> 0);
+    }
+  }, { op: 'column', values });
 }
 
 export function withNumber(read: BlockReader, number: NumberKernel | undefined): BlockReader {
@@ -495,12 +509,22 @@ export function createRowwiseTest(matches: (row: number) => boolean): BlockTest 
   };
 }
 
+/** Null for tests that take loops. */
+const createRunner = ({ kernel }: BlockTest, rowCount: number): RowRunner | null =>
+  kernel === undefined || rowCount < MIN_KERNEL_ROWS ? null : createRowRunner(kernel);
+
 /** Runs a test over rows from `from` to `to`, which starts at a block. Returns how many of them it marks. */
-export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array): number {
-  const runner: RowRunner | null = test.kernel === undefined || to - from < MIN_KERNEL_ROWS ? null : createRowRunner(test.kernel);
+export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array, runner = createRunner(test, to - from)): number {
   if (runner !== null) return runner.run(from, to, out).markedCount;
   runLoops(test, from, to, out);
   return countRowMask(out.subarray(from >>> 5, Math.ceil(to / 32)));
+}
+
+/** The rows that pass a test as a mask, which must not change any more. */
+export function findRows(test: BlockTest, rowCount: number): RowMask {
+  const runner = createRunner(test, rowCount);
+  const mask = runner?.createMask(rowCount) ?? new Uint32Array(Math.ceil(rowCount / 32));
+  return setRowMaskCount(mask, runBlocks(test, 0, rowCount, mask, runner));
 }
 
 function runLoops(test: BlockTest, from: number, to: number, out: Uint32Array): void {

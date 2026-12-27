@@ -1,5 +1,7 @@
 import { countBits, countRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { countMaskBlocks, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
+import { keepOnWorkers } from '../../plot-engine/core/sortThreads.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
 
 /** Which row is at which position. */
@@ -102,7 +104,7 @@ export function createMaskedOrder(mask: RowMask): TableRowOrder {
     }
   };
   const read = (from: number, to: number): Uint32Array => {
-    if (list.length < to - from) list = new Uint32Array(to - from);
+    if (list.length < to - from) list = createSharedArray(Uint32Array, to - from);
     if (to <= from) return list.subarray(0, 0);
     findWord(from);
     let place = before - from;
@@ -148,6 +150,8 @@ export function* filterOrder(sorted: Uint32Array | null, mask: RowMask | null, r
     const order = createMaskedOrder(own === mask ? mask.slice() : own);
     return order.count === rowCount ? createPlainOrder(rowCount) : order;
   }
+  const kept = yield* keepOnWorkers(sorted, mask);
+  if (kept !== undefined) return createListedOrder(kept);
   const rows = new Uint32Array(countRowMask(mask));
   let count = 0;
   for (let start = 0; start < sorted.length; start += ROWS_PER_STEP) {

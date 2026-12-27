@@ -3,7 +3,8 @@ import { writeRows, type NumberKernel, type RowKernel } from '../../plot-engine/
 import { BLOCK_ROWS, isBlockEmpty, withNumber, type BlockReader } from './columnScan.js';
 import { setFieldDecoding } from './fieldDecoding.js';
 import { getRowMaskCount, type RowMask } from './rowMask.js';
-import type { ClientDataField, ClientDataValue } from './types.js';
+import type { ColumnCodes } from './fieldAccess.js';
+import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
 
 /**
  * Numbers that follow from other columns. They do not depend on the visible
@@ -18,7 +19,25 @@ export interface FormulaColumn {
   getValues(): Float64Array;
 }
 
-const formulas = new WeakMap<ClientDataField, { readonly activeMask: RowMask; readonly column: FormulaColumn }>();
+/** The same for texts, conditions and times, which are calculated for the rows that something reads. */
+export interface ValueColumn {
+  /** Has the values of all rows, when there are only a few different ones. */
+  readonly codes: ColumnCodes | null;
+  readonly kind: ClientDataFieldKind;
+  readonly length: number;
+  read(row: number): ClientDataValue;
+  /** All rows, also hidden ones, from the first call on. */
+  getValues(): readonly ClientDataValue[];
+}
+
+/** A formula and the rows that its field has values for. */
+interface Formula<Column> {
+  readonly activeMask: RowMask;
+  readonly column: Column;
+}
+
+const formulas = new WeakMap<ClientDataField, Formula<FormulaColumn>>();
+const valueFormulas = new WeakMap<ClientDataField, Formula<ValueColumn>>();
 
 /** Larger formulas become a column, as each formula that uses them would calculate them again. */
 const MAX_STEPS = 64;
@@ -52,14 +71,57 @@ export function createFormulaField(column: FormulaColumn, activeMask: RowMask, r
   return field;
 }
 
-/** The formula behind a field and the rows that it has values for. */
-export function getFormula(field: ClientDataField): { readonly activeMask: RowMask; readonly column: FormulaColumn } | undefined {
+/** Calculates single rows with `calculate` where there are no codes. */
+export function createValueColumn(
+  kind: ClientDataFieldKind, length: number, codes: ColumnCodes | null, calculate: (row: number) => ClientDataValue,
+): ValueColumn {
+  const read = codes === null ? calculate : (row: number) => codes.values[codes.codes[row]!];
+  let values: readonly ClientDataValue[] | undefined;
+  return { codes, getValues: () => values ??= readRows(length, read), kind, length, read };
+}
+
+/** The same for a column of other values. */
+export function createValueField(column: ValueColumn, activeMask: RowMask): ClientDataField {
+  const { kind, length, read } = column;
+  let values: readonly ClientDataValue[] | undefined;
+  const field: ClientDataField = {
+    kind,
+    get values() {
+      return values ??= getRowMaskCount(activeMask) === length ? column.getValues()
+        : readRows(length, (row) => (activeMask[row >>> 5]! >>> (row & 31) & 1) === 0 ? null : read(row));
+    },
+  };
+  setFieldDecoding(field, {
+    decode: (value) => value, hasOwnTimes: false, length, numbers: null, readSource: read, source: { length }, sourceNumbers: undefined,
+  });
+  valueFormulas.set(field, { activeMask, column });
+  return field;
+}
+
+function readRows(length: number, read: (row: number) => ClientDataValue): readonly ClientDataValue[] {
+  const values = new Array<ClientDataValue>(length);
+  for (let row = 0; row < length; row += 1) values[row] = read(row);
+  return values;
+}
+
+/** The formula behind a field with numbers. */
+export function getFormula(field: ClientDataField): Formula<FormulaColumn> | undefined {
   return formulas.get(field);
+}
+
+/** The formula behind a field with other values. */
+export function getValueFormula(field: ClientDataField): Formula<ValueColumn> | undefined {
+  return valueFormulas.get(field);
+}
+
+/** Whether nothing but a formula has the values of a field. */
+export function isFormulaField(field: ClientDataField): boolean {
+  return formulas.has(field) || valueFormulas.has(field);
 }
 
 /** Stays the same as long as the values of a row do. */
 export function getFieldIdentity(field: ClientDataField): object {
-  return formulas.get(field)?.column ?? field;
+  return formulas.get(field)?.column ?? valueFormulas.get(field)?.column ?? field;
 }
 
 /** The rows of the mask, or all of them. The others get no value. */
@@ -86,6 +148,9 @@ export function writeNumbers(read: BlockReader, number: NumberKernel | undefined
 
 function getParts(number: NumberKernel): readonly NumberKernel[] {
   if (number.op === 'column' || number.op === 'number') return [];
+  if (number.op === 'elapsed') {
+    return number.times.map((time) => 'epochs' in time ? { op: 'column', values: time.epochs } : time.number);
+  }
   return 'numbers' in number ? number.numbers : number.op === 'pick' ? [number.number, number.otherwise] : [number.number];
 }
 

@@ -1,5 +1,7 @@
+import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { datetimeBigInt } from '../../client-data-view/core/expressions.js';
 import type { ClientDataValue } from '../../client-data-view/core/types.js';
+import type { NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import type { XyDatetimeNsAxis, XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
 import type { TableAlign, TableColumnKind, TableColumns, TableColumnSpec, TableColumnValues, TablePlotSpec } from './types.js';
 
@@ -135,6 +137,23 @@ export function createColumnSource(
     const value = readNumber(row);
     return Number.isNaN(value) ? null : typeof data[row] === 'bigint' ? data[row] : value;
   }, readNumber };
+}
+
+/** Calculates the same as `readNumber` for all rows at once. Null for values that no kernel reads. */
+export function getNumberKernel({ axis, kind, values }: TableColumnSource): NumberKernel | null {
+  if (!(isNumberArray(values) || values instanceof BigInt64Array)) return null;
+  const column: NumberKernel = { op: 'column', values };
+  if (kind === 'boolean') return { number: column, op: 'lookup', table: Float64Array.of(0, 1) };
+  if (kind === 'datetime-ns') {
+    if (axis?.kind === 'datetime-ns') return values instanceof BigInt64Array ? null : column;
+    if (!(values instanceof BigInt64Array) || values.length === 0) return null;
+    const elapsed: NumberKernel = { op: 'elapsed', times: [{ number: { op: 'number', value: 0 }, origin: values[0]! }, { epochs: values }] };
+    return { numbers: [elapsed, { op: 'number', value: 1_000_000 }], op: 'divide' };
+  }
+  if (kind !== 'numeric') return null;
+  const { encodedOffset: offset = 0, encodedScale: scale = 1 } = axis?.kind === 'numeric' ? axis : {};
+  const scaled: NumberKernel = scale === 1 ? column : { numbers: [column, { op: 'number', value: scale }], op: 'multiply' };
+  return offset === 0 ? scaled : { numbers: [scaled, { op: 'number', value: offset }], op: 'add' };
 }
 
 /** What a column shows. Row numbers on an axis stand for the values of another column. */
