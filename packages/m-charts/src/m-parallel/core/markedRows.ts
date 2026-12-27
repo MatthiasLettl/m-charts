@@ -60,15 +60,12 @@ export function hasSameBrushes(left: MarkedRows, right: MarkedRows): boolean {
   return left.activeMask === right.activeMask && JSON.stringify(left.brushes) === JSON.stringify(right.brushes);
 }
 
-/** Whether the picture stays the same. Masks are only the same if they are one object. */
+/** Whether the picture stays the same without a look at all rows. An app can have filled its list again. */
 export function hasSameRows(left: MarkedRows | null | undefined, right: MarkedRows): boolean {
   if (left == null || left.count !== right.count) return false;
   if (left === right || left.count === 0) return true;
   if (left.brushes !== undefined || right.brushes !== undefined) return hasSameBrushes(left, right);
-  if (left.mask !== undefined || right.mask !== undefined) return left.mask === right.mask;
-  const [rows, others] = [left.rows, right.rows];
-  for (let index = 0; index < rows.length; index++) if (rows[index] !== others[index]) return false;
-  return true;
+  return left.mask !== undefined && left.mask === right.mask;
 }
 
 /** Rows of both masks. Without the second one, the first one stays as it is. */

@@ -430,11 +430,21 @@ export function createMarkedLayer(buffers: ParallelBuffers, marked: MarkedRows):
     if (marked.activeMask !== activeMask) ({ count, mask } = intersectRows(mask, activeMask, recordCount));
   }
   if (count === 0) return null;
-  if (count <= LISTED_ROWS) return { buffers, count, rows: rows ?? getRowMaskIndices(mask!), styled: false };
+  // The list of an app can change later.
+  if (count <= LISTED_ROWS) return { buffers, count, rows: rows === undefined ? getRowMaskIndices(mask!) : rows === marked.rows ? rows.slice() : rows, styled: false };
   const own = { ...buffers, activeMask: mask };
   // Nobody else has this mask, so that it stays as it is.
   if (boundParallelBuffers.has(buffers)) boundParallelBuffers.add(own);
   return { buffers: own, count, styled: false };
+}
+
+/** Whether two layers of marked rows with the same data have the same rows. */
+export function hasSameMarks(left: Omit<LineRows, 'version'> | null, right: Omit<LineRows, 'version'> | null): boolean {
+  if (left === null || right === null) return left === right;
+  if (left.count !== right.count || left.brushes !== undefined || right.brushes !== undefined || (left.rows === undefined) !== (right.rows === undefined)) return false;
+  const [rows, others] = [left, right].map((layer) => layer.rows ?? layer.buffers.activeMask!) as [Uint32Array, Uint32Array];
+  for (let index = 0; index < rows.length; index++) if (rows[index] !== others[index]) return false;
+  return true;
 }
 
 /** Says that a layer of marked rows only has more of them than an earlier one, if both filters show the same first rows. */

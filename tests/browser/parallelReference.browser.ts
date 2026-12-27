@@ -332,6 +332,40 @@ export async function compareBrushWithoutRows({ renderer }: { renderer: 'webgl2'
   };
 }
 
+/** Whether rows that an app writes into the same array again look like those of a new chart, and whether they changed the picture. */
+export async function compareRefilledRows({ renderer, rows }: { renderer: 'webgl2' | 'webgpu'; rows: number }) {
+  const buffers = createParallelPlotBuffers({
+    axisOrder: ['a', 'b'], ids: { length: rows } as unknown as string[], valuesByAxis: {
+      a: Float32Array.from({ length: rows }, (_, row) => row / rows), b: Float32Array.from({ length: rows }, (_, row) => row * 53 % 101),
+    },
+  });
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const takePictures = async (command: 'setPreselectedSourceIndices' | 'setSelectedSourceIndices', starts: readonly number[]) => {
+    const plot = await createParallelPlot(host, { buffers, renderMode: 'density', renderer });
+    try {
+      const list = new Uint32Array(rows / 10);
+      const pictures: string[] = [];
+      for (const start of starts) {
+        list.forEach((_, index) => { list[index] = index * 5 + start; });
+        plot.commands[command](list);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        plot.commands.render();
+        pictures.push(host.querySelector('canvas')!.toDataURL());
+      }
+      return pictures;
+    } finally {
+      plot.dispose();
+    }
+  };
+  const results: Record<string, { changes: boolean; isRight: boolean }> = {};
+  for (const command of ['setPreselectedSourceIndices', 'setSelectedSourceIndices'] as const) {
+    const [first, second] = await takePictures(command, [0, rows / 2]);
+    const [fresh] = await takePictures(command, [rows / 2]);
+    results[command] = { changes: first !== second, isRight: second === fresh };
+  }
+  return results;
+}
+
 /** Share of pixels that differ between a plot whose rows arrive in thousands of small pages and one that packs them itself. */
 export async function compareSmallPages() {
   const pageRows = 64;
