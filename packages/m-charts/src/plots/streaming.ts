@@ -72,7 +72,7 @@ export async function createLineStreamingPlot(
 export async function createMapStreamingPlot(
   host: HTMLElement, options: MapStreamingPlotOptions,
 ): Promise<MapStreamingPlotInstance> {
-  checkStream(options);
+  validateRenderer(options.renderer);
   const { renderer, ...stream } = options;
   return mountMapStream(host, stream, (element, settings) =>
     createMapPlot(element, { ...settings, renderer, signal: options.signal }));

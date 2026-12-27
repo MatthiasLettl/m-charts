@@ -14,6 +14,11 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     'line': { batch: 20_000, chart: 'line', rows: 200_000 },
     'line with calculated positions': { batch: 20_000, chart: 'line', position: 'formula', rows: 200_000 },
     'line with few rows': { batch: 30, chart: 'line', rows: 400 },
+    // A map orders its points again with this number of rows. Until then new points are above the others.
+    'map': { batch: 20_000, chart: 'map', rows: 180_000 },
+    'map with calculated positions': { batch: 20_000, chart: 'map', position: 'formula', rows: 200_000 },
+    'map with few rows': { batch: 30, chart: 'map', rows: 400 },
+    'map with paths': { batch: 20_000, chart: 'paths', rows: 200_000 },
     'scatter': { batch: 20_000, chart: 'scatter', rows: 200_000 },
     'scatter with calculated positions': { batch: 20_000, chart: 'scatter', position: 'formula', rows: 200_000 },
     'scatter with differences between rows': { batch: 20_000, chart: 'scatter', position: 'difference', rows: 200_000 },
@@ -30,9 +35,11 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(messages).toEqual([]);
       expect(result).toMatchObject({ active: 0, errors: [], rowCount: options.rows });
       expect(result.colorCount).toBeGreaterThan(20);
-      expect(result.open).toBeLessThan(1e-4);
-      expect(result.finished).toBeLessThan(1e-4);
-      expect(result.points).toBeLessThan(1e-4);
+      // Points of a map that are almost at the same place can change their order.
+      const tolerance = options.chart === 'map' ? 1e-3 : 1e-4;
+      expect(result.open).toBeLessThan(tolerance);
+      expect(result.finished).toBeLessThan(tolerance);
+      expect(result.points).toBeLessThan(tolerance);
     });
   }
 }

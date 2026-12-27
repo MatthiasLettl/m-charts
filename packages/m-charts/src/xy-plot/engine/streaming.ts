@@ -424,7 +424,8 @@ export function validateStreamBatch(
 type StreamPositions = Pick<XyStreamColumns, 'axisByColumn' | 'x' | 'xKey' | 'y'>;
 
 /** The positions of the rows from `start` on. */
-function skipRows({ axisByColumn, x, xKey, y }: StreamPositions, start: number): StreamPositions {
+/** @internal The rows from `start` on. */
+export function skipRows({ axisByColumn, x, xKey, y }: StreamPositions, start: number): StreamPositions {
   return { axisByColumn, x: x.subarray(start), xKey, y: Object.fromEntries(Object.entries(y).map(([key, values]) => [key, values.subarray(start)])) };
 }
 

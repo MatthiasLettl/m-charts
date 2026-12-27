@@ -1,7 +1,8 @@
+import { evaluateXyLineView } from '../../xy-plot/core/clientView.js';
 import { resetColumnIndexes } from '../../xy-plot/core/columnCache.js';
 import { bindClientView } from '../../xy-plot/engine/clientBinding.js';
 import type { XyEngineOptions, XyPlotInstance } from '../../xy-plot/engine/types.js';
-import { createLineViewSource, evaluateLineClientView } from '../core/clientView.js';
+import { createLineViewSource } from '../core/clientView.js';
 import type { LineColumns } from '../core/types.js';
 import type { LinePlotInstance, LinePlotOptions } from './types.js';
 
@@ -20,7 +21,7 @@ export function prepareLineBinding(options: LinePlotOptions): {
   resetColumnIndexes(source, true);
   const binding = bindClientView<XyEngineOptions, XyPlotInstance>({
     clientView,
-    evaluate: (_, columns) => evaluateLineClientView(clientView, columns),
+    evaluate: (_, columns) => evaluateXyLineView(clientView, columns),
     name: 'Line',
     needsEvaluation: () => false,
     options: options as unknown as XyEngineOptions,

@@ -17,7 +17,7 @@ import {
   type ClientDataViewState,
   type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
-import { defineStyleColumn } from './styleColumns.js';
+import { defineStyleColumn, renameSizeToWidth } from './styleColumns.js';
 import type { XyColumns } from './types.js';
 
 export interface XyClientViewBinding {
@@ -187,11 +187,32 @@ export function evaluateXyClientView(
     source: sourceColumns, evaluation, projections: reuseCoordinates ? previous.projections : projections,
     fields: evaluation.fields, mapping, coordinates, result, fallbackColor,
   });
-  if (first?.fallbackColor === fallbackColor) {
+  // Few rows get no number where a filter hides them, so that a kernel can add some of those before.
+  const keepsPositions = first !== undefined && (!transformedX || continues(coordinates.x, first.coordinates.x)) &&
+    [...transformedYKeys].every((key) => continues(coordinates.y[key]!, first.coordinates.y[key]!));
+  if (keepsPositions && first.fallbackColor === fallbackColor) {
     markAppended(interactionColumns, first.result.interactionColumns);
     markAppended(result, first.result);
   }
   return result;
+}
+
+const lastWidths = new WeakMap<XyClientViewBinding, { readonly columns: XyColumns; readonly source: XyColumns }>();
+
+/** For rows that are lines. Without a style they keep the color and width that the chart gives them. */
+export function evaluateXyLineView(binding: XyClientViewBinding, source: XyColumns, isXOrdered = true): XyClientViewEvaluation {
+  const evaluation = evaluateXyClientView(binding, source, [0, 0, 0, 0], 0, isXOrdered);
+  const interactionColumns = renameSizeToWidth(evaluation.interactionColumns);
+  const previous = lastWidths.get(binding);
+  if (previous !== undefined && continues(evaluation.interactionColumns, previous.source)) markAppended(interactionColumns, previous.columns);
+  lastWidths.set(binding, { columns: interactionColumns, source: evaluation.interactionColumns });
+  return extendEvaluation(evaluation, { interactionColumns });
+}
+
+/** Fields that only the columns of lines and maps have. */
+export function getSeriesField(columns: object): Readonly<Record<string, ClientDataField>> {
+  const { series } = columns as { readonly series?: ClientDataField['values'] };
+  return series === undefined ? {} : { series: decodeClientField(series) };
 }
 
 /** Styles that a view computes are written when something reads them. Charts paint them a block at a time instead. */

@@ -1,8 +1,15 @@
 import {
-  createLineClientDataView, createLinePlot, createLineStreamingPlot, createScatterClientDataView, createScatterPlot, createScatterStreamingPlot,
+  createLineClientDataView, createLinePlot, createLineStreamingPlot, createMapClientDataView, createMapPlot, createMapStreamingPlot,
+  createScatterClientDataView, createScatterPlot, createScatterStreamingPlot,
 } from '@matthiaslettl/m-charts/plots';
 
-export type Chart = 'line' | 'scatter';
+const factories = {
+  line: [createLineClientDataView, createLinePlot, createLineStreamingPlot],
+  map: [createMapClientDataView, createMapPlot, createMapStreamingPlot],
+  paths: [createMapClientDataView, createMapPlot, createMapStreamingPlot],
+  scatter: [createScatterClientDataView, createScatterPlot, createScatterStreamingPlot],
+};
+export type Chart = keyof typeof factories;
 type State = NonNullable<Parameters<typeof createScatterClientDataView>[0]['state']>;
 
 const host = document.querySelector<HTMLElement>('#host')!;
@@ -69,11 +76,15 @@ function compare(left: Uint32Array, right: Uint32Array) {
 export async function streamView({ batch, chart, isSorted = false, mode, position = 'source', renderer, rows, selected = 0 }: {
   batch: number; chart: Chart; isSorted?: boolean; mode?: string; position?: 'difference' | 'formula' | 'source'; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
 }) {
-  const { fields, x, y } = createData(rows, isSorted || chart === 'line');
-  const spec = chart === 'line' ? { plots: [{ id: 'a', label: 'A', lines: [{ yKey: 'y' }] }], xLabel: 'X' } : { plots: [{ id: 'a', label: 'A', yKey: 'y' }], xLabel: 'X' };
+  const [createView, createPlot, createStream] = factories[chart] as unknown as [
+    typeof createScatterClientDataView, typeof createScatterPlot, typeof createScatterStreamingPlot,
+  ];
+  const isMap = chart === 'map' || chart === 'paths';
+  const { fields, x, y } = createData(rows, isSorted || chart === 'line' || chart === 'paths');
+  const spec = isMap ? { layers: [{ id: 'a', label: 'A', type: chart === 'map' ? 'point' : 'line', yKey: 'y' }] } : chart === 'line' ? { plots: [{ id: 'a', label: 'A', lines: [{ yKey: 'y' }] }], xLabel: 'X' } : { plots: [{ id: 'a', label: 'A', yKey: 'y' }], xLabel: 'X' };
   const range = { max: 105, min: -5 };
   const options = {
-    axisMode: 'xy', mode: 'pan', renderer, viewport: { x: range, yByPlot: { a: position === 'difference' ? { max: 20, min: -20 } : range } }, visualizationMode: mode,
+    ...!isMap && { axisMode: 'xy', visualizationMode: mode }, mode: 'pan', renderer, viewport: isMap ? { center: { x: 50, y: 50 }, zoom: 1.2 } : { x: range, yByPlot: { a: position === 'difference' ? { max: 20, min: -20 } : range } },
     ...selected > 0 && { selectedSourceIndices: Uint32Array.from({ length: selected }, (_, index) => index * Math.floor(rows / selected)) },
   };
   const yFieldByKey = position === 'source' ? undefined : { y: 'place' };
@@ -95,7 +106,7 @@ export async function streamView({ batch, chart, isSorted = false, mode, positio
   }
   const errors: string[] = [];
   const streamOptions = { ...options, clientView: { onListenerError: (error: unknown) => errors.push(String(error)), state: createState(5, position), yFieldByKey }, dataSource: { batches: batches(), spec }, viewportPolicy: 'preserve' };
-  const plot = await (chart === 'line' ? createLineStreamingPlot : createScatterStreamingPlot)(host, streamOptions as never);
+  const plot = await createStream(host, streamOptions as never);
   const { view } = plot.streaming;
   change = () => {
     change = () => {};
@@ -117,8 +128,8 @@ export async function streamView({ batch, chart, isSorted = false, mode, positio
   plot.dispose();
 
   const columns = { ids: ids(0, rows), x, y: { y } };
-  const complete = (chart === 'line' ? createLineClientDataView : createScatterClientDataView)({ columns, fields, state: createState(0, position) } as never);
-  const expected = await (chart === 'line' ? createLinePlot : createScatterPlot)(host, { ...options, clientView: { view: complete, yFieldByKey }, columns, spec } as never);
+  const complete = createView({ columns, fields, state: createState(0, position) } as never);
+  const expected = await createPlot(host, { ...options, clientView: { view: complete, yFieldByKey }, columns, spec } as never);
   await wait(700);
   const pixels = await readScreen();
   const expectedPoints = mode === undefined ? pixels : await showPoints(expected);
