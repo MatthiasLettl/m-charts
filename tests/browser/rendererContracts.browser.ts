@@ -1531,7 +1531,8 @@ export function checkParallelLastRow() {
     let uploads = 0;
     gl.texSubImage2D = new Proxy(upload, {
       apply(target, context, args) {
-        uploads++;
+        // Pictures of the lines, which the CPU draws without a graphics card.
+        if (args[7] !== gl.FLOAT) uploads++;
         return Reflect.apply(target, context, args);
       },
     });
