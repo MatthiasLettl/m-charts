@@ -1,9 +1,10 @@
 import {
-  createLineClientDataView, createLinePlot, createLineStreamingPlot, createMapClientDataView, createMapPlot, createMapStreamingPlot,
+  createHistogramClientDataView, createHistogramPlot, createHistogramStreamingPlot, createLineClientDataView, createLinePlot, createLineStreamingPlot, createMapClientDataView, createMapPlot, createMapStreamingPlot,
   createScatterClientDataView, createScatterPlot, createScatterStreamingPlot,
 } from '@matthiaslettl/m-charts/plots';
 
 const factories = {
+  histogram: [createHistogramClientDataView, createHistogramPlot, createHistogramStreamingPlot],
   line: [createLineClientDataView, createLinePlot, createLineStreamingPlot],
   map: [createMapClientDataView, createMapPlot, createMapStreamingPlot],
   paths: [createMapClientDataView, createMapPlot, createMapStreamingPlot],
@@ -35,15 +36,16 @@ function createData(rows: number, isSorted: boolean) {
 }
 
 const between = (field: string, min: number, max: number) => ({ field, max, min, op: 'between' as const });
-/** Three filters, formulas, and a look for every single row. */
-const createState = (shift: number, position: 'difference' | 'formula' | 'source'): State => ({
+type Position = 'difference' | 'formula' | 'source';
+/** Three filters, formulas, and a look for every single row. Few colors are the same for many rows. */
+const createState = (shift: number, position: Position, hasFewColors: boolean): State => ({
   filters: [
     { id: 'range', predicate: between('amount', 10 + shift, 90) },
     { id: 'names', predicate: { field: 'name', op: 'in', values: ['n0', 'n2'] } },
     { id: 'formula', predicate: { comparison: 'gt', left: { left: { field: 'x', op: 'field' }, op: 'add', right: { field: 'amount', op: 'field' } }, op: 'compare', right: { op: 'literal', value: 40 } } },
   ],
   styles: [
-    { channels: {
+    hasFewColors ? { channels: { color: { field: 'kind', op: 'categorical', values: { 0: '#3b82f6', 1: '#e11d48', 2: '#f59e0b', 3: '#7c3aed', 5: '#0ea5e9', 6: shift === 0 ? '#111827' : '#65a30d' } } }, id: 'all' } : { channels: {
       color: { domain: [20 + shift, 200], field: 'double', op: 'continuous', range: ['#3b82f6', '#e11d48'] },
       opacity: { domain: [0, 100], field: 'amount', op: 'continuous', range: [0.4, 1] },
       shape: { field: 'kind', op: 'categorical', values: { 0: 0, 1: 1, 2: 2, 3: 3 } },
@@ -73,22 +75,26 @@ function compare(left: Uint32Array, right: Uint32Array) {
 }
 
 /** Streams rows into a client view, changes it on the way, and compares each result with a complete chart. */
-export async function streamView({ batch, chart, isSorted = false, mode, position = 'source', renderer, rows, selected = 0 }: {
-  batch: number; chart: Chart; isSorted?: boolean; mode?: string; position?: 'difference' | 'formula' | 'source'; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
+export async function streamView({ batch, chart, hasFewColors = false, isSorted = false, mode, position = 'source', renderer, rows, selected = 0 }: {
+  batch: number; chart: Chart; hasFewColors?: boolean; isSorted?: boolean; mode?: string; position?: Position; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
 }) {
   const [createView, createPlot, createStream] = factories[chart] as unknown as [
     typeof createScatterClientDataView, typeof createScatterPlot, typeof createScatterStreamingPlot,
   ];
   const isMap = chart === 'map' || chart === 'paths';
   const { fields, x, y } = createData(rows, isSorted || chart === 'line' || chart === 'paths');
-  const spec = isMap ? { layers: [{ id: 'a', label: 'A', type: chart === 'map' ? 'point' : 'line', yKey: 'y' }] } : chart === 'line' ? { plots: [{ id: 'a', label: 'A', lines: [{ yKey: 'y' }] }], xLabel: 'X' } : { plots: [{ id: 'a', label: 'A', yKey: 'y' }], xLabel: 'X' };
+  const isHistogram = chart === 'histogram';
+  const spec = isHistogram ? { mode: 'histogram', parameters: ['x', 'y'].map((key) => ({ key, label: key })), subplots: ['x', 'y'].map((key) => ({ id: key, label: key, parameterKey: key })) } : isMap ? { layers: [{ id: 'a', label: 'A', type: chart === 'map' ? 'point' : 'line', yKey: 'y' }] } : chart === 'line' ? { plots: [{ id: 'a', label: 'A', lines: [{ yKey: 'y' }] }], xLabel: 'X' } : { plots: [{ id: 'a', label: 'A', yKey: 'y' }], xLabel: 'X' };
   const range = { max: 105, min: -5 };
   const options = {
-    ...!isMap && { axisMode: 'xy', visualizationMode: mode }, mode: 'pan', renderer, viewport: isMap ? { center: { x: 50, y: 50 }, zoom: 1.2 } : { x: range, yByPlot: { a: position === 'difference' ? { max: 20, min: -20 } : range } },
+    ...!isMap && !isHistogram && { axisMode: 'xy', visualizationMode: mode }, mode: 'pan', renderer, viewport: isHistogram ? undefined : isMap ? { center: { x: 50, y: 50 }, zoom: 1.2 } : { x: range, yByPlot: { a: position === 'difference' ? { max: 20, min: -20 } : range } },
     ...selected > 0 && { selectedSourceIndices: Uint32Array.from({ length: selected }, (_, index) => index * Math.floor(rows / selected)) },
   };
-  const yFieldByKey = position === 'source' ? undefined : { y: 'place' };
-  const ids = (start: number, end: number) => Array.from({ length: end - start }, (_, row) => String(start + row));
+  const mapping = position === 'source' ? {} : { [isHistogram ? 'fieldByParameter' : 'yFieldByKey']: { y: 'place' } };
+  const createColumns = (start: number, end: number) => {
+    const [ids, ...values] = [Array.from({ length: end - start }, (_, row) => String(start + row)), x.slice(start, end), y.slice(start, end)] as const;
+    return isHistogram ? { ids, valuesByParameter: { x: values[0], y: values[1] } } : { ids, x: values[0], y: { y: values[1] } };
+  };
   let open: Uint32Array | undefined;
   let change = () => {};
   async function* batches() {
@@ -96,7 +102,7 @@ export async function streamView({ batch, chart, isSorted = false, mode, positio
       const end = Math.min(rows, start + batch);
       if (start >= batch * 4) change();
       yield {
-        columns: { ids: ids(start, end), x: x.slice(start, end), y: { y: y.slice(start, end) } },
+        columns: createColumns(start, end),
         fields: Object.fromEntries(Object.entries(fields).map(([key, { kind, values }]) => [key, { kind, values: values.slice(start, end) }])),
       };
       await wait(start === 0 ? 500 : 40);
@@ -105,14 +111,16 @@ export async function streamView({ batch, chart, isSorted = false, mode, positio
     open = await readScreen();
   }
   const errors: string[] = [];
-  const streamOptions = { ...options, clientView: { onListenerError: (error: unknown) => errors.push(String(error)), state: createState(5, position), yFieldByKey }, dataSource: { batches: batches(), spec }, viewportPolicy: 'preserve' };
+  const last = createState(0, position, hasFewColors);
+  // A histogram drops its selection when a filter of the view changes.
+  const state = { ...createState(5, position, hasFewColors), ...isHistogram && selected > 0 && { filters: last.filters } };
+  const streamOptions = { ...options, clientView: { onListenerError: (error: unknown) => errors.push(String(error)), state, ...mapping }, dataSource: { batches: batches(), spec }, viewportPolicy: isHistogram ? 'expand' : 'preserve' };
   const plot = await createStream(host, streamOptions as never);
   const { view } = plot.streaming;
   change = () => {
     change = () => {};
-    const { filters, styles } = createState(0, position);
-    view!.updateFilter('range', filters![0]!);
-    view!.updateStyle('all', styles![0]!);
+    if (state.filters !== last.filters) view!.updateFilter('range', last.filters![0]!);
+    view!.updateStyle('all', last.styles![0]!);
   };
   await plot.streaming.done;
   await wait(500);
@@ -127,9 +135,9 @@ export async function streamView({ batch, chart, isSorted = false, mode, positio
   const { activeRowCount, rowCount } = view!.evaluate().metrics;
   plot.dispose();
 
-  const columns = { ids: ids(0, rows), x, y: { y } };
-  const complete = createView({ columns, fields, state: createState(0, position) } as never);
-  const expected = await createPlot(host, { ...options, clientView: { view: complete, yFieldByKey }, columns, spec } as never);
+  const columns = createColumns(0, rows);
+  const complete = createView({ columns, fields, state: last } as never);
+  const expected = await createPlot(host, { ...options, clientView: { view: complete, ...mapping }, columns, spec } as never);
   await wait(700);
   const pixels = await readScreen();
   const expectedPoints = mode === undefined ? pixels : await showPoints(expected);

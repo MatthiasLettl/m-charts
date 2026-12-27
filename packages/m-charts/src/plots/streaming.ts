@@ -29,7 +29,7 @@ export type ScatterStreamingPlotOptions = PlotOptions<Omit<FastScatterWebgpuStre
   'packedStyles' | 'indexedStyle'>>;
 export type LineStreamingPlotOptions = PlotOptions<LineWebgpuStreamingPlotOptions>;
 export type MapStreamingPlotOptions = PlotOptions<MapWebgpuStreamingPlotOptions>;
-export type HistogramStreamingPlotOptions = PlotOptions<Omit<HistogramWebgpuStreamingPlotOptions, 'clientView'>>;
+export type HistogramStreamingPlotOptions = PlotOptions<HistogramWebgpuStreamingPlotOptions>;
 export type ParallelStreamingPlotOptions = PlotOptions<Omit<ParallelWebgpuStreamingPlotOptions, 'clientView'>>;
 export type ScatterStreamingPlotInstance = Stream<ScatterPlotInstance, FastScatterWebgpuStreamingPlotInstance>;
 export type LineStreamingPlotInstance = LineStream<LinePlotInstance>;
@@ -81,7 +81,7 @@ export async function createMapStreamingPlot(
 export async function createHistogramStreamingPlot(
   host: HTMLElement, options: HistogramStreamingPlotOptions,
 ): Promise<HistogramStreamingPlotInstance> {
-  checkStream(options);
+  validateRenderer(options.renderer);
   const { renderer, ...stream } = options;
   return mountHistogramStream(host, stream, (element, settings) =>
     createHistogramPlot(element, { ...settings, renderer, signal: options.signal }));

@@ -1,18 +1,10 @@
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
-import type { ClientDataFields, GrowingFields } from '../../client-data-view/core/growingFields.js';
-import type { ClientDataSet, ClientDataView, CreateClientDataViewOptions } from '../../client-data-view/core/types.js';
+import type { ClientDataFields, GrowingFields, StreamClientView } from '../../client-data-view/core/growingFields.js';
+import type { ClientDataSet, ClientDataView } from '../../client-data-view/core/types.js';
 import { createXyClientDataSet, evaluateXyClientView, streamedViews, type XyClientViewBinding, type XyClientViewEvaluation } from '../core/clientView.js';
 import type { XyColumns } from '../core/types.js';
 import { appendToClientBinding } from './clientBinding.js';
-
-/** Filters, formulas and styles for the rows of a stream. The stream creates the view and adds its rows to it. */
-export interface StreamClientView {
-  /** Gets the errors of listeners of the view. */
-  readonly onListenerError?: CreateClientDataViewOptions['onListenerError'];
-  /** Filters, formulas and styles at the start. */
-  readonly state?: CreateClientDataViewOptions['state'];
-}
 
 export interface XyStreamClientView extends StreamClientView {
   /** Field with the horizontal positions, as for a chart without a stream. */

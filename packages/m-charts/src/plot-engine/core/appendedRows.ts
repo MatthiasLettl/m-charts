@@ -3,6 +3,7 @@ const places = new WeakMap<object, { readonly at: number; readonly line: { last:
 
 /** Says that `next` starts with all rows of `previous`. */
 export function markAppended(next: object, previous: object): void {
+  if (continues(next, previous)) return;
   let place = places.get(previous);
   // When something else follows already, a new line starts here.
   if (place === undefined || place.line.last !== place.at) places.set(previous, place = { at: 0, line: { last: 0 } });

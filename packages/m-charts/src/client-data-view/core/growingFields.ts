@@ -2,9 +2,17 @@ import { GrowingColumn, PartList, type NumberColumn } from '../../plot-engine/co
 import { isNumberArray } from './columnScan.js';
 import { datetimeBigInt } from './expressions.js';
 import { setFieldDecoding } from './fieldDecoding.js';
-import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
+import type { ClientDataField, ClientDataFieldKind, ClientDataValue, CreateClientDataViewOptions } from './types.js';
 
 export type ClientDataFields = Readonly<Record<string, ClientDataField>>;
+
+/** Filters, formulas and styles for the rows of a stream. The stream creates the view and adds its rows to it. */
+export interface StreamClientView {
+  /** Gets the errors of listeners of the view. */
+  readonly onListenerError?: CreateClientDataViewOptions['onListenerError'];
+  /** Filters, formulas and styles at the start. */
+  readonly state?: CreateClientDataViewOptions['state'];
+}
 
 /** The fields of a stream, whose values arrive in batches. A batch costs what it has, never what is already there. */
 export class GrowingFields {

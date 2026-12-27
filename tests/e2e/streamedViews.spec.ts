@@ -11,6 +11,12 @@ test.beforeEach(async ({ page }) => {
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
   for (const [name, options] of Object.entries({
+    'histogram': { batch: 20_000, chart: 'histogram', rows: 200_000 },
+    'histogram with calculated positions': { batch: 20_000, chart: 'histogram', hasFewColors: true, position: 'formula', rows: 200_000 },
+    'histogram with differences between rows': { batch: 20_000, chart: 'histogram', position: 'difference', rows: 200_000 },
+    'histogram with few colors': { batch: 20_000, chart: 'histogram', hasFewColors: true, rows: 200_000 },
+    'histogram with few rows': { batch: 30, chart: 'histogram', rows: 400 },
+    'histogram with selected rows': { batch: 20_000, chart: 'histogram', hasFewColors: true, rows: 200_000, selected: 400 },
     'line': { batch: 20_000, chart: 'line', rows: 200_000 },
     'line with calculated positions': { batch: 20_000, chart: 'line', position: 'formula', rows: 200_000 },
     'line with few rows': { batch: 30, chart: 'line', rows: 400 },
@@ -34,7 +40,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       const result = await page.evaluate(async ({ options, renderer, views }) => (await import(views)).streamView({ ...options, renderer }), { options, renderer, views });
       expect(messages).toEqual([]);
       expect(result).toMatchObject({ active: 0, errors: [], rowCount: options.rows });
-      expect(result.colorCount).toBeGreaterThan(20);
+      expect(result.colorCount).toBeGreaterThan(12);
       // Points of a map that are almost at the same place can change their order.
       const tolerance = options.chart === 'map' ? 1e-3 : 1e-4;
       expect(result.open).toBeLessThan(tolerance);

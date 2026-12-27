@@ -293,7 +293,7 @@ function updateSubplot(
   counters: HistogramBuildCounters,
 ): CachedSubplot {
   // Gestures often return to the widest view, whose bars are still there.
-  const alike = [known, known?.overview].find((other) => other?.plan.key === plan.key && other.plan.parameter === plan.parameter);
+  const alike = [known, known?.overview].find((other) => other?.plan.key === plan.key && isSameParameter(other.plan.parameter, plan.parameter));
   const same = alike?.rows === rows ? alike : undefined;
   if (alike && !same) plan.bins.extend(alike.plan.bins);
   const isSameCount = same?.filter.mask === filter.mask && same.filter.colors === filter.colors && same.filter.marks === filter.marks;
@@ -320,6 +320,12 @@ function updateSubplot(
   const before = counting.isDone || !isSameColumn ? null : known.counting.isStarted ? known : known.before;
   const draft = { before, counting, estimate, filter, overview, plan: current, rows };
   return Object.assign(createSubplotResult(draft, subplot, isAvailable, isSameCount ? undefined : counters), draft);
+}
+
+/** A client view describes its parameters anew when rows are added. The key of a plan has the domain, and the texts of times follow from their numbers. */
+function isSameParameter(left: HistogramParameterSpec, right: HistogramParameterSpec): boolean {
+  return left === right || [...new Set([...Object.keys(left), ...Object.keys(right)])].every((key) =>
+    key === 'domain' || key === 'epochNsValues' || left[key as keyof HistogramParameterSpec] === right[key as keyof HistogramParameterSpec]);
 }
 
 /** A sample of the rows fills the parts of the view that no bars have shown yet. */

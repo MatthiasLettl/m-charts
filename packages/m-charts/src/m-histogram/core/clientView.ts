@@ -1,15 +1,17 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
-import { decodeClientField, projectClientField } from '../../client-data-view/core/encoding.js';
+import { decodeClientField, projectClientField, type ClientProjection } from '../../client-data-view/core/encoding.js';
 import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import {
   createClientDataView, type ClientDataField, type ClientDataSet,
   type ClientDataView, type ClientDataViewEvaluation, type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
 import { composeClientRowColors, createClientRowPainting, uniformClientColor } from '../../client-data-view/core/chartProjection.js';
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createRowPainter, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
-import { classifyColors, encodeColors, hasOtherColor, type ManyColors, type RowColors } from './colorClasses.js';
+import { classifyColors, encodeColors, followColors, hasOtherColor, isMany, type EncodedColors, type ManyColors, type RowColors } from './colorClasses.js';
 import { registerHistogramColors, registerHistogramProjection } from './histogramRows.js';
-import type { HistogramColumns, HistogramValueColumn } from './types.js';
+import type { HistogramColumns, HistogramParameterSpec, HistogramValueColumn } from './types.js';
 
 export interface HistogramClientViewBinding {
   readonly view: ClientDataView;
@@ -41,8 +43,8 @@ export function createHistogramClientDataView(options: CreateHistogramClientData
   return createClientDataView({ dataset: createHistogramClientDataSet(options), state: options.state, asyncEvaluator: options.asyncEvaluator, onListenerError: options.onListenerError });
 }
 const caches = new WeakMap<HistogramClientViewBinding, {
-  source: HistogramColumns; fields: ClientDataViewEvaluation['fields']; mapping: string;
-  result: HistogramClientViewEvaluation; fallback: string;
+  readonly evaluation: ClientDataViewEvaluation; readonly fallback: string; readonly mapping: string; readonly projections: ReadonlyMap<string, ClientProjection>;
+  readonly result: HistogramClientViewEvaluation; readonly source: HistogramColumns;
 }>();
 export function evaluateHistogramClientView(
   binding: HistogramClientViewBinding, source: HistogramColumns,
@@ -52,112 +54,143 @@ export function evaluateHistogramClientView(
   if (evaluation.metrics.rowCount !== source.ids.length) throw new TypeError('Histogram client view row count does not match source columns.');
   const previous = caches.get(binding);
   const mapping = JSON.stringify(binding.fieldByParameter);
-  const reuseValues = previous?.source === source && previous.fields === evaluation.fields && previous.mapping === mapping;
+  const isSameSource = previous?.source === source;
+  /** The last result is right for the first rows. */
+  const first = previous !== undefined && !isSameSource && previous.mapping === mapping &&
+    continues(source, previous.source) && continues(evaluation, previous.evaluation) ? previous : undefined;
+  const reuseValues = isSameSource && previous.evaluation.fields === evaluation.fields && previous.mapping === mapping;
   let parameters = reuseValues ? previous.result.columns.parameters : source.parameters;
   let valuesByParameter: Record<string, HistogramValueColumn> = reuseValues ? previous.result.columns.valuesByParameter : {};
+  const projections = new Map<string, ClientProjection>(reuseValues ? previous.projections : []);
   if (!reuseValues) for (const key of Object.keys(source.valuesByParameter)) {
     const field = evaluation.fields[binding.fieldByParameter?.[key] ?? key];
     if (field === undefined) throw new TypeError(`Histogram client-view field for "${key}" is missing.`);
     const parameter = source.parameters?.find((p) => p.key === key);
-    const projection = projectClientField(field, source.valuesByParameter[key]!, parameter);
-    if (projection.changed) {
-      parameters = [...(parameters ?? [])];
-      const index = parameters.findIndex((p) => p.key === key);
-      const projectedParameter: import('./types.js').HistogramParameterSpec = {
-        key, label: parameter?.label ?? key, source: parameter?.source,
-        ...projection.encoding,
-        // A projection has a text for every row.
-        epochNsValues: projection.encoding.epochNsValues as readonly string[] | undefined,
-      };
-      if (index >= 0) (parameters as import('./types.js').HistogramParameterSpec[])[index] = projectedParameter;
-      else (parameters as import('./types.js').HistogramParameterSpec[]).push(projectedParameter);
-    }
+    const projection = projectClientField(field, source.valuesByParameter[key]!, parameter, first?.projections.get(key));
     if (!projection.changed) {
       valuesByParameter[key] = source.valuesByParameter[key]!;
-    } else if (projection.getCodes) valuesByParameter[key] = projection.getCodes();
-    else if (ArrayBuffer.isView(projection.values)) valuesByParameter[key] = projection.values as unknown as import('./types.js').HistogramNumericArray;
-    else {
-      const raw = projection.values;
-      valuesByParameter[key] = Float64Array.from({ length: source.ids.length }, (_, row) =>
-        raw[row] != null ? Number(raw[row]) : NaN);
+      continue;
     }
+    projections.set(key, projection);
+    const projected: HistogramParameterSpec = {
+      key, label: parameter?.label ?? key, source: parameter?.source,
+      ...projection.encoding,
+      // A projection has a text for every row.
+      epochNsValues: projection.encoding.epochNsValues as readonly string[] | undefined,
+    };
+    parameters = parameter === undefined ? [...parameters ?? [], projected] : parameters!.map((known) => known === parameter ? projected : known);
+    valuesByParameter[key] = projection.getCodes?.() ?? projection.values as HistogramValueColumn;
   }
 
   // A filter makes new fields for formulas, but their numbers stay the same.
-  const before = previous?.source === source && previous.mapping === mapping ? previous.result.columns : null;
+  const before = isSameSource && previous.mapping === mapping ? previous.result.columns : null;
   if (before !== null && Object.keys(valuesByParameter).every((key) => valuesByParameter[key] === before.valuesByParameter[key]) &&
-    JSON.stringify(parameters) === JSON.stringify(before.parameters)) ({ parameters, valuesByParameter } = before);
+    describe(parameters) === describe(before.parameters)) ({ parameters, valuesByParameter } = before);
 
   const sourceStyleMode = binding.view.getState().sourceStyleMode ?? 'preserve';
   const fallback = JSON.stringify(defaultColor);
-  const reuseStyles = previous?.source === source && previous.result.styles === evaluation.styles && previous.result.sourceStyleMode === sourceStyleMode && previous.fallback === fallback;
-  const colors = reuseStyles ? colorsByEvaluation.get(previous.result)! : createColors(evaluation, sourceStyleMode === 'preserve', source, defaultColor);
+  const knownColors = previous?.result.sourceStyleMode === sourceStyleMode && previous.fallback === fallback ? colorsByEvaluation.get(previous.result) : undefined;
+  const colors = isSameSource && knownColors && previous.result.styles === evaluation.styles ? knownColors
+    : createColors(evaluation, sourceStyleMode === 'preserve', source, defaultColor, first && knownColors);
   const columns: HistogramColumns = {
     ...source, activeMask: evaluation.activeMask, parameters, valuesByParameter, colorFormat: colors.format,
     get color() { return colors.getColors(); },
   };
   if (colors.rows !== undefined) registerHistogramColors(columns, colors.rows);
   registerHistogramProjection(columns);
+  // Few rows get no number where a filter hides them, so that a kernel can add some of those before.
+  if (first && [...projections.keys()].every((key) => continues(valuesByParameter[key]!, first.result.columns.valuesByParameter[key]!))) {
+    markAppended(columns, first.result.columns);
+  }
   const result = extendEvaluation(evaluation, { columns, sourceStyleMode });
   colorsByEvaluation.set(result, colors);
-  caches.set(binding, { source, fields: evaluation.fields, mapping, result, fallback });
+  caches.set(binding, { evaluation, fallback, mapping, projections, result, source });
   return result;
 }
 
+/** Without the texts of all rows, which follow from their numbers. */
+const describe = (parameters: HistogramColumns['parameters']): string =>
+  JSON.stringify(parameters?.map((parameter) => ({ ...parameter, epochNsValues: undefined })));
+
 interface ViewColors {
+  /** The classes for the colors of the source, where rules leave them. */
+  readonly base?: EncodedColors;
   /** The same colors without an array of them. */
   readonly rows?: ManyColors | RowColors;
   readonly format: HistogramColumns['colorFormat'];
+  readonly rowCount: number;
   getColors(): HistogramColumns['color'];
+  /** The array, if something has read it. */
+  getWritten?(): Uint32Array | undefined;
 }
 
 const colorsByEvaluation = new WeakMap<HistogramClientViewEvaluation, ViewColors>();
 
+/** `known` has the colors of the first rows. */
 function createColors(
-  evaluation: ClientDataViewEvaluation, preserve: boolean, source: HistogramColumns, defaultColor: readonly number[],
+  evaluation: ClientDataViewEvaluation, preserve: boolean, source: HistogramColumns, defaultColor: readonly number[], known: ViewColors | undefined,
 ): ViewColors {
   const { color: sourceColor, colorFormat } = source;
   const rowCount = source.ids.length;
   const hasStyles = evaluation.styles.color !== undefined || evaluation.styles.opacity !== undefined;
-  if (!hasStyles && preserve) return { format: colorFormat, getColors: () => sourceColor };
+  if (!hasStyles && preserve) return { format: colorFormat, getColors: () => sourceColor, rowCount };
   // Unstyled rows use the theme's default bar color, so styled and unstyled bars match the plain plot.
   const packedDefault = defaultColor.reduce((color, part) => color << 8 | part, 0) >>> 0;
   const isUncolored = preserve && sourceColor === undefined;
-  const none: ViewColors = { format: colorFormat, getColors: () => undefined };
+  const none: ViewColors = { format: colorFormat, getColors: () => undefined, rowCount };
   const uniform = hasStyles ? uniformClientColor(evaluation, preserve, sourceColor, defaultColor) : packedDefault;
   if (uniform !== undefined) {
     return isUncolored && uniform === packedDefault ? none
       : {
-        format: 'rgba32', getColors: createLazyColors(rowCount, (colors) => colors.fill(uniform)),
+        format: 'rgba32', rowCount, ...createLazyColors(rowCount, (colors, from) => { colors.fill(uniform, from); }, known),
         ...(rowCount < KERNEL_ROWS ? {} : { rows: { classes: null, palette: Uint32Array.of(uniform) } }),
       };
   }
+  /** Whether no row before `from` has a color. */
+  const isPlain = isUncolored && (known === undefined || known.format !== 'rgba32');
+  // Kernels start at a multiple of 32.
+  const from = known === undefined ? 0 : known.rowCount - known.rowCount % 32;
   const isPacked = sourceColor instanceof Uint32Array || colorFormat === 'rgba32';
   const painting = rowCount < KERNEL_ROWS ? null : createClientRowPainting(evaluation, preserve, sourceColor, isPacked, defaultColor);
   const painter = painting && createRowPainter(painting);
   if (painting !== null && painter !== null) {
     // Rules that color no row leave an uncolored source uncolored, with identical stacks.
-    if (isUncolored && !hasOtherColor(painting, rowCount, packedDefault)) return none;
+    if (isPlain && !hasOtherColor(painting, rowCount, packedDefault, from)) return none;
+    let base: EncodedColors | undefined;
     const classes = classifyColors(painting, () => {
       const basePainter = createRowPainter({ base: painting.base, isBaseRedFirst: painting.isBaseRedFirst, paints: [] });
-      return basePainter && encodeColors(rowCount, (start, target) => { basePainter.paint(start, start + target.length, target, 0); });
-    });
-    const getColors = createLazyColors(rowCount, (colors) => { painter.paint(0, rowCount, colors); });
-    return { format: 'rgba32', getColors, rows: classes ?? { painting, read: (row) => getColors()[row]! } };
+      base = basePainter ? encodeColors(rowCount, (start, target) => { basePainter.paint(start, start + target.length, target, 0); }, known?.base) ?? undefined : undefined;
+      return base ?? null;
+    }, known?.rows && !isMany(known.rows) ? known.rows : undefined);
+    // With few rows, hidden ones have no color, but another filter can show them.
+    const written = createLazyColors(rowCount, (colors, from) => { painter.paint(from, rowCount, colors); }, known?.rows && known);
+    const rows = classes ?? { painting, read: (row: number) => written.getColors()[row]! };
+    if (known?.rows) followColors(rows, known.rows);
+    return { base, format: 'rgba32', rowCount, rows, ...written };
   }
-  const colors = new Uint32Array(rowCount);
-  const rgba = composeClientRowColors(evaluation, preserve, sourceColor, isPacked, defaultColor)!;
-  for (let row = 0; row < rowCount; row += 1) {
-    const at = row * 4;
-    colors[row] = (rgba[at]! << 24) | (rgba[at + 1]! << 16) | (rgba[at + 2]! << 8) | rgba[at + 3]!;
-  }
-  return isUncolored && colors.every((color) => color === packedDefault) ? none : { format: 'rgba32', getColors: () => colors };
+  const rgba = new Uint32Array(composeClientRowColors(evaluation, preserve, sourceColor, isPacked, defaultColor, undefined, from)!.buffer);
+  const added = rgba.map((color) => (color << 24) | ((color & 0xff00) << 8) | ((color >>> 8) & 0xff00) | (color >>> 24));
+  if (isPlain && added.every((color) => color === packedDefault)) return none;
+  const first = isPlain ? undefined : known?.getColors() as Uint32Array | undefined;
+  const colors = first === undefined ? new Uint32Array(rowCount).fill(packedDefault, 0, from) : extendColumn(first, rowCount, from);
+  colors.set(added, from);
+  return { format: 'rgba32', getColors: () => colors, getWritten: () => colors, rowCount };
 }
 
-function createLazyColors(rowCount: number, write: (colors: Uint32Array) => void): () => Uint32Array {
-  let colors: Uint32Array | undefined;
-  return () => {
-    if (colors === undefined) write(colors = new Uint32Array(rowCount));
-    return colors;
+/** `known` can have the first ones already. */
+function createLazyColors(
+  rowCount: number, write: (colors: Uint32Array, from: number) => void, known: ViewColors | undefined,
+) {
+  let written = known?.getWritten?.();
+  return {
+    getColors(): Uint32Array {
+      if (written?.length !== rowCount) {
+        const from = written === undefined ? 0 : written.length - written.length % 32;
+        written = written === undefined ? new Uint32Array(rowCount) : extendColumn(written, rowCount, from);
+        write(written, from);
+      }
+      return written;
+    },
+    getWritten: () => written,
   };
 }
