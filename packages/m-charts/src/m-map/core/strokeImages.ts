@@ -61,7 +61,8 @@ export class StrokeImages {
         part?.kind === 'stroke' && part.points === first.points && part.haloColor === first.haloColor;
       while (isSame(frame.parts[to])) to += 1;
       const own = frame.parts.slice(from, to).filter(isSame);
-      const group: Group = { keys: own.map((part) => getPartKey(frame, part, [part.points.version])), parts: own };
+      // More parts in front of these strokes change nothing about them.
+      const group: Group = { keys: own.map((part) => getPartKey({ ...frame, parts: own }, part, [part.points.version])), parts: own };
       let known = this.images.find((image) => isSameGroup(image.group, group));
       if (known === undefined && isComplete) known = { group, image: this.drawNow(frame, group) };
       if (known === undefined) {

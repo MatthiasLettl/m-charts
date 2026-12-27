@@ -23,9 +23,10 @@ const WINDOW_GAP = 8;
 const DIRECT_MS = 10;
 /** The same when the view moves on before they are ready. */
 const NEXT_MS = 4;
-/** Time to read the rows next to a view, at rest and while it moves. */
+/** Time to read the rows next to a view, at rest, while it moves, and for a table that no frame shows yet. */
 const WINDOW_MS = 10;
 const PREVIEW_WINDOW_MS = 5;
+const HIDDEN_WINDOW_MS = 2;
 /** What a row takes there, as far as it is known. */
 let windowRowMs = 1e-5;
 /** The first scale of a view up to the horizon, which finer ones follow near the camera. */
@@ -35,7 +36,7 @@ const CULL_ROWS = 8192;
 /** The same for the coarsest level of a view up to the horizon, which finer ones follow. */
 const HORIZON_ROWS = 1024;
 /** The same to put the rows together that stay. */
-const MERGED_ROWS = 131_072;
+const MERGED_ROWS = 32_768;
 const MAX_CULLED_ROWS = 12_000_000;
 /** A level with more rows has a sample, since a frame has no time to look at all of them. */
 const MIN_SAMPLED_ROWS = 300_000;
@@ -530,25 +531,37 @@ export interface ChosenLevel {
  * takes their place until they are ready.
  */
 export class PathLevels {
+  /** Until then all of its work happens between the frames. */
+  isShown = true;
+  private lastRows: Int32Array | null = null;
   /** What the last view waits for. */
   private needed: readonly LevelJob[] = [];
   private readonly culled: CullJob[] = [];
   private draft: PathLevel | null = null;
   private readonly scales = new Map<number, LevelJob>();
   private sizes: readonly number[] | null = null;
+  private sizeSteps: ReturnType<typeof estimateSizes> | null = null;
   /** The last view at rest, for the one that a zoom needs next. */
   private lastView: PathView | null = null;
 
-  /** A growing table shows its rows at once, since a sample of them would flicker. */
-  constructor(readonly table: PathTable, readonly mask: RowMask | undefined, readonly connectsGaps: boolean, private readonly isGrowing = false) {}
+  constructor(readonly table: PathTable, readonly mask: RowMask | undefined, readonly connectsGaps: boolean) {}
 
   get isSettled(): boolean {
-    return this.table.isReady && this.needed.every(({ level }) => level !== null);
+    return this.table.isReady && !this.isEstimating && this.needed.every(({ level }) => level !== null);
+  }
+
+  /** Whether the sizes of the levels are still to be found out before a frame needs them. */
+  private get isEstimating(): boolean {
+    return !this.isShown && this.sizes === null && this.table.rowCount >= MIN_PREPARED_ROWS;
   }
 
   /** Does a small part of the work that the last view waits for. True when nothing is left. */
   advance(): boolean {
     if (!this.table.advance()) return false;
+    if (this.isEstimating) {
+      this.estimate();
+      return false;
+    }
     this.needed.find(({ level }) => level === null)?.advance();
     return this.isSettled;
   }
@@ -579,23 +592,48 @@ export class PathLevels {
     return job.level !== null;
   }
 
-  private get isDirect(): boolean {
-    return this.isGrowing || this.table.rowCount <= DIRECT_ROWS;
-  }
-
   /** Whether a stroke can go past rows that a filter hides. Then the area of its rows says little about it. */
   get hasBridges(): boolean {
     return this.connectsGaps && (this.mask !== undefined || this.table.places.valid !== null);
   }
 
+  /** By path the row that the way to its next row will come from, or -1. */
+  get leads(): Int32Array {
+    if (this.lastRows !== null) return this.lastRows;
+    const { connectsGaps, mask, table } = this;
+    table.finish();
+    const { columns: { seriesCount }, rows, starts } = table;
+    const leads = new Int32Array(seriesCount).fill(-1);
+    if (rows.leads !== null) leads.set(rows.leads);
+    for (let path = 0; path < seriesCount; path += 1) {
+      // Without gaps the last row counts even if nobody sees it, since it ends the stroke.
+      for (let place = starts[path + 1]! - 1; place >= starts[path]!; place -= 1) {
+        if (connectsGaps && !table.isActive(place, mask)) continue;
+        leads[path] = table.getRow(place);
+        break;
+      }
+    }
+    return this.lastRows = leads;
+  }
+
   /** Rows for a view, and whether they are the ones it needs. */
   choose(view: PathView): ChosenLevel {
+    this.start();
+    return this.find(view) ?? this.getOther(view);
+  }
+
+  /** Does the work on a small table at once. */
+  start(): void {
+    if (this.table.rowCount <= DIRECT_ROWS) this.table.finish();
+  }
+
+  /** The rows that a view needs. Null until they are ready. */
+  find(view: PathView): ChosenLevel | null {
     const { table } = this;
     const { isPreview, maxPoints, only, shift } = view;
     // A selection waits for its own strokes after the ones of the view.
     this.needed = only === undefined ? [] : this.needed.filter((job) => !(job instanceof CullJob) || job.view.only === undefined);
-    if (this.isDirect) table.finish();
-    if (!table.isReady) return { isReady: false, level: this.getDraft(), view };
+    if (!table.isReady) return null;
     if (table.rowCount < MIN_PREPARED_ROWS) return { isReady: true, level: this.get(shift), view };
     if (!isPreview && only === undefined) this.lastView = view;
     const known = this.findCulled(view);
@@ -603,31 +641,31 @@ export class PathLevels {
     const size = this.getSizes()[shift >>> 1]!;
     if (view.detail !== null && size > maxPoints) {
       const levels = this.getHorizon(view);
-      return levels === null ? this.getOther(view) : this.chooseCulled(view, this.getCulled(view, levels));
+      return levels === null ? null : this.chooseCulled(view, this.getCulled(view, levels));
     }
-    let level = this.find(shift) ?? this.getWindow(view, isPreview ? PREVIEW_WINDOW_MS : WINDOW_MS);
+    let level = this.findScale(shift) ?? this.getWindow(view, this.isShown ? isPreview ? PREVIEW_WINDOW_MS : WINDOW_MS : HIDDEN_WINDOW_MS);
     if (level === null && size <= WINDOW_ROWS) {
-      if (!this.run(this.getScale(shift), view)) return this.getOther(view);
-      level = this.find(shift);
+      if (!this.run(this.getScale(shift), view)) return null;
+      level = this.findScale(shift);
     }
     if (level !== null && findRuns(level.blocks, view).rowCount <= maxPoints) return { isReady: true, level, view };
     return this.chooseCulled(view, this.getCulled(view, level));
   }
 
-  private chooseCulled(view: PathView, job: CullJob): ChosenLevel {
-    return this.run(job, view) ? { isReady: true, level: job.level!, view: job.view } : this.getOther(view);
+  private chooseCulled(view: PathView, job: CullJob): ChosenLevel | null {
+    return this.run(job, view) ? { isReady: true, level: job.level!, view: job.view } : null;
   }
 
   /** Does some work at once. What is left follows in steps when the view is at rest, or in the next frames. */
   private run(job: LevelJob, { isPreview }: PathView): boolean {
-    if (this.isGrowing) job.finish();
-    else if (job.rowCount <= DIRECT_ROWS) job.run(isPreview || job.isStarted ? NEXT_MS : DIRECT_MS);
-    if (job.level === null && !isPreview) this.needed = [...this.needed, job];
+    if (this.isShown && job.rowCount <= DIRECT_ROWS) job.run(isPreview || job.isStarted ? NEXT_MS : DIRECT_MS);
+    if (job.level === null && !(isPreview && this.isShown)) this.needed = [...this.needed, job];
     return job.level !== null;
   }
 
   /** Rather strokes with corners of up to 2 pixels than a frame that waits. */
   private getOther(view: PathView): ChosenLevel {
+    if (!this.table.isReady) return { isReady: false, level: this.getDraft(), view };
     const known = this.culled.filter((job) => job.level !== null && job.view.only === undefined && coversView(job.view, { ...view, isPreview: true }))
       .sort((left, right) => Math.abs(left.view.shift - view.shift) - Math.abs(right.view.shift - view.shift));
     if (known.length > 0) return { isReady: false, level: known[0]!.level!, view: known[0]!.view };
@@ -648,7 +686,7 @@ export class PathLevels {
     }
     // The coarser ones come from the finest one.
     const isReady = [...shifts].reverse().every((shift) => this.run(this.getScale(shift), view));
-    return isReady ? shifts.map((shift) => this.find(shift)!) : null;
+    return isReady ? shifts.map((shift) => this.findScale(shift)!) : null;
   }
 
   /** The strokes of a view that others do not hide. */
@@ -684,7 +722,7 @@ export class PathLevels {
   }
 
   /** The whole table at one scale when it is ready. */
-  find(shift: number): PathLevel | null {
+  findScale(shift: number): PathLevel | null {
     return this.scales.get(this.getOwnShift(shift))?.level ?? null;
   }
 
@@ -705,7 +743,13 @@ export class PathLevels {
 
   /** Rows of the levels with a shift of 0, 2, 4 and so on. */
   getSizes(): readonly number[] {
-    return this.sizes ??= estimateSizes(this);
+    while (this.sizes === null) this.estimate();
+    return this.sizes;
+  }
+
+  private estimate(): void {
+    const { done, value } = (this.sizeSteps ??= estimateSizes(this)).next();
+    if (done === true) this.sizes = value;
   }
 
   private derive(shift: number): LevelJob | null {
@@ -859,16 +903,18 @@ function groupRows(rows: Uint32Array, series: ArrayLike<number>, seriesCount: nu
 }
 
 const SAMPLE_CHUNKS = 1024;
+const STEP_CHUNKS = 64;
 const CHUNK_ROWS = 200;
 const SAMPLE_SHIFTS = 16;
 
 /** Tells roughly how many rows the levels with a shift of 0, 2, 4 and so on have. It looks at short pieces of the paths, spread over all of them. */
-function estimateSizes({ connectsGaps, mask, table }: PathLevels): readonly number[] {
+function* estimateSizes({ connectsGaps, mask, table }: PathLevels): Generator<undefined, readonly number[]> {
   const { places: { x, y }, rowCount } = table;
   const chunks = Math.min(SAMPLE_CHUNKS, Math.ceil(rowCount / CHUNK_ROWS));
   const counts = new Array<number>(SAMPLE_SHIFTS).fill(0);
   let seen = 0;
   for (let chunk = 0; chunk < chunks; chunk += 1) {
+    if (chunk % STEP_CHUNKS === STEP_CHUNKS - 1) yield;
     const start = Math.floor(chunk * rowCount / chunks);
     const end = Math.min(rowCount, start + CHUNK_ROWS);
     let hasLast = false;

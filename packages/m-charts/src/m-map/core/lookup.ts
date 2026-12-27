@@ -295,21 +295,23 @@ function findStroke(
     return { count, hit: best };
   }
   // The rows that are drawn at this scale.
-  const { blocks, count: rowCount, rows, x: placesX, y: placesY } = scene.getDrawnLevel(state);
+  const levels = scene.getDrawnLevels(state);
   // A sample is not worth a look.
-  if (!path.table.isReady) return { count, hit: best };
-  const found = findBlocks(blocks, area, camera.originX, camera.originY);
-  for (let at = 0; at < found.length; at += 2) {
-    const end = Math.min(rowCount, found[at + 1]! * BLOCK_ROWS);
-    for (let index = found[at]! * BLOCK_ROWS; index < end; index += 1) {
-      const row = rows[index]! & ~STROKE_START;
-      const hasNext = index + 1 < rowCount && rows[index + 1]! < STROKE_START;
-      if (!hasNext && rows[index]! < STROKE_START) continue;
-      const next = hasNext ? index + 1 : index;
-      const [x0, y0, x1, y1] = [placesX[index]!, placesY[index]!, placesX[next]!, placesY[next]!];
-      visit(row, x0, y0, x1, y1, (projection, onPiece) => projection.visitWay(
-        x0, y0, toAltitude(altitude, row), x1, y1, toAltitude(altitude, rows[next]! & ~STROKE_START), onPiece,
-      ));
+  if (!path.parts[0]!.table.isReady) return { count, hit: best };
+  for (const { blocks, count: rowCount, rows, x: placesX, y: placesY } of levels) {
+    const found = findBlocks(blocks, area, camera.originX, camera.originY);
+    for (let at = 0; at < found.length; at += 2) {
+      const end = Math.min(rowCount, found[at + 1]! * BLOCK_ROWS);
+      for (let index = found[at]! * BLOCK_ROWS; index < end; index += 1) {
+        const row = rows[index]! & ~STROKE_START;
+        const hasNext = index + 1 < rowCount && rows[index + 1]! < STROKE_START;
+        if (!hasNext && rows[index]! < STROKE_START) continue;
+        const next = hasNext ? index + 1 : index;
+        const [x0, y0, x1, y1] = [placesX[index]!, placesY[index]!, placesX[next]!, placesY[next]!];
+        visit(row, x0, y0, x1, y1, (projection, onPiece) => projection.visitWay(
+          x0, y0, toAltitude(altitude, row), x1, y1, toAltitude(altitude, rows[next]! & ~STROKE_START), onPiece,
+        ));
+      }
     }
   }
   return { count, hit: best };

@@ -36,6 +36,8 @@ export class RowLooks {
   readonly hasDashes: boolean;
   /** All rows look the same. */
   readonly isUniform: boolean;
+  /** The same object as long as only new rows follow. */
+  readonly origin: object;
   /** Radius of the largest point or half the width of the widest stroke in CSS pixels. */
   readonly maxRadius: number;
   /** About how long the color and the style of a row take. */
@@ -70,13 +72,18 @@ export class RowLooks {
     /** The looks of the rows before `start`, which stay as they are. */
     previous: { readonly looks: RowLooks | undefined; readonly start: number } = { looks: undefined, start: 0 },
   ) {
-    const looks = Array.from({ length: seriesCount }, (_, series) =>
-      getLayerLook(spec, layerIndex, columns.series === undefined ? undefined : series, palette));
-    this.colors = Uint32Array.from(looks, ({ color, opacity }) => packMapColor(color, opacity));
-    this.opacities = Float32Array.from(looks, ({ opacity }) => opacity);
+    const known = previous.looks;
+    this.origin = known?.origin ?? this;
+    if (known?.colors.length === seriesCount) ({ colors: this.colors, dashes: this.dashes, opacities: this.opacities, widths: this.widths } = known);
+    else {
+      const looks = Array.from({ length: seriesCount }, (_, series) =>
+        getLayerLook(spec, layerIndex, columns.series === undefined ? undefined : series, palette));
+      this.colors = Uint32Array.from(looks, ({ color, opacity }) => packMapColor(color, opacity));
+      this.opacities = Float32Array.from(looks, ({ opacity }) => opacity);
+      this.widths = Float32Array.from(looks, ({ width }) => width);
+      this.dashes = Uint8Array.from(looks, ({ dash }) => dash);
+    }
     this.opacity = this.colors.reduce((least, color) => Math.min(least, (color >>> 24) / 255), 1);
-    this.widths = Float32Array.from(looks, ({ width }) => width);
-    this.dashes = Uint8Array.from(looks, ({ dash }) => dash);
     this.hasDashes = this.dashes.some((dash) => dash !== 0);
     this.series = seriesCount > 1 ? columns.series : undefined;
     const isPoint = layer.type === 'point';

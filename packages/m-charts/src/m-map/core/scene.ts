@@ -13,8 +13,8 @@ import { NO_WAY } from './hiddenStrokes.js';
 import { LookCache } from './lookCache.js';
 import { getWorldCopies, toAltitude, WORLD_UNITS, type MapPositions } from './mercator.js';
 import { PathDetail } from './pathDetail.js';
-import { PathLevels, STROKE_START, type ChosenLevel, type PathLevel } from './pathLevels.js';
-import { PathTable } from './pathTable.js';
+import { STROKE_START, type ChosenLevel, type PathLevel, type PathLevels } from './pathLevels.js';
+import { PathParts } from './pathParts.js';
 import type { PointSource } from './pointCulling.js';
 import { PointOrder, type DrawnRows, type DrawOptions } from './pointOrder.js';
 import type { RowFlags } from './rowFlags.js';
@@ -180,6 +180,14 @@ interface StrokeImage {
   readonly weight: number;
 }
 
+/** Strokes of a layer or of a part of its paths. */
+interface StrokeState {
+  image: StrokeImage | null;
+  readonly points: StrokePoints;
+  prepareMs: number;
+  preparedAt: number;
+}
+
 /** Which ways of a path to draw. */
 interface WayOptions {
   /** Paths of a pixel, one behind the other. */
@@ -214,7 +222,7 @@ export interface LayerData {
   /** Lowest and highest altitude in meters. */
   readonly altitudeRange: readonly [number, number];
   /** Only for paths. */
-  readonly path: PathLevels | undefined;
+  readonly path: PathParts | undefined;
   readonly endAltitude: ArrayLike<number> | undefined;
 }
 
@@ -224,13 +232,12 @@ type LooksByPositions = WeakMap<MapRowValues, { readonly cache: LookCache; reado
 
 interface LayerState extends LayerData {
   altitudes: ValuesByPositions;
-  image: StrokeImage | null;
   lookBuffer: MapBuffer | null;
   lookCaches: LooksByPositions;
   lookValues: ValuesByPositions;
-  readonly points: StrokePoints;
-  prepareMs: number;
-  preparedAt: number;
+  /** By part for paths. The rows of a stream change nothing about the ones before them. */
+  readonly selected: Map<PathLevels | undefined, Selected>;
+  readonly strokes: Map<PathLevels | undefined, StrokeState>;
 }
 
 interface CachedOrder {
@@ -244,6 +251,15 @@ interface Highlight {
   parts: MapPart[];
   /** The area that the parts contain, when they do not contain every row. */
   window: { readonly area: UnitArea | null; readonly originX: number; readonly originY: number } | null;
+}
+
+/** The selected rows of a layer or of a part of its paths. */
+interface Selected extends Highlight {
+  /** The strokes of the layer that these ones are some of. */
+  readonly level: PathLevel | null;
+  readonly mask: RowMask;
+  /** See `getScaleKey`. Empty when it is only a sample. */
+  readonly scale: string;
 }
 
 /** Prepares what the renderers draw, and keeps it as long as nothing changes. */
@@ -275,9 +291,6 @@ export class MapScene {
   private selectedMask: RowMask | null = null;
   /** The one before a stream added rows. */
   private lastSelectedMask: RowMask | null = null;
-  private selection: Highlight | null = null;
-  private selectionLevels: readonly (PathLevel | null)[] = [];
-  private selectionScale = '';
   private seriesCount = 0;
   private state: MapCameraState;
   private readonly trace = new StrokeTrace();
@@ -311,15 +324,9 @@ export class MapScene {
     } else if (next.spec !== previous.spec || next.theme?.layerColors !== previous.theme?.layerColors) {
       this.resetLayers();
     }
-    if (next.selectedRows !== previous.selectedRows) {
-      this.selection = null;
-      this.selectedMask = this.lastSelectedMask = null;
-    }
-    if (next.hoverSourceIndex !== previous.hoverSourceIndex) this.hover = null;
-    if (next.theme !== previous.theme) {
-      this.hover = null;
-      this.selection = null;
-    }
+    if (next.selectedRows !== previous.selectedRows) this.selectedMask = this.lastSelectedMask = null;
+    if (next.selectedRows !== previous.selectedRows || next.theme !== previous.theme) for (const { selected } of this.layers ?? []) selected.clear();
+    if (next.hoverSourceIndex !== previous.hoverSourceIndex || next.theme !== previous.theme) this.hover = null;
   }
 
   setCamera(state: MapCameraState): void {
@@ -338,13 +345,13 @@ export class MapScene {
   append(columns: MapColumns): void {
     const previous = this.options.columns;
     const start = previous.x.length;
+    const layers = this.getLayers();
     this.options = { ...this.options, columns };
     for (const [key, { order }] of this.orders) {
       const { x, y } = getPositionColumns(columns, key);
       order.append({ x, y }, columns.activeMask);
       this.orders.set(key, { order, x, y });
     }
-    const layers = this.layers ?? [];
     const selectedMask = continues(columns.activeMask ?? null, previous.activeMask ?? null) ? this.selectedMask ?? this.lastSelectedMask : null;
     this.resetLayers();
     this.lastSelectedMask = selectedMask;
@@ -357,7 +364,6 @@ export class MapScene {
       state.altitudes = old.altitudes;
       state.lookCaches = old.lookCaches;
       state.lookValues = old.lookValues;
-      state.prepareMs = old.prepareMs;
     });
     if (start > columns.x.length) throw new RangeError('A stream can only add rows.');
   }
@@ -514,20 +520,17 @@ export class MapScene {
     this.hover = null;
     this.lastLayers = this.layers ?? this.lastLayers;
     this.layers = null;
-    this.selection = null;
     this.selectedMask = this.lastSelectedMask = null;
   }
 
   /** The rows of a path, which stay the same as long as only their looks change. */
-  private getPath(layer: ResolvedMapLayer, points: PointOrder, altitude: ArrayLike<number> | undefined, others: readonly LayerState[], isStream: boolean): PathLevels {
+  private getPath(layer: ResolvedMapLayer, points: PointOrder, altitude: ArrayLike<number> | undefined, others: readonly LayerState[]): PathParts {
     const { columns: { activeMask, series } } = this.options;
     const connectsGaps = layer.type === 'line' && layer.connectGaps === true;
-    const paths = [...others, ...this.lastLayers].flatMap(({ path }) => path ?? []);
-    const table = paths.map((path) => path.table).find(({ columns, rowCount }) =>
-      columns.points === points && columns.altitude === altitude && columns.series === series && rowCount === points.rowCount) ??
-      new PathTable({ altitude, points, series, seriesCount: this.seriesCount });
-    return paths.find((path) => path.table === table && path.mask === activeMask && path.connectsGaps === connectsGaps) ??
-      new PathLevels(table, activeMask, connectsGaps, isStream);
+    const columns = { altitude, points, series, seriesCount: this.seriesCount };
+    const paths = others.flatMap(({ path }) => (path?.matches(columns) === true ? path : []));
+    return paths.find((path) => path.mask === activeMask && path.connectsGaps === connectsGaps) ??
+      new PathParts(columns, activeMask, connectsGaps, paths[0]);
   }
 
   /** `previous` are the layers before the rows from `start` were added. */
@@ -547,15 +550,15 @@ export class MapScene {
       const order = ends === undefined ? starts : this.getEndOrder(starts, ends);
       const altitude = layer.altitudeKey === undefined ? undefined : columns.y[layer.altitudeKey];
       const endAltitude = layer.type === 'segment' && layer.endAltitudeKey !== undefined ? columns.y[layer.endAltitudeKey] : altitude;
-      const path = layer.type === 'line' ? this.getPath(layer, order, altitude, layers, previous.length > 0) : undefined;
-      const last = path && this.lastLayers.find((state) => state.path === path && state.layer.id === layer.id);
+      old?.path?.append({ altitude, points: order, series: columns.series, seriesCount: this.seriesCount }, columns.activeMask);
+      const path = layer.type === 'line' ? this.getPath(layer, order, altitude, [...layers, ...old === undefined ? this.lastLayers : [old]]) : undefined;
+      const last = path === undefined ? undefined : old ?? this.lastLayers.find((state) => state.path === path && state.layer.id === layer.id);
       layers.push({
         altitude,
         altitudeRange: this.getAltitudeRange([altitude, endAltitude === altitude ? undefined : endAltitude], old?.altitudeRange, old && start),
         altitudes: new WeakMap(),
         endAltitude,
         ends,
-        image: last?.image ?? null,
         layer,
         lookBuffer: null,
         lookCaches: new WeakMap(),
@@ -563,9 +566,8 @@ export class MapScene {
         looks: new RowLooks(layer, spec, index, columns, this.seriesCount, palette, old && { looks: old.looks, start }),
         order,
         path,
-        points: last?.points ?? new StrokePoints(),
-        prepareMs: last?.prepareMs ?? 0,
-        preparedAt: last?.preparedAt ?? 0,
+        selected: old?.selected ?? new Map(),
+        strokes: last?.strokes ?? new Map(),
       });
     });
     const orders = new Map([...this.orders.values()].map(({ order }) => [order, [] as MapPositions[]]));
@@ -732,12 +734,37 @@ export class MapScene {
   }
 
   private createStrokeParts(state: LayerState, isPreview: boolean): MapPart[] {
-    const image = this.getStrokeImage(state, isPreview);
-    if (image.count === 0) return [];
-    const part = this.createStrokePart(state, image.buffer, image.count, image.weight, image.maxWay);
-    const { all } = image;
-    // The colors have it already.
-    return [{ ...part, all: all && ((getMaxPoints) => all(state, getMaxPoints)), ...(state.points.weights !== null && { opacity: 1 }) }];
+    return this.getStrokeImages(state, isPreview).flatMap(({ image, points: { weights } }) => {
+      if (image === null || image.count === 0) return [];
+      const part = this.createStrokePart(state, image.buffer, image.count, image.weight, image.maxWay);
+      const { all } = image;
+      // The colors have it already.
+      return [{ ...part, all: all && ((getMaxPoints) => all(state, getMaxPoints)), ...(weights !== null && { opacity: 1 }) }];
+    });
+  }
+
+  /** The strokes of a layer from back to front, which are in parts while a stream adds rows to paths. */
+  private getStrokeImages(state: LayerState, isPreview: boolean): readonly StrokeState[] {
+    const { path, selected, strokes } = state;
+    const visible = this.getArea(this.getMargin(state));
+    const room = this.getStrokeRoom(state, visible);
+    if (path === undefined) return [this.updateStrokes(state, undefined, null, visible, room, isPreview)];
+    const view = this.getPathView(state, visible, isPreview);
+    const before = path.parts.at(-1);
+    path.update(view);
+    if (!path.hasAllRows) this.isCoarse = true;
+    const { parts } = path;
+    const last = parts.at(-1);
+    // Its memory is still of use for the same rows and a few more.
+    const spare = strokes.get(before);
+    if (spare !== undefined && !parts.includes(before!) && !strokes.has(last)) strokes.set(last, { ...spare, image: spare.image && { ...spare.image, count: 0, key: '' } });
+    for (const known of [selected, strokes]) for (const part of known.keys()) if (!parts.includes(part!)) known.delete(part);
+    const rows = parts.reduce((sum, { table }) => sum + table.rowCount, 0);
+    return parts.map((part) => {
+      const share = part.table.rowCount / rows;
+      const own = { front: Math.max(room.front * share, Math.min(room.front, MIN_STROKE_POINTS)), most: Math.max(room.most * share, Math.min(room.most, MIN_STROKE_POINTS)) };
+      return this.updateStrokes(state, part, view, visible, own, isPreview);
+    });
   }
 
   private createStrokePart({ layer, looks, path }: LayerState, points: MapBuffer, count: number, weight: number, maxWay: number): MapStrokePart {
@@ -776,18 +803,20 @@ export class MapScene {
     return { front: Math.min(MAX_FRONT_POINTS * share, getMost(FRONT_MS)), most: Math.min(MAX_STROKE_POINTS * share, getMost(STROKE_MS)) };
   }
 
-  private getStrokeImage(state: LayerState, isPreview: boolean): StrokeImage {
+  /** Strokes for a view, which often still has the ones of the last one. */
+  private updateStrokes(
+    state: LayerState, path: PathLevels | undefined, view: PathView | null, visible: UnitArea | null, room: StrokeRoom, isPreview: boolean,
+  ): StrokeState {
     const { camera } = this;
-    const { looks, path, points } = state;
+    const { looks } = state;
     const { opacityScale: opacity = 1 } = this.options;
     const startedAt = performance.now();
+    let strokes = state.strokes.get(path);
+    if (strokes === undefined) state.strokes.set(path, strokes = { image: null, points: new StrokePoints(), prepareMs: 0, preparedAt: 0 });
+    const { image: last, points } = strokes;
     const isGlobe = camera.globeness > 0;
-    const visible = this.getArea(this.getMargin(state));
-    const room = this.getStrokeRoom(state, visible);
-    const view = path === undefined ? null : this.getPathView(state, visible, isPreview);
     const key = `${this.getShift()} ${isGlobe} ${looks.hasDashes} ${view?.layers}`;
-    const last = state.image;
-    const isPainted = last?.looks === looks && (points.weights === null || last.opacity === opacity);
+    const isPainted = last?.looks.origin === looks.origin && (points.weights === null || last.opacity === opacity);
     if (last !== null && last.key === key && (isPreview || !last.isReduced) &&
         (last.view === null || last.level!.cover === null ? containsArea(last.area, last, visible, camera) : coversView(last.view, view!))) {
       if (isPainted || points.count <= room.most * 2) {
@@ -798,29 +827,30 @@ export class MapScene {
           last.looks = looks;
           last.opacity = opacity;
         }
-        return last;
+        return strokes;
       }
     }
-    if (last !== null && last.looks === looks && isPreview && state.prepareMs > FREE_PREPARE_MS &&
-        startedAt - state.preparedAt < state.prepareMs / PREVIEW_SHARE) {
+    if (last !== null && last.looks.origin === looks.origin && last.count > 0 && isPreview && strokes.prepareMs > FREE_PREPARE_MS &&
+        startedAt - strokes.preparedAt < strokes.prepareMs / PREVIEW_SHARE) {
       this.isCoarse = true;
-      return last;
+      return strokes;
     }
     // Room to move around before the next image.
     const area = visible === null ? null : growArea(visible, 0.5);
     const pieceUnits = isGlobe ? getPieceUnits(camera.radiusPx) : Infinity;
     const chosen = path?.choose(view!);
     // Still the same sample.
-    if (chosen?.isReady === false && last !== null && last.level === chosen.level && last.key === key && last.looks === looks &&
+    if (chosen?.isReady === false && last !== null && last.level === chosen.level && last.key === key && last.looks.origin === looks.origin &&
         containsArea(last.area, last, visible, camera)) {
       this.isCoarse = true;
-      return last;
+      return strokes;
     }
     const getAll = (level: ChosenLevel): StrokeImage['all'] => (own, getMaxPoints) => this.createWays(own, level, pieceUnits, getMaxPoints);
     // Until the image has all strokes, a sample of them is as good as another one.
     if (chosen?.isReady === true && !isPreview && isPainted && last?.isReduced === true && last.key === key && last.count >= MIN_STROKE_POINTS &&
         chosen.level.count > room.most && containsArea(last.area, last, visible, camera)) {
-      return state.image = { ...last, all: getAll(chosen), isReduced: false, level: chosen.level, view: chosen.view };
+      strokes.image = { ...last, all: getAll(chosen), isReduced: false, level: chosen.level, view: chosen.view };
+      return strokes;
     }
     const addsAt = performance.now();
     let all: StrokeImage['all'] = null;
@@ -844,14 +874,14 @@ export class MapScene {
     buffer.length = points.count * STROKE_WORDS;
     touchMapBuffer(buffer);
     const { originX, originY } = chosen?.view.camera ?? camera;
-    state.image = {
+    strokes.image = {
       all, area: chosen === undefined ? area : chosen.view.area, buffer, count: points.count, isReduced, key, level: chosen?.level ?? null, looks,
       maxWay: points.maxWay, opacity, originX, originY, view: chosen?.view ?? null, weight,
     };
-    state.preparedAt = performance.now();
+    strokes.preparedAt = performance.now();
     // A view at rest has more points than the ones on the way.
-    if (isPreview) state.prepareMs = state.preparedAt - startedAt;
-    return state.image;
+    if (isPreview) strokes.prepareMs = strokes.preparedAt - startedAt;
+    return strokes;
   }
 
   private getPathView({ altitudeRange: [low, high], looks }: LayerState, visible: UnitArea | null, isPreview: boolean, only?: RowMask): PathView {
@@ -1000,13 +1030,23 @@ export class MapScene {
     }
   }
 
-  /** @internal The rows of a path that the last frame shows. */
-  getDrawnLevel(state: LayerData): PathLevel {
-    return this.getStrokeImage(state as LayerState, false).level!;
+  /** @internal The rows of a path that the last frame shows, by part. */
+  getDrawnLevels(state: LayerData): readonly PathLevel[] {
+    return this.getStrokeImages(state as LayerState, false).map(({ image }) => image!.level!);
   }
 
   areOrdersSettled(): boolean {
     return this.getLayers().every(({ order, path }) => (path ?? order).isSettled);
+  }
+
+  /** Whether `prepareOrders` has nothing to do before the next frame. */
+  areOrdersIdle(): boolean {
+    return this.getLayers().every(({ order, path }) => path?.isIdle ?? order.isSettled);
+  }
+
+  /** Puts the paths together that a stream added in parts, so that the map is the same as one with all rows from the start. False when they are. */
+  joinPaths(): boolean {
+    return this.getLayers().map(({ path }) => path?.join() === true).includes(true);
   }
 
   /** Goes on with the order of large tables for a few milliseconds. True when nothing is left to do. */
@@ -1025,15 +1065,15 @@ export class MapScene {
     const finishPaths = (choose: () => void) => {
       for (choose(); !this.areOrdersSettled(); choose()) for (const { path } of layers) path?.finish();
     };
-    finishPaths(() => { for (const state of layers) if (state.path !== undefined) this.getStrokeImage(state, false); });
+    finishPaths(() => { for (const state of layers) if (state.path !== undefined) this.getStrokeImages(state, false); });
     // Many selected rows of a path have strokes of their own.
-    if (getRowsCount(this.options.selectedRows) > 0) finishPaths(() => { this.getSelection(false); });
+    if (getRowsCount(this.options.selectedRows) > 0) finishPaths(() => { for (const state of layers) this.getSelected(state, false); });
   }
 
   /** Prepares the next scale of large paths before a zoom needs it, for a few milliseconds. False when there is nothing left to do. */
   prepareLevel(budgetMs: number): boolean {
     const endsAt = performance.now() + budgetMs;
-    for (const { path } of this.getLayers()) while (path?.prepare() === false) if (performance.now() >= endsAt) return true;
+    for (const { path } of this.getLayers()) for (const part of path?.parts ?? []) while (!part.prepare()) if (performance.now() >= endsAt) return true;
     return false;
   }
 
@@ -1072,7 +1112,7 @@ export class MapScene {
 
   /** Steps from the start of a path to every row, for patterns that continue from row to row. Null when there are none. */
   private getDistances({ looks, path }: LayerState): Uint32Array | null {
-    return looks.hasDashes && path !== undefined ? path.table.distances : null;
+    return looks.hasDashes && path !== undefined ? path.distances : null;
   }
 
   /** As many of the visible strokes without a path as `maxPoints` has room for, which are an even sample of them. */
@@ -1159,71 +1199,67 @@ export class MapScene {
   private getSelectionParts(isPreview: boolean): readonly MapPart[] {
     const count = getRowsCount(this.options.selectedRows);
     if (count === 0) return [];
-    const parts = this.addCopies(this.getSelection(isPreview).parts);
-    if (count <= this.maxHighlights) return parts;
-    const mask = this.getSelectedMask();
+    const isLarge = count > this.maxHighlights;
     return this.getLayers().flatMap((state) => {
-      if (state.layer.type !== 'point' || !state.order.isReady) return parts.filter(({ layerId }) => layerId === state.layer.id);
-      const marks = this.createPointParts(state, isPreview, mask);
+      if (!isLarge || state.layer.type !== 'point' || !state.order.isReady) return this.addCopies(this.getSelected(state, isPreview));
+      // Every frame reads them from the rows of the layer.
+      const marks = this.createPointParts(state, isPreview, this.getSelectedMask());
       return [...marks.map((part) => ({ ...part, haloColor: this.theme.selectedOverlayColor, haloPx: SELECTION_HALO_CSS_PX, opacity: 1 })), ...marks];
     });
   }
 
-  private getSelection(isPreview: boolean): Highlight {
-    const { camera } = this;
-    const last = this.selection;
+  /** The outlines of the selected rows of a layer. */
+  private getSelected(state: LayerState, isPreview: boolean): readonly MapPart[] {
+    const { path, selected, strokes } = state;
     const isLarge = getRowsCount(this.options.selectedRows) > this.maxHighlights;
-    const scaleKey = this.getScaleKey(isLarge);
-    // Paths have the same strokes as in the layer.
-    const levels = isLarge ? this.getLayers().map(({ image }) => image?.level ?? null) : [];
-    if (last !== null && levels.every((level, index) => level === (this.selectionLevels[index] ?? null)) && this.selectionScale === scaleKey &&
-        (last.window === null || containsArea(last.window.area, last.window, this.getArea(0), camera))) return last;
-    if (last !== null && isPreview) {
-      this.isCoarse = true;
-      return last;
-    }
-    this.selectionScale = scaleKey;
-    this.selectionLevels = levels;
-    const mask = this.getSelectedMask();
-    const halo = this.theme.selectedOverlayColor;
-    if (!isLarge) {
-      const rows: number[] = [];
-      for (let word = 0; word < mask.length; word += 1) {
-        for (let bits = mask[word]!; bits !== 0; bits &= bits - 1) rows.push(word * 32 + 31 - Math.clz32(bits & -bits));
+    const scale = this.getScaleKey(isLarge);
+    return (path?.parts ?? [undefined]).flatMap((part) => {
+      const last = selected.get(part);
+      // Paths have the same strokes as in the layer.
+      const level = isLarge ? strokes.get(part)?.image?.level ?? null : null;
+      if (last?.level === level && last.scale === scale && (last.window === null || containsArea(last.window.area, last.window, this.getArea(0), this.camera))) {
+        return last.parts;
       }
-      return this.selection = {
-        parts: this.getLayers().flatMap((state) => this.createHighlight(state, rows, halo, SELECTION_HALO_CSS_PX)), window: null,
+      if (last !== undefined && isPreview) {
+        this.isCoarse = true;
+        return last.parts;
+      }
+      const mask = last?.mask ?? this.getSelectedMask();
+      const next = isLarge ? this.createLargeSelection(state, part, mask)
+        : { isSample: false, parts: this.createHighlight(state, getMaskRows(mask, part), this.theme.selectedOverlayColor, SELECTION_HALO_CSS_PX, part), window: null };
+      selected.set(part, { ...next, level, mask, scale: next.isSample ? '' : scale });
+      return next.parts;
+    });
+  }
+
+  /** Only the rows around the view, since there are too many of them. */
+  private createLargeSelection(state: LayerState, part: PathLevels | undefined, mask: RowMask): Highlight & { readonly isSample: boolean } {
+    const { camera } = this;
+    const halo = this.theme.selectedOverlayColor;
+    const visible = this.getArea(this.getMargin(state));
+    const area = visible === null ? null : growArea(visible, 0.5);
+    const window = { area, originX: camera.originX, originY: camera.originY };
+    if (part !== undefined) {
+      const pieceUnits = camera.globeness > 0 ? getPieceUnits(camera.radiusPx) : Infinity;
+      const points = new StrokePoints();
+      const chosen = part.choose(this.getPathView(state, visible, false, mask));
+      const { hasAll } = this.addPaths(state, points, chosen, pieceUnits, this.getStrokeRoom(state, visible), mask);
+      const all: MapStrokePart['all'] = hasAll || !chosen.isReady ? null : (getMaxPoints) => this.createWays(state, chosen, pieceUnits, getMaxPoints, mask);
+      return {
+        isSample: !chosen.isReady, parts: this.createStrokeHighlight(state, points, halo, SELECTION_HALO_CSS_PX).map((own) => ({ ...own, all })), window,
       };
     }
-    const visible = this.getArea(Math.max(0, ...this.getLayers().map((state) => this.getMargin(state))));
-    const area = visible === null ? null : growArea(visible, 0.5);
-    const pieceUnits = camera.globeness > 0 ? getPieceUnits(camera.radiusPx) : Infinity;
-    const parts = this.getLayers().flatMap((state) => {
-      const { ends, layer, order, path } = state;
-      // Every frame reads them from the rows of the layer.
-      if (layer.type === 'point' && order.isReady) return [];
-      if (path !== undefined) {
-        const points = new StrokePoints();
-        const chosen = path.choose(this.getPathView(state, this.getArea(this.getMargin(state)), false, mask));
-        if (!chosen.isReady) this.selectionScale = '';
-        const { hasAll } = this.addPaths(state, points, chosen, pieceUnits, this.getStrokeRoom(state, visible), mask);
-        const all: MapStrokePart['all'] = hasAll || !chosen.isReady ? null : (getMaxPoints) => this.createWays(state, chosen, pieceUnits, getMaxPoints, mask);
-        return this.createStrokeHighlight(state, points, halo, SELECTION_HALO_CSS_PX).map((part) => ({ ...part, all }));
+    const rows: number[] = [];
+    const { isDraft, rows: drawn, runs: [runs = []] } = state.order.getDrawn([area], camera.originX, camera.originY, Infinity, { ends: state.ends });
+    for (let index = 0; index < runs.length; index += 2) {
+      for (let position = runs[index]!; position < runs[index]! + runs[index + 1]!; position += 1) {
+        const row = drawn[position]!;
+        if (hasPosition(mask, row)) rows.push(row);
       }
-      const rows: number[] = [];
-      const { isDraft, rows: drawn, runs: [runs = []] } = order.getDrawn([area], camera.originX, camera.originY, Infinity, { ends });
-      if (isDraft) this.selectionScale = '';
-      for (let index = 0; index < runs.length; index += 2) {
-        for (let position = runs[index]!; position < runs[index]! + runs[index + 1]!; position += 1) {
-          const row = drawn[position]!;
-          if ((mask[row >>> 5]! >>> (row & 31) & 1) === 1) rows.push(row);
-        }
-      }
-      // A sample is as good as all of them when they cover the screen.
-      const step = Math.ceil(rows.length / MAX_HIGHLIGHTS);
-      return this.createHighlight(state, rows.filter((_, index) => isInSample(index, step)), halo, SELECTION_HALO_CSS_PX);
-    });
-    return this.selection = { parts, window: { area, originX: camera.originX, originY: camera.originY } };
+    }
+    // A sample is as good as all of them when they cover the screen.
+    const step = Math.ceil(rows.length / MAX_HIGHLIGHTS);
+    return { isSample: isDraft, parts: this.createHighlight(state, rows.filter((_, index) => isInSample(index, step)), halo, SELECTION_HALO_CSS_PX), window };
   }
 
   private createHover(): Highlight {
@@ -1235,8 +1271,8 @@ export class MapScene {
     return { parts: this.getLayers().flatMap((state) => this.createHighlight(state, [row], halo, HOVER_HALO_CSS_PX)), window: null };
   }
 
-  /** The marks of some rows with an outline. */
-  private createHighlight(state: LayerState, rows: readonly number[], haloColor: HaloColor, haloPx: number): MapPart[] {
+  /** The marks of some rows with an outline, or only the ones in a part of the paths. */
+  private createHighlight(state: LayerState, rows: readonly number[], haloColor: HaloColor, haloPx: number, part?: PathLevels): MapPart[] {
     const { layer, looks, order } = state;
     const { valid, x, y } = order.readPositions(rows);
     const marks: number[] = [];
@@ -1247,7 +1283,7 @@ export class MapScene {
       y[marks.length] = y[index]!;
       marks.push(row);
     });
-    let part: MapPointPart;
+    let point: MapPointPart;
     if (layer.type === 'point') {
       if (marks.length === 0) return [];
       const words = new Uint32Array(marks.length * 2);
@@ -1259,7 +1295,7 @@ export class MapScene {
         words[index * 2 + 1] = y[index]!;
         if (altitudes !== null) altitudes[index] = toAltitude(state.altitude, row);
       });
-      part = {
+      point = {
         allRuns: null,
         altitudes: altitudes && copyRowValues(1, altitudes),
         contents: [],
@@ -1283,7 +1319,7 @@ export class MapScene {
       const points = new StrokePoints();
       const pieceUnits = this.camera.globeness > 0 ? getPieceUnits(this.camera.radiusPx) : Infinity;
       const { path } = state;
-      path?.table.finish();
+      path?.parts[0]!.table.finish();
       const distances = this.getDistances(state);
       const add = (row: number) => {
         if (path === undefined) {
@@ -1291,7 +1327,9 @@ export class MapScene {
           return;
         }
         // Nothing follows the end of a path or a single point.
-        const nextRow = path.table.findNext(row, path.mask, path.connectsGaps);
+        const nextRow = path.findNext(row, part);
+        // The part before has the end of the path already.
+        if (nextRow < 0 && part !== undefined && row < part.table.rows.start) return;
         const next = nextRow < 0 ? row : nextRow;
         const { x: [fromX, toX], y: [fromY, toY] } = order.readPositions([row, next]);
         const [from, to] = [toAltitude(state.altitude, row), toAltitude(state.altitude, next)];
@@ -1312,7 +1350,7 @@ export class MapScene {
       }
       return this.createStrokeHighlight(state, points, haloColor, haloPx);
     }
-    return [{ ...part, haloColor, haloPx, opacity: 1 }, part];
+    return [{ ...point, haloColor, haloPx, opacity: 1 }, point];
   }
 
   private createStrokeHighlight(state: LayerState, points: StrokePoints, haloColor: HaloColor, haloPx: number): MapStrokePart[] {
@@ -1329,6 +1367,19 @@ function getValuesOf(known: ValuesByPositions, positions: MapRowValues, size: nu
   let entry = known.get(positions);
   if (entry?.version !== version) known.set(positions, entry = { values: createRowValues(size, length, write), version });
   return Object.assign(entry.values, { length, write });
+}
+
+/** The rows of a mask. For a part of the paths only its own ones and the ones that lead to them. */
+function getMaskRows(mask: RowMask, part?: PathLevels): number[] {
+  const { end, leads, start } = part?.table.rows ?? { end: mask.length * 32, leads: null, start: 0 };
+  const rows = leads === null ? [] : [...leads.filter((row) => row >= 0 && hasPosition(mask, row))];
+  for (let word = start >>> 5; word < Math.ceil(end / 32); word += 1) {
+    for (let bits = mask[word]!; bits !== 0; bits &= bits - 1) {
+      const row = word * 32 + 31 - Math.clz32(bits & -bits);
+      if (row >= start && row < end) rows.push(row);
+    }
+  }
+  return rows;
 }
 
 const clampUnits = (units: number) => Math.min(WORLD_UNITS - 1, Math.max(0, units));
