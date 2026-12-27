@@ -1,9 +1,9 @@
 import type { ExplorerTable } from './explorerTable.ts';
 import { loadRows } from './loadRows.ts';
-import type { ReadLimits, ReadNotes, TableFileData, TableFileProblem } from './readTableFile.ts';
+import type { ReadLimits, ReadNotes, TableFileProblem } from './readTableFile.ts';
 import { type SampleId, SAMPLES } from './sampleTables.ts';
 import { sendStream, type TableInput } from './tableSource.ts';
-import type { TableFileQuestion, TableFileReply } from './tableFile.worker.ts';
+import type { TableFileQuestion, TableFileReply, TableFileRows } from './tableFile.worker.ts';
 
 const DAMAGED = 'This file could not be read. It may be damaged or use an unusual format.';
 
@@ -13,6 +13,12 @@ export interface FileTable extends ExplorerTable, ReadNotes {
   readonly origin: { readonly host: string } | { readonly size: number };
   /** Null when the file goes on after the rows shown. */
   readonly totalRows: number | null;
+}
+
+export interface FileRows {
+  /** Some of the first rows of a large file, which show in a moment. */
+  readonly sample: FileTable | null;
+  readonly table: FileTable;
 }
 
 /** Runs a worker for one answer. `read` returns undefined for messages before the answer. */
@@ -77,7 +83,7 @@ function getLimits(): ReadLimits {
 export interface LoadOptions {
   readonly onProgress?: (share: number) => void;
   /** Gets the first rows, and more of them a few times, while the rest is on its way. */
-  readonly onRows?: (data: TableFileData) => void;
+  readonly onRows?: (rows: TableFileRows) => void;
   /** Bytes of a stream, if somebody knows them. */
   readonly size?: number;
 }
@@ -88,7 +94,7 @@ export interface LoadOptions {
  */
 export function loadTableData(
   input: TableInput, signal: AbortSignal, { onProgress, onRows, size }: LoadOptions = {},
-): Promise<TableFileData> {
+): Promise<TableFileRows> {
   const worker = new Worker(new URL('./tableFile.worker.ts', import.meta.url), { type: 'module' });
   const sent = input instanceof ReadableStream ? sendStream(input) : null;
   const question: TableFileQuestion = {
@@ -96,25 +102,28 @@ export function loadTableData(
   };
   return ask(worker, question, signal, (message) => {
     const reply = message as TableFileReply;
-    if (reply.type === 'done') return reply.data;
+    if (reply.type === 'done') return reply;
     if (reply.type === 'error') throw new TableReadError(reply.problem);
     if (reply.type === 'progress') onProgress?.(reply.share);
-    else onRows?.(reply.data);
+    else onRows?.(reply);
     return undefined;
   }, sent === null ? [] : [sent.port]).finally(() => sent?.stop());
 }
 
-export async function loadTableFile(file: File, signal: AbortSignal, onProgress: (share: number) => void): Promise<FileTable> {
-  return { ...await loadTableData(file, signal, { onProgress }), name: file.name, origin: { size: file.size }, rowsLabel: 'rows' };
+function describe({ data, sample }: TableFileRows, about: Pick<FileTable, 'name' | 'origin'>): FileRows {
+  const table = { ...data, ...about, rowsLabel: 'rows' };
+  return { sample: sample && { ...table, ...sample }, table };
 }
+
+export const loadTableFile = async (file: File, signal: AbortSignal, onProgress: (share: number) => void): Promise<FileRows> =>
+  describe(await loadTableData(file, signal, { onProgress }), { name: file.name, origin: { size: file.size } });
 
 /** Reads a file from a server. `onRows` gets the first rows long before the end of a large one. */
 export async function loadTableAddress(
-  address: URL, signal: AbortSignal, onProgress: (share: number) => void, onRows: (table: FileTable) => void,
-): Promise<FileTable> {
-  const about = { name: nameAddress(address), origin: { host: address.host }, rowsLabel: 'rows' };
-  const data = await loadTableData(address, signal, { onProgress, onRows: (rows) => { if (!signal.aborted) onRows({ ...rows, ...about }); } });
-  return { ...data, ...about };
+  address: URL, signal: AbortSignal, onProgress: (share: number) => void, onRows: (rows: FileRows) => void,
+): Promise<FileRows> {
+  const about = { name: nameAddress(address), origin: { host: address.host } };
+  return describe(await loadTableData(address, signal, { onProgress, onRows: (rows) => { if (!signal.aborted) onRows(describe(rows, about)); } }), about);
 }
 
 /** The last part of the path, as a download would be called. */

@@ -5,7 +5,7 @@ import { createTableClientDataView, createTableViewReader, getRowLooks } from '.
 import { createColumnSource } from '../../packages/m-charts/src/m-table/core/columns.ts';
 import { filterOrder, hasRow } from '../../packages/m-charts/src/m-table/core/rows.ts';
 import { createSearchedOrder } from '../../packages/m-charts/src/m-table/core/search.ts';
-import { sortRows, type TableSortKey } from '../../packages/m-charts/src/m-table/core/sort.ts';
+import { rankCodes, sortRows, type TableSortKey } from '../../packages/m-charts/src/m-table/core/sort.ts';
 import type { TableColumns, TablePlotSpec } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { runNow } from '../../packages/m-charts/src/m-table/core/work.ts';
 import { createTableSources } from './fixtures/tableSources.ts';
@@ -59,6 +59,44 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   assert.ok(pageCount > 300);
   // Texts and times with a list of exact ones need the whole order.
   assert.equal(createSearchedOrder([{ isDescending: false, source: createColumnSource(['b', 'a'], 2) }], null, 2, 'en'), null);
+}
+
+// Numbers that a scale and an offset round to the same value are ties, as in a plain sort of the values.
+{
+  const count = 6000;
+  const limits = { flips: 200, listed: 200, page: 100, sample: 300, sorted: 200 };
+  const small = () => random() < 0.01 ? random() < 0.5 ? NaN : -Infinity : (random() - 0.5) * 1e-6;
+  for (const [values, encodedScale, encodedOffset] of [
+    [Float32Array.from({ length: count }, small), 1, 1.7e9], [Float64Array.from({ length: count }, small), -0.1, 5e7],
+    // Neighbours that a scale alone rounds to the same number.
+    [Float64Array.from({ length: count }, () => 1.9 + Math.floor(random() * 50) * Number.EPSILON), 0.55, 0],
+    [Int32Array.from({ length: count }, () => random() * 900), 1, 1.7e18],
+  ] as const) {
+    const axis = { columnKey: 'a', domain: { max: 1, min: 0 }, encodedOffset, encodedScale, kind: 'numeric', parameterName: 'a', title: 'A' } as const;
+    const source = createColumnSource(values, count, axis);
+    const shown = Array.from(values, (value) => value * encodedScale + encodedOffset);
+    assert.ok(new Set(shown).size < new Set(values).size / 1.5);
+    for (const isDescending of [false, true]) {
+      const compare = (left: number, right: number) => Number.isNaN(left) || Number.isNaN(right) ? Number(Number.isNaN(left)) - Number(Number.isNaN(right))
+        : left === right ? 0 : left < right === isDescending ? 1 : -1;
+      const expected = Uint32Array.from(shown.keys()).sort((left, right) => compare(shown[left]!, shown[right]!) || left - right);
+      const label = `${values.constructor.name} ${encodedScale} ${encodedOffset} ${isDescending}`;
+      assert.deepEqual(Uint32Array.from(runNow(sortRows([{ isDescending, source }], count))!), expected, label);
+      const search = createSearchedOrder([{ isDescending, source }], null, count, 'en', limits);
+      assert.equal(search === null, values instanceof Int32Array);
+      if (search === null) continue;
+      for (const from of [0, 1500, 4000]) {
+        assert.deepEqual(search.read(from, from + 90), expected.slice(from, from + 90), label);
+        assert.equal(search.getPosition(expected[from]!), from, label);
+        assert.deepEqual(search.mark(from, from + 1700, count), createRowMask(expected.slice(from, from + 1700), count), label);
+      }
+      const marked = createRowMask(expected.filter((_, position) => position % 3 === 0), count);
+      const positions = [0, 1, 700, 2999, 4500, count];
+      assert.deepEqual([...runNow(search.countMarked(positions, marked))!], positions.map((position) => Math.ceil(position / 3)), label);
+    }
+  }
+  // Neither the bits of a number nor its rounding decide where true, false and missing values are.
+  assert.deepEqual([...runNow(rankCodes(createColumnSource(Uint8Array.of(1, 0, 2), 3, undefined, 'boolean')))!.slice(0, 4)], [0, 1, NaN, NaN]);
 }
 
 // Colors and opacities of a view are read one row at a time, and equal the arrays of all rows.

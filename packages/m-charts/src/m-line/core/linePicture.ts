@@ -17,6 +17,8 @@ const MARGIN_Y = 0.25;
 const SAME_SCALE_PX = 0.05;
 /** Pixels per column once a strip has this share of its points. The lines in front stay exact, and most others are hidden. */
 const COLUMN_STEPS = [[0.5, 1], [0.75, 4], [0.9, 16], [1, 64], [Infinity, 256]] as const;
+/** The last lines of a full picture hide nothing any more when all of them together have at most this share of its points. */
+const MAX_REST = 0.25;
 
 /** A line, its selected part, or the halo around that. */
 export interface LineLayer {
@@ -275,11 +277,19 @@ export class LinePicture {
   }
 }
 
+/** Some of the lines of a strip. */
+interface LineChunk {
+  readonly areas: LinePoints;
+  readonly lines: LinePoints;
+  readonly marks: LinePoints;
+}
+/** Each chunk takes its own draw call. The points of a smaller one go to the GPU again with the next ones. */
+const MIN_CHUNK_POINTS = 2 ** 14;
+
 /** Some columns of a picture. */
 export class LineStrip {
-  readonly areas = new LinePoints();
-  readonly lines: LinePoints;
-  readonly marks = new LinePoints();
+  /** From front to back, so that new lines only need new chunks. */
+  readonly chunks: LineChunk[] = [];
   isComplete = false;
   /** First column with older rows. */
   validEnd = Infinity;
@@ -289,9 +299,6 @@ export class LineStrip {
    */
   private readonly area: LineArea;
   private readonly baseline: number;
-  /** Lowest and highest pixel of the line in each group. */
-  private readonly bottoms: Float64Array;
-  private readonly tops: Float64Array;
   /** First number in every group, and the first one after the last group. */
   private readonly bounds: Float64Array;
   /** Distance of the left edge of every group from `area.xMin`, and of the right edge of the last one. */
@@ -301,7 +308,6 @@ export class LineStrip {
   private cover: LineCover | null;
   private readonly dashes: LineDashLooks;
   private readonly groupPx: number;
-  private readonly isVisible: Uint8Array;
   private readonly maxPoints: number;
   private nextLayer = 0;
   private readonly roomPx: number;
@@ -321,41 +327,48 @@ export class LineStrip {
     this.baseline = baseline;
     this.dashes = dashes;
     this.maxPoints = maxPoints;
-    this.cover = new LineCover(this.area.right, bottom, minWidthPx, 2 * maxReachPx);
-    this.lines = new LinePoints(this.cover, maxWidthPx > THIN_LINE_PX ? 0 : 1);
-    for (const points of [this.areas, this.lines, this.marks]) points.isFrontFirst = true;
-    this.areas.isFaded = content.areaOpacity < 1;
+    this.cover = new LineCover(this.area.right, bottom, minWidthPx, 2 * maxReachPx, maxWidthPx > THIN_LINE_PX ? 0 : 1);
     const { groupCount, groupPx } = this.cover;
     this.groupPx = groupPx;
     this.edges = Float64Array.from({ length: groupCount + 1 }, (_, group) => (group * groupPx - left) / xScale);
     this.bounds = this.edges.map((edge) => getNumberFrom(xMin, edge));
-    this.bottoms = new Float64Array(groupCount);
-    this.tops = new Float64Array(groupCount);
-    this.isVisible = new Uint8Array(groupCount);
     this.rowStarts = new Uint32Array(groupCount + 1);
   }
 
   get pointCount(): number {
-    return this.areas.count + this.lines.count + this.marks.count;
+    let count = 0;
+    for (const { areas, lines, marks } of this.chunks) count += areas.count + lines.count + marks.count;
+    return count;
   }
 
   /** Adds lines from front to back. Returns false when time is up. */
   build(deadline: number): boolean {
     const { content: { layers }, cover } = this;
     if (this.isComplete || cover === null) return true;
+    let chunk = this.chunks.at(-1);
+    if (chunk === undefined || chunk.lines.isFinal) this.chunks.push(chunk = this.createChunk(cover));
     while (this.nextLayer < layers.length) {
-      if (!this.addLayer(layers[this.nextLayer]!, cover, deadline)) break;
+      if (!this.addLayer(layers[this.nextLayer]!, cover, chunk, deadline)) break;
       this.nextLayer += 1;
       if (performance.now() >= deadline) break;
     }
-    this.lines.addDots(this.marks);
+    const { areas, lines, marks } = chunk;
+    lines.addDots(marks);
     this.isComplete = this.nextLayer === layers.length;
-    for (const points of [this.areas, this.lines, this.marks]) {
+    const isFinal = this.isComplete || areas.count + lines.count + marks.count >= MIN_CHUNK_POINTS;
+    for (const points of [areas, lines, marks]) {
       points.version += 1;
-      points.isFinal = this.isComplete;
+      points.isFinal = isFinal;
     }
-    if (this.isComplete) this.cover = null;
+    if (this.isComplete) this.releaseCover();
     return this.isComplete;
+  }
+
+  private createChunk(cover: LineCover): LineChunk {
+    const chunk = { areas: new LinePoints(), lines: new LinePoints(cover), marks: new LinePoints() };
+    for (const points of Object.values(chunk)) points.isFrontFirst = true;
+    chunk.areas.isFaded = this.content.areaOpacity < 1;
+    return chunk;
   }
 
   getTransform({ left, top, xMin, xScale, yMax, yScale }: LineArea): LineTransform {
@@ -368,15 +381,20 @@ export class LineStrip {
   }
 
   release(): void {
+    this.releaseCover();
+    for (const { areas, lines, marks } of this.chunks) for (const points of [areas, lines, marks]) points.release();
+  }
+
+  private releaseCover(): void {
+    this.cover?.release();
     this.cover = null;
-    for (const points of [this.areas, this.lines, this.marks]) points.release();
   }
 
   /** Returns false when time is up before its rows are read. */
-  private addLayer(layer: LineLayer, cover: LineCover, deadline: number): boolean {
-    const { area, bounds, content: { connectGaps, order, x }, isVisible, rowStarts } = this;
+  private addLayer(layer: LineLayer, cover: LineCover, { areas, lines }: LineChunk, deadline: number): boolean {
+    const { area, bounds, content: { connectGaps, order, x }, rowStarts } = this;
     const { breaks, dotWidthPx, hasArea, index, levels, seriesEnd, seriesStart, style, y } = layer;
-    const { groupCount, groupPx } = cover;
+    const { groupCount, groupPx, lists: { isVisible } } = cover;
     const start = findNearPosition(x, bounds[0]!, seriesStart, seriesEnd);
     const end = findNearPosition(x, bounds[groupCount]!, start, seriesEnd);
     // Nothing comes from the left or from the right.
@@ -386,13 +404,18 @@ export class LineStrip {
     const isScanned = end - start <= MAX_SCANNED_ROWS * groupCount && levels.isComplete(from, to);
     if (!isScanned && !levels.prepare(from, to, deadline)) return false;
     if (!isScanned && !connectGaps && levels.first(from, to) === NO_POSITION) return true;
-    const visibleCount = isScanned ? this.findGroups(layer, cover, start, end) : this.findGroupsWithGaps(layer, cover, start, end);
+    if (isScanned) this.findGroups(layer, cover, start, end);
+    else this.findGroupsWithGaps(layer, cover, start, end);
+    const visibleCount = cover.testGroups();
     if (visibleCount === 0 && !hasArea) return true;
 
-    const share = (this.pointCount + this.lines.dotPointCount) / this.maxPoints;
+    const share = (this.pointCount + lines.dotPointCount) / this.maxPoints;
     const columnPx = COLUMN_STEPS.find(([limit]) => share < limit)![1];
     // Finding the peaks of a line with few more rows takes longer than drawing them.
-    const isDense = end - start > 2 * POINTS_PER_COLUMN * area.right / columnPx;
+    const getMaxRows = (px: number) => 2 * POINTS_PER_COLUMN * area.right / px;
+    const isDense = end - start > getMaxRows(columnPx);
+    const [widestPx, restCount] = [COLUMN_STEPS.at(-1)![1], this.content.layers.length - this.nextLayer];
+    if (share >= 0.9 && restCount * getMaxRows(widestPx) < MAX_REST * this.maxPoints) cover.stopHiding();
     const { dash, dashAlongX } = this.dashes.get(layer.id) ?? SOLID;
     const run: LineRun = {
       area, breaks, columnCount: 0, columnStarts: null, connectGaps, dash, dashAlongX, dotWidthPx, end, index, levels, order, seriesEnd,
@@ -402,7 +425,13 @@ export class LineStrip {
       for (let first = 0; first < groupCount; first += 1) {
         if (isVisible[first] !== 1) continue;
         let last = first;
-        while (last + 1 < groupCount && isVisible[last + 1] === 1) last += 1;
+        // Groups of one pixel column belong together, or its points would be there several times.
+        const getEnd = () => isDense ? this.getColumnEnd((last + 1) * groupPx, columnPx) : (last + 1) * groupPx;
+        for (let next = first + 1, end = getEnd(); next < groupCount && next * groupPx < end + 1e-6; next += 1) {
+          if (isVisible[next] !== 1) continue;
+          last = next;
+          end = getEnd();
+        }
         if (isDense) this.findColumns(run, first * groupPx, (last + 1) * groupPx, columnPx, start, end);
         else {
           run.start = rowStarts[first]!;
@@ -413,42 +442,32 @@ export class LineStrip {
       }
     };
     if (visibleCount > 0) {
-      addVisible(this.lines);
-      cover.finishLine();
+      addVisible(lines);
+      lines.finishLine();
     }
-    if (hasArea && this.findAreaGroups(layer, cover)) {
-      addVisible(this.areas);
-      this.areas.dropDots();
+    if (hasArea && this.findAreaGroups(layer, cover) > 0) {
+      addVisible(areas);
+      areas.dropDots();
     }
     return true;
   }
 
   /** Marks the groups where the area of the line may be visible, and adds what it hides itself. */
-  private findAreaGroups({ levels, seriesEnd, seriesStart, style }: LineLayer, cover: LineCover): boolean {
-    const { area: { xMin }, baseline, bottoms, content: { areaOpacity, x }, edges, isVisible, tops } = this;
+  private findAreaGroups({ levels, seriesEnd, seriesStart, style }: LineLayer, cover: LineCover): number {
+    const { area: { xMin }, baseline, content: { areaOpacity, x }, edges } = this;
     // A color of each row can be transparent, and a gap leaves a hole.
     const weight = style.hasRowColors !== true && levels.isComplete(seriesStart, seriesEnd)
       ? getCoverWeight((style.color >>> 24) / 255 * areaOpacity) : 0;
-    let hasVisible = false;
-    for (let group = 0; group < cover.groupCount; group += 1) {
-      const top = tops[group]!;
-      const bottom = bottoms[group]!;
-      const isHidden = top > bottom || cover.isAreaHidden(group, Math.min(top, baseline), Math.max(bottom, baseline));
-      isVisible[group] = isHidden ? 0 : 1;
-      if (isHidden) continue;
-      hasVisible = true;
-      if (edges[group]! < x[seriesStart]! - xMin || edges[group + 1]! > x[seriesEnd - 1]! - xMin) continue;
-      if (bottom < baseline) cover.addArea(group, bottom, baseline, weight);
-      else if (top > baseline) cover.addArea(group, baseline, top, weight);
-    }
-    return hasVisible;
+    let from = 0;
+    let end = cover.groupCount;
+    while (from < end && edges[from]! < x[seriesStart]! - xMin) from += 1;
+    while (end > from && edges[end]! > x[seriesEnd - 1]! - xMin) end -= 1;
+    return cover.coverAreas(baseline, weight, from, end);
   }
 
-  /** Marks the groups where a line without gaps may be visible. Reads every row, so there are not too many. */
-  private findGroups({ seriesEnd, seriesStart, y }: LineLayer, cover: LineCover, start: number, end: number): number {
-    const { area: { top: topPx, xMin, yMax, yScale }, bottoms, bounds, content: { x }, edges, isVisible, rowStarts, tops } = this;
-    const { groupCount, hiddenBottom, hiddenTop } = cover;
-    let visibleCount = 0;
+  /** Finds the highest and lowest place of a line without gaps in each group. Reads every row, so there are not too many. */
+  private findGroups({ seriesEnd, seriesStart, y }: LineLayer, { groupCount, lists: { bottoms, tops } }: LineCover, start: number, end: number): void {
+    const { area: { top: topPx, xMin, yMax, yScale }, bounds, content: { x }, edges, rowStarts } = this;
     let position = start;
     // Y where the line enters the group.
     let edge = NaN;
@@ -470,23 +489,15 @@ export class LineStrip {
         low = Math.min(low, edge);
         high = Math.max(high, edge);
       }
-      const top = topPx + (yMax - high) * yScale;
-      const bottom = topPx + (yMax - low) * yScale;
-      tops[group] = top;
-      bottoms[group] = bottom;
-      const isHidden = (top >= hiddenTop[group]! && bottom <= hiddenBottom[group]!) || low > high || cover.isGroupHidden(group, top, bottom);
-      isVisible[group] = isHidden ? 0 : 1;
-      if (!isHidden) visibleCount += 1;
+      tops[group] = topPx + (yMax - high) * yScale;
+      bottoms[group] = topPx + (yMax - low) * yScale;
     }
     rowStarts[groupCount] = position;
-    return visibleCount;
   }
 
   /** The same with gaps, or with so many rows that only the index can read them. */
-  private findGroupsWithGaps({ levels, seriesEnd, seriesStart, y }: LineLayer, cover: LineCover, start: number, end: number): number {
-    const { area: { top: topPx, xMin, yMax, yScale }, bottoms, bounds, content: { x }, edges, isVisible, rowStarts, tops } = this;
-    const { groupCount } = cover;
-    let visibleCount = 0;
+  private findGroupsWithGaps({ levels, seriesEnd, seriesStart, y }: LineLayer, { groupCount, lists: { bottoms, tops } }: LineCover, start: number, end: number): void {
+    const { area: { top: topPx, xMin, yMax, yScale }, bounds, content: { x }, edges, rowStarts } = this;
     let position = start;
     // The rows with a value around the current place.
     let previous = levels.last(seriesStart, start);
@@ -516,12 +527,14 @@ export class LineStrip {
       if (previous !== NO_POSITION && next !== NO_POSITION) add(interpolate(x, y, previous, next, xMin, edges[group + 1]!));
       tops[group] = topPx + (yMax - high) * yScale;
       bottoms[group] = topPx + (yMax - low) * yScale;
-      const isHidden = low > high || cover.isGroupHidden(group, tops[group]!, bottoms[group]!);
-      isVisible[group] = isHidden ? 0 : 1;
-      if (!isHidden) visibleCount += 1;
     }
     rowStarts[groupCount] = position;
-    return visibleCount;
+  }
+
+  /** End of the pixel column to the left of a place. */
+  private getColumnEnd(pixel: number, columnPx: number): number {
+    const offset = this.start % columnPx;
+    return Math.ceil((pixel - this.roomPx + offset) / columnPx) * columnPx - offset + this.roomPx;
   }
 
   /** Pixel columns between two places, which start at multiples of their width. */

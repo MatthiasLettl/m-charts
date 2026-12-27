@@ -1,7 +1,7 @@
 ---
 title: Daten laden
 description: Mach aus JSON, CSV, Parquet oder einem Datenbankergebnis die Spalten, die ein Diagramm liest.
-source: 4e053616a8f9
+source: dc8078fdda06
 ---
 
 Die Diagramme laden selbst nichts. Sie lesen typisierte Arrays, eines pro Spalte, und jedes Format kann
@@ -42,6 +42,7 @@ lassen und wie
 | --- | --- |
 | Messwerte | `Float32Array`. Es hat etwa sieben Stellen, mehr als ein Bildschirm zeigt. |
 | Zeiten in Millisekunden, Koordinaten | `Float64Array`. `Float32Array` würde Zeiten auf Minuten runden. |
+| Zeiten in Nanosekunden | `BigInt64Array`, siehe [Kategorien und Zeiten](/guides/axes-and-overlays/#kategorien-und-zeiten). |
 | Kategorien, bis zu 256 | `Uint8Array` mit Codes, und die Namen getrennt davon. |
 | Ja oder nein | `Uint8Array` mit 0 und 1. |
 | Fehlend | `NaN` in den Arrays mit Kommazahlen. |

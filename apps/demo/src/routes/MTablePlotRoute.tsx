@@ -272,6 +272,8 @@ export function MTablePlotRoute() {
       setMenu(null);
       setInfo(null);
       setLoaded(0);
+      // Nobody kept the selection of so many rows.
+      if (isLarge) setSelectedCount(0);
     };
   }, [group, isLarge, isLive, rides, rows, t, view]);
 

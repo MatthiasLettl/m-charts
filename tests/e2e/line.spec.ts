@@ -172,6 +172,29 @@ for (const renderer of RENDERERS) {
     await page.keyboard.up('Shift');
   });
 
+  test(`${renderer} keeps the lines behind a moving pointer`, async ({ page }) => {
+    test.slow();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await open(page, `renderer=${renderer}&turbines=50`);
+    // The image of many lines follows.
+    await page.waitForTimeout(1500);
+    const all = await look(page);
+    await page.keyboard.down('Shift');
+    // The first move draws the lines again, and the next ones only a picture of them.
+    for (const x of [0.5, 0.52, 0.54]) {
+      const before = await look(page);
+      await page.mouse.move(...await at(page, 1, x, 0.5));
+      await expect.poll(async () => await look(page) === before).toBe(false);
+    }
+    // Only the guides, the dots and the tooltip are new.
+    const count = await countDifferent(page, await look(page), all);
+    expect(count).toBeGreaterThan(500);
+    expect(count).toBeLessThan(100_000);
+    await page.mouse.move(2, 2);
+    await page.keyboard.up('Shift');
+    await expect.poll(async () => await countDifferent(page, await look(page), all)).toBe(0);
+  });
+
   test(`${renderer} streams lines from this browser and from a server`, async ({ page }) => {
     test.setTimeout(90_000);
     await open(page, `renderer=${renderer}&webgpuData=stream-local`);

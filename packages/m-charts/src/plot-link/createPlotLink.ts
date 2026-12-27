@@ -2,7 +2,7 @@ import {
   checkClientViewRowMask, getClientViewFilterMask, releaseClientViewRowMask,
 } from '../client-data-view/core/controller.js';
 import {
-  assertRowCount, assertRowMask, combineRowMasks, createRowMask, equalRowMasks, getCombinedRowMask, getRowMaskCount, GrowingRowMask, isRowMaskEmpty,
+  assertRowCount, assertRowMask, combineRowMasks, createRowMask, equalRowMasks, extendRowMask, getCombinedRowMask, getRowMaskCount, GrowingRowMask, isRowMaskEmpty,
   markLinkedRowMask, resizeRowMask, rowMaskLength, rowMaskToIndices, type RowMask,
 } from '../client-data-view/core/rowMask.js';
 import {
@@ -322,21 +322,23 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
       const gate = selectNew && connections.get(id)?.gate;
       const end = gate ? Math.min(gate.receivedCount, rowCount) : known;
       const length = rowMaskLength(rowCount);
-      if (end <= known && rows.length === length) continue;
-      const isNew = end > known;
-      const first = isNew ? Math.floor(known / 32) : rows.length;
-      const before = rows.slice(first);
+      if (end <= known) {
+        if (rows.length < length) selections.set(id, { ...selection, rows: extendColumn(rows, length) });
+        continue;
+      }
       // Plots keep masks and what they found out about them, so only rows that nobody has seen are written in place.
-      const isSeen = isNew && known < shownCount;
+      const isSeen = known < shownCount;
       let next: RowMask;
       if (isSeen) {
         next = new Uint32Array(length);
         next.set(rows);
-      } else next = extendColumn(rows, length, first);
-      next.fill(0, first);
-      if (isNew) next.set(selectNew!(first * 32, end), first);
-      for (let word = 0; word < before.length; word += 1) next[first + word]! |= before[word]!;
-      selections.set(id, { ...selection, known: Math.max(known, end), rows: next });
+      } else next = extendRowMask(rows, known, rowCount);
+      const first = Math.floor(known / 32);
+      const added = selectNew!(first * 32, end);
+      // The application can have changed the rows before.
+      const isNew = 0xffff_ffff << known % 32;
+      for (let word = 0; word < added.length; word += 1) next[first + word]! |= word === 0 ? added[0]! & isNew : added[word]!;
+      selections.set(id, { ...selection, known: end, rows: next });
       isLate ||= isSeen;
     }
     return isLate;

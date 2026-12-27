@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 import { countRowMask, createRowMask, type RowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { countSelectedRows, createSelectionMarks, searchSelectionMarks } from '../../packages/m-charts/src/m-table/core/levels.ts';
-import { filterOrder, type TableRowOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
+import { filterOrder, hasRow, type TableRowOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
 import { createSearchedOrder } from '../../packages/m-charts/src/m-table/core/search.ts';
 import { sortRows, type TableSortKey } from '../../packages/m-charts/src/m-table/core/sort.ts';
 import { runNow } from '../../packages/m-charts/src/m-table/core/work.ts';
@@ -46,15 +46,21 @@ function createSelections(order: TableRowOrder): Record<string, RowMask> {
       // With more pixels than blocks of rows, each row counts on its own.
       const length = at === 5 && index % 4 === 0 ? 900 : lengths[(index + at) % 3]!;
       const label = `${names.join()} ${keys.map(({ isDescending }) => isDescending).join()} ${name} ${length}`;
-      const found = runNow(searchSelectionMarks(search, selected, length));
+      // Some columns need a list, or one for each part of the rows.
+      const canList = at % 2 === 0;
+      const found = runNow(searchSelectionMarks(search, selected, length, canList));
+      const total = countRowMask(mask === null ? selected : selected.map((word, place) => word & mask[place]!));
+      assert.equal(search.countRows(selected), total, label);
+      const shown = search.within(selected);
+      assert.deepEqual([...shown.read(0, Math.min(150, shown.count))], [...order.read(0, order.count)].filter((row) => hasRow(selected, row)).slice(0, 150), label);
       if (found === null) {
-        assert.ok(names.includes('bigint'), label);
+        assert.ok(names.includes('bigint') && canList, label);
         continue;
       }
       foundCount += 1;
       const counts = runNow(countSelectedRows(order, selected));
       const marks = createSelectionMarks(order, selected, counts, length);
-      assert.equal(found.total, countRowMask(mask === null ? selected : selected.map((word, place) => word & mask[place]!)), label);
+      assert.equal(found.total, total, label);
       assert.equal(found.shares.length, length);
       found.shares.forEach((share, pixel) => {
         const isSame = share > 0 === marks[pixel]! > 0 && Math.abs(share - marks[pixel]!) < 1e-4;

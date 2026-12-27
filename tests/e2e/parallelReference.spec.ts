@@ -32,6 +32,19 @@ test('webgpu parallel plots look the same when their rows arrive in thousands of
   expect(result.differs).toBe(0);
 });
 
+for (const delay of [0, 5, 40, 200]) {
+  test(`webgpu parallel plots go on with another device when theirs is lost after ${delay} ms`, async ({ page }) => {
+    test.skip(!hardware);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+    const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).loseDevice(options), { fixture, options: { delay, rows: 3_000_000 } });
+    expect(errors).toEqual([]);
+    const released = { isDestroyed: true, late: 0 };
+    expect(result).toEqual({ devices: [released, released], isSame: true, used: 2 });
+  });
+}
+
 for (const renderer of ['webgl2', 'webgpu'] as const) {
   // Few rows are drawn one by one, others from their counts.
   for (const rows of [20_000, 200_000]) {
@@ -79,6 +92,17 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(together).toBeCloseTo(apart, 3);
   });
 
+  // Many rows of a list become a mask.
+  for (const rows of [50, 2_000_000]) {
+    test(`${renderer} parallel plots notice other numbers in arrays they know, with ${rows} rows`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware || rows > 50 && !hardware);
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareRefilledArrays(options), { fixture, options: { renderer, rows } });
+      const right = { changes: true, isRight: true };
+      expect(result).toEqual({ preselected: right, selected: right, values: right, visible: right });
+    });
+  }
+
   // The CPU finds the rows of a dragged brush for fewer rows, a shader for more.
   for (const [rows, filters, compact] of [[300_000, false], [1_200_000, false], [1_200_000, true], [1_200_000, true, true]] as const) {
     const name = `${rows} rows of ${compact ? 'compact columns in ' : ''}a brush while it is dragged${filters ? ' next to a filter' : ''}`;
@@ -93,7 +117,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(errors).toEqual([]);
       const { selected, selectedCount } = result;
       expect(selected).toBeGreaterThan(rows / 100);
-      expect(result).toMatchObject({ cancelled: 0, committed: 0, events: [{ count: selected, rows: selected }], selectedCount: selected });
+      expect(result).toMatchObject({ cancelled: 0, committed: 0, events: [{ count: selected, rows: selected }], kept: 0, none: 0, selectedCount: selected });
       expect(selectedCount).toBe(selected);
       expect(result.changed).toBeGreaterThan(0.2);
       expect(result.dragged).toBeLessThan(0.001);
@@ -126,7 +150,9 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareMovedAxes(options),
         { fixture, options: { renderer, rows } });
       expect(errors).toEqual([]);
-      expect(result).toMatchObject({ events: 0, refused: 'TypeError', soon: 'cadb' });
+      expect(result).toMatchObject({ events: 0, refused: 'TypeError' });
+      // One event for each move, and the first one at once.
+      expect(result.layouts).toEqual(['cadb', 'cadb', result.before.axes, result.last.axes]);
       expect(result.changed).toBeGreaterThan(0.05);
       expect(result.moved).toEqual(result.direct);
       expect(result.moved.axes).toBe('cadb');

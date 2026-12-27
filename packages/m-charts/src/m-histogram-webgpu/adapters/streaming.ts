@@ -1,4 +1,4 @@
-import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
+import { appendClientViewRows, createStreamedClientView } from '../../client-data-view/core/controller.js';
 import { GrowingFields, type ClientDataFields, type StreamClientView } from '../../client-data-view/core/growingFields.js';
 import { createUnmaskedBinding, StreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataView } from '../../client-data-view/core/types.js';
@@ -153,7 +153,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
       fields = new GrowingFields(first.fields, { capacity: dataSource.expectedCount ?? storage.capacity, chart: 'histogram', isExpected: dataSource.expectedCount !== undefined });
       fields.check(first.fields, firstCount);
       fields.append(first.fields);
-      binding = { fieldByParameter, view: createClientDataView({ dataset: { fields: readFields(columns), rowCount: firstCount }, onListenerError, state }) };
+      binding = { fieldByParameter, view: createStreamedClientView({ dataset: { fields: readFields(columns), rowCount: firstCount }, onListenerError, state }) };
     }
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
@@ -269,7 +269,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
           return count;
         },
       });
-      await gate.finish();
+      await gate.finish(abortController.signal);
       await bounds;
       if (dataSource.expectedCount !== undefined && storage.count !== dataSource.expectedCount) {
         throw new Error(

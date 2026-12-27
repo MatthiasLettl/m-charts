@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 
 import { appendClientViewRows, createClientDataView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
 import { registerLinkAdapter, type LinkGesture, type LinkListener } from '../../packages/m-charts/src/client-data-view/core/linkAdapter.ts';
@@ -69,7 +70,7 @@ function createStream(values: Float32Array, received: number, isOpen = true) {
     },
     cancel: () => listener!.cancel(),
     drag: (range: Range) => listener!.preview(createGesture(range, 'replace')),
-    end: () => gate.finish(),
+    end: (signal = new AbortController().signal) => gate.finish(signal),
     fail(error: Error) { failure = error; },
     get highlight() { return highlight && [...rowMaskToIndices(highlight)]; },
     receive(count: number) {
@@ -138,6 +139,22 @@ const list = (length: number, test: (row: number) => boolean) => Array.from({ le
   await b.end();
   link.dispose();
   assert.deepEqual([a.rows.length, b.rows.length], [300, 750]);
+}
+
+// An abort also ends the wait for the rows of a slower chart.
+{
+  const [a, b] = [createStream(createValues(500), 100), createStream(createValues(500), 100)];
+  const link = createPlotLink();
+  link.connect('a', a.plot);
+  link.connect('b', b.plot);
+  a.receive(100);
+  const controller = new AbortController();
+  const done = a.end(controller.signal);
+  setTimeout(() => { controller.abort(new Error('stop')); });
+  await assert.rejects(Promise.race([done, wait(1_000)]), /stop/u);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  await assert.rejects(a.end(controller.signal), /stop/u, 'an abort before the end');
+  link.dispose();
 }
 
 // The end of a stream waits until its last rows are there, and a chart that cannot show them says so.
@@ -226,6 +243,25 @@ for (const how of ['disconnect', 'dispose', 'fail', 'receive'] as const) {
 }
 assert.equal(getStreamGate({}), undefined);
 
+// A late chart keeps its rows as they are, and what the application took away stays away.
+{
+  const [a, b, c] = [2, 2, 2].map((received) => createStream(createValues(100), received)) as [Stream, Stream, Stream];
+  const link = createPlotLink();
+  for (const [id, { plot }] of Object.entries({ a, b, c })) link.connect(id, plot);
+  a.brush([0, 101]);
+  for (const stream of [a, b, c]) stream.receive(1);
+  assert.deepEqual([a, b, c].map(({ rows, shown }) => [rows, shown]), [[[0, 1], 2], [[0, 1], 2], [[0, 1, 2], 3]]);
+  await settle([a, b, c], 3);
+  for (const stream of [a, b, c]) stream.receive(1);
+  assert.deepEqual([a, b, c].map(({ rows, shown }) => [rows, shown]), [[[0, 1, 2], 3], [[0, 1, 2], 3], [[0, 1, 2, 3], 4]]);
+  await settle([a, b, c], 4);
+  link.setSelection('a', [1], { kind: 'subtract' });
+  for (const stream of [a, b, c]) stream.receive(1);
+  await settle([a, b, c], 5);
+  assert.deepEqual([a.rows, b.rows, c.rows], [[0, 1, 2, 3, 4], [0, 2, 3, 4], [0, 2, 3, 4]]);
+  link.dispose();
+}
+
 // Any order of gestures, rows and calls gives the rows of a plain look at all selections.
 interface Model { known: number; readonly rows: Set<number>; tests: Range[] }
 for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as readonly PlotLinkResolution[]) {
@@ -295,6 +331,10 @@ for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as readonl
         select(target, rows, null, kind);
         link.setSelection(target, rows, { kind });
         label = `${kind} rows ${target}`;
+      }
+      for (const other of linked) {
+        const { highlight, rows, shown } = streams[other]!;
+        assert.ok([...rows, ...highlight ?? []].every((row) => row < shown), `${resolve}, round ${round}, step ${step} (${label}): no rows of ${other} before their time`);
       }
       grow();
       await settle([...linked].map((other) => streams[other]!), rowCount);

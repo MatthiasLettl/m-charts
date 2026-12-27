@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { getCoverWeight, LineCover } from '../../packages/m-charts/src/m-line/core/lineCover.ts';
+import { LineCover } from '../../packages/m-charts/src/m-line/core/lineCover.ts';
 import { LineScene, type LineDraw, type LineFrame, type LineSceneOptions } from '../../packages/m-charts/src/m-line/core/lineScene.ts';
 import { resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
 import type { LineColumns } from '../../packages/m-charts/src/m-line/core/types.ts';
@@ -21,14 +21,24 @@ function createStrip([x0, y0, x1, y1]: Segment, radius: number, end: number): (x
   };
 }
 
+/** One line of a single segment. Null when it is hidden, or else the part that shows. */
+function coverSegment(cover: LineCover, [x0, y0, x1, y1]: Segment, radius: number, alpha: number): Segment | null {
+  const { found, looks, places } = cover.lists;
+  places.set([x0, y0, 0, 0, x1, y1, 0, 0]);
+  looks.set([Math.round(alpha * 255) * 2 ** 24, radius * 64, 0, 0]);
+  cover.coverPoints(2);
+  cover.finishLine();
+  return cover.foundCount === 0 ? null : [found[0]!, found[1]!, found[5]!, found[6]!];
+}
+
 // A segment only counts as hidden where the ones before it let nothing through.
-for (const alpha of [1, 0.8]) {
+for (const alpha of [1, 0.8]) for (const hasKernels of [true, false]) {
   const [width, height, step] = [160, 90, 0.5];
   let hiddenCount = 0;
   let cutCount = 0;
   for (let round = 0; round < 12; round += 1) {
     const [minWidth, maxWidth] = [1 + random(), 3 + random() * 6];
-    const cover = new LineCover(width, height, minWidth, maxWidth);
+    const cover = new LineCover(width, height, minWidth, maxWidth, 1, hasKernels);
     const columns = width / step;
     // Share of the light that still comes through at each place.
     const light = new Float64Array(columns * height / step).fill(1);
@@ -45,35 +55,67 @@ for (const alpha of [1, 0.8]) {
     };
     const maxLight = alpha === 1 ? 0 : 1 / 254;
     for (let line = 0; line < 900; line += 1) {
-      const radius = (line % 3 === 0 ? minWidth : minWidth + random() * (maxWidth - minWidth)) / 2;
+      const radius = Math.round((line % 3 === 0 ? minWidth : minWidth + random() * (maxWidth - minWidth)) * 32) / 64;
       const x = random() * width;
       const segment: Segment = line % 7 === 0 ? [x, random() * height, x + random() * 40, random() * height]
         : [x, 45 + (random() - 0.5) * 30, x + random() * 8, 45 + (random() - 0.5) * 30];
       const [x0, y0, x1, y1] = segment;
-      const isVisible = cover.find(x0, y0, x1, y1, radius);
-      const { from, to } = cover;
-      if (!isVisible) hiddenCount += 1;
-      else if (from > 0 || to < 1) cutCount += 1;
-      const getDrawnDistance = createStrip([x0 + from * (x1 - x0), y0 + from * (y1 - y0), x0 + to * (x1 - x0), y0 + to * (y1 - y0)], radius, radius);
+      const drawn = coverSegment(cover, segment, radius, alpha);
+      if (drawn === null) hiddenCount += 1;
+      else if (Math.hypot(drawn[2] - drawn[0], drawn[3] - drawn[1]) < Math.hypot(x1 - x0, y1 - y0) - 1) cutCount += 1;
+      const getDrawnDistance = createStrip(drawn ?? segment, radius, radius);
       const own = new Set<number>();
       visit(segment, radius, radius, (at, px, py) => {
         own.add(at);
-        if (!isVisible || getDrawnDistance(px, py) > 0) assert.ok(light[at]! <= maxLight, `Something visible is missing at ${px}, ${py}.`);
+        if (drawn === null || getDrawnDistance(px, py) > 1e-3) assert.ok(light[at]! <= maxLight, `Something visible is missing at ${px}, ${py}.`);
       });
-      cover.add(x0, y0, x1, y1, radius, radius, getCoverWeight(alpha));
-      cover.finishLine();
       for (const at of own) light[at]! *= 1 - alpha;
       if (line % 25 !== 0) continue;
       // All lines through a hidden part of a group are hidden.
       const group = Math.floor(random() * cover.groupCount);
       const top = 32 + random() * 20;
-      if (!cover.isGroupHidden(group, top, top + 6)) continue;
+      cover.lists.tops.fill(1).fill(top, group, group + 1);
+      cover.lists.bottoms.fill(0).fill(top + 6, group, group + 1);
+      assert.equal(cover.testGroups(), cover.lists.isVisible[group]);
+      if (cover.lists.isVisible[group] === 1) continue;
       const left = group * cover.groupPx;
       visit([left, top, left + cover.groupPx, top + 6], maxWidth / 2, 0, (at) => assert.ok(light[at]! <= maxLight));
     }
   }
   assert.ok(hiddenCount > (alpha === 1 ? 2_000 : 200), `${hiddenCount} hidden segments of opacity ${alpha}`);
   assert.ok(cutCount > 100, `${cutCount} shorter segments of opacity ${alpha}`);
+}
+
+// Rows far outside of the plot hide and show the same with and without kernels, and their lines stay where they are.
+{
+  const [width, height] = [160, 90];
+  const covers = [true, false].map((hasKernels) => new LineCover(width, height, 1.5, 6, 1, hasKernels));
+  const getFar = () => 10 ** (random() * 12) * (random() < 0.15 ? -1 : 1);
+  for (let round = 0; round < 3_000; round += 1) {
+    // Level and upright lines, almost level ones, and all others.
+    const [unitX, unitY] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, random() * 1e-7], [random() - 0.5, random() - 0.5]][round % 6]!;
+    const [x, y, before, after] = [random() * width, random() * height, getFar(), round % 7 < 3 ? random() * 50 : getFar()];
+    const radius = Math.round((0.75 + random() * 2.25) * 64) / 64;
+    const dash = round % 5 === 0 ? 1 << 13 : 0;
+    const top = round % 2 === 0 ? getFar() : random() * height;
+    const bottom = top + (round % 4 < 2 ? getFar() : random() * 20);
+    const baseline = [getFar(), -getFar(), random() * height, NaN, Infinity][round % 5]!;
+    const results = covers.map((cover) => {
+      const { bottoms, cells, found, groups, isVisible, looks, places, tops } = cover.lists;
+      if (round % 500 === 0) for (const list of [cells, groups, cover.lists.areas]) list.fill(0);
+      places.set([x - before * unitX!, y - before * unitY!, 3, 7, x + after * unitX!, y + after * unitY!, 0, 0]);
+      looks.set([0xff00_0000, radius * 64 | dash, 0, 0]);
+      cover.coverPoints(2);
+      cover.finishLine();
+      if (round % 500 < 6 && before > 0 && after > 0) assert.ok(cover.foundCount > 0, `The line in round ${round} is missing.`);
+      tops.fill(top);
+      bottoms.fill(bottom);
+      return [found.slice(0, cover.foundCount * 5), cover.testGroups(), isVisible.slice(), cover.coverAreas(baseline, 3, 1, 5), isVisible.slice(), cells]
+        .map((part) => typeof part === 'number' ? String(part) : Buffer.from(part.buffer, part.byteOffset, part.byteLength).toString('base64'));
+    });
+    assert.ok(results[0]!.every((part, index) => part === results[1]![index]), `Kernels do something else in round ${round}.`);
+  }
+  for (const cover of covers) cover.release();
 }
 
 let [widthPx, heightPx] = [420, 220];
@@ -200,7 +242,7 @@ function drawPixels({ draws }: LineFrame): Uint32Array {
   }
 }
 
-function assertSamePixels(scene: LineScene, reference: LineScene, message: string, { edgePx = 2, maxCount = 0, maxDifference = 0 } = {}): void {
+function assertSamePixels(scene: LineScene, reference: LineScene, message: string, { edgePx = 2, maxCount = 0, maxDifference = 0, minShare = 1 / 3 } = {}): void {
   assert.equal(scene.isCoarse, false, message);
   const [own, expected] = [drawPixels(scene.getFrame()), drawPixels(reference.getFrame())];
   const { width, x: left } = scene.getFrame().draws[0]!.scissor;
@@ -212,7 +254,7 @@ function assertSamePixels(scene: LineScene, reference: LineScene, message: strin
     comparedCount += 1;
     if ([0, 8, 16].some((shift) => Math.abs((own[pixel]! - 1 >>> shift & 255) - (expected[pixel]! - 1 >>> shift & 255)) > maxDifference)) differentCount += 1;
   }
-  assert.ok(comparedCount > own.length / 3, `${message}: ${comparedCount} pixels are certain`);
+  assert.ok(comparedCount > own.length * minShare, `${message}: ${comparedCount} pixels are certain`);
   assert.ok(differentCount <= maxCount, `${message}: ${differentCount} of ${comparedCount} pixels are different`);
 }
 
@@ -258,6 +300,12 @@ for (const [name, columns, options, limits] of [
   ['connected gaps', createColumns(300, 100, (row) => row % 7 === 3 ? Number.NaN : noise()), { connectGaps: true }, {}],
   ['wide', createColumns(300, 100, noise), { lineWidthScale: 1.9 }, {}],
   ['transparent', createColumns(300, 100, noise), { opacityScale: 0.4 }, { maxDifference: 2 }],
+  // Hidden lines are one step of a color at most, and every line in front of them rounds once.
+  ['faint', createColumns(4_000, 60, noise), { opacityScale: 0.06 }, { maxDifference: 2, minShare: 0.1 }],
+  // Every row looks different, so it shows which part of a line is in front of the others.
+  ['own looks', ((columns) => ({
+    ...columns, color: Uint32Array.from(columns.x, () => (Math.floor(random() * 0xffffff) << 8 | 100) >>> 0), width: Float32Array.from(columns.x, () => 1 + random() * 5),
+  }))(createColumns(100, 300, noise)), {}, { maxDifference: 2 }],
   ['selection', createColumns(300, 100, noise), { selectedSourceIndices: Uint32Array.from({ length: 900 }, (_, index) => 12_000 + index * 2) }, { maxDifference: 1 }],
   ['few digits', (({ x, y: { a }, ...columns }) => ({ ...columns, x: x.map(toNow) as Float64Array, y: { a: Float64Array.from(a!, toNow) } }))(
     createColumns(4_000, 100, noise)), {}, {}],
@@ -266,9 +314,14 @@ for (const [name, columns, options, limits] of [
   const reference = createReference(columns, options);
   for (const viewport of name === 'few digits' ? nowViews : views) {
     for (const own of [scene, reference]) own.update({ viewport });
-    // Little time per frame gives the same picture, only later.
+    // Little time per frame gives the same picture, only later. What is on the GPU stays there meanwhile.
+    const sent = new Map<LineDraw['points'], number>();
     for (let frame = 0; frame === 0 || scene.isCoarse; frame += 1) {
-      scene.getFrame(performance.now() + 0.5, true);
+      const { draws } = scene.getFrame(performance.now() + 0.5, true);
+      for (const { points } of draws) {
+        assert.equal(sent.get(points) ?? points.version, points.version, `${name}: points only go to the GPU once`);
+        if (points.isFinal && points.count >= 2 ** 14) sent.set(points, points.version);
+      }
       assert.ok(frame < 10_000, 'A picture gets ready.');
       // The rows of a large table are put in order between two frames.
       await new Promise((resolve) => setImmediate(resolve));

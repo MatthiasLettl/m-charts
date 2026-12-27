@@ -37,11 +37,15 @@ export function readColumnBatches<Types extends Readonly<Record<string, ColumnTy
   if (!Number.isSafeInteger(rowsPerBlock) || rowsPerBlock < 1) throw new RangeError('rowsPerBlock must be a positive whole number.');
   const reader = body.getReader();
   const cancel = () => { void reader.cancel(signal?.reason).catch(() => undefined); };
+  const leave = () => {
+    cancel();
+    reader.releaseLock();
+  };
   const batches = readBatches();
   const finish = batches.return.bind(batches);
-  // A generator that waits for the network would only stop with its next part.
+  // A generator that waits for the network would only stop with its next part, and one that nobody has started does nothing at its end.
   batches.return = (value) => {
-    cancel();
+    leave();
     return finish(value);
   };
   return batches;
@@ -101,7 +105,7 @@ export function readColumnBatches<Types extends Readonly<Record<string, ColumnTy
       if (restBytes > 0) yield read([{ bytes: rest, rows: restBytes / rowBytes }]);
     } finally {
       signal?.removeEventListener('abort', cancel);
-      cancel();
+      leave();
     }
   }
 }

@@ -65,18 +65,18 @@ function countFiniteRows(x: ArrayLike<number>, order: Uint32Array | null): numbe
   let count = 0;
   let high = order?.length ?? x.length;
   while (count < high) {
-    const middle = (count + high) >>> 1;
+    const middle = count + ((high - count) >>> 1);
     if (Number.isFinite(x[order?.[middle] ?? middle])) count = middle + 1;
     else high = middle;
   }
   return count;
 }
 
-/** Series from 0 to the largest code. */
-export function countSeries({ series, x }: LineColumns): number {
+/** Series from 0 to the largest code of the rows from `start` on. */
+export function countSeries({ series, x }: LineColumns, start = 0): number {
   if (series === undefined) return 1;
   if (series.length !== x.length) throw new TypeError(`The series column has ${series.length} rows for ${x.length} points.`);
-  const largest = Math.max(0, readRange(series, 0, series.length).max);
+  const largest = Math.max(0, readRange(series, start, series.length).max);
   // Codes count the lines, so an ID in this column would ask for billions of them.
   if (largest >= MAX_SERIES) throw new RangeError(`Series codes must be below ${MAX_SERIES}, found ${largest}.`);
   return largest + 1;
@@ -163,7 +163,7 @@ function* findSeriesEnds(series: SeriesCodes, x: ArrayLike<number>, seriesCount:
   for (let code = 0, start = 0; code < seriesCount; code += 1) {
     let end = start;
     for (let high = order.length; end < high;) {
-      const middle = (end + high) >>> 1;
+      const middle = end + ((high - end) >>> 1);
       if (series[order[middle]!]! <= code) end = middle + 1;
       else high = middle;
     }
@@ -496,7 +496,7 @@ export function findPosition(
   }
   if (high > end) high = end;
   while (low < high) {
-    const middle = (low + high) >>> 1;
+    const middle = low + ((high - low) >>> 1);
     if (x[middle]! < target) low = middle + 1;
     else high = middle;
   }
@@ -560,7 +560,7 @@ export function findRowPosition({ ends, order, starts, x: sorted }: LineRows, { 
   let high = ends[code]!;
   // Rows with the same X keep their order.
   while (low < high) {
-    const middle = (low + high) >>> 1;
+    const middle = low + ((high - low) >>> 1);
     if (sorted[middle]! < value || (sorted[middle] === value && order[middle]! < row)) low = middle + 1;
     else high = middle;
   }

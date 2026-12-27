@@ -13,10 +13,9 @@ import {
 import { getTimeSteps, SIGNAL_COUNTS, SIGNAL_RANGE, TIME_ORIGIN_NS, TIME_STEP_MS } from './benchmarkRows.ts';
 import { type BenchmarkBatch, type BenchmarkStreamOptions, openBenchmarkStream } from './benchmarkStream.ts';
 import {
-  type BenchmarkTables, describeTables, getRange, loadBenchmarkTables, nameRows, PRIMARY_TABLE, SECONDARY_TABLE,
+  type BenchmarkTables, describeTables, getRange, loadBenchmarkTables, nameRows, nameTimes, placeSecondary, PRIMARY_TABLE, SECONDARY_TABLE,
 } from './benchmarkTables.ts';
 import type { FastRouteTableMode } from './fastRouteDataMode.ts';
-import { createLazyIndexedArray } from './identity.ts';
 import { loadLargeColumns, LOOKS } from './largeRows.ts';
 import type { MixedTableRecord } from './mixedTableFixtures.ts';
 
@@ -119,7 +118,7 @@ function describeAxes(
 }
 
 /** Shows the milliseconds of the time axis as dates. */
-function nameTimes(buffers: ParallelBuffers, rows: number, secondary: readonly MixedTableRecord[]) {
+function addDates(buffers: ParallelBuffers, rows: number, secondary: readonly MixedTableRecord[]) {
   const { max, min } = buffers.domainsByAxis.timestampNs!;
   buffers.axisMetadataByAxis = {
     ...buffers.axisMetadataByAxis,
@@ -127,9 +126,7 @@ function nameTimes(buffers: ParallelBuffers, rows: number, secondary: readonly M
       datetimeOriginNs: String(TIME_ORIGIN_NS),
       datetimeOriginNsBigInt: TIME_ORIGIN_NS,
       domain: { max, min },
-      epochNsValues: createLazyIndexedArray(buffers.recordCount, (row) => (row < rows
-        ? String(TIME_ORIGIN_NS + BigInt(getTimeSteps(row) * TIME_STEP_MS) * 1_000_000n)
-        : secondary[row - rows]!.timestampNs)),
+      epochNsValues: nameTimes(rows, secondary, placeSecondary(rows, secondary)),
       key: 'timestampNs',
       kind: 'datetime-ns',
       label: 'Timestamp',
@@ -161,7 +158,7 @@ export async function loadParallelData(rows: number, secondary: readonly MixedTa
     preparedMissingValueCountByAxis: axes.missingValueCountByAxis,
     trustedEncodedTypedColumns: true,
   });
-  if (hasSecondary) nameTimes(buffers, rows, secondary);
+  if (hasSecondary) addDates(buffers, rows, secondary);
   return {
     buffers,
     ...describeTables(rows, secondary),
@@ -212,15 +209,21 @@ function packPage(columns: ParallelFastColumns, domainsByAxis: ParallelAxisDomai
 }
 
 export async function openParallelStream(options: BenchmarkStreamOptions): Promise<ParallelData> {
-  const { secondary } = options;
-  const { batches, createId, first, rows, signalRange } = await openBenchmarkStream(getColumns(secondary), options);
+  const { kind, secondary } = options;
+  // Records have any time. The other rows follow each other in even steps.
+  const hasTimes = secondary.length > 0 || kind === 'function';
+  const { batches, createId, first, originNs, places, rows, signalRange } = await openBenchmarkStream(
+    [...getColumns(secondary), ...(hasTimes ? ['timeMs'] as const : [])], options,
+  );
   const count = rows + secondary.length;
+  const { max, min } = hasTimes ? getRange(secondary, 'timeMs', { max: getTimeSteps(rows - 1) * TIME_STEP_MS, min: 0 }, originNs) : { max: count - 1, min: 0 };
+  const span = Math.max(1, max - min);
   // A stream does not know the dates of its axes yet, so the time goes from 0 to 1.
   const axes = describeAxes(rows, secondary, { max: 1, min: 0 }, signalRange);
-  const toColumns = ({ columns, count: batchCount, firstRow }: BenchmarkBatch<keyof ParallelTables>) => {
+  const toColumns = ({ columns: { timeMs, ...columns }, count: batchCount, firstRow }: BenchmarkBatch<keyof ParallelTables | 'timeMs'>) => {
     const time = new Float32Array(batchCount);
-    for (let index = 0; index < batchCount; index += 1) time[index] = (firstRow + index) / Math.max(1, count - 1);
-    return toParallelColumns(columns, time, secondary, nameRows(rows, secondary, createId, firstRow, batchCount));
+    for (let index = 0; index < batchCount; index += 1) time[index] = ((timeMs?.[index] ?? firstRow + index) - min) / span;
+    return toParallelColumns(columns, time, secondary, nameRows(rows, secondary, places, createId, firstRow, batchCount));
   };
   return {
     buffers: createParallelWebgpuBuffers(toColumns(first), { preparedDomainsByAxis: axes.domainsByAxis, trustedEncodedTypedColumns: true }),

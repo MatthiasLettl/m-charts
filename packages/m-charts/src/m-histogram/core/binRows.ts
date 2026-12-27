@@ -1,8 +1,8 @@
 import { getCombinedRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
-import { getNext } from '../../plot-engine/core/numberSteps.js';
+import { getNext, roundUp } from '../../plot-engine/core/numberSteps.js';
 import { createRowGrouper, type GroupedColumn, type GroupedRows, type KnownGroups, type RowGrouper } from '../../plot-engine/core/rowGroups.js';
-import { createRowRunner, MIN_KERNEL_ROWS, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { createRowCounter, createRowRunner, MIN_KERNEL_ROWS, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import {
@@ -17,6 +17,8 @@ import type { HistogramRange } from './types.js';
 
 /** Rows of one step, a multiple of those of a kernel. */
 const ROWS_PER_MARK = 1 << 20;
+/** Who needs a few rows of a bin often finds them among the first ones. */
+const MIN_ROWS_PER_READ = 1 << 16;
 /** A sample takes about a millisecond. Many parts find values that are only in some places. */
 const SAMPLE_PARTS = 64;
 const ROWS_PER_SAMPLE_PART = 1 << 13;
@@ -678,9 +680,21 @@ export class BinRows {
 
   /** Rows of a bin that the mask shows. */
   read(bin: number, mask: RowMask | null, { isOrdered, limit }: ReadOptions): Uint32Array {
-    const rows = rowMaskToIndices(runNow(this.mark(new Set([bin]), mask)));
-    if (!isOrdered) return rows.length > limit ? rows.slice(0, limit) : rows;
-    return limit * 32 < rows.length ? findFirstRows(rows, this.values, limit) : sortRows(rows, this.values).slice(0, limit);
+    const { grid, means, values } = this;
+    let first: Uint32Array = new Uint32Array(0);
+    let size = limit === Infinity ? values.length : MIN_ROWS_PER_READ;
+    for (let start = 0; start < values.length; start += size, size = Math.min(ROWS_PER_MARK, size * 2)) {
+      // Only smaller values than the largest one so far can still be among the first.
+      const max = first.length < limit ? grid.max : isOrdered ? getPrevious(values[first.at(-1)!]!) : -Infinity;
+      const part = new BinRows(values.subarray(start, start + size), { ...grid, max }, means);
+      if (!createBinCells(part.grid, values)?.bins.includes(bin)) break;
+      const word = start / 32;
+      const found = rowMaskToIndices(runNow(part.mark(new Set([bin]), mask && mask.subarray(word, word + Math.ceil(part.values.length / 32)))), word);
+      const rows = first.length === 0 ? found : joinRows(first, found);
+      first = isOrdered ? sortRows(rows, values) : rows;
+      if (first.length > limit) first = first.slice(0, limit);
+    }
+    return first;
   }
 
   /** Rows of all bins, one bin after the other. */
@@ -732,39 +746,110 @@ interface SharedBins {
   readonly edges: ReadonlySet<number>;
 }
 
-/** The bins of views that move. All views with bins of the same width share the stacks of whole bins. */
+/**
+ * The bins of views that move. All views with bins of the same width share the stacks of whole bins. Rounding gives each
+ * step of a gesture another width, which moves the borders of its bins a little. There are only a few such widths, and
+ * those with the same rows between their borders share one set of bins.
+ */
 export class WideBins {
-  private all: BinRows | null = null;
+  /** Of one width, apart from rounding. */
+  private sets: readonly WideSet[] = [];
   /** The last views, with the newest one at the end. */
   private views: readonly BinGrid[] = [];
 
   constructor(private readonly values: NumberColumn, private readonly means: CountMeans) {}
 
   /** Goes on from the first rows of the same column. */
-  extend({ all, views }: WideBins): void {
+  extend({ sets, views }: WideBins): void {
     this.views = views;
-    if (all === null) return;
-    this.all = new BinRows(this.values, all.grid, this.means);
-    this.all.extend(all);
-  }
-
-  /** The width of the last bins that only differ from this one because rounding gives each step of a gesture another width. */
-  keepSize(size: number, { max, min }: HistogramRange): number {
-    const most = size / (max - min) * Math.max(Math.abs(min), Math.abs(max)) * MAX_ROUNDING;
-    return [...this.views].reverse().find((view) => Math.abs(view.size - size) <= most)?.size ?? size;
+    this.sets = sets.map((set) => set.extend(this.values));
   }
 
   /** Null for the first view with bins of this width, as the next one can have others. */
   find(grid: BinGrid, { max, min }: HistogramRange): SharedBins | null {
-    const hasMoved = this.views.some((view) => view.size === grid.size && (view.min !== grid.min || view.max !== grid.max));
-    this.views = [...this.views.filter((view) => view.size !== grid.size), grid].slice(-MAX_VIEWS);
-    const known = this.all && matchBins(this.values, grid, this.all);
+    const mostRounding = Math.max(Math.abs(min), Math.abs(max)) * MAX_ROUNDING / grid.binCount;
+    const isSameSize = ({ size }: BinGrid) => Math.abs(size - grid.size) <= mostRounding;
+    const hasMoved = this.views.some((view) => isSameSize(view) && (view.min !== grid.min || view.max !== grid.max));
+    this.views = [...this.views.filter((view) => !isSameSize(view)), grid].slice(-MAX_VIEWS);
+    for (const set of this.sets) {
+      const shared = set.match(grid);
+      if (shared !== null) return shared;
+    }
     const binCount = Math.max(1, Math.ceil((max - min) / grid.size));
-    if (known || !hasMoved || binCount > MAX_WIDE_BINS) return known;
+    if (!hasMoved || binCount > MAX_WIDE_BINS) return null;
     const all = new BinRows(this.values, { ...grid, binCount, firstBin: 0, last: max, max, min }, this.means);
-    const shared = matchBins(this.values, grid, all);
-    if (shared !== null) this.all = all;
+    // The last border moves most, by the rounding of each bin.
+    const set = new WideSet(this.values, this.means, all, Math.min(grid.size / 4, mostRounding * (binCount + grid.binCount)));
+    const shared = set.match(grid);
+    if (shared !== null) this.sets = [set, ...this.sets.filter((other) => isSameSize(other.all.grid))].slice(0, MAX_WIDE_SETS);
     return shared;
+  }
+}
+
+/** All bins of one width. */
+class WideSet {
+  /** The numbers where a bin starts or ends. */
+  private readonly borders: Float64Array;
+  /** For each border, how many of the first rows are within reach. */
+  private near: { readonly counts: Uint32Array; readonly rowCount: number } | null = null;
+
+  /** `reach` is how far from its border the one of another view can be. */
+  constructor(private readonly values: NumberColumn, private readonly means: CountMeans, readonly all: BinRows, private readonly reach: number) {
+    this.borders = createBinCells(all.grid, values)?.starts ?? new Float64Array(0);
+  }
+
+  /** The same bins with more rows at the end of the column. */
+  extend(values: NumberColumn): WideSet {
+    const all = new BinRows(values, this.all.grid, this.means);
+    all.extend(this.all);
+    const set = new WideSet(values, this.means, all, this.reach);
+    set.near = this.near;
+    return set;
+  }
+
+  /** Null when too few bins of `all` have the same rows. */
+  match(grid: BinGrid): SharedBins | null {
+    const { all, values } = this;
+    const others = describeBins(createBinCells(all.grid, values), all.grid);
+    const cells = createBinCells(grid, values);
+    const bins = describeBins(cells && { ...cells, starts: this.alignStarts(cells.starts) }, grid);
+    const places = Int32Array.from(bins, (bin, index) => bin === others[grid.firstBin + index] ? grid.firstBin + index : -1);
+    const edges = new Set(Array.from(places.keys()).filter((bin) => places[bin] === -1));
+    return edges.size > Math.max(2, grid.binCount / 8) ? null : { all, edges, places };
+  }
+
+  /** Replaces each start by the border next to it, unless a row has a value in between. */
+  private alignStarts(starts: Float64Array): Float64Array {
+    const { borders, reach } = this;
+    const nearest = Array.from(starts, (start) => {
+      const after = findIndex(borders, start);
+      return after > 0 && !(borders[after]! - start < start - borders[after - 1]!) ? after - 1 : after;
+    });
+    const moved = nearest.flatMap((border, index) => {
+      const distance = Math.abs(borders[border]! - starts[index]!);
+      return distance > 0 && distance < reach ? [index] : [];
+    });
+    if (moved.length === 0) return starts;
+    const near = this.countNear();
+    if (near === null) return starts;
+    // Only borders with rows within reach need another look.
+    const open = moved.filter((index) => near[nearest[index]!]! > 0);
+    const counts = countBetween(this.values, open.map((index) => [starts[index]!, borders[nearest[index]!]!]));
+    const used = new Set(open.filter((_, at) => counts?.[at] !== 0));
+    const isAligned = new Set(moved.filter((index) => !used.has(index)));
+    return starts.map((start, index) => isAligned.has(index) ? borders[nearest[index]!]! : start);
+  }
+
+  private countNear(): Uint32Array | null {
+    const { borders, near, reach, values } = this;
+    if (near?.rowCount === values.length) return near.counts;
+    // Kernels start at a multiple of 32. Rows that are counted twice do not matter.
+    const from = Math.floor((near?.rowCount ?? 0) / 32) * 32;
+    const counts = countBetween(values, Array.from(borders, (border) => [border - reach, border + reach] as const), from);
+    if (counts === null) return null;
+    near?.counts.forEach((count, border) => { counts[border]! += count; });
+    this.near = { counts, rowCount: values.length };
+    return counts;
   }
 }
 
@@ -773,23 +858,44 @@ const MAX_ROUNDING = 8 * Number.EPSILON;
 const MAX_VIEWS = 4;
 /** All of them together have many more colors than those in view. */
 const MAX_WIDE_BINS = 1 << 10;
+/** Subtracting the ends of a view rounds down, up or not at all. */
+const MAX_WIDE_SETS = 3;
 /** A row that belongs to no bin at the edge takes less time by this factor. */
 const ROWS_PER_EDGE_ROW = 8;
 const NO_GROUPS: GroupedRows = { lists: [], parts: [] };
 
-/** Null when too few bins have the same values. */
-function matchBins(values: NumberColumn, grid: BinGrid, all: BinRows): SharedBins | null {
-  const others = describeBins(values, all.grid);
-  const places = Int32Array.from(describeBins(values, grid), (bin, index) => bin === others[grid.firstBin + index] ? grid.firstBin + index : -1);
-  const edges = new Set(Array.from(places.keys()).filter((bin) => places[bin] === -1));
-  return edges.size > Math.max(2, grid.binCount / 8) ? null : { all, edges, places };
+/** The first place in ascending numbers with one that is not below `value`, or the last one. */
+function findIndex(numbers: Float64Array, value: number): number {
+  let [low, high] = [0, numbers.length - 1];
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (numbers[middle]! < value) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/** Counts the rows from the smaller number of each pair up to the other one. Null without a kernel for it. */
+function countBetween(values: NumberColumn, pairs: readonly (readonly [number, number])[], from = 0): Uint32Array | null {
+  const ends = pairs.map((pair) => pair.map((value) => roundUp(values, value)));
+  const starts = Float64Array.from(new Set(ends.filter(([first, end]) => first !== end).flat())).sort();
+  if (starts.length === 0) return new Uint32Array(pairs.length);
+  const counter = createRowCounter({ cells: { starts, values }, rows: { op: 'all' } });
+  if (counter === null) return null;
+  const { counts } = counter.count(from, values.length);
+  return Uint32Array.from(ends, (pair) => {
+    const [first, end] = pair.map((value) => starts.indexOf(value)).sort((left, right) => left - right) as [number, number];
+    return counts.subarray(first + 1, end + 1).reduce((sum, count) => sum + count, 0);
+  });
 }
 
 /** The first value of each bin and the one after it. */
-function describeBins(values: NumberColumn, grid: BinGrid): string[] {
-  const bins = new Array<string>(grid.binCount).fill('');
-  const cells = createBinCells(grid, values);
-  cells?.bins.forEach((bin, cell) => { if (bin >= 0) bins[bin] += `${cells.starts[cell - 1]!} ${cells.starts[cell]!},`; });
+function describeBins(cells: BinCells | null, { binCount }: BinGrid): string[] {
+  const bins = new Array<string>(binCount).fill('');
+  cells?.bins.forEach((bin, cell) => {
+    const [from, to] = [cells.starts[cell - 1]!, cells.starts[cell]!];
+    if (bin >= 0 && from !== to) bins[bin] += `${from} ${to},`;
+  });
   return bins;
 }
 
@@ -834,18 +940,11 @@ function getPrevious(value: number): number {
   return -getNext(-value);
 }
 
-/** The first `limit` rows by value. */
-function findFirstRows(rows: Uint32Array, values: NumberColumn, limit: number): Uint32Array {
-  const first: number[] = [];
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index]!;
-    const value = values[row]!;
-    if (first.length === limit && !(value < values[first[limit - 1]!]!)) continue;
-    let at = first.length === limit ? limit - 1 : first.length;
-    for (; at > 0 && values[first[at - 1]!]! > value; at -= 1) first[at] = first[at - 1]!;
-    first[at] = row;
-  }
-  return Uint32Array.from(first);
+function joinRows(left: Uint32Array, right: Uint32Array): Uint32Array {
+  const rows = new Uint32Array(left.length + right.length);
+  rows.set(left);
+  rows.set(right, left.length);
+  return rows;
 }
 
 function stackColors({ counts, firstRows, firstValues }: BinCounts, { classes, palette }: RowColors, binCount: number): readonly BinStack[] {

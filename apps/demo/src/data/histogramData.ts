@@ -102,10 +102,10 @@ export async function loadLargeHistogramData(
 
 export async function openHistogramStream(options: BenchmarkStreamOptions): Promise<HistogramData & { readonly source: HistogramWebgpuStreamSource }> {
   const { secondary } = options;
-  const { batches, createId, first, rows, signalRange } = await openBenchmarkStream(getColumns(secondary), options);
+  const { batches, createId, first, places, rows, signalRange } = await openBenchmarkStream(getColumns(secondary), options);
   const spec = getHistogramSpec(secondary, signalRange);
   const toBatch = ({ columns, count, firstRow }: BenchmarkBatch<keyof HistogramTables>) => ({
-    columns: toHistogramColumns(columns, spec, nameRows(rows, secondary, createId, firstRow, count)),
+    columns: toHistogramColumns(columns, spec, nameRows(rows, secondary, places, createId, firstRow, count)),
   });
   return {
     columns: toBatch(first).columns,

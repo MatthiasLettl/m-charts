@@ -1,3 +1,4 @@
+import { sampleRows, type TableSample } from './explorerTable.ts';
 import { readTableFile, TableFileError, type ReadLimits, type TableFileData, type TableFileProblem } from './readTableFile.ts';
 import { createPartReader, type PartReader } from './tableParts.ts';
 import { receiveStream, type TableInput } from './tableSource.ts';
@@ -11,8 +12,11 @@ export interface TableFileQuestion {
   readonly size: number | null;
 }
 
+/** The first rows of a large table come with a sample of them that shows in a moment. */
+export interface TableFileRows { readonly data: TableFileData; readonly sample: TableSample | null }
+
 export type TableFileReply =
-  | { readonly data: TableFileData; readonly type: 'done' | 'rows' }
+  | TableFileRows & { readonly type: 'done' | 'rows' }
   /** `problem` is null for unexpected errors, which only the console shows. */
   | { readonly problem: TableFileProblem | null; readonly type: 'error' }
   | { readonly share: number; readonly type: 'progress' };
@@ -87,8 +91,12 @@ function readParts(): void {
 
 async function read({ input, limits, showsRows, size }: TableFileQuestion): Promise<void> {
   const isShared = scope.crossOriginIsolated;
-  const send = (type: 'done' | 'rows', data: TableFileData) =>
-    scope.postMessage({ data, type }, data.columns.flatMap(({ values }) => (values.buffer instanceof ArrayBuffer ? [values.buffer] : [])));
+  let isFirst = true;
+  const send = (type: 'done' | 'rows', data: TableFileData) => {
+    const sample = isFirst ? sampleRows(data) : null;
+    isFirst = false;
+    scope.postMessage({ data, sample, type }, [...data.columns, ...sample?.columns ?? []].flatMap(({ values }) => (values.buffer instanceof ArrayBuffer ? [values.buffer] : [])));
+  };
   let shown = 0;
   try {
     const source: TableInput = typeof input === 'string' ? new URL(input) : input instanceof MessagePort ? receiveStream(input) : input;

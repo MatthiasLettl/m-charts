@@ -23,6 +23,8 @@ for (const rowCount of [1, 127, 4097, 32_768 * 3 + 77]) {
     epochs: createColumnSource(BigInt64Array.from({ length: rowCount }, () => time - BigInt(Math.floor(random() * 2 ** 50))), rowCount, undefined, 'datetime-ns'),
     flags: createColumnSource(Uint8Array.from({ length: rowCount }, () => random() * 3), rowCount, undefined, 'boolean'),
     numbers: createColumnSource(numbers, rowCount),
+    // Their sum depends on the order in which they are added.
+    huge: createColumnSource(Float64Array.from({ length: rowCount }, (_, row) => [1e16, 1, -1e16, random(), NaN, -0, row % 5_000 === 0 ? Infinity : 3][row % 7]!), rowCount),
     scaled: createColumnSource(Int16Array.from({ length: rowCount }, () => random() * 60_000 - 30_000), rowCount, {
       columnKey: 'scaled', domain: { max: 1, min: 0 }, encodedOffset: 3, encodedScale: -0.25, kind: 'numeric', parameterName: 'Scaled', title: 'Scaled',
     }),
@@ -41,10 +43,7 @@ for (const rowCount of [1, 127, 4097, 32_768 * 3 + 77]) {
       const expected = runNow(createNumberLevels(order, source.readNumber!)).levels as readonly NumberLevel[];
       const levels = runNow(createNumberLevels(order, source.readNumber!, undefined, kernel)).levels as readonly NumberLevel[];
       for (const [index, level] of levels.entries()) {
-        const { mean, ...rest } = expected[index]!;
-        assert.deepEqual({ count: level.count, max: level.max, min: level.min, rows: level.rows }, rest, `${name} ${orderName} ${rowCount}`);
-        // The numbers are added in another order.
-        assert.ok(mean.every((value, block) => Math.abs(value - level.mean[block]!) <= 1e-12 * Math.max(1, Math.abs(level.max[block]!), Math.abs(level.min[block]!))), `${name} ${orderName} mean`);
+        assert.deepEqual(level, expected[index], `${name} ${orderName} ${rowCount}`);
       }
     }
     for (const Codes of [Uint8Array, Uint16Array]) {

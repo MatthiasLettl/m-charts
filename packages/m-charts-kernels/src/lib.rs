@@ -9,6 +9,7 @@
 #![allow(static_mut_refs)]
 
 mod count;
+mod cover;
 mod differences;
 mod groups;
 mod hide;
@@ -273,6 +274,48 @@ pub unsafe extern "C" fn sum_lines(
     heavy: *mut lines::Heavy,
 ) {
     unsafe { lines::sum(table, width, channels, from..to, threshold, &mut *heavy) };
+}
+
+/// Finds the groups of a picture where a line may show, see `lineCover.ts`.
+///
+/// # Safety
+/// `cover` has all lists that `lineCover.ts` makes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn test_groups(cover: *mut cover::Cover) -> usize {
+    unsafe { (*cover).test_groups() }
+}
+
+/// The same for the area of a line.
+///
+/// # Safety
+/// See `test_groups`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cover_areas(
+    cover: *mut cover::Cover,
+    baseline: f64,
+    weight: u32,
+    from: usize,
+    to: usize,
+) -> usize {
+    unsafe { (*cover).cover_areas(baseline, weight as u8, from, to) }
+}
+
+/// Finds what shows of the staged points of a line.
+///
+/// # Safety
+/// See `test_groups`. `count` points are staged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cover_points(cover: *mut cover::Cover, count: usize) {
+    unsafe { (*cover).cover_points(count) }
+}
+
+/// Has to follow the last points of a line.
+///
+/// # Safety
+/// See `test_groups`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn finish_line(cover: *mut cover::Cover) {
+    unsafe { (*cover).finish_line() }
 }
 
 /// Runs a program over the rows of one block. Returns how many rows the last mask marks.

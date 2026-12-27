@@ -190,6 +190,11 @@ export function createDefaultXyBindings<Plot extends XyPlotInstance>(
           plot.commands.setCursorState('default', 'pointer');
         }
       });
+      const { cancel } = hoverScheduler;
+      hoverScheduler.cancel = () => {
+        preparingHover = null;
+        cancel();
+      };
       disposables.add(hoverScheduler);
       const wheelScheduler = createLatestRafScheduler<NormalizedWheelEvent>((event) => {
         pendingWheel = null;

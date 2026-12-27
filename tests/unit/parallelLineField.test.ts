@@ -5,6 +5,7 @@ import { setRowMaskCount } from '../../packages/m-charts/src/client-data-view/co
 import { boundParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
 import type { LineCountRequest, LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { LINE_PAUSE_MS, ParallelLineField, type LineBackend, type LineTable } from '../../packages/m-charts/src/m-parallel/core/lineField.ts';
+import { lineTableSize } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
 import { LineFieldLoop } from '../../packages/m-charts/src/m-parallel/core/lineFieldLoop.ts';
 
 interface Table extends LineTable { id: number; kind: string; motion: boolean; pair: string }
@@ -21,7 +22,7 @@ const buffers = {
 } as unknown as ParallelBuffers;
 const rows = (version: number, count = 1_000_000): LineRows => ({ buffers, count, styled: false, version });
 
-function createField() {
+function createField(cells = Infinity) {
   const log: string[] = [];
   const live = new Set<Table>();
   let id = 0;
@@ -33,7 +34,7 @@ function createField() {
   let drawMs = 0;
   const drawn: string[] = [];
   const backend: LineBackend<Table, Image> = {
-    maxSteps: () => 8_192,
+    tableLimits: (channels) => ({ cells: cells / channels, side: 8_192 }),
     isBehind: () => isBehind,
     countMs: () => countMs,
     continues: () => continues,
@@ -41,6 +42,7 @@ function createField() {
     count({ a, axisA, axisB, b, layer, motion, share }: LineCountRequest) {
       const kind = share !== undefined ? 'draft' : motion ? 'motion' : 'exact';
       if (share !== undefined) assert.ok(share > 0 && share <= 1 / 4);
+      assert.ok(lineTableSize(a) * lineTableSize(b) * (layer.styled ? 4 : 1) <= cells, `a table of ${a.count} and ${b.count} steps`);
       let left = share === undefined ? duration : 1;
       let started = false;
       return {
@@ -184,6 +186,50 @@ function createField() {
   assert.equal(show({ ...view(half) }), 3);
   field.dispose();
   assert.equal(live.size, 0);
+}
+
+// Newer rows can have the same lines between some axes. Their earlier table is exact for these rows too.
+{
+  const { field, live, setSpeed, sources, take } = createField();
+  setSpeed({ countMs: 20 });
+  const columns = Object.fromEntries(axisOrder.map((axis) => [axis, new Float32Array(1)]));
+  const show = (version: number, rawValuesByAxis: Record<string, Float32Array>) => {
+    const own = { ...buffers, rawValuesByAxis, recordCount: 4_000_000 } as unknown as ParallelBuffers;
+    boundParallelBuffers.add(own);
+    field.setLayer(0, { ...rows(version, 100_000), buffers: own });
+    for (let turn = 0; turn < 3; turn++) {
+      field.work(Infinity);
+      sources();
+    }
+    return take().filter((entry) => entry.startsWith('exact'));
+  };
+  assert.equal(show(1, columns).length, 3);
+  assert.deepEqual(show(2, { ...columns, c: new Float32Array(1) }), ['exact bc v2', 'exact cd v2']);
+  assert.equal(sources().exact, true);
+  field.dispose();
+  assert.equal(live.size, 0);
+}
+
+// No table is larger than what the graphics card can bind, not even for very tall pictures or with two moving axes.
+for (const height of [600, 2_160, 9_000]) {
+  for (const styled of [false, true]) {
+    const { field, sources, take } = createField(2 ** 25);
+    const resolution = () => field.resolution;
+    field.resize(1_000, height);
+    field.setLayer(0, { ...rows(1), styled });
+    // Large tables wait for their pictures.
+    for (let turn = 0; turn < 3; turn++) {
+      field.work(Infinity);
+      sources();
+    }
+    assert.equal(sources().exact, true);
+    const steps = Math.floor(Math.sqrt(2 ** 25 / (styled ? 4 : 1))) - 6;
+    assert.ok(resolution() <= steps && (height > 3_000 ? resolution() === steps : resolution() > height * 0.8), `${resolution()} steps for ${height} rows of pixels`);
+    take();
+    field.setAxes(buffers, { b: { max: 70, min: 30 }, c: { max: 60, min: 30 } }, true);
+    for (let turn = 0; turn < 3; turn++) field.work(Infinity);
+    assert.deepEqual(take(), ['motion ab', 'motion bc', 'motion cd']);
+  }
 }
 
 // The same two axes can be neighbors twice. Each time they have a picture of their own.

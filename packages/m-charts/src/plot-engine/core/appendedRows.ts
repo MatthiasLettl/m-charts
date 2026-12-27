@@ -11,6 +11,13 @@ export function markAppended(next: object, previous: object): void {
   places.set(next, { at: place.line.last, line: place.line });
 }
 
+/** The same object for everything that follows each other, for whoever has to recognize it without keeping it in memory. */
+export function getLine(rows: object): object {
+  let place = places.get(rows);
+  if (place === undefined) places.set(rows, place = { at: 0, line: { last: 0 } });
+  return place.line;
+}
+
 /** Whether both are the same, or `next` only has more rows. */
 export function continues(next: object | null, previous: object | null): boolean {
   if (next === previous) return true;

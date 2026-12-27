@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { BrushSelection, getMarkedRows, selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/brushSelection.ts';
+import { addBrushedRows, BrushSelection, getMarkedRows, selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/brushSelection.ts';
 import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import { readColumnRange } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
 import { boundParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
@@ -11,8 +11,9 @@ import {
   writeEntryRows, writeRowEdges,
   type AxisSteps, type LineRange, type RowGrid,
 } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
-import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { getRowMaskCount, rowMaskToIndices, type RowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { createLineCounter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
 import { mixBits } from '../../packages/m-charts/src/plot-engine/core/mixBits.ts';
 import { createColumnPacker, packValues } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
 
@@ -372,13 +373,61 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
   const expected = Array.from(values.keys()).filter((row) => row < recordCount - 500 && values[row]! >= 0.25 && values[row]! <= 0.75);
   assert.equal(selectedCount, expected.length);
   for (const rows of [marked, MarkedRows.list(Uint32Array.from(expected))]) {
-    const more = new BrushSelection(large, { a: { max: 0.75, min: 0.25 } }, { rowCount: recordCount - 500, rows });
-    more.run(Infinity);
-    assert.deepEqual([...more.result.sourceIndices], Array.from(values.keys()).filter((row) => values[row]! >= 0.25 && values[row]! <= 0.75));
+    const more = addBrushedRows(large, { a: { max: 0.75, min: 0.25 } }, { rowCount: recordCount - 500, rows })!;
+    assert.deepEqual([...more.sourceIndices], Array.from(values.keys()).filter((row) => values[row]! >= 0.25 && values[row]! <= 0.75));
     const layer = createMarkedLayer(large, rows)!;
     assert.equal(layer.rows, undefined);
     assert.equal(layer.count, expected.length);
     assert.deepEqual(rowMaskToIndices(layer.buffers.activeMask!), Uint32Array.from(expected));
+  }
+}
+
+// A brush only looks at the new rows of a stream, and what it has found before stays the same.
+for (const [most, share] of [[40, 0.3], [300_000, 0.3], [300_000, 0.9], [40, 0.001]] as const) {
+  const total = most === 40 ? 6_000 : 1_500_000;
+  const values = Float32Array.from({ length: total }, (_, row) => mixBits(row + 7) / 2 ** 32);
+  const brush = { a: { max: share, min: 0 } };
+  for (const isFiltered of [false, true]) {
+    let activeMask: RowMask | undefined;
+    const until = (recordCount: number) => {
+      if (isFiltered) {
+        const next = new Uint32Array(Math.ceil(recordCount / 32)).fill(0x7bdf_7bdf);
+        if (recordCount % 32 !== 0) next[next.length - 1]! &= 2 ** (recordCount % 32) - 1;
+        if (activeMask !== undefined) markAppended(next, activeMask);
+        activeMask = next;
+      }
+      const looked = { from: Infinity };
+      const read = values.subarray(0, recordCount);
+      const watched = { __parallelCompactGetValue: (row: number) => { looked.from = Math.min(looked.from, row); return read[row]!; }, length: recordCount };
+      return { buffers: { ...buffers, activeMask, rawValuesByAxis: { a: most === 40 ? watched as unknown as Float32Array : read, b: read }, recordCount } as ParallelBuffers, looked };
+    };
+    let rowCount = 100;
+    let known = { rowCount, rows: getMarkedRows(selectParallelRecordIdsByBrushes(until(rowCount).buffers, brush)) };
+    const earlier: { count: number; rows: MarkedRows }[] = [];
+    for (let step = 0; rowCount < total; step++) {
+      rowCount = Math.min(total, rowCount + 1 + mixBits(step) % (step % 3 === 0 ? 3 : most));
+      const { buffers: next, looked } = until(rowCount);
+      const result = addBrushedRows(next, brush, known);
+      if (most === 40) assert.ok(looked.from >= (known.rowCount & ~31), `${looked.from} of ${known.rowCount}`);
+      const expected = Array.from(values.subarray(0, rowCount).keys()).filter((row) => values[row]! <= Math.fround(share) && (!isFiltered || (0x7bdf_7bdf >>> (row & 31) & 1) === 1));
+      assert.equal(result?.selectedCount ?? known.rows.count, expected.length);
+      known = { rowCount, rows: result === null ? known.rows : getMarkedRows(result) };
+      if (result === null) continue;
+      assert.equal(getRowMaskCount(known.rows.mask!), expected.length);
+      if (step % 4 === 0) assert.deepEqual(known.rows.rows, Uint32Array.from(expected));
+      else earlier.push({ count: expected.length, rows: known.rows });
+      if (step % 7 === 0) assert.deepEqual(rowMaskToIndices(known.rows.mask!), Uint32Array.from(expected));
+      const layer = createMarkedLayer(next, known.rows)!;
+      assert.equal(layer.count, expected.length);
+      if (layer.rows !== undefined) assert.deepEqual(layer.rows, Uint32Array.from(expected));
+    }
+    const all = known.rows.rows;
+    for (const { count, rows } of earlier) assert.deepEqual(rows.rows, all.subarray(0, count));
+    // Another filter also changes earlier rows.
+    const { buffers: next } = until(total);
+    const other = { ...next, activeMask: new Uint32Array(Math.ceil(total / 32)).fill(3) };
+    const expected = Array.from(values.keys()).filter((row) => values[row]! <= Math.fround(share) && (row & 31) < 2);
+    if (isFiltered) assert.deepEqual([...addBrushedRows(other, brush, { ...known, rowCount: total - 1 })!.sourceIndices], expected);
   }
 }
 

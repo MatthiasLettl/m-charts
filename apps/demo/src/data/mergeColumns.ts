@@ -126,7 +126,7 @@ export class ColumnMerge {
     if (rest > 0) addLabel(`(${rest} others)`);
     return {
       codes: this.partCodes.map((part) => Uint8Array.from(part, (code) => order[code]!)),
-      column: { categories, domain: categoryDomain(categories.length), key, kind: 'category', label: this.label },
+      column: { categories, domain: categoryDomain(categories.length), key, kind: 'category', label: this.label, madeUp: Number(names.includes(null)) + Number(rest > 0) },
       isAmbiguous: false, isOther: false, origin: 0, type: 'byte',
     };
   }
@@ -171,7 +171,7 @@ const coverSingle = (domain: Range, min: number, max: number): Range =>
 
 const VALUES = { byte: Uint8Array, double: Float64Array, single: Float32Array } as const;
 
-function createValues(type: ColumnTarget['type'], rowCount: number, isShared: boolean): TargetValues {
+export function createValues(type: ColumnTarget['type'], rowCount: number, isShared: boolean): TargetValues {
   const Type = VALUES[type];
   return isShared ? new Type(new SharedArrayBuffer(rowCount * Type.BYTES_PER_ELEMENT) as unknown as ArrayBuffer) : new Type(rowCount);
 }

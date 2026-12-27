@@ -214,6 +214,8 @@ function* runJob(data, kernels) {
     if (!table && !tally) Atomics.add(control, ${DONE_GROUPS}, 1);
     yield;
   }
+  // Nothing keeps the columns until the next job.
+  kernels.load = undefined;
   if (Atomics.load(control, ${CANCELLED}) !== 0) return;
   if (tally && doneCount > 0) {
     tally.out.set(own.subarray(base + tally.start, base + tally.end));
@@ -795,8 +797,10 @@ export async function groupPartsOnOtherThreads(
     ...takeMemory(threads.colors?.deref()),
   };
   for (const worker of ready) worker.postMessage(message);
-  signal?.addEventListener('abort', () => { stopJob(message.splitting); }, { once: true });
-  return waitForAnswers(lastJob, message.grouping, signal);
+  const stop = () => { stopJob(message.splitting); };
+  signal?.addEventListener('abort', stop);
+  // The signal of a chart lives longer than its jobs, and the job has the memory of all rows.
+  try { return await waitForAnswers(lastJob, message.grouping, signal); } finally { signal?.removeEventListener('abort', stop); }
 }
 
 /** Merges the groups of some cells for each list, see `rowGroups.ts`. Null when the page has to do it. */

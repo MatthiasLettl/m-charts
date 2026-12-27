@@ -181,17 +181,20 @@ fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
   addLine(row, 1u);
 }
 
-/** A bit for each of 32 rows that is inside of one brush on every axis that has some. */
-fn insideBits(row: u32, first: u32, count: u32) -> u32 {
-  var inside = 0xffffffffu;
+/** Those of 32 rows that are inside of one brush on every axis that has some. */
+fn insideBits(rows: u32, row: u32, first: u32, count: u32) -> u32 {
+  var inside = rows;
   var own = 0u;
+  // The page may not have the others.
+  let begin = firstTrailingBit(rows);
+  let end = 32u - countLeadingZeros(rows);
   for (var at = first; at < first + count; at++) {
     let range = brushes.ranges[at];
     let bits = range.y & 255u;
     let column = Column(range.x * uniforms.columnStep, bits * uniforms.rowStep, (1u << bits) - 1u, 0u);
     let low = range.z & 65535u;
     let high = range.z >> 16u;
-    for (var index = 0u; index < 32u; index++) {
+    for (var index = begin; index < end; index++) {
       let value = valueAt(row + index, column);
       own |= select(0u, 1u, value >= low && value <= high) << index;
     }
@@ -209,6 +212,12 @@ fn pageBits(row: u32) -> u32 {
   return insertBits(0u, 0xffffffffu, u32(first), u32(min(32, i32(uniforms.pageRows) - i32(row)) - first));
 }
 
+/** Without a mask, its buffer is another one that can be shorter. */
+fn visibleBits(word: u32, row: u32) -> u32 {
+  if (uniforms.masked == 0u) { return pageBits(row); }
+  return pageBits(row) & mask[word];
+}
+
 /** Adds the rows that the table does not have yet, and takes others away. */
 @compute @workgroup_size(128)
 fn change(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
@@ -216,11 +225,12 @@ fn change(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
   if (index >= uniforms.rows) { return; }
   let word = uniforms.start + index;
   let row = word * 32u - uniforms.firstRow;
-  let page = pageBits(row);
-  let now = page & select(0xffffffffu, mask[word], uniforms.masked != 0u) & insideBits(row, 0u, brushes.nowCount);
+  let now = insideBits(visibleBits(word, row), row, 0u, brushes.nowCount);
   var was = 0u;
   if (brushes.hasBefore != 0u) {
-    was = page & select(0xffffffffu, before[word], brushes.beforeMasked != 0u) & insideBits(row, brushes.nowCount, brushes.beforeCount);
+    was = pageBits(row);
+    if (brushes.beforeMasked != 0u) { was &= before[word]; }
+    was = insideBits(was, row, brushes.nowCount, brushes.beforeCount);
   }
   addLines(row, now & ~was, 1u);
   addLines(row, was & ~now, 0xffffffffu);
@@ -233,7 +243,7 @@ fn rowsInside(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
   if (index >= uniforms.rows) { return; }
   let word = uniforms.start + index;
   let row = word * 32u - uniforms.firstRow;
-  let rows = pageBits(row) & select(0xffffffffu, mask[word], uniforms.masked != 0u) & insideBits(row, 0u, brushes.nowCount);
+  let rows = insideBits(visibleBits(word, row), row, 0u, brushes.nowCount);
   atomicAdd(&table[index & 255u], countOneBits(rows));
 }
 `;
@@ -345,7 +355,12 @@ fn heavyCells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
   let cell = group.y * uniforms.width + column;
   let threshold = select(uniforms.threshold, filled.lines / uniforms.limit + 1u, uniforms.threshold == 0u);
   if (table[cell * CHANNELS + CHANNELS - 1u] < select(threshold, 1u, filled.cells <= uniforms.limit)) { return; }
-  let at = atomicAdd(&heavy.lines, 1u) * (CHANNELS + 1u);
+  let line = atomicAdd(&heavy.lines, 1u);
+  if (line >= uniforms.limit) {
+    atomicSub(&heavy.lines, 1u);
+    return;
+  }
+  let at = line * (CHANNELS + 1u);
   heavy.cells[at] = cell;
   for (var channel = 0u; channel < CHANNELS; channel++) {
     heavy.cells[at + 1u + channel] = table[cell * CHANNELS + channel];
