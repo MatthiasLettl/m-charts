@@ -191,7 +191,7 @@ function createCharts(renderer: 'webgl2' | 'webgpu', rows: number) {
   const columns = { ids: [], x, y: { y } };
   return {
     columns,
-    createChart(place: number, view: View | null, visualizationMode: 'bubble' | 'heatmap' | 'points', shown = columns) {
+    createChart(place: number, view: View | null, visualizationMode: 'bubble' | 'heatmap' | 'points', shown: Parameters<typeof createScatterPlot>[1]['columns'] = columns) {
       const host = document.createElement('div');
       Object.assign(host.style, { height: '400px', left: `${place * 400}px`, position: 'absolute', top: '0', width: '400px' });
       document.querySelector('#host')!.append(host);
@@ -212,11 +212,16 @@ function removeChart(chart: { dispose(): void; readonly hostElement: HTMLElement
   chart.hostElement.remove();
 }
 
+async function readPicture() {
+  const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${await window.takePicture()}`)).blob());
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true })!;
+  context.drawImage(bitmap, 0, 0);
+  return context;
+}
+
 /** By how many steps of a color the charts differ at most, and how many colors there are. */
 async function comparePictures(): Promise<PictureComparison> {
-  const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${await window.takePicture()}`)).blob());
-  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
-  context.drawImage(bitmap, 0, 0);
+  const context = await readPicture();
   const [left, right] = [0, 400].map((start) => context.getImageData(start, 0, 400, 400).data) as [Uint8ClampedArray, Uint8ClampedArray];
   return {
     colors: new Set(new Uint32Array(right.buffer)).size,
@@ -294,4 +299,52 @@ export async function compareEarlyChanges(renderer: 'webgl2' | 'webgpu', rows: n
     select(late);
   });
   return result;
+}
+
+/**
+ * Draws enough opaque marks that covered ones are left out, each with a color of its own, up to very large ones.
+ * Counts the pixels that do not show the last row that a plain loop finds there.
+ */
+export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: number): Promise<Record<string, number>> {
+  const { createChart } = createCharts(renderer, 1);
+  const different: Record<string, number> = {};
+  for (const largest of [1, 4, 9, 20, 45, 90, 190]) {
+    const columns = {
+      color: Uint32Array.from({ length: rows }, (_, row) => (row + 1) * 256 + 255),
+      colorFormat: 'rgba32' as const, ids: [],
+      // Most marks are small. One covers the pixels up to its size from its center, whose edges are never on one.
+      shape: new Uint8Array(rows).fill(1),
+      size: Float32Array.from({ length: rows }, (_, row) => 1 + Math.floor((row * 0.438_579 % 1) ** 6 * largest)),
+      x: new Float32Array(rows), y: { y: new Float32Array(rows) },
+    };
+    const probe = await createChart(0, null, 'points', columns);
+    const { heightCssPx, widthCssPx, xCssPx, yCssPx } = probe.commands.getLayout().plotRects[0]!;
+    removeChart(probe);
+    const left = Uint16Array.from({ length: rows }, (_, row) => row * 0.754_877 % 1 * widthCssPx);
+    const top = Uint16Array.from({ length: rows }, (_, row) => row * 0.569_840 % 1 * heightCssPx);
+    for (let row = 0; row < rows; row += 1) {
+      columns.x[row] = (left[row]! + 0.25) / widthCssPx;
+      columns.y.y[row] = 1 - (top[row]! + 0.25) / heightCssPx;
+    }
+    const chart = await createChart(0, null, 'points', columns);
+    await settle();
+    const context = await readPicture();
+    removeChart(chart);
+    const shown = new DataView(context.getImageData(xCssPx, yCssPx, widthCssPx, heightCssPx).data.buffer);
+    const expected = new Uint32Array(widthCssPx * heightCssPx);
+    let open = expected.length;
+    for (let row = rows - 1; row >= 0 && open > 0; row -= 1) {
+      const size = columns.size[row]!;
+      for (let y = Math.max(0, top[row]! - size); y < Math.min(heightCssPx, top[row]! + size); y += 1) {
+        for (let x = Math.max(0, left[row]! - size); x < Math.min(widthCssPx, left[row]! + size); x += 1) {
+          if (expected[y * widthCssPx + x] !== 0) continue;
+          expected[y * widthCssPx + x] = columns.color[row]!;
+          open -= 1;
+        }
+      }
+    }
+    if (open > expected.length / 100) throw new Error(`${open} pixels show nothing.`);
+    different[`up to ${largest}`] = expected.filter((color, pixel) => color !== 0 && color !== shown.getUint32(pixel * 4)).length;
+  }
+  return different;
 }

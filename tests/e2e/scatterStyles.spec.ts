@@ -22,6 +22,18 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(results['rules 1'].bytesPerRow).toBeLessThan(0.5);
   });
 
+  test(`${renderer} leaves out only marks that others cover`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+    const errors: string[] = [];
+    page.on('console', (message) => { if (message.type() !== 'log') errors.push(message.text()); });
+    await page.setViewportSize({ height: 400, width: 400 });
+    await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+    await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
+    const different = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).compareWithTopRows(renderer, 300_000), { fixture, renderer });
+    expect(Object.values(different)).toEqual(Object.values(different).map(() => 0));
+    expect(errors).toEqual([]);
+  });
+
   for (const [title, run, rows, largestStep] of [
     ['shows points with the styles that changed while it showed something else', 'compareModeChanges', 300_000, 0],
     // Enough rows that some of them are shown first. How many are drawn at once depends on the time,
