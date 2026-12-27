@@ -50,6 +50,8 @@ export interface CountMeans {
   waitedMs?: number;
   /** When another part of the same rows came into view. */
   movedAt?: number;
+  /** When other rows or colors came before the last ones were counted. */
+  overtakenAt?: number;
   /** The bins of all subplots, if they have many colors. */
   shown?: readonly BinRows[];
   isDisposed?: boolean;
@@ -59,6 +61,8 @@ export interface CountMeans {
 const REST_MS = 40;
 /** The gesture may still go on. */
 const GESTURE_MS = 120;
+/** When steps come faster than their counts, the next one comes sooner than this. Counts that nobody waits for would only slow down the estimates. */
+const STEP_MS = 32;
 
 /** With so many rows, counting them takes a good part of a frame. */
 export const MIN_ROWS_TO_WAIT = 1 << 22;
@@ -174,6 +178,11 @@ export class BinCounting {
       await this.means.last;
       if (this.isDone || this.isCancelled || !isCurrent()) return;
       const { countShared, means } = this;
+      const pauseMs = (means.overtakenAt ?? -Infinity) + STEP_MS - performance.now();
+      if (pauseMs > 0) {
+        await new Promise((resolve) => { setTimeout(resolve, pauseMs); });
+        if (means.isDisposed || this.isCancelled || !isCurrent()) return;
+      }
       this.hasTurn = countShared === null;
       const counted = await this.countElsewhere(this.stop.signal).catch(() => null);
       if (counted) return this.finish(counted);

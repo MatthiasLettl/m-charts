@@ -331,7 +331,10 @@ function updateSubplot(
   if (known?.rows === rows) {
     if (known.plan.key !== plan.key) rows.means.movedAt = performance.now();
     // Quick counts are the next pictures of a gesture. For long ones there is an estimate, and only the last one matters.
-    else if (isLongWait && (known.filter.colors !== filter.colors || known.filter.mask !== filter.mask)) known.counting.cancel();
+    else if (isLongWait && (known.filter.colors !== filter.colors || known.filter.mask !== filter.mask)) {
+      if (!known.counting.isDone) rows.means.overtakenAt = performance.now();
+      known.counting.cancel();
+    }
   }
   // Only bars of the same column tell something about the new ones.
   const isSameColumn = known?.plan.parameter.key === plan.parameter.key && (known.plan.key === plan.key || (known.plan.visible && plan.visible));

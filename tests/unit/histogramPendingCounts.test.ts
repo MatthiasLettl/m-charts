@@ -229,6 +229,40 @@ provider.countElsewhere(undefined);
 assert.equal(await getPendingCounts(provider.build(columns, zoom({ max: 53, min: 1 })))!.wait(() => true), true);
 assert.equal(asked.length, 3);
 
+// When steps come faster than their counts, only the first and the last one are counted.
+{
+  const counted: unknown[] = [];
+  const slow = new AutoHistogramAggregationProvider();
+  slow.countElsewhere({
+    ...elsewhere,
+    async count(column, grid, rows) {
+      counted.push(rows.mask);
+      await new Promise((resolve) => { setTimeout(resolve, 60); });
+      return runNow(countBins(column, grid, rows, true));
+    },
+  });
+  // Every second, third … row.
+  const masks = [2, 3, 4, 5, 6].map((step) => createRowMask(Array.from({ length: Math.ceil(rowCount / step) }, (_, index) => index * step), rowCount));
+  const project = (activeMask?: Uint32Array): HistogramColumns => {
+    const projected = { ...columns, activeMask, color: undefined };
+    registerHistogramProjection(projected);
+    return projected;
+  };
+  const request: HistogramBuildRequest = { canWait: true, plotSpec };
+  assert.equal(await getPendingCounts(slow.build(project(), request))!.wait(() => true), true);
+  let current = 0;
+  const wait = (index: number) => {
+    current = index;
+    return getPendingCounts(slow.build(project(masks[index]), request))!.wait(() => current === index);
+  };
+  const first = wait(0);
+  await new Promise((resolve) => { setTimeout(resolve); });
+  const results = await Promise.all([first, ...[1, 2, 3, 4].map(wait)]);
+  assert.deepEqual(results, [false, false, false, false, true]);
+  assert.deepEqual(counted.map((mask) => mask === null ? -1 : masks.findIndex((other) => other === mask)), [-1, 0, 4]);
+  slow.dispose();
+}
+
 // An application can write other rows into the same arrays. Whoever has a copy of them learns about it.
 provider.countElsewhere(elsewhere);
 assert.equal(forgotten, 0);
