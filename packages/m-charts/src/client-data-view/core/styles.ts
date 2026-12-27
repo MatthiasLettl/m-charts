@@ -66,8 +66,8 @@ export function evaluateStyles(
       }
       return { assigned, values, ...(constant === null ? {} : { constant: values[0] ?? constant }) };
     };
-    const isKnown = known?.styles[channel] && findFields(channelRules.map(({ channels, when }) => [channels[channel], when]))
-      .every((name) => isSameField(known.fields[name], fields[name]));
+    // No function here may mention `known`, as the result keeps them: each one would keep the one before it.
+    const isKnown = known?.styles[channel] && hasSameFields(findFields(channelRules.map(({ channels, when }) => [channels[channel], when])), known.fields, fields);
     const paints = rowCount < MIN_PAINTED_ROWS ? null
       : isKnown && getStylePaints(known.styles[channel]!) || createPaints(channelRules, { cache, channel, compileTest, fields });
     const first = before?.[channel];
@@ -77,8 +77,10 @@ export function evaluateStyles(
   return result;
 }
 
-const isSameField = (left: ClientDataField | undefined, right: ClientDataField | undefined): boolean =>
-  left === right || left !== undefined && right !== undefined && getFieldIdentity(left) === getFieldIdentity(right);
+type Fields = Readonly<Record<string, ClientDataField>>;
+
+const hasSameFields = (names: readonly string[], left: Fields, right: Fields): boolean => names.every((name) =>
+  left[name] === right[name] || left[name] !== undefined && right[name] !== undefined && getFieldIdentity(left[name]) === getFieldIdentity(right[name]));
 
 /** With fewer rows, writing all of them at once costs nothing. */
 const MIN_PAINTED_ROWS = KERNEL_ROWS;
@@ -197,7 +199,8 @@ function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: 
 
   const isNumbers = isNumberArray(getColumnKey(field)) || (field.kind === 'numeric' && isFieldDecoded(field));
   if (expression.op === 'field' && isNumbers && channel !== 'color') {
-    return paintRamp(createNumberReader(field), { isClamped: false, span: 1, start: 0, to: { ...getLimits(channel), numbers: [0, 1] } }, rows);
+    // From minus zero, as that keeps the sign of a zero.
+    return paintRamp(createNumberReader(field), { isClamped: false, span: 1, start: 0, to: { ...getLimits(channel), numbers: [-0, 1] } }, rows);
   }
   const codes = expression.op === 'field' && isNumbers ? null : getColumnCodes(field, cache);
   if (codes === null) return null;

@@ -255,7 +255,8 @@ pub fn elapse(to: &mut Numbers, from: &Numbers, is_whole: [bool; 2], shift: i64,
                     None => (i128::from(a) - i128::from(b)) as f64,
                 }
             }
-            [false, false] if shift == 0 => *to - finite_number(*from),
+            // No time is minus zero.
+            [false, false] if shift == 0 => *to - finite_number(*from) + 0.0,
             _ if !is_whole[0] && !to.is_finite() || !is_whole[1] && !from.is_finite() => f64::NAN,
             _ => (read(*to, is_whole[0]) - read(*from, is_whole[1]) + i128::from(shift)) as f64,
         };

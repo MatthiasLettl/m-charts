@@ -1,14 +1,16 @@
-import { continues } from '../../plot-engine/core/appendedRows.js';
-import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { BLOCK_ROWS, createAllTest, findRows, runBlocks, withKernel, type BlockTest } from './columnScan.js';
-import { rowMaskLength, type RowMask } from './rowMask.js';
+import { extendRowMask, type RowMask } from './rowMask.js';
 
-/** One of several filters that a row has to pass. */
-export interface FilterPart {
+/** Tells filters apart, without what they read. That can be much larger than the rows of many searches. */
+interface PartKey {
   /** What it compares, as a text. */
   readonly key: string;
-  /** What it reads. */
+  /** What it reads, see `getLine`. A stream can have added rows to it. */
   readonly inputs: readonly object[];
+}
+
+/** One of several filters that a row has to pass. */
+export interface FilterPart extends PartKey {
   /** Set when its rows are known already. */
   readonly mask?: RowMask;
   compile(): BlockTest;
@@ -17,7 +19,7 @@ export interface FilterPart {
 /** The rows that pass some filters. */
 interface FoundRows {
   readonly mask: RowMask;
-  readonly parts: readonly FilterPart[];
+  readonly parts: readonly PartKey[];
   readonly rowCount: number;
 }
 
@@ -36,12 +38,11 @@ export function createMaskTest(mask: RowMask): BlockTest {
   }, { mask, op: 'mask' });
 }
 
-/** Also when a stream has added rows to one of them. */
-const isSameInput = (left: object, right: object) => continues(left, right) || continues(right, left);
-const isSamePart = (left: FilterPart, right: FilterPart) =>
-  left === right || (left.key === right.key && left.inputs.length === right.inputs.length && left.inputs.every((input, index) => isSameInput(input, right.inputs[index]!)));
-const hasPart = (parts: readonly FilterPart[], part: FilterPart) => parts.some((other) => isSamePart(other, part));
-const without = (parts: readonly FilterPart[], others: readonly FilterPart[]) => parts.filter((part) => !hasPart(others, part));
+const isSamePart = (left: PartKey, right: PartKey) =>
+  left.key === right.key && left.inputs.length === right.inputs.length && left.inputs.every((input, index) => input === right.inputs[index]);
+const hasPart = (parts: readonly PartKey[], part: PartKey) => parts.some((other) => isSamePart(other, part));
+const without = <Part extends PartKey>(parts: readonly Part[], others: readonly PartKey[]) => parts.filter((part) => !hasPart(others, part));
+const getKeys = (parts: readonly FilterPart[]) => parts.map(({ inputs, key }): PartKey => ({ inputs, key }));
 
 const createTest = (parts: readonly FilterPart[], masks: readonly RowMask[] = []) =>
   createAllTest([...masks.map(createMaskTest), ...parts.map((part) => part.mask === undefined ? part.compile() : createMaskTest(part.mask))]);
@@ -51,9 +52,9 @@ function addNewRows(found: FoundRows, parts: readonly FilterPart[], rowCount: nu
   if (found.rowCount === rowCount) return found;
   const own = parts.filter((part) => hasPart(found.parts, part));
   const from = found.rowCount - found.rowCount % BLOCK_ROWS;
-  const mask = extendColumn(found.mask, rowMaskLength(rowCount), from >>> 5);
+  const mask = extendRowMask(found.mask, found.rowCount, rowCount, from >>> 5);
   runBlocks(createTest(own), from, rowCount, mask);
-  return { mask, parts: own, rowCount };
+  return { mask, parts: found.parts, rowCount };
 }
 
 /**
@@ -91,7 +92,7 @@ export function findFilteredRows(filters: readonly FilterPart[], rowCount: numbe
   }
   const mask = findRows(createTest(rest, masks), rowCount);
   // The masks of the others are in use as well.
-  return remember({ mask, parts, rowCount }, [...latest.filter(({ mask }) => masks.includes(mask)), ...latest.filter(({ mask }) => !masks.includes(mask))]);
+  return remember({ mask, parts: getKeys(parts), rowCount }, [...latest.filter(({ mask }) => masks.includes(mask)), ...latest.filter(({ mask }) => !masks.includes(mask))]);
 }
 
-const countShared = ({ parts }: FoundRows, others: readonly FilterPart[]) => parts.filter((part) => hasPart(others, part)).length;
+const countShared = ({ parts }: FoundRows, others: readonly PartKey[]) => parts.filter((part) => hasPart(others, part)).length;
