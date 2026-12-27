@@ -49,7 +49,6 @@ interface GpuColumn {
   rowCount: number;
   /** Null for a column that no chart shows any more. */
   rows: GpuRows | null;
-  readonly rowsPerPart: number;
   upload: Promise<void> | null;
 }
 
@@ -62,11 +61,16 @@ export class GpuCounter implements CountElsewhere {
   private classes: { readonly column: GpuColumn; readonly source: RowClasses } | null = null;
   private readonly columns = new Map<NumberColumn, GpuColumn>();
   private isDisposed = false;
-  private readonly masks: { buffer: GPUBuffer; rows: RowMask }[] = [];
+  /** One that hides rows and one that marks them, each once a count has needed it. */
+  private readonly masks: ({ buffer: GPUBuffer; rows: RowMask } | undefined)[] = [];
   private readonly pipelines = new Map<string, Promise<GPUComputePipeline>>();
+  /** The same for all columns, as they share the classes of their rows. */
+  private readonly rowsPerPart: number;
   private settleTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly context: Pick<LeasedWebgpuContext, 'device' | 'shareColumn'>, private readonly maxPartBytes = MAX_PART_BYTES) {}
+  constructor(private readonly context: Pick<LeasedWebgpuContext, 'device' | 'shareColumn'>, maxPartBytes = MAX_PART_BYTES) {
+    this.rowsPerPart = maxPartBytes / Float64Array.BYTES_PER_ELEMENT;
+  }
 
   prepare(columns: readonly NumberColumn[]): void {
     if (this.isDisposed) return;
@@ -85,7 +89,7 @@ export class GpuCounter implements CountElsewhere {
       if (values.length < MIN_ROWS_TO_WAIT || this.columns.has(values)) continue;
       // Each number of such a column is counted once. Other threads do that as fast, and without a copy.
       if (isCompact(values) && mayHaveThreads(values)) continue;
-      const column = createGpuColumn(toGpuRows(values), this.getRowsPerPart(values));
+      const column = createGpuColumn(toGpuRows(values));
       this.columns.set(values, column);
       void this.upload(column);
     }
@@ -101,7 +105,7 @@ export class GpuCounter implements CountElsewhere {
     this.isDisposed = true;
     clearTimeout(this.settleTimer);
     this.forget();
-    for (const { buffer } of this.masks.splice(0)) buffer.destroy();
+    for (const mask of this.masks.splice(0)) mask?.buffer.destroy();
     if (this.classes !== null) release(this.classes.column);
     this.classes = null;
   }
@@ -118,14 +122,14 @@ export class GpuCounter implements CountElsewhere {
       if (isClose) await upload;
       if (column.rows === null || column.rowCount < values.length) return null;
     }
-    const { rowsPerPart } = column;
+    const { rowsPerPart } = this;
     const classes = colors?.classes ?? null;
     const classCount = classes === null ? 0 : colors!.palette.length;
     const cells = createBinCells(grid, values);
     if (cells === null) return createCounts(grid, classCount, marks !== null);
     const found = planFound(cells.starts.length, classCount || 1);
     if (found.marked > MAX_PLACES) return null;
-    const codes = classes === null ? null : await this.uploadClasses(classes, values.length, classCount, rowsPerPart);
+    const codes = classes === null ? null : await this.uploadClasses(classes, values.length, classCount);
 
     const { device } = this.context;
     const format = getNumberFormat(values);
@@ -202,11 +206,6 @@ export class GpuCounter implements CountElsewhere {
     return pipeline;
   }
 
-  /** Small numbers do not fill a part, as a class needs up to two bytes for each row. */
-  private getRowsPerPart({ BYTES_PER_ELEMENT }: NumberColumn): number {
-    return this.maxPartBytes / Math.max(4, BYTES_PER_ELEMENT);
-  }
-
   /** Uploads the rows that are missing, also those that arrive in the meantime. */
   private upload(column: GpuColumn): Promise<void> {
     if (column.rows === null || column.rowCount === column.rows.length) return Promise.resolve();
@@ -220,8 +219,8 @@ export class GpuCounter implements CountElsewhere {
   }
 
   private async uploadRows(column: GpuColumn): Promise<void> {
-    const { device } = this.context;
-    const { parts, rowsPerPart } = column;
+    const { context: { device }, rowsPerPart } = this;
+    const { parts } = column;
     const isNew = column.rowCount === 0;
     for (;;) {
       const { grownAt, rowCount, rows } = column;
@@ -277,12 +276,12 @@ export class GpuCounter implements CountElsewhere {
   }
 
   /** Classes stay for the next counts, as finding them takes much longer than counting. */
-  private async uploadClasses(source: RowClasses, rowCount: number, classCount: number, rowsPerPart: number): Promise<GpuColumn> {
+  private async uploadClasses(source: RowClasses, rowCount: number, classCount: number): Promise<GpuColumn> {
     const rows = source.codes?.length === rowCount ? toGpuRows(source.codes) : paintGpuRows(source, rowCount, classCount);
     const known = this.classes;
     const isLonger = known !== null && continues(source, known.source) && known.column.rows?.BYTES_PER_ELEMENT === rows.BYTES_PER_ELEMENT;
     if (known !== null && !isLonger) release(known.column);
-    const column = isLonger ? known.column : createGpuColumn(rows, rowsPerPart);
+    const column = isLonger ? known.column : createGpuColumn(rows);
     column.rows = rows;
     this.classes = { column, source };
     await this.upload(column);
@@ -332,8 +331,7 @@ export class GpuCounter implements CountElsewhere {
   }
 }
 
-const createGpuColumn = (rows: GpuRows, rowsPerPart: number): GpuColumn =>
-  ({ grownAt: -Infinity, parts: [], rowCount: 0, rows, rowsPerPart, upload: null });
+const createGpuColumn = (rows: GpuRows): GpuColumn => ({ grownAt: -Infinity, parts: [], rowCount: 0, rows, upload: null });
 
 const toGpuRows = (column: NumberColumn): GpuRows => ({
   BYTES_PER_ELEMENT: column.BYTES_PER_ELEMENT, column, length: column.length, subarray: (from, to) => column.subarray(from, to),

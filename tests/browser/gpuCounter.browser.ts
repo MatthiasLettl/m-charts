@@ -16,8 +16,8 @@ async function createDevice() {
 }
 
 /** The columns arrive in the background. */
-async function waitForColumn(counter: GpuCounter, values: NumberColumn, grid: BinGrid) {
-  counter.prepare([values]);
+async function waitForColumn(counter: GpuCounter, values: NumberColumn, grid: BinGrid, columns = [values]) {
+  counter.prepare(columns);
   for (let round = 0; round < 1000; round += 1) {
     if (await counter.count(values, grid, { colors: null, marks: null, mask: null }) !== null) return;
     await sleep(10);
@@ -94,6 +94,18 @@ export async function compareGpuCounts(rowCount: number) {
     if (JSON.stringify([...expected.counts]) !== JSON.stringify([...found!.counts])) wrong.push(`${name} refilled`);
     counter.dispose();
   }
+  // Columns with wide and with short numbers share the colors of their rows, and nothing hides rows here.
+  const counter = new GpuCounter({ device }, 1 << 23);
+  const numbers = Uint8Array.from({ length: rowCount }, (_, row) => row * 7 % 97);
+  const columns = [new Float64Array(numbers), new Float32Array(numbers)];
+  const [bins, request] = [grid(0, 10, 0, 10), { colors: few, marks, mask: null }];
+  for (const values of columns) await waitForColumn(counter, values, bins, columns);
+  for (const values of columns) {
+    const [expected, found] = [runNow(countBins(values, bins, request, false)), await counter.count(values, bins, request).catch(() => null)];
+    checked += 1;
+    if (expected.counts.join() !== found?.counts.join()) wrong.push(`${values.constructor.name} next to the other type`);
+  }
+  counter.dispose();
   device.destroy();
   return { checked, errors, wrong };
 }
