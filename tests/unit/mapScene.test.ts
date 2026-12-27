@@ -27,6 +27,8 @@ const near = (actual: number, expected: number, tolerance: number) =>
 let state = 11;
 const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 
+const getFlag = (flags: RowFlags, position: number) => flags.readBlock(Math.floor(position / 64))[position >>> 5 & 1]! >>> (position & 31) & 1;
+
 // Enough rows for an order by position.
 const count = 120_000;
 const longitude = Float64Array.from({ length: count }, (_, row) => row % 101 === 0 ? Number.NaN : 11.5 + (random() - 0.5));
@@ -112,7 +114,15 @@ for (const [name, camera] of Object.entries(cameras)) {
     const expected = Array.from({ length: total }, (_, row) => row).filter((row) => [-1, 0, 1].some((copy) =>
       isPointInPolygon({ x: ((positions.x[row]! - originX) | 0) + copy * 2 ** 32, y: positions.y[row]! - originY }, corners)));
     assert.ok(expected.length > 5_000);
-    assert.deepEqual(selectMapRows(scene, data, { kind: 'ground', points: outline }), createRowMask(Uint32Array.from(expected), total));
+    const selected = createRowMask(Uint32Array.from(expected), total);
+    assert.deepEqual(selectMapRows(scene, data, { kind: 'ground', points: outline }), selected);
+    // Highlights only look for rows where the shape was, unless there are others.
+    const { order } = scene.getLayers()[0]!;
+    for (const rows of [selected.map((word, index) => (index % 3 === 0 ? 0 : word)), selected.map((word, index) => (index === 7 ? 0xffff_ffff : word))]) {
+      const { flags } = order.getDrawn([null], 0, 0, Infinity, { isAtRest: true, mask: rows });
+      const wrong = order.order.findIndex((row, position) => getFlag(flags!, position) !== (rows[row >>> 5]! >>> (row & 31) & 1));
+      assert.equal(wrong, -1);
+    }
   }
 }
 
@@ -288,7 +298,6 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, shape))], [1]);
 }
 
-const getFlag = (flags: RowFlags, position: number) => flags.readBlock(Math.floor(position / 64))[position >>> 5 & 1]! >>> (position & 31) & 1;
 
 // A sample does not follow patterns of the table: a filter of every second row, and a path that goes back and forth.
 {

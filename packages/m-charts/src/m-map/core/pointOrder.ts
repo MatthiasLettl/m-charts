@@ -6,7 +6,7 @@ import { canUseKernels, type PositionSource } from './mapKernels.js';
 import type { MapPositions } from './mercator.js';
 import type { PointSource } from './pointCulling.js';
 import { createFullMask, encodePositions } from './positions.js';
-import { RowFlags } from './rowFlags.js';
+import { RowFlags, type RowArea } from './rowFlags.js';
 import {
   BLOCK_ROWS, createBlocks, createPlaceBlocks, createSampledOrder, fillBlocks, fillPlaceBlocks, findBlocks, getSampleSteps, hasPosition, pickInGroup,
   type Blocks, type SampledOrder,
@@ -128,6 +128,8 @@ export class PointOrder {
   /** When this order only has some rows of another one. */
   private origin: { readonly order: PointOrder; readonly rows: Uint32Array } | null = null;
   private isSorted = false;
+  /** Of the last selection. */
+  private area: RowArea | null = null;
   /** Positions in the order of the table, as far as something needed them. With `columns` there can be fewer than rows. */
   private known: MapPositions | null;
   private mask: RowMask | undefined;
@@ -528,8 +530,14 @@ export class PointOrder {
     return yield* createSampledOrder({ ...this.known!, count });
   }
 
+  /** Where the rows of a selection are, so that their highlights only have to look there. */
+  setArea(area: RowArea): void {
+    this.area = area;
+  }
+
   /** After rows got another position. */
   private forgetMasks(): void {
+    this.area = null;
     this.pending = [];
     this.flagsByMask = new WeakMap();
     this.sparseOrders = new WeakMap();
@@ -676,7 +684,7 @@ export class PointOrder {
     if (mask === undefined) return null;
     this.prepare();
     let flags = this.flagsByMask.get(mask);
-    if (flags === undefined) this.flagsByMask.set(mask, flags = new RowFlags(mask, this.rows, this.count));
+    if (flags === undefined) this.flagsByMask.set(mask, flags = new RowFlags(mask, this.rows, this.count, this.area));
     return flags;
   }
 }

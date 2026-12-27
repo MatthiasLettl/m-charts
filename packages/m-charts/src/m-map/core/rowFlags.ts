@@ -3,14 +3,31 @@ import { BLOCK_ROWS, CHUNK_ROWS, nextBufferVersion, PART_FLAG_WORDS, PART_ROWS }
 
 const CHUNK_WORDS = CHUNK_ROWS / 32;
 
+/** Rows and the blocks of an order that have all of them. */
+export interface RowArea {
+  readonly blocks: readonly number[];
+  readonly mask: RowMask;
+}
+
+/** Whether all rows of a mask are in another one. */
+function isPart(mask: RowMask, all: RowMask): boolean {
+  for (let word = 0; word < mask.length; word += 1) if ((mask[word]! & ~all[word]!) !== 0) return false;
+  return true;
+}
+
 /** One bit per position in an order for the rows that a mask lets through. Only the parts that something needs are read. */
 export class RowFlags {
   readonly version = nextBufferVersion();
   private readonly known: Uint8Array;
   private readonly words: Uint32Array;
 
-  constructor(private readonly mask: RowMask, private readonly rows: Uint32Array, readonly length: number) {
+  /** `area` when all of the rows are in some blocks of the order. */
+  constructor(private readonly mask: RowMask, private readonly rows: Uint32Array, readonly length: number, area: RowArea | null = null) {
     this.known = new Uint8Array(Math.ceil(length / CHUNK_ROWS));
+    if (area !== null && isPart(mask, area.mask)) {
+      this.known.fill(1);
+      for (const block of area.blocks) this.known[Math.floor(block * BLOCK_ROWS / CHUNK_ROWS)] = 0;
+    }
     this.words = new Uint32Array(Math.max(1, Math.ceil(length / PART_ROWS)) * PART_FLAG_WORDS);
   }
 
