@@ -20,7 +20,7 @@ const MAX_LONGITUDE = 540;
 /** Degrees, about a centimeter. */
 const EPSILON = 1e-7;
 /** Lines of a grid between two looks at the time. */
-const FILLED_LINES = 32;
+const FILLED_LINES = 4;
 /** Room for positions, which are rounded to whole steps. */
 const MARGIN = 2;
 /** Rows whose positions are read together. */

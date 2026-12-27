@@ -28,7 +28,7 @@ const WORK_BLOCKS = 128;
 /** Blocks at once when all of their rows need a place on the screen. */
 const SCREEN_BLOCKS = 32;
 /** The same to find the ones that an outline touches. */
-const CLASSIFIED_BLOCKS = 4096;
+const CLASSIFIED_BLOCKS = 256;
 /** Cells of a table that are often on the same side of an outline. */
 const CELL_RUN = 32;
 /** The fewest at once that are worth a look on the screen. */
