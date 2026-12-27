@@ -17,6 +17,8 @@ import { TEXT_SOURCE } from './textSource.js';
 
 /** With fewer rows, a single thread is done before the other ones wake up. */
 export const MIN_THREAD_ROWS = 1 << 20;
+/** A row of a list, which is anywhere in the table, takes at least as long as so many that follow each other. */
+const LISTED_ROW_COST = 64;
 /** Adding the tables of all threads takes as long as counting some rows per cell. */
 const MIN_ROWS_PER_CELL = 2;
 /** A thread takes this many blocks at once. */
@@ -428,7 +430,8 @@ function describeJob(
 function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | null {
   const { from, output, program: { groups, tally }, results, rows, table, tallies, to } = job;
   if (groups !== undefined && id === 0) return null;
-  if (to - from < (table?.length ?? 0) * MIN_ROWS_PER_CELL || !isForThreads(job.program, to - from) || rows !== undefined && !isShared(rows)) return null;
+  if (to - from < (table?.length ?? 0) * MIN_ROWS_PER_CELL || !isForThreads(job.program, (to - from) * (rows === undefined ? 1 : LISTED_ROW_COST)) ||
+    rows !== undefined && !isShared(rows)) return null;
   if (threads === undefined) threads = startThreads(kernels);
   if (threads === null || threads.ready.length === 0) return null;
 

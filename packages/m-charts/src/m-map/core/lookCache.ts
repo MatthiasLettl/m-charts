@@ -1,4 +1,4 @@
-import { CHUNK_ROWS, PART_ROWS } from './buffers.js';
+import { CHUNK_ROWS, createRowBuffer, PART_ROWS } from './buffers.js';
 
 /** At most 64 MB. */
 const MAX_CHUNKS = 4096;
@@ -17,7 +17,7 @@ interface Chunk {
 type WriteLooks = (rows: Uint32Array, out: Uint32Array) => void;
 
 /** Row and index in the result of the values that are missing. */
-const missingRows = new Uint32Array(PART_ROWS);
+const missingRows = createRowBuffer(PART_ROWS);
 const missingPlaces = new Uint32Array(PART_ROWS);
 const missingWords = new Uint32Array(PART_ROWS * 2);
 const range = new Uint32Array(PART_ROWS);

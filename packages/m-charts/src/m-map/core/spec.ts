@@ -1,9 +1,6 @@
-import { isNumberArray } from '../../client-data-view/core/columnScan.js';
-import { createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
-import { boundColumns } from '../../xy-plot/core/columnCache.js';
 import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
 import { SERIES_COLORS, SERIES_COLORS_DARK } from '../../xy-plot/core/seriesColors.js';
-import type { XyColumns } from '../../xy-plot/core/types.js';
+import { getColumnRange } from './columnRange.js';
 import type {
   MapColor, MapColumns, MapLayerSpec, MapLayerType, MapLegendItem, MapPlotSpec, MapSeriesSpec, MapTheme,
 } from './types.js';
@@ -91,32 +88,12 @@ export function validateMapColumns(columns: MapColumns, { layers }: ResolvedMapS
   }
 }
 
-/** Of columns that never change in place. */
-const seriesCounts = new WeakMap<ArrayLike<number>, number>();
-
-/** @internal The rows before `start` have `known` series. */
+/** @internal Codes count the paths, so an ID in this column would ask for billions of them. The rows before `start` have `known` series. */
 export function countSeries(columns: MapColumns, known = 1, start = 0): number {
-  const { series } = columns;
-  if (series === undefined) return 1;
-  const isBound = boundColumns.has(columns as unknown as XyColumns);
-  let count = isBound ? seriesCounts.get(series) : undefined;
-  if (count !== undefined) return count;
-  count = Math.max(known, findLargestCode(series, start) + 1);
-  // Codes count the paths, so an ID in this column would ask for billions of them.
+  if (columns.series === undefined) return 1;
+  const count = Math.max(known, getColumnRange(columns, columns.series, start).max + 1);
   if (count > MAX_SERIES) throw new RangeError(`Series codes must be below ${MAX_SERIES}, found ${count - 1}.`);
-  if (isBound) seriesCounts.set(series, count);
   return count;
-}
-
-function findLargestCode(series: ArrayLike<number>, start: number): number {
-  if (isNumberArray(series) && series.length - start >= MIN_KERNEL_ROWS) {
-    const codes = series.subarray(start);
-    const range = createRowRunner({ arg: { op: 'all' }, op: 'measure', values: codes })?.run(0, codes.length).ranges[0];
-    if (range !== undefined) return range.max;
-  }
-  let largest = 0;
-  for (let row = start; row < series.length; row += 1) if (series[row]! > largest) largest = series[row]!;
-  return largest;
 }
 
 /** @internal What a layer looks like without the styles of its rows. */

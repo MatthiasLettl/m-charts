@@ -9,9 +9,12 @@ import type { MapColor, MapColumns } from './types.js';
 const DEGREES = Math.PI / 180;
 /** What a column costs for each row, in milliseconds. */
 const COLUMN_MS = 2e-5;
+/** Fewer points say little about the time for one. */
+const MIN_MEASURED_POINTS = 16_384;
 /** Values of the rows of one part. */
 const partColors = new Uint32Array(PART_ROWS);
 const partNumbers = new Float32Array(PART_ROWS);
+const partPaths = new Uint32Array(PART_ROWS);
 const partShapes = new Float32Array(PART_ROWS);
 const partTurns = new Float32Array(PART_ROWS);
 
@@ -36,6 +39,8 @@ export class RowLooks {
   readonly maxRadius: number;
   /** About how long the color and the style of a row take. */
   readonly rowMs: number;
+  /** The same for a point of a stroke, as far as it is known. */
+  pointMs: number;
   /** Of the most transparent series, without the opacities of single rows. */
   readonly opacity: number;
   private readonly largestSize: number;
@@ -100,7 +105,7 @@ export class RowLooks {
     const columnCount = [this.angles, this.channels, this.ownColors, this.rotations, this.rowOpacity, this.series, this.shapes, this.sizes]
       .filter((column) => column !== undefined).length;
     this.isUniform = columnCount === 0;
-    this.rowMs = columnCount * COLUMN_MS;
+    this.rowMs = this.pointMs = columnCount * COLUMN_MS;
     if ([this.angles, this.rotations, this.shapes, this.sizes].every((column) => column === undefined)) {
       this.pointStyle = packPointStyle(this.size, this.shape, 0, false);
     }
@@ -111,23 +116,6 @@ export class RowLooks {
 
   getSeries(row: number): number {
     return this.series === undefined ? 0 : this.series[row]!;
-  }
-
-  private mixColor(row: number, own: number, opacity: number | undefined): number {
-    const { channels } = this;
-    const series = this.getSeries(row);
-    // A row without a color of its own has the color of its layer.
-    let color = this.colors[series]!;
-    if ((own & 255) !== 0) {
-      const alpha = Math.round((own & 255) * this.opacities[series]!);
-      color = (own >>> 24 | own >>> 8 & 0xff00 | (own & 0xff00) << 8 | alpha << 24) >>> 0;
-    } else if (channels !== undefined && channels[row * 4 + 3]! !== 0) {
-      const alpha = Math.round(channels[row * 4 + 3]! * this.opacities[series]!);
-      color = (channels[row * 4]! | channels[row * 4 + 1]! << 8 | channels[row * 4 + 2]! << 16 | alpha << 24) >>> 0;
-    }
-    if (opacity === undefined) return color;
-    const alpha = Math.round((color >>> 24) * Math.min(1, Math.max(0, opacity)));
-    return (color & 0xff_ffff | alpha << 24) >>> 0;
   }
 
   /** Color and style of points for the GPU, one after the other. */
@@ -147,7 +135,9 @@ export class RowLooks {
    */
   paintStrokes({ count, rows, weights, words }: StrokePoints, isRanked: boolean, opacity = 1): void {
     const { dashes, series, sizes, widths } = this;
-    const styles = Uint32Array.from(widths, (width, path) => packStrokeStyle(width, dashes[path]!, isRanked && series !== undefined ? path : 0));
+    const startedAt = performance.now();
+    const hasPaths = series !== undefined;
+    const styles = Uint32Array.from(widths, (width, path) => packStrokeStyle(width, dashes[path]!, isRanked && hasPaths ? path : 0));
     for (let start = 0; start < count; start += PART_ROWS) {
       const part = rows.subarray(start, Math.min(count, start + PART_ROWS));
       const out = words.subarray(start * STROKE_WORDS, (start + part.length) * STROKE_WORDS);
@@ -158,25 +148,44 @@ export class RowLooks {
         const at = index * STROKE_WORDS + 3;
         // The end of a stroke.
         if (out[at] === 0) continue;
-        const path = series === undefined ? 0 : series[part[index]!]!;
+        const path = hasPaths ? partPaths[index]! : 0;
         const own = sizes === undefined ? 0 : partNumbers[index]!;
         out[at] = own > 0 ? packStrokeStyle(own, dashes[path]!, isRanked ? path : 0) : styles[path]!;
       }
     }
+    if (count >= MIN_MEASURED_POINTS) this.pointMs = (performance.now() - startedAt) / count;
   }
 
+  /** Leaves the series of the rows in `partPaths`. */
   private writeColors(rows: Uint32Array, out: Uint32Array, size = 2, first = 0): void {
-    const { channels, colors, ownColors, rowOpacity, series } = this;
+    const { channels, colors, opacities, ownColors, rowOpacity, series } = this;
+    const { length } = rows;
+    const hasPaths = series !== undefined;
+    if (hasPaths) for (let index = 0; index < length; index += 1) partPaths[index] = series[rows[index]!]!;
     if (channels === undefined && ownColors === undefined && rowOpacity === undefined) {
-      for (let index = 0; index < rows.length; index += 1) out[index * size + first] = colors[series === undefined ? 0 : series[rows[index]!]!]!;
+      const [color] = colors;
+      for (let index = 0; index < length; index += 1) out[index * size + first] = hasPaths ? colors[partPaths[index]!]! : color!;
       return;
     }
     ownColors?.readColors(rows, partColors);
-    rowOpacity?.readNumbers(rows, partNumbers.subarray(0, rows.length));
-    for (let index = 0; index < rows.length; index += 1) {
-      out[index * size + first] = this.mixColor(
-        rows[index]!, ownColors === undefined ? 0 : partColors[index]!, rowOpacity === undefined ? undefined : partNumbers[index]!,
-      );
+    rowOpacity?.readNumbers(rows, partNumbers.subarray(0, length));
+    const hasColors = ownColors !== undefined;
+    const hasOpacity = rowOpacity !== undefined;
+    for (let index = 0; index < length; index += 1) {
+      const path = hasPaths ? partPaths[index]! : 0;
+      const own = hasColors ? partColors[index]! : 0;
+      // A row without a color of its own has the color of its layer.
+      let color = colors[path]!;
+      if ((own & 255) !== 0) {
+        const alpha = Math.round((own & 255) * opacities[path]!);
+        color = own >>> 24 | own >>> 8 & 0xff00 | (own & 0xff00) << 8 | alpha << 24;
+      } else if (channels !== undefined) {
+        const at = rows[index]! * 4;
+        const alpha = channels[at + 3]!;
+        if (alpha !== 0) color = channels[at]! | channels[at + 1]! << 8 | channels[at + 2]! << 16 | Math.round(alpha * opacities[path]!) << 24;
+      }
+      if (hasOpacity) color = color & 0xff_ffff | Math.round((color >>> 24) * Math.min(1, Math.max(0, partNumbers[index]!))) << 24;
+      out[index * size + first] = color;
     }
   }
 

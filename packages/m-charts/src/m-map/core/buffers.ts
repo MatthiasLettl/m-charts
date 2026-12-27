@@ -1,3 +1,5 @@
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
+
 /**
  * Data for the GPU. A renderer uploads all of it when `version` changes, and
  * only the new end when `length` grows.
@@ -121,12 +123,15 @@ export const packPointStyle = (radiusCssPx: number, shape: number, radians: numb
   return (Math.min(4095, Math.max(0, Math.round(radiusCssPx * RADIUS_STEPS_PER_PX))) | (shape & 7) << 12 | Number(turnsWithMap) << 15 | angle << 16) >>> 0;
 };
 
+/** Rows for the kernels, so that all cores can read them where the page allows it. */
+export const createRowBuffer = (length: number): Uint32Array => createSharedArray(Uint32Array, length, Infinity);
+
 /** Points of strokes that grow as needed, with the row that each of them belongs to. A width of 0 ends a stroke at this point. */
 export class StrokePoints {
   count = 0;
   /** Steps to the east or west of the longest stroke. */
   maxWay = 0;
-  rows = new Uint32Array(1024);
+  rows = createRowBuffer(1024);
   /** How many strokes one stands for, or null when none stands for others. */
   weights: Uint8Array | null = null;
   words = new Uint32Array(1024 * STROKE_WORDS);
@@ -140,10 +145,11 @@ export class StrokePoints {
 
   /** `RowLooks.paintStrokes` adds the color and the style. */
   add(x: number, y: number, row: number, isVisible: boolean, distance: number, altitude: number, weight = 1): void {
-    const at = this.count * STROKE_WORDS;
-    if (at + STROKE_WORDS > this.words.length) this.grow();
+    const { count } = this;
+    if (count === this.rows.length) this.grow();
     const { words } = this;
-    if (at > 0 && words[at - STROKE_WORDS + 3] !== 0) {
+    const at = count * STROKE_WORDS;
+    if (count > 0 && words[at - STROKE_WORDS + 3] !== 0) {
       const way = Math.abs((x - words[at - STROKE_WORDS]!) | 0);
       if (way > this.maxWay) this.maxWay = way;
     }
@@ -152,15 +158,15 @@ export class StrokePoints {
     words[at + 3] = isVisible ? 1 : 0;
     words[at + 4] = distance;
     this.floats[at + 5] = altitude;
-    this.rows[this.count] = row;
+    this.rows[count] = row;
     if (weight > 1) this.weights ??= new Uint8Array(this.rows.length);
-    if (this.weights !== null) this.weights[this.count] = weight;
-    this.count += 1;
+    if (this.weights !== null) this.weights[count] = weight;
+    this.count = count + 1;
   }
 
   private grow(): void {
     const words = new Uint32Array(this.words.length * 2);
-    const rows = new Uint32Array(this.rows.length * 2);
+    const rows = createRowBuffer(this.rows.length * 2);
     words.set(this.words);
     rows.set(this.rows);
     if (this.weights !== null) {
