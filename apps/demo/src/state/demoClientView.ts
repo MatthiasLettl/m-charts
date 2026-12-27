@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
-import { createClientDataViewWorkerEvaluator, type ClientDataAsyncEvaluator, type ClientDataViewInstance, type ClientDataField } from '@matthiaslettl/m-charts';
+import type { ClientDataViewInstance, ClientDataField } from '@matthiaslettl/m-charts';
 
 import { loadRows } from '../data/loadRows.ts';
 import { rowFieldMaker } from '../data/rowFields.ts';
@@ -21,18 +21,6 @@ export function useClientViewState(view: ClientDataViewInstance | undefined) {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-export function createDemoAsyncEvaluator(): ClientDataAsyncEvaluator {
-  let evaluator: ClientDataAsyncEvaluator | undefined;
-  return {
-    evaluate(dataset, state) {
-      evaluator ??= createClientDataViewWorkerEvaluator(new Worker(
-        new URL('../../../../packages/m-charts/src/client-data-view/core/worker.ts', import.meta.url), { type: 'module' },
-      ));
-      return evaluator.evaluate(dataset, state);
-    },
-    dispose() { evaluator?.dispose?.(); evaluator = undefined; },
-  };
-}
 const owners = new WeakMap<ClientDataViewInstance, number>();
 export function useDisposeClientView(view: ClientDataViewInstance | null | undefined) {
   useEffect(() => {

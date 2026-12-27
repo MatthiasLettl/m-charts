@@ -7,12 +7,14 @@ import {
 } from '@matthiaslettl/m-charts';
 
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
+import { FormulaPanel } from '../components/FormulaPanel.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { formatTick } from '../data/explorerTable.ts';
+import { movesRows } from '../data/formulas/rules.ts';
 import { createTurbineBatches, loadServerSource, loadTurbineColumns } from '../data/lineDemoData.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
 import { createTurbineSpec, createTurbineViewport, FLEET_SIZE, TIME_FORMAT, TURBINE_FORMATS } from '../data/windTurbines.ts';
-import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
+import { type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { parseStreamKind } from '../state/demoRouteMeta.ts';
@@ -170,7 +172,7 @@ export function MLinePlotRoute() {
 
   const columns = data?.columns;
   const clientView = useMemo(() => (data === null ? undefined : {
-    view: createLineClientDataView({ ...data, asyncEvaluator: createDemoAsyncEvaluator(), datasetKey: 'line-demo' }),
+    view: createLineClientDataView({ ...data, datasetKey: 'line-demo' }),
   }), [data]);
   useDisposeClientView(clientView?.view);
 
@@ -236,7 +238,7 @@ export function MLinePlotRoute() {
         if (controller !== null || event.phase !== 'commit') return;
         window.clearTimeout(urlTimer);
         // A link does not hold the formulas, so it would open where nothing is.
-        const isMoved = clientView!.view.getTransformations().length > 0;
+        const isMoved = hasMovedRows(clientView!.view, columns!);
         urlTimer = window.setTimeout(() => writeView(isMoved ? null : zoomRef.current?.get() ?? null), URL_DELAY_MS);
       });
       created.on('viewportundorequest', () => zoomRef.current?.undo());
@@ -312,7 +314,7 @@ export function MLinePlotRoute() {
   const fitView = () => {
     if (plot === null || clientView === undefined || columns === undefined) return;
     const home = getHome(clientView.view, columns, spec);
-    setIsMoved(clientView.view.getTransformations().length > 0);
+    setIsMoved(hasMovedRows(clientView.view, columns));
     plot.update({ dataDomain: home });
     zoomRef.current = trackZoom(home, home, (view) => plot.commands.setViewport(view, 'programmatic'), setIsZoomed);
     showAll();
@@ -437,6 +439,7 @@ export function MLinePlotRoute() {
                   : t('Made-up measurements of a wind turbine over one month.')}
               </p>
             </section>
+            {clientView === undefined ? null : <FormulaPanel chart="line" onMove={fitView} rows={rows} view={clientView.view} />}
             <section className="control-section">
               <h2>{t('Display')}</h2>
               <Choice
@@ -534,9 +537,11 @@ export function MLinePlotRoute() {
   );
 }
 
+const hasMovedRows = (view: ReturnType<typeof createLineClientDataView>, { xKey = 'x', y }: LineColumns) => movesRows(view.getState(), [xKey, ...Object.keys(y)]);
+
 /** The month of the turbines, or where the formulas of the page move it. */
 function getHome(view: ReturnType<typeof createLineClientDataView>, columns: LineColumns, spec: LinePlotSpec) {
-  if (view.getTransformations().length === 0) return createTurbineViewport();
+  if (!hasMovedRows(view, columns)) return createTurbineViewport();
   const { fields } = view.evaluate();
   const read = (key: string) => fields[key]!.values as Float64Array;
   const y = Object.fromEntries(Object.keys(columns.y).map((key) => [key, read(key)]));

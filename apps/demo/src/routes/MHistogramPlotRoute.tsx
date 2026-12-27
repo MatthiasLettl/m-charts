@@ -40,7 +40,7 @@ import {
 } from '@matthiaslettl/m-charts';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
-import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView';
+import { type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView';
 import { ClientViewControls } from '../components/ClientViewControls';
 import {
   useCallback,
@@ -69,6 +69,7 @@ import {
   type InteractionAxis,
 } from '../state/viewSearchParams.ts';
 import { LANGUAGE_PARAM_NAME } from '../intl/language.ts';
+import { FormulaPanel } from '../components/FormulaPanel.tsx';
 import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { createHistogramRendererTheme } from '../theme/plotTheme.ts';
@@ -688,7 +689,7 @@ export function MHistogramPlotRoute() {
     if (datasetState.status !== 'loaded' || datasetState.streamingSource !== undefined || histMode !== 'histogram' || datasetState.columns === undefined || datasetState.clientFields === undefined) return undefined;
     const { clientFields: fields, columns } = datasetState;
     return { view: createHistogramClientDataView({ columns, datasetKey: 'histogram-webgpu-demo',
-      asyncEvaluator: createDemoAsyncEvaluator(), fields }) };
+      fields }) };
   }, [datasetState, histMode]);
   useDisposeClientView(clientViewBinding?.view);
   const binSizes = useMemo(() => {
@@ -2108,6 +2109,9 @@ export function MHistogramPlotRoute() {
                 </div>
               </dl>
             </section>
+            {clientViewBinding && datasetState.status === 'loaded' && (
+              <FormulaPanel chart="histogram" rows={datasetState.metadata.recordCount} view={clientViewBinding.view} />
+            )}
             <section className="control-section">
               <h2>{t('Viewport')}</h2>
               <div className="route-viewport-controls">

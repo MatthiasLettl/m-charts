@@ -1,0 +1,86 @@
+import { SIGNAL_RANGE } from '../benchmarkRows.ts';
+import { CHANNELS, type Channel, type FormulaField, type Formulas } from './rules.ts';
+
+export type FormulaChart = 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table';
+
+interface FormulaSetup {
+  /** What a row of the chart can look like. */
+  readonly channels: readonly Channel[];
+  readonly getFields: (rows: number) => readonly FormulaField[];
+  /** Everything that the chart can do, for every row. */
+  readonly preset: Formulas;
+}
+
+const field = (name: string, max: number, min = 0, key = name): FormulaField => ({ key, name, range: { max, min } });
+/** The rows are in the order of their time, a quarter of a second apart. */
+const getProcessFields = (rows: number) => [field('signal', SIGNAL_RANGE.max, SIGNAL_RANGE.min, 'signalValue'), field('time', Math.max(1, rows - 1), 0, 'sourceRow'), field('phase', 3)];
+const AREAS = ['color', 'opacity'] as const;
+const PROCESS_COLUMNS = [{ id: 'column-1', name: 'heat', text: 'share(signal)' }, { id: 'column-2', name: 'pulse', text: 'wave(share(time) * 30 + a)' }];
+const SLIDERS = { a: 0, b: 0.3, c: 0.5 };
+
+export const FORMULA_CHARTS: Readonly<Record<FormulaChart, FormulaSetup>> = {
+  histogram: {
+    channels: AREAS,
+    getFields: getProcessFields,
+    preset: {
+      channels: { color: 'wave(heat * (1 + 3 * b) + pulse / 4)', opacity: '1 - c * pulse' },
+      columns: PROCESS_COLUMNS,
+      filters: [{ id: 'filter-1', text: 'signal > 30 + 40 * wave(a)' }, { id: 'filter-2', text: 'pulse > 0.05' }],
+      palette: 'dusk', sliders: SLIDERS,
+    },
+  },
+  line: {
+    channels: ['color', 'size', 'opacity'],
+    getFields: (rows) => [field('wind', 25), field('power', 3000), field('gearbox', 120), field('outside', 25), field('row', Math.max(1, rows - 1), 0, 'sourceRow')],
+    preset: {
+      channels: { color: 'wave(heat * (1 + 2 * b) + pulse / 3)', opacity: '0.4 + 0.6 * pulse', size: '1 + 6 * c * pulse' },
+      columns: [{ id: 'column-1', name: 'heat', text: 'share(gearbox)' }, { id: 'column-2', name: 'pulse', text: 'wave(share(row) * 30 + a)' }],
+      filters: [{ id: 'filter-1', text: 'gearbox > 20' }, { id: 'filter-2', text: 'wind < 24 or power > 100' }],
+      palette: 'sea', sliders: SLIDERS,
+    },
+  },
+  map: {
+    channels: AREAS,
+    getFields: () => [field('altitude', 12_000), field('speed', 950), field('heading', 360), field('hour', 24), field('latitude', 90, -90), field('longitude', 180, -180)],
+    preset: {
+      channels: { color: 'wave(height * (1 + 2 * b) + turn / 4)', opacity: '0.15 + 0.85 * c * wave(hour / 6 + a)' },
+      columns: [{ id: 'column-1', name: 'height', text: 'share(altitude)' }, { id: 'column-2', name: 'turn', text: 'share(heading)' }],
+      filters: [{ id: 'filter-1', text: 'altitude > 500' }, { id: 'filter-2', text: 'wave(hour / 24 + a) > 0.05' }],
+      palette: 'dusk', sliders: SLIDERS,
+    },
+  },
+  parallel: {
+    channels: AREAS,
+    getFields: getProcessFields,
+    preset: {
+      channels: { color: 'wave(heat * (1 + 2 * b) + pulse / 3)', opacity: '0.2 + 0.8 * c * pulse' },
+      columns: PROCESS_COLUMNS,
+      filters: [{ id: 'filter-1', text: 'signal > 30 + 40 * wave(a)' }, { id: 'filter-2', text: 'pulse > 0.05' }],
+      palette: 'dusk', sliders: SLIDERS,
+    },
+  },
+  scatter: {
+    channels: CHANNELS,
+    getFields: getProcessFields,
+    preset: {
+      channels: {
+        color: 'wave(heat * (1 + 3 * b) + pulse / 3)', opacity: '0.35 + 0.65 * pulse', rotation: '360 * heat', shape: '4 * wave(heat * 3)', size: '1 + 6 * c * pulse',
+      },
+      columns: PROCESS_COLUMNS,
+      filters: [{ id: 'filter-1', text: 'signal > 30' }, { id: 'filter-2', text: 'pulse > 0.05 or phase = 2' }],
+      palette: 'dusk', sliders: SLIDERS,
+    },
+  },
+  table: {
+    channels: AREAS,
+    getFields: (rows) => [field('distance', 40), field('duration', 100), field('fare', 120), field('tip', 30), field('ride', rows, 1), { key: 'driver', name: 'driver' }, { key: 'zone', name: 'zone' }],
+    preset: {
+      channels: { color: 'wave(perKm / 6 + a)', opacity: '0.4 + 0.6 * share(fare)' },
+      columns: [{ id: 'column-1', name: 'perKm', text: 'fare / distance' }, { id: 'column-2', name: 'speed', text: '60 * distance / duration' }],
+      filters: [{ id: 'filter-1', text: 'speed > 40 * b' }, { id: 'filter-2', text: 'tip > 0 or distance > 5' }],
+      palette: 'sea', sliders: SLIDERS,
+    },
+  },
+};
+
+export const NO_FORMULAS: Formulas = { channels: {}, columns: [], filters: [], palette: 'dusk', sliders: SLIDERS };

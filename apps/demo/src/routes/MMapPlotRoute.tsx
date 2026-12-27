@@ -9,11 +9,12 @@ import {
 } from '@matthiaslettl/m-charts';
 
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
+import { FormulaPanel } from '../components/FormulaPanel.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { FLIGHTS_START_MS, listFlights, RAISED_FACTOR } from '../data/flights.ts';
 import { createFlightBatches, loadFlightColumns } from '../data/mapDemoData.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
-import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
+import { type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { getDemoSizes, parseDemoRows, ROWS_PARAM } from '../state/demoRows.ts';
@@ -200,7 +201,7 @@ export function MMapPlotRoute() {
   }, [isStream, rows]);
 
   const clientView = useMemo(() => (data === null ? undefined : {
-    view: createMapClientDataView({ ...data, asyncEvaluator: createDemoAsyncEvaluator(), datasetKey: 'map-demo' }),
+    view: createMapClientDataView({ ...data, datasetKey: 'map-demo' }),
   }), [data]);
   useDisposeClientView(clientView?.view);
 
@@ -461,6 +462,7 @@ export function MMapPlotRoute() {
               </dl>
               <p className="compact-note">{t('Made-up flights between real airports, one position about every half minute or more often.')}</p>
             </section>
+            {clientView === undefined ? null : <FormulaPanel chart="map" rows={rows} view={clientView.view} />}
             <section className="control-section">
               <h2>{t('Map')}</h2>
               <Choice

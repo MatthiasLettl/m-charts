@@ -1,6 +1,6 @@
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
-import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
+import { useDisposeClientView } from '../state/demoClientView';
 import { ClientViewControls } from '../components/ClientViewControls';
 import { type DemoClientFields, loadDemoClientFields, useClientViewState } from '../state/demoClientView';
 import { useLocation, useSearchParams } from 'react-router-dom';
@@ -97,6 +97,7 @@ import {
   parseParallelAxisViewportsSearchParams,
   serializeParallelAxisViewportsSearchParams,
 } from '../state/parallelViewSearchParams.ts';
+import { FormulaPanel } from '../components/FormulaPanel.tsx';
 import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -498,7 +499,7 @@ export function MParallelPlotRoute() {
   const clientViewBinding = useMemo<ParallelClientViewBinding | undefined>(() =>
     clientFields === undefined || readyBuffers === null ? undefined : {
       view: createParallelClientDataView({ buffers: readyBuffers, datasetKey: 'parallel-webgpu-demo',
-        datasetVersion: clientDatasetVersion, fingerprint: clientDatasetVersion === undefined, asyncEvaluator: createDemoAsyncEvaluator(), fields: clientFields }),
+        datasetVersion: clientDatasetVersion, fingerprint: clientDatasetVersion === undefined, fields: clientFields }),
     }, [readyBuffers, clientFields, clientDatasetVersion]);
   useDisposeClientView(clientViewBinding?.view);
   const clientViewState = useClientViewState(clientViewBinding?.view);
@@ -1366,6 +1367,7 @@ export function MParallelPlotRoute() {
                 ) : null}
               </dl>
             </section>
+            {clientViewBinding && readyBuffers && <FormulaPanel chart="parallel" rows={readyBuffers.recordCount} view={clientViewBinding.view} />}
             <section className="control-section">
               <h2>{t('Viewport')}</h2>
               <div className="route-viewport-controls">

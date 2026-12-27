@@ -1,7 +1,7 @@
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from '../components/ClientPipelinePanel';
-import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView';
+import { type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView';
 import {
   startTransition,
   useCallback,
@@ -58,6 +58,7 @@ import {
   type PrototypeSearchState,
   type ViewportState,
 } from '../state/viewSearchParams.ts';
+import { FormulaPanel } from '../components/FormulaPanel.tsx';
 import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -699,7 +700,7 @@ export function MScatterPlotRoute() {
     return createFastScatterClientDataView({
       columns: clientViewColumns,
       datasetKey: 'scatter-webgpu-demo',
-      asyncEvaluator: createDemoAsyncEvaluator(),
+     
       fields: { glyphGroup, isReferenceMember, sourceRow },
     });
   }, [clientViewColumns, datasetClientFields]);
@@ -2857,6 +2858,7 @@ export function MScatterPlotRoute() {
               </dl>
             </section>
             {largeView !== null && <LargeScatterFilters view={largeView} />}
+            {clientView !== null && <FormulaPanel chart="scatter" onMove={fitClientViewViewport} rows={clientView.dataset.rowCount} view={clientView} />}
             <section className="control-section scatter-fast-display-controls">
               <h2>{t('Display')}</h2>
               <div className="scatter-fast-control-stack">
