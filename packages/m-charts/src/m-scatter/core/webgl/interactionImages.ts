@@ -10,7 +10,7 @@ const MAX_SCALE = 1.1;
 /** The GPU gets about this much of an image at once. A second part lets it go on until the page looks again. */
 const PART_MS = 12;
 const MAX_PARTS_IN_WORK = 2;
-const MAX_ROWS_PER_PART = 8_000_000;
+const MAX_ROWS_PER_PART = 64_000_000;
 const MIN_ROWS_PER_PART = 62_500;
 const START_ROWS_PER_PART = 250_000;
 
@@ -228,7 +228,7 @@ export class ScatterInteractionImages {
     this.idleAt = performance.now();
     const fitting = rows * PART_MS / Math.max(0.5, this.idleAt - startedAt);
     this.rowsPerPart = Math.round(Math.min(
-      MAX_ROWS_PER_PART, this.rowsPerPart * 2, Math.max(MIN_ROWS_PER_PART, (this.rowsPerPart + fitting) / 2),
+      MAX_ROWS_PER_PART, this.rowsPerPart * 4, Math.max(MIN_ROWS_PER_PART, (this.rowsPerPart + fitting) / 2),
     ));
   }
 

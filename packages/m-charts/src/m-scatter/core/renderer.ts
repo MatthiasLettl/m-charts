@@ -1590,7 +1590,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
         for (const phase of phases) {
           const { levelCount: coveredLevelCount } = coverage.beginPhase(phase, this.points.coverageUnit);
           this.points.draw({
-            ...plot, count: phase.count, coveredLevelCount, rect: { ...rect, x: 0, y: 0 }, start: phase.start, step: phase.step,
+            ...plot, count: phase.count, coveredLevelCount, rect: { ...rect, x: 0, y: 0 },
+            skippedStep: phase.skippedStep, start: phase.start, step: phase.step,
           }, scene.look);
           coverage.endPhase();
           yield phase.count;
