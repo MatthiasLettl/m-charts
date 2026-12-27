@@ -76,10 +76,21 @@ export interface LineDraw {
   readonly transform: LineTransform;
 }
 
+/** Where a frame has a subplot. */
+export interface LineView {
+  readonly area: LineArea;
+  /** Color behind the lines. */
+  readonly background: readonly [red: number, green: number, blue: number];
+  /** The same objects as long as only the viewport changes. */
+  readonly contents: readonly object[];
+  readonly id: string;
+}
+
 export interface LineFrame {
   readonly draws: readonly LineDraw[];
   /** In front of everything else. */
   readonly hoverDraws: readonly LineDraw[];
+  readonly views: readonly LineView[];
 }
 
 /** Selected rows have pictures of their own, so that a selection leaves the lines as they are. */
@@ -541,6 +552,9 @@ export class LineScene {
     const theme = { ...DEFAULT_LINE_THEME, ...this.options.theme };
     const areas = this.getAreas();
     const draws: LineDraw[] = [];
+    const views: LineView[] = [];
+    const [red, green, blue, alpha] = theme.subplotBackgroundColor;
+    const mixBackground = (value: number, channel: 0 | 1 | 2) => value * alpha + theme.backgroundColor[channel] * (1 - alpha);
     const isPrepared = this.countPoints(areas) > MAX_FRAME_POINTS;
     let parts = this.getParts();
     const isReady = isPrepared || this.readLevels(areas, 'lines', deadline);
@@ -585,9 +599,12 @@ export class LineScene {
       const firstDot = points.count;
       points.addDots();
       add(firstDot, points.count, 'mark');
+      views.push({
+        area, background: [mixBackground(red, 0), mixBackground(green, 1), mixBackground(blue, 2)], contents: parts.map((part) => this.getContent(part, id)), id,
+      });
     }
     this.hoverDirty = true;
-    this.frame = { draws, hoverDraws: this.hoverDraws };
+    this.frame = { draws, hoverDraws: this.hoverDraws, views };
     this.lastFrame = isPrepared ? null : this.frame;
   }
 

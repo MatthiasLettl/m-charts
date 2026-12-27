@@ -127,11 +127,22 @@ const countDifferent = (page: Page, left: string, right: string) => page.evaluat
 
 test('lines without instances, as for a computer without a GPU, look the same', async ({ page }) => {
   test.skip(!hardware, 'Has no instances to compare with.');
+  test.slow();
   await page.setViewportSize({ height: 900, width: 1440 });
+  await page.addInitScript(() => {
+    const prototype = WebGL2RenderingContext.prototype;
+    for (const name of ['drawArrays', 'drawArraysInstanced', 'drawElements'] as const) {
+      const draw = prototype[name] as (...values: number[]) => void;
+      prototype[name] = function (...values: number[]) {
+        document.documentElement.dataset.drawnAt = String(performance.now());
+        draw.apply(this, values);
+      };
+    }
+  });
+  const rest = () => page.waitForFunction(() => performance.now() - Number(document.documentElement.dataset.drawnAt) > 500);
   const takeLooks = async (query: string) => {
     await open(page, query);
-    // The image of many lines follows.
-    await page.waitForTimeout(1500);
+    await rest();
     const all = await look(page);
     // The lines stay as they are for a moving pointer.
     await page.keyboard.down('Shift');
@@ -140,21 +151,54 @@ test('lines without instances, as for a computer without a GPU, look the same', 
     await expect.poll(async () => await look(page) === all, query).toBe(false);
     await page.mouse.move(2, 2);
     await page.keyboard.up('Shift');
-    await page.waitForTimeout(500);
-    return [all, await look(page)];
+    await rest();
+    const looks = [all, await look(page)];
+    if (!query.includes('turbines')) return looks;
+    // Zooming moves an older image until the exact one is there. The wheel alone changes the width of the lines.
+    for (const [isZoom, delta] of [[true, -120], [false, -120], [true, -120], [true, 120]] as const) {
+      await page.mouse.move(...await at(page, 1, 0.4, 0.5));
+      if (isZoom) await page.keyboard.down('Control');
+      for (let step = 0; step < 4; step += 1) {
+        await page.mouse.wheel(0, delta);
+        // Two steps in one frame would become one.
+        await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => { requestAnimationFrame(done); }); }));
+      }
+      if (isZoom) await page.keyboard.up('Control');
+      await page.mouse.move(2, 2);
+      await rest();
+      looks.push(await look(page));
+    }
+    return looks;
   };
   const queries = ['renderer=webgl2', 'renderer=webgl2&turbines=50'];
   const expected: string[][] = [];
   for (const query of queries) expected.push(await takeLooks(query));
+  for (const step of [2, 3, 4, 5]) expect(await countDifferent(page, expected[1]![step - 1]!, expected[1]![step]!)).toBeGreaterThan(50_000);
+  // A slow processor draws, and `readPixels` waits for it.
   await page.addInitScript(() => {
-    const { getParameter } = WebGL2RenderingContext.prototype;
-    WebGL2RenderingContext.prototype.getParameter = function (name: number): unknown {
+    const prototype = WebGL2RenderingContext.prototype;
+    const { drawElements, getParameter, readPixels } = prototype;
+    let waitMs = 0;
+    prototype.getParameter = function (name: number): unknown {
       return name === this.RENDERER ? 'SwiftShader' : getParameter.call(this, name);
     };
-    WebGL2RenderingContext.prototype.drawArraysInstanced = () => { throw new Error('There are instances.'); };
+    prototype.drawArraysInstanced = () => { throw new Error('There are instances.'); };
+    prototype.drawElements = function (mode, count, type, offset) {
+      waitMs += count * 0.0003;
+      drawElements.call(this, mode, count, type, offset);
+    };
+    prototype.readPixels = function (...values: unknown[]) {
+      const end = performance.now() + waitMs;
+      while (performance.now() < end);
+      waitMs = 0;
+      (readPixels as (...values: unknown[]) => void).apply(this, values);
+    };
   });
   for (const [index, query] of queries.entries()) {
-    for (const [step, own] of (await takeLooks(query)).entries()) expect(await countDifferent(page, own, expected[index]![step]!), query).toBe(0);
+    for (const [step, own] of (await takeLooks(query)).entries()) {
+      // The edges of see-through lines depend a little on the views before.
+      expect(await countDifferent(page, own, expected[index]![step]!), `${query}, step ${step}`).toBeLessThanOrEqual(step < 2 ? 0 : 10_000);
+    }
   }
 });
 
