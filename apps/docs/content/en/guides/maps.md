@@ -329,6 +329,9 @@ plot.use(createDefaultMapBindings());
 await plot.streaming.done;
 ```
 
+New points, ways and directions lie on top of the others until the stream pauses for a few seconds. From then on, the
+picture is the one of a map with the same rows.
+
 Batches leave hidden rows out, since a stream does not take an `activeMask`.
 Without a `viewport` and a `basemap` the view grows with the rows. Otherwise it
 stays, and `viewportPolicy: 'expand'` lets it follow, see

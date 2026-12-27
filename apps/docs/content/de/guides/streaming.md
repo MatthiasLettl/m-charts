@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: b34e6a340757
+source: bb3e0ace1bdb
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -19,9 +19,9 @@ kann sie liefern:
 ::code{name="send"}
 
 - **Pakete jeder Größe.** Kleine fasst das Diagramm vor dem Zeichnen zusammen. Ein Paket kostet, was es
-  mitbringt, egal wie viele Zeilen schon da sind. In vier Fällen gehen neue Zeilen noch einmal durch alle: bei einer
-  Heatmap, deren Bereich wächst, bei mehr als einer Million verschiedener Blasen, bei den Linien einer Karte und bei
-  einer sortierten Tabelle mit Filter.
+  mitbringt, egal wie viele Zeilen schon da sind. In drei Fällen geht das Diagramm noch einmal durch alle: bei einer
+  Heatmap, deren Bereich wächst, bei mehr als einer Million verschiedener Blasen und bei einer sortierten Tabelle
+  mit Filter.
 - **Bleib bei den Typen.** Jedes Paket braucht dieselben Spalten mit denselben Arten von Arrays.
 - **`expectedCount`** ist optional und spart Kopien im Speicher. Streudiagramme, Linien, Karten und
   Tabellen dürfen mehr bekommen. Histogramme und parallele Koordinaten prüfen die Zahl am Ende.

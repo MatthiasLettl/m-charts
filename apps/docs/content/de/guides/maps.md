@@ -1,7 +1,7 @@
 ---
 title: Karten
 description: Zeig Millionen Positionen und Wege, flach oder als Globus, über einer Karte deiner Wahl oder ohne.
-source: 3cfe2d3988ff
+source: b15241f39387
 ---
 
 `createMapPlot` zeichnet Punkte, Wege, Strahlen und Verbindungen über Längen- und Breitengrad.
@@ -242,6 +242,9 @@ Wähl ein Gebiet auf der Karte aus, und ein Histogramm zeigt nur dessen Zeilen. 
 [Streudiagramms mit Live-Daten](/guides/streaming/) und die `spec` einer Karte:
 
 ::code{name="live"}
+
+Neue Punkte, Wege und Richtungen liegen über den anderen, bis einige Sekunden lang nichts mehr ankommt. Danach
+entspricht das Bild dem einer Karte mit denselben Zeilen.
 
 Lass verborgene Zeilen in den Paketen weg, denn ein Live-Diagramm nimmt keine `activeMask`. Ohne
 `viewport` und ohne `basemap` wächst die Ansicht mit den Zeilen. Sonst bleibt sie stehen, und
