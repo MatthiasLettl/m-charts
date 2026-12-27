@@ -4,6 +4,20 @@ import { waitForGpuWork } from './gpuWork.js';
 const PART_BYTES = 2 ** 20;
 /** With much more on its way, the page has to wait for the GPU inside of a call. */
 const OPEN_BYTES = 2 ** 25;
+/** The answer whether there was room takes a moment, so smaller buffers do without it. */
+const LARGE_BYTES = 2 ** 26;
+
+export class GpuMemoryError extends Error {}
+
+/** Without this, a graphics card without room would show nothing and not tell why. */
+export async function createLargeBuffer(device: GPUDevice, descriptor: GPUBufferDescriptor): Promise<GPUBuffer> {
+  if (descriptor.size < LARGE_BYTES) return device.createBuffer(descriptor);
+  device.pushErrorScope('out-of-memory');
+  const buffer = device.createBuffer(descriptor);
+  if (await device.popErrorScope() === null) return buffer;
+  buffer.destroy();
+  throw new GpuMemoryError('The memory of the graphics card is not enough for this chart.');
+}
 
 /** Writes words from the start of a buffer on. */
 export function writeWords(queue: GPUQueue, buffer: GPUBuffer, words: Uint32Array, first = 0): void {

@@ -1,4 +1,4 @@
-import { createScatterClientDataView, createScatterPlot, type ClientStyleRule } from '../../packages/m-charts/src/index.ts';
+import { createScatterClientDataView, createScatterPlot, createScatterWebgpuPlot, type ClientStyleRule } from '../../packages/m-charts/src/index.ts';
 import { packForm } from '../../packages/m-charts/src/m-scatter/core/pointStyles.ts';
 import { getSortedStep } from '../../packages/m-charts/src/plot-engine/core/coverage.ts';
 import { WebglMarkCuts } from '../../packages/m-charts/src/m-scatter/core/webgl/markCuts.ts';
@@ -18,7 +18,7 @@ interface Painter {
   paint(columns: FastScatterPointColumns): Promise<{ readonly bytes: number; readonly maxPointSize: number; readonly words: Words }>;
 }
 
-async function createGpuPainter(): Promise<Painter> {
+async function createGpuPainter(maxKeptBytes?: number): Promise<Painter> {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   const device = await adapter!.requestDevice();
   const errors: string[] = [];
@@ -37,7 +37,7 @@ async function createGpuPainter(): Promise<Painter> {
   return {
     errors,
     async paint(columns) {
-      const styles: ScatterPointStyles = await ScatterPointStyles.fromColumns(device, columns, columns.x.length, { base, floats: new Map() });
+      const styles: ScatterPointStyles = await ScatterPointStyles.fromColumns(device, columns, columns.x.length, { base, floats: new Map(), maxKeptBytes });
       const { maxPointSize, uploadBytes } = styles;
       styles.takeOver();
       base?.destroy();
@@ -47,9 +47,10 @@ async function createGpuPainter(): Promise<Painter> {
   };
 }
 
-function createWebglPainter(columns: FastScatterPointColumns): Painter {
+function createWebglPainter(columns: FastScatterPointColumns, maxKeptBytes?: number): Painter {
   const gl = document.createElement('canvas').getContext('webgl2')!;
   const points = new ScatterWebglPoints(gl);
+  if (maxKeptBytes !== undefined) Object.assign(points, { maxKeptBytes });
   points.setColumns({ ids: [], x: columns.x, y: columns.y }, [{ plotId: 'main', yKey: 'y' }]);
   const errors: string[] = [];
   return {
@@ -177,6 +178,44 @@ export async function comparePaintedStyles(renderer: 'webgl2' | 'webgpu', rows: 
     }
   }
   return { errors: painter.errors, results };
+}
+
+/** How many words are not the same when the columns of rules pass by in parts, because there is no room to keep them. */
+export async function comparePassingColumns(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const fill = <T extends Float32Array | Float64Array | Uint8Array | Uint16Array>(values: T, step: number, scale: number) => {
+    for (let row = 0; row < rows; row += 1) values[row] = row * step % 1 * scale;
+    return values;
+  };
+  const x = fill(new Float32Array(rows), 0.754_877, 1);
+  const columns = { ids: [], x, y: { y: x } };
+  const fields = {
+    kind: { kind: 'categorical', values: fill(new Uint8Array(rows), 0.618_034, 5) }, share: { kind: 'numeric', values: fill(new Uint16Array(rows), 0.414_214, 65_536) },
+    time: { kind: 'numeric', values: fill(new Float64Array(rows), 0.732_051, 1e9) }, turn: { kind: 'numeric', values: fill(new Float32Array(rows), 0.236_068, 360) },
+  } as const;
+  const getStyles = (color: string): readonly ClientStyleRule[] => [
+    {
+      channels: {
+        color: ramp('time', [0, 1e9], ['#3b82f6', color]), opacity: ramp('share', [0, 65_535], [0.3, 1]), rotation: ramp('turn', [0, 360], [0, 6.28]),
+        shape: byKind([0, 1, 2, 3, 4]), size: ramp('time', [0, 1e9], [2, 9]),
+      }, id: 'all',
+    },
+    { channels: { opacity: { op: 'constant', value: 0.5 }, size: ramp('share', [0, 65_535], [1, 3]) }, id: 'some', when: { field: 'turn', op: 'lt', value: 90 } },
+  ];
+  const view = createScatterClientDataView({ columns, fields });
+  // Room for all columns, for two of them, and for none.
+  const painters = await Promise.all([undefined, rows * 6, 0].map((limit) => renderer === 'webgpu' ? createGpuPainter(limit) : createWebglPainter(columns, limit)));
+  const different: number[] = [];
+  for (const color of ['#e11d48', '#16a34a']) {
+    view.replaceState({ ...view.getState(), styles: getStyles(color) });
+    const { renderColumns } = evaluateXyClientView({ view }, columns);
+    let expected: Words | null = null;
+    for (const painter of painters) {
+      const { words } = await painter.paint(renderColumns);
+      expected ??= words;
+      different.push((['colors', 'forms'] as const).reduce((count, name) => count + words[name].reduce((sum, word, row) => sum + Number(word !== expected![name][row]), 0), 0));
+    }
+  }
+  return { different, errors: painters.flatMap(({ errors }) => errors) };
 }
 
 const UNIT = { max: 1, min: 0 };
@@ -412,6 +451,105 @@ export async function updateWithoutMemory(rows: number) {
   removeChart(chart);
   removeChart(like);
   return { ...picture, states };
+}
+
+/** Lets a graphics card have no more than some bytes for buffers. */
+function limitMemory() {
+  const memory = { budget: Infinity, bytes: 0, peak: 0 };
+  const { createBuffer } = GPUDevice.prototype;
+  const { destroy } = GPUBuffer.prototype;
+  const sizes = new WeakMap<GPUBuffer, number>();
+  GPUDevice.prototype.createBuffer = function (options) {
+    if (memory.bytes + options.size > memory.budget) {
+      // No card has room for this texture, so there is a real error.
+      const { maxTextureArrayLayers: layers, maxTextureDimension2D: length } = this.limits;
+      this.createTexture({ format: 'rgba32float', size: [length, length, layers], usage: GPUTextureUsage.COPY_DST });
+      return createBuffer.call(this, { ...options, size: 4 });
+    }
+    const buffer = createBuffer.call(this, options);
+    sizes.set(buffer, options.size);
+    memory.bytes += options.size;
+    memory.peak = Math.max(memory.peak, memory.bytes);
+    return buffer;
+  };
+  GPUBuffer.prototype.destroy = function () {
+    memory.bytes -= sizes.get(this) ?? 0;
+    sizes.delete(this);
+    destroy.call(this);
+  };
+  return { memory, restore: () => { Object.assign(GPUDevice.prototype, { createBuffer }); Object.assign(GPUBuffer.prototype, { destroy }); } };
+}
+
+/** Mixes colors and sizes while the graphics card is almost full, next to a chart that had enough room. */
+export async function mixStylesWithoutMemory(rows: number) {
+  const fill = (Column: Uint8ArrayConstructor | Uint16ArrayConstructor, step: number, scale: number) => {
+    const values = new Column(rows);
+    for (let row = 0; row < rows; row += 1) values[row] = row * step % 1 * scale;
+    return values;
+  };
+  const whole = { max: 65_536, min: 0 };
+  const columns = { ids: [], x: fill(Uint16Array, 0.754_877, 65_536), y: { y: fill(Uint16Array, 0.569_840, 65_536) } };
+  const fields = Object.fromEntries([0.618_034, 0.414_214, 0.732_051, 0.236_068, 0.645_751].map((step, index) => [`f${index}`, { kind: 'categorical', values: fill(Uint8Array, step, 5) }] as const));
+  const by = (index: number, values: readonly (number | string)[]) => ({ ...byKind(values), field: `f${index}` });
+  const getStyle = (color: string): ClientStyleRule => ({
+    channels: {
+      color: by(0, [color, '#16a34a', '#f59e0b', '#7c3aed', '#0ea5e9']), opacity: by(1, [0.3, 0.5, 0.7, 0.9, 1]), rotation: by(2, [0, 1, 2, 3, 4]),
+      shape: by(3, [0, 1, 2, 3, 4]), size: by(4, [1, 2, 3, 4, 5]),
+    }, id: 'all',
+  });
+  const { memory, restore } = limitMemory();
+  const { createChart } = createCharts('webgpu', 1);
+  const mount = async (place: number, color?: string) => {
+    const view = createScatterClientDataView({ columns, fields: fields as never, state: { styles: color === undefined ? [] : [getStyle(color)] } });
+    const chart = await createChart(place, view, 'points', columns);
+    chart.commands.setViewport({ x: whole, yByPlot: { y: whole } });
+    await settle();
+    return { chart, view };
+  };
+  const { chart, view } = await mount(0);
+  const states: string[] = [];
+  chart.on('renderstate', ({ message, state }) => { states.push(message ?? state); });
+  const results: { bytesPerRow: number; peakPerRow: number; picture: PictureComparison; states: string[] }[] = [];
+  // Each row gets 8 bytes. Together with the five columns of the rules, that is too much at first. Another color needs 4 bytes more until it is done.
+  for (const [color, room, shown] of [['#e11d48', 12, '#e11d48'], ['#0f766e', 3, '#e11d48'], ['#0f766e', Infinity, '#0f766e']] as const) {
+    const before = memory.peak = memory.bytes;
+    memory.budget = before + rows * room;
+    view.replaceState({ ...view.getState(), styles: [getStyle(color)] });
+    await settle();
+    await (chart as unknown as { waitForGpuIdle(): Promise<void> }).waitForGpuIdle().catch(() => undefined);
+    await settle();
+    memory.budget = Infinity;
+    const [bytesPerRow, peakPerRow] = [(memory.bytes - before) / rows, (memory.peak - before) / rows];
+    const like = await mount(1, shown);
+    results.push({ bytesPerRow, peakPerRow, picture: await comparePictures(), states: states.splice(0) });
+    removeChart(like.chart);
+  }
+  removeChart(chart);
+
+  // A chart that starts without room, or lacks it before its first picture.
+  const starts: string[][] = [];
+  for (const isLate of [false, true]) {
+    const view = createScatterClientDataView({ columns, fields: fields as never, state: { styles: isLate ? [] : [getStyle('#e11d48')] } });
+    const shown: string[] = [];
+    memory.budget = memory.bytes + rows * 6;
+    const plot = createScatterWebgpuPlot(document.querySelector<HTMLElement>('#host')!, {
+      axisMode: 'xy', clientView: { view }, columns, mode: 'select', spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' }, viewport: { x: whole, yByPlot: { y: whole } },
+    });
+    plot.ready.catch(() => undefined);
+    plot.on('renderstate', ({ message, state }) => { shown.push(message ?? state); });
+    plot.on('metrics', ({ phase }) => { if (isLate && phase === 'buffer-upload' && view.getState().styles.length === 0) view.replaceState({ ...view.getState(), styles: [getStyle('#e11d48')] }); });
+    await settle();
+    await settle();
+    memory.budget = Infinity;
+    shown.push('room');
+    view.replaceState({ ...view.getState(), styles: [getStyle('#0f766e')] });
+    await settle();
+    await plot.waitForGpuIdle().catch(() => undefined);
+    starts.push(shown);
+    plot.dispose();
+  }
+  restore();
+  return { results, starts };
 }
 
 /** Compares charts of whole numbers with a sign with charts of the same numbers as floats. */

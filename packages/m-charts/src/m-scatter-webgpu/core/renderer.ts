@@ -42,7 +42,7 @@ import { WebgpuTimestampProfiler, type WebgpuTimestampFrame } from '../../plot-e
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
-import { markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
+import { createLargeBuffer, markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import { createCoveragePhases, createScatteredPhases, createSortedPhases, getSortedStep, splitCoveragePhase, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
 import { getCutUnits, getMarkUnits, getMixingDelayMs, planMarks, SAMPLED_ROW_UNITS } from '../../m-scatter/core/markPlan.js';
@@ -388,7 +388,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private pendingDraw = false;
   /** The last frame waits to be moved until the GPU has shown an earlier view. */
   private pendingCachedDraw = false;
-  /** Whether the last rows did not get onto the graphics card. */
+  /** Whether the last rows or styles did not get onto the graphics card. */
   private hasFailed = false;
   private pointCapacity: number;
   private sampleReady = false;
@@ -545,7 +545,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       if (this.isFinishing) this.hasNewSelection = true;
       else this.updateSelectedRows();
     }
-    if (options.visualizationMode !== undefined && this.isViewOutdated) void this.applyClientViewResources().catch((error: unknown) => this.rendererOptions.lifecycle?.onError?.(error));
+    if (options.visualizationMode !== undefined && this.isViewOutdated) void this.showClientView();
     if (drawChanged || selectionChanged) {
       this.exactRequested = true;
       this.scheduleDraw();
@@ -557,9 +557,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.clientViewEvaluation = evaluation;
     this.options = extendWithRows(this.options, { columns: evaluation.interactionColumns });
     if (this.context === null || this.gpu === null) return;
+    await this.showClientView();
+  }
+
+  private async showClientView(): Promise<void> {
     try {
       await this.applyClientViewResources();
+      this.reportRecovery();
     } catch (error) {
+      this.hasFailed = true;
       this.rendererOptions.lifecycle?.onError?.(error);
     }
   }
@@ -1175,6 +1181,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       });
       await this.rebuildResources();
     } catch (error) {
+      this.hasFailed = true;
       this.emitMetrics({
         durationMs: performance.now() - startedAt,
         phase: 'init',
@@ -1190,16 +1197,19 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 
   private async replaceRows(): Promise<void> {
-    const { lifecycle } = this.rendererOptions;
     try {
       await this.rebuildResources();
-      if (this.gpu === null || !this.hasFailed) return;
-      this.hasFailed = false;
-      lifecycle?.onRecovered?.();
+      this.reportRecovery();
     } catch (error) {
       this.hasFailed = true;
-      if (!this.disposed) lifecycle?.onError?.(error);
+      if (!this.disposed) this.rendererOptions.lifecycle?.onError?.(error);
     }
+  }
+
+  private reportRecovery(): void {
+    if (this.gpu === null || !this.hasFailed) return;
+    this.hasFailed = false;
+    this.rendererOptions.lifecycle?.onRecovered?.();
   }
 
   private async rebuildResources(): Promise<void> {
@@ -3334,7 +3344,7 @@ async function createEncodedColumn(
       ? requestedMax! - offset
       : Number.isFinite(max) && max > offset ? max - offset : 1;
   const encoding = compactInteger ? getCompactEncoding(values) : { offset, scale };
-  const buffer = device.createBuffer({
+  const buffer = await createLargeBuffer(device, {
     label,
     size: byteLength,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE,

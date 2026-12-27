@@ -1,7 +1,8 @@
 import type { RowWork } from '../../../plot-engine/core/rowWork.js';
 import { createWebglProgram } from '../../../plot-engine/core/webglProgram.js';
 import {
-  BYTES, canPaint, CODES, COLOR_RAMP, CONSTANT, createPaintJob, getValueBytes, LAYER_WORDS, MAX_PAINT_COLUMNS, MAX_PAINT_LAYERS, NUMBER_RAMP,
+  BYTES, canPaint, CODES, COLOR_RAMP, CONSTANT, createPaintJob, findPaintColumn, getValueBytes, LAYER_WORDS, MAX_PAINT_COLUMNS, MAX_PAINT_LAYERS,
+  NUMBER_RAMP,
   type ColumnLayer, type PaintColumn,
 } from '../paintJob.js';
 import { ROTATION_STEPS } from '../pointStyles.js';
@@ -18,6 +19,7 @@ precision highp int;
 ${Array.from({ length: MAX_PAINT_COLUMNS }, (_, index) => `layout(location = ${index}) in uint a_column${index};`).join('\n')}
 // The palettes, then the rows of the rules.
 uniform highp usampler2D u_words;
+uniform int u_firstRow;
 uniform int u_markStart;
 uniform int u_layerCount;
 uniform bool u_isColor;
@@ -70,10 +72,11 @@ vec4 toParts(uint color) {
 
 void main() {
   uvec3 style = u_bases;
+  int row = u_firstRow + gl_VertexID;
   for (int index = 0; index < u_layerCount; index += 1) {
     uvec4 how = u_layers[index * 4];
     uvec4 what = u_layers[index * 4 + 1];
-    if (what.x != 0u && ((readWord(u_markStart + int(what.y) + (gl_VertexID >> 5)) >> uint(gl_VertexID & 31)) & 1u) == 0u) continue;
+    if (what.x != 0u && ((readWord(u_markStart + int(what.y) + (row >> 5)) >> uint(row & 31)) & 1u) == 0u) continue;
     uint value = what.z;
     if (how.x != ${CONSTANT}u) {
       value = readColumn(how.z);
@@ -109,6 +112,14 @@ const FRAGMENT_SHADER = `#version 300 es
 void main() {}
 `;
 
+/** A column whose buffer has room for one part of the rows. */
+export interface PassingColumn extends PaintColumn<WebGLBuffer> {
+  /** Puts the values of these rows at the start of the buffer. */
+  readonly write: (start: number, count: number) => RowWork<number>;
+}
+
+const isPassing = (column: PaintColumn<WebGLBuffer>): column is PassingColumn => 'write' in column;
+
 /** Works out the words of all rows on the GPU. */
 export class WebglStylePainter {
   private readonly maxTexture: number;
@@ -123,7 +134,7 @@ export class WebglStylePainter {
 
   /**
    * Writes four bytes per row into a new buffer with room for `capacity` rows. `getColumn`
-   * uploads a column that is not there yet. Null when only the page can work them out.
+   * uploads a column that is not there yet, or gives one that passes by. Null when only the page can work them out.
    */
   *paint(
     plan: StylePlan, rowCount: number, capacity: number, getColumn: (layer: ColumnLayer) => RowWork<PaintColumn<WebGLBuffer>>,
@@ -131,19 +142,25 @@ export class WebglStylePainter {
     if (!canPaint(plan)) return null;
     const marks = yield* findPlannedRows(plan, rowCount);
     if (marks === null) return null;
-    const columns = new Map<StyleLayer, PaintColumn<WebGLBuffer>>();
-    for (const layer of plan.layers) if (layer.op !== 'constant') columns.set(layer, yield* getColumn(layer));
-    const job = createPaintJob(plan, columns, Math.ceil(rowCount / 32));
-    if (job === null) return null;
-    const markStart = Math.ceil(job.palettes.length / TEXTURE_WIDTH) * TEXTURE_WIDTH;
-    const height = Math.max(1, Math.ceil((markStart + marks.length) / TEXTURE_WIDTH));
-    if (height > this.maxTexture) return null;
-
     const { gl, program, rows } = this;
     const words = gl.createTexture();
     const buffer = gl.createBuffer();
+    const columns = new Map<StyleLayer, PaintColumn<WebGLBuffer>>();
+    const passing: PassingColumn[] = [];
     let isDone = false;
     try {
+      for (const layer of plan.layers) {
+        if (layer.op === 'constant') continue;
+        const column = findPaintColumn(passing, layer) ?? (yield* getColumn(layer));
+        columns.set(layer, column);
+        if (isPassing(column) && !passing.includes(column)) passing.push(column);
+      }
+      const job = createPaintJob(plan, columns, Math.ceil(rowCount / 32));
+      if (job === null) return null;
+      const markStart = Math.ceil(job.palettes.length / TEXTURE_WIDTH) * TEXTURE_WIDTH;
+      const height = Math.max(1, Math.ceil((markStart + marks.length) / TEXTURE_WIDTH));
+      if (height > this.maxTexture) return null;
+      let bytes = job.palettes.byteLength + marks.byteLength;
       gl.bindTexture(gl.TEXTURE_2D, words);
       for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.NEAREST);
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, TEXTURE_WIDTH, height);
@@ -154,9 +171,11 @@ export class WebglStylePainter {
       gl.bufferData(gl.ARRAY_BUFFER, Math.max(capacity, rowCount) * 4, capacity > rowCount ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
       for (let start = 0; start < rowCount; start += PART_ROWS) {
         const count = Math.min(PART_ROWS, rowCount - start);
+        for (const column of passing) bytes += yield* column.write(start, count);
         gl.useProgram(program);
         const locate = (name: string) => gl.getUniformLocation(program, `u_${name}`);
         gl.uniform1i(locate('words'), 0);
+        gl.uniform1i(locate('firstRow'), start);
         gl.uniform1i(locate('markStart'), markStart);
         gl.uniform1i(locate('layerCount'), plan.layers.length);
         gl.uniform1i(locate('isColor'), Number(plan.isColor));
@@ -175,14 +194,15 @@ export class WebglStylePainter {
           const size = getValueBytes(column);
           gl.bindBuffer(gl.ARRAY_BUFFER, column.buffer);
           gl.enableVertexAttribArray(index);
-          gl.vertexAttribIPointer(index, 1, size === 4 ? gl.UNSIGNED_INT : size === 2 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE, 0, 0);
+          gl.vertexAttribIPointer(index, 1, size === 4 ? gl.UNSIGNED_INT : size === 2 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE, 0,
+            isPassing(column) ? 0 : start * size);
         }
         // No other target may hold the buffer meanwhile.
         gl.bindBuffer(gl.ARRAY_BUFFER, null);
         gl.enable(gl.RASTERIZER_DISCARD);
         gl.bindBufferRange(gl.TRANSFORM_FEEDBACK_BUFFER, 0, buffer, start * 4, count * 4);
         gl.beginTransformFeedback(gl.POINTS);
-        gl.drawArrays(gl.POINTS, start, count);
+        gl.drawArrays(gl.POINTS, 0, count);
         gl.endTransformFeedback();
         gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
         gl.disable(gl.RASTERIZER_DISCARD);
@@ -191,11 +211,12 @@ export class WebglStylePainter {
         yield;
       }
       isDone = true;
+      return { buffer, bytes };
     } finally {
       gl.deleteTexture(words);
+      for (const column of passing) gl.deleteBuffer(column.buffer);
       if (!isDone) gl.deleteBuffer(buffer);
     }
-    return { buffer, bytes: job.palettes.byteLength + marks.byteLength };
   }
 
   dispose(): void {
