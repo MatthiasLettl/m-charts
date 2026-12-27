@@ -2,11 +2,11 @@ import { decodeBinary } from './binaryText.js';
 import {
   checkZones, compile, getKnownParts, getOutputLength, getTableBytes, GROUP_BYTES, KERNEL_ROWS, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, SUMMARY_ROWS, TABLE_AT, TALLY_TABLES, TYPES, typeOf,
   type BlockKernel, type BlockOutput, type FormPainting, type GroupTable, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type KindCounting, type LineCounting,
-  type LineSearch, type NumberCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowSubtraction, type RowWriting,
+  type LineSearch, type NumberCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowGrouping, type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM } from './rowKernelsBinary.js';
 import {
-  countOnThreads, createArrayLike, createSharedArray, isShared, openColorMemory, prepareThreads, runOnOtherThreads, runOnThreads, usesThreads, type TableCount, type TableStage,
+  countOnThreads, createArrayLike, createSharedArray, groupPartsOnOtherThreads, isShared, openColorMemory, prepareThreads, runOnOtherThreads, runOnThreads, usesThreads, type TableCount, type TableStage,
 } from './rowKernelThreads.js';
 
 export {
@@ -721,7 +721,7 @@ function createBlockLoop(
   // Counts have to start from zero again.
   if (engine.program !== program || program.tally !== undefined) bytes.set(program.bytes, base);
   // Those of the last blocks are still in the table.
-  if (engine.program !== program && program.groups !== undefined) bytes.fill(0, base + TABLE_AT, base + program.groups.out);
+  if (engine.program !== program && program.groups !== undefined) bytes.fill(0, base + TABLE_AT, base + program.groups.list);
   engine.program = program;
   const found = new Float64Array(buffer, engine.found, program.foundCount);
   const first = new Uint32Array(buffer, engine.first, 1);
@@ -766,6 +766,32 @@ export function splitGroups({ base, exports, memory: { buffer } }: Kernels, { at
   bounds.set(ends.subarray(0, cellCount));
   bounds.set(ends.subarray(1), cellCount);
   return { bounds, cellCount, groups: new Uint8Array(buffer).slice(base + out, base + out + ends[cellCount]!) };
+}
+
+/** Groups many rows on other threads, see `groupPartsOnOtherThreads`. */
+export interface PartGrouper {
+  /** So that the memory for the rows between the two steps does not get too large. */
+  readonly rowsAtOnce: number;
+  group(from: number, to: number, signal?: AbortSignal): Promise<readonly RowGroups[] | null>;
+}
+
+const MAX_PART_BYTES = 5 * 2 ** 25;
+
+/** Null when this browser or this grouping needs the slower way. */
+export function createPartGrouper({ cells, colors, rows }: RowGrouping): PartGrouper | null {
+  const engine = getKernels();
+  const splitting = engine && compile({ colors, moved: cells.map(({ values }) => values), rows }, engine.base);
+  if (engine === null || splitting === null) return null;
+  const stride = 1 + splitting.foundCount;
+  const plan = ([colors, numbers, ...values]: readonly ArrayBufferView[]) => compile({
+    cells: cells.map((column, index) => ({ ...column, values: values[index] as KernelNumbers })), colors: { base: colors as Uint32Array, paints: [] },
+    numbers: numbers as Uint32Array, rows: { op: 'all' },
+  }, engine.base);
+  return {
+    rowsAtOnce: Math.floor(MAX_PART_BYTES / splitting.parts!.streams.reduce((sum, { type }) => sum + TYPES[type]!.BYTES_PER_ELEMENT, 0) / KERNEL_ROWS) * KERNEL_ROWS,
+    group: (from, to, signal) => groupPartsOnOtherThreads(
+      engine, { from, program: splitting, results: new Float64Array(Math.ceil((to - from) / KERNEL_ROWS) * stride), stride, to }, plan, signal),
+  };
 }
 
 /** Values of a column or bits of a mask, one after the other. */

@@ -203,8 +203,18 @@ export interface RowGrouping {
   /** For each column that is counted in this pass. The cells of the second one follow those of the first one. */
   readonly cells: readonly KernelCells[];
   readonly colors: RowPainting;
+  /** The numbers of rows that do not follow each other, see `RowSplitting`. A small table is enough for them. */
+  readonly numbers?: Uint32Array;
   /** With only a few rows in all, a small table is enough. */
   readonly rowCount?: number;
+  readonly rows: RowKernel;
+}
+
+/** Splits rows by their color into `PART_COUNT` parts, so that each part has all rows of its colors. */
+export interface RowSplitting {
+  readonly colors: RowPainting;
+  /** Their values move along. */
+  readonly moved: readonly KernelNumbers[];
   readonly rows: RowKernel;
 }
 
@@ -321,7 +331,7 @@ export interface LineSearch {
 
 export type BlockKernel =
   | FormPainting | KindCounting | LineCounting | LineSearch | NumberCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowGrouping | RowKernel
-  | RowPacking | RowPainting | RowSubtraction | RowSummary | RowWriting;
+  | RowPacking | RowPainting | RowSplitting | RowSubtraction | RowSummary | RowWriting;
 
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
@@ -387,6 +397,8 @@ const COUNT_LINES = 41;
 const KEEP_NEAR = 50;
 const SAVE = 51;
 const RECALL = 52;
+const SPLIT_ROWS = 90;
+const MOVE_VALUES = 91;
 /** Where a table of counts is, from the start of its program. */
 export const TABLE_AT = 2 ** 20;
 /** Behind the sums of colored lines is room for smaller ones, as in `lines.rs`. */
@@ -401,11 +413,17 @@ const CELLS_BYTES = 56;
 /** Where a tally and a count of places have their counts. */
 const TALLY_BYTES = 80;
 const PLACES_BYTES = 16;
-const GROUPS_BYTES = 72;
+const GROUPS_BYTES = 80;
 /** A group of rows with the same color in a cell: the first value in 64 bits, the color, the cell, the count and the first row. */
 export const GROUP_BYTES = 24;
 /** A table for one column, with two to the power of this many places, stays in the caches of most processors. */
 const GROUP_BITS = 17;
+/** The same for the rows of a part, which have few colors. */
+const PART_GROUP_BITS = 14;
+/** So many of them are grouped at once, for which there has to be room in the table. */
+export const PART_ROWS = 8192;
+/** As in `groups.rs`. */
+export const PART_COUNT = 128;
 /** Starts that one place of a guide can have. Each of them costs a step for every row. */
 const MAX_CELL_STEPS = 32;
 const MAX_GUIDE = 4096;
@@ -451,6 +469,8 @@ export interface KernelProgram {
   readonly isColored: boolean;
   /** The same for a `RowGrouping`. */
   readonly groups?: GroupTable;
+  /** The same for a `RowSplitting`. */
+  readonly parts?: PartTable;
 }
 
 /** Where a table of groups is, and where they go when it is full. */
@@ -461,25 +481,44 @@ export interface GroupTable {
   readonly end: number;
   /** With more groups, the table has no room for those of another block. */
   readonly limit: number;
+  /** The slots before it are empty in the beginning. */
+  readonly list: number;
   readonly out: number;
   /** Where the groups of each cell start. */
   readonly starts: number;
 }
 
 function planGroups(at: number, grouping: RowGrouping): GroupTable {
-  const { cells, rowCount = Infinity } = grouping;
+  const { cells, numbers, rowCount = Infinity } = grouping;
   const size = 2 ** getGroupBits(grouping);
   const cellCount = cells.reduce((sum, { starts }) => sum + starts.length, 0);
-  const groupsPerBlock = Math.min(rowCount, KERNEL_ROWS) * cells.length;
-  const limit = size / 4 * 3 - groupsPerBlock;
-  // Behind the table is the number of its groups.
-  const out = TABLE_AT + size * GROUP_BYTES + 16;
-  const starts = out + (limit + groupsPerBlock) * GROUP_BYTES;
-  return { at, cellCount, end: starts + (cellCount + 2) * 4, limit, out, starts };
+  const groupsPerBlock = Math.min(rowCount, numbers ? PART_ROWS : KERNEL_ROWS) * cells.length;
+  const listLength = size / 4 * 3;
+  // Behind the slots is the number of groups, and then their list, whose first place stays free.
+  const out = TABLE_AT + size * 4 + 16 + (listLength + 1) * GROUP_BYTES;
+  const starts = out + listLength * GROUP_BYTES;
+  return { at, cellCount, end: starts + (cellCount + 2) * 4, limit: listLength - groupsPerBlock, list: TABLE_AT + size * 4 + 16, out, starts };
 }
 
-const getGroupBits = ({ cells: { length }, rowCount = Infinity }: RowGrouping): number =>
-  Math.min(GROUP_BITS + Math.ceil(Math.log2(length)), Math.ceil(Math.log2(rowCount * length / 3 * 4 + 1)));
+/** Where the rows of a block are, one part after the other: their colors, their numbers and the values of each column. */
+export interface PartTable {
+  readonly end: number;
+  readonly streams: readonly { readonly at: number; readonly type: number }[];
+}
+
+function planParts({ moved }: RowSplitting): PartTable {
+  // Before them is where each part starts.
+  let end = TABLE_AT + (PART_COUNT + 2) * 4;
+  const streams = [U32, U32, ...moved.map(typeOf)].map((type) => {
+    const at = end;
+    end += KERNEL_ROWS * TYPES[type]!.BYTES_PER_ELEMENT;
+    return { at, type };
+  });
+  return { end, streams };
+}
+
+const getGroupBits = ({ cells: { length }, numbers, rowCount = Infinity }: RowGrouping): number =>
+  Math.min((numbers ? PART_GROUP_BITS : GROUP_BITS) + Math.ceil(Math.log2(length)), Math.ceil(Math.log2(rowCount * length / 3 * 4 + 1)));
 
 type ZonedStep = Pick<Extract<RowKernel, { readonly op: 'range' }>, 'max' | 'min'> & { readonly zones: KernelZones };
 
@@ -688,18 +727,29 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
   };
   const group = (grouping: RowGrouping): Step[] => {
-    const { cells, colors, rows } = grouping;
+    const { cells, colors, numbers, rows } = grouping;
     const bits = getGroupBits(grouping);
+    const listAt = base + TABLE_AT + 2 ** bits * 4 + 16;
     const steps = write(rows);
     const last = paintAll(colors);
     let firstCell = 0;
     for (const column of cells) {
       const table = createCellsTable(column, GROUPS_BYTES);
       isPossible &&= table !== null;
-      if (table !== null) new Uint32Array(table.buffer, CELLS_BYTES, 4).set([base + TABLE_AT, base + TABLE_AT + 2 ** bits * GROUP_BYTES, bits, firstCell]);
-      last.push({ a: slot(column.values), b: typeOf(column.values), code: GROUP, pointers: CELLS_POINTERS, table: table ?? undefined });
+      if (table !== null) new Uint32Array(table.buffer, CELLS_BYTES, 5).set([base + TABLE_AT, listAt, listAt - 16, bits, firstCell]);
+      last.push({
+        a: slot(column.values), b: typeOf(column.values), code: GROUP, max: numbers === undefined ? 0 : slot(numbers) + 1, pointers: CELLS_POINTERS, table: table ?? undefined,
+      });
       firstCell += column.starts.length;
     }
+    return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+  };
+  const splitRows = (splitting: RowSplitting): Step[] => {
+    const { colors, moved, rows } = splitting;
+    const steps = write(rows);
+    const { streams } = planParts(splitting);
+    const last = [...paintAll(colors), { c: base + TABLE_AT, code: SPLIT_ROWS }, ...moved.map((values, index) =>
+      ({ a: slot(values), b: values.BYTES_PER_ELEMENT, c: base + streams[index + 2]!.at, code: MOVE_VALUES }))];
     return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
   };
   const countPlaces = ({ places, rows }: PlaceCounting): Step[] => {
@@ -765,7 +815,8 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
   const steps = 'op' in kernel ? write(kernel) : 'difference' in kernel ? subtractRows(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
     'summary' in kernel ? [...calculate(kernel.summary), { code: SUMMARIZE }] : 'kinds' in kernel ? countKinds(kernel) :
     'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] :
-    'cells' in kernel ? 'colors' in kernel ? group(kernel) : tally(kernel) : 'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? writeNumbers(kernel) :
+    'cells' in kernel ? 'colors' in kernel ? group(kernel) : tally(kernel) : 'moved' in kernel ? splitRows(kernel) :
+    'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? writeNumbers(kernel) :
     'paints' in kernel ? paintRows(kernel) : 'axes' in kernel ? findLines(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) :
     'counted' in kernel ? countNumbers(kernel) : countLines(kernel);
   if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || shared.deepest > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
@@ -778,7 +829,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     return at;
   });
   const isGrouping = 'cells' in kernel && 'colors' in kernel;
-  if (('width' in kernel || 'counted' in kernel || isGrouping) && size > TABLE_AT) return null;
+  if (('width' in kernel || 'counted' in kernel || 'moved' in kernel || isGrouping) && size > TABLE_AT) return null;
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
   const zoned: KernelProgram['zoned'][number][] = [];
@@ -806,6 +857,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     bytes, columns, foundCount: 1 + measureCount * 3,
     groups: isGrouping ? planGroups(tables.at(-1)!, kernel) : undefined,
     isColored: 'width' in kernel && 'colors' in kernel && kernel.colors !== undefined, opCount: steps.length,
+    parts: 'moved' in kernel ? planParts(kernel) : undefined,
     tally: 'cells' in kernel && !isGrouping
       ? { end: tallyAt + TALLY_BYTES + planTally(kernel).end, start: tallyAt + TALLY_BYTES }
       : 'rows' in kernel && 'places' in kernel

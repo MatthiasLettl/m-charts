@@ -154,6 +154,8 @@ const COUNT_LINES: u32 = 41;
 const KEEP_NEAR: u32 = 50;
 const SAVE: u32 = 51;
 const RECALL: u32 = 52;
+const SPLIT_ROWS: u32 = 90;
+const MOVE_VALUES: u32 = 91;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -454,9 +456,15 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 GROUP => {
                     let groups = &*(op.c as *const groups::Groups);
                     let (rows, shown) = ((FIRST_ROW, rows), &masks[depth - 1]);
-                    let used = groups::add(column(op.a), op.b, groups, rows, shown, &PAINTED.0);
+                    let numbers = (op.max > 0.0).then(|| column(op.max as u32 - 1).cast());
+                    let used =
+                        groups::add(column(op.a), op.b, groups, rows, shown, &PAINTED.0, numbers);
                     FOUND[0] = f64::from(used);
                 }
+                SPLIT_ROWS => {
+                    groups::split_rows((FIRST_ROW, rows), &masks[depth - 1], &PAINTED.0, op.c as _)
+                }
+                MOVE_VALUES => groups::move_values(column(op.a), op.b, op.c as _),
                 COUNT_NUMBERS => {
                     depth -= 1;
                     if !is_empty(&masks[depth], rows) {
@@ -758,14 +766,14 @@ pub unsafe extern "C" fn bound(paths: *mut path::Paths, count: usize, total: usi
 /// `groups` has to be the table of a program, and `out` needs room for all of its groups.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn split_groups(
-    groups: *mut groups::Groups,
+    groups: *const groups::Groups,
     starts: *mut u32,
     start_count: usize,
     out: *mut groups::Group,
 ) {
     unsafe {
         let starts = core::slice::from_raw_parts_mut(starts, start_count);
-        groups::split(&mut *groups, starts, out);
+        groups::split(&*groups, starts, out);
     }
 }
 

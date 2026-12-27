@@ -1,14 +1,15 @@
 import { GROUP_BYTES, type KernelCells, type RowGrouping } from './rowKernelProgram.js';
 import {
-  createRowRunner, hasRowKernels, openOwnKernels, prepare, reserve, splitGroups, type Kernels, type RowGroups, type RowRunner,
+  createPartGrouper, createRowRunner, hasRowKernels, openOwnKernels, prepare, reserve, splitGroups, type Kernels, type RowGroups, type RowRunner,
 } from './rowKernels.js';
 import { mergeOnOtherThreads, toShared } from './rowKernelThreads.js';
 import type { RowWork } from './rowWork.js';
 
 /**
- * Counts rows by cell and color when there are thousands of colors. Every
- * thread has a small table that stays in its caches. What the tables find is
- * merged cell by cell, so that no two threads write to the same place.
+ * Counts rows by cell and color when there are thousands of colors. Threads
+ * split the rows by their color first. Then each of them counts the rows of
+ * other colors, in a small table that stays in its caches. What the tables
+ * find is merged cell by cell, so that no two threads write to the same place.
  */
 
 /** Words of each group: two for its smallest value, then its color, the rows up to its end, its rows and the first row with that value. */
@@ -25,8 +26,7 @@ export type GroupList = Uint32Array;
 const ROWS_PER_STEP = 1 << 18;
 /** The same when most rows are left out. */
 const ROWS_PER_SEARCH = 1 << 20;
-/** The threads merge what they have before more rows follow, so that they never need the memory for groups of all rows. */
-const ROWS_PER_ROUND = 1 << 24;
+/** With more groups, the threads merge what they have before more rows follow, so that they never need the memory for groups of all rows. */
 const MAX_WAITING_BYTES = 1 << 27;
 
 /** A column whose cells get their colors counted. */
@@ -115,17 +115,20 @@ export function createRowGrouper(allRows: Omit<RowGrouping, 'cells'>, columns: r
     async groupLater(from, to, known = [], signal) {
       // This thread finds them faster than others have started.
       if (hasFewRows) return null;
-      const run = prepare(grouping);
+      const grouper = createPartGrouper(grouping);
+      if (grouper === null) return null;
+      const { rowsAtOnce } = grouper;
       // Other threads can only read shared memory.
       let waiting = joinParts(known.flatMap((parts, column) => parts.map((part) => ({
         column, part: 'groups' in part ? { ...part, groups: toShared(part.groups) } : joinLists(columns[column]!, part),
       }))));
       let limit = MAX_WAITING_BYTES;
-      for (let start = from; start < to; start += ROWS_PER_ROUND) {
-        const found = await run?.later(start, Math.min(to, start + ROWS_PER_ROUND), undefined, signal);
-        if (!found) return null;
-        waiting = [...waiting, ...found.groups].filter(({ groups }) => groups.length > 0);
-        if (countBytes(waiting) <= limit || start + ROWS_PER_ROUND >= to) continue;
+      for (let start = from; start < to; start += rowsAtOnce) {
+        const end = Math.min(to, start + rowsAtOnce);
+        const found = await grouper.group(start, end, signal);
+        if (found === null) return null;
+        waiting = [...waiting, ...found].filter(({ groups }) => groups.length > 0);
+        if (countBytes(waiting) <= limit || end === to) continue;
         const merged = await mergeOnOtherThreads(lists, waiting, signal);
         if (merged === null) return null;
         waiting = [...merged];

@@ -13,7 +13,7 @@ import { createAxisSteps, cutAxis } from '../../packages/m-charts/src/m-parallel
 import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
 import {
   countLinesAside, createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, prepareRowKernels, writeRows, type LineCounter, type LineCounting,
-  type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
+  type KernelNumbers, type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { hasThreads, isShared } from '../../packages/m-charts/src/plot-engine/core/rowKernelThreads.ts';
 import { createRowGrouper, type GroupedRows } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
@@ -224,7 +224,7 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   result.later.isSame &&= await byNumber(plain.codes).countLater(0, rowCount) === null;
 
   // Thousands of colors in each cell of two columns, alone and in one pass. More rows can follow, also after a count on this thread.
-  const group = ({ codes, colors, x }: typeof plain, names: string) => {
+  const group = ({ codes, colors, x }: Record<'codes' | 'x', KernelNumbers> & { readonly colors: Uint32Array }, names: string) => {
     const columns = {
       codes: { cells: { starts: Float64Array.of(0, 20, 40), values: codes }, lists: [[1], [2]] },
       x: { cells: { starts: Float64Array.from({ length: 9 }, (_, cell) => cell * 2 ** 21), values: x }, lists: [[1], [2, 3], [4], [5], [6], [7], [8]] },
@@ -263,6 +263,20 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   const stopped = group(shared, 'x codes').groupLater(0, rowCount, undefined, stop.signal);
   setTimeout(() => { stop.abort(); }, 2);
   isMarkedAlike &&= await stopped === null && await group(shared, 'x codes').groupLater(0, rowCount, undefined, stop.signal) === null;
+  // When most rows have the same color, threads share them. The other columns have wider numbers than the ones above.
+  const mostly = {
+    ...plain, codes: Uint16Array.from(plain.codes), colors: plain.colors.map((color, row) => row % 10 === 0 ? color : 7), x: Float64Array.from(plain.x),
+  };
+  const share = <T extends Float64Array | Uint16Array | Uint32Array>(values: T): T => {
+    const copy = new (values.constructor as new (buffer: SharedArrayBuffer) => T)(new SharedArrayBuffer(values.byteLength));
+    copy.set(values);
+    return copy;
+  };
+  const mostlyShared = { ...shared, codes: share(mostly.codes), colors: share(mostly.colors), x: share(mostly.x) };
+  const [oneColor, sharedColor] = [
+    readLists(runNow(group(mostly, 'x codes').group([[0, rowCount]]))), readLists((await group(mostlyShared, 'x codes').groupLater(0, rowCount))!),
+  ];
+  isMarkedAlike &&= oneColor.length === 9 && oneColor.every((list, index) => list.length === sharedColor[index]!.length && isSame(list, sharedColor[index]!));
   const alone = ['x', 'codes'].flatMap((name) => readLists(runNow(group(plain, name).group([[0, rowCount]]))));
   result.groups = {
     isSame: isMarkedAlike && grouped.length === 9 && grouped.every((list, index) => list.length > 6 * 10_000 &&
