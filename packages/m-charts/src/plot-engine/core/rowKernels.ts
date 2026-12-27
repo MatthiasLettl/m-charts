@@ -1,7 +1,7 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
   checkZones, compile, getKnownParts, getOutputLength, KERNEL_ROWS, LINE_TABLE_AT, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
-  type BlockKernel, type BlockOutput, type FormPainting, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting, type PlaceCounting, type RowCounting, type RowKernel,
+  type BlockKernel, type BlockOutput, type FormPainting, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting, type LineSearch, type PlaceCounting, type RowCounting, type RowKernel,
   type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
@@ -9,7 +9,7 @@ import { createSharedArray, prepareThreads, runOnThreads } from './rowKernelThre
 
 export {
   BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelRamp,
-  type KernelTimes, type KernelZones, type LineCounting, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting, type RowKernel, type RowPaint, type RowPainting, type RowWriting,
+  type KernelTimes, type KernelZones, type LineCounting, type LineSearch, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting, type RowKernel, type RowPaint, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
 /**
@@ -291,6 +291,36 @@ export function createLineCounter(): LineCounter | null {
     prepare(lines) {
       const run = prepare(lines, engine);
       return run && ((from, to) => { run(from, to, { table }); });
+    },
+  };
+}
+
+export interface LineFinder {
+  /**
+   * Marks the rows from `from`, a multiple of 32, to `to` that have a line near the point, see `RowRunner`.
+   * `nearest` is the first one of the nearest rows, and `square` the square of its distance. `pair` counts from the first axis.
+   */
+  find(from: number, to: number, out: Uint32Array): {
+    readonly count: number;
+    readonly nearest: { readonly pair: number; readonly row: number; readonly square: number } | null;
+  };
+}
+
+/** Null when this browser needs the slower way. */
+export function createLineFinder(search: LineSearch): LineFinder | null {
+  const run = prepare(search);
+  return run && {
+    find(from, to, out) {
+      const { results, stride } = run(from, to, { output: { at: from >>> 5, out, place: 'mask' } });
+      let count = 0;
+      let nearest = null;
+      for (let at = 0; at < results.length; at += stride) {
+        if (results[at] === 0) continue;
+        count += results[at]!;
+        const [square, row, pair] = results.subarray(at + 2, at + 5) as unknown as [number, number, number];
+        if (nearest === null || square < nearest.square) nearest = { pair, row, square };
+      }
+      return { count, nearest };
     },
   };
 }

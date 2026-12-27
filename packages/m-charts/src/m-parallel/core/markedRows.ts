@@ -35,6 +35,18 @@ export class MarkedRows {
   get rows(): Uint32Array {
     return this.list ??= this.read();
   }
+
+  /** The lowest row, which needs no list. */
+  get first(): number {
+    if (this.list !== undefined || this.mask === undefined) return this.rows[0]!;
+    const word = this.mask.findIndex((bits) => bits !== 0);
+    return word * 32 + 31 - Math.clz32(this.mask[word]! & -this.mask[word]!);
+  }
+}
+
+/** Large groups of hovered rows only count as the same if they are one object, as comparing them takes as long as drawing them. */
+export function hasSameHover(left: MarkedRows, right: MarkedRows): boolean {
+  return left === right || left.count === right.count && left.count < 4096 && right.rows.every((row, index) => row === left.rows[index]);
 }
 
 /** Whether the picture stays the same. Masks are only the same if they are one object. */

@@ -12,6 +12,7 @@ mod count;
 mod differences;
 mod lines;
 mod measure;
+mod near;
 mod numbers;
 mod order;
 mod paint;
@@ -139,6 +140,7 @@ const ELAPSE: u32 = 44;
 const SUBTRACT_ROWS: u32 = 45;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
+const KEEP_NEAR: u32 = 46;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -433,6 +435,18 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         let mask = &masks[depth];
                         lines::count(a, b, colors.cast(), lines, FIRST_ROW, rows, mask);
                     }
+                }
+                KEEP_NEAR => {
+                    let search = &*(op.c as *const near::Search);
+                    let mut nearest = near::Nearest { square: f64::INFINITY, row: 0, pair: 0 };
+                    if !is_empty(&masks[depth - 1], rows) {
+                        let mut columns = [core::ptr::null(); near::AXES];
+                        search.slots().for_each(|(axis, slot)| columns[axis] = column(slot));
+                        nearest = near::keep(columns, search, rows, &mut masks[depth - 1]);
+                    }
+                    FOUND[1] = nearest.square;
+                    FOUND[2] = f64::from(FIRST_ROW + nearest.row);
+                    FOUND[3] = f64::from(nearest.pair);
                 }
                 NUMBERS_OF => {
                     values::copy(column(op.a), op.b, &mut numbers[number_depth][..rows]);

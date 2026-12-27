@@ -262,8 +262,29 @@ export interface RowSubtraction {
   readonly known?: Float64Array;
 }
 
+/** Finds rows with a line that passes within `radius` of a point. All lengths are pixels, and heights start at the lower edge of the canvas. */
+export interface LineSearch {
+  /** Two or three axes that lie next to each other, with their visible values. */
+  readonly axes: readonly {
+    /** Whether all values outside of the axis lie on the two lines for them. */
+    readonly isZoomed: boolean;
+    readonly max: number;
+    readonly min: number;
+    readonly values: KernelNumbers;
+  }[];
+  readonly height: number;
+  readonly radius: number;
+  readonly rows: RowKernel;
+  /** Between two axes. */
+  readonly width: number;
+  /** How far the point is right of each axis but the last one. */
+  readonly x: readonly number[];
+  /** The height of the point as a share of the canvas. */
+  readonly y: number;
+}
+
 export type BlockKernel =
-  | FormPainting | RowSubtraction | LineCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowWriting;
+  | FormPainting | RowSubtraction | LineCounting | LineSearch | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowWriting;
 
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
@@ -322,6 +343,7 @@ const ELAPSE = 44;
 const SUBTRACT_ROWS = 45;
 const PACK = 40;
 const COUNT_LINES = 41;
+const KEEP_NEAR = 46;
 /** Where a table of lines is, counted from the start of its program. */
 export const LINE_TABLE_AT = 2 ** 20;
 const STEPS_BYTES = 48;
@@ -596,10 +618,21 @@ export function compile(
     if (known === undefined) return [...steps, { a, code: FIND_ENDS, table }];
     return [...steps, { a, b: columns.push({ blockLength: getKnownParts(parts) * 2, shift: 0, values: known }) - 1, code: SUBTRACT_ROWS, table }];
   };
+  const findLines = ({ axes, height, radius, rows, width, x, y }: LineSearch): Step[] => {
+    const table = new Uint8Array(3 * 32 + 56);
+    axes.forEach(({ isZoomed, max, min, values }, index) => {
+      new Float64Array(table.buffer, index * 32).set([min, max]);
+      new Uint32Array(table.buffer, index * 32 + 16).set([slot(values), typeOf(values), Number(isZoomed)]);
+    });
+    new Float64Array(table.buffer, 3 * 32).set([x[0]!, x[1] ?? 0, y, width, height, radius]);
+    new Uint32Array(table.buffer, 3 * 32 + 48).set([axes.length]);
+    measureCount = 1;
+    return [...write(rows), { code: KEEP_NEAR, table }];
+  };
   const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
   const steps = 'op' in kernel ? write(kernel) : 'difference' in kernel ? subtractRows(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
     'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] : 'cells' in kernel ? tally(kernel) : 'places' in kernel ? countPlaces(kernel) :
-    'number' in kernel ? writeNumbers(kernel) : 'paints' in kernel ? paintAll(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) : countLines(kernel);
+    'number' in kernel ? writeNumbers(kernel) : 'paints' in kernel ? paintAll(kernel) : 'axes' in kernel ? findLines(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) : countLines(kernel);
   if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
 
   // Tables follow the steps, each at a multiple of 16 bytes.

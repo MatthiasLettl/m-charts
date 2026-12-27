@@ -4,7 +4,7 @@ use crate::values::*;
 use core::arch::wasm32::*;
 
 /// The smallest and largest 32-bit floats of a range, which has exactly the same 32-bit floats.
-fn narrow(min: f64, max: f64) -> (f32, f32) {
+pub fn narrow(min: f64, max: f64) -> (f32, f32) {
     let (mut low, mut high) = (min as f32, max as f32);
     if f64::from(low) < min {
         low = low.next_up();
