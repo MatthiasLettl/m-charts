@@ -373,7 +373,8 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
 
   constructor(private readonly gl: WebGL2RenderingContext) {
     this.maxTextureSize = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
-    this.blends32 = gl.getExtension('EXT_float_blend') !== null;
+    // In this order. The other way round, Firefox writes a warning for every draw.
+    this.blends32 = WebglLineImages.unavailable(gl) === null && gl.getExtension('EXT_float_blend') !== null;
     this.vao = required(gl.createVertexArray());
     this.lineVao = required(gl.createVertexArray());
     this.positionBuffer = required(gl.createBuffer());
