@@ -6,7 +6,8 @@ const count = async (page: Page) =>
   Number((await page.getByTestId('linked-count').innerText()).split(' ')[0]!.replaceAll(',', ''));
 const open = async (page: Page, path: string) => {
   await page.goto(path);
-  await expect(page.locator('main[data-charts="ready"]')).toBeVisible({ timeout: 40_000 });
+  // For a moment, there can be two of them while more rows of a file take the place of the first ones.
+  await expect(page.locator('main[data-charts="ready"]').first()).toBeVisible({ timeout: 40_000 });
 };
 
 test('a window moves through the time and shows its rows in every chart', async ({ page }) => {
