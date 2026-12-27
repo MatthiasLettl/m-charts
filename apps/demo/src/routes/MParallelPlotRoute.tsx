@@ -50,6 +50,7 @@ import {
   adaptScatterBenchmarkForParallelFast,
   createDefaultParallelAxes,
   createDefaultParallelBindings,
+  getSelectedRowMask,
   createParallelClientDataView,
   createParallelDomBrushHitTest,
   createParallelPlot,
@@ -82,6 +83,7 @@ import {
   type ParallelWebgpuPlotInstance,
   type ParallelWebgpuStreamProgress,
   type ParallelWebgpuStreamSource,
+  type RowMask,
 } from '@matthiaslettl/m-charts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import {
@@ -110,6 +112,7 @@ import { DatasetControls } from '../components/DatasetControls.tsx';
 import { LargeFilters } from '../components/LargeFilters.tsx';
 import { describeRouteVariant, parseStreamKind } from '../state/demoRouteMeta.ts';
 import { isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes, useRowCheck } from '../state/demoRows.ts';
+import { getFirstRows, listRows, NO_ROWS } from '../state/selectedRows.ts';
 import { loadSecondaryRows, PRIMARY_TABLE } from '../data/benchmarkTables.ts';
 import { getLargeViewOptions } from '../data/largeRows.ts';
 import { loadLargeParallelData, loadParallelData, openParallelStream, type ParallelData } from '../data/parallelData.ts';
@@ -139,7 +142,6 @@ type ParallelFastDatasetLoadState =
 
 type LoadedScatterFastFixture = Awaited<ReturnType<typeof loadScatterFastFixture>>;
 
-const NO_ROWS = new Uint32Array(0);
 
 interface ParallelFastTableMetadata {
   tableCount: number;
@@ -405,13 +407,11 @@ export function MParallelPlotRoute() {
   const inspectionStateRef = useRef(inspectionState);
   const chartHandleRef = useRef<ParallelFastRoutePlotHandle | null>(null);
   const [clientUploads, setClientUploads] = useState<{ sourceUploadBytes: number; viewUploadBytes: number }>();
-  const [clientSelectedIndices, setClientSelectedIndices] = useState<Uint32Array>(new Uint32Array(0));
-  const selectedSourceIndicesRef = useRef<Uint32Array<ArrayBufferLike>>(
-    new Uint32Array(0),
-  );
+  const [selectedRows, setSelectedRows] = useState<RowMask | null>(null);
+  const selectedRowsRef = useRef<RowMask | null>(null);
   const selectedIdsCacheRef = useRef<{
     ids: readonly string[];
-    sourceIndices: Uint32Array;
+    rows: RowMask | null;
   } | null>(null);
   const componentActiveRef = useRef(true);
 
@@ -887,22 +887,18 @@ export function MParallelPlotRoute() {
   );
 
   const handleParallelSelectionChange = useCallback(
-    (event: ParallelFastSelectionChangeEvent, source: string) => {
+    (event: ParallelFastSelectionChangeEvent, source: string, rowCount: number) => {
       if (!readyBuffers) {
         return;
       }
 
       const commitStartedAt = performance.now();
-      // A list of the rows of a large table would take as long as it is.
-      const sourceIndices = isLarge ? NO_ROWS : event.sourceIndices;
-      const selectedSampleIds = sampleParallelSelectedIdsFromSourceIndices(
-        readyBuffers,
-        sourceIndices,
-        6,
-      );
+      const rows = isLarge ? null : getSelectedRowMask(event, rowCount);
+      const firstRows = rows === null ? NO_ROWS : getFirstRows(rows, 8);
+      const selectedSampleIds = sampleParallelSelectedIdsFromSourceIndices(readyBuffers, firstRows, 6);
 
-      selectedSourceIndicesRef.current = sourceIndices;
-      setClientSelectedIndices(sourceIndices);
+      selectedRowsRef.current = rows;
+      setSelectedRows(rows);
       selectedIdsCacheRef.current = null;
 
       setSelectionState((currentSelectionState) => ({
@@ -925,7 +921,7 @@ export function MParallelPlotRoute() {
         selectionFreshness: 'exact',
         source: event.source,
         sourceIndexCreationMs: event.sourceIndexCreationMs,
-        sourceIndexSample: Array.from(sourceIndices.slice(0, 8)),
+        sourceIndexSample: Array.from(firstRows),
       }));
       setDiagnostics((currentDiagnostics) => ({
         ...currentDiagnostics,
@@ -995,7 +991,7 @@ export function MParallelPlotRoute() {
     const exportStartedAt = performance.now();
     const exportText = serializeParallelSelectedRecordsForExport(
       readyBuffers,
-      selectedSourceIndicesRef.current,
+      listRows(selectedRowsRef.current),
     );
     const exportSerializationMs = performance.now() - exportStartedAt;
     const exportBlob = new Blob([exportText], { type: 'text/plain;charset=utf-8' });
@@ -1043,22 +1039,16 @@ export function MParallelPlotRoute() {
         active: isPlotInteractionGateActive(plotInteractionGate),
       }),
       getSelectedIds: () => {
-        const selectedSourceIndices = selectedSourceIndicesRef.current;
+        const rows = selectedRowsRef.current;
         const cachedSelection = selectedIdsCacheRef.current;
 
-        if (cachedSelection?.sourceIndices === selectedSourceIndices) {
+        if (cachedSelection?.rows === rows && cachedSelection !== null) {
           return cachedSelection.ids;
         }
 
         const startedAt = performance.now();
-        const ids = materializeParallelSelectedIds(
-          readyBuffers,
-          selectedSourceIndices,
-        );
-        selectedIdsCacheRef.current = {
-          ids,
-          sourceIndices: selectedSourceIndices,
-        };
+        const ids = materializeParallelSelectedIds(readyBuffers, listRows(rows));
+        selectedIdsCacheRef.current = { ids, rows };
         setDiagnostics((currentDiagnostics) => ({
           ...currentDiagnostics,
           selectedIdMaterializationMs: performance.now() - startedAt,
@@ -1114,7 +1104,7 @@ export function MParallelPlotRoute() {
         const startedAt = performance.now();
         const exportText = serializeParallelSelectedRecordsForExport(
           readyBuffers,
-          selectedSourceIndicesRef.current,
+          listRows(selectedRowsRef.current),
         );
         const ms = performance.now() - startedAt;
         setDiagnostics((currentDiagnostics) => ({
@@ -1265,8 +1255,8 @@ export function MParallelPlotRoute() {
                       getBuffers={() => readyBuffers}
                       getInspection={() => inspectionState}
                       lineOpacityScale={lineOpacityScale}
-                      onSelectionChange={(event, source) => {
-                        handleParallelSelectionChange(event, source);
+                      onSelectionChange={(event, source, rowCount) => {
+                        handleParallelSelectionChange(event, source, rowCount);
                       }}
                       onBrushIntervalsCancel={handleBrushIntervalsCancel}
                       onBrushIntervalsPreview={handleBrushIntervalsPreview}
@@ -1471,12 +1461,12 @@ export function MParallelPlotRoute() {
                 )}
               </div>
             </section>
-            {clientViewBinding && largeFields === undefined && <ClientViewControls chart="parallel" sourceDomains={readyBuffers?.domainsByAxis} transformedDomains={clientDisplayBuffers?.domainsByAxis} view={clientViewBinding.view} selection={{ sourceIndices: clientSelectedIndices }}
+            {clientViewBinding && largeFields === undefined && <ClientViewControls chart="parallel" sourceDomains={readyBuffers?.domainsByAxis} transformedDomains={clientDisplayBuffers?.domainsByAxis} view={clientViewBinding.view} selectedCount={selectionState.selectedCount} selection={selectedRows}
               uploads={clientUploads}
               onApplied={(action) => {
                 if (action === 'reset' || action === 'selection' || action === 'import') {
                   handleClearSelection();
-                  setClientSelectedIndices(new Uint32Array(0));
+                  setSelectedRows(null);
                 }
                 if (action === 'reset' || action === 'transformation' || action === 'import') chartHandleRef.current?.resetAxisViewports();
               }} />}
@@ -1803,6 +1793,7 @@ function MParallelEngineChart({
   onSelectionChange: (
     event: ParallelFastSelectionChangeEvent,
     source: string,
+    rowCount: number,
   ) => void;
   onBrushIntervalsCancel: (brushIntervals: ParallelBrushIntervals) => void;
   onBrushIntervalsPreview: (brushIntervals: ParallelBrushIntervals) => void;
@@ -2111,7 +2102,7 @@ function MParallelEngineChart({
               ? 'double-click-remove'
             : 'brush');
         pendingBrushCommitSourceRef.current = null;
-        callbacksRef.current.onSelectionChange(event, source);
+        callbacksRef.current.onSelectionChange(event, source, streamingPlot?.streaming.getBuffers().recordCount ?? initialOptions.buffers.recordCount);
       });
       const unsubscribeInspection = plot.on('inspectionchange', (event) => {
         callbacksRef.current.onInspectionChange(

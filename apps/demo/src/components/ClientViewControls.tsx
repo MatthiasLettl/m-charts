@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from './ClientPipelinePanel';
-import type { ClientDataPredicate, ClientDataViewInstance, ClientDataViewState, ClientStyleRule, ClientDataExpression } from '@matthiaslettl/m-charts';
-import { findRange, keepRows, MAX_LISTED_ROWS, removeKeptRows, type SelectedRows, useClientViewState } from '../state/demoClientView';
+import {
+  rowMaskToIndices, type ClientDataExpression, type ClientDataPredicate, type ClientDataViewInstance, type ClientDataViewState, type ClientStyleRule, type RowMask,
+} from '@matthiaslettl/m-charts';
+import { findRange, keepRows, MAX_LISTED_ROWS, removeKeptRows, useClientViewState } from '../state/demoClientView';
 import { findRule, getNumberedRuleId, getRuleId } from '../state/ruleIds.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getWorkbenchTexts } from '../intl/texts/workbench.ts';
@@ -44,14 +46,14 @@ const RIDE_FIELDS = {
   texts: { category: 'Keep airport rides', colors: 'One color per zone', flag: 'Keep rides with a tip' },
 } as const;
 
-export function ClientViewControls({ view, selection, selectedCount, resolveSelection, onApplied, onKeepRows, chart, uploads, sourceDomains, textFieldKeys = [], transformedDomains }: {
+export function ClientViewControls({ view, selection, selectedCount, onApplied, onKeepRows, chart, uploads, sourceDomains, textFieldKeys = [], transformedDomains }: {
   view: ClientDataViewInstance;
-  selection: SelectedRows;
-  selectedCount?: number;
-  resolveSelection?: () => SelectedRows;
+  /** The selected rows, or a function for a chart that only looks them up when an action needs them. */
+  selection: RowMask | null | (() => RowMask | null);
+  selectedCount: number;
   onApplied?: (action: ClientPipelineAction) => void;
   /** For a page that hides the rows itself when a rule cannot list them all. */
-  onKeepRows?: (selection: SelectedRows, isInside: boolean) => void;
+  onKeepRows?: (selected: RowMask, isInside: boolean) => void;
   chart: 'histogram' | 'line' | 'map' | 'parallel' | 'table';
   sourceDomains?: Readonly<Record<string, { min: number; max: number }>>;
   /** Fields with texts. The panel reads values of the others to find out. */
@@ -125,25 +127,23 @@ export function ClientViewControls({ view, selection, selectedCount, resolveSele
   const nextId = (prefix: string) => getNumberedRuleId(view, prefix, state.revision + 1);
   const valid = (...values: string[]) => values.every((v) => v.trim() !== '' && Number.isFinite(Number(v)));
   const reset = () => view.replaceState({ ...view.exportState(), filters: [], transformations: [], styles: [], sourceStyleMode: 'preserve' });
-  const selectionCount = selectedCount ?? selection.sourceIndices.length;
   const keepSelection = useCallback((inside: boolean) => {
-    if (pending || selectionCount === 0) return;
-    // Histogram membership is deferred until an action needs exact source rows.
-    const selected = resolveSelection?.() ?? selection;
-    if (selectionCount > MAX_LISTED_ROWS) {
+    if (pending || selectedCount === 0) return;
+    const selected = typeof selection === 'function' ? selection() : selection;
+    if (selected !== null && selectedCount > MAX_LISTED_ROWS) {
       if (onKeepRows === undefined) keepRows(view, selected, inside);
       else onKeepRows(selected, inside);
       onApplied?.('selection');
       return;
     }
     void apply(() => {
-      const values = Array.from(selected.sourceIndices, (row) => row + rowField.first);
+      const values = selected === null ? [] : Array.from(rowMaskToIndices(selected), (row) => row + rowField.first);
       if (values.length === 0) throw new Error(t('The selection has no available source rows. Select rows again.'));
       view.addFilter({ id: getNumberedRuleId(view, 'selection', view.getState().revision + 1), predicate: {
         op: inside ? 'in' : 'notIn', field: rowField.field, values,
       } });
     }, 'selection');
-  }, [apply, onApplied, onKeepRows, pending, resolveSelection, rowField, selection, selectionCount, t, view]);
+  }, [apply, onApplied, onKeepRows, pending, rowField, selection, selectedCount, t, view]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.altKey || event.repeat || (event.target instanceof HTMLElement && event.target.closest('input, select, textarea, [contenteditable="true"]'))) return;
@@ -184,8 +184,8 @@ export function ClientViewControls({ view, selection, selectedCount, resolveSele
         <button type="button" data-testid="client-filter-boolean" onClick={() => apply(() => upsertFilter({ id: chart === 'table' ? 'tip' : 'reference', predicate: flag }))}>{t(texts.flag)}</button>
       </div>
       <div className="button-row scatter-client-view-actions">
-        <button type="button" data-testid="client-filter-selection-inside" disabled={selectionCount === 0} onClick={() => keepSelection(true)} title="Alt+I">{t('Keep inside · remove outside')}</button>
-        <button type="button" data-testid="client-filter-selection-outside" disabled={selectionCount === 0} onClick={() => keepSelection(false)} title="Alt+O">{t('Keep outside · remove inside')}</button>
+        <button type="button" data-testid="client-filter-selection-inside" disabled={selectedCount === 0} onClick={() => keepSelection(true)} title="Alt+I">{t('Keep inside · remove outside')}</button>
+        <button type="button" data-testid="client-filter-selection-outside" disabled={selectedCount === 0} onClick={() => keepSelection(false)} title="Alt+O">{t('Keep outside · remove inside')}</button>
       </div>
       {textFields.length > 0 && <div>
         <label>{t('Text field')}<select value={selectedTextField} onChange={(e) => setTextField(e.target.value)}>{textFields.map((key) => <option key={key}>{key}</option>)}</select></label>

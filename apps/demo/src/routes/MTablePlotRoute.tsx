@@ -18,9 +18,9 @@ import { getTableTexts } from '../intl/texts/table.ts';
 import { translateAll } from '../intl/translateAll.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
-import { narrowRows, type SelectedRows } from '../state/demoClientView.ts';
 import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, useLargeSizes } from '../state/demoRows.ts';
 import { getRuleId } from '../state/ruleIds.ts';
+import { listRows, narrowRows } from '../state/selectedRows.ts';
 import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
@@ -42,7 +42,6 @@ import {
   type RowColorChoice,
 } from './table/tableUrl.ts';
 
-const NO_ROWS = { sourceIndices: new Uint32Array() };
 const ROW_HEIGHT = 28;
 /** Bars that mark the selected rows count all rows again. With more of them, a click would have to wait for that. */
 const MAX_MARKED_ROWS = 1_000_000;
@@ -130,7 +129,7 @@ export function MTablePlotRoute() {
   const [filters, setFilters] = useState<RideFilters>(NO_FILTERS);
   /** What the button "Only selected rows" keeps. */
   const [keptRows, setKeptRows] = useState<RowMask | null>(null);
-  const [selected, setSelected] = useState<SelectedRows>(NO_ROWS);
+  const [selected, setSelected] = useState<RowMask | null>(null);
   const [selectedCount, setSelectedCount] = useState(0);
   const [visibleCount, setVisibleCount] = useState(0);
   const [rowHeight, setRowHeight] = useState(ROW_HEIGHT);
@@ -179,12 +178,13 @@ export function MTablePlotRoute() {
     let plot: TablePlotInstance | null = null;
     let urlTimer = 0;
     const params = new URLSearchParams(window.location.search);
+    const getRides = () => rides ?? (plot as Awaited<ReturnType<typeof createTableStreamingPlot>>).streaming.getColumns().values as unknown as RideRows;
     const showInfo = (target: RideInfoTarget | null) => {
       if (target === null) {
         setInfo(null);
         return;
       }
-      const values = rides ?? (plot as Awaited<ReturnType<typeof createTableStreamingPlot>>).streaming.getColumns().values as unknown as RideRows;
+      const values = getRides();
       // The numbers of the table, with the transformations of the panel.
       const fields = view?.evaluate().fields;
       const read = (key: keyof RideNumbers) => Number((fields?.[key]?.values ?? values[key]!)[target.row]);
@@ -194,7 +194,7 @@ export function MTablePlotRoute() {
     const columnIds = spec.columns.map(({ id, key }) => id ?? key!);
     const options = {
       checkboxes: latest.current.checkboxes, columnLayout: readColumns(params, columnIds), label: t('Table of taxi rides'), locale: t.locale,
-      selectAllLabel: t('Select all rows'), selectedSourceIndices: latest.current.selected.sourceIndices,
+      selectAllLabel: t('Select all rows'), selectedSourceIndices: listRows(latest.current.selected),
       signal, sort: readSort(params, columnIds),
     };
     const create = (): Promise<TablePlotInstance> => {
@@ -225,7 +225,7 @@ export function MTablePlotRoute() {
       created.on('viewportundorequest', () => zoomRef.current?.undo());
       created.on('selectionchange', (event) => {
         setSelectedCount(event.selectedCount);
-        if (!isLarge) setSelected(event);
+        if (!isLarge) setSelected(getSelectedRowMask(event, getRides().pickup.length));
         setCopied(null);
       });
       created.on('sortchange', ({ sort }) => {
@@ -375,8 +375,8 @@ export function MTablePlotRoute() {
     if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
     if (action === 'import') setImportCount((count) => count + 1);
   }, [clearSelection]);
-  const keepSelected = useCallback((selection: SelectedRows, isInside: boolean) => {
-    if (rides !== null) setKeptRows((before) => narrowRows(before, selection, rides.pickup.length, isInside));
+  const keepSelected = useCallback((rows: RowMask, isInside: boolean) => {
+    if (rides !== null) setKeptRows((before) => narrowRows(before, rows, rides.pickup.length, isInside));
   }, [rides]);
   const homeColumns = createRideSpec(t, () => undefined, () => '', rides).columns;
   const rowCount = isLive ? loaded : rides?.pickup.length ?? 0;
@@ -403,7 +403,7 @@ export function MTablePlotRoute() {
                     <RideHistogram
                       column={column} group={group} key={column.key}
                       onReady={(plot) => setDrawnBy({ gpu: plot.getDiagnostics(), renderer: plot.renderer })}
-                      onSelect={selectRange} selected={(rowCount <= MAX_MARKED_ROWS ? selected : NO_ROWS).sourceIndices}
+                      onSelect={selectRange} selected={rowCount <= MAX_MARKED_ROWS ? selected : null}
                     />
                   )))}
                 </div>
@@ -417,7 +417,7 @@ export function MTablePlotRoute() {
                   <Button
                     className="h-7 px-2.5" disabled={selectedCount === 0}
                     onClick={() => {
-                      setKeptRows(getSelectedRowMask(selected, rowCount));
+                      setKeptRows(selected);
                       clearSelection();
                     }}
                     size="sm" variant="outline"

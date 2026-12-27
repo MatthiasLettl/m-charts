@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
-import { getSelectedRowMask, type ClientDataField, type ClientDataViewInstance, type RowMask } from '@matthiaslettl/m-charts';
+import type { ClientDataField, ClientDataViewInstance, RowMask } from '@matthiaslettl/m-charts';
 
 import { loadRows } from '../data/loadRows.ts';
 import { rowFieldMaker } from '../data/rowFields.ts';
+import { narrowRows } from './selectedRows.ts';
 
 export type DemoClientFields = Readonly<Record<'group' | 'isReferenceMember' | 'sourceRow', ClientDataField>>;
 
@@ -35,26 +36,14 @@ export function findRange(values: ArrayLike<unknown> | undefined, mask?: Uint32A
 /** A rule lists its rows one by one. Millions of them would stop the page for seconds, so a mask hides the others. */
 export const MAX_LISTED_ROWS = 100_000;
 
-export type SelectedRows = Parameters<typeof getSelectedRowMask>[0];
-
-/** The rows of `before` that are in a selection, or outside of it. */
-export function narrowRows(before: RowMask | null, selection: SelectedRows, rowCount: number, isInside: boolean): RowMask {
-  const mask = getSelectedRowMask(selection, rowCount);
-  for (let index = 0; index < mask.length; index += 1) {
-    mask[index] = (isInside ? mask[index]! : ~mask[index]!) & (before === null ? -1 : before[index]!);
-  }
-  if (rowCount % 32 !== 0) mask[mask.length - 1]! &= (1 << rowCount % 32) - 1;
-  return mask;
-}
-
 const keptRows = new WeakMap<ClientDataViewInstance, RowMask>();
 
 export function hasKeptRows(view: ClientDataViewInstance): boolean {
   return keptRows.has(view);
 }
 
-export function keepRows(view: ClientDataViewInstance, selection: SelectedRows, isInside: boolean): void {
-  const mask = narrowRows(keptRows.get(view) ?? null, selection, view.dataset.rowCount, isInside);
+export function keepRows(view: ClientDataViewInstance, selected: RowMask, isInside: boolean): void {
+  const mask = narrowRows(keptRows.get(view) ?? null, selected, view.dataset.rowCount, isInside);
   keptRows.set(view, mask);
   view.setRowMask(mask);
 }

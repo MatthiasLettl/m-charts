@@ -79,6 +79,7 @@ import {
   adaptMixedTablesForFastScatter,
   createDefaultScatterBindings,
   createFastScatterClientDataView,
+  getSelectedRowMask,
   createScatterPlot,
   createScatterStreamingPlot,
   evaluateFastScatterClientView,
@@ -283,7 +284,9 @@ const PLOT_LABELS = {
   c: 'Metric C',
 } as const;
 
-const EMPTY_SELECTED_SOURCE_INDICES = new Uint32Array(0);
+/** An event lists its rows when somebody reads them. */
+type SelectedRows = Pick<FastScatterSelectionEvent, 'sourceIndices'>;
+const NOTHING_SELECTED: SelectedRows = { sourceIndices: new Uint32Array(0) };
 const SELECTION_SAMPLE_SIZE = 5;
 const INITIAL_PLOT_INTERACTION_GATE_STATE: PlotInteractionGateState = {
   hasFocusWithin: false,
@@ -575,9 +578,7 @@ export function MScatterPlotRoute() {
   // Lives here, not in the chart shell, which unmounts during a capacity check.
   const pointMarkerSourceIndicesRef = useRef<readonly number[]>([]);
   const webgpuDatasetMode = webgpuStreamKind === null ? tableMode : 'stream';
-  const [selectedSourceIndices, setSelectedSourceIndices] = useState<Uint32Array>(() =>
-    createInitialSelectedSourceIndices(searchParams),
-  );
+  const [selectedRows, setSelectedRows] = useState<SelectedRows>(() => ({ sourceIndices: createInitialSelectedSourceIndices(searchParams) }));
   const [latestSelectionEvent, setLatestSelectionEvent] =
     useState<FastScatterSelectionEvent | null>(null);
   useEffect(() => {
@@ -586,7 +587,7 @@ export function MScatterPlotRoute() {
     /** Large rows and the ones before or after them do not fit into the memory together. */
     const makeRoom = () => {
       setDatasetState({ status: 'loading' });
-      setSelectedSourceIndices(EMPTY_SELECTED_SOURCE_INDICES);
+      setSelectedRows(NOTHING_SELECTED);
       setLatestSelectionEvent(null);
     };
     const startedAt = performance.now();
@@ -1030,19 +1031,19 @@ export function MScatterPlotRoute() {
       return null;
     }
     // A list of the rows could take 4 GB. The event only makes it for those who ask.
-    if (look !== undefined) {
+    if (look !== undefined || latestSelectionEvent !== null) {
       return { sampleIds: latestSelectionEvent?.sampleIds?.slice(0, SELECTION_SAMPLE_SIZE) ?? [], selectedCount: latestSelectionEvent?.selectedCount ?? 0 };
     }
 
     return createFastScatterSelectionState(
       streamedDisplayColumns ?? plottedDataset.columns,
-      selectedSourceIndices,
+      selectedRows.sourceIndices,
       { sampleSize: SELECTION_SAMPLE_SIZE },
     );
-  }, [latestSelectionEvent, look, plottedDataset, selectedSourceIndices, streamedDisplayColumns]);
+  }, [latestSelectionEvent, look, plottedDataset, selectedRows, streamedDisplayColumns]);
   const selectionCallbackPreview = useMemo(
-    () => serializeFastScatterSelectionCallbackPreview(latestSelectionEvent, look === undefined),
-    [latestSelectionEvent, look],
+    () => serializeFastScatterSelectionCallbackPreview(latestSelectionEvent),
+    [latestSelectionEvent],
   );
 
   const writeSearchState = useCallback(
@@ -1402,7 +1403,7 @@ export function MScatterPlotRoute() {
 
   const handleFastSelectionChange = useCallback(
     (selection: FastScatterSelectionEvent) => {
-      if (!isLarge) setSelectedSourceIndices(selection.sourceIndices);
+      if (!isLarge) setSelectedRows(selection);
       setLatestSelectionEvent(selection);
       setSelectionMenu(selection.selectedCount > 0 && selectionAnchor.current !== null
         ? { ...selectionAnchor.current, selection } : null);
@@ -1445,7 +1446,7 @@ export function MScatterPlotRoute() {
 
   const clearSelectedSourceIndices = useCallback(() => {
     const selection = fastScatterPlotRef.current?.commands.clearSelection();
-    if (!isLarge) setSelectedSourceIndices(selection?.sourceIndices ?? EMPTY_SELECTED_SOURCE_INDICES);
+    if (!isLarge) setSelectedRows(selection ?? NOTHING_SELECTED);
     setLatestSelectionEvent(selection ?? null);
     setRendererMetrics((previous) => ({
       ...previous,
@@ -1696,7 +1697,7 @@ export function MScatterPlotRoute() {
     const ids = new Set(clientView.getFilters().map((filter) => filter.id));
     let id = 'demo-selection';
     for (let suffix = 2; ids.has(id); suffix += 1) id = `demo-selection-${suffix}`;
-    if (latestSelectionEvent.selectedCount > MAX_LISTED_ROWS) keepRows(clientView, latestSelectionEvent, mode === 'inside');
+    if (latestSelectionEvent.selectedCount > MAX_LISTED_ROWS) keepRows(clientView, getSelectedRowMask(latestSelectionEvent, clientView.dataset.rowCount), mode === 'inside');
     else if (!await applyClientMutation(() => clientView.addFilter({
       id,
       predicate: { field: 'sourceRow', op: mode === 'inside' ? 'in' : 'notIn',
@@ -1731,14 +1732,15 @@ export function MScatterPlotRoute() {
 
   const materializeSelectedRecordsForUserExport = useCallback(
     (mode: 'copy' | 'download') => {
-      if (datasetState.status !== 'loaded' || selectedSourceIndices.length === 0) {
+      const { sourceIndices } = selectedRows;
+      if (datasetState.status !== 'loaded' || sourceIndices.length === 0) {
         return null;
       }
 
       const startedAt = performance.now();
       const text = serializeFastScatterSelectedRecordsForExport(
         streamedColumnsRef.current ?? datasetState.adaptedDataset.columns,
-        selectedSourceIndices,
+        sourceIndices,
       );
       const durationMs = performance.now() - startedAt;
 
@@ -1747,7 +1749,7 @@ export function MScatterPlotRoute() {
         selectedRecordExport: {
           byteLength: new Blob([text]).size,
           durationMs,
-          recordCount: selectedSourceIndices.length,
+          recordCount: sourceIndices.length,
           mode,
           status: mode === 'copy' ? 'copied' : 'downloaded',
         },
@@ -1755,7 +1757,7 @@ export function MScatterPlotRoute() {
 
       return text;
     },
-    [datasetState, selectedSourceIndices],
+    [datasetState, selectedRows],
   );
 
   const handleCopySelectedIds = useCallback(async () => {
@@ -2317,7 +2319,7 @@ export function MScatterPlotRoute() {
                 getChartData={() => ({
                   datasetState,
                   plottedDataset,
-                  selectedSourceIndices: selectedState === null || look !== undefined ? undefined : selectedSourceIndices,
+                  selectedRows: selectedState === null || look !== undefined ? undefined : selectedRows,
                   clientViewColumns: clientViewColumns ?? undefined,
                   webgpuStreamingDisplayColumns: streamedDisplayColumns,
                 })}
@@ -5300,7 +5302,7 @@ function PlaceholderChartShell({
   getChartData: () => {
     datasetState: Exclude<DatasetLoadState, { status: 'error' }>;
     plottedDataset: LoadedFastScatterDataset | null;
-    selectedSourceIndices: Uint32Array | undefined;
+    selectedRows: SelectedRows | undefined;
     clientViewColumns?: FastScatterPointColumns;
     webgpuStreamingDisplayColumns?: FastScatterDisplayColumns | null;
   };
@@ -5363,12 +5365,12 @@ function PlaceholderChartShell({
   const t = useTexts(getScatterTexts);
   // React's development profiler can enumerate every element of changed typed
   // array props. Read the current inputs without remounting a single-use stream.
-  const { datasetState, plottedDataset, selectedSourceIndices, clientViewColumns, webgpuStreamingDisplayColumns } =
+  const { datasetState, plottedDataset, selectedRows, clientViewColumns, webgpuStreamingDisplayColumns } =
     getChartData();
   useEffect(() => {
     if (
       datasetState.status !== 'loaded' ||
-      selectedSourceIndices === undefined ||
+      selectedRows === undefined ||
       !isDemoTestControlEnabled(
         new URLSearchParams(window.location.search),
         '__e2eScatterFastSelectionHook',
@@ -5380,22 +5382,22 @@ function PlaceholderChartShell({
     const columns = webgpuStreamingDisplayColumns ?? datasetState.adaptedDataset.columns;
     window.__scatterFastSelectionTestHook = {
       exportSelectedIds: () =>
-        materializeFastScatterSelectedIds(columns, selectedSourceIndices),
+        materializeFastScatterSelectedIds(columns, selectedRows.sourceIndices),
       exportSelectedRecordsText: () =>
-        serializeFastScatterSelectedRecordsForExport(columns, selectedSourceIndices),
-      getSelectedCount: () => selectedSourceIndices.length,
-      getSelectedSourceIndices: () => Array.from(selectedSourceIndices),
+        serializeFastScatterSelectedRecordsForExport(columns, selectedRows.sourceIndices),
+      getSelectedCount: () => selectedRows.sourceIndices.length,
+      getSelectedSourceIndices: () => Array.from(selectedRows.sourceIndices),
       getSelectedSampleIds: (sampleSize = SELECTION_SAMPLE_SIZE) =>
         materializeFastScatterSelectedIds(
           columns,
-          selectedSourceIndices.slice(0, Math.max(0, Math.floor(sampleSize))),
+          selectedRows.sourceIndices.slice(0, Math.max(0, Math.floor(sampleSize))),
         ),
     };
 
     return () => {
       delete window.__scatterFastSelectionTestHook;
     };
-  }, [datasetState, selectedSourceIndices, webgpuStreamingDisplayColumns]);
+  }, [datasetState, selectedRows, webgpuStreamingDisplayColumns]);
 
   useEffect(() => {
     if (
@@ -5521,7 +5523,7 @@ function PlaceholderChartShell({
       preserveDrawingBuffer: isDemoTestControlEnabled(query, '__e2ePreserveDrawingBuffer'),
       renderingMode,
       referenceLines,
-      selectedSourceIndices,
+      get selectedSourceIndices() { return selectedRows?.sourceIndices; },
       spec: plottedDataset.spec,
       theme,
       viewport: fastViewport,
@@ -5541,7 +5543,7 @@ function PlaceholderChartShell({
     pointSizeScale,
     renderingMode,
     referenceLines,
-    selectedSourceIndices,
+    selectedRows,
     theme,
     urlState?.axis,
     visualizationMode,
@@ -5970,7 +5972,6 @@ function PlaceholderChartShell({
       opacityScale,
       pointSizeScale,
       renderingMode,
-      selectedSourceIndices,
       theme,
       viewport: fastViewport,
       visualizationMode,
@@ -6007,7 +6008,6 @@ function PlaceholderChartShell({
     plotRef,
     pointSizeScale,
     renderingMode,
-    selectedSourceIndices,
     theme,
     urlState?.axis,
     visualizationMode,
@@ -7414,7 +7414,6 @@ function formatSelectionPath(
 
 function serializeFastScatterSelectionCallbackPreview(
   selection: FastScatterSelectionEvent | null,
-  listsRows: boolean,
 ): string {
   if (selection === null) {
     return JSON.stringify(
@@ -7455,11 +7454,8 @@ function serializeFastScatterSelectionCallbackPreview(
       })),
       kind: selection.kind,
       selectedCount: selection.selectedCount,
-      ...(listsRows ? { sourceIndices: {
-        count: selection.sourceIndices.length,
-        sample: Array.from(selection.sourceIndices.slice(0, 8)),
-        type: 'Uint32Array',
-      } } : {}),
+      sampleIds: selection.sampleIds,
+      sourceIndices: { count: selection.selectedCount, type: 'Uint32Array' },
       tool: selection.tool,
     },
     null,
@@ -7480,13 +7476,13 @@ function toPreviewNumber(value: number): number {
 
 function createInitialSelectedSourceIndices(searchParams: URLSearchParams): Uint32Array {
   if (!isDemoTestControlEnabled(searchParams, '__e2eScatterFastSelectedSourceIndices')) {
-    return EMPTY_SELECTED_SOURCE_INDICES;
+    return NOTHING_SELECTED.sourceIndices;
   }
 
   const rawSelection = searchParams.get('__e2eScatterFastSelectedSourceIndices');
 
   if (rawSelection === null || rawSelection.trim() === '') {
-    return EMPTY_SELECTED_SOURCE_INDICES;
+    return NOTHING_SELECTED.sourceIndices;
   }
 
   const parts = rawSelection.split(',');

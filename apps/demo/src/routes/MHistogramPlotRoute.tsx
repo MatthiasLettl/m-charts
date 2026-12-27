@@ -12,6 +12,7 @@ import {
   formatHistogramAxisTitle,
   formatHistogramAxisValue,
   formatHistogramBinRange,
+  getSelectedRowMask,
   type AggregationBackend,
   type ClientDataField,
   type HistogramAggregationDiagnostics,
@@ -2215,13 +2216,14 @@ export function MHistogramPlotRoute() {
                 : 'copied' in exportStatus ? t('Copied {$count :number} selected IDs.', { count: exportStatus.copied })
                   : t('Downloaded {$count :number} selected records.', { count: exportStatus.downloaded })}</p>
             </section>
-            {clientViewBinding && !isLarge && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selection={selection ?? { sourceIndices: new Uint32Array() }}
-              selectedCount={selection?.selectedSourceCount ?? 0}
-              resolveSelection={() => {
+            {clientViewBinding && !isLarge && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selectedCount={selection?.selectedSourceCount ?? 0}
+              selection={() => {
                 const plot = plotRef.current;
                 // A replacement plot (e.g. after a renderer switch) holds the rows without a gesture to materialize.
-                return plot?.commands.materializeSelectionSourceIndices() ??
-                  { sourceIndices: plot?.commands.getStateSnapshot().selectedSourceIndices ?? new Uint32Array() };
+                return plot && getSelectedRowMask(
+                  plot.commands.materializeSelectionSourceIndices() ?? { sourceIndices: plot.commands.getStateSnapshot().selectedSourceIndices },
+                  clientViewBinding.view.dataset.rowCount,
+                );
               }}
               onApplied={(action) => {
               if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
@@ -3184,8 +3186,7 @@ function serializeHistogramSelectionCallbackPreview(
       selectedSourceCount: selection.selectedSourceCount,
       sourceIndices: {
         available: selection.sourceIndicesAvailable,
-        count: selection.sourceIndices.length,
-        sample: Array.from(selection.sourceIndices.slice(0, 8)),
+        count: selection.sourceIndicesStatus === 'pending' ? 0 : selection.selectedSourceCount,
         status: selection.sourceIndicesStatus ?? 'available',
         type: 'Uint32Array',
       },
