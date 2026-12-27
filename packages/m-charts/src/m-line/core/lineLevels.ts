@@ -13,8 +13,11 @@ const BLOCK_GROUPS = KERNEL_ROWS / PEAK_ROWS;
 const LEVELS = [0, 256, 320, 336, 340] as const;
 /** Rows whose peaks are found in a few milliseconds. */
 const STEP_BLOCKS = 64;
-/** Rows whose bits all cores read in a few milliseconds. */
-const SHARED_BLOCKS = 256;
+/** Rows whose bits all cores read at once. Fast computers soon get more of them, and slow ones fewer. */
+const MAX_SHARED_BLOCKS = 512;
+const MIN_SHARED_BLOCKS = 16;
+const SHARED_MS = 2;
+let sharedBlocks = 32;
 /** Marks a group without a value. */
 const NO_PEAK = 0xffff;
 /** Marks a place without a value. */
@@ -120,7 +123,7 @@ export class LineLevels {
   /** The same for the block before `end`, for whoever goes on to the ones before it, down to `first`. */
   private needBitsBefore(end: number, first: number): void {
     if (this.outdated === null || this.outdated[end - 1] !== 1) return;
-    this.readBits(this.readActive?.isShared ? Math.max(first, end - SHARED_BLOCKS) : end - 1, end);
+    this.readBits(this.readActive?.isShared ? Math.max(first, end - sharedBlocks) : end - 1, end);
   }
 
   /** Few positions have got a value or lost it. */
@@ -146,12 +149,21 @@ export class LineLevels {
     const { outdated, readActive } = this;
     if (outdated === null) return;
     const last = Math.ceil(this.count / KERNEL_ROWS);
-    for (let block = first; block < end; block += 1) {
-      if (outdated[block] !== 1) continue;
+    for (let block = first; block < end;) {
+      if (outdated[block] !== 1) {
+        block += 1;
+        continue;
+      }
       const from = block;
-      const limit = readActive?.isShared ? Math.min(last, block + SHARED_BLOCKS) : end;
+      const isShared = readActive?.isShared === true;
+      const startedAt = isShared ? performance.now() : 0;
+      const limit = isShared ? Math.min(last, block + sharedBlocks) : end;
       while (block < limit && outdated[block] === 1) block += 1;
       this.setBits(from, block, readActive === null ? null : readActive(from * KERNEL_ROWS, Math.min(this.count, block * KERNEL_ROWS)));
+      if (!isShared || block - from < sharedBlocks) continue;
+      const ms = performance.now() - startedAt;
+      if (ms > 2 * SHARED_MS) sharedBlocks = Math.max(MIN_SHARED_BLOCKS, sharedBlocks / 2);
+      else if (ms < SHARED_MS / 2) sharedBlocks = Math.min(MAX_SHARED_BLOCKS, sharedBlocks * 2);
     }
   }
 
@@ -284,7 +296,8 @@ export class LineLevels {
         first += 1;
         continue;
       }
-      const next = Math.min(last, first + STEP_BLOCKS);
+      const isShared = outdated?.[first] === 1 && this.readActive?.isShared === true;
+      const next = Math.min(last, first + (isShared ? Math.min(STEP_BLOCKS, sharedBlocks) : STEP_BLOCKS));
       this.readBits(first, next);
       for (let block = first; block < next; block += 1) {
         const from = block;

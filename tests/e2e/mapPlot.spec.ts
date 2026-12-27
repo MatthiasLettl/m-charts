@@ -230,6 +230,13 @@ for (const renderer of RENDERERS) {
     expect(shown.max).toBeCloseTo(2.9, 5);
     await call(page, 'close');
   });
+
+  test(`${renderer} selects the ways of a track that a filter shows meanwhile`, async ({ page }) => {
+    const { after, before, during } = await call(page, 'selectWhileFiltering', renderer);
+    expect(before).toBe(0);
+    expect(after).toBeGreaterThan(900_000);
+    expect(during).toBe(after);
+  });
 }
 
 test('the gestures of other charts and of usual maps', async ({ page }) => {

@@ -1,17 +1,15 @@
 import { countBits, countRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { extendColumn, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
-import { countKinds, gatherMarks, KERNEL_ROWS, summarizeRows, SUMMARY_ROWS, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import { countKinds, gatherMarks, summarizeRows, SUMMARY_ROWS, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import type { TableColumnSource } from './columns.js';
 import { createListedOrder, hasRow, type TableRowOrder } from './rows.js';
 import { findFirst, type SearchedOrder } from './search.js';
-import { ROWS_PER_STEP, type RowWork } from './work.js';
+import { KernelSteps, ROWS_PER_STEP, type RowWork } from './work.js';
 
 export const BLOCK_ROWS = SUMMARY_ROWS;
 /** Blocks that share a coarse block. */
 const COARSE_BLOCKS = 32;
 const COARSE_BLOCKS_PER_STEP = ROWS_PER_STEP / BLOCK_ROWS / COARSE_BLOCKS;
-/** Rows of one step of a kernel, enough for all cores. */
-export const KERNEL_STEP = KERNEL_ROWS * 64;
 /** More different values share the last color. */
 export const MAX_CATEGORIES = 8;
 
@@ -60,9 +58,10 @@ export function* createNumberLevels(
   const [knownFine, knownCoarse] = first === 0 ? [] : known!.levels!.levels as readonly NumberLevel[];
   const fine = createNumberLevel(Math.ceil(rowCount / BLOCK_ROWS), BLOCK_ROWS, knownFine, first * COARSE_BLOCKS);
   const coarse = createNumberLevel(Math.ceil(fine.count.length / COARSE_BLOCKS), BLOCK_ROWS * COARSE_BLOCKS, knownCoarse, first);
-  for (let start = first * COARSE_BLOCKS * BLOCK_ROWS; summary !== null && start < rowCount; start += KERNEL_STEP) {
-    const end = Math.min(rowCount, start + KERNEL_STEP);
-    const numbers = order.isPlain ? summarizeRows(summary, start, end) : summarizeRows(summary, 0, end - start, order.read(start, end));
+  const steps = new KernelSteps();
+  for (let start = first * COARSE_BLOCKS * BLOCK_ROWS, end = start; summary !== null && start < rowCount; start = end) {
+    end = Math.min(rowCount, start + steps.rows);
+    const numbers = steps.run(() => (order.isPlain ? summarizeRows(summary, start, end) : summarizeRows(summary, 0, end - start, order.read(start, end))));
     if (numbers === null) break;
     for (let block = start / BLOCK_ROWS; block < Math.ceil(end / BLOCK_ROWS); block += 1) {
       const at = (block - start / BLOCK_ROWS) * 4;
@@ -154,12 +153,14 @@ export function* createCategoryLevels(
   const extend = <T extends Uint8Array | Uint16Array>(values: T, length: number, kept: number) => extendColumn(values, length * size, kept * size).fill(0, kept * size) as T;
   const fine = knownFine === undefined ? new Uint8Array(blockCount * size) : extend(knownFine.counts as Uint8Array, blockCount, first * COARSE_BLOCKS);
   let from = first * COARSE_BLOCKS * BLOCK_ROWS;
-  for (; codes !== null && from < rowCount; from += KERNEL_STEP) {
-    const end = Math.min(rowCount, from + KERNEL_STEP);
+  const steps = new KernelSteps();
+  while (codes !== null && from < rowCount) {
+    const [start, end] = [from, Math.min(rowCount, from + steps.rows)];
     const counting = { ...codes, kindCount: size };
-    const counts = order.isPlain ? countKinds(counting, from, end) : countKinds(counting, 0, end - from, order.read(from, end));
+    const counts = steps.run(() => (order.isPlain ? countKinds(counting, start, end) : countKinds(counting, 0, end - start, order.read(start, end))));
     if (counts === null) break;
-    fine.set(counts.subarray(0, Math.ceil((end - from) / BLOCK_ROWS) * size), from / BLOCK_ROWS * size);
+    fine.set(counts.subarray(0, Math.ceil((end - start) / BLOCK_ROWS) * size), start / BLOCK_ROWS * size);
+    from = end;
     yield;
   }
   for (let start = from; start < rowCount; start += ROWS_PER_STEP) {
@@ -196,12 +197,14 @@ export function* countSelectedRows(order: TableRowOrder, mask: RowMask): RowWork
     countBlockBits(counts, mask);
     return counts;
   }
+  const steps = new KernelSteps();
   let from = 0;
-  for (; from < rowCount; from += KERNEL_STEP) {
-    const end = Math.min(rowCount, from + KERNEL_STEP);
-    const marks = gatherMarks(mask, order.read(from, end));
+  while (from < rowCount) {
+    const [start, end] = [from, Math.min(rowCount, from + steps.rows)];
+    const marks = steps.run(() => gatherMarks(mask, order.read(start, end)));
     if (marks === null) break;
-    countBlockBits(counts.subarray(from / BLOCK_ROWS, Math.ceil(end / BLOCK_ROWS)), marks);
+    countBlockBits(counts.subarray(start / BLOCK_ROWS, Math.ceil(end / BLOCK_ROWS)), marks);
+    from = end;
     yield;
   }
   for (let start = from; start < rowCount; start += ROWS_PER_STEP) {

@@ -553,10 +553,12 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       if (rows === null || !isCurrent()) return null;
       const current = optionsState.columns;
       // Only the columns of a client view keep their values. Applications can
-      // refill the same arrays and pass them in a new object.
+      // refill the same arrays and pass them in a new object. Lines only
+      // connect the rows that a filter shows.
       if (optionsState.spec !== spec || (current !== columns && !(
         boundColumns.has(columns as XyColumns) && boundColumns.has(current as XyColumns) &&
-        current.x === columns.x && Object.keys(columns.y).every((key) => current.y[key] === columns.y[key])
+        current.x === columns.x && Object.keys(columns.y).every((key) => current.y[key] === columns.y[key]) &&
+        (current.activeMask === columns.activeMask || spec.layers.every(({ type }) => type !== 'line'))
       ))) continue;
       const visibleRows = await runInSlices(findVisibleRows(rows, current as XyColumns), isCurrent);
       if (visibleRows === null) return null;

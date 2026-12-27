@@ -38,6 +38,8 @@ const HORIZON_ROWS = 1024;
 /** The same to put the rows together that stay. */
 const MERGED_ROWS = 8192;
 const MAX_CULLED_ROWS = 12_000_000;
+/** Rows of a part of a view that nobody keeps, a multiple of 32. */
+const PART_ROWS = 16_384;
 /** A level with more rows has a sample, since a frame has no time to look at all of them. */
 const MIN_SAMPLED_ROWS = 300_000;
 const SAMPLE_WAYS = 150_000;
@@ -64,6 +66,8 @@ export interface PathCover {
   readonly sizes: Uint32Array;
 }
 
+type ViewArea = Pick<PathView, 'area' | 'camera'>;
+
 /** The rows that a path needs at one scale. */
 export interface PathLevel {
   /** Bounds of every `BLOCK_ROWS` rows with the way to the next one. */
@@ -71,6 +75,8 @@ export interface PathLevel {
   readonly count: number;
   /** What is in front of the ways, when the hidden ones are missing. */
   readonly cover: PathCover | null;
+  /** When the level is only a sample, since there is no room for all rows of its view: the ones around an area in parts, from the first path to the last one. */
+  readonly readAll?: (view: ViewArea) => Iterable<PathLevel>;
   /** Rows, with `STROKE_START` where a stroke starts. */
   readonly rows: Uint32Array;
   readonly shift: number;
@@ -118,6 +124,12 @@ class LevelRows {
     this.x[count] = x;
     this.y[count] = y;
     this.count += 1;
+  }
+
+  /** Leaves out the first row. */
+  skip(): void {
+    [this.rows, this.x, this.y] = [this.rows.subarray(1), this.x.subarray(1), this.y.subarray(1)];
+    this.count -= 1;
   }
 
   read(): Rows {
@@ -319,9 +331,13 @@ interface Kept extends Rows {
  * Leaves out the ways of a view that others in front of them hide. Later paths
  * are in front of the ones before, so it goes from the last path to the first
  * one. In a path the first way is in front. How much stays depends on the
- * pixels of the view instead of the number of rows.
+ * pixels of the view instead of the number of rows. When strokes do not hide
+ * each other, a view with too many of them only gets a sample, and the way to
+ * read all of them.
+ *
+ * @internal
  */
-class CullJob extends LevelJob {
+export class CullJob extends LevelJob {
   readonly rowCount: number;
   private count = 0;
   /** Null at the end, since it has a lot of memory. */
@@ -335,27 +351,40 @@ class CullJob extends LevelJob {
   /** The row before a part. */
   private previous: { readonly entry: number; readonly x: number; readonly y: number } | null = null;
   /** Rows with the first one of a run of blocks, and the place after them. */
-  private readonly runs: number[] = [];
+  private readonly runs: number[];
+  /** Takes the place of all other work when the rows have no room. */
+  private sampling: Generator<undefined, void> | null = null;
   private readonly sizes = new Uint32Array(NO_WAY + 1);
   private readonly stepRows: number;
 
-  constructor(private readonly path: PathLevels, readonly view: PathView, private readonly source: LevelSource) {
+  constructor(private readonly path: PathLevels, readonly view: PathView, private readonly source: LevelSource, private readonly maxRows = MAX_CULLED_ROWS) {
     super();
-    const { table } = path;
-    this.culler = createCuller(view, table.columns.altitude);
+    this.culler = createCuller(view, path.table.columns.altitude);
     this.stepRows = isHorizon(source) ? HORIZON_ROWS : CULL_ROWS;
-    const count = source === null ? table.rowCount : isHorizon(source) ? source[0]!.count : source.count;
-    if (isHorizon(source) || (source === null && path.hasBridges)) this.runs.push(0, count);
-    else {
-      const { runs } = findRuns(source?.blocks ?? table.blocks, view);
-      // With the row at the end of the last way.
-      for (let index = 0; index < runs.length; index += 2) this.runs.push(runs[index]! * BLOCK_ROWS, Math.min(count, runs[index + 1]! * BLOCK_ROWS + 1));
-    }
+    this.runs = this.getRuns(view);
     this.rowCount = this.runs.reduce((sum, place, index) => sum + (index % 2 === 0 ? -place : place), 0);
   }
 
+  /** Whether the area of a row says little about the ones of its strokes. */
+  private get needsAllRows(): boolean {
+    return isHorizon(this.source) || (this.source === null && this.path.hasBridges);
+  }
+
+  private getRuns(view: ViewArea): number[] {
+    const { path: { table }, source } = this;
+    const count = source === null ? table.rowCount : isHorizon(source) ? source[0]!.count : source.count;
+    if (this.needsAllRows) return [0, count];
+    // With the row at the end of the last way.
+    return findRuns((source as PathLevel | null)?.blocks ?? table.blocks, view).runs
+      .map((block, index) => (index % 2 === 0 ? block * BLOCK_ROWS : Math.min(count, block * BLOCK_ROWS + 1)));
+  }
+
   advance(): void {
-    const { culler, source } = this;
+    const { culler, sampling, source } = this;
+    if (sampling !== null) {
+      sampling.next();
+      return;
+    }
     if (this.merged !== null || culler!.isFull || (this.rest === null && this.runs.length === 0)) {
       this.finishLevel();
       return;
@@ -462,8 +491,70 @@ class CullJob extends LevelJob {
     this.kept.push({ from, pixels: pixels.slice(0, kept), ranks: ranks.slice(0, kept), rows: ways.rows.slice(0, kept), x: ways.x.slice(0, kept), y: ways.y.slice(0, kept) });
     this.count += kept;
     for (let index = 0; index < kept; index += 1) this.sizes[ranks[index]!]! += 1;
-    // Rather fewer layers than no room for the last ones.
-    if (this.count > MAX_CULLED_ROWS) this.keptLayers = 1;
+    if (this.count <= this.maxRows) return;
+    // Rather fewer layers than no room for the last ones. That does not help when strokes do not hide each other.
+    const isHiding = forms === null || (this.count <= this.maxRows * 2 && this.sizes[0]! + this.sizes[NO_WAY]! < this.count);
+    if (isHiding || this.needsAllRows) this.keptLayers = 1;
+    else {
+      this.sampling = this.createSample();
+      this.culler = null;
+      this.kept.length = 0;
+    }
+  }
+
+  private* createSample(): Generator<undefined, void> {
+    const { view, view: { only, shift } } = this;
+    const hasWay = ({ count, rows }: PathLevel, index: number) => (only === undefined || hasPosition(only, rows[index]! & ~STROKE_START)) &&
+      (rows[index]! >= STROKE_START || (index + 1 < count && rows[index + 1]! < STROKE_START));
+    let wayCount = 0;
+    for (const part of this.readAll(view)) {
+      for (let index = 0; index < part.count; index += 1) wayCount += Number(hasWay(part, index));
+      yield;
+    }
+    const sample = new SampleRows(wayCount);
+    for (const part of this.readAll(view)) {
+      for (let index = 0; index < part.count; index += 1) sample.add(part.rows[index]!, part.x[index]!, part.y[index]!, hasWay(part, index), 1);
+      yield;
+    }
+    this.level = { ...sample.finish(shift), readAll: (own) => this.readAll(own) };
+  }
+
+  private* readAll(view: ViewArea): Generator<PathLevel, void> {
+    const { path, view: { shift } } = this;
+    const source = this.source as PathLevel | null;
+    const runs = this.getRuns(view);
+    const create = () => new LevelRows(source === null ? path.table.order : null);
+    let part = create();
+    let places = 0;
+    /** Whether the first row of the part is only there for the way to the next one, since the part before has the way to it. */
+    let isLead = false;
+    const finish = () => {
+      const { rows } = part.read();
+      if (isLead && rows.length > 0 && (rows.length === 1 || rows[1]! >= STROKE_START)) part.skip();
+      return part.finish(shift);
+    };
+    for (let index = 0; index < runs.length; index += 2) {
+      const end = runs[index + 1]!;
+      const last = Uint32Array.of(0, 0, 0, IS_START);
+      for (let from = runs[index]!; from < end; from += PART_ROWS) {
+        const to = Math.min(end, from + PART_ROWS);
+        if (source === null) path.trace(part, from, to, shift, last);
+        else part.addAll({ rows: source.rows.subarray(from, to), x: source.x.subarray(from, to), y: source.y.subarray(from, to) });
+        places += to - from;
+        if (places < PART_ROWS) continue;
+        const { rows, x, y } = part.read();
+        const count = to < end ? rows.length : 0;
+        const entry = count > 0 ? rows[count - 1]! : 0;
+        // The start of a stroke only belongs to the next part.
+        if (entry >= STROKE_START) part.count -= 1;
+        yield finish();
+        isLead = count > 0 && (entry < STROKE_START || (isLead && count === 1));
+        part = create();
+        if (count > 0) part.add((entry | STROKE_START) >>> 0, x[count - 1]!, y[count - 1]!);
+        places = 0;
+      }
+    }
+    yield finish();
   }
 
   /** Puts the rows that stay together, from the first path to the last one. */
@@ -506,10 +597,10 @@ interface Runs {
 }
 
 /** What `findRuns` found last. */
-const runsByView = new WeakMap<PathView, { readonly blocks: Blocks; readonly found: Runs }>();
+const runsByView = new WeakMap<ViewArea, { readonly blocks: Blocks; readonly found: Runs }>();
 
 /** Runs of blocks in a view, and how many rows they have. */
-function findRuns(blocks: Blocks, view: PathView): Runs {
+function findRuns(blocks: Blocks, view: ViewArea): Runs {
   const known = runsByView.get(view);
   if (known?.blocks === blocks) return known.found;
   const { area, camera: { originX, originY } } = view;

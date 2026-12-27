@@ -295,7 +295,7 @@ function findStroke(
     return { count, hit: best };
   }
   // The rows that are drawn at this scale.
-  const levels = scene.getDrawnLevels(state);
+  const levels = scene.getDrawnLevels(state).flatMap((level) => (level.readAll === undefined ? level : [...level.readAll({ area, camera })]));
   // A sample is not worth a look.
   if (!path.parts[0]!.table.isReady) return { count, hit: best };
   for (const { blocks, count: rowCount, rows, x: placesX, y: placesY } of levels) {

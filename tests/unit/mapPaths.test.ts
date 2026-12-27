@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 
 import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
+import { SEE_THROUGH } from '../../packages/m-charts/src/m-map/core/hiddenStrokes.ts';
+import { lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
 import { IS_START, openPathBlock, STROKE_START } from '../../packages/m-charts/src/m-map/core/pathBlock.ts';
-import { PathLevels, type PathLevel } from '../../packages/m-charts/src/m-map/core/pathLevels.ts';
+import { CullJob, PathLevels, type PathLevel } from '../../packages/m-charts/src/m-map/core/pathLevels.ts';
 import { PathTable } from '../../packages/m-charts/src/m-map/core/pathTable.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
 import { MapScene, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
@@ -311,4 +313,82 @@ for (const track of tracks) for (const activeMask of [undefined, mask]) {
   Object.defineProperty(performance, 'now', { configurable: true, value: now, writable: true });
   assert.ok(level.cover !== null && level.count > 1000, `${level.count}`);
   assert.deepEqual([chosen.level.rows, chosen.level.x, chosen.level.y, chosen.level.cover!.ranks], [level.rows, level.x, level.y, level.cover.ranks]);
+}
+
+// When strokes do not hide each other and have no room, a view only keeps a sample. It still reads all of them when it needs them.
+for (const track of tracks) for (const shown of [undefined, mask]) {
+  const { series, table } = track;
+  const { x, y } = table.places;
+  const path = new PathLevels(table, shown, false);
+  const [originX, originY] = [x[1000]!, y[1000]!];
+  const camera = Object.assign(new MapCamera({ viewport: { center: { x: 10, y: 48 }, zoom: 6 } }, 800, 600), { originX, originY });
+  const createArea = (size: number) => ({ maxX: size, maxY: size, minX: -size, minY: -size });
+  const isWay = (level: PathLevel, index: number) => level.rows[index]! >= STROKE_START || (index + 1 < level.count && level.rows[index + 1]! < STROKE_START);
+  const getWays = (levels: Iterable<PathLevel>) => [...levels].flatMap((level) => readWays(level).filter((_, index) => isWay(level, index)));
+  const createForms = (opacity: number, isSeeThrough: (row: number) => boolean) => ({
+    key: {}, opacity, read: (rows: Uint32Array, out: Uint8Array) => { rows.forEach((row, index) => { out[index] = isSeeThrough(row) ? SEE_THROUGH : 0; }); }, scale: 1,
+  });
+  for (const [size, shift] of [[3e8, 0], [3e8, 16], [3e7, 0]] as const) {
+    const area = createArea(size);
+    const view: PathView = {
+      area, camera, copies: [0], detail: null, forms: createForms(2, () => true), isOnScreen: false, isPreview: false, layers: 4,
+      maxPoints: 20_000, pixelRatio: 1, shift, visible: area,
+    };
+    const cull = (own: PathView, maxRows?: number, source: PathLevel | null = null) => new CullJob(path, own, source, maxRows).finish();
+    const kept = cull(view);
+    const ways = new Map(getWays([kept]));
+    assert.ok(kept.readAll === undefined && ways.size > 5000, `${ways.size} ways`);
+    for (const source of [null, path.get(shift)]) {
+      const level = cull(view, 1000, source);
+      const all = getWays(level.readAll!(view));
+      const found = new Map(all);
+      assert.equal(found.size, all.length, 'every way is there once');
+      // Some of the others are just outside.
+      assert.ok(found.size < ways.size * 1.5, `${found.size} instead of ${ways.size} ways`);
+      assert.equal([...ways].filter(([row, next]) => found.get(row) !== next).length, 0, `ways that are missing with a shift of ${shift}`);
+      const sample = getWays([level]);
+      assert.ok(sample.length > Math.min(ways.size, 150_000) * 0.6 && level.count <= 300_000, `${sample.length} of ${ways.size} ways`);
+      assert.ok(sample.every(([row, next]) => found.get(row) === next));
+    }
+    // Some hide others, but too few of them.
+    const some = cull({ ...view, forms: createForms(1, (row) => series[row]! % 2 === 0) }, 1000);
+    assert.equal(getWays(some.readAll!(view)).length, getWays(cull(view, 1000).readAll!(view)).length);
+    assert.equal(cull({ ...view, forms: null }, 1000).readAll, undefined);
+  }
+
+  // The image has the same strokes, and the pointer finds the same rows.
+  const data: MapColumns = { ...track.columns, activeMask: shown };
+  const scenes = [undefined, 1000].map((maxRows) => {
+    const scene = new MapScene(
+      { columns: data, spec: resolveMapSpec({ layers: [{ dash: 'dashed', type: 'line', yKey: 'lat' }] }) }, { viewport: { center: { x: 10, y: 48 }, zoom: 8 } },
+    );
+    scene.resize(800, 600, 1);
+    Reflect.set(scene, 'getStrokeRoom', () => ({ front: 1000, most: 1000 }));
+    const own = scene.getLayers()[0]!.path!.parts[0]!;
+    own.table.finish();
+    let level: PathLevel | undefined;
+    Reflect.set(own, 'find', (view: PathView) => ({ isReady: true, level: level ??= new CullJob(own, view, null, maxRows).finish(), view }));
+    return scene;
+  });
+  const [left, right] = scenes.map((scene) => {
+    const strokes = new Set<string>();
+    const [part] = scene.getFrame(false).parts as readonly MapStrokePart[];
+    for (const { count, points: { data: words } } of part!.all!(() => 5000)) {
+      for (let at = 0; at + 6 < count * 6; at += 6) if ((words[at + 3]! & 0x1fff) !== 0) strokes.add(`${words.slice(at, at + 5).join(' ')} ${words.slice(at + 6, at + 8).join(' ')}`);
+    }
+    return strokes;
+  }) as [Set<string>, Set<string>];
+  assert.ok(left.size > 10_000 && right.size < left.size * 1.5, `${right.size} instead of ${left.size} strokes`);
+  assert.equal([...left].filter((stroke) => !right.has(stroke)).length, 0);
+  let hits = 0;
+  for (let round = 0; round < 100; round += 1) {
+    const row = Math.floor(random() * rowCount);
+    const place = scenes[0]!.camera.projectPosition({ x: data.x[row]!, y: data.y.lat![row]! });
+    if (!(place.x > 0 && place.x < 800 && place.y > 0 && place.y < 600)) continue;
+    const at = { source: 'pointer', x: place.x + random() * 20 - 10, y: place.y + random() * 20 - 10 } as const;
+    const [first, second] = scenes.map((scene) => lookupMapRow(scene, data, at)?.sourcePointIndex);
+    assert.equal(second, first);
+    hits += Number(first !== undefined);
+  }
+  assert.ok(hits > 10, `${hits} hits`);
 }
