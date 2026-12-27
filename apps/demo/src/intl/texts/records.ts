@@ -19,6 +19,8 @@ export const recordsGerman = {
   'Ramp, rejected': 'Anlauf, abgelehnt',
   'Steady, rejected': 'Betrieb, abgelehnt',
   'Cooldown, rejected': 'Abkühlen, abgelehnt',
+  'Raw signal': 'Rohsignal',
+  'counts': 'Stufen',
   'Time step': 'Zeitschritt',
   'Acceptance': 'Abnahme',
   'Accepted': 'Angenommen',

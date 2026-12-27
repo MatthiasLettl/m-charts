@@ -2586,7 +2586,7 @@ async function loadGeneratedHistogramDataset(
 async function loadLargeHistogramDataset(
   startedAt: number, rows: number, signal: AbortSignal, onProgress: (share: number) => void,
 ): Promise<Extract<HistogramDatasetState, { status: 'loaded' }>> {
-  const data = await loadLargeRows(rows, [4, 1], () => loadLargeHistogramData(rows, signal, onProgress));
+  const data = await loadLargeRows(rows, [2, 1], () => loadLargeHistogramData(rows, signal, onProgress));
   return { ...data, loadMs: performance.now() - startedAt, recordExportAvailable: false, sourceFormat: 'generated', status: 'loaded' };
 }
 

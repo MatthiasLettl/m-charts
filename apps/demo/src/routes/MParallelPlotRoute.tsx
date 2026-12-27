@@ -3144,7 +3144,7 @@ async function loadGeneratedParallelDataset(
 ): Promise<{ dataset: ParallelData; datasetKind: 'generated'; metrics: { fetchMs: number; parseMs: number } }> {
   const startedAt = performance.now();
   const dataset = onLargeProgress !== undefined
-    ? await loadLargeRows(rows, [2, 4, 1], () => loadLargeParallelData(rows, signal, onLargeProgress))
+    ? await loadLargeRows(rows, [2, 2, 1], () => loadLargeParallelData(rows, signal, onLargeProgress))
     : streamKind === null
     ? await loadParallelData(rows, secondary, signal)
     : await openParallelStream({ kind: streamKind, rows, secondary, signal });

@@ -10,7 +10,7 @@ import {
   type ParallelWebgpuStreamSource,
 } from '@matthiaslettl/m-charts';
 
-import { getTimeSteps, SIGNAL_RANGE, TIME_ORIGIN_NS, TIME_STEP_MS } from './benchmarkRows.ts';
+import { getTimeSteps, SIGNAL_COUNTS, SIGNAL_RANGE, TIME_ORIGIN_NS, TIME_STEP_MS } from './benchmarkRows.ts';
 import { type BenchmarkBatch, type BenchmarkStreamOptions, openBenchmarkStream } from './benchmarkStream.ts';
 import {
   type BenchmarkTables, describeTables, getRange, loadBenchmarkTables, nameRows, PRIMARY_TABLE, SECONDARY_TABLE,
@@ -174,13 +174,13 @@ export async function loadParallelData(rows: number, secondary: readonly MixedTa
 const LARGE_AXES = [
   { key: 'coarseTime', kind: 'numeric', label: 'Time step' },
   { categories: LOOKS.map((label, order) => ({ label, order, value: order })), key: 'look', kind: 'categorical', label: 'Process phase' },
-  SIGNAL_AXIS,
+  { key: 'signalValue', kind: 'numeric', label: 'Raw signal', unit: 'counts' },
 ] satisfies ParallelFastAxisSpec[];
 
 /** Three axes. */
 export async function loadLargeParallelData(rows: number, signal: AbortSignal, onProgress: (share: number) => void): Promise<ParallelData> {
   const values = await loadLargeColumns(rows, signal, onProgress);
-  const domains = { coarseTime: { max: values.coarseTime.at(-1)!, min: 0 }, look: { max: LOOKS.length - 0.5, min: -0.5 }, signalValue: SIGNAL_RANGE };
+  const domains = { coarseTime: { max: values.coarseTime.at(-1)!, min: 0 }, look: { max: LOOKS.length - 0.5, min: -0.5 }, signalValue: SIGNAL_COUNTS };
   const axisOrder = LARGE_AXES.map(({ key }) => key);
   const buffers = createParallelWebgpuBuffers({ ...nameRows(rows, []), axes: LARGE_AXES, axisOrder, valuesByAxis: values }, {
     preparedDomainsByAxis: Object.fromEntries(Object.entries(domains).map(([key, { max, min }]) => [key, { max, min, span: max - min }])) as ParallelAxisDomains,

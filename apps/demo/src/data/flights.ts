@@ -418,7 +418,7 @@ export const FLIGHT_SAMPLE: SampleTable<FlightRequest, FlightRows> = {
   },
   describe({ altitude, heading, hour, latitude, longitude, phase, speed }) {
     const number = (key: string, label: string, unit: string, min: number, max: number, values: Float32Array, decimals = 0): TableColumn =>
-      ({ decimals, domain: { max, min }, key, kind: 'number', label, unit, values });
+      ({ decimals, domain: { max, min }, key, kind: 'number', label, missing: 0, unit, values });
     return {
       columns: [
         number('longitude', 'Longitude', '°', -180, 180, longitude!, 3),

@@ -14,7 +14,7 @@ import { movesRows } from '../data/formulas/rules.ts';
 import { createTurbineBatches, getMissingLines, loadCompactTurbineColumns, loadServerSource, loadTurbineColumns } from '../data/lineDemoData.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
 import {
-  COMPACT_FORMATS, COMPACT_TIME_FORMAT, createCompactViewport, createTurbineSpec, createTurbineViewport, FLEET_SIZE, TIME_FORMAT, TURBINE_FORMATS,
+  COMPACT_FORMATS, createCompactViewport, createTurbineSpec, createTurbineViewport, FLEET_SIZE, getCompactTimeFormat, TIME_FORMAT, TURBINE_FORMATS,
 } from '../data/windTurbines.ts';
 import { loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
@@ -180,7 +180,7 @@ export function MLinePlotRoute() {
       if (isLarge) {
         const columns = await loadLargeRows(rows, [], () => loadCompactTurbineColumns(rows, signal, setShare));
         // Formulas count with numbers, not with dates.
-        return { columns, fields: { timeMs: { kind: 'numeric', values: columns.x as Uint32Array } }, request };
+        return { columns, fields: { timeSteps: { kind: 'numeric', values: columns.x as Uint16Array | Uint32Array } }, request };
       }
       const [columns, fields] = await Promise.all([loadTurbineColumns({ rows, turbines }, signal), loadDemoClientFields(rows, signal)]);
       return { columns, fields, request };
@@ -299,7 +299,7 @@ export function MLinePlotRoute() {
 
   const plot = mounted?.plot ?? null;
   const formats = isLarge ? COMPACT_FORMATS : TURBINE_FORMATS;
-  const timeFormat = isLarge ? COMPACT_TIME_FORMAT : TIME_FORMAT;
+  const timeFormat = isLarge ? getCompactTimeFormat(rows) : TIME_FORMAT;
   useEffect(() => {
     const axes = plot?.use(createDefaultLineAxes({
       formatTick: ({ axis, label, plotId, value }) => {
@@ -571,7 +571,7 @@ const hasMovedRows = (view: ReturnType<typeof createLineClientDataView>, { xKey 
 /** The month of the turbines, or where the formulas of the page move it. */
 function getHome(view: ReturnType<typeof createLineClientDataView>, columns: LineColumns, spec: LinePlotSpec) {
   // The axis of a compact column counts steps, so a formula cannot take its place.
-  if ('axisByColumn' in columns) return createCompactViewport();
+  if ('axisByColumn' in columns) return createCompactViewport(columns.x.length);
   if (!hasMovedRows(view, columns)) return createTurbineViewport();
   const { fields } = view.evaluate();
   const read = (key: string) => fields[key]!.values as Float64Array;

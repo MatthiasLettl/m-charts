@@ -7,6 +7,8 @@ const FIRST_TIMESTAMP_NS = 1_717_200_000_000_000_000n;
 export const TIME_STEP_MS = 250;
 /** Step of the encoded signal. */
 export const SIGNAL_STEP = 0.0025;
+/** The signal as a sensor counts it, for charts whose columns have no scale. */
+export const SIGNAL_COUNTS = { max: 39_480, min: 10_920 } as const;
 /** No signal lies outside, whatever the number of rows. */
 export const SIGNAL_RANGE = { max: 98.7, min: 27.3 } as const;
 export const MAX_POINT_SIZE = 24;

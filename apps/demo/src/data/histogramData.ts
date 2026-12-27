@@ -7,7 +7,7 @@ import type {
   HistogramWebgpuStreamSource,
 } from '@matthiaslettl/m-charts';
 
-import { SIGNAL_RANGE } from './benchmarkRows.ts';
+import { SIGNAL_COUNTS, SIGNAL_RANGE } from './benchmarkRows.ts';
 import { type BenchmarkBatch, type BenchmarkStreamOptions, openBenchmarkStream } from './benchmarkStream.ts';
 import {
   type BenchmarkTables, describeTables, getRange, loadBenchmarkTables, nameRows, PRIMARY_TABLE, SECONDARY_TABLE,
@@ -90,7 +90,7 @@ export async function loadLargeHistogramData(
       label: 'Process phase',
       sourceTables: [PRIMARY_TABLE],
     },
-    ...getHistogramSpec([]).parameters.filter(({ key }) => key === 'signalValue'),
+    { domain: SIGNAL_COUNTS, key: 'signalValue', kind: 'numeric', label: 'Raw signal', sourceTables: [PRIMARY_TABLE], unit: 'counts' },
   ];
   return {
     columns: { ...nameRows(rows, []), parameters, valuesByParameter: { look, signalValue } },

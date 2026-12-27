@@ -4,7 +4,7 @@ import type { LineTexts } from '../intl/texts/line.ts';
 import { createLazyIndexedArray } from './identity.ts';
 import { loadRows, makeRowChunks } from './loadRows.ts';
 import { openScatterStream } from './scatterData.ts';
-import { COMPACT_FORMATS, COMPACT_TIME_FORMAT, type TurbineRequest, turbineRowMaker, type TurbineRows } from './windTurbines.ts';
+import { COMPACT_FORMATS, getCompactTimeFormat, hasCoarseTime, type TurbineRequest, turbineRowMaker, type TurbineRows } from './windTurbines.ts';
 
 export type TurbineChoice = Pick<TurbineRequest, 'rows' | 'turbines'>;
 const createRequest = (choice: TurbineChoice): TurbineRequest => ({
@@ -29,19 +29,21 @@ const getCompactKeys = (rows: number) => (rows > 250_000_000 ? ['wind', 'gearbox
 export const getMissingLines = (rows: number): readonly string[] =>
   ['expected', 'gearbox', 'outside', 'power', 'wind'].filter((key) => !(getCompactKeys(rows) as readonly string[]).includes(key));
 
-/** Four bytes for the time and two for each measurement. */
+/** Two bytes for each measurement and four for the time, or two when there are too many rows. */
 export async function loadCompactTurbineColumns(rows: number, signal: AbortSignal, onProgress: (share: number) => void): Promise<LineColumns & Pick<FastScatterDisplayColumns, 'axisByColumn'>> {
   const keys = getCompactKeys(rows);
+  const timeKey = hasCoarseTime(rows) ? 'coarseTime' : 'timeSteps';
+  const { domain: timeDomain, origin, scale: timeScale } = getCompactTimeFormat(rows);
   const values = await loadRows(
-    turbineRowMaker, { columns: ['timeSteps', ...keys.map((key) => `${key}Steps` as const)], rows, turbines: 1 }, signal, { onProgress },
+    turbineRowMaker, { columns: [timeKey, ...keys.map((key) => `${key}Steps` as const)], rows, turbines: 1 }, signal, { onProgress },
   );
-  const originNs = BigInt(COMPACT_TIME_FORMAT.origin!) * 1_000_000n;
-  const time = values.timeSteps!;
+  const originNs = BigInt(origin) * 1_000_000n;
+  const time = values[timeKey]!;
   return {
     axisByColumn: {
       time: {
-        columnKey: 'time', datetimeOriginNs: String(originNs), datetimeOriginNsBigInt: originNs, domain: COMPACT_TIME_FORMAT.domain, encodedScaleMs: 1,
-        epochNsValues: createLazyIndexedArray(rows, (row) => String(originNs + BigInt(time[row]!) * 1_000_000n)), kind: 'datetime-ns', parameterName: 'Time', title: 'Time',
+        columnKey: 'time', datetimeOriginNs: String(originNs), datetimeOriginNsBigInt: originNs, domain: timeDomain, encodedScaleMs: timeScale,
+        epochNsValues: createLazyIndexedArray(rows, (row) => String(originNs + BigInt(Math.round(time[row]! * timeScale)) * 1_000_000n)), kind: 'datetime-ns', parameterName: 'Time', title: 'Time',
       },
       ...Object.fromEntries(keys.map((key) => {
         const { domain, label, scale, unit } = COMPACT_FORMATS[key]!;

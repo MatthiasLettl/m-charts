@@ -29,7 +29,7 @@ export interface TableColumn {
   readonly scale?: number;
   readonly unit?: string;
   /** One value per row. Missing numbers and times are NaN. */
-  readonly values: Float32Array | Float64Array | Uint8Array;
+  readonly values: Float32Array | Float64Array | Uint8Array | Uint32Array;
 }
 
 export interface ExplorerTable {

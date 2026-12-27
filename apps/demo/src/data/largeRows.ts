@@ -11,8 +11,8 @@ const LOOK_STYLE: ClientStyleRule = { channels: { color: { field: 'look', op: 'c
 export const getLargeViewOptions = (chart: string, fields: Readonly<Record<string, ClientDataField>>) =>
   ({ datasetKey: `${chart}-large-demo`, fields, state: { styles: [LOOK_STYLE] } });
 
-/** The three columns of the histogram and the parallel plot. Neither has scales for its columns, so the signal takes four bytes. */
+/** The three columns of the histogram and the parallel plot. Neither has scales for its columns, so the signal stays in counts. */
 export async function loadLargeColumns(rows: number, signal: AbortSignal, onProgress: (share: number) => void) {
-  const { coarseTime, look, signalValue } = await loadRows(benchmarkRowMaker, { columns: ['coarseTime', 'look', 'signalValue'], rows }, signal, { onProgress });
-  return { coarseTime: coarseTime!, look: look!, signalValue: signalValue! };
+  const { coarseTime, look, signalSteps } = await loadRows(benchmarkRowMaker, { columns: ['coarseTime', 'look', 'signalSteps'], rows }, signal, { onProgress });
+  return { coarseTime: coarseTime!, look: look!, signalValue: signalSteps! };
 }

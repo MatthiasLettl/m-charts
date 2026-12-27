@@ -1,5 +1,6 @@
-import { SIGNAL_RANGE } from '../benchmarkRows.ts';
+import { SIGNAL_COUNTS, SIGNAL_RANGE } from '../benchmarkRows.ts';
 import { MAX_FLIGHTS } from '../flights.ts';
+import { getCompactTimeFormat } from '../windTurbines.ts';
 import { CHANNELS, type Channel, type FormulaField, type Formulas } from './rules.ts';
 
 export type FormulaChart = 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table';
@@ -15,10 +16,12 @@ interface FormulaSetup {
 
 const field = (name: string, max: number, min = 0, key = name): FormulaField => ({ key, name, range: { max, min } });
 /** The rows are in the order of their time, a quarter of a second apart. */
-const getProcessFields = (rows: number, isLarge: boolean) => [
-  field('signal', SIGNAL_RANGE.max, SIGNAL_RANGE.min, 'signalValue'),
+const getProcessFields = (rows: number, isLarge: boolean, { max, min }: { readonly max: number; readonly min: number }) => [
+  field('signal', max, min, 'signalValue'),
   ...(isLarge ? [field('time', 65_535, 0, 'coarseTime'), field('look', 7)] : [field('time', Math.max(1, rows - 1), 0, 'sourceRow'), field('phase', 3)]),
 ];
+/** Their large tables have the signal in counts. */
+const getCountedFields = (rows: number, isLarge: boolean) => getProcessFields(rows, isLarge, isLarge ? SIGNAL_COUNTS : SIGNAL_RANGE);
 const AREAS = ['color', 'opacity'] as const;
 const PROCESS_COLUMNS = [{ id: 'column-1', name: 'heat', text: 'share(signal)' }, { id: 'column-2', name: 'pulse', text: 'wave(share(time) * 30 + a)' }];
 const SLIDERS = { a: 0, b: 0.3, c: 0.5 };
@@ -26,7 +29,7 @@ const SLIDERS = { a: 0, b: 0.3, c: 0.5 };
 export const FORMULA_CHARTS: Readonly<Record<FormulaChart, FormulaSetup>> = {
   histogram: {
     channels: AREAS,
-    getFields: getProcessFields,
+    getFields: getCountedFields,
     preset: {
       channels: { color: 'wave(heat * (1 + 3 * b) + pulse / 4)', opacity: '1 - c * pulse' },
       columns: PROCESS_COLUMNS,
@@ -38,7 +41,7 @@ export const FORMULA_CHARTS: Readonly<Record<FormulaChart, FormulaSetup>> = {
     channels: ['color', 'size', 'opacity'],
     getFields: (rows, isLarge) => [
       field('wind', 25), ...(isLarge ? [] : [field('power', 3000)]), field('gearbox', 120), ...(isLarge ? [] : [field('outside', 25)]),
-      isLarge ? field('time', 30 * 86_400_000, 0, 'timeMs') : field('time', Math.max(1, rows - 1), 0, 'sourceRow'),
+      isLarge ? field('time', getCompactTimeFormat(rows).domain.max, 0, 'timeSteps') : field('time', Math.max(1, rows - 1), 0, 'sourceRow'),
     ],
     preset: {
       channels: { color: 'wave(heat * (1 + 2 * b) + pulse / 3)', opacity: '0.4 + 0.6 * pulse', size: '1 + 6 * c * pulse' },
@@ -62,7 +65,7 @@ export const FORMULA_CHARTS: Readonly<Record<FormulaChart, FormulaSetup>> = {
   },
   parallel: {
     channels: AREAS,
-    getFields: getProcessFields,
+    getFields: getCountedFields,
     preset: {
       channels: { color: 'wave(heat * (1 + 2 * b) + pulse / 3)', opacity: '0.2 + 0.8 * c * pulse' },
       columns: PROCESS_COLUMNS,
@@ -72,7 +75,7 @@ export const FORMULA_CHARTS: Readonly<Record<FormulaChart, FormulaSetup>> = {
   },
   scatter: {
     channels: CHANNELS,
-    getFields: getProcessFields,
+    getFields: (rows, isLarge) => getProcessFields(rows, isLarge, SIGNAL_RANGE),
     preset: {
       channels: {
         color: 'wave(heat * (1 + 3 * b) + pulse / 3)', opacity: '0.35 + 0.65 * pulse', rotation: '360 * heat', shape: '4 * wave(heat * 3)', size: '1 + 6 * c * pulse',
