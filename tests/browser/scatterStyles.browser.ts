@@ -1,7 +1,10 @@
 import { createScatterClientDataView, createScatterPlot, type ClientStyleRule } from '../../packages/m-charts/src/index.ts';
 import { packForm } from '../../packages/m-charts/src/m-scatter/core/pointStyles.ts';
+import { getSortedStep } from '../../packages/m-charts/src/plot-engine/core/coverage.ts';
+import { WebglMarkCuts } from '../../packages/m-charts/src/m-scatter/core/webgl/markCuts.ts';
 import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.ts';
 import { ScatterWebglPoints } from '../../packages/m-charts/src/m-scatter/core/webgl/pointLayer.ts';
+import { WebgpuMarkCuts } from '../../packages/m-charts/src/m-scatter-webgpu/core/markCuts.ts';
 import { ScatterPointStyles } from '../../packages/m-charts/src/m-scatter-webgpu/core/pointStyles.ts';
 import { evaluateXyClientView } from '../../packages/m-charts/src/xy-plot/core/clientView.ts';
 
@@ -388,24 +391,149 @@ export async function compareSignedColumns(renderer: 'webgl2' | 'webgpu', rows: 
   return result;
 }
 
-/** Rows from the one on top to the one below all others. Blocks of rows that are far apart come first, then those in the middle between them. */
+/**
+ * Rows from the one on top to the one below all others. Every so many come first. Then come blocks of rows
+ * that are far apart, those in the middle between them, and so on.
+ */
 function* listFromTop(rows: number, blockRows: number, distance: number): Generator<number, void> {
+  for (let row = rows - 1 - (rows - 1) % distance; row >= 0; row -= distance) yield row;
   function* list(offset: number, step: number) {
     for (let block = Math.floor((Math.ceil(rows / blockRows) - 1 - offset) / step) * step + offset; block >= 0; block -= step) {
-      for (let row = Math.min(rows, (block + 1) * blockRows) - 1; row >= block * blockRows; row -= 1) yield row;
+      for (let row = Math.min(rows, (block + 1) * blockRows) - 1; row >= block * blockRows; row -= 1) if (row % distance !== 0) yield row;
     }
   }
   yield* list(0, distance);
   for (let step = distance; step > 1; step /= 2) yield* list(step / 2, step);
 }
 
+/** Counts how often the charts cut marks from now on. */
+function watchCuts(): { count: number } {
+  const seen = { count: 0 };
+  for (const [Cuts, method] of [[WebglMarkCuts, 'bind'], [WebgpuMarkCuts, 'prepare']] as const) {
+    const methods = Cuts.prototype as unknown as Record<string, (this: { readonly isReady: boolean }, ...input: unknown[]) => unknown>;
+    const run = methods[method]!;
+    methods[method] = function (this: { readonly isReady: boolean }, ...input) {
+      // WebGL2 draws a few marks to build its shaders.
+      if (this.isReady) seen.count += 1;
+      return run.apply(this, input);
+    };
+  }
+  return seen;
+}
+
+/** Draws the chart again until it had the time to build what it needs to cut marks. */
+async function drawWithCuts(chart: { update(options: { readonly pointSizeScale: number }): void }): Promise<void> {
+  for (let turn = 0; turn < 2; turn += 1) {
+    chart.update({ pointSizeScale: 1.1 });
+    await settle();
+    chart.update({ pointSizeScale: 1 });
+    await settle();
+  }
+}
+
+/** Draws large marks of rows that are sorted by X with and without cutting them. Rows change nothing but the time that takes. */
+export async function compareCutMarks(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const { createChart } = createCharts(renderer, 1);
+  const fill = (step: number, write: (share: number) => number) => Float32Array.from({ length: rows }, (_, row) => write(row * step % 1));
+  const look = (opacity: number, isMixed: boolean) => ({
+    color: Uint32Array.from({ length: rows }, (_, row) => (row * 7_919 % 0x100_0000) * 256 + 255), colorFormat: 'rgba32' as const, ids: [],
+    opacity: fill(0.324_718, (share) => isMixed ? opacity * (0.5 + share / 2) : opacity),
+    ...(isMixed && {
+      rotationRadians: fill(0.654_321, (share) => share * 6), shape: Uint8Array.from({ length: rows }, (_, row) => row * 0.438_579 % 1 * 5),
+    }),
+    size: fill(0.177_321, (share) => isMixed ? 5 + 45 * share ** 3 : 30),
+    // Sorted in the middle, with less on both sides.
+    x: Float32Array.from({ length: rows }, (_, row) => 0.5 + 0.55 * Math.sign(row / rows - 0.5) * Math.abs(row / rows * 2 - 1) ** 1.5),
+    y: { y: fill(0.569_840, (share) => 0.1 + 0.8 * share) },
+  });
+  const seen = watchCuts();
+  const result: Record<string, { readonly colors: number; readonly cuts: number; readonly largestStep: number }> = {};
+  for (const [name, columns, selected] of [
+    ['opaque', look(1, false), false], ['translucent', look(0.3, false), false], ['mixed', look(1, true), false], ['mixed and translucent', look(0.3, true), true],
+  ] as const) {
+    const pictures: Uint8ClampedArray[] = [];
+    const counts: number[] = [];
+    for (const canCut of [false, true]) {
+      const [prepare, isReady] = [WebglMarkCuts.prototype.prepare, Object.getOwnPropertyDescriptor(WebgpuMarkCuts.prototype, 'isReady')!];
+      if (!canCut) {
+        WebglMarkCuts.prototype.prepare = () => {};
+        Object.defineProperty(WebgpuMarkCuts.prototype, 'isReady', { configurable: true, get: () => false });
+      }
+      seen.count = 0;
+      const chart = await createChart(0, null, 'points', columns);
+      if (selected) chart.commands.selectRectangle({ bounds: { x: { max: 0.6, min: 0.4 }, y: { max: 0.6, min: 0.5 }, yKey: 'y' }, plotId: 'y' });
+      await drawWithCuts(chart);
+      pictures.push((await readPicture()).getImageData(0, 0, 400, 400).data);
+      counts.push(seen.count);
+      removeChart(chart);
+      WebglMarkCuts.prototype.prepare = prepare;
+      Object.defineProperty(WebgpuMarkCuts.prototype, 'isReady', isReady);
+    }
+    if (counts[0] !== 0) throw new Error('The first picture has cut marks.');
+    const [whole, cut] = pictures as [Uint8ClampedArray, Uint8ClampedArray];
+    result[name] = {
+      colors: new Set(new Uint32Array(cut.buffer)).size, cuts: counts[1]!,
+      largestStep: whole.reduce((largest, value, index) => Math.max(largest, Math.abs(value - cut[index]!)), 0),
+    };
+  }
+  return result;
+}
+
+/** Changes the look faster than pictures are drawn, and tells whether some of them show up on the way, and the last one at the end. */
+export async function changeWithoutPause(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const { createChart } = createCharts(renderer, 1);
+  const columns = {
+    color: Uint32Array.from({ length: rows }, (_, row) => (row * 7_919 % 0x100_0000) * 256 + 255), colorFormat: 'rgba32' as const, ids: [],
+    x: Float32Array.from({ length: rows }, (_, row) => row / rows), y: { y: Float32Array.from({ length: rows }, (_, row) => row * 0.569_840 % 1) },
+  };
+  const readHalf = async (left: number) => new Uint32Array((await readPicture()).getImageData(left, 0, 400, 400).data.buffer);
+  const isEqual = (first: Uint32Array, second: Uint32Array) => first.every((color, pixel) => color === second[pixel]);
+  const chart = await createChart(0, null, 'points', columns);
+  await settle();
+  const result: Record<string, { readonly isLastShown: boolean; readonly shown: number }> = {};
+  for (const [name, getLook] of [
+    ['size', (share: number) => ({ pointSizeScale: 1 + 7 * share })], ['opacity', (share: number) => ({ opacityScale: 1 - 0.8 * share })],
+  ] as const) {
+    let isRunning = true;
+    let turn = 0;
+    const change = () => {
+      chart.update(getLook(turn++ * 0.618_034 % 1));
+      if (isRunning) setTimeout(change, 8);
+    };
+    change();
+    let shown = -1;
+    let last = new Uint32Array(1);
+    for (const end = performance.now() + 20_000; shown < 3 && performance.now() < end;) {
+      const picture = await readHalf(0);
+      if (!isEqual(picture, last)) shown += 1;
+      last = picture;
+    }
+    isRunning = false;
+    await settle();
+    chart.update(getLook(0.5));
+    await settle();
+    const like = await createChart(1, null, 'points', columns);
+    like.update(getLook(0.5));
+    await settle();
+    await settle();
+    result[name] = { isLastShown: isEqual(await readHalf(0), await readHalf(400)), shown };
+    removeChart(like);
+    chart.update({ opacityScale: 1, pointSizeScale: 1 });
+    await settle();
+  }
+  removeChart(chart);
+  return result;
+}
+
 /**
  * Draws enough opaque marks that covered ones are left out, each with a color of its own, up to very large ones.
- * Counts the pixels that do not show the row on top that a plain loop finds there.
+ * Counts the pixels that do not show the row on top that a plain loop finds there, and tells for which sizes marks were cut.
  */
-export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: number, isSorted: boolean): Promise<Record<string, number>> {
+export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: number, isSorted: boolean): Promise<{ readonly cut: readonly number[]; readonly different: Record<string, number> }> {
   const { createChart } = createCharts(renderer, 1);
   const different: Record<string, number> = {};
+  const cut: number[] = [];
+  const seen = watchCuts();
   for (const largest of [1, 4, 9, 20, 45, 90, 190]) {
     const columns = {
       color: Uint32Array.from({ length: rows }, (_, row) => (row + 1) * 256 + 255),
@@ -425,15 +553,17 @@ export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: nu
       columns.y.y[row] = 1 - (top[row]! + 0.25) / heightCssPx;
     }
     const chart = await createChart(0, null, 'points', columns);
-    await settle();
+    if (isSorted && largest >= 90) await drawWithCuts(chart);
+    else await settle();
+    if (seen.count > 0) cut.push(largest);
+    seen.count = 0;
     const context = await readPicture();
     removeChart(chart);
     const shown = new DataView(context.getImageData(xCssPx, yCssPx, widthCssPx, heightCssPx).data.buffer);
     const expected = new Uint32Array(widthCssPx * heightCssPx);
     let open = expected.length;
-    // Sorted rows are mixed, in words where shaders can read them.
-    const order = !isSorted ? listFromTop(rows, 1, 1) : renderer === 'webgl2' ? listFromTop(rows, 1, 32) : listFromTop(rows, 32, 2 ** Math.floor(Math.log2(rows / 65_536)));
-    for (const row of order) {
+    // More sorted rows than a million are mixed, in words where shaders can read them.
+    for (const row of listFromTop(rows, renderer === 'webgl2' ? 1 : 32, isSorted ? getSortedStep(rows) : 1)) {
       if (open === 0) break;
       const size = columns.size[row]!;
       for (let y = Math.max(0, top[row]! - size); y < Math.min(heightCssPx, top[row]! + size); y += 1) {
@@ -447,5 +577,5 @@ export async function compareWithTopRows(renderer: 'webgl2' | 'webgpu', rows: nu
     if (open > expected.length / 100) throw new Error(`${open} pixels show nothing.`);
     different[`up to ${largest}`] = expected.filter((color, pixel) => color !== 0 && color !== shown.getUint32(pixel * 4)).length;
   }
-  return different;
+  return { cut, different };
 }

@@ -1695,7 +1695,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const end = Math.max(start, Math.min(visible.end, rowCount));
     const order: CoverageOrder = this.points.hasOneColor ? 'any' : isScatterXSorted(columns.x) ? 'sorted' : 'last-first';
     const plan = planMarks({
-      canCut: this.markCuts?.isReady === true, count: end - start, getShown: () => estimateVisibleScatterPoints(columns, yKey, sharedXRange, yRange),
+      canCut: () => this.markCuts?.isReady === true, count: end - start, getShown: () => estimateVisibleScatterPoints(columns, yKey, sharedXRange, yRange),
       height, largestPx: this.points.getLargestMarkPx(scene.look), opacity: scene.look.alpha * (this.points.hasOwnColor ? 1 : scene.look.defaultColor[3]),
       order, reachPx: this.points.getMaxRadiusPx(scene.look, false), rowCount: columns.x.length, sample: sampleMarks(columns, this.points.maxPointSize),
       scale: scene.look.pointScale, selectedCount: this.selectedPointCount, width,

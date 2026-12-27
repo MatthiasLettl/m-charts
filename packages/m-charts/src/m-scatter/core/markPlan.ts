@@ -40,7 +40,8 @@ export interface MarkPlan {
 }
 
 export interface MarkPlanInput {
-  readonly canCut: boolean;
+  /** Whether marks can be cut by now. Only asked when they may be, so it can prepare that. */
+  canCut(): boolean;
   /** Rows in view. */
   readonly count: number;
   /** Estimates how many of them are visible at all. */
@@ -72,6 +73,7 @@ export function planMarks({
   const sortedStep = order === 'sorted' ? getSortedStep(rowCount) : 1;
   const px = count * areaPx;
   const mayCut = order === 'sorted' && px > MIN_PREPARED_PX;
+  const isReady = mayCut && canCut();
   const pixelUnits = areaPx / UNIT_PX;
   if (count <= MIN_COVERAGE_ROWS && px <= MIN_COVERAGE_PX) {
     return {
@@ -84,7 +86,7 @@ export function planMarks({
   const firstMarks = getFirstMarks({ areaPx: width * height, markAreaPx: areaPx, opacity }, mostFirstMarks);
   const wantedCuts = order !== 'sorted' ? null
     : planMarkCuts({ height, markAreaPx: areaPx, maxReachPx: reachPx, opacity, radiusPx: largestPx, rowCount: shown / sortedStep, width });
-  const cuts = canCut ? wantedCuts : null;
+  const cuts = isReady ? wantedCuts : null;
   const top = count / sortedStep;
   const drawn = order === 'sorted' ? shown / sortedStep : Math.min(shown, 3 * firstMarks);
   return {

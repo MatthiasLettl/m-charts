@@ -1996,6 +1996,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const lookOpacity = normalizeFastScatterOpacityScale(options.opacityScale) * (theme.alphaScaleMultiplier ?? 1) *
       (gpu.styles.hasOwnColor ? 1 : theme.defaultPointColor[3] / 255);
     this.lastWork = { row: rowsInViewCount * gpu.plots.length };
+    let quickWork = NO_WORK;
 
     for (const [plotIndex, plot] of gpu.plots.entries()) {
       const rect = renderPlan[plotIndex];
@@ -2107,13 +2108,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       const order = gpu.styles.hasOneColor ? 'any' : gpu.xSorted ? 'sorted' : 'last-first';
       const largestPx = Math.max(1, gpu.styles.maxPointSize * sizeScale);
       const getLayer = () => gpu.pointLayer ??= new ScatterPointLayer(context.device, gpu.bindGroupLayout, gpu.shaderModule);
-      const planInput = {
-        count: visibleCount, getShown: () => estimateVisibleScatterPoints(options.columns, plot.yKey, renderViewport.x, yRange) * visibleCount / rowsInViewCount,
+      const plan = planMarks({
+        canCut: () => !isGrowing && getLayer().canCut, count: visibleCount, getShown: () => estimateVisibleScatterPoints(options.columns, plot.yKey, renderViewport.x, yRange) * visibleCount / rowsInViewCount,
         height: rect.heightCssPx, largestPx, mostFirstMarks: FIRST_PHASE_MARKS, opacity: lookOpacity, order, reachPx: largestPx * Math.SQRT2,
         rowCount: options.columns.x.length, sample, scale: sizeScale, selectedCount: gpu.selectedCount, width: rect.widthCssPx,
-      } as const;
-      let plan = planMarks({ ...planInput, canCut: false });
-      if (plan.mayCut && !isGrowing && getLayer().canCut) plan = planMarks({ ...planInput, canCut: true });
+      });
       const { areaPx, cuts, firstMarks, share, sortedStep, usesCoverage } = plan;
       this.lastWork = addWork(plotIndex === 0 ? NO_WORK : this.lastWork, { mark: plan.drawnUnits, row: plan.searchedRows });
       for (const selectedPass of gpu.selectedCount > 0 ? [false, true] : [false]) {
@@ -2126,8 +2125,13 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           const maxCount = getMaxMarks(frame.sliceMs, units);
           for (let first = 0; first < visibleCount; first += maxCount) {
             const count = Math.min(maxCount, visibleCount - first);
-            closePass();
-            yield { mark: count * units };
+            quickWork = addWork(quickWork, { mark: count * units });
+            // Plots with few rows share a pass.
+            if (getWorkMs(quickWork) > frame.sliceMs / 4) {
+              closePass();
+              yield quickWork;
+              quickWork = NO_WORK;
+            }
             const target = openPass(rect, selectedPass);
             target.setBindGroup(0, selectedPass ? plot.selectedBindGroup : plot.bindGroup);
             target.setPipeline(gpu.pointPipeline);

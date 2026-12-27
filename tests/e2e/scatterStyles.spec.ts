@@ -22,18 +22,48 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(results['rules 1'].bytesPerRow).toBeLessThan(0.5);
   });
 
-  for (const isSorted of [false, true]) test(`${renderer} leaves out only marks that others cover${isSorted ? ', also with rows sorted by X' : ''}`, async ({ page }) => {
+  for (const [order, rows] of [
+    ['any order', 300_000], ['the order of X', 1_000_000], ['the order of X, and more than keep it', 1_200_000],
+  ] as const) test(`${renderer} leaves out only marks that others cover, with rows in ${order}`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
     const errors: string[] = [];
     page.on('console', (message) => { if (message.type() !== 'log') errors.push(message.text()); });
     await page.setViewportSize({ height: 400, width: 400 });
     await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
     await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
-    const different = await page.evaluate(
-      async ({ fixture, isSorted, renderer }) => (await import(fixture)).compareWithTopRows(renderer, isSorted ? 1_200_000 : 300_000, isSorted), { fixture, isSorted, renderer },
+    const result = await page.evaluate(
+      async ({ fixture, isSorted, renderer, rows }) => (await import(fixture)).compareWithTopRows(renderer, rows, isSorted), { fixture, isSorted: order !== 'any order', renderer, rows },
     );
-    expect(Object.values(different)).toEqual(Object.values(different).map(() => 0));
+    expect(Object.values(result.different)).toEqual(Object.values(result.different).map(() => 0));
+    // Smaller marks are only cut when the shaders for that are ready in time.
+    expect(result.cut).toEqual(order === 'any order' ? [] : expect.arrayContaining([90, 190]));
     expect(errors).toEqual([]);
+  });
+
+  test(`${renderer} cuts large marks where others hide them`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+    const errors: string[] = [];
+    page.on('console', (message) => { if (message.type() !== 'log') errors.push(message.text()); });
+    await page.setViewportSize({ height: 400, width: 400 });
+    await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+    await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
+    const result = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).compareCutMarks(renderer, 300_000), { fixture, renderer });
+    for (const [name, { colors, cuts, largestStep }] of Object.entries<Record<string, number>>(result)) {
+      expect(cuts, name).toBeGreaterThan(0);
+      expect(colors, name).toBeGreaterThan(1_000);
+      // What hides a mark lets through less than half a step of a color.
+      expect(largestStep, name).toBeLessThanOrEqual(name === 'opaque' ? 0 : 1);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test(`${renderer} shows some pictures on the way while the look changes faster than it draws`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+    await page.setViewportSize({ height: 400, width: 800 });
+    await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+    await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
+    const result = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).changeWithoutPause(renderer, 1_000_000), { fixture, renderer });
+    expect(result).toEqual({ opacity: { isLastShown: true, shown: 3 }, size: { isLastShown: true, shown: 3 } });
   });
 
   for (const [title, run, rows, largestStep] of [
