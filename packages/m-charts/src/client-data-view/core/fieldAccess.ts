@@ -1,7 +1,9 @@
 import {
-  createBlockReader, createColumnZones, createRowReader, fillBlock, hasDifferentBlocks, isNumberArray, withKernel, withNumber, type BlockReader, type BlockTest,
-  type ColumnZones, type NumberArray,
+  createBlockReader, createColumnZones, createRowReader, extendColumnZones, fillBlock, hasDifferentBlocks, isNumberArray, withKernel, withNumber,
+  type BlockReader, type BlockTest, type ColumnZones, type NumberArray,
 } from './columnScan.js';
+import { markAppended } from '../../plot-engine/core/appendedRows.js';
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { createRowRunner, writeRows, type KernelTimes } from '../../plot-engine/core/rowKernels.js';
 import { datetimeBigInt } from './expressions.js';
@@ -26,7 +28,13 @@ export interface ColumnCache {
 }
 
 /** One pass over a column does not pay for its zones, and no number of them does for values without any order. */
-type ZoneMap = WeakMap<object, ColumnZones | 'read once' | 'useless'>;
+type ZoneMap = WeakMap<object, KnownZones | 'read once' | 'useless'>;
+
+interface KnownZones {
+  /** Rows that they describe. */
+  readonly length: number;
+  readonly zones: ColumnZones;
+}
 
 export function createColumnCache(): ColumnCache {
   return { codes: new WeakMap(), derived: [], epochs: new WeakMap(), texts: createTextColumns(), timeZones: new WeakMap(), zones: new WeakMap() };
@@ -44,6 +52,17 @@ export function derive<Value>({ derived }: ColumnCache, name: string, fields: re
   derived.push(entry);
   if (derived.length > MAX_DERIVED) derived.shift();
   return entry.value as Value;
+}
+
+/** The rows of `previous` are the first ones of `next`, so that only the others have to be read. */
+export function followColumn(next: ClientDataField, previous: ClientDataField, { codes, epochs, timeZones, zones }: ColumnCache): void {
+  markAppended(getFieldIdentity(next), getFieldIdentity(previous));
+  const [keys, knownKeys] = [next, previous].map((field) => [getColumnKey(field), getFieldDecoding(field)?.source]);
+  for (const map of [codes, epochs, timeZones, zones] as readonly WeakMap<object, unknown>[]) {
+    knownKeys!.forEach((key, index) => {
+      if (key !== undefined && keys![index] !== undefined && map.has(key)) map.set(keys![index], map.get(key));
+    });
+  }
 }
 
 /** Reads a field as numbers. Everything else is not a finite number. */
@@ -141,18 +160,36 @@ export function getColumnKey(field: ClientDataField): object {
 function getColumnZones(zones: ZoneMap, key: object, length: number, read: BlockReader): ColumnZones | undefined {
   let known = zones.get(key);
   if (known === undefined) known = 'read once';
-  else if (known === 'read once') known = hasDifferentBlocks(length, read) ? createColumnZones(length, read) : 'useless';
+  else if (known === 'read once') known = hasDifferentBlocks(length, read) ? { length, zones: createColumnZones(length, read) } : 'useless';
+  else if (known !== 'useless' && known.length < length) known = { length, zones: extendColumnZones(known.zones, known.length, length, read) };
   zones.set(key, known);
-  return typeof known === 'string' ? undefined : known;
+  return typeof known === 'string' ? undefined : known.zones;
 }
 
-/** A small number for each row, and the value that each of them stands for. */
+/** A small number for each row, and the value that each of them stands for. It stays the same when more rows come. */
 export interface ColumnCodes {
   readonly codes: Uint8Array | Uint16Array;
+  /** The largest number that a row has, once something has asked for it. */
+  largest?: number;
+  /** The number of every value of the source, where they had to be looked up. */
+  readonly codeByValue?: Map<ClientDataValue, number>;
+  /** What the source has for each code, where a field decodes it. */
+  readonly encodedValues?: readonly ClientDataValue[];
   readonly values: readonly ClientDataValue[];
 }
 
 const MAX_CODES = 0x1_0000;
+
+/** The values that rows have. A column of numbers has a code for each number of its type. */
+export function getUsedValues(column: ColumnCodes): readonly ClientDataValue[] {
+  const { codes, values } = column;
+  if (values.length < 256) return values;
+  column.largest ??= measureLargest(codes, 0);
+  return values.slice(0, column.largest + 1);
+}
+
+const measureLargest = (codes: ColumnCodes['codes'], from: number): number =>
+  createRowRunner({ arg: { op: 'all' }, op: 'measure', values: codes })?.run(from, codes.length).ranges[0]?.max ?? Infinity;
 
 /** Null for a column with too many different values. Takes up to two bytes per row, once. */
 export function getColumnCodes(field: ClientDataField, { codes }: ColumnCache): ColumnCodes | null {
@@ -160,52 +197,71 @@ export function getColumnCodes(field: ClientDataField, { codes }: ColumnCache): 
   if (calculated) return calculated;
   const key = getColumnKey(field);
   let known = codes.get(key);
-  if (known === undefined) {
+  if (known === undefined || known !== null && known.codes.length < getFieldLength(field)) {
     const decoding = getFieldDecoding(field);
     const numbers = getFormula(field)?.column.getValues();
     const source = numbers ?? decoding?.source ?? field.values;
     const readSource = numbers === undefined ? decoding?.readSource : undefined;
-    known = decoding?.hasOwnTimes ? null : createColumnCodes(source, readSource ?? ((row) => source[row]));
+    const { codes: first, largest } = known ?? {};
+    if (known?.encodedValues) known = { ...known, values: known.encodedValues };
+    known = decoding?.hasOwnTimes ? null : createColumnCodes(source, readSource ?? ((row) => source[row]), known);
+    // The rows before have the same codes.
+    if (known !== null && largest !== undefined) known.largest = Math.max(largest, measureLargest(known.codes, first!.length - first!.length % 32));
     if (known !== null && decoding !== undefined) {
-      known = { codes: known.codes, values: known.values.map((value) => decoding.decode(value, -1)) };
+      known = { ...known, encodedValues: known.values, values: known.values.map((value) => decoding.decode(value, -1)) };
     }
     codes.set(key, known);
   }
   return known;
 }
 
+/** `known` has the codes of the first rows. */
 function createColumnCodes(
-  source: ArrayLike<ClientDataValue>, read: (row: number) => ClientDataValue,
+  source: ArrayLike<ClientDataValue>, read: (row: number) => ClientDataValue, known: ColumnCodes | undefined,
 ): ColumnCodes | null {
   if (source instanceof Uint8Array || source instanceof Uint16Array) {
-    return { codes: source, values: Array.from({ length: source instanceof Uint8Array ? 256 : MAX_CODES }, (_, code) => code) };
+    return { codes: source, values: countUp(source instanceof Uint8Array ? 256 : MAX_CODES, known) };
   }
-  return (isNumberArray(source) && createNumberCodes(source)) || createMappedCodes(source, read);
+  if (known?.codeByValue === undefined && isNumberArray(source)) {
+    const codes = (known && createNumberCodes(source, known)) ?? createNumberCodes(source);
+    if (codes !== null) return codes;
+  }
+  return createMappedCodes(source, read, known);
 }
 
 /** Null unless all values are integers that fit into a code themselves. */
-function createNumberCodes(source: NumberArray): ColumnCodes | null {
-  const range = createRowRunner({ arg: { op: 'all' }, op: 'measure', values: source })?.run(0, source.length).ranges[0];
+function createNumberCodes(source: NumberArray, known?: ColumnCodes): ColumnCodes | null {
+  const from = known === undefined ? 0 : known.codes.length - known.codes.length % 32;
+  const range = createRowRunner({ arg: { op: 'all' }, op: 'measure', values: source })?.run(from, source.length).ranges[0];
   if (range === undefined || !(range.min >= 0 && range.max < MAX_CODES)) return null;
-  const Type = range.max < 256 ? Uint8Array : Uint16Array;
-  const codes = createArrayLike<Uint8Array | Uint16Array>(Type, source.length, source);
-  const written = writeRows({ codes: Type, number: { op: 'column', values: source }, rows: { op: 'all' } }, source.length, codes);
-  return written?.count === source.length ? { codes, values: Array.from({ length: range.max + 1 }, (_, code) => code) } : null;
+  const length = Math.max(range.max + 1, known?.values.length ?? 0);
+  const Type = length <= 256 ? Uint8Array : Uint16Array;
+  if (known !== undefined && !(known.codes instanceof Type)) return null;
+  const codes = known === undefined
+    ? createArrayLike<Uint8Array | Uint16Array>(Type, source.length, source) : extendColumn(known.codes, source.length, from);
+  const written = writeRows({ codes: Type, number: { op: 'column', values: source }, rows: { op: 'all' } }, source.length, codes, from);
+  return written?.count === source.length - from ? { codes, values: countUp(length, known) } : null;
 }
 
-function createMappedCodes(source: ArrayLike<ClientDataValue>, read: (row: number) => ClientDataValue): ColumnCodes | null {
-  const known = new Map<ClientDataValue, number>();
-  let codes = createSharedArray<Uint8Array | Uint16Array>(Uint8Array, source.length);
+const countUp = (length: number, known: ColumnCodes | undefined): readonly ClientDataValue[] =>
+  known?.values.length === length ? known.values : Array.from({ length }, (_, code) => code);
+
+function createMappedCodes(
+  source: ArrayLike<ClientDataValue>, read: (row: number) => ClientDataValue, known?: ColumnCodes,
+): ColumnCodes | null {
+  // Codes stay the same when more rows come. Those of a column of integers were the numbers themselves.
+  const codeByValue = known?.codeByValue ?? new Map<ClientDataValue, number>(known?.values.map((_, code) => [code, code]));
+  let codes = known === undefined ? createSharedArray<Uint8Array | Uint16Array>(Uint8Array, source.length) : extendColumn(known.codes, source.length);
   let last: ClientDataValue;
   let code = -1;
-  for (let row = 0; row < source.length; row += 1) {
+  for (let row = known?.codes.length ?? 0; row < source.length; row += 1) {
     const value = read(row);
     if (value !== last || code < 0) {
-      const found = known.get(value);
+      const found = codeByValue.get(value);
       if (found === undefined) {
-        if (known.size === MAX_CODES) return null;
-        code = known.size;
-        known.set(value, code);
+        if (codeByValue.size === MAX_CODES) return null;
+        code = codeByValue.size;
+        codeByValue.set(value, code);
         if (code === 256) {
           const first = codes.subarray(0, row);
           codes = createSharedArray(Uint16Array, source.length);
@@ -216,7 +272,7 @@ function createMappedCodes(source: ArrayLike<ClientDataValue>, read: (row: numbe
     }
     codes[row] = code;
   }
-  return { codes, values: [...known.keys()] };
+  return { codeByValue, codes, values: [...codeByValue.keys()] };
 }
 
 /** What a value counts as a time and as none. */
@@ -260,15 +316,17 @@ const MAX_EPOCH = 2n ** 63n - 1n;
 function getEpochs(field: ClientDataField, { epochs }: ColumnCache): BigInt64Array | null {
   const key = getColumnKey(field);
   let known = epochs.get(key);
-  if (known === undefined) epochs.set(key, known = createEpochs(field));
+  if (known === undefined || known !== null && known.length < getFieldLength(field)) epochs.set(key, known = createEpochs(field, known));
   return known;
 }
 
-function createEpochs(field: ClientDataField): BigInt64Array | null {
+/** `known` has the first rows. */
+function createEpochs(field: ClientDataField, known: BigInt64Array | undefined): BigInt64Array | null {
   if (!isFieldDecoded(field) && field.values instanceof BigInt64Array) return field.values;
   const read = createFieldReader(field);
-  const epochs = new BigInt64Array(getFieldLength(field));
-  for (let row = 0; row < epochs.length; row += 1) {
+  const length = getFieldLength(field);
+  const epochs = known === undefined ? new BigInt64Array(length) : extendColumn(known, length);
+  for (let row = known?.length ?? 0; row < length; row += 1) {
     const value = datetimeBigInt(read(row));
     if (value !== null && (value <= NO_EPOCH || value > MAX_EPOCH)) return null;
     epochs[row] = value ?? NO_EPOCH;

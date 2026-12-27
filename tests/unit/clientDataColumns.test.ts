@@ -136,7 +136,7 @@ const isSet = (mask: Uint32Array, row: number) => (mask[row >>> 5]! >>> (row & 3
 for (const rowCount of [1, 31, 33, 2047, 2049, 5000]) {
   const dataset = createDataset(rowCount);
   // Zones and codes of a column are only there from its second use on.
-  const evaluate = createCachedClientDataViewEvaluator(dataset);
+  const { evaluate } = createCachedClientDataViewEvaluator(dataset);
   for (let index = 0; index < 150; index += 1) {
     const filters = Array.from({ length: 1 + index % 3 }, () => createPredicate(dataset));
     const evaluation = evaluate(createState({ filters: filters.map(([predicate], id) => ({ id: String(id), predicate })) }));
@@ -155,7 +155,7 @@ for (const rowCount of [1, 31, 33, 2047, 2049, 5000]) {
 // Whoever adds, changes, moves, switches off and removes filters and formulas step by step gets the same rows as at once.
 for (const rowCount of [3000, 40_000]) {
   const dataset = createDataset(rowCount);
-  const evaluate = createCachedClientDataViewEvaluator(dataset);
+  const { evaluate } = createCachedClientDataViewEvaluator(dataset);
   const outputs = ['sum', 'gap', 'word'];
   type Transformations = ClientDataViewState['transformations'];
   const createTransformations = (): Transformations => [

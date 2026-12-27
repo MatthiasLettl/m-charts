@@ -1,7 +1,7 @@
 ---
 title: Warum es schnell ist
 description: Was zwischen deinen Spalten und dem Bild passiert, und welche Arbeit sich die Bibliothek spart.
-source: ef317f1df92a
+source: 4068f84a45ca
 ---
 
 10 Millionen Zeilen im Browser zu zeichnen gelingt nicht mit einem einzelnen Trick. Das meiste Tempo
@@ -23,11 +23,27 @@ Deine Spalten werden einmal hochgeladen. Beim Zoomen und Verschieben ändern sic
 die der Grafikkarte sagen, welchen Teil sie zeigen soll. Eine Auswahl schickt eine Markierung pro
 Zeile, ein Filter ein Bit.
 
-Die Balken eines Histogramms, die Felder einer Heatmap und die Gruppen der Blasen zählt der Prozessor,
-in kleinen Schritten zwischen zwei Bildern, damit keine Geste darauf wartet. Nur das Ergebnis, ein paar
-tausend Formen, geht an die Grafikkarte. Histogramme zählen einmal und ordnen die Zeilen danach im
-Hintergrund. Ein anderer Ausschnitt oder eine Auswahl braucht dann nur noch ein paar Blicke in diese
-Ordnung statt eines Durchgangs durch alle Zeilen.
+Die Balken eines Histogramms, die Felder einer Heatmap und die Gruppen der Blasen zählt die Grafikkarte
+oder der Prozessor, je nachdem, wer die Zeilen zur Hand hat. Der Prozessor tut das in kleinen Schritten
+zwischen zwei Bildern oder in anderen Threads, damit keine Geste darauf wartet.
+
+## Viele Zeilen pro Befehl
+
+Filter, Farben, Formeln und Zählungen gehen durch ganze Spalten. Ein kleines WebAssembly-Modul macht das in
+Blöcken von 32.768 Zeilen, mit
+[Befehlen](https://github.com/WebAssembly/spec/blob/main/proposals/simd/SIMD.md), die bis zu 16 Werte auf
+einmal bearbeiten. Es geht eine Regel Schritt für Schritt durch, jeden Schritt für den ganzen Block. So hat es
+[MonetDB/X100](https://ir.cwi.nl/pub/16497) (Boncz und andere, 2005) für Datenbanken eingeführt. Zu jedem Block
+einer Spalte merkt sich das Diagramm außerdem den kleinsten und den größten Wert. Ein Filter überspringt dann
+die Blöcke, in denen alle Zeilen passen oder keine.
+
+Liegen deine Spalten in gemeinsamem Speicher, bearbeiten
+[alle Prozessorkerne](/guides/speed/#alle-prozessorkerne-nutzen) gleichzeitig Blöcke.
+
+Eine Änderung kostet nur das, was von ihr abhängt. Während du einen von mehreren Filtern ziehst, sind die
+Zeilen der anderen schon bekannt. Texte werden einmal verglichen, egal wie viele Zeilen sie haben. Und Farben
+aus einer Regel stehen nicht für jede Zeile in einem Array: In Streudiagrammen und Karten rechnet die
+Grafikkarte sie für die Punkte aus, die sie zeichnet.
 
 ## Nicht mehr Zeichen als Pixel
 

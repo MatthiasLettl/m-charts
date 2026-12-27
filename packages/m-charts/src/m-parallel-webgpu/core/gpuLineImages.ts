@@ -1,7 +1,8 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { createLineCounter, MIN_KERNEL_ROWS, type LineCounter } from '../../plot-engine/core/rowKernels.js';
 import { BrushSelection } from '../../m-parallel/core/brushSelection.js';
-import { boundParallelBuffers, KeptLineCounts, type CountedRows } from '../../m-parallel/core/keptLineCounts.js';
+import { boundParallelBuffers, KeptLineCounts, showsAllRows, type CountedRows } from '../../m-parallel/core/keptLineCounts.js';
 import { countActiveRows, CPU_ROWS_PER_MS, CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from '../../m-parallel/core/lineCounting.js';
 import { LINE_BLOCK_1, LINE_BLOCK_2, lineCrowd, lineSumScale, type LineComposite } from '../../m-parallel/core/lineDrawing.js';
 import {
@@ -16,7 +17,7 @@ import { normalizeParallelBrushIntervals, type ParallelBrushIntervals, type Para
 import { promptGpuSignal, waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import type { ParallelGpuPage, ParallelGpuPages } from './gpuPages.js';
 import { GpuLinePipelines } from './gpuLinePipelines.js';
-import { LINE_BRUSH_LIMIT, LINE_VALUE_STEPS } from './lineShaders.js';
+import { LINE_BRUSH_LIMIT, LINE_COUNT_LINES, LINE_VALUE_STEPS } from './lineShaders.js';
 
 /** Fewer rows are counted on the CPU at once. */
 const GPU_COUNT_ROWS = 200_000;
@@ -79,7 +80,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   private readonly cpuCounts = new KeptLineCounts<Int32Array>(({ layer }) => layer.buffers.recordCount / CPU_ROWS_PER_MS);
   /** Memory for the table that the CPU counts at the moment. */
   private counter: LineCounter | null | undefined;
-  private readonly gpuCounts = new KeptLineCounts<GPUBuffer>(({ layer }) => layer.buffers.recordCount / this.rowsPerMs, (buffer) => this.releaseCounts(buffer));
+  private readonly gpuCounts = new KeptLineCounts<GPUBuffer>(({ layer }) => layer.buffers.recordCount / this.rowsPerMs, (buffer) => this.releaseCounts(buffer), true);
   private readonly masks: { bits: RowMask; buffer: GPUBuffer; version: number | undefined }[] = [];
   private readonly pipelines: GpuLinePipelines;
   private rowsPerMs = 1_000_000;
@@ -470,6 +471,9 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     const width = lineTableSize(a);
     const height = lineTableSize(b);
     const size = width * height * channels * 4;
+    // Without a shift, a byte would run over with nearly every row.
+    const isPacked = colorShift > 0 && size / 4 * 5 <= this.device.limits.maxStorageBufferBindingSize;
+    let packed: GPUBuffer | null = null;
     let buffer: GPUBuffer | null = null;
     /** Counts of an earlier brush, or a copy of the new ones for the next brush. */
     let counts: GPUBuffer | null = null;
@@ -489,11 +493,11 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     };
     /** Counts as many of the rows that are left as fit into a part of a frame. Returns how many. */
     const encodePart = (table: GPUBuffer): number => {
-      const pipeline = this.pipelines.compute(changes ? 'change' : 'count', channels);
+      const pipeline = this.pipelines.compute(changes ? 'change' : 'count', isPacked ? 5 : channels);
       const budget = Math.max(2 ** 20, this.rowsPerMs * GPU_COUNT_MS);
       this.reserve((Math.min(rowsLeft.length, PAGES_PER_PASS) + 2) * 256 + BRUSH_BYTES);
       const source = this.rowMask(layer);
-      const beforeMask = before?.mask === undefined ? null : this.maskBuffer(before.mask);
+      const beforeMask = before?.mask === undefined || before.showsAll ? null : this.maskBuffer(before.mask);
       const brushes = changes ? this.pushBrushes(layer, before) : undefined;
       const pass = this.commands().beginComputePass({ label: 'parallel line counts' });
       pass.setPipeline(pipeline);
@@ -505,7 +509,8 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
           this.pushUniforms(layer, next, request, colorShift), { buffer: page.values }, { buffer: source ?? page.values }, { buffer: table },
           ...pages.colorResources(page), changes ? { buffer: beforeMask ?? page.values } : undefined, brushes,
         ]));
-        pass.dispatchWorkgroups(Math.ceil(next.count / (changes ? WORKGROUP_WORDS : WORKGROUP_ROWS)));
+        if (changes) pass.dispatchWorkgroups(Math.ceil(next.count / WORKGROUP_WORDS));
+        else pass.dispatchWorkgroups(Math.ceil(next.count / WORKGROUP_ROWS / LINE_COUNT_LINES), LINE_COUNT_LINES);
         // Most of the time goes into adding lines, and only a few rows change.
         rows += changes ? next.count * 32 / 4 : next.count;
       }
@@ -521,6 +526,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       waiting: pages.loading as Promise<void> | null,
       cancel: () => {
         done = true;
+        if (packed !== null) this.releaseBuffer(packed);
         if (buffer !== null) this.releaseCounts(buffer);
         if (counts !== null) this.releaseCounts(counts);
       },
@@ -529,7 +535,12 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
         if (!task.started) plan();
         task.started = true;
         buffer ??= this.createTable(size, counts === null);
-        let rows = encodePart(counts ?? buffer);
+        if (isPacked && packed === null) {
+          packed = this.createBuffer(size / 4 * 5, GPUBufferUsage.STORAGE, 'parallel packed colors');
+          this.gpuBytes += packed.size;
+        }
+        const target = counts ?? buffer;
+        let rows = encodePart(packed ?? target);
         while (rowsLeft.length > 0) {
           this.flush();
           const earlier = running;
@@ -539,7 +550,12 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
             return null;
           }
           // The next part waits on the graphics card, so that it has no break between two of them.
-          rows = encodePart(counts ?? buffer);
+          rows = encodePart(packed ?? target);
+        }
+        if (packed !== null) {
+          this.encodeTableStep('unpack', 4, [width, height], [target, packed], Math.ceil(width / 256), height);
+          this.releaseBuffer(packed);
+          packed = null;
         }
         const unit = channels === 4 ? 255 / 2 ** colorShift : 1;
         // Only the graphics card knows how many rows a brush has.
@@ -620,7 +636,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
         const [first, last] = pages.storedRange(range.parameter, range);
         return [column.before, column.bits, first | last << 16, Number(all[index + 1]?.parameter !== range.parameter)];
       })) as [number[], number[]];
-    data.set([now.length / 4, earlier.length / 4, Number(before !== null), Number(before?.mask !== undefined), ...now, ...earlier]);
+    data.set([now.length / 4, earlier.length / 4, Number(before !== null), Number(before?.mask !== undefined && !before.showsAll), ...now, ...earlier]);
     return { buffer: this.arena, offset: this.push(data), size: BRUSH_BYTES };
   }
 
@@ -649,7 +665,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       data.set([...pages.colorPlace(page), a.count, b.count, ...bases], 16);
     }
     data.set([
-      count, start, Number(buffers.activeMask !== undefined), colorShift, page.start, Math.min(page.count, buffers.recordCount - page.start), page.rowStep, page.columnStep,
+      count, start, Number(!showsAllRows(buffers)), colorShift, page.start, Math.min(page.count, buffers.recordCount - page.start), page.rowStep, page.columnStep,
     ], 24);
     return { buffer: this.arena, offset: this.push(data), size: UNIFORM_BYTES };
   }
@@ -657,15 +673,8 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   private encodeSums(
     buffer: GPUBuffer, heavy: GPUBuffer, { limit, threshold }: { limit: number; threshold: number }, width: number, height: number, channels: 1 | 4,
   ): void {
-    const uniforms = { buffer: this.arena, offset: this.push(new Uint32Array([width, height, Math.ceil(threshold), limit])), size: 16 };
-    const run = (entryPoint: 'columns' | 'filledCells' | 'heavyCells' | 'rows', others: readonly GPUBuffer[], ...groups: [number, number?]) => {
-      const pipeline = this.pipelines.compute(entryPoint, channels);
-      const pass = this.commands().beginComputePass({ label: `parallel line table, ${entryPoint}` });
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, this.bind(pipeline, [uniforms, { buffer }, ...others.map((other) => ({ buffer: other }))]));
-      pass.dispatchWorkgroups(...groups);
-      pass.end();
-    };
+    const run = (name: 'columns' | 'filledCells' | 'heavyCells' | 'rows', others: readonly GPUBuffer[], ...groups: [number, number?]) =>
+      this.encodeTableStep(name, channels, [width, height, Math.ceil(threshold), limit], [buffer, ...others], ...groups);
     this.commands().clearBuffer(this.filledCells);
     run('filledCells', [this.filledCells], Math.ceil(height / 64));
     run('heavyCells', [heavy, this.filledCells], Math.ceil(width / 256), height);
@@ -673,10 +682,22 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     run('columns', [], Math.ceil(width / 64));
   }
 
+  private encodeTableStep(
+    name: 'columns' | 'filledCells' | 'heavyCells' | 'rows' | 'unpack', channels: 1 | 4, uniforms: readonly number[], buffers: readonly GPUBuffer[], ...groups: [number, number?]
+  ): void {
+    const pipeline = this.pipelines.compute(name, channels);
+    this.reserve(256);
+    const pushed = { buffer: this.arena, offset: this.push(new Uint32Array(uniforms)), size: 16 };
+    const pass = this.commands().beginComputePass({ label: `parallel line table, ${name}` });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.bind(pipeline, [pushed, ...buffers.map((buffer) => ({ buffer }))]));
+    pass.dispatchWorkgroups(...groups);
+    pass.end();
+  }
+
   /** One bit per visible row, or null if all rows are. */
   rowMask({ buffers, version }: LineRows): GPUBuffer | null {
-    const { activeMask } = buffers;
-    return activeMask === undefined ? null : this.maskBuffer(activeMask, boundParallelBuffers.has(buffers) ? undefined : version);
+    return showsAllRows(buffers) ? null : this.maskBuffer(buffers.activeMask!, boundParallelBuffers.has(buffers) ? undefined : version);
   }
 
   /** With a version, an app may have written other rows into the mask since. */
@@ -687,16 +708,28 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       this.masks.push(mask!);
       return mask!.buffer;
     }
-    const buffer = this.createBuffer(bits.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'parallel visible rows');
-    for (let from = 0; from < bits.length; from += MASK_UPLOAD_WORDS) {
-      this.device.queue.writeBuffer(buffer, from * 4, bits.subarray(from, from + MASK_UPLOAD_WORDS) as Uint32Array<ArrayBuffer>);
+    const longer = version === undefined ? this.masks.findIndex((mask) => mask.version === undefined && continues(bits, mask.bits) && bits.byteLength <= mask.buffer.size) : -1;
+    if (longer >= 0) {
+      const [mask] = this.masks.splice(longer, 1);
+      // Only the last word of the earlier rows can have new ones as well.
+      this.writeMask(mask!.buffer, bits, Math.max(0, mask!.bits.length - 1));
+      this.masks.push({ ...mask!, bits });
+      return mask!.buffer;
     }
-    this.pages!.uploadBytes += bits.byteLength;
+    const isLonger = version === undefined && this.masks.some((mask) => continues(bits, mask.bits));
+    const buffer = this.createBuffer(bits.byteLength * (isLonger ? 2 : 1), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'parallel visible rows');
+    this.writeMask(buffer, bits);
     this.gpuBytes += buffer.size;
     this.masks.push({ bits, buffer, version });
     // The next brush needs the masks from before.
     this.keepMasks(LINE_LAYERS * 2);
     return buffer;
+  }
+
+  private writeMask(buffer: GPUBuffer, bits: RowMask, first = 0): void {
+    for (let from = first; from < bits.length; from += MASK_UPLOAD_WORDS) {
+      this.pages!.write(buffer, bits.subarray(from, from + MASK_UPLOAD_WORDS), from * 4);
+    }
   }
 
   private keepMasks(count: number): void {

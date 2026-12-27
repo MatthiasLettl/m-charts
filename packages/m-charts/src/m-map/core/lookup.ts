@@ -24,6 +24,12 @@ const EDGES = [[0, 1], [1, 0], [-1, 0], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, 
 let seen = new Float32Array(2048);
 /** At most 8 MB. More candidates need a second look instead. */
 const MAX_SEEN = 2 ** 20;
+/** Candidates whose sizes and shapes are read together. */
+const BATCH_ROWS = 4096;
+const batchRows = new Uint32Array(BATCH_ROWS);
+const batchPlaces = new Float64Array(BATCH_ROWS * 2);
+const batchRadii = new Float32Array(BATCH_ROWS);
+const batchShapes = new Float32Array(BATCH_ROWS);
 
 export interface MapLookup {
   readonly source: MapHoverEvent['source'];
@@ -189,9 +195,30 @@ function findPoint(
     });
   };
   let count = 0;
-  let best: Omit<Hit, 'stackCount'> | null = null;
+  let best = null as Omit<Hit, 'stackCount'> | null;
   let anchorX = 0;
   let anchorY = 0;
+  let batched = 0;
+  /** Points that are further away than this are not the closest ones. The head of a pin can be closer than its position. */
+  let limit = Infinity;
+  const pinReach = looks.commonShape === null || looks.commonShape === PIN ? looks.maxRadius * sizeScale : 0;
+  const compare = () => {
+    looks.readForms(batchRows.subarray(0, batched), batchRadii.subarray(0, batched), batchShapes.subarray(0, batched));
+    for (let index = 0; index < batched; index += 1) {
+      const [px, py] = [batchPlaces[index * 2]!, batchPlaces[index * 2 + 1]!];
+      const radius = batchRadii[index]! * sizeScale;
+      const centerY = batchShapes[index] === PIN ? py - radius : py;
+      const centerDistance = Math.hypot(px - x, centerY - y);
+      const distance = Math.max(0, centerDistance - radius);
+      if (distance > reach || (best !== null && (distance > best.distance ||
+          (distance === best.distance && centerDistance > best.centerDistance)))) continue;
+      best = { canvasX: px, canvasY: centerY, centerDistance, distance, row: batchRows[index]! };
+      anchorX = px;
+      anchorY = py;
+    }
+    batched = 0;
+    if (best?.distance === 0) limit = best.centerDistance + pinReach;
+  };
   visit((row, px, py) => {
     if (count < MAX_SEEN) {
       if (count * 2 === seen.length) {
@@ -203,16 +230,14 @@ function findPoint(
       seen[count * 2 + 1] = py;
     }
     count += 1;
-    const radius = looks.getRadius(row) * sizeScale;
-    const centerY = looks.getShape(row) === PIN ? py - radius : py;
-    const centerDistance = Math.hypot(px - x, centerY - y);
-    const distance = Math.max(0, centerDistance - radius);
-    if (distance > reach || (best !== null && (distance > best.distance ||
-        (distance === best.distance && centerDistance > best.centerDistance)))) return;
-    best = { canvasX: px, canvasY: centerY, centerDistance, distance, row };
-    anchorX = px;
-    anchorY = py;
+    if (Math.hypot(px - x, py - y) > limit) return;
+    batchRows[batched] = row;
+    batchPlaces[batched * 2] = px;
+    batchPlaces[batched * 2 + 1] = py;
+    batched += 1;
+    if (batched === BATCH_ROWS) compare();
   });
+  compare();
   if (best === null) return { count, hit: null };
   let stackCount = 0;
   const addToStack = (px: number, py: number) => {
@@ -220,7 +245,7 @@ function findPoint(
   };
   if (count > MAX_SEEN) visit((_, px, py) => addToStack(px, py));
   else for (let index = 0; index < count; index += 1) addToStack(seen[index * 2]!, seen[index * 2 + 1]!);
-  return { count, hit: { ...best as Omit<Hit, 'stackCount'>, stackCount } };
+  return { count, hit: { ...best, stackCount } };
 }
 
 function findStroke(

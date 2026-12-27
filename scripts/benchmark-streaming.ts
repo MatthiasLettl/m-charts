@@ -13,6 +13,7 @@ import type { StreamRequest } from '../tests/browser/streaming.browser.js';
  *   pnpm benchmark:streaming --pace 10000000 --rows 25000000 --gestures      zooming and hovering while rows arrive
  *   pnpm benchmark:streaming --first 5000000 --rows 6000000 --pace 500000 --selected 100000    with selected rows
  *   pnpm benchmark:streaming --first 25000000 --rows 25200000 --batch 10000 --steps    one small batch after the other, each until it shows
+ *   pnpm benchmark:streaming --styled --gestures --pace 5000000              with filters, formulas and a look for every row
  *   pnpm benchmark:streaming --server --pace 5000000 --batch 65536           from a server on this computer
  *
  * `doneMs` is the time until all rows show, `blockedMs` the longest time in which the page did not answer.
@@ -31,7 +32,7 @@ function summarize({ nodes, samples = [], timeDeltas = [] }: { nodes: { callFram
   const times = new Map<string, number>();
   samples.forEach((id, index) => {
     const names: string[] = [];
-    for (let at: number | undefined = id; at !== undefined && names.length < 4; at = parent.get(at)) {
+    for (let at: number | undefined = id; at !== undefined && names.length < Number(list('depth', '4')[0]); at = parent.get(at)) {
       const { functionName, lineNumber } = byId.get(at)!.callFrame;
       if (functionName !== '(root)') names.push(`${functionName || 'anonymous'}:${lineNumber + 1}`);
     }
@@ -100,7 +101,7 @@ try {
                 await session?.send('Profiler.enable');
                 await session?.send('Profiler.start');
                 const request = {
-                  batch: Number(batch), chart, gestures: isSet('gestures'), isCounted: !isSet('uncounted'), look, renderer, rows: Number(rows), ...number('first'), ...number('pace'), ...number('selected'), steps: isSet('steps'),
+                  batch: Number(batch), chart, gestures: isSet('gestures'), isCounted: !isSet('uncounted'), look, renderer, rows: Number(rows), ...number('first'), ...number('pace'), ...number('selected'), steps: isSet('steps'), styled: isSet('styled'),
                   ...(isSet('server') && { url: `${url}rows` }),
                 } as StreamRequest;
                 const result = await Promise.race([

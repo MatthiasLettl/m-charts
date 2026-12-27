@@ -13,32 +13,35 @@ import {
   type ParallelWebgl2HoverUpdateMetrics,
 } from '../../m-parallel/core/index.js';
 import { hasDerivedNormalizedValues } from '../../m-parallel/core/buffers.js';
+import { getListedRows } from '../../m-parallel/core/inspection.js';
+import { hasSameHover, type MarkedRows } from '../../m-parallel/core/markedRows.js';
 import type { ParallelFastHoverRendererLike } from '../../m-parallel/engine/index.js';
 import type { ParallelFastTheme } from '../../m-parallel/core/index.js';
 
+const NO_ROWS = new Uint32Array(0);
 const DEFAULT_HOVER = [0.98, 0.72, 0.08, 1] as const;
 
 export class ParallelCanvasHoverRenderer implements ParallelFastHoverRendererLike {
   private axisViewports: ParallelAxisViewports = {};
-  private sourceIndices: Uint32Array = new Uint32Array(0);
+  private rows: MarkedRows = getListedRows(NO_ROWS);
   private theme?: ParallelFastTheme;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private buffers: ParallelBuffers,
     options: ParallelWebgl2HoverOverlayRendererOptions,
-    private readonly drawGpuGroup?: (canvas: HTMLCanvasElement, indices: Uint32Array, color: readonly number[]) => boolean,
+    private readonly drawGpuGroup?: (canvas: HTMLCanvasElement, rows: MarkedRows, color: readonly number[]) => boolean,
   ) {
     this.theme = options.theme;
   }
 
   clear(): ParallelWebgl2HoverDrawMetrics | null {
-    this.sourceIndices = new Uint32Array(0);
+    this.rows = getListedRows(NO_ROWS);
     return this.draw();
   }
 
   dispose(): void {
-    this.sourceIndices = new Uint32Array(0);
+    this.rows = getListedRows(NO_ROWS);
     this.canvas.getContext('2d')?.clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
 
@@ -47,14 +50,14 @@ export class ParallelCanvasHoverRenderer implements ParallelFastHoverRendererLik
     const context = this.canvas.getContext('2d');
     if (context === null) return null;
     context.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    const sourceIndices = this.sourceIndices;
-    if (sourceIndices.length > 0 && this.buffers.axisCount > 0) {
+    const { count } = this.rows;
+    if (count > 0 && this.buffers.axisCount > 0) {
       const color = this.theme?.selectedColor ?? DEFAULT_HOVER;
-      if (sourceIndices.length >= 4096 && this.drawGpuGroup?.(this.canvas, sourceIndices, color)) {
+      if (count >= 4096 && this.drawGpuGroup?.(this.canvas, this.rows, color)) {
         return { drawCallCount: 1, redrawMs: performance.now() - startedAt };
       }
       context.strokeStyle = `rgba(${Math.round(color[0] * 255)}, ${Math.round(color[1] * 255)}, ${Math.round(color[2] * 255)}, ${color[3]})`;
-      const grouped = sourceIndices.length > 1;
+      const grouped = count > 1;
       context.globalAlpha = grouped ? 0.7 : 1;
       context.lineWidth = (grouped ? 1 : 2) * (globalThis.devicePixelRatio || 1);
       context.beginPath();
@@ -87,7 +90,7 @@ export class ParallelCanvasHoverRenderer implements ParallelFastHoverRendererLik
           return !Number.isFinite(raw) ? Number.NaN : span === 0 ? 0.5 : (raw - min) / span;
         };
       });
-      for (const sourceIndex of sourceIndices) {
+      for (const sourceIndex of this.rows.rows) {
         if (!clientRowIsActive(this.buffers.activeMask, sourceIndex)) continue;
         let previousY = 0;
         for (let axisIndex = 0; axisIndex < this.buffers.axisCount; axisIndex += 1) {
@@ -124,7 +127,7 @@ export class ParallelCanvasHoverRenderer implements ParallelFastHoverRendererLik
       context.globalAlpha = 1;
     }
     return {
-      drawCallCount: sourceIndices.length === 0 ? 0 : 1,
+      drawCallCount: count === 0 ? 0 : 1,
       redrawMs: performance.now() - startedAt,
     };
   }
@@ -133,32 +136,28 @@ export class ParallelCanvasHoverRenderer implements ParallelFastHoverRendererLik
     buffers: ParallelBuffers,
     sourceIndex: number | null,
   ): ParallelWebgl2HoverUpdateMetrics {
-    if (buffers === this.buffers &&
-      (sourceIndex === null ? this.sourceIndices.length === 0 :
-        this.sourceIndices.length === 1 && this.sourceIndices[0] === sourceIndex)) {
-      return this.setHoverSourceIndices(buffers, this.sourceIndices);
-    }
-    return this.setHoverSourceIndices(
-      buffers, sourceIndex === null ? new Uint32Array(0) : new Uint32Array([sourceIndex]),
-    );
+    return this.setHoverRows(buffers, getListedRows(sourceIndex === null ? NO_ROWS : new Uint32Array([sourceIndex])));
   }
 
   setHoverSourceIndices(
     buffers: ParallelBuffers,
     sourceIndices: Uint32Array,
   ): ParallelWebgl2HoverUpdateMetrics {
+    return this.setHoverRows(buffers, getListedRows(sourceIndices));
+  }
+
+  /** @internal */
+  setHoverRows(buffers: ParallelBuffers, rows: MarkedRows): ParallelWebgl2HoverUpdateMetrics {
     const startedAt = performance.now();
-    const changed = buffers !== this.buffers || (sourceIndices !== this.sourceIndices &&
-      (sourceIndices.length >= 4096 || sourceIndices.length !== this.sourceIndices.length ||
-        sourceIndices.some((index, position) => index !== this.sourceIndices[position])));
+    const changed = buffers !== this.buffers || !hasSameHover(this.rows, rows);
     this.buffers = buffers;
-    this.sourceIndices = sourceIndices;
-    const segmentCount = sourceIndices.length * Math.max(0, buffers.axisCount - 1);
+    this.rows = rows;
+    const segmentCount = rows.count * Math.max(0, buffers.axisCount - 1);
     return {
       baseRedrawMs: null,
       changed,
       gpuUploadMs: 0,
-      hoverRecordIndex: sourceIndices[0] ?? null,
+      hoverRecordIndex: rows.count === 0 ? null : rows.first,
       hoverSegmentCount: segmentCount,
       hoverVertexCount: segmentCount * 2,
       skipped: !changed,

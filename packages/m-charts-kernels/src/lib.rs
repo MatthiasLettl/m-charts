@@ -11,8 +11,10 @@
 mod count;
 mod differences;
 mod groups;
+mod hide;
 mod lines;
 mod measure;
+mod near;
 mod numbers;
 mod order;
 mod paint;
@@ -146,6 +148,7 @@ const COUNT_NUMBERS: u32 = 46;
 const GROUP: u32 = 47;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
+const KEEP_NEAR: u32 = 50;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -452,6 +455,18 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         lines::count(a, b, colors.cast(), lines, FIRST_ROW, rows, mask);
                     }
                 }
+                KEEP_NEAR => {
+                    let search = &*(op.c as *const near::Search);
+                    let mut nearest = near::Nearest { square: f64::INFINITY, row: 0, pair: 0 };
+                    if !is_empty(&masks[depth - 1], rows) {
+                        let mut columns = [core::ptr::null(); near::AXES];
+                        search.slots().for_each(|(axis, slot)| columns[axis] = column(slot));
+                        nearest = near::keep(columns, search, rows, &mut masks[depth - 1]);
+                    }
+                    FOUND[1] = nearest.square;
+                    FOUND[2] = f64::from(FIRST_ROW + nearest.row);
+                    FOUND[3] = f64::from(nearest.pair);
+                }
                 NUMBERS_OF => {
                     values::copy(column(op.a), op.b, &mut numbers[number_depth][..rows]);
                     number_depth += 1;
@@ -706,6 +721,21 @@ pub unsafe extern "C" fn merge_groups(
     bits: u32,
 ) -> usize {
     unsafe { groups::merge(groups, count, spare, slots, bits) }
+}
+
+/// See `hide::hide`.
+///
+/// # Safety
+/// `view` and `boxes` have to point to a whole `hide::View` and `hide::Boxes`, and `left` to one byte for each pixel of the
+/// view and 16 more.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hide(
+    view: *const hide::View,
+    left: *mut u8,
+    boxes: *mut hide::Boxes,
+    ready: usize,
+) -> usize {
+    unsafe { hide::hide(&*view, left, &mut *boxes, ready) }
 }
 
 /// Marks rows from `first` on, see `texts::find`.

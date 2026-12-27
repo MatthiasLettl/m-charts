@@ -1,3 +1,5 @@
+import { markAppended } from './appendedRows.js';
+
 export type NumberColumn =
   | BigInt64Array | Float32Array | Float64Array | Int8Array | Int16Array | Int32Array
   | Uint8Array | Uint8ClampedArray | Uint16Array | Uint32Array;
@@ -49,6 +51,7 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
   readonly width: number;
   private copied = 0;
   private isExpected: boolean;
+  private last: T | null = null;
   private length = 0;
   private longer: Room<T> | null = null;
   private room: Room<T>;
@@ -65,14 +68,24 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
     return this.room.values.length / this.width;
   }
 
+  /** How many rows there are. */
+  get rowCount(): number {
+    return this.length / this.width;
+  }
+
   append(part: T): void {
-    const end = this.length + part.length;
-    if (end > this.room.values.length) this.grow(end);
-    (this.room.values as Float64Array).set(part as Float64Array, this.length);
-    this.length = end;
-    if (this.isExpected || end * 2 <= this.room.end) return;
-    this.longer ??= createRoom(this.room.values, this.room.end * 2);
-    this.copyUntil(this.longer, Math.min(end, this.copied + part.length * 2));
+    const start = this.length;
+    if (start + part.length > this.room.values.length) this.grow(start + part.length);
+    (this.room.values as Float64Array).set(part as Float64Array, start);
+    this.setLength(start + part.length, start + part.length);
+  }
+
+  /** All rows with room for others up to `rows`. The caller writes the ones from `kept` on. */
+  resize(rows: number, kept: number): T {
+    const length = rows * this.width;
+    if (length > this.room.values.length) this.grow(length);
+    this.setLength(length, Math.min(this.length, kept * this.width));
+    return this.view();
   }
 
   accepts(values: unknown): values is T {
@@ -81,7 +94,23 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
 
   /** The rows from `start` on, without a copy. */
   view(start = 0): T {
-    return this.room.values.subarray(start * this.width, this.length) as T;
+    const { last, length, room: { values } } = this;
+    if (start > 0) return values.subarray(start * this.width, length) as T;
+    if (last?.length === length) return last;
+    const next = values.subarray(0, length) as T;
+    if (last !== null) markAppended(next, last);
+    return this.last = next;
+  }
+
+  /** Numbers before `kept` no longer change. */
+  private setLength(length: number, kept: number): void {
+    const added = length - this.length;
+    this.length = length;
+    // What the caller writes again has to be copied again.
+    this.copied = Math.min(this.copied, kept);
+    if (this.isExpected || length * 2 <= this.room.end) return;
+    this.longer ??= createRoom(this.room.values, this.room.end * 2);
+    this.copyUntil(this.longer, Math.max(this.copied, Math.min(kept, this.copied + added * 2)));
   }
 
   private grow(length: number): void {
@@ -113,6 +142,25 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
     (values as Float64Array).set(this.room.values.subarray(this.copied, end) as Float64Array, this.copied);
     this.copied = end;
   }
+}
+
+const columns = new WeakMap<NumberColumn, GrowingColumn>();
+
+/**
+ * The same numbers with room for others up to `length`. The caller writes the
+ * ones from `kept` on. Only the first call for an array copies it, later ones
+ * go on with their last result, so that new rows cost nothing for the old ones.
+ */
+export function extendColumn<T extends NumberColumn>(values: T, length: number, kept = values.length): T {
+  let column = columns.get(values) as GrowingColumn<T> | undefined;
+  if (column?.rowCount !== values.length) {
+    column = new GrowingColumn(values, length);
+    column.append(values);
+  }
+  const next = column.resize(length, kept);
+  columns.set(next, column);
+  markAppended(next, values);
+  return next;
 }
 
 /** Finds the part with a row, among parts that arrive one after the other and stay as they are. */
@@ -175,6 +223,11 @@ export class PartList<T> {
     }
   }
 
+  /** Reads single items without the detour of `view`. */
+  createReader(): (index: number) => T | undefined {
+    return (index) => this.parts.read(index, readItem) as T | undefined;
+  }
+
   /** The items from `start` on, as an array that later ones do not change. */
   view(start = 0): readonly T[] {
     return createReadonlyArrayView(this.length - start, (index) => this.parts.read(start + index, readItem) as T | undefined);
@@ -204,4 +257,20 @@ export function createReadonlyArrayView<T>(length: number, getValue: (index: num
       return property === 'length' || property in Array.prototype;
     },
   }) as unknown as readonly T[];
+}
+
+const lists = new WeakMap<object, PartList<unknown>>();
+
+/** The same items and others after them. Only the first call for a list copies it. */
+export function extendList<T>(items: ArrayLike<T>, added: ArrayLike<T>): readonly T[] {
+  let list = lists.get(items) as PartList<T> | undefined;
+  if (list?.length !== items.length) {
+    list = new PartList();
+    list.append(items);
+  }
+  list.append(added);
+  const next = list.view();
+  lists.set(next, list);
+  markAppended(next, items);
+  return next;
 }

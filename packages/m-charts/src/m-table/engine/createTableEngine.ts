@@ -5,6 +5,7 @@ import { createSourceSelection } from '../../client-data-view/core/sourceSelecti
 import {
   addEventListenerDisposable, brushEventNameForPhase, createEmitter, createLatestRafScheduler, createResizeLifecycle, DisposableStack, toDisposable, type Disposable,
 } from '../../plot-engine/core/index.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { installDefaultStyles } from '../../plot-engine/core/defaultStyles.js';
 import type { GesturePoint } from '../../plot-engine/core/gestures.js';
 import { rowsToSourceIndices } from '../../xy-plot/core/asyncSelection.js';
@@ -26,7 +27,7 @@ import {
 import { findDomain, NO_DOMAIN, readDomain, type Domain } from '../core/domain.js';
 import { CELL_PADDING, getCategoryCode, getColumnFont, TableRenderer, type TableColumnLook, type TableFrame } from '../core/renderer.js';
 import {
-  appendRows, clipOrder, createPlainOrder, filterOrder, hasRow, intersectMasks, resizeRowMask, type TableRowOrder,
+  appendRows, clipOrder, createOwnOrder, createPlainOrder, filterOrder, growRowMask, hasRow, intersectMasks, keepsPlaces, resizeRowMask, type TableRowOrder,
 } from '../core/rows.js';
 import { createSearchedOrder, type SearchedOrder } from '../core/search.js';
 import { createListedSelection, createMaskedSelection, type TableSelectedRows } from '../core/selection.js';
@@ -74,7 +75,8 @@ type Focus = { readonly columnId: string | null; readonly position: number };
 /** What the default bindings and streams need on top of the commands. */
 export interface TableInternals {
   readonly header: TableHeader;
-  append(columns: TableColumns): void;
+  /** Columns with more rows. `keepsFirstRows` tells whether the ones before still have the same values. */
+  append(columns: TableColumns, keepsFirstRows?: boolean): void;
   /** The rows at these positions, also for a preview. The last position is not part of it. */
   createPositionMask(from: number, to: number): RowMask;
   finishAppend(): void;
@@ -151,6 +153,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   let completeTimer: ReturnType<typeof setTimeout> | undefined;
   disposables.defer(() => clearTimeout(completeTimer));
   let sorted: SortedRows | null = null;
+  let ownOrder: TableRowOrder | undefined;
+  /** The filter behind `order`, or undefined for the rows of a zoom. */
+  let shownMask: RowMask | null | undefined;
   let orderVersion = 0;
   let isOrdering = false;
   /** When the rows of a stream are sorted in next. */
@@ -170,6 +175,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   // Marks
   let selection = createListedSelection(options.selectedSourceIndices ?? EMPTY);
+  let isStreaming = false;
   /** Whether a selection names rows that a stream can still add. */
   let hasLateRows = false;
   let isUpdating = false;
@@ -533,14 +539,22 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const sources = rows.sources.flatMap((source) => {
       const id = before.find((column) => column.source === source)?.id;
       const next = resolved.find((column) => column.id === id)?.source;
-      return next === source || (next?.kind === source.kind && next.axis === source.axis && canInsertRows(next)) ? [next] : [];
+      return next === source || (next?.kind === source.kind && continues(next.axis ?? null, source.axis ?? null) && canInsertRows(next)) ? [next] : [];
     });
     return sources.length === rows.sources.length ? { ...rows, sources } : null;
   }
 
+  /** The rows that the filter shows in their own order. Only counts the ones that a stream added. */
+  function getOwnOrder(): TableRowOrder {
+    const mask = columns.activeMask ?? null;
+    // An application can write into its mask later.
+    const isKept = mask === null || viewSources.has(columns);
+    return ownOrder = createOwnOrder(isKept ? mask : resizeRowMask(mask, rowCount).slice(), rowCount, ownOrder);
+  }
+
   function* findOrder(mask: RowMask | null): RowWork<TableRowOrder> {
     const count = rowCount;
-    if (sort.length === 0) return yield* filterOrder(null, mask, count);
+    if (sort.length === 0) return viewport.rows === null ? getOwnOrder() : yield* filterOrder(null, mask, count);
     const { isKnown, key, keys, known } = readSortKeys();
     let rows = known?.order ?? null;
     if (!isKnown) {
@@ -557,14 +571,15 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       found = search?.withRows(found.read(0, found.count)) ?? found;
     }
     // Rows that a stream added in the meantime wait at the end.
-    return mask === null && rowCount > count ? appendRows(found, count, rowCount) : found;
+    return viewport.rows === null && rowCount > count ? appendRows(found, getOwnOrder()) : found;
   }
 
   /** Shows the rows in their new order, or in the same one again. */
   function applyOrder(reason: TableRowsChangeEvent['reason'], startedAt: number, next: TableRowOrder, search: SearchedOrder | null): void {
-    const isSamePlaces = next === order || (order.isPlain && next.isPlain && next.count >= order.count);
+    const isSamePlaces = next === order || keepsPlaces(next, order);
     if (next !== order) selectedCounts = null;
     order = next;
+    shownMask = viewport.rows === null ? columns.activeMask ?? null : undefined;
     searched = search;
     if (!isSamePlaces) levels.clear();
     hostElement.setAttribute('aria-rowcount', String(order.count + 1));
@@ -687,7 +702,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const { readNumber } = source;
     const rows = sampleRows(rowCount, 4096);
     if (readNumber === null) {
-      const values = findCategories(source, rows);
+      const values = findCategories(source, rows, isStreaming ? levels.get(id)?.categories : undefined);
       const look = { categories: values && new Map(values.map((value, index) => [value, index])) };
       looks.set(id, { look, source });
       return look;
@@ -1427,30 +1442,36 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   internals.set(instance, {
-    append(next) {
+    append(next, keepsFirstRows = true) {
       if (disposed) return;
+      isStreaming = true;
       const [before, from, known] = [resolved, rowCount, sorted];
-      applyData(next, optionsState.spec ?? createDefaultTableSpec(next), [], true);
-      sorted = known && continueSorted(known, before);
+      applyData(next, optionsState.spec ?? createDefaultTableSpec(next), [], keepsFirstRows);
+      sorted = known && keepsFirstRows ? continueSorted(known, before) : null;
       optionsState = { ...optionsState, columns: next };
-      if (viewport.rows !== null) viewport = { ...viewport, rows: { ...viewport.rows, mask: resizeRowMask(viewport.rows.mask, rowCount) } };
+      if (viewport.rows !== null) viewport = { ...viewport, rows: { ...viewport.rows, mask: growRowMask(viewport.rows.mask, rowCount) } };
       // New rows are not selected, except those that the application knew before.
       const counted = selectedCounts?.mask === selectedMask && !hasLateRows ? selectedCounts : null;
       if (hasLateRows) {
         hasLateRows = false;
         selectedMask = toMask(selection.sourceIndices);
-      } else if (selectedMask !== null) selectedMask = resizeRowMask(selectedMask, rowCount);
+      } else if (selectedMask !== null) selectedMask = growRowMask(selectedMask, rowCount);
       if (hoverRow < 0 && hoveredIndex !== null) hoverRow = toRow(hoveredIndex);
-      if (committedMask !== null) committedMask = resizeRowMask(committedMask, rowCount);
+      if (committedMask !== null) committedMask = growRowMask(committedMask, rowCount);
       fitAutoWidths([...sampleRows(rowCount - from, 8).map((row) => from + row), rowCount - 1]);
       layout();
-      if (sort.length === 0) {
+      const { activeMask = null } = columns;
+      const isLonger = keepsFirstRows && shownMask !== undefined && viewport.rows === null && continues(activeMask, shownMask);
+      if (sort.length === 0 || !(isLonger || isOrdering || viewport.rows !== null)) {
         void refreshOrder('data');
-        if (counted !== null && counted.order.isPlain && order.isPlain) keepSelectedCounts(counted);
+        if (counted !== null && keepsPlaces(order, counted.order)) keepSelectedCounts(counted);
         return;
       }
       // New rows wait at the end. A sort for every batch would never end.
-      if (viewport.rows === null) order = appendRows(order, from, rowCount);
+      if (isLonger) {
+        order = appendRows(order, getOwnOrder());
+        shownMask = activeMask;
+      }
       if (counted !== null) keepSelectedCounts(counted);
       hostElement.setAttribute('aria-rowcount', String(order.count + 1));
       fitOverview();
@@ -1463,7 +1484,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     },
     createPositionMask: (from, to) => order.mark(from, to, rowCount),
     finishAppend() {
-      if (!disposed && sort.length > 0) void refreshOrder('data');
+      if (disposed) return;
+      isStreaming = false;
+      looks.clear();
+      requestRender();
+      if (sort.length > 0) void refreshOrder('data');
     },
     getFocus: () => focus,
     getPositionAtPoint,

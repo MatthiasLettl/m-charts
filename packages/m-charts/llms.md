@@ -2,7 +2,7 @@
 
 # m-charts: the complete documentation
 
-m-charts 1.5.0, last changed 2026-12-26
+m-charts 1.5.0, last changed 2026-12-27
 
 All pages of the documentation in one file, for agents and for reading offline. Import everything from
 `@matthiaslettl/m-charts`. The examples with HTML are complete. Shorter blocks leave out imports and
@@ -1407,12 +1407,14 @@ keep a tooltip open.
 
 ### What to expect with many rows
 
-- All rows count, always. A histogram never works with a sample.
-- WebAssembly counts if every parameter has a `domain` and a typed array, with categories
-  numbered from 0. Otherwise JavaScript does, which is slower and gives the same bars.
-  `plot.getDiagnostics().aggregationBackend` tells which one worked.
-- The first image counts all rows once. The chart then puts them in order in the background, and
-  later views, selections and filters need no pass over the rows.
+- All rows count, always. From about 4 million rows on, the first image shows bars estimated from a
+  sample, and the exact ones take their place a moment later. Whatever reads the counts, such as
+  `commands.getRenderSnapshot()`, gets the exact ones at once.
+- The numbers behind a bar, such as `sourceIndices` or the counts per color, are only worked out when
+  you read them. Reading `sourceIndices` of a selection with millions of rows writes a list of that length.
+- Counting is fastest with typed arrays, and in shared memory on
+  [all processor cores](https://m-charts.matthiaslettl.com/docs/guides/speed.md#use-all-processor-cores). With WebGPU, the graphics card counts
+  as well. [Who counts](https://m-charts.matthiaslettl.com/docs/explanation/renderers.md#who-counts) has the details.
 
 ---
 
@@ -3797,11 +3799,26 @@ That is why the library asks you for columns, even though objects would be more 
 Your columns are uploaded once. Zooming and panning only change a few numbers that tell the
 graphics card which part to show. A selection sends one mark per row, and a filter one bit.
 
-The bars of a histogram, the cells of a heatmap and the groups of bubbles are counted on the
-processor, in slices between two images, so that no gesture waits for them. Only the result, a few
-thousand marks, goes to the graphics card. Histograms count once and then put the rows in order in
-the background. After that, another view or a selection needs a few lookups instead of a pass over
-the rows.
+The bars of a histogram, the cells of a heatmap and the groups of bubbles are counted on the graphics card
+or on the processor, whichever has the rows at hand. On the processor, that happens in slices between two
+images or in other threads, so that no gesture waits for it.
+
+### Many rows per instruction
+
+Filters, colors, formulas and counts go through whole columns. A small WebAssembly module does that in blocks
+of 32,768 rows, with [instructions](https://github.com/WebAssembly/spec/blob/main/proposals/simd/SIMD.md)
+that handle up to 16 values at once. It works through a rule step by step, each step for the whole block, as
+[MonetDB/X100](https://ir.cwi.nl/pub/16497) (Boncz and others, 2005) introduced for databases. For each block
+of a column, the chart also remembers the lowest and highest value. A filter then skips the blocks in which
+all rows pass, or none.
+
+If your columns are in shared memory, [all processor cores](https://m-charts.matthiaslettl.com/docs/guides/speed.md#use-all-processor-cores) take blocks
+at the same time.
+
+A change only costs what depends on it. While you drag one of several filters, the rows of the others are
+known already. Texts are compared once, however many rows have them. And colors by a rule are not written into
+an array for every row: in scatter plots and maps, the graphics card works them out for the points that it
+draws.
 
 ### No more marks than pixels
 
@@ -3922,11 +3939,12 @@ All charts look the same with both. Smoothed edges can differ slightly.
 Independent of the renderer, `aggregationBackend` decides who counts the bars of a histogram:
 
 - `'auto'`, the default, takes [WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly)
-  and otherwise JavaScript.
+  and otherwise JavaScript. With WebGPU, the graphics card counts from about 4 million rows on.
+- `'rust-wasm'` always stays on the processor, with WebAssembly.
 - `'typescript'` always takes JavaScript, for example if your security rules forbid WebAssembly.
 
-Both give the same numbers. `plot.getDiagnostics().aggregationBackend` tells which one worked.
-Bubbles and heatmaps count in JavaScript, which is as fast for them.
+All give the same numbers. `plot.getDiagnostics().aggregationBackend` tells whether WebAssembly works
+in this browser.
 
 ### Lost graphics card
 
@@ -6001,15 +6019,16 @@ The others differ in what they know in advance:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `done` | `Promise<void>` | Resolves with the last batch. Rejects when the source fails or loading is stopped. |
-| `abort` | `(reason?: unknown) => void` | Stops loading and keeps the rows so far. |
-| `getColumns` | `() => LineColumns` | All rows so far. |
-| `getProgress` | `() => XyStreamProgress` | Number of rows so far, the expected number, and whether loading is complete. |
-| `getBounds` | `() => XyDataDomain` | The full range of the data so far. |
-| `getViewportFollowing` | `() => boolean` | Whether the visible range follows new rows. |
-| `fitViewport` | `() => void` | Fits once and pauses following. |
-| `setViewportFollowing` | `(following: boolean) => void` | Enabling immediately fits the latest bounds, then follows future growth. |
-| `on` | `<K extends "boundschange" \| "followingchange">(type: K, handler: EventHandler<StreamingViewportEvents<XyDataDomain>[K]>) => Unsubscribe` | Listens to an event. Returns a function that stops listening. |
+| `done` (required) | `Promise<void>` | Resolves with the last batch. Rejects when the source fails or loading is stopped. |
+| `abort` (required) | `(reason?: unknown) => void` | Stops loading and keeps the rows so far. |
+| `getColumns` (required) | `() => LineColumns` | All rows so far. |
+| `getProgress` (required) | `() => XyStreamProgress` | Number of rows so far, the expected number, and whether loading is complete. |
+| `getBounds` (required) | `() => XyDataDomain` | The full range of the data so far. |
+| `getViewportFollowing` (required) | `() => boolean` | Whether the visible range follows new rows. |
+| `fitViewport` (required) | `() => void` | Fits once and pauses following. |
+| `setViewportFollowing` (required) | `(following: boolean) => void` | Enabling immediately fits the latest bounds, then follows future growth. |
+| `on` (required) | `<K extends "boundschange" \| "followingchange">(type: K, handler: EventHandler<StreamingViewportEvents<XyDataDomain>[K]>) => Unsubscribe` | Listens to an event. Returns a function that stops listening. |
+| `view` | `ClientDataView` | The view of `clientView`. New rows come without a `change` event, and a row mask hides them. |
 
 For parallel coordinates, `getBuffers()` replaces `getColumns()`.
 
@@ -6068,8 +6087,8 @@ commands, events and gestures are those of the normal charts.
 
 - **Nothing falls back.** Listen to `renderstatechange` and `contextlost`, or wait for `ready`
   with WebGPU.
-- **Histograms with WebGL2** count in JavaScript and apply a bar width to all subplots of a
-  parameter, unless you set `aggregationBackend`.
+- **Histograms with WebGL2** apply a bar width to all subplots of a parameter, unless you set
+  `aggregationBackend`.
 - **WebGPU** has more: `interactive` resolves with the first image, `ready` with the complete
   one, `getWebgpuDiagnostics()` shows times and memory, and `waitForGpuIdle()` waits for all
   work so far.

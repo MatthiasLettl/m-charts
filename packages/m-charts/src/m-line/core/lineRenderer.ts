@@ -1,3 +1,4 @@
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import type { XyControllerOptions, XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
 import { resolveLineSpec } from './spec.js';
 import { DEFAULT_LINE_THEME, LineScene, type LineFrame } from './lineScene.js';
@@ -147,12 +148,14 @@ export abstract class LineRenderer implements XyRendererLike {
   }
 
   /** @internal Rows of a stream. The rows before `startPoint` stay as they are. */
-  appendData({ columns, startPoint }: XyRendererAppendOptions): void {
+  appendData({ clientView, columns, startPoint }: XyRendererAppendOptions): void {
     if (this.isDisposed) return;
     if (startPoint !== this.scene.rowCount || columns.x.length < startPoint) {
       throw new Error(`Streamed line append starts at ${startPoint}; expected ${this.scene.rowCount}.`);
     }
-    this.scene.append(columns);
+    // The rows so far can have other positions, for example after the difference to a row that is new.
+    if (clientView === undefined || continues(columns, this.scene.columns)) this.scene.append(columns);
+    else this.scene.update({ columns });
     this.appendedAt = performance.now();
     // Preparing a frame for every batch would slow down a fast stream.
     this.streamTimer ??= setTimeout(() => {

@@ -1,14 +1,23 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { getClientViewFilterMask } from '../../client-data-view/core/controller.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import { evaluateHistogramClientView } from '../core/clientView.js';
+import { evaluateHistogramClientView, type HistogramClientViewBinding } from '../core/clientView.js';
 import { resolveHistogramRendererTheme } from '../core/renderer.js';
 import { SelectedRows } from '../core/selectedRows.js';
+import type { HistogramColumns } from '../core/types.js';
 import { getHistogramLinkAccess, getVisibleRows, registerHistogramLink } from './linkAdapter.js';
 import type { HistogramPlotInstance, HistogramPlotOptions } from './types.js';
 
+const streamedRows = new WeakMap<HistogramClientViewBinding, (columns: HistogramColumns, changes: Partial<HistogramPlotOptions>) => void>();
+
+/** @internal Shows the rows of `columns`, which the view of a stream has already. */
+export function appendToHistogramBinding(clientView: HistogramClientViewBinding, columns: HistogramColumns, changes: Partial<HistogramPlotOptions>): void {
+  streamedRows.get(clientView)!(columns, changes);
+}
+
 export function prepareHistogramBinding(options: HistogramPlotOptions) {
-  const { columns, clientView } = options;
+  const { clientView } = options;
+  let { columns } = options;
   if (!clientView) return;
   if (!columns || options.spec.mode !== 'histogram') {
     throw new TypeError('Histogram clientView requires raw columns in histogram mode; pre-aggregated bars have no row pipeline.');
@@ -16,8 +25,9 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
 
   let sourceSpec = options.spec;
   let theme = options.theme;
+  const source = columns;
   const evaluate = () => evaluateHistogramClientView(
-    clientView, columns, resolveHistogramRendererTheme(theme).defaultBarColor.map((v) => Math.round(v * 255)),
+    clientView, columns!, resolveHistogramRendererTheme(theme).defaultBarColor.map((v) => Math.round(v * 255)),
   );
   let evaluation = evaluate();
   // Set by a plot link. Own filters of the view reset another selection, a row mask keeps it.
@@ -27,27 +37,33 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
     ...sourceSpec,
     parameters: sourceSpec.parameters.map((parameter) => {
       const projected = evaluation.columns.parameters?.find((p) => p.key === parameter.key);
-      const original = columns.parameters?.find((p) => p.key === parameter.key);
+      const original = source.parameters?.find((p) => p.key === parameter.key);
       return projected && projected !== original ? { ...projected, label: parameter.label } : parameter;
     }),
   });
   let spec = projectSpec();
-  const fields = Object.keys(columns.valuesByParameter).map((key) => clientView.fieldByParameter?.[key] ?? key);
+  const fields = Object.keys(source.valuesByParameter).map((key) => clientView.fieldByParameter?.[key] ?? key);
   return {
     initial: { columns: evaluation.columns, spec, aggregation: undefined },
     diagnostics: () => ({
       ...evaluation.metrics, revision: evaluation.revision, sourceStyleMode: evaluation.sourceStyleMode,
     }),
     attach(plot: HistogramPlotInstance) {
-      plot.use(() => validateBinding(clientView.view, columns.ids.length, fields));
+      plot.use(() => validateBinding(clientView.view, () => columns!.ids.length, fields));
       const update = plot.update.bind(plot);
+      streamedRows.set(clientView, (added, changes) => {
+        columns = added;
+        evaluation = evaluate();
+        spec = projectSpec();
+        update({ ...changes, columns: evaluation.columns, spec });
+      });
       plot.update = ({ columns: nextColumns, spec: nextSpec, aggregation, ...mutable }) => {
         if (nextColumns !== undefined && nextColumns !== columns) {
           throw new TypeError('Histogram source columns are immutable while clientView is attached; recreate the view and plot for a new dataset.');
         }
         if (aggregation !== undefined) throw new TypeError('An aggregation override is unavailable while clientView is attached.');
         if (nextSpec !== undefined) {
-          if (nextSpec.mode !== 'histogram' || nextSpec.parameters.some((p) => !Object.hasOwn(columns.valuesByParameter, p.key))) {
+          if (nextSpec.mode !== 'histogram' || nextSpec.parameters.some((p) => !Object.hasOwn(source.valuesByParameter, p.key))) {
             throw new TypeError('Client histogram specs require resident raw parameters.');
           }
           sourceSpec = nextSpec;

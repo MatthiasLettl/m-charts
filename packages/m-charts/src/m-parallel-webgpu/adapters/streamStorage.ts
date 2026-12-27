@@ -5,6 +5,8 @@ import {
   type ParallelSelectedRecord,
   type ParallelWebgpuPackedPage,
 } from '../../m-parallel/core/index.js';
+import { boundParallelBuffers } from '../../m-parallel/core/keptLineCounts.js';
+import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { createReadonlyArrayView, GrowingColumn, PartList, Parts, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
 import type { ParallelWebgpuStreamBatch, ParallelWebgpuStreamSource } from './streaming.js';
 
@@ -106,6 +108,7 @@ export class ParallelStreamStorage {
   private readonly packedPages: ParallelWebgpuPackedPage[] = [];
   private readonly preselected = new GrowingColumn(new Uint32Array(0), 1024);
   private readonly shape: BatchShape;
+  private shown: ParallelBuffers | null = null;
   private shownPages = 0;
 
   constructor(batch: ParallelWebgpuStreamBatch, private readonly source: ParallelWebgpuStreamSource) {
@@ -134,10 +137,11 @@ export class ParallelStreamStorage {
 
   /** All rows so far, without a copy of their values. */
   getBuffers(): ParallelBuffers {
-    const { colors, count, first, identities, packedPages, source } = this;
+    const { colors, count, first, identities, packedPages, shown, source } = this;
+    if (shown?.recordCount === count) return shown;
     const preselected = this.preselected.view();
     const ids = this.ids.view();
-    return {
+    const buffers: ParallelBuffers = {
       ...first,
       domainsByAxis: source.domainsByAxis,
       ids,
@@ -165,6 +169,13 @@ export class ParallelStreamStorage {
         },
       }),
     };
+    boundParallelBuffers.add(buffers);
+    if (shown !== null) {
+      markAppended(buffers, shown);
+      for (const axis of this.axes.keys()) markAppended(buffers.rawValuesByAxis[axis]!, shown.rawValuesByAxis[axis]!);
+      if (buffers.styleBuffers && shown.styleBuffers) markAppended(buffers.styleBuffers, shown.styleBuffers);
+    }
+    return this.shown = buffers;
   }
 
   /** The packed pages since the last call. */
