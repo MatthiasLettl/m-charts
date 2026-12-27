@@ -552,10 +552,11 @@ test('the wall keeps its time of day', async ({ page }) => {
   await expect(page.getByTestId('lab-hour')).toBeEnabled({ timeout: 30_000 });
   await page.getByTestId('lab-hour').press('End');
   const matches = page.getByTestId('lab-matches');
-  await expect(matches).not.toContainText('100,000 of');
-  await page.getByTestId('lab-rides').getByRole('radio', { checked: false }).first().click();
   await expect(matches).toContainText('of 1,000,000');
   await expect(matches).not.toContainText('1,000,000 of');
+  await page.getByTestId('lab-rides').getByRole('radio', { checked: false }).first().click();
+  await expect(matches).toContainText('of 100,000');
+  await expect(matches).not.toContainText('100,000 of');
 });
 
 test('the globe comes back to its size while it turns, and a double click comes closer', async ({ page }) => {
