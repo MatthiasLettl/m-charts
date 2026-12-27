@@ -218,7 +218,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
 
   /** Shows other values, colors or visible rows of the same data. */
   updateClientViewBuffers(buffers: ParallelBuffers, selected?: MarkedRows): Promise<void> {
-    if (buffers.recordCount !== this.buffers.recordCount || buffers.axisOrder !== this.buffers.axisOrder) {
+    const { axisOrder, recordCount } = this.buffers;
+    if (buffers.recordCount !== recordCount || buffers.axisOrder.length !== axisOrder.length || !buffers.axisOrder.every((axis) => axisOrder.includes(axis))) {
       return Promise.reject(new TypeError('Client views must retain the source row count and axes.'));
     }
     this.requested = { buffers, selected };

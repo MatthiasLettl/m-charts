@@ -257,7 +257,7 @@ export class ParallelWebgl2SegmentRenderer {
     if (selected !== undefined) this.marked[2] = selected;
     if (this.previewed !== null) this.previewBrushes({ ...this.previewed });
     if (previous.rawValuesByAxis !== next.rawValuesByAxis || previous.styleBuffers !== next.styleBuffers ||
-        previous.activeMask !== next.activeMask || previous.recordCount !== next.recordCount) this.updateRows();
+        previous.activeMask !== next.activeMask || previous.axisOrder !== next.axisOrder || previous.recordCount !== next.recordCount) this.updateRows();
   }
 
   resolveInspection(query: ParallelInspectionQuery) {
