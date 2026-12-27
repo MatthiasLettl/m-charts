@@ -17,8 +17,8 @@ const MAX_PARTS = 8;
  * rows that a stream adds get parts of their own, since only these have to be sorted and drawn again then.
  *
  * A part joins the ones behind it when they have a share of its rows. So there are only a few parts, and every row
- * moves a few times, however many follow: this is the logarithmic method of Bentley and Saxe
- * (https://doi.org/10.1016/0196-6774(80)90015-2). It happens in small steps, while frames show the parts as they are.
+ * moves a few times, however many follow, like in https://en.wikipedia.org/wiki/Dynamization. It happens in small steps,
+ * while frames show the parts as they are.
  */
 export class PathParts {
   /** From old to new rows. Later ones are in front of the ones before, until they are one part. */
