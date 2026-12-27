@@ -6,8 +6,8 @@ export type RowWork<T> = Generator<Promise<void> | void, T, void>;
 
 /** Rows between two looks at the clock. */
 export const ROWS_PER_STEP = 1 << 16;
-const SLICE_MS = 8;
-const QUIET_SLICE_MS = 5;
+/** Leaves time for a picture within a frame of a fast screen. */
+const SLICE_MS = 5;
 /** Hidden pages have no frames. */
 const MAX_FRAME_MS = 100;
 
@@ -30,14 +30,15 @@ export function runNow<T>(work: RowWork<T>): T {
  * browsers would otherwise skip frames for it. Nobody waits for its end.
  */
 export async function runInSlices<T>(work: RowWork<T>, isCurrent: () => boolean, isQuiet = false): Promise<T | null> {
+  const yieldToFrame = createFramePace();
   for (;;) {
-    const deadline = performance.now() + (isQuiet ? QUIET_SLICE_MS : SLICE_MS);
+    const deadline = performance.now() + SLICE_MS;
     do {
       const step = work.next();
       if (step.done) return step.value;
     } while (performance.now() < deadline);
     if (isQuiet) await nextFrame();
-    await yieldToPage();
+    await yieldToFrame();
     if (!isCurrent()) return null;
   }
 }
