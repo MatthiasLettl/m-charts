@@ -16,11 +16,16 @@ interface Chunk {
 
 type WriteLooks = (rows: Uint32Array, out: Uint32Array) => void;
 
-/** Row and index in the result of the values that are missing. */
-const missingRows = createRowBuffer(PART_ROWS);
-const missingPlaces = new Uint32Array(PART_ROWS);
-const missingWords = new Uint32Array(PART_ROWS * 2);
-const range = new Uint32Array(PART_ROWS);
+const createBuffers = () => ({
+  /** Row and index in the result of the values that are missing. */
+  missingPlaces: new Uint32Array(PART_ROWS),
+  missingRows: createRowBuffer(PART_ROWS),
+  missingWords: new Uint32Array(PART_ROWS * 2),
+  range: new Uint32Array(PART_ROWS),
+});
+let buffers: ReturnType<typeof createBuffers> | undefined;
+/** All caches share them. Apps without such a map need no memory for them. */
+const getBuffers = () => buffers ??= createBuffers();
 
 /**
  * Colors and styles by position in the order of a layer. Only rows that
@@ -36,6 +41,7 @@ export class LookCache {
   /** The values of some positions, one after the other, up to `PART_ROWS`. `write` works out some rows. */
   read(rows: Uint32Array, positions: Uint32Array, out: Uint32Array, write: WriteLooks): void {
     const { length } = positions;
+    const { missingPlaces, missingRows, missingWords } = getBuffers();
     let missing = 0;
     let last = -1;
     let chunk!: Chunk;
@@ -80,6 +86,7 @@ export class LookCache {
 
   /** The same for positions that follow each other. */
   readRange(rows: Uint32Array, start: number, count: number, out: Uint32Array, write: WriteLooks): void {
+    const { range } = getBuffers();
     for (let index = 0; index < count; index += 1) range[index] = start + index;
     this.read(rows, range.subarray(0, count), out, write);
   }

@@ -11,12 +11,13 @@ const DEGREES = Math.PI / 180;
 const COLUMN_MS = 2e-5;
 /** Fewer points say little about the time for one. */
 const MIN_MEASURED_POINTS = 16_384;
-/** Values of the rows of one part. */
-const partColors = new Uint32Array(PART_ROWS);
-const partNumbers = new Float32Array(PART_ROWS);
-const partPaths = new Uint32Array(PART_ROWS);
-const partShapes = new Float32Array(PART_ROWS);
-const partTurns = new Float32Array(PART_ROWS);
+const createPart = () => ({
+  partColors: new Uint32Array(PART_ROWS), partNumbers: new Float32Array(PART_ROWS), partPaths: new Uint32Array(PART_ROWS),
+  partShapes: new Float32Array(PART_ROWS), partTurns: new Float32Array(PART_ROWS),
+});
+let values: ReturnType<typeof createPart> | undefined;
+/** Values of the rows of one part. Apps without a map need no memory for them. */
+const getPart = () => values ??= createPart();
 
 /** RGBA bytes in the order of the GPU. */
 export function packMapColor([red, green, blue, alpha]: MapColor, opacity = 1): number {
@@ -135,6 +136,7 @@ export class RowLooks {
    */
   paintStrokes({ count, rows, weights, words }: StrokePoints, isRanked: boolean, opacity = 1): void {
     const { dashes, series, sizes, widths } = this;
+    const { partNumbers, partPaths } = getPart();
     const startedAt = performance.now();
     const hasPaths = series !== undefined;
     const styles = Uint32Array.from(widths, (width, path) => packStrokeStyle(width, dashes[path]!, isRanked && hasPaths ? path : 0));
@@ -159,6 +161,7 @@ export class RowLooks {
   /** Leaves the series of the rows in `partPaths`. */
   private writeColors(rows: Uint32Array, out: Uint32Array, size = 2, first = 0): void {
     const { channels, colors, opacities, ownColors, rowOpacity, series } = this;
+    const { partColors, partNumbers, partPaths } = getPart();
     const { length } = rows;
     const hasPaths = series !== undefined;
     if (hasPaths) for (let index = 0; index < length; index += 1) partPaths[index] = series[rows[index]!]!;
@@ -196,6 +199,7 @@ export class RowLooks {
       for (let index = 0; index < length; index += 1) out[index * 2 + 1] = pointStyle;
       return;
     }
+    const { partNumbers, partShapes, partTurns } = getPart();
     const [radii, shapes, turns] = [partNumbers, partShapes, partTurns].map((numbers) => numbers.subarray(0, length)) as [Float32Array, Float32Array, Float32Array];
     this.readForms(rows, radii, shapes);
     if (rotations === undefined) turns.fill(0);

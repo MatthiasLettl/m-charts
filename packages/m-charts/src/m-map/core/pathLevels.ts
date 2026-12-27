@@ -49,6 +49,8 @@ export interface PathCover {
   readonly counts: Uint8Array;
   /** How many of them are in front, or `NO_WAY`. */
   readonly ranks: Uint8Array;
+  /** How many ways have each rank. */
+  readonly sizes: Uint32Array;
 }
 
 /** The rows that a path needs at one scale. */
@@ -376,13 +378,17 @@ class CullJob extends LevelJob {
     const { count, culler, kept, view: { shift } } = this;
     if (this.merged === null) {
       kept.sort((left, right) => right.from - left.from);
-      this.merged = { cover: { counts: new Uint8Array(count), ranks: new Uint8Array(count) }, rows: new LevelRows(null, count) };
+      this.merged = { cover: { counts: new Uint8Array(count), ranks: new Uint8Array(count), sizes: new Uint32Array(NO_WAY + 1) }, rows: new LevelRows(null, count) };
     }
-    const { cover: { counts, ranks }, rows } = this.merged;
+    const { cover: { counts, ranks, sizes }, rows } = this.merged;
     for (const end = rows.count + MERGED_ROWS; kept.length > 0 && rows.count < end;) {
       const part = kept.pop()!;
       ranks.set(part.ranks, rows.count);
-      for (let index = 0; index < part.ranks.length; index += 1) counts[rows.count + index] = part.ranks[index] === NO_WAY ? 0 : culler!.getCount(part.pixels[index]!);
+      for (let index = 0; index < part.ranks.length; index += 1) {
+        const rank = part.ranks[index]!;
+        sizes[rank]! += 1;
+        counts[rows.count + index] = rank === NO_WAY ? 0 : culler!.getCount(part.pixels[index]!);
+      }
       rows.addAll(part);
     }
     rows.bound();
@@ -523,7 +529,8 @@ export class PathLevels {
   /** Does some work at once. What is left follows in steps, but only for a view at rest. */
   private run(job: LevelJob, { isPreview }: PathView, rowCount: number): boolean {
     if (this.isDirect || (isPreview && rowCount <= PREVIEW_WINDOW_ROWS)) job.finish();
-    else if (!isPreview && !job.run(job.isStarted ? NEXT_MS : DIRECT_MS)) this.needed = [...this.needed, job];
+    // Far more rows are never done in time.
+    else if (!isPreview && (rowCount > DIRECT_ROWS || !job.run(job.isStarted ? NEXT_MS : DIRECT_MS))) this.needed = [...this.needed, job];
     return job.level !== null;
   }
 

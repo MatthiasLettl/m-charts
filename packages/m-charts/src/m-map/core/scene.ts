@@ -6,7 +6,7 @@ import { findRow } from '../../xy-plot/core/sourceSelection.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import {
-  CHUNK_ROWS, copyRowValues, createMapBuffer, createRowValues, partWords, STROKE_WORDS, StrokePoints, touchMapBuffer, type MapBuffer, type MapRowValues,
+  CHUNK_ROWS, copyRowValues, createMapBuffer, createRowValues, getPartWords, STROKE_WORDS, StrokePoints, touchMapBuffer, type MapBuffer, type MapRowValues,
 } from './buffers.js';
 import { MapCamera, type MapCameraState } from './camera.js';
 import { NO_WAY } from './hiddenStrokes.js';
@@ -44,6 +44,8 @@ const MAX_FRONT_POINTS = 300_000;
 /** What a frame may spend on them, and on strokes that would leave gaps. */
 const FRONT_MS = 8;
 const STROKE_MS = 24;
+/** The part of it for a sample, which others replace in a moment. */
+const SAMPLE_SHARE = 1 / 3;
 /** About how long a point of a stroke takes without its color. */
 const STROKE_POINT_MS = 1.5e-5;
 const MIN_STROKE_POINTS = 32_768;
@@ -775,9 +777,9 @@ export class MapScene {
     const view = path === undefined ? null : this.getPathView(state, visible, isPreview);
     const key = `${this.getShift()} ${isGlobe} ${looks.hasDashes} ${view?.layers}`;
     const last = state.image;
+    const isPainted = last?.looks === looks && (points.weights === null || last.opacity === opacity);
     if (last !== null && last.key === key && (isPreview || !last.isReduced) &&
         (last.view === null || last.level!.cover === null ? containsArea(last.area, last, visible, camera) : coversView(last.view, view!))) {
-      const isPainted = last.looks === looks && (points.weights === null || last.opacity === opacity);
       if (isPainted || points.count <= room.most * 2) {
         this.isCoarse ||= last.isReduced;
         if (!isPainted) {
@@ -804,6 +806,12 @@ export class MapScene {
       this.isCoarse = true;
       return last;
     }
+    const getAll = (level: ChosenLevel): StrokeImage['all'] => (own, getMaxPoints) => this.createWays(own, level, pieceUnits, getMaxPoints);
+    // Until the image has all strokes, a sample of them is as good as another one.
+    if (chosen?.isReady === true && !isPreview && isPainted && last?.isReduced === true && last.key === key && last.count >= MIN_STROKE_POINTS &&
+        chosen.level.count > room.most && containsArea(last.area, last, visible, camera)) {
+      return state.image = { ...last, all: getAll(chosen), isReduced: false, level: chosen.level, view: chosen.view };
+    }
     let all: StrokeImage['all'] = null;
     let isReduced: boolean;
     let weight = 1;
@@ -813,9 +821,9 @@ export class MapScene {
       isReduced = drawn.isDraft || (isPreview && weight > 1);
       ({ all } = drawn);
     } else {
-      const { hasAll, thinning } = this.addPaths(state, points, chosen, pieceUnits, room);
+      const { hasAll, thinning } = this.addPaths(state, points, chosen, pieceUnits, chosen.isReady ? room : { ...room, most: room.most * SAMPLE_SHARE });
       isReduced = !chosen.isReady || (isPreview && thinning > 1);
-      if (!hasAll && chosen.isReady) all = (own, getMaxPoints) => this.createWays(own, chosen, pieceUnits, getMaxPoints);
+      if (!hasAll && chosen.isReady) all = getAll(chosen);
     }
     looks.paintStrokes(points, path !== undefined, opacity);
     this.isCoarse ||= isReduced;
@@ -866,15 +874,11 @@ export class MapScene {
   } {
     const { level: { blocks, count, cover }, view: { area, camera: { originX, originY } } } = chosen;
     const visible = findBlocks(blocks, area, originX, originY);
-    /** Rows by the number of paths in front of them. */
-    const sizes = new Uint32Array(NO_WAY + 1);
     let total = 0;
-    for (let index = 0; index < visible.length; index += 2) {
-      const [from, end] = [visible[index]! * BLOCK_ROWS, Math.min(count, visible[index + 1]! * BLOCK_ROWS)];
-      total += end - from;
-      if (cover === null) sizes[0]! += end - from;
-      else for (let at = from; at < end; at += 1) sizes[cover.ranks[at]!]! += 1;
-    }
+    for (let index = 0; index < visible.length; index += 2) total += Math.min(count, visible[index + 1]! * BLOCK_ROWS) - visible[index]! * BLOCK_ROWS;
+    /** Rows by the number of paths in front of them. A level with only the visible ones is as large as its view. */
+    const sizes = cover?.sizes ?? [total];
+    if (cover !== null) total = count - sizes[NO_WAY]!;
     let layers = 1;
     let size = sizes[0]!;
     while (layers < NO_WAY && size + sizes[layers]! <= front) size += sizes[layers++]!;
@@ -882,7 +886,7 @@ export class MapScene {
     const thinning = size <= most ? 1 : Math.ceil(size * 2 / most);
     out.clear();
     this.addWays(state, out, chosen, { layers, mask, pieceUnits, thinning }, visible, { place: 0, run: 0 }, Infinity);
-    return { hasAll: thinning === 1 && size === total - sizes[NO_WAY]!, thinning };
+    return { hasAll: thinning === 1 && size === total, thinning };
   }
 
   /** Goes on with the ways of a level until there are `maxPoints` more or less. Null when nothing is left. */
@@ -1027,7 +1031,7 @@ export class MapScene {
         const count = Math.min(CHUNK_ROWS, values.length - start);
         if (cache.countMissing([start, 1]) <= CHUNK_ROWS - count) continue;
         if (performance.now() >= endsAt) return true;
-        cache.readRange(rows, start, count, partWords, looks.writePoints);
+        cache.readRange(rows, start, count, getPartWords(), looks.writePoints);
       }
     }
     return false;

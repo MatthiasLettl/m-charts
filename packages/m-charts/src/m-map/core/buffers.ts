@@ -33,8 +33,9 @@ export const PART_ROWS = 131_072;
 export const PART_FLAG_WORDS = PART_ROWS / 32;
 /** Rows whose values are written and uploaded together. */
 export const CHUNK_ROWS = 2048;
+let partWords: Uint32Array | undefined;
 /** Values of one part on their way to the GPU. */
-export const partWords = new Uint32Array(PART_ROWS * 2);
+export const getPartWords = (): Uint32Array => partWords ??= new Uint32Array(PART_ROWS * 2);
 
 /** Which rows of a buffer are on the GPU already. */
 export class UploadedRows {

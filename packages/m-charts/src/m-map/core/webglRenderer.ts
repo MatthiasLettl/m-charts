@@ -4,7 +4,7 @@ import { WebglCoverage, type WebglCoverageImage } from '../../plot-engine/core/w
 import { createWebglProgram } from '../../plot-engine/core/webglProgram.js';
 import { WebglRecords, WebglStrips } from '../../plot-engine/core/webglRecords.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
-import { PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, UploadedRows, visitParts, type MapBuffer, type MapRowValues } from './buffers.js';
+import { getPartWords, PART_FLAG_WORDS, PART_ROWS, STROKE_WORDS, UploadedRows, visitParts, type MapBuffer, type MapRowValues } from './buffers.js';
 import type { MovingImagePurpose, MovingImageStep } from './movingImages.js';
 import { getReachPx, type PointImageStep } from './pointImages.js';
 import { MapRenderer, MAX_PENDING_FRAMES, type MapDrawMetrics, type MapRendererOptions } from './renderer.js';
@@ -516,6 +516,7 @@ export class MapWebglRenderer extends MapRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, target.byteLength, gl.STATIC_DRAW);
       target.uploaded.clear();
     }
+    const partWords = getPartWords();
     target.uploaded.complete(firstRow, rowCount, length, (first, count) => {
       source.write(part * PART_ROWS + first, count, partWords);
       gl.bufferSubData(gl.ARRAY_BUFFER, first * size * 4, partWords, 0, count * size);
