@@ -604,7 +604,7 @@ export function MMapPlotRoute() {
               <ClientViewControls
                 chart="map"
                 onApplied={(action) => { if (action === 'reset' || action === 'selection' || action === 'import') clearSelection(); }}
-                selectedSourceIndices={selected}
+                selection={{ sourceIndices: selected }}
                 view={clientView.view}
               />
             )}

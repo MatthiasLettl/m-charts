@@ -1471,7 +1471,7 @@ export function MParallelPlotRoute() {
                 )}
               </div>
             </section>
-            {clientViewBinding && largeFields === undefined && <ClientViewControls chart="parallel" sourceDomains={readyBuffers?.domainsByAxis} transformedDomains={clientDisplayBuffers?.domainsByAxis} view={clientViewBinding.view} selectedSourceIndices={clientSelectedIndices}
+            {clientViewBinding && largeFields === undefined && <ClientViewControls chart="parallel" sourceDomains={readyBuffers?.domainsByAxis} transformedDomains={clientDisplayBuffers?.domainsByAxis} view={clientViewBinding.view} selection={{ sourceIndices: clientSelectedIndices }}
               uploads={clientUploads}
               onApplied={(action) => {
                 if (action === 'reset' || action === 'selection' || action === 'import') {

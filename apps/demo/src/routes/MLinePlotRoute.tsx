@@ -539,7 +539,7 @@ export function MLinePlotRoute() {
                   // Formulas can move the values out of sight.
                   if (action === 'reset' || action === 'transformation' || action === 'import') fitView();
                 }}
-                selectedSourceIndices={selected}
+                selection={{ sourceIndices: selected }}
                 view={clientView.view}
               />
             )}

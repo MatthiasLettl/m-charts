@@ -156,6 +156,14 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'line' | 'his
         await settled();
         await expect(panel.getByTestId('client-view-visible-count')).toHaveText((inside ? selected : rows - selected).toLocaleString('en-US'));
         await expect(panel.getByTestId('client-filter-selection-inside')).toBeDisabled();
+        // Too many rows for a rule have an entry of their own.
+        const picked = panel.getByRole('button', { name: 'Remove Rows you picked', exact: true });
+        await expect(picked).toHaveCount(selected > 100_000 ? 1 : 0);
+        if (selected > 100_000) {
+          expect((await state()).filters).toEqual([]);
+          await picked.click(); await settled();
+          await expect(panel.getByTestId('client-view-visible-count')).toHaveText(formatted);
+        }
         await reset.click(); await settled();
       }
     }

@@ -2215,7 +2215,7 @@ export function MHistogramPlotRoute() {
                 : 'copied' in exportStatus ? t('Copied {$count :number} selected IDs.', { count: exportStatus.copied })
                   : t('Downloaded {$count :number} selected records.', { count: exportStatus.downloaded })}</p>
             </section>
-            {clientViewBinding && !isLarge && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? new Uint32Array()}
+            {clientViewBinding && !isLarge && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selection={selection ?? { sourceIndices: new Uint32Array() }}
               selectedCount={selection?.selectedSourceCount ?? 0}
               resolveSelection={() => {
                 const plot = plotRef.current;

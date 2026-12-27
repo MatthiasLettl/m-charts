@@ -2,7 +2,7 @@ import { X } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  countRowMask, createDefaultTableBindings, createPlotLink, createRowMask, createSharedGpu, createTablePlot, createTableStreamingPlot,
+  countRowMask, createDefaultTableBindings, createPlotLink, createSharedGpu, createTablePlot, createTableStreamingPlot, getSelectedRowMask,
   type ClientDataViewInstance, type RowMask, type StreamingViewportController, type TableCell, type TableColumnState, type TableGesturePreset, type TablePlotInstance, type TableViewport,
 } from '@matthiaslettl/m-charts';
 
@@ -42,7 +42,7 @@ import {
   type RowColorChoice,
 } from './table/tableUrl.ts';
 
-const NO_ROWS = new Uint32Array();
+const NO_ROWS = { sourceIndices: new Uint32Array() };
 const ROW_HEIGHT = 28;
 /** Bars that mark the selected rows count all rows again. With more of them, a click would have to wait for that. */
 const MAX_MARKED_ROWS = 1_000_000;
@@ -130,7 +130,7 @@ export function MTablePlotRoute() {
   const [filters, setFilters] = useState<RideFilters>(NO_FILTERS);
   /** What the button "Only selected rows" keeps. */
   const [keptRows, setKeptRows] = useState<RowMask | null>(null);
-  const [selected, setSelected] = useState<Uint32Array>(NO_ROWS);
+  const [selected, setSelected] = useState<SelectedRows>(NO_ROWS);
   const [selectedCount, setSelectedCount] = useState(0);
   const [visibleCount, setVisibleCount] = useState(0);
   const [rowHeight, setRowHeight] = useState(ROW_HEIGHT);
@@ -194,7 +194,7 @@ export function MTablePlotRoute() {
     const columnIds = spec.columns.map(({ id, key }) => id ?? key!);
     const options = {
       checkboxes: latest.current.checkboxes, columnLayout: readColumns(params, columnIds), label: t('Table of taxi rides'), locale: t.locale,
-      selectAllLabel: t('Select all rows'), selectedSourceIndices: latest.current.selected,
+      selectAllLabel: t('Select all rows'), selectedSourceIndices: latest.current.selected.sourceIndices,
       signal, sort: readSort(params, columnIds),
     };
     const create = (): Promise<TablePlotInstance> => {
@@ -225,8 +225,7 @@ export function MTablePlotRoute() {
       created.on('viewportundorequest', () => zoomRef.current?.undo());
       created.on('selectionchange', (event) => {
         setSelectedCount(event.selectedCount);
-        // A list of the rows would take as long as it is.
-        if (!isLarge) setSelected(event.sourceIndices);
+        if (!isLarge) setSelected(event);
         setCopied(null);
       });
       created.on('sortchange', ({ sort }) => {
@@ -404,7 +403,7 @@ export function MTablePlotRoute() {
                     <RideHistogram
                       column={column} group={group} key={column.key}
                       onReady={(plot) => setDrawnBy({ gpu: plot.getDiagnostics(), renderer: plot.renderer })}
-                      onSelect={selectRange} selected={rowCount <= MAX_MARKED_ROWS ? selected : NO_ROWS}
+                      onSelect={selectRange} selected={(rowCount <= MAX_MARKED_ROWS ? selected : NO_ROWS).sourceIndices}
                     />
                   )))}
                 </div>
@@ -416,9 +415,9 @@ export function MTablePlotRoute() {
                 {isSorting ? <span className="text-muted-foreground" role="status">{t('Sorting…')}</span> : null}
                 {isLive || isLarge ? null : (
                   <Button
-                    className="h-7 px-2.5" disabled={selected.length === 0}
+                    className="h-7 px-2.5" disabled={selectedCount === 0}
                     onClick={() => {
-                      setKeptRows(createRowMask(selected, rowCount));
+                      setKeptRows(getSelectedRowMask(selected, rowCount));
                       clearSelection();
                     }}
                     size="sm" variant="outline"
@@ -564,7 +563,7 @@ export function MTablePlotRoute() {
                     : t('Copied {$count :number} rows. Paste them into a spreadsheet.', { count: copied.count })}
               </p>
             </section>
-            {view === null || isLarge ? null : <DataPanel chart="table" onApplied={finishRule} onKeepRows={keepSelected} selectedSourceIndices={selected} view={view} />}
+            {view === null || isLarge ? null : <DataPanel chart="table" onApplied={finishRule} onKeepRows={keepSelected} selectedCount={selectedCount} selection={selected} view={view} />}
             <section className="control-section">
               <details className="control-disclosure route-advanced-diagnostics">
                 <summary><h2>{t('Advanced diagnostics')}</h2></summary>

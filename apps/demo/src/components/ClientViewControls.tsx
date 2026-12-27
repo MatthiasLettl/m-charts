@@ -44,9 +44,9 @@ const RIDE_FIELDS = {
   texts: { category: 'Keep airport rides', colors: 'One color per zone', flag: 'Keep rides with a tip' },
 } as const;
 
-export function ClientViewControls({ view, selectedSourceIndices, selectedCount, resolveSelection, onApplied, onKeepRows, chart, uploads, sourceDomains, textFieldKeys = [], transformedDomains }: {
+export function ClientViewControls({ view, selection, selectedCount, resolveSelection, onApplied, onKeepRows, chart, uploads, sourceDomains, textFieldKeys = [], transformedDomains }: {
   view: ClientDataViewInstance;
-  selectedSourceIndices: Uint32Array;
+  selection: SelectedRows;
   selectedCount?: number;
   resolveSelection?: () => SelectedRows;
   onApplied?: (action: ClientPipelineAction) => void;
@@ -125,25 +125,25 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
   const nextId = (prefix: string) => getNumberedRuleId(view, prefix, state.revision + 1);
   const valid = (...values: string[]) => values.every((v) => v.trim() !== '' && Number.isFinite(Number(v)));
   const reset = () => view.replaceState({ ...view.exportState(), filters: [], transformations: [], styles: [], sourceStyleMode: 'preserve' });
-  const selectionCount = selectedCount ?? selectedSourceIndices.length;
+  const selectionCount = selectedCount ?? selection.sourceIndices.length;
   const keepSelection = useCallback((inside: boolean) => {
     if (pending || selectionCount === 0) return;
     // Histogram membership is deferred until an action needs exact source rows.
-    const selection = resolveSelection?.() ?? { sourceIndices: selectedSourceIndices };
+    const selected = resolveSelection?.() ?? selection;
     if (selectionCount > MAX_LISTED_ROWS) {
-      if (onKeepRows === undefined) keepRows(view, selection, inside);
-      else onKeepRows(selection, inside);
+      if (onKeepRows === undefined) keepRows(view, selected, inside);
+      else onKeepRows(selected, inside);
       onApplied?.('selection');
       return;
     }
     void apply(() => {
-      const values = Array.from(selection.sourceIndices, (row) => row + rowField.first);
+      const values = Array.from(selected.sourceIndices, (row) => row + rowField.first);
       if (values.length === 0) throw new Error(t('The selection has no available source rows. Select rows again.'));
       view.addFilter({ id: getNumberedRuleId(view, 'selection', view.getState().revision + 1), predicate: {
         op: inside ? 'in' : 'notIn', field: rowField.field, values,
       } });
     }, 'selection');
-  }, [apply, onApplied, onKeepRows, pending, resolveSelection, rowField, selectedSourceIndices, selectionCount, t, view]);
+  }, [apply, onApplied, onKeepRows, pending, resolveSelection, rowField, selection, selectionCount, t, view]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.altKey || event.repeat || (event.target instanceof HTMLElement && event.target.closest('input, select, textarea, [contenteditable="true"]'))) return;
