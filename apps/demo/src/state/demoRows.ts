@@ -42,10 +42,12 @@ const askForColumnBytes = () => answer ??= diagnoseWebgpuSupport().then(({ limit
  */
 export function useLargeSizes(isPossible: boolean, { limit = Infinity, rowBytes = 2 }: { readonly limit?: number; readonly rowBytes?: number } = {}): readonly number[] {
   const sizes = useMemo(() => (isPossible ? getLargeSizes().filter((size) => size <= limit) : []), [isPossible, limit]);
-  const [bytes, setBytes] = useState(columnBytes);
-  const isOpen = sizes.length > 0 && bytes === undefined;
-  // A page that shall show many rows waits for the answer, as it would load fewer rows first.
-  if (isOpen && columnBytes === undefined && Number(new URLSearchParams(window.location.search).get(ROWS_PARAM)) > SIZES.at(-2)!) use(askForColumnBytes());
+  const [known, setBytes] = useState(columnBytes);
+  const isOpen = sizes.length > 0 && known === undefined;
+  let bytes = known;
+  // A page that shall show many rows waits for the answer, as it would load fewer rows first. React repeats a render that waited
+  // and expects `use` again, so this must not depend on whether the answer has arrived.
+  if (isOpen && Number(new URLSearchParams(window.location.search).get(ROWS_PARAM)) > SIZES.at(-2)!) bytes = use(askForColumnBytes());
   useEffect(() => {
     if (!isOpen) return;
     let isActive = true;
