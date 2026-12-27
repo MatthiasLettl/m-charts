@@ -1,5 +1,6 @@
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { writeToBuffer } from '../../plot-engine/core/webglBuffer.js';
 import { WebglCoverage, type WebglCoverageImage } from '../../plot-engine/core/webglCoverage.js';
 import { createWebglProgram } from '../../plot-engine/core/webglProgram.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
@@ -426,7 +427,7 @@ export class MapWebglRenderer extends MapRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, target.byteLength, gl.DYNAMIC_DRAW);
       from = 0;
     }
-    if (source.length > from) gl.bufferSubData(gl.ARRAY_BUFFER, from * 4, source.data, from, source.length - from);
+    if (source.length > from) writeToBuffer(gl, target.byteLength, from * 4, source.data, from, source.length - from);
     this.uploadBytes += byteLength - from * 4;
     target.length = source.length;
     target.version = source.version;
@@ -460,7 +461,7 @@ export class MapWebglRenderer extends MapRenderer {
     }
     target.uploaded.complete(firstRow, rowCount, length, (first, count) => {
       source.write(part * PART_ROWS + first, count, partWords);
-      gl.bufferSubData(gl.ARRAY_BUFFER, first * size * 4, partWords, 0, count * size);
+      writeToBuffer(gl, target.byteLength, first * size * 4, partWords, 0, count * size);
       this.uploadBytes += count * size * 4;
     });
   }
