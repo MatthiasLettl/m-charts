@@ -122,7 +122,7 @@ function evaluateStages(
   else {
     const parts = getParts(transformedFilters, fields);
     if (parts.length > 0) {
-      const source: FilterPart = { compile: () => createMaskTest(sourceMask), inputs: [sourceMask], key: '' };
+      const source: FilterPart = { compile: () => createMaskTest(sourceMask), inputs: [sourceMask], key: '', mask: sourceMask };
       ({ known: knownRows.all, mask: activeMask } = findFilteredRows(sourceMask === allRows ? parts : [source, ...parts], rowCount, knownRows.all));
     }
     filterMs += performance.now() - postStartedAt;
