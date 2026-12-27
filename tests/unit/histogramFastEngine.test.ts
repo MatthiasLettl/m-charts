@@ -1213,6 +1213,9 @@ for (const aggregationBackend of ['typescript', 'rust-wasm'] as const) {
   const settle = async () => { while (getPendingCounts(commands.getStateSnapshot().aggregation) !== null) await new Promise((resolve) => setTimeout(resolve, 5)); };
   const layoutReasons: string[] = [];
   largePlot.on('layoutchange', ({ reason }) => layoutReasons.push(reason));
+  // Other options do not count all rows for the ends of an axis that nobody has read.
+  largePlot.update({ axisMode: 'x' });
+  assert.ok(Object.getOwnPropertyDescriptor(commands.getStateSnapshot().viewport.subplotById.v, 'y')!.get);
   const { y } = commands.getStateSnapshot().viewport.subplotById.v!;
   for (const x of [{ max: 6, min: 2 }, { max: 5, min: 3 }]) {
     const count = updates().length;

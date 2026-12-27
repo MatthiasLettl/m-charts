@@ -1800,7 +1800,9 @@ function reconcileState(
       viewport: provisionalViewport,
     });
   }
+  // Reading heights that nobody has set would count all rows at once.
   const viewport = resized && partialOptions.viewport === undefined ? fitViewportToBinSizes(previous, nextState)
+    : partialOptions.viewport === undefined && nextState.aggregation === previous.aggregation ? previous.viewport
     : normalizeHistogramViewport(partialOptions.viewport ?? previous.viewport, fitViewport(nextState.aggregation, createDefaultHistogramViewport));
   nextState = {
     ...nextState,
