@@ -95,6 +95,22 @@ export interface RowWriting {
   readonly codes?: typeof Uint8Array | typeof Uint16Array;
 }
 
+/** Rows that share the numbers of a summary. */
+export const SUMMARY_ROWS = 128;
+
+/** How many numbers each group of `SUMMARY_ROWS` rows has, the largest one, their sum and the smallest one. */
+export interface RowSummary {
+  readonly summary: NumberKernel;
+}
+
+/** How many rows of each group of `SUMMARY_ROWS` have a code of each kind. */
+export interface KindCounting {
+  readonly codes: Uint8Array | Uint16Array;
+  readonly kindCount: number;
+  /** The kind of each code, below 16. Kinds from `kindCount` on are not counted. */
+  readonly kinds: Uint8Array;
+}
+
 /** Gives each marked row 32 bits: a color as in 0xRRGGBBAA, or the bits of a 32-bit float. */
 export type RowPaint =
   | { readonly op: 'constant'; readonly rows: RowKernel; readonly value: number }
@@ -263,7 +279,7 @@ export interface RowSubtraction {
 }
 
 export type BlockKernel =
-  | FormPainting | RowSubtraction | LineCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowWriting;
+  | FormPainting | KindCounting | RowSubtraction | LineCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowSummary | RowWriting;
 
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
@@ -320,6 +336,8 @@ const BITS_OF = 42;
 const TO_EPOCHS = 43;
 const ELAPSE = 44;
 const SUBTRACT_ROWS = 45;
+const SUMMARIZE = 48;
+const COUNT_KINDS = 49;
 const PACK = 40;
 const COUNT_LINES = 41;
 /** Where a table of lines is, counted from the start of its program. */
@@ -596,8 +614,14 @@ export function compile(
     if (known === undefined) return [...steps, { a, code: FIND_ENDS, table }];
     return [...steps, { a, b: columns.push({ blockLength: getKnownParts(parts) * 2, shift: 0, values: known }) - 1, code: SUBTRACT_ROWS, table }];
   };
+  const countKinds = ({ codes, kindCount, kinds }: KindCounting): Step[] => {
+    const table = new Uint8Array(codes instanceof Uint8Array ? 1 << 8 : 1 << 16).fill(kindCount);
+    table.set(kinds);
+    return [{ a: slot(codes), b: codes.BYTES_PER_ELEMENT, code: COUNT_KINDS, max: kindCount, table }];
+  };
   const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
   const steps = 'op' in kernel ? write(kernel) : 'difference' in kernel ? subtractRows(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
+    'summary' in kernel ? [...calculate(kernel.summary), { code: SUMMARIZE }] : 'kinds' in kernel ? countKinds(kernel) :
     'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] : 'cells' in kernel ? tally(kernel) : 'places' in kernel ? countPlaces(kernel) :
     'number' in kernel ? writeNumbers(kernel) : 'paints' in kernel ? paintAll(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) : countLines(kernel);
   if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;

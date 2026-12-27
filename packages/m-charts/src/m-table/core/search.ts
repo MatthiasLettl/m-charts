@@ -1,5 +1,6 @@
 import { countRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { createRowRunner, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { createSharedArray, MIN_THREAD_ROWS, toShared } from '../../plot-engine/core/rowKernelThreads.js';
 import { createColumnSource, type TableColumnSource } from './columns.js';
 import { createListedOrder, createMaskedOrder, createPlainOrder, hasRow, type TableRowOrder } from './rows.js';
 import { getOrderedNumbers, rankCodes, sortRows, type TableSortKey } from './sort.js';
@@ -131,7 +132,7 @@ class RowSearch implements SearchedOrder {
     this.#locale = locale;
     this.#rowCount = rowCount;
     this.count = within === null ? rowCount : countRowMask(within);
-    this.#all = { before: 0, count: this.count, mask: within };
+    this.#all = { before: 0, count: this.count, mask: within && within.length * 32 >= MIN_THREAD_ROWS && globalThis.crossOriginIsolated ? toShared(within) : within };
   }
 
   getSearchMs(): number {
@@ -177,7 +178,8 @@ class RowSearch implements SearchedOrder {
   mark(from: number, to: number, rowCount: number): RowMask {
     const [start, end] = [Math.max(0, from), Math.min(this.count, to)];
     if (end - start <= this.#limits.page * 4) return createListedOrder(this.read(start, Math.max(start, end))).mark(0, end - start, rowCount);
-    const marked = new Uint32Array(rowMaskLength(Math.max(rowCount, this.#rowCount)));
+    const all = Math.max(rowCount, this.#rowCount);
+    const marked = createSharedArray(Uint32Array, rowMaskLength(all), all);
     this.#mark(this.#all, 0, start, end, marked, start === 0 ? undefined : this.getRow(start), end === this.count ? undefined : this.getRow(end - 1));
     return marked.subarray(0, rowMaskLength(rowCount));
   }
@@ -234,7 +236,7 @@ class RowSearch implements SearchedOrder {
   }
 
   #run(kernel: RowKernel): RowSet {
-    const mask = new Uint32Array(rowMaskLength(this.#rowCount));
+    const mask = createSharedArray(Uint32Array, rowMaskLength(this.#rowCount), this.#rowCount);
     const { count, markedCount } = createRowRunner(kernel)!.run(0, this.#rowCount, mask);
     return { before: Math.max(0, count - markedCount), count: markedCount, mask };
   }
@@ -334,7 +336,15 @@ function listRows({ count, mask }: RowSet): Uint32Array {
   return rows;
 }
 
+/** Adds the rows of a mask, without those of others. */
 function addRows(out: RowMask, rows: RowMask, ...without: readonly (RowMask | null | undefined)[]): void {
+  const others = without.flatMap((mask): RowKernel[] => mask ? [{ arg: { mask, op: 'mask' }, op: 'not' }] : []);
+  const kernel: RowKernel = { args: [{ mask: out, op: 'mask' }, { args: [{ mask: rows, op: 'mask' }, ...others], op: 'and' }], op: 'or' };
+  const runner = createRowRunner(kernel);
+  if (runner !== null) {
+    runner.run(0, rows.length * 32, out);
+    return;
+  }
   const [first = EMPTY, second = EMPTY] = without.map((mask) => mask ?? EMPTY);
   for (let word = 0; word < rows.length; word += 1) out[word]! |= rows[word]! & ~first[word]! & ~second[word]!;
 }

@@ -166,7 +166,10 @@ pub fn fade(out: &mut Painted, opacities: &Painted, known: Option<&Painted>, row
                 let whole = f64x2_pmin(most, f64x2_div(alpha, known));
                 v128_bitselect(whole, most, f64x2_gt(known, zero))
             });
-            whole(f64x2_floor(f64x2_add(f64x2_mul(alpha, opacity), f64x2_splat(0.5))))
+            whole(f64x2_floor(f64x2_add(
+                f64x2_mul(alpha, opacity),
+                f64x2_splat(0.5),
+            )))
         };
         let low = mix(four * 2, f64x2_convert_low_u32x4(alphas));
         let high = mix(

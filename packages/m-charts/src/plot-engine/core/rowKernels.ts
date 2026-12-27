@@ -1,14 +1,15 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
-  checkZones, compile, getKnownParts, getOutputLength, KERNEL_ROWS, LINE_TABLE_AT, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
-  type BlockKernel, type BlockOutput, type FormPainting, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting, type PlaceCounting, type RowCounting, type RowKernel,
+  checkZones, compile, getKnownParts, getOutputLength, KERNEL_ROWS, LINE_TABLE_AT, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, SUMMARY_ROWS, TALLY_TABLES, TYPES, typeOf,
+  type BlockKernel, type BlockOutput, type FormPainting, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type KindCounting, type LineCounting,
+  type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel,
   type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
 import { createSharedArray, prepareThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
-  BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelRamp,
+  BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, SUMMARY_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelRamp,
   type KernelTimes, type KernelZones, type LineCounting, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting, type RowKernel, type RowPaint, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
@@ -174,6 +175,38 @@ export function isAscending(values: KernelNumbers): boolean | null {
     }
   }
   return true;
+}
+
+/**
+ * Four numbers for each group of `SUMMARY_ROWS` rows, see `RowSummary`, from the row `from`, a multiple of 32, to the row `to`. With `rows`, for the
+ * rows of this list. Null when this browser needs the slower way.
+ */
+export function summarizeRows(summary: NumberKernel, from: number, to: number, rows?: Uint32Array): Float64Array | null {
+  const run = prepare({ summary });
+  if (run === null) return null;
+  const blockLength = KERNEL_ROWS / SUMMARY_ROWS * 4;
+  const out = createSharedArray(Float64Array, Math.ceil((to - from) / KERNEL_ROWS) * blockLength, to - from);
+  run(from, to, { output: { at: 0, blockLength, out, place: 'numbers' }, rows });
+  return out;
+}
+
+/** How many rows of each group have a code of each kind, see `KindCounting`, all kinds of a group one after the other. */
+export function countKinds(counting: KindCounting, from: number, to: number, rows?: Uint32Array): Uint8Array | null {
+  const run = prepare(counting);
+  if (run === null) return null;
+  const blockLength = KERNEL_ROWS / SUMMARY_ROWS * counting.kindCount;
+  const out = createSharedArray(Uint8Array, Math.ceil((to - from) / KERNEL_ROWS) * blockLength, to - from);
+  run(from, to, { output: { at: 0, blockLength, out, place: 'painted' }, rows });
+  return out;
+}
+
+/** The marks of the rows of a list, one after the other. */
+export function gatherMarks(mask: Uint32Array, rows: Uint32Array): Uint32Array | null {
+  const run = prepare({ mask, op: 'mask' });
+  if (run === null) return null;
+  const out = new Uint32Array(Math.ceil(rows.length / 32));
+  run(0, rows.length, { output: { at: 0, out, place: 'mask' }, rows });
+  return out;
 }
 
 /** How many rows of each block a mask marks. */
