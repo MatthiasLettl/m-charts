@@ -40,8 +40,8 @@ const HIDDEN_OPACITY = 0.02;
 /** Rather more points than some strokes that are missing. */
 const ROOM_FOR_ALL = 4;
 const MAX_PREVIEW_STROKE_POINTS = 300_000;
-/** Without a GPU a thousand long strokes take about 10 ms, and the page waits for them. The other ones follow in an image. */
-const SOFTWARE_SHARE = 1 / 512;
+/** Without a GPU a thousand long strokes take about 3 ms, and the page waits for them. The other ones follow in an image. */
+const SOFTWARE_SHARE = 1 / 256;
 /** Highlights of more rows only cover the visible area, and points then come from the rows of their layer. */
 const MAX_HIGHLIGHTS = 250_000;
 const SELECTION_HALO_CSS_PX = 2;

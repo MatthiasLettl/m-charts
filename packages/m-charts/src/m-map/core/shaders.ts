@@ -1,4 +1,6 @@
 import { COVERAGE_GLSL } from '../../plot-engine/core/webglCoverage.js';
+import { READ_WORDS_GLSL } from '../../plot-engine/core/webglRecords.js';
+import { STROKE_WORDS } from './buffers.js';
 import { POLAR_STEPS, POLAR_STRETCH } from './mercator.js';
 import { MAP_UNIFORM_FIELDS } from './uniforms.js';
 
@@ -194,13 +196,20 @@ export const createPointShaders = (...names: readonly ('COVERAGE' | 'POINTS')[])
 };
 
 /** A strip around the way from one point to the next one, with square or round ends. */
-export const STROKE_VERTEX_SHADER = `${VERSION}${HEADER}${PROJECTION}
+const STROKE_VERTEX_SHADER = `${HEADER}${PROJECTION}
+#ifdef RECORDS
+uniform highp usampler2D u_records;
+// First stroke of the draw.
+uniform highp uint u_first;
+${READ_WORDS_GLSL}
+#else
 layout(location = 0) in uvec2 a_from;
 layout(location = 1) in uvec2 a_look;
 layout(location = 2) in uint a_distance;
 layout(location = 3) in float a_altitude;
 layout(location = 4) in uvec2 a_to;
 layout(location = 5) in float a_toAltitude;
+#endif
 flat out vec4 v_color;
 out vec2 v_position;
 flat out float v_length;
@@ -215,6 +224,20 @@ float cut(float a, float b) {
 
 void main() {
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  int steps = int(u.stroke.z);
+  int corners = 4 * (steps + 1);
+  int vertex = gl_VertexID % corners;
+#ifdef RECORDS
+  int word = (int(u_first) + gl_VertexID / corners) * ${STROKE_WORDS};
+  uvec4 record = readWords(u_records, word);
+  uvec4 next = readWords(u_records, word + 4);
+  uvec2 a_from = record.xy;
+  uvec2 a_look = record.zw;
+  uint a_distance = next.x;
+  float a_altitude = uintBitsToFloat(next.y);
+  uvec2 a_to = next.zw;
+  float a_toAltitude = uintBitsToFloat(readWords(u_records, word + 2 * ${STROKE_WORDS} - 1).x);
+#endif
   uint style = a_look.y;
   if ((style & 8191u) == 0u) return;
   vec3 from = fromCenter(a_from);
@@ -245,15 +268,14 @@ void main() {
   vec2 along = len > 0.0 ? delta / len : vec2(1.0, 0.0);
   float width = max(float(style & 8191u) / 32.0 * u.view.w * u.view.z, 1.0);
   float radius = width * 0.5 + u.look.z * u.view.z;
-  int steps = int(u.stroke.z);
-  int station = gl_VertexID / 2;
+  int station = vertex / 2;
   bool isEnd = station > steps;
   vec2 corner = vec2(-1.0, 1.0);
   if (steps > 0) {
     float angle = float(isEnd ? 2 * steps + 1 - station : station) / float(steps) * 1.57079633;
     corner = vec2(-cos(angle), sin(angle));
   }
-  vec2 position = vec2(isEnd ? len - corner.x * radius : corner.x * radius, (gl_VertexID % 2 == 0 ? 1.0 : -1.0) * corner.y * radius);
+  vec2 position = vec2(isEnd ? len - corner.x * radius : corner.x * radius, (vertex % 2 == 0 ? 1.0 : -1.0) * corner.y * radius);
   vec2 pixel = pixelA + along * position.x + vec2(-along.y, along.x) * position.y;
   float depth = u.stroke.x - (float(style >> 16u) + 1.0) * u.stroke.y;
   gl_Position = vec4(pixel * 2.0 / u.view.xy, depth * 2.0 - 1.0, 1.0);
@@ -275,7 +297,7 @@ void main() {
   }
 }`;
 
-export const STROKE_FRAGMENT_SHADER = `#version 300 es
+const STROKE_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
 flat in vec4 v_color;
 in vec2 v_position;
@@ -302,3 +324,7 @@ void main() {
   }
   color = vec4(v_color.rgb * alpha, alpha);
 }`;
+
+/** `RECORDS` reads the strokes from a texture, for one draw without instances. */
+export const createStrokeShaders = (...names: readonly 'RECORDS'[]): readonly [vertex: string, fragment: string] =>
+  [VERSION + names.map((name) => `#define ${name}\n`).join('') + STROKE_VERTEX_SHADER, STROKE_FRAGMENT_SHADER];

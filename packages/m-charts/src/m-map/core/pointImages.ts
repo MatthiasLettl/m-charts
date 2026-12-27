@@ -247,7 +247,7 @@ export class PointImages {
 
   private begin(frame: MapFrame, parts: readonly MapPointPart[]): void {
     clearTimeout(this.releaseTimer);
-    const maxReachPx = Math.max(...parts.map((part) => getRadiusPx(frame, part) + 1)) * Math.SQRT2;
+    const maxReachPx = Math.max(...parts.map((part) => getReachPx(frame, part)));
     this.backend.beginImage(frame, { levelCount: getCoverageLevels(maxReachPx * 2), maxReachPx });
   }
 
@@ -300,6 +300,9 @@ const reverse = (pairs: Uint32Array, length: number): MapRowValues => createRowV
 
 const getRadiusPx = ({ pixelRatio, sizeScale }: MapFrame, { haloPx, maxRadius }: MapPointPart): number =>
   Math.max(1, maxRadius * sizeScale * pixelRatio) + haloPx * pixelRatio;
+
+/** @internal From the center of a mark to its farthest corner. */
+export const getReachPx = (frame: MapFrame, part: MapPointPart): number => (getRadiusPx(frame, part) + 1) * Math.SQRT2;
 
 function getFirstRows(frame: MapFrame, parts: readonly MapPointPart[]): number {
   const markPx = Math.PI * Math.min(...parts.map((part) => getRadiusPx(frame, part))) ** 2;

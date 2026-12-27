@@ -73,7 +73,7 @@ const strokes = frame.parts.filter(isStroke);
   software.update({ selectedRows: Uint32Array.from({ length: 200 * PATH_ROWS }, (_, row) => row) });
   const [layer, halo, marks, ...others] = software.getFrame(false).parts.filter(isStroke);
   assert.equal(others.length, 0);
-  assert.ok(layer!.count < 10_000 && marks!.count < 10_000 && marks!.count === halo!.count, `${layer!.count} ${marks!.count}`);
+  assert.ok(layer!.count < 20_000 && marks!.count < 20_000 && marks!.count === halo!.count, `${layer!.count} ${marks!.count}`);
   assert.ok(halo!.haloColor !== null && halo!.points === marks!.points);
   const readAll = (part: MapStrokePart): string[] => {
     const ways: string[] = [];
