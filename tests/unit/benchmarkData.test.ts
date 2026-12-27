@@ -17,6 +17,7 @@ import { loadLargeScatterColumns, loadScatterColumns, openScatterStream } from '
 import {
   WEBGPU_SERVER_STREAM_COUNT, WEBGPU_SERVER_STREAM_ENDPOINT, WEBGPU_SERVER_STREAM_TIMESTAMP_ORIGIN_NS, type WebgpuServerStreamRecord,
 } from '../../apps/demo/src/data/webgpuServerStreamProtocol.ts';
+import { getProblemTexts } from '../../apps/demo/src/intl/texts/problems.ts';
 
 // The code of the worker runs on this thread, for each worker in a scope of its own.
 const { signal } = new AbortController();
@@ -277,6 +278,15 @@ for (const [kind, rows, firstId] of [['function', WEBGPU_SERVER_STREAM_COUNT, 's
   assert.equal(source.expectedCount, undefined);
   assert.deepEqual(await collect(source.batches, ({ columns }) => numbers(columns.y.signalValue)), [...httpRows.signalSteps!]);
 }
+
+// A server that fails is explained in words that the page can translate.
+for (const answer of [async () => new Response(null, { status: 503 }), async () => { throw new TypeError('Failed to fetch'); }]) {
+  globalThis.fetch = answer;
+  for (const kind of ['function', 'http'] as const) {
+    await assert.rejects(openScatterStream({ kind, rows: 0, secondary: [], signal }), /^Error: The server did not send the rows/u);
+  }
+}
+assert.match(getProblemTexts('de').known('The server did not send the rows. Try again later or choose another source.'), /^Der Server/u);
 
 // All tests run in one process, and the next ones load files.
 globalThis.fetch = fetch;
