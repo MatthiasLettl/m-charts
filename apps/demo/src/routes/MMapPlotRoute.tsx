@@ -41,6 +41,7 @@ const MAX_EXPORT_ROWS = 5000;
 const NO_ROWS = new Uint32Array();
 /** Between the moves of a gesture, so that the address does not change with every frame. */
 const URL_DELAY_MS = 250;
+const LIST_DELAY_MS = 50;
 const MOVE_MS = 400;
 const FLIGHT_MS = 1200;
 /** Zurich from the north, with the Alps behind it. */
@@ -234,6 +235,7 @@ export function MMapPlotRoute() {
     let plot: MapPlotInstance | null = null;
     let map: MapLibreMap | null = null;
     let urlTimer = 0;
+    let listTimer = 0;
     setIsMapMissing(false);
 
     async function createPlot(): Promise<MapPlotInstance> {
@@ -290,8 +292,9 @@ export function MMapPlotRoute() {
       created.on('viewportundorequest', () => zoomRef.current?.undo());
       created.on('selectionchange', (event) => {
         setSelectedCount(event.selectedCount);
-        // A list of the rows would take as long as it is.
-        if (!isLarge) setSelected(event.sourceIndices);
+        // The list of the rows takes as long as it is. So the frame with the selection comes first.
+        window.clearTimeout(listTimer);
+        if (!isLarge) listTimer = window.setTimeout(() => setSelected(event.sourceIndices), LIST_DELAY_MS);
       });
       created.on('sizeadjustrequest', ({ delta, sizeScale }) => {
         setLook((current) => ({ ...current, size: stepMapSizeScale(sizeScale, delta) }));
@@ -316,6 +319,7 @@ export function MMapPlotRoute() {
     return () => {
       creation.abort();
       window.clearTimeout(urlTimer);
+      window.clearTimeout(listTimer);
       zoomRef.current = null;
       plot?.dispose();
       map?.remove();
