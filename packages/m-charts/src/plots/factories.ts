@@ -64,10 +64,13 @@ export async function createScatterPlot(host: HTMLElement, options: ScatterPlotO
   );
 }
 
+/** The first picture of lines comes from a sample, which one core reads quickly. */
+const MIN_LINE_ROWS_TO_WAIT = 2 ** 25;
+
 /** Lines and filled areas over a shared X axis. */
 export async function createLinePlot(host: HTMLElement, options: LinePlotOptions): Promise<LinePlotInstance> {
   const { renderer, signal, ...settings } = options;
-  return mountPlot<LineInstance>({ renderer, signal }, settings.columns,
+  return mountPlot<LineInstance>({ minRowsToWait: MIN_LINE_ROWS_TO_WAIT, renderer, signal }, settings.columns,
     () => createLineWebgpuPlot(host, settings),
     () => createLineGl(host, settings),
   );
