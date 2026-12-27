@@ -88,6 +88,8 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   /** @internal Brings some rows of a part to the GPU before a frame needs them, see `PART_ROWS`. */
   abstract uploadRows(source: MapPointPart, part: number, first: number, count: number): void;
   /** @internal See `PointImageBackend`. */
+  prepareImage?(parts: readonly MapPointPart[]): Promise<void>;
+  /** @internal */
   abstract beginImage(frame: MapFrame, options: { readonly levelCount: number; readonly maxReachPx: number }): void;
   /** @internal */
   abstract drawImageStep(frame: MapFrame, step: PointImageStep): void;

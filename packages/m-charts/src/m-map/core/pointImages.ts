@@ -40,6 +40,8 @@ export interface PointImageStep {
 
 /** What a renderer does for one image at a time. */
 export interface PointImageBackend {
+  /** Compiles what the first image needs, without holding up a frame. */
+  prepareImage?(parts: readonly MapPointPart[]): Promise<void>;
   beginImage(frame: MapFrame, options: { readonly levelCount: number; readonly maxReachPx: number }): void;
   /** Draws below everything that the steps before it have drawn. */
   drawImageStep(frame: MapFrame, step: PointImageStep): void;
@@ -174,6 +176,7 @@ export class PointImages {
     // The first step would seem to take longer when the GPU still has frames to draw.
     await Promise.all([new Promise((resolve) => { setTimeout(resolve, START_DELAY_MS); }), backend.waitForGpu()]);
     if (this.work !== work) return;
+    const prepared = backend.prepareImage?.(group.parts);
     const culling = this.cull(frame, group.parts, TASK_MS);
     let next = culling.next();
     for (; next.done !== true; next = culling.next()) {
@@ -186,6 +189,8 @@ export class PointImages {
       this.work = null;
       return;
     }
+    await prepared;
+    if (this.work !== work) return;
     this.begin(frame, parts);
     const pending: Promise<void>[] = [];
     let endsAt = performance.now() + TASK_MS;
@@ -314,15 +319,14 @@ function findGroups(frame: SceneFrame): Group[] {
     if (start < 0) continue;
     while (own.at(-1)!.allRuns === null) own.pop();
     const complete = own.slice(start).map((part) => (part.allRuns === null ? part : { ...part, allRuns: null, runs: part.allRuns, weight: 1 }));
-    const keys = complete.map((part) => getKey(frame, part));
     groups.push({
-      contents: complete.map((part, index) => [...keys[index]!.slice(0, UNIFORM_WORDS), ...part.contents]), from: from + start, keys, parts: complete, to: from + own.length,
+      // A table without an order has no flags. The mask is one of the contents.
+      contents: complete.map((part) => [...getPartKey(frame, { ...part, flags: null }, []), ...part.contents]),
+      from: from + start, keys: complete.map((part) => getKey(frame, part)), parts: complete, to: from + own.length,
     });
   }
   return groups;
 }
-
-const UNIFORM_WORDS = MAP_UNIFORM_BYTES / 4;
 
 /** Changes with everything that changes the image, except for the rows. */
 function getKey(frame: MapFrame, part: MapPointPart): number[] {

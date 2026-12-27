@@ -209,6 +209,18 @@ export class MapWebgpuRenderer extends MapRenderer {
     if (flags !== null) this.uploadFlags(device, this.getFlags(device, gpu, flags), flags, part * PART_ROWS + first, count);
   }
 
+  async prepareImage(parts: readonly MapPointPart[]): Promise<void> {
+    const { context, gpu } = this;
+    if (context === null || gpu === null) return;
+    const { device } = context;
+    gpu.coverage ??= new WebgpuCoverage(device);
+    await Promise.all(parts.map(async ({ altitudes, looks }) => {
+      const options = [WebgpuCoverage.format, 'image', 1, !('data' in looks), altitudes !== null] as const;
+      const key = getPipelineKey(options);
+      if (!gpu.pipelines.has(key)) gpu.pipelines.set(key, await device.createRenderPipelineAsync(describePipeline(device, gpu, options)));
+    })).catch(() => undefined);
+  }
+
   beginImage({ heightPx, widthPx }: MapFrame, { levelCount }: { readonly levelCount: number }): void {
     const { context, gpu } = this;
     if (context === null || gpu === null) return;
@@ -578,68 +590,74 @@ function createResources(device: GPUDevice): GpuResources {
   };
 }
 
-function getPipeline(
-  device: GPUDevice, gpu: GpuResources, format: GPUTextureFormat, kind: 'image' | 'path' | 'point' | 'stroke', samples: number,
-  hasLooks: boolean, hasAltitudes: boolean,
-): GPURenderPipeline {
-  const key = `${kind} ${samples} ${hasLooks} ${hasAltitudes}`;
+type PipelineOptions = readonly [
+  format: GPUTextureFormat, kind: 'image' | 'path' | 'point' | 'stroke', samples: number, hasLooks: boolean, hasAltitudes: boolean,
+];
+
+const getPipelineKey = ([, kind, samples, hasLooks, hasAltitudes]: PipelineOptions): string => `${kind} ${samples} ${hasLooks} ${hasAltitudes}`;
+
+function getPipeline(device: GPUDevice, gpu: GpuResources, ...options: PipelineOptions): GPURenderPipeline {
+  const key = getPipelineKey(options);
   let pipeline = gpu.pipelines.get(key);
-  if (pipeline === undefined) {
-    const { coverage, flagLayout, layout, module, uniformLayout } = gpu;
-    const isPoint = kind === 'image' || kind === 'point';
-    pipeline = device.createRenderPipeline({
-      // Paths have one color even where they cross themselves.
-      ...(samples > 1 && {
-        depthStencil: {
-          depthCompare: kind === 'path' ? 'less' as const : 'always' as const, depthWriteEnabled: kind === 'path', format: DEPTH_FORMAT,
-        },
-      }),
-      fragment: {
-        entryPoint: isPoint ? 'pointFragment' : 'strokeFragment',
-        module,
-        targets: [{
-          blend: {
-            alpha: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'one' },
-            color: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'one' },
-          },
-          format,
-        }],
-      },
-      label: `map ${key}`,
-      layout: kind === 'image' ? device.createPipelineLayout({ bindGroupLayouts: [uniformLayout, flagLayout, coverage!.vertexLayout] }) : layout,
-      multisample: { count: samples },
-      primitive: { topology: 'triangle-strip' },
-      vertex: {
-        // A buffer with a step of 0 has one value for all rows.
-        buffers: isPoint ? [
-          { arrayStride: 8, attributes: [{ format: 'uint32x2', offset: 0, shaderLocation: 0 }], stepMode: 'instance' },
-          { arrayStride: hasLooks ? 8 : 0, attributes: [{ format: 'uint32x2', offset: 0, shaderLocation: 1 }], stepMode: 'instance' },
-          { arrayStride: hasAltitudes ? 4 : 0, attributes: [{ format: 'float32', offset: 0, shaderLocation: 2 }], stepMode: 'instance' },
-        ] : [
-          {
-            arrayStride: STROKE_BYTES,
-            attributes: [
-              { format: 'uint32x2', offset: 0, shaderLocation: 0 },
-              { format: 'uint32x2', offset: 8, shaderLocation: 1 },
-              { format: 'uint32', offset: 16, shaderLocation: 2 },
-              { format: 'float32', offset: 20, shaderLocation: 3 },
-            ],
-            stepMode: 'instance',
-          },
-          {
-            arrayStride: STROKE_BYTES,
-            attributes: [
-              { format: 'uint32x2', offset: 0, shaderLocation: 4 },
-              { format: 'float32', offset: 20, shaderLocation: 5 },
-            ],
-            stepMode: 'instance',
-          },
-        ],
-        entryPoint: isPoint ? `${kind}Vertex` : 'strokeVertex',
-        module,
-      },
-    });
-    gpu.pipelines.set(key, pipeline);
-  }
+  if (pipeline === undefined) gpu.pipelines.set(key, pipeline = device.createRenderPipeline(describePipeline(device, gpu, options)));
   return pipeline;
+}
+
+function describePipeline(
+  device: GPUDevice, { coverage, flagLayout, layout, module, uniformLayout }: GpuResources, options: PipelineOptions,
+): GPURenderPipelineDescriptor {
+  const [format, kind, samples, hasLooks, hasAltitudes] = options;
+  const isPoint = kind === 'image' || kind === 'point';
+  return {
+    // Paths have one color even where they cross themselves.
+    ...(samples > 1 && {
+      depthStencil: {
+        depthCompare: kind === 'path' ? 'less' as const : 'always' as const, depthWriteEnabled: kind === 'path', format: DEPTH_FORMAT,
+      },
+    }),
+    fragment: {
+      entryPoint: isPoint ? 'pointFragment' : 'strokeFragment',
+      module,
+      targets: [{
+        blend: {
+          alpha: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'one' },
+          color: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'one' },
+        },
+        format,
+      }],
+    },
+    label: `map ${getPipelineKey(options)}`,
+    layout: kind === 'image' ? device.createPipelineLayout({ bindGroupLayouts: [uniformLayout, flagLayout, coverage!.vertexLayout] }) : layout,
+    multisample: { count: samples },
+    primitive: { topology: 'triangle-strip' },
+    vertex: {
+      // A buffer with a step of 0 has one value for all rows.
+      buffers: isPoint ? [
+        { arrayStride: 8, attributes: [{ format: 'uint32x2', offset: 0, shaderLocation: 0 }], stepMode: 'instance' },
+        { arrayStride: hasLooks ? 8 : 0, attributes: [{ format: 'uint32x2', offset: 0, shaderLocation: 1 }], stepMode: 'instance' },
+        { arrayStride: hasAltitudes ? 4 : 0, attributes: [{ format: 'float32', offset: 0, shaderLocation: 2 }], stepMode: 'instance' },
+      ] : [
+        {
+          arrayStride: STROKE_BYTES,
+          attributes: [
+            { format: 'uint32x2', offset: 0, shaderLocation: 0 },
+            { format: 'uint32x2', offset: 8, shaderLocation: 1 },
+            { format: 'uint32', offset: 16, shaderLocation: 2 },
+            { format: 'float32', offset: 20, shaderLocation: 3 },
+          ],
+          stepMode: 'instance',
+        },
+        {
+          arrayStride: STROKE_BYTES,
+          attributes: [
+            { format: 'uint32x2', offset: 0, shaderLocation: 4 },
+            { format: 'float32', offset: 20, shaderLocation: 5 },
+          ],
+          stepMode: 'instance',
+        },
+      ],
+      entryPoint: isPoint ? `${kind}Vertex` : 'strokeVertex',
+      module,
+    },
+  };
 }
