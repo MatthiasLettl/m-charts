@@ -3,13 +3,12 @@ import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.j
 import { WebglRecords, WebglStrips } from '../../plot-engine/core/webglRecords.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 import { LINE_POINT_BYTES, LINE_POINT_WORDS, type LinePoints } from './linePoints.js';
-import { LineRenderer, MAX_PENDING_FRAMES, type LineDrawMetrics, type LineRendererOptions } from './lineRenderer.js';
+import { isWorthKeeping, LineRenderer, MAX_PENDING_FRAMES, type LineDrawMetrics, type LineRendererOptions } from './lineRenderer.js';
 import type { LineDraw, LineFrame } from './lineScene.js';
 import {
   AREA_FRAGMENT_SHADER, AREA_VERTEX_SHADER, LINE_END_STEPS, LINE_FRAGMENT_SHADER, LINE_VERTEX_SHADER, MARK_END_STEPS,
   SOLID_LINE_FRAGMENT_SHADER, THIN_LINE_PX, withRecords,
 } from './shaders.js';
-import type { LineColor } from './types.js';
 import { WebglPicture } from './webglPicture.js';
 
 export interface LineWebglRendererOptions extends LineRendererOptions {
@@ -27,15 +26,6 @@ interface PointBuffer {
   version: number;
 }
 
-/** The lines of the last frame. */
-interface KnownLines {
-  readonly background: LineColor;
-  readonly draws: readonly LineDraw[];
-  readonly picture: WebglPicture;
-  readonly size: string;
-  readonly versions: readonly number[];
-}
-
 export class LineWebglRenderer extends LineRenderer {
   private readonly areaProgram: Program;
   private readonly buffers = new Map<LinePoints, PointBuffer>();
@@ -43,8 +33,9 @@ export class LineWebglRenderer extends LineRenderer {
   private dashProgram: Program | null = null;
   private readonly gl: WebGL2RenderingContext;
   private readonly gpuTimer: WebglGpuTimer;
-  /** Only without a GPU, which needs long to draw them again. */
-  private lines: KnownLines | null = null;
+  /** The lines while only the pointer moves, since many of them take long to draw again. */
+  private picture: WebglPicture | null = null;
+  private isPictureReady = false;
   private readonly lineProgram: Program;
   /** Only without a GPU, where every instance costs as much as a draw. The points are in textures then. */
   private readonly records: Map<LinePoints, { readonly records: WebglRecords; version: number }> | null;
@@ -88,7 +79,7 @@ export class LineWebglRenderer extends LineRenderer {
     return readWebglGpuInfo(this.gl);
   }
 
-  protected drawFrame({ draws, hoverDraws }: LineFrame): LineDrawMetrics | null {
+  protected drawFrame({ draws, hoverDraws }: LineFrame, hasSameLines: boolean): LineDrawMetrics | null {
     const { gl } = this;
     if (gl.isContextLost()) return null;
     const timing = this.gpuTimer.poll();
@@ -117,7 +108,7 @@ export class LineWebglRenderer extends LineRenderer {
     gl.depthFunc(gl.LESS);
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    this.drawLines(draws);
+    this.drawLines(draws, hasSameLines);
     for (const draw of hoverDraws) this.drawPart(draw);
     gl.bindVertexArray(null);
     this.gpuTimer.end();
@@ -152,27 +143,28 @@ export class LineWebglRenderer extends LineRenderer {
     for (const { records } of this.records?.values() ?? []) records.dispose();
     this.records?.clear();
     this.strips.dispose();
-    this.lines?.picture.dispose();
+    this.picture?.dispose();
     gl.deleteVertexArray(this.vertexArray);
     gl.deleteProgram(this.areaProgram.program);
     if (this.dashProgram !== null) gl.deleteProgram(this.dashProgram.program);
     gl.deleteProgram(this.lineProgram.program);
   }
 
-  private drawLines(draws: readonly LineDraw[]): void {
-    const { gl, lines, theme: { backgroundColor: background } } = this;
-    const size = `${this.canvas.width} ${this.canvas.height}`;
-    if (lines?.draws === draws && lines.background === background && lines.size === size && draws.every(({ points }, index) => points.version === lines.versions[index])) {
+  private drawLines(draws: readonly LineDraw[], hasSameLines: boolean): void {
+    const { gl } = this;
+    if (hasSameLines && this.isPictureReady) {
       gl.disable(gl.SCISSOR_TEST);
-      lines.picture.draw();
+      this.picture!.draw();
       gl.enable(gl.SCISSOR_TEST);
       return;
     }
+    // Making it later would wait for the lines.
+    const isWorthIt = this.records !== null || isWorthKeeping(draws);
+    if (isWorthIt) this.picture ??= new WebglPicture(gl);
     for (const draw of draws) this.drawPart(draw);
-    if (this.records === null) return;
-    const picture = lines?.picture ?? new WebglPicture(gl);
-    picture.take();
-    this.lines = { background, draws, picture, size, versions: draws.map(({ points }) => points.version) };
+    // With a GPU, only lines that stay get one.
+    this.isPictureReady = isWorthIt && (this.records !== null || hasSameLines);
+    if (this.isPictureReady) this.picture!.take();
   }
 
   private drawPart({ baselinePx, count, first, kind, opacity, points, scissor, transform }: LineDraw): void {

@@ -1,12 +1,12 @@
 import { getLineEndSteps } from '../../m-line/core/webglRenderer.js';
 import { LINE_POINT_BYTES, type LinePoints } from '../../m-line/core/linePoints.js';
-import { LineRenderer, MAX_PENDING_FRAMES, type LineDrawMetrics } from '../../m-line/core/lineRenderer.js';
+import { isWorthKeeping, LineRenderer, MAX_PENDING_FRAMES, type LineDrawMetrics } from '../../m-line/core/lineRenderer.js';
 import type { LineDraw, LineFrame } from '../../m-line/core/lineScene.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { WebgpuTimestampProfiler } from '../../plot-engine-webgpu/core/timestampProfiler.js';
-import { LINE_WEBGPU_SHADER } from './shaders.js';
+import { LINE_WEBGPU_SHADER, PICTURE_WEBGPU_SHADER } from './shaders.js';
 import type { LineWebgpuDiagnostics, LineWebgpuRendererOptions } from './types.js';
 
 const SAMPLE_COUNT = 4;
@@ -26,6 +26,9 @@ interface GpuResources {
   readonly linePipeline: GPURenderPipeline;
   readonly uniformStride: number;
   bindGroup: GPUBindGroup | null;
+  /** The lines while only the pointer moves, since many of them take long to draw again. */
+  picture: { readonly bindGroup: GPUBindGroup; readonly texture: GPUTexture } | null;
+  readonly picturePipeline: GPURenderPipeline;
   color: GPUTexture | null;
   depth: GPUTexture | null;
   uniforms: GPUBuffer | null;
@@ -67,7 +70,7 @@ export class LineWebgpuRenderer extends LineRenderer {
     if (this.context !== null) await waitForGpuWork(this.context.device.queue);
   }
 
-  protected drawFrame({ draws, hoverDraws }: LineFrame): LineDrawMetrics | null {
+  protected drawFrame({ draws, hoverDraws }: LineFrame, hasSameLines: boolean): LineDrawMetrics | null {
     const { context, gpu } = this;
     if (context === null || gpu === null) return null;
     const { canvasContext, device } = context;
@@ -86,29 +89,47 @@ export class LineWebgpuRenderer extends LineRenderer {
     const encoder = device.createCommandEncoder({ label: 'line frame encoder' });
     const timing = this.gpuTimer?.beginFrame();
     const [r, g, b, a] = this.theme.backgroundColor;
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [{
-        clearValue: { a, b, g, r },
-        loadOp: 'clear',
-        resolveTarget: canvasContext.getCurrentTexture().createView(),
-        storeOp: 'discard',
-        view: gpu.color!.createView(),
-      }],
-      depthStencilAttachment: { depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard', view: gpu.depth!.createView() },
-      ...(timing ? { timestampWrites: timing.timestampWrites } : {}),
-    });
-    all.forEach(({ count, first, kind, points, scissor }, index) => {
-      const [x, y, width, height] = clipScissor(scissor, this.canvas);
-      if (width <= 0 || height <= 0) return;
-      const { buffer } = gpu.buffers.get(points)!;
-      pass.setPipeline(kind === 'area' ? gpu.areaPipeline : points.hasDashes ? gpu.dashPipeline : gpu.linePipeline);
-      pass.setBindGroup(0, gpu.bindGroup, [index * gpu.uniformStride]);
-      pass.setScissorRect(x, y, width, height);
-      pass.setVertexBuffer(0, buffer, first * LINE_POINT_BYTES);
-      pass.setVertexBuffer(1, buffer, (first + 1) * LINE_POINT_BYTES);
-      pass.draw(kind === 'area' ? 6 : 4 * (getLineEndSteps(kind, points.maxWidthPx) + 1), count - 1);
-    });
-    pass.end();
+    const target = canvasContext.getCurrentTexture();
+    const drawPass = (texture: GPUTexture, timestampWrites: GPURenderPassTimestampWrites | undefined, drawParts: (pass: GPURenderPassEncoder) => void) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{ clearValue: { a, b, g, r }, loadOp: 'clear', resolveTarget: texture.createView(), storeOp: 'discard', view: gpu.color!.createView() }],
+        depthStencilAttachment: { depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard', view: gpu.depth!.createView() },
+        ...(timestampWrites && { timestampWrites }),
+      });
+      drawParts(pass);
+      pass.end();
+    };
+    const drawParts = (pass: GPURenderPassEncoder, from: number, end: number) => {
+      for (let index = from; index < end; index += 1) {
+        const { count, first, kind, points, scissor } = all[index]!;
+        const [x, y, width, height] = clipScissor(scissor, this.canvas);
+        if (width <= 0 || height <= 0) continue;
+        const { buffer } = gpu.buffers.get(points)!;
+        pass.setPipeline(kind === 'area' ? gpu.areaPipeline : points.hasDashes ? gpu.dashPipeline : gpu.linePipeline);
+        pass.setBindGroup(0, gpu.bindGroup, [index * gpu.uniformStride]);
+        pass.setScissorRect(x, y, width, height);
+        pass.setVertexBuffer(0, buffer, first * LINE_POINT_BYTES);
+        pass.setVertexBuffer(1, buffer, (first + 1) * LINE_POINT_BYTES);
+        pass.draw(kind === 'area' ? 6 : 4 * (getLineEndSteps(kind, points.maxWidthPx) + 1), count - 1);
+      }
+    };
+    if (!hasSameLines || !isWorthKeeping(draws)) {
+      gpu.picture?.texture.destroy();
+      gpu.picture = null;
+      drawPass(target, timing?.timestampWrites, (pass) => { drawParts(pass, 0, all.length); });
+    } else {
+      if (gpu.picture === null) {
+        gpu.picture = createPicture(device, gpu.picturePipeline, target);
+        drawPass(gpu.picture.texture, undefined, (pass) => { drawParts(pass, 0, draws.length); });
+      }
+      const { bindGroup } = gpu.picture;
+      drawPass(target, timing?.timestampWrites, (pass) => {
+        pass.setPipeline(gpu.picturePipeline);
+        pass.setBindGroup(0, bindGroup);
+        pass.draw(3);
+        drawParts(pass, draws.length, all.length);
+      });
+    }
     timing?.resolve(encoder);
     device.queue.submit([encoder.finish()]);
     timing?.submitted();
@@ -172,6 +193,7 @@ export class LineWebgpuRenderer extends LineRenderer {
     this.scene.releasePictures();
     gpu.color?.destroy();
     gpu.depth?.destroy();
+    gpu.picture?.texture.destroy();
     for (const { buffer } of gpu.buffers.values()) buffer.destroy();
     gpu.uniforms?.destroy();
   }
@@ -217,6 +239,7 @@ export class LineWebgpuRenderer extends LineRenderer {
 
 function createResources({ device, format }: LeasedWebgpuContext): GpuResources {
   const module = device.createShaderModule({ code: LINE_WEBGPU_SHADER, label: 'line shader' });
+  const pictureModule = device.createShaderModule({ code: PICTURE_WEBGPU_SHADER, label: 'line picture shader' });
   const bindGroupLayout = device.createBindGroupLayout({
     entries: [{
       binding: 0,
@@ -276,7 +299,20 @@ function createResources({ device, format }: LeasedWebgpuContext): GpuResources 
     uniforms: null,
     uniformStride: Math.max(UNIFORM_BYTES, device.limits.minUniformBufferOffsetAlignment),
     pendingFrames: 0,
+    picture: null,
+    picturePipeline: device.createRenderPipeline({
+      depthStencil: { depthCompare: 'always', depthWriteEnabled: false, format: DEPTH_FORMAT },
+      fragment: { entryPoint: 'pictureFragment', module: pictureModule, targets: [{ format }] },
+      label: 'line picture pipeline', layout: 'auto', multisample: { count: SAMPLE_COUNT }, vertex: { entryPoint: 'pictureVertex', module: pictureModule },
+    }),
   };
+}
+
+function createPicture(device: GPUDevice, pipeline: GPURenderPipeline, { format, height, width }: GPUTexture): NonNullable<GpuResources['picture']> {
+  const texture = device.createTexture({
+    format, label: 'line picture', size: { height, width }, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  });
+  return { bindGroup: device.createBindGroup({ entries: [{ binding: 0, resource: texture.createView() }], layout: pipeline.getBindGroupLayout(0) }), texture };
 }
 
 /** Brings changed points to the GPU. */

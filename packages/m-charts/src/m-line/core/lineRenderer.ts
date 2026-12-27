@@ -4,7 +4,7 @@ import type { XyControllerOptions, XyRendererAppendOptions, XyRendererLike } fro
 import { resolveLineSpec } from './spec.js';
 import { DEFAULT_LINE_THEME, LineScene, type LineFrame, type LineSceneOptions } from './lineScene.js';
 import type {
-  LineColumns, LineHoverEvent, LineLegendItem, LineLooks, LineMetricsEvent, LinePlotSpec, LineTheme, LineViewport,
+  LineColor, LineColumns, LineHoverEvent, LineLegendItem, LineLooks, LineMetricsEvent, LinePlotSpec, LineTheme, LineViewport,
 } from './types.js';
 
 /** A gesture ends when the viewport stays the same for this long. */
@@ -41,8 +41,16 @@ export interface LineDrawMetrics {
 }
 
 interface DrawnFrame extends LineFrame {
+  readonly background: LineColor;
+  readonly size: string;
   readonly versions: readonly number[];
 }
+
+/** Fewer points are drawn again as quickly as a picture of them. */
+const MIN_KEPT_POINTS = 50_000;
+
+/** @internal Whether it is worth keeping a picture of these lines while only the pointer moves. */
+export const isWorthKeeping = (draws: LineFrame['draws']): boolean => draws.reduce((sum, { count }) => sum + count, 0) >= MIN_KEPT_POINTS;
 
 function isSameFrame({ draws, hoverDraws }: LineFrame, last: DrawnFrame | null): boolean {
   return last !== null && last.hoverDraws === hoverDraws && last.draws.length === draws.length && draws.every((draw, index) => {
@@ -95,8 +103,8 @@ export abstract class LineRenderer implements XyRendererLike {
     this.scene = new LineScene({ ...options, spec: resolveLineSpec(spec) }, () => { this.scheduleDraw(); });
   }
 
-  /** Draws and returns null when the renderer is not ready. */
-  protected abstract drawFrame(frame: LineFrame): LineDrawMetrics | null;
+  /** Draws and returns null when the renderer is not ready. `hasSameLines` tells that only the hover has changed. */
+  protected abstract drawFrame(frame: LineFrame, hasSameLines: boolean): LineDrawMetrics | null;
   protected abstract release(): void;
   /** Whether the GPU still has frames to draw. Another one would only show up later. */
   protected isGpuBehind(): boolean {
@@ -268,10 +276,13 @@ export abstract class LineRenderer implements XyRendererLike {
     // The old picture stays until the new one is ready.
     if (!this.needsDraw && deadline !== Infinity && isSameFrame(frame, this.lastFrame)) return;
     this.sizeCanvas();
-    const metrics = this.drawFrame(frame);
+    const { lastFrame, theme: { backgroundColor: background } } = this;
+    const [size, versions] = [`${this.canvas.width} ${this.canvas.height}`, frame.draws.map(({ points }) => points.version)];
+    const metrics = this.drawFrame(frame, lastFrame?.draws === frame.draws && lastFrame.background === background && lastFrame.size === size &&
+      versions.every((version, index) => version === lastFrame.versions[index]));
     if (metrics === null) return;
     this.gpuMs = metrics.gpuDurationMs;
-    this.lastFrame = { ...frame, versions: frame.draws.map(({ points }) => points.version) };
+    this.lastFrame = { ...frame, background, size, versions };
     this.needsDraw = false;
     this.finishedAt = performance.now();
     this.drawMs = this.finishedAt - startedAt;
