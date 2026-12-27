@@ -118,7 +118,7 @@ body of a response is a stream as well.
 
 ## From a server, only what is needed
 
-A chart takes tens of millions of rows, and a database may have more. Then load the aggregate or
+A chart takes many millions of rows, and a database may have more. Then load the aggregate or
 the range that people look at. `viewportchange` with `phase: 'commit'` tells you the
 visible range, and the `filters` in `selectionchange` describe a selection as conditions
 for your query:

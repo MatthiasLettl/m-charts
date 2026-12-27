@@ -1,10 +1,10 @@
 ---
 title: Warum es schnell ist
 description: Was zwischen deinen Spalten und dem Bild passiert, und welche Arbeit sich die Bibliothek spart.
-source: 73a10cd9c906
+source: e7127fa9b3fa
 ---
 
-10 Millionen Zeilen im Browser zu zeichnen gelingt nicht mit einem einzelnen Trick. Das meiste Tempo
+100 Millionen Zeilen im Browser zu zeichnen gelingt nicht mit einem einzelnen Trick. Das meiste Tempo
 kommt aus Arbeit, die gar nicht erst anfällt.
 
 ## Spalten statt Objekte
@@ -60,7 +60,8 @@ Zehn Millionen Punkte in einem Fenster mit zwei Millionen Pixeln liegen zum grö
 Du siehst die letzten, und die übrigen kosten Zeit, ohne das Bild zu verändern. Ein Streudiagramm
 zeichnet seine Zeilen deshalb in Portionen, die obersten zuerst, und merkt sich, welche Pixel voll sind.
 Die Grafikkarte sieht dort zuerst nach und lässt jeden Punkt weg, der nur volle Pixel treffen würde. Das
-Bild ist dasselbe, als wäre jeder Punkt nacheinander gezeichnet worden.
+Bild ist dasselbe, als wäre jeder Punkt nacheinander gezeichnet worden. Eine Karte macht es mit Punkten und Wegen
+genauso, auf dem Prozessor und bevor sie zur Grafikkarte kommen.
 
 Das Verfahren stammt aus
 [Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang und andere, 1997): erst das

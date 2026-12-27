@@ -13,9 +13,11 @@ any good computer. This page is for the cases where that is not enough.
 | Phones | 1 million |
 | Office laptops without a separate graphics card | 5 million |
 | Current laptops and desktop computers | 25 million, and up to 100 million with enough memory |
+| Strong computers with WebGPU | [Up to a billion](#hundreds-of-millions-of-rows) |
 
 Two numbers decide. **Memory:** each row takes 4 bytes per `Float32` column in your page, and
-about the same on the graphics card. **Pixels:** a large window on a high-resolution screen
+about the same on the graphics card. Smaller types take less, and colors and sizes from
+[rules](/guides/filter-and-style/) take almost nothing. **Pixels:** a large window on a high-resolution screen
 costs more than more rows do. Measured numbers are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), and the
 [device test](https://m-charts.matthiaslettl.com/lab) of the demo finds the limit of your own
@@ -28,7 +30,7 @@ virtual machines and some company laptops draw with the processor.
 
 ```ts software
 const { gpu, renderer, software } = plot.getDiagnostics();
-if (software) element.textContent = 'Your browser draws without a graphics card. Large data will be slow.';
+if (software) element.textContent = 'Your browser draws without a graphics card. Very large data will be slow.';
 console.log(renderer, gpu);
 ```
 
@@ -80,6 +82,18 @@ Cross-Origin-Embedder-Policy: require-corp
 They also keep out images, frames and scripts from other sites that do not agree to it, so try the page
 afterwards. If your site sets a content security policy, it needs `blob:` in
 [`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
+
+## Hundreds of millions of rows
+
+A billion rows work in every chart but maps, which end at about 200 million. On an Apple M4 Pro, a scatter plot
+with a billion points starts within two seconds and then answers a new filter in a fraction of one. That needs a
+few things:
+
+- **Columns of one or two bytes** in shared memory. Two `Uint16Array` for the position and one `Uint8Array` for the
+  color are 5 GB for a billion rows.
+- **WebGPU**, and a graphics card with room for the same columns. WebGL2 needs 4 bytes for each value.
+- **No list of all rows.** Do not read `sourceIndices` of a large selection, which takes 4 bytes per row.
+  `selectedCount` has the number, and a mask of a [link](/guides/linked-plots/) takes one bit per row.
 
 ## Memory
 

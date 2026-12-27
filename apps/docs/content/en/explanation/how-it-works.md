@@ -3,7 +3,7 @@ title: Why it is fast
 description: What happens between your columns and the picture, and which work the library avoids.
 ---
 
-Drawing 10 million rows in a browser is not a question of one trick. Most of the speed
+Drawing 100 million rows in a browser is not a question of one trick. Most of the speed
 comes from work that never happens.
 
 ## Columns instead of objects
@@ -56,7 +56,8 @@ Ten million points in a window of two million pixels mostly lie on top of each o
 last ones, and the others cost time without changing the picture. So a scatter plot draws its rows
 in portions, starting with those on top, and notes which pixels are full. The graphics card asks
 these notes first and leaves out every point that would only touch full pixels. The picture is the
-same as if every point had been drawn, one after the other.
+same as if every point had been drawn, one after the other. A map does the same with points and paths, on the
+processor and before they reach the graphics card.
 
 The method comes from
 [Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang and others, 1997): draw what

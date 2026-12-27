@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: fb64928b15bb
+source: 9fd22bc60961
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
@@ -14,9 +14,11 @@ auf jedem guten Rechner. Diese Seite ist für die Fälle, in denen das nicht rei
 | Handys | 1 Million |
 | Bürolaptops ohne eigene Grafikkarte | 5 Millionen |
 | Aktuelle Laptops und Desktop-Rechner | 25 Millionen, mit genug Arbeitsspeicher bis 100 Millionen |
+| Starke Rechner mit WebGPU | [Bis zu einer Milliarde](#hunderte-millionen-zeilen) |
 
 Zwei Zahlen entscheiden. **Speicher:** Jede Zeile braucht 4 Byte pro `Float32`-Spalte in deiner Seite und
-etwa noch einmal so viel auf der Grafikkarte. **Pixel:** Ein großes Fenster auf einem hochauflösenden
+etwa noch einmal so viel auf der Grafikkarte. Kleinere Typen brauchen weniger, und Farben und Größen aus
+[Regeln](/guides/filter-and-style/) fast nichts. **Pixel:** Ein großes Fenster auf einem hochauflösenden
 Bildschirm kostet mehr als zusätzliche Zeilen. Gemessene Zahlen stehen in den
 [Messungen](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), und der
 [Gerätetest](https://m-charts.matthiaslettl.com/lab) der Demo findet die Grenze deines eigenen Rechners.
@@ -71,6 +73,18 @@ sind. Dein Server schickt dafür zwei Kopfzeilen:
 Sie halten auch Bilder, Frames und Skripte anderer Seiten fern, die dem nicht zustimmen. Probier deine Seite
 danach also aus. Setzt sie eine Content Security Policy, braucht diese `blob:` in
 [`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
+
+## Hunderte Millionen Zeilen
+
+Eine Milliarde Zeilen schafft jedes Diagramm außer der Karte, die bei etwa 200 Millionen endet. Auf einem Apple
+M4 Pro ist ein Streudiagramm mit einer Milliarde Punkten nach weniger als zwei Sekunden da. Einen neuen Filter zeigt
+es dann in einem Bruchteil davon. Dafür braucht es ein paar Dinge:
+
+- **Spalten mit einem oder zwei Bytes** in gemeinsamem Speicher. Zwei `Uint16Array` für den Ort und ein `Uint8Array`
+  für die Farbe sind bei einer Milliarde Zeilen 5 GB.
+- **WebGPU** und eine Grafikkarte, auf der dieselben Spalten noch einmal Platz haben. WebGL2 braucht 4 Byte pro Wert.
+- **Keine Liste aller Zeilen.** Lies bei einer großen Auswahl nicht `sourceIndices`, denn das kostet 4 Byte pro Zeile.
+  Die Zahl steht in `selectedCount`, und die Maske einer [Verknüpfung](/guides/linked-plots/) braucht ein Bit pro Zeile.
 
 ## Speicher
 

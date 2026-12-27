@@ -558,7 +558,7 @@ There are three ways to style points, from simple to flexible:
 
 ### Bubbles, heatmap and density
 
-A plot shows every point in view, also with 25 million of them. Points that others cover
+A plot shows every point in view, also with hundreds of millions of them. Points that others cover
 completely are left out while drawing, which changes nothing in the picture
 ([how it works](https://m-charts.matthiaslettl.com/docs/explanation/how-it-works.md#nothing-that-others-cover)).
 
@@ -637,7 +637,9 @@ To zoom with the wheel instead, [change the gesture](https://m-charts.matthiasle
 - Every point in view shows, in both renderers and however many rows there are.
 - Later rows lie on top of earlier ones. There is one exception: if more than a million
   visible rows are sorted by X and have their own colors, a fixed mixed order takes
-  its place. Otherwise the points on the right would cover those on the left.
+  its place. Otherwise the points on the right would cover those on the left. WebGPU and WebGL2 mix differently.
+- While many new rows are on their way to the graphics card, you see an even sample of them. The exact picture
+  follows a moment later.
 - Selections and counts always cover all rows.
 - While the view moves, a plot with many points moves the last image until the next one is
   complete. This goes for gestures and for your own animations.
@@ -1585,11 +1587,11 @@ plot.on('lineopacityadjustrequest', ({ adjustment, currentScale }) => {
 
 ## Tables
 
-Scroll, sort, select and zoom up to 25 million rows, with the gestures and links of the charts.
+Scroll, sort, select and zoom hundreds of millions of rows, with the gestures and links of the charts.
 
 `createTablePlot` shows rows and columns with the values of the other charts. It has
-their data format, gestures, commands and events, and stays fluid with 25 million
-rows. Zoom out until all rows fit, and the text turns into bars and colors.
+their data format, gestures, commands and events, and stays fluid with hundreds of
+millions of rows. Zoom out until all rows fit, and the text turns into bars and colors.
 
 ```html
 <div id="chart" style="height: 420px"></div>
@@ -1993,7 +1995,8 @@ and has larger targets for fingers.
 - After a sort, the table looks at a sample of the rows to estimate which values are in view, and
   finds their rows in one pass. The idea comes from
   [Floyd and Rivest](https://doi.org/10.1145/360680.360691) (1975). The order of all rows follows in the
-  background, with a radix sort in steps of 8 ms.
+  background, with a radix sort. Above about 500 million rows, a list of all rows would not fit into the memory
+  of a browser, so the table goes on looking for the rows in view.
 - A selection is one bit per row. It only becomes a list when you read `sourceIndices`.
 - The overview reads prepared summaries of 128 rows each, for every column. They
   are made in the background once you zoom out, in at most 5 ms per frame.
@@ -2131,7 +2134,7 @@ body of a response is a stream as well.
 
 ### From a server, only what is needed
 
-A chart takes tens of millions of rows, and a database may have more. Then load the aggregate or
+A chart takes many millions of rows, and a database may have more. Then load the aggregate or
 the range that people look at. `viewportchange` with `phase: 'commit'` tells you the
 visible range, and the `filters` in `selectionchange` describe a selection as conditions
 for your query:
@@ -2375,7 +2378,8 @@ create the view, and it rejects rules for other data.
 
 ### Without blocking the page
 
-A change takes a moment with millions of rows. A worker keeps the page responsive:
+Most changes take a few milliseconds, also with millions of rows, so you rarely need this. If many rules for
+many rows take longer, a worker keeps the page responsive:
 
 ```ts
 import { createClientDataViewWorkerEvaluator, createScatterClientDataView } from '@matthiaslettl/m-charts';
@@ -2646,7 +2650,8 @@ If the device is lost, all of its plots are affected.
 
 Measured times are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
-The [live demo](https://m-charts.matthiaslettl.com/explorer) links these charts for a million rows.
+The [live demo](https://m-charts.matthiaslettl.com/explorer) links these charts for a million rows, and for up to 100 million
+if your computer allows it. Its button "Play through" moves a filter with every picture.
 
 The ways to combine selections (crossfilter, intersect, union and single) and the
 counts prepared in advance for instant previews follow ideas from
@@ -3695,9 +3700,11 @@ any good computer. This page is for the cases where that is not enough.
 | Phones | 1 million |
 | Office laptops without a separate graphics card | 5 million |
 | Current laptops and desktop computers | 25 million, and up to 100 million with enough memory |
+| Strong computers with WebGPU | [Up to a billion](https://m-charts.matthiaslettl.com/docs/guides/speed.md#hundreds-of-millions-of-rows) |
 
 Two numbers decide. **Memory:** each row takes 4 bytes per `Float32` column in your page, and
-about the same on the graphics card. **Pixels:** a large window on a high-resolution screen
+about the same on the graphics card. Smaller types take less, and colors and sizes from
+[rules](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md) take almost nothing. **Pixels:** a large window on a high-resolution screen
 costs more than more rows do. Measured numbers are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), and the
 [device test](https://m-charts.matthiaslettl.com/lab) of the demo finds the limit of your own
@@ -3710,7 +3717,7 @@ virtual machines and some company laptops draw with the processor.
 
 ```ts
 const { gpu, renderer, software } = plot.getDiagnostics();
-if (software) element.textContent = 'Your browser draws without a graphics card. Large data will be slow.';
+if (software) element.textContent = 'Your browser draws without a graphics card. Very large data will be slow.';
 console.log(renderer, gpu);
 ```
 
@@ -3762,6 +3769,18 @@ Cross-Origin-Embedder-Policy: require-corp
 They also keep out images, frames and scripts from other sites that do not agree to it, so try the page
 afterwards. If your site sets a content security policy, it needs `blob:` in
 [`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
+
+### Hundreds of millions of rows
+
+A billion rows work in every chart but maps, which end at about 200 million. On an Apple M4 Pro, a scatter plot
+with a billion points starts within two seconds and then answers a new filter in a fraction of one. That needs a
+few things:
+
+- **Columns of one or two bytes** in shared memory. Two `Uint16Array` for the position and one `Uint8Array` for the
+  color are 5 GB for a billion rows.
+- **WebGPU**, and a graphics card with room for the same columns. WebGL2 needs 4 bytes for each value.
+- **No list of all rows.** Do not read `sourceIndices` of a large selection, which takes 4 bytes per row.
+  `selectedCount` has the number, and a mask of a [link](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md) takes one bit per row.
 
 ### Memory
 
@@ -3856,7 +3875,7 @@ If you need a change that others could use as well, an
 
 What happens between your columns and the picture, and which work the library avoids.
 
-Drawing 10 million rows in a browser is not a question of one trick. Most of the speed
+Drawing 100 million rows in a browser is not a question of one trick. Most of the speed
 comes from work that never happens.
 
 ### Columns instead of objects
@@ -3909,7 +3928,8 @@ Ten million points in a window of two million pixels mostly lie on top of each o
 last ones, and the others cost time without changing the picture. So a scatter plot draws its rows
 in portions, starting with those on top, and notes which pixels are full. The graphics card asks
 these notes first and leaves out every point that would only touch full pixels. The picture is the
-same as if every point had been drawn, one after the other.
+same as if every point had been drawn, one after the other. A map does the same with points and paths, on the
+processor and before they reach the graphics card.
 
 The method comes from
 [Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang and others, 1997): draw what

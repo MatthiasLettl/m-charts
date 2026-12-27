@@ -1,7 +1,7 @@
 ---
 title: Verknüpfte Diagramme
 description: Lass eine Auswahl in einem Diagramm alle anderen filtern, mit Vorschau beim Ziehen und einer gemeinsam genutzten Grafikkarte.
-source: b983d7250c5e
+source: 25c795d6f2e1
 ---
 
 `createPlotLink` verbindet Streudiagramme, Linien, Karten, Histogramme, parallele Koordinaten und
@@ -134,7 +134,7 @@ Diagramme.
 Gemessene Zeiten stehen in den
 [Messungen](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md). Die
 [Live-Demo](https://m-charts.matthiaslettl.com/explorer) verknüpft diese Diagramme für eine Million
-Zeilen.
+Zeilen, und für bis zu 100 Millionen, wenn dein Rechner das hergibt. Der Knopf „Durchspielen“ bewegt einen Filter mit jedem Bild.
 
 Die Arten, eine Auswahl zu kombinieren (crossfilter, intersect, union und single), und die im Voraus
 vorbereiteten Zählungen für die sofortige Vorschau folgen Ideen aus

@@ -1,7 +1,7 @@
 ---
 title: Filter, berechnete Felder und Aussehen
 description: Filtere Zeilen, berechne neue Felder und gestalte nach Regeln, alles im Browser und ohne die Quelldaten anzufassen.
-source: 050639546b7c
+source: bc4d18450baf
 ---
 
 Eine **Datenansicht**, im Code *client data view*, sitzt zwischen deinen Spalten und einem Diagramm. Sie
@@ -117,7 +117,8 @@ Gespeichert werden die Regeln, nicht die Daten. Übergib beim Anlegen `datasetKe
 
 ## Ohne die Seite anzuhalten
 
-Bei Millionen Zeilen dauert eine Änderung einen Moment. Mit einem Worker bleibt die Seite bedienbar:
+Die meisten Änderungen dauern wenige Millisekunden, auch bei Millionen Zeilen. Du brauchst das also selten. Dauern
+viele Regeln für viele Zeilen länger, bleibt die Seite mit einem Worker bedienbar:
 
 ::code{name="worker"}
 
