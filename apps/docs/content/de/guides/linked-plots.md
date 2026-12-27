@@ -1,7 +1,7 @@
 ---
 title: Verknüpfte Diagramme
 description: Lass eine Auswahl in einem Diagramm alle anderen filtern, mit Vorschau beim Ziehen und einer gemeinsam genutzten Grafikkarte.
-source: 3ff7a933d631
+source: 48385f67d53b
 ---
 
 `createPlotLink` verbindet Streudiagramme, Linien, Karten, Histogramme, parallele Koordinaten und
@@ -27,7 +27,7 @@ Ohne `rowCount` übernimmt die Verknüpfung die Zahl der Zeilen von ihren Diagra
 
 `connect` wirft einen Fehler bei Diagrammen ohne Datenansicht, mit einer anderen Zahl von Zeilen, mit
 einer Spalte `sourceIndex`, die Zeilen umsortiert, und bei Balken, die schon gezählt sind. Auch wenn die Prüfung `validateWith` einer Datenansicht die Zeilen ablehnt, wirft es einen Fehler
-und ändert nichts.
+und ändert nichts. Ohne `rowCount` darf die Zahl der Zeilen abweichen, solange ein verknüpftes Live-Diagramm noch lädt.
 
 ## Wie sich eine Auswahl kombiniert
 
