@@ -19,6 +19,7 @@ mod path;
 mod peaks;
 mod polygon;
 mod scan;
+mod strokes;
 mod values;
 
 use core::arch::wasm32::*;
@@ -594,4 +595,15 @@ pub unsafe extern "C" fn hide(
     ready: usize,
 ) -> usize {
     unsafe { hide::hide(&*view, left, &mut *boxes, ready) }
+}
+
+/// See `strokes::cull`.
+///
+/// # Safety
+/// `pixels` and `ways` have to point to a whole `strokes::Pixels` and `strokes::Ways`, with room for `count` rows.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cull(
+    pixels: *mut strokes::Pixels, ways: *mut strokes::Ways, count: usize, is_next: u32, is_complete: u32, kept_layers: u32,
+) -> usize {
+    unsafe { strokes::cull(&mut *pixels, &mut *ways, count, is_next == 1, is_complete == 1, kept_layers) }
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { MovingImageBackend, MovingImageStep } from '../../packages/m-charts/src/m-map/core/movingImages.ts';
 import { MapScene, type MapFrame, type MapImage, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
-import { NO_WAY } from '../../packages/m-charts/src/m-map/core/strokeCulling.ts';
+import { NO_WAY } from '../../packages/m-charts/src/m-map/core/hiddenStrokes.ts';
 import { StrokeImages } from '../../packages/m-charts/src/m-map/core/strokeImages.ts';
 
 const PATHS = 3_000;

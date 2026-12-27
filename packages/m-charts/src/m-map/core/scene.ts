@@ -8,6 +8,7 @@ import {
   CHUNK_ROWS, copyRowValues, createMapBuffer, createRowValues, partWords, STROKE_WORDS, StrokePoints, touchMapBuffer, type MapBuffer, type MapRowValues,
 } from './buffers.js';
 import { MapCamera, type MapCameraState } from './camera.js';
+import { NO_WAY } from './hiddenStrokes.js';
 import { LookCache } from './lookCache.js';
 import { getWorldCopies, toAltitude, WORLD_UNITS, type MapPositions } from './mercator.js';
 import { PathDetail } from './pathDetail.js';
@@ -19,7 +20,7 @@ import type { RowFlags } from './rowFlags.js';
 import { RowLooks } from './rowLooks.js';
 import { BLOCK_ROWS, findBlocks, hasPosition, isInSample, pickInGroup } from './spatialOrder.js';
 import { countSeries, DEFAULT_MAP_THEME, type ResolvedMapLayer, type ResolvedMapSpec } from './spec.js';
-import { containsArea, coversView, NO_WAY, type PathView } from './strokeCulling.js';
+import { containsArea, coversView, type PathView } from './strokeCulling.js';
 import { createStrokeEnds, getPieceUnits, StrokeTrace, type StrokeEnds } from './strokeTrace.js';
 import type { MapColumns, MapLooks, MapRayLayer, MapTheme } from './types.js';
 import { getVisibleUnits, type UnitArea } from './viewport.js';
