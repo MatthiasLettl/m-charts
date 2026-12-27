@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import type { MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
-import { PointCuller } from '../../packages/m-charts/src/m-map/core/pointCulling.ts';
+import { cullPoints, type PointView, type ShownPoints } from '../../packages/m-charts/src/m-map/core/pointCulling.ts';
 import { createPointView } from '../../packages/m-charts/src/m-map/core/pointImages.ts';
 import { MapScene, type MapFrame, type MapPointPart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
@@ -14,6 +14,14 @@ function random(): number {
   value = Math.imul(value ^ value >>> 15, value | 1);
   value ^= value + Math.imul(value ^ value >>> 7, value | 61);
   return ((value ^ value >>> 14) >>> 0) / 2 ** 32;
+}
+
+/** From the back to the front, like the views. */
+function cull(views: readonly PointView[], hasKernels = true): readonly (ShownPoints | null)[] {
+  const work = cullPoints(views, Infinity, hasKernels);
+  const { done, value } = work.next();
+  assert.ok(done);
+  return value;
 }
 
 const count = 140_000;
@@ -86,7 +94,7 @@ function check(
   for (const drawn of frame.parts as readonly MapPointPart[]) {
     const part = change({ ...drawn, runs: drawn.allRuns ?? drawn.runs });
     const view = createPointView(frame, part)!;
-    const [shown, plain] = [true, false].map((hasKernels) => PointCuller.create(view, hasKernels)!.finish()!);
+    const [shown, plain] = [true, false].map((hasKernels) => cull([view], hasKernels)[0]);
     const length = shown!.count * 2;
     assert.equal(plain!.count, shown!.count, name);
     assert.deepEqual([plain!.places.subarray(0, length), plain!.looks.subarray(0, length)], [shown!.places.subarray(0, length), shown!.looks.subarray(0, length)], name);
@@ -134,5 +142,5 @@ check('two copies of the world', {}, { ...styled, x: places.x.map((x) => (x < 0 
   scene.resize(width, height, 1);
   scene.finishOrders();
   const frame = scene.getFrame(false);
-  assert.equal(PointCuller.create(createPointView(frame, frame.parts[0] as MapPointPart)!), null);
+  assert.deepEqual(cull([createPointView(frame, frame.parts[0] as MapPointPart)!]), [null]);
 }

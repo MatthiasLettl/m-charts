@@ -201,7 +201,7 @@ function findPoint(
   let batched = 0;
   /** Points that are further away than this are not the closest ones. The head of a pin can be closer than its position. */
   let limit = Infinity;
-  const pinReach = looks.canHavePins ? looks.maxRadius * sizeScale : 0;
+  const pinReach = looks.commonShape === null || looks.commonShape === PIN ? looks.maxRadius * sizeScale : 0;
   const compare = () => {
     looks.readForms(batchRows.subarray(0, batched), batchRadii.subarray(0, batched), batchShapes.subarray(0, batched));
     for (let index = 0; index < batched; index += 1) {

@@ -581,60 +581,17 @@ pub unsafe extern "C" fn bound(paths: *mut path::Paths, count: usize, total: usi
     unsafe { path::bound(&mut *paths, count, total) }
 }
 
-/// See `hide::find_tiles`.
-///
-/// # Safety
-/// `view` has to point to a whole `hide::View`, and the others to memory for the size of that view.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn find_tiles(view: *const hide::View, left: *const u8, tiles: *mut u8) {
-    unsafe { hide::find_tiles(&*view, left, tiles) }
-}
-
-/// See `hide::find_boxes`.
-///
-/// # Safety
-/// Like `find_tiles`, with `count` boxes and room for as many results.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn find_boxes(
-    view: *const hide::View,
-    tiles: *const u8,
-    boxes: *const [u32; 4],
-    count: usize,
-    first: u32,
-    out: *mut u32,
-) -> usize {
-    unsafe { hide::find_boxes(&*view, tiles, boxes, count, first, out) }
-}
-
-/// See `hide::find_rows`.
-///
-/// # Safety
-/// Like `find_tiles`, with the rows of `count` boxes and room for as many results.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn find_rows(
-    view: *const hide::View,
-    tiles: *const u8,
-    places: *const [u32; 2],
-    shown: *const u64,
-    count: usize,
-    out: *mut u32,
-    pixels: *mut [f32; 2],
-) -> usize {
-    unsafe { hide::find_rows(&*view, tiles, places, shown, count, out, pixels) }
-}
-
 /// See `hide::hide`.
 ///
 /// # Safety
-/// Like `find_tiles`, with `count` marks from `find_rows` and room for as many results.
+/// `view` and `boxes` have to point to a whole `hide::View` and `hide::Boxes`, and `left` to one byte for each pixel of the
+/// view and 16 more.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hide(
     view: *const hide::View,
     left: *mut u8,
-    pixels: *const [f32; 2],
-    looks: *const [u32; 2],
-    count: usize,
-    out: *mut u32,
+    boxes: *mut hide::Boxes,
+    ready: usize,
 ) -> usize {
-    unsafe { hide::hide(&*view, left, pixels, looks, count, out) }
+    unsafe { hide::hide(&*view, left, &mut *boxes, ready) }
 }

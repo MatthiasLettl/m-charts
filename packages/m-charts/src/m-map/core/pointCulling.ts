@@ -1,6 +1,6 @@
 import type { MapCamera } from './camera.js';
 import { BLOCK_ROWS } from './buffers.js';
-import { createHiddenPoints, getRoomySize, MAX_BOXES, MAX_OPEN_BOXES, type HiddenPoints } from './hiddenPoints.js';
+import { createHiddenPoints, MAX_BOXES, type HiddenPoints } from './hiddenPoints.js';
 import { WORLD_UNITS } from './mercator.js';
 import type { RowFlags } from './rowFlags.js';
 import type { Blocks } from './spatialOrder.js';
@@ -10,8 +10,6 @@ const MIN_ROWS = 4_000_000;
 const MAX_SHARE = 0.5;
 /** Marks that reach further than this are too few to hide each other. */
 const MAX_REACH_PX = 128;
-/** Marks between two looks for the areas that they fill. */
-const FRESH_MARKS = 8192;
 /** See `HiddenView`. Circle, square, triangle, pin, whose place is at its end, and arrow, which has two parts. */
 const COVERS = [1, 1, 0.447, 0, 0.28];
 const DEPTHS = [1, 1, 1, 0, 0.1];
@@ -42,6 +40,8 @@ export interface PointView extends PointSource {
   readonly readLooks: (positions: Uint32Array, out: Uint32Array) => void;
   /** Positions from back to front, as first one and number. */
   readonly runs: readonly number[];
+  /** Of all points, or null when they can differ. */
+  readonly shape: number | null;
   /** Pixels per step of a radius. */
   readonly stepPx: number;
   /** Of the positions. */
@@ -56,125 +56,128 @@ export interface ShownPoints {
   readonly places: Uint32Array;
 }
 
+/** Pixels that the marks of a view can reach. */
+const getReach = ({ haloPx, maxRadiusPx, shape }: PointView): number =>
+  Math.ceil((Math.max(1, maxRadiusPx) + haloPx) * (shape === null ? Math.max(...REACHES) : REACHES[shape]!) + 1);
+
+const canCull = (view: PointView | null): view is PointView => view !== null && view.camera.globeness === 0 && getReach(view) <= MAX_REACH_PX;
+
 /**
- * Finds the points of a flat view that others do not hide, from the front to
- * the back. Every pixel knows how much light the marks in front of it still let
- * through. A mark with all of its pixels behind opaque ones does not show at
- * all. Most marks are not even looked at, since nothing shows in the area with
- * them. So the work depends on the pixels and hardly on the number of rows, and
- * only the marks that can show need a color and a style.
+ * Finds the points of flat views that others do not hide, for layers from the
+ * back to the front. Every pixel knows how much light the marks in front of it
+ * still let through. A mark with all of its pixels behind opaque ones does not
+ * show at all. Most marks are not even looked at, since nothing shows in the
+ * area with them. So the work depends on the pixels and hardly on the number of
+ * rows, and only the marks that can show need a color and a style. Layers get
+ * null when their marks hide too little of each other. Stops after each
+ * `budgetMs`.
  */
-export class PointCuller {
+export function* cullPoints(views: readonly (PointView | null)[], budgetMs: number, hasKernels = true): Generator<undefined, readonly (ShownPoints | null)[]> {
+  const own = views.filter(canCull);
+  const [first] = own;
+  if (first === undefined) return views.map(() => null);
+  const reach = Math.max(...own.map(getReach));
+  const hidden = createHiddenPoints(first.widthPx, first.heightPx, reach, hasKernels);
+  const found = new Map<PointView, ShownPoints | null>();
+  let endsAt = performance.now() + budgetMs;
+  for (const view of own.reverse()) {
+    const work = new PointCuller(view, hidden, 2 * reach).run();
+    let next = work.next();
+    for (; next.done !== true; next = work.next()) {
+      if (performance.now() < endsAt) continue;
+      yield;
+      endsAt = performance.now() + budgetMs;
+    }
+    found.set(view, next.value);
+  }
+  return views.map((view) => (view && found.get(view)) ?? null);
+}
+
+/** From steps around the origin to pixels, which start `room` before the view. */
+function getMatrix({ camera: { mercator: m, pxPerUnit }, copy, heightPx, widthPx }: PointView, room: number): number[] {
+  const rows = [0, 1, 3].map((row) => [m[row]! * pxPerUnit, m[row + 4]! * pxPerUnit, m[row + 12]! + m[row]! * pxPerUnit * copy * WORLD_UNITS]);
+  return [0, 1, 2].flatMap((column) => [
+    rows[0]![column]! * widthPx / 2 + rows[2]![column]! * (widthPx / 2 + room),
+    -rows[1]![column]! * heightPx / 2 + rows[2]![column]! * (heightPx / 2 + room),
+    rows[2]![column]!,
+  ]);
+}
+
+class PointCuller {
   private count = 0;
   private looks = new Uint32Array(1 << 16);
   private places = new Uint32Array(1 << 16);
-  private readonly positions = new Uint32Array(MAX_OPEN_BOXES * BLOCK_ROWS);
-  private readonly maxRows: number;
-  private readonly work: Generator<undefined, boolean>;
-  private hasRoom: boolean | undefined;
+  private readonly positions = new Uint32Array(BLOCK_ROWS);
 
-  private constructor(private readonly view: PointView, private readonly hidden: HiddenPoints) {
-    this.maxRows = Math.max(MIN_ROWS, view.runs.reduce((sum, count, index) => sum + (index & 1) * count, 0) * MAX_SHARE);
-    this.work = this.run();
-  }
+  constructor(private readonly view: PointView, private readonly hidden: HiddenPoints, private readonly room: number) {}
 
-  /** Null when the marks hide too little of each other. */
-  static create(view: PointView, hasKernels = true): PointCuller | null {
-    const { camera, copy, haloAlpha, haloPx, heightPx, maxRadiusPx, opacity, stepPx, widthPx } = view;
-    const reach = Math.ceil((Math.max(1, maxRadiusPx) + haloPx) * Math.max(...REACHES) + 1);
-    if (camera.globeness > 0 || reach > MAX_REACH_PX) return null;
-    const { mercator: m, near, originX, originY, pxPerUnit } = camera;
-    const shift = copy * WORLD_UNITS;
-    const rows = [0, 1, 3].map((row) => [m[row]! * pxPerUnit, m[row + 4]! * pxPerUnit, m[row + 12]! + m[row]! * pxPerUnit * shift]);
-    const room = 2 * reach;
-    const hidden = createHiddenPoints({
-      ...getRoomySize(widthPx, heightPx, reach), covers: COVERS, depths: DEPTHS, haloPx,
-      matrix: [0, 1, 2].flatMap((column) => [
-        rows[0]![column]! * widthPx / 2 + rows[2]![column]! * (widthPx / 2 + room),
-        -rows[1]![column]! * heightPx / 2 + rows[2]![column]! * (heightPx / 2 + room),
-        rows[2]![column]!,
-      ]),
-      near, opacity: haloAlpha ?? opacity, originX, originY, reach, reaches: REACHES, stepPx,
-    }, widthPx, heightPx, hasKernels);
-    return new PointCuller(view, hidden);
-  }
-
-  /** Goes on for some time. True when there is nothing left to do. */
-  advance(budgetMs: number): boolean {
-    const endsAt = performance.now() + budgetMs;
-    while (this.hasRoom === undefined) {
-      const { done, value } = this.work.next();
-      if (done === true) this.hasRoom = value;
-      else if (performance.now() >= endsAt) return false;
-    }
-    return true;
-  }
-
-  /** Null when too many points show. */
-  finish(): ShownPoints | null {
-    this.advance(Infinity);
-    return this.hasRoom === true ? { count: this.count, looks: this.looks, places: this.places } : null;
-  }
-
-  /** False when it gave up. */
-  private* run(): Generator<undefined, boolean> {
-    const { hidden, view: { blocks, runs } } = this;
-    let freshAt = 0;
+  /** Null when it gave up. */
+  * run(): Generator<undefined, ShownPoints | null> {
+    const { hidden, view } = this;
+    const { blocks, camera: { near, originX, originY }, flags, haloAlpha, haloPx, opacity, runs, stepPx } = view;
+    const maxRows = Math.max(MIN_ROWS, runs.reduce((sum, count, index) => sum + (index & 1) * count, 0) * MAX_SHARE);
+    hidden.setView({
+      covers: COVERS, depths: DEPTHS, haloPx, matrix: getMatrix(view, this.room), near, opacity: haloAlpha ?? opacity, originX, originY, reach: getReach(view), reaches: REACHES, stepPx,
+    });
     for (let run = runs.length - 2; run >= 0; run -= 2) {
       const start = runs[run]!;
       const end = start + runs[run + 1]!;
       const first = Math.floor(start / BLOCK_ROWS);
       for (let to = Math.ceil(end / BLOCK_ROWS); to > first;) {
         const from = Math.max(first, to - MAX_BOXES);
-        if (this.count >= freshAt) {
-          hidden.findTiles();
-          freshAt = this.count + FRESH_MARKS;
-        }
         hidden.bounds.set(blocks.subarray(from * 4, to * 4));
-        const open = hidden.boxes.slice(0, hidden.findBoxes(to - from, from));
-        for (let last = open.length; last > 0; last -= MAX_OPEN_BOXES) {
-          this.addRows(open.subarray(Math.max(0, last - MAX_OPEN_BOXES), last), start, end);
-          if (this.count > this.maxRows) return false;
+        hidden.shown.fill(0xffff_ffff);
+        hidden.shown.set([getBits(start - from * BLOCK_ROWS, BLOCK_ROWS), getBits(start - from * BLOCK_ROWS - 32, BLOCK_ROWS)]);
+        for (const word of [0, 1]) hidden.shown[(to - from - 1) * 2 + word]! &= getBits(0, end - (to - 1) * BLOCK_ROWS - word * 32);
+        hidden.start(to - from);
+        let hasFlags = flags === null;
+        let rowCount = 0;
+        for (let count = hidden.hide(0); count > 0; count = hidden.hide(rowCount)) {
+          if (hasFlags) rowCount = this.readRows(from, count - 1);
+          else {
+            for (let box = 0; box < to - from; box += 1) {
+              const [low, high] = flags!.readBlock(from + box);
+              hidden.shown[box * 2]! &= low;
+              hidden.shown[box * 2 + 1]! &= high;
+            }
+            hasFlags = true;
+          }
           yield;
         }
+        this.addFound();
+        if (this.count > maxRows) return null;
+        yield;
         to = from;
-        if (open.length === 0) yield;
       }
     }
-    return true;
+    return { count: this.count, looks: this.looks, places: this.places };
   }
 
-  private addRows(open: Uint32Array, start: number, end: number): void {
-    const { hidden, positions, view: { flags, haloAlpha, places, readLooks } } = this;
-    const { looks, rows, shown, visible } = hidden;
+  /** Reads the rows of a box, and returns how many there are. */
+  private readRows(firstBlock: number, box: number): number {
+    const { hidden: { looks, places, shown }, positions, view } = this;
     let count = 0;
-    for (const block of open) {
-      const [from, to] = [block * BLOCK_ROWS, (block + 1) * BLOCK_ROWS];
-      const [low, high] = flags === null ? [0xffff_ffff, 0xffff_ffff] : flags.readBlock(block);
-      if ((low | high) === 0) continue;
-      shown[count * 2] = low & getBits(start - from, end - from);
-      shown[count * 2 + 1] = high & getBits(start - from - 32, end - from - 32);
-      hidden.places.set(places.subarray(from * 2, to * 2), count * BLOCK_ROWS * 2);
-      open[count++] = block;
+    for (let word = box * 2; word < box * 2 + 2; word += 1) {
+      for (let bits = shown[word]!; bits !== 0; bits &= bits - 1) {
+        const position = firstBlock * BLOCK_ROWS + word * 32 + 31 - Math.clz32(bits & -bits);
+        positions[count] = position;
+        places[count * 2] = view.places[position * 2]!;
+        places[count * 2 + 1] = view.places[position * 2 + 1]!;
+        count += 1;
+      }
     }
-    const found = hidden.findRows(count);
-    if (found === 0) return;
-    for (let index = 0; index < found; index += 1) positions[index] = open[rows[index]! >>> 6]! * BLOCK_ROWS + (rows[index]! & 63);
-    readLooks(positions.subarray(0, found), looks);
+    view.readLooks(positions.subarray(0, count), looks);
     // An outline has the same color around every mark.
-    if (haloAlpha !== null) for (let index = 0; index < found; index += 1) looks[index * 2] = 0xffff_ffff;
-    const kept = hidden.hide(found);
-    this.reserve(this.count + kept);
-    let at = this.count * 2;
-    for (let index = 0; index < kept; index += 1, at += 2) {
-      const mark = visible[index]!;
-      const position = positions[mark]!;
-      this.places[at] = places[position * 2]!;
-      this.places[at + 1] = places[position * 2 + 1]!;
-      this.looks[at] = looks[mark * 2]!;
-      this.looks[at + 1] = looks[mark * 2 + 1]!;
-    }
-    this.count += kept;
+    if (view.haloAlpha !== null) for (let index = 0; index < count; index += 1) looks[index * 2] = 0xffff_ffff;
+    return count;
+  }
+
+  private addFound(): void {
+    const { foundCount, foundLooks, foundPlaces } = this.hidden;
+    this.reserve(this.count + foundCount);
+    this.places.set(foundPlaces.subarray(0, foundCount * 2), this.count * 2);
+    this.looks.set(foundLooks.subarray(0, foundCount * 2), this.count * 2);
+    this.count += foundCount;
   }
 
   private reserve(count: number): void {

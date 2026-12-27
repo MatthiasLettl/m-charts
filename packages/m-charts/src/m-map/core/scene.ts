@@ -87,6 +87,8 @@ export interface MapPointPart extends MapPartBase {
     readonly looksKey: unknown;
     /** Colors and styles for some positions, one after the other. */
     readonly readLooks: (positions: Uint32Array, out: Uint32Array) => void;
+    /** Of all points, or null when they can differ. */
+    readonly shape: number | null;
   }) | null;
 }
 
@@ -597,6 +599,7 @@ export class MapScene {
         if ('data' in looks) for (let index = 0; index < positions.length * 2; index += 1) out[index] = looks.data[index & 1]!;
         else this.getLookCache(state, values).read(rows, positions, out, state.looks.writePoints);
       },
+      shape: state.looks.commonShape,
     };
     return copies.flatMap((copy, index) => (runs[index]!.length === 0 && !allRuns?.[index]?.length ? [] : [{
       allRuns: allRuns && allRuns[index]!,

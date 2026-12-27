@@ -1,7 +1,7 @@
 import { COVERAGE_BLOCK_ROWS, getCoverageLevels } from '../../plot-engine/core/coverage.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import { CHUNK_ROWS, createRowValues, RADIUS_STEPS_PER_PX, visitParts, type MapRowValues } from './buffers.js';
-import { PointCuller, type PointView, type ShownPoints } from './pointCulling.js';
+import { cullPoints, type PointView, type ShownPoints } from './pointCulling.js';
 import type { MapFrame, MapImage, MapPart, MapPointPart } from './scene.js';
 import { MAP_UNIFORM_BYTES, writeMapUniforms } from './uniforms.js';
 
@@ -72,10 +72,10 @@ interface Work {
   readonly group: Group;
 }
 
+/** By part. Null when others hide too few of the points. */
 interface Found {
-  /** Null when others hide too few of the points. */
-  readonly points: ShownPoints | null;
-  readonly view: PointView;
+  readonly points: readonly (ShownPoints | null)[];
+  readonly views: readonly (PointView | null)[];
 }
 
 export type SceneFrame = MapFrame & { readonly parts: readonly MapPart[] };
@@ -92,7 +92,7 @@ export class PointImages {
   private images: readonly GroupImage[] = [];
   private releaseTimer: ReturnType<typeof setTimeout> | undefined;
   /** Steps that the GPU finished at about the same time, and the limit before them. */
-  private found: readonly Found[] = [];
+  private found: Found = { points: [], views: [] };
   private finished = { at: 0, count: 0, rows: 0, startedAt: 0, stepRows: START_STEP_ROWS };
   private stepRows = START_STEP_ROWS;
   private work: Work | null = null;
@@ -211,29 +211,19 @@ export class PointImages {
 
   /** Leaves out the rows that others hide. Stops after each `budgetMs`. */
   private* cull(frame: MapFrame, parts: readonly MapPointPart[], budgetMs: number): Generator<undefined, readonly MapPointPart[]> {
-    const found: Found[] = [];
-    const shown: MapPointPart[] = [];
-    for (const part of parts) {
-      const view = createPointView(frame, part);
-      if (view === null) {
-        shown.push(part);
-        continue;
-      }
-      let own = [...this.found, ...found].find((known) => isSameView(known.view, view));
-      if (own === undefined) {
-        const culler = PointCuller.create(view);
-        while (culler?.advance(budgetMs) === false) yield;
-        own = { points: culler?.finish() ?? null, view };
-      }
-      found.push(own);
-      const { points } = own;
-      shown.push(points === null ? part : {
+    const views = parts.map((part) => createPointView(frame, part));
+    let { found } = this;
+    if (views.length !== found.views.length || !views.every((view, index) => isSameView(view, found.views[index]!))) {
+      found = { points: yield* cullPoints(views, budgetMs), views };
+      this.found = found;
+    }
+    return parts.map((part, index) => {
+      const points = found.points[index]!;
+      return points === null ? part : {
         ...part, altitudes: null, flags: null, looks: 'data' in part.looks ? part.looks : reverse(points.looks, points.count),
         positions: reverse(points.places, points.count), runs: [0, points.count],
-      });
-    }
-    this.found = found;
-    return shown;
+      };
+    });
   }
 
   private begin(frame: MapFrame, parts: readonly MapPointPart[]): void {
@@ -278,7 +268,7 @@ export function createPointView(frame: MapFrame, { copy, flags, haloColor, haloP
   };
 }
 
-const isSameView = (left: PointView, right: PointView): boolean => equalValues(left.runs, right.runs) &&
+const isSameView = (left: PointView | null, right: PointView | null): boolean => left === right || (left !== null && right !== null) && equalValues(left.runs, right.runs) &&
   Object.entries(left).every(([key, value]) => key === 'readLooks' || key === 'runs' || value === right[key as keyof PointView]);
 
 /** Pairs from the front to the back in the order of the GPU. */
