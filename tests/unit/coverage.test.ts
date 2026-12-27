@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  COVERAGE_BLOCK_ROWS, createCoveragePhases, createScatteredPhases, createSortedPhases, getCoverageLevels, getFirstMarks, getSortedStep, iterateCoveragePhases,
+  COVERAGE_BLOCK_ROWS, createCoveragePhases, createScatteredPhases, createSortedPhases, getCoverageLevels, getFirstMarks, getSortedStep, iterateCoveragePhases, splitCoveragePhase,
 } from '../../packages/m-charts/src/plot-engine/core/coverage.js';
 import { planMarkCuts } from '../../packages/m-charts/src/m-scatter/core/markCuts.js';
 import { getMarkAreaPx, sampleMarks } from '../../packages/m-charts/src/m-scatter/core/markSample.js';
@@ -38,6 +38,24 @@ for (const [start, end, maxRows, share] of ranges.slice(1)) {
 const spread = createCoveragePhases(0, 25_000_000, { maxRows: 2 ** 30, order: 'any' });
 assert.ok(spread[0]!.count * spread[0]!.step > 25_000_000 / 4, 'The first phase already takes rows from everywhere');
 assert.ok(spread.length < 16);
+// With few rows, the first ones are so near that nothing has to be read twice.
+const near = createCoveragePhases(0, 640_000, { firstMarks: 90_000, maxRows: 2 ** 30, order: 'any' });
+assert.ok(near[0]!.step === 8 && near.every(({ skippedStep }) => skippedStep === undefined));
+assert.equal(near.reduce((sum, { count }) => sum + count, 0), 640_000);
+// Parts of a phase are next to each other, whatever their size, and it is only refreshed before the first one.
+for (const phase of [...near, spread[1]!]) {
+  for (const maxRows of [1, 100_000, Infinity]) {
+    const parts = [...splitCoveragePhase(phase, () => maxRows)];
+    assert.equal(parts.reduce((row, { count, start }) => {
+      assert.equal(start, row);
+      assert.ok(count <= Math.max(maxRows, COVERAGE_BLOCK_ROWS) && (start - phase.start) % (phase.skippedStep ?? 1) === 0);
+      return start + count * phase.step;
+    }, phase.start), phase.start + phase.count * phase.step);
+    assert.deepEqual(parts.map(({ isNext }) => isNext), parts.map((_, index) => index > 0));
+    assert.deepEqual(parts.map(({ isLast }) => isLast), parts.map((_, index) => index === parts.length - 1));
+    assert.deepEqual(parts.map(({ isRefreshed }) => isRefreshed), parts.map((_, index) => index === 0 && phase.isRefreshed));
+  }
+}
 // Phases of words have every row once as well, and only rows before the start of a word can come on top of that.
 for (const [start, end, maxRows, share] of [...ranges.slice(1), [40, 3_000_017, 2 ** 20, 0.01], [0, 9_000_000, 2 ** 23, 1]] as const) {
   const seen = new Uint8Array(end);

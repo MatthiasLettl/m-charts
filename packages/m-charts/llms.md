@@ -1212,6 +1212,9 @@ plot.use(createDefaultMapBindings());
 await plot.streaming.done;
 ```
 
+New points, ways and directions lie on top of the others until the stream pauses for a few seconds. From then on, the
+picture is the one of a map with the same rows.
+
 Batches leave hidden rows out, since a stream does not take an `activeMask`.
 Without a `viewport` and a `basemap` the view grows with the rows. Otherwise it
 stays, and `viewportPolicy: 'expand'` lets it follow, see
@@ -2909,9 +2912,8 @@ plot.use(createDefaultScatterBindings());
 ```
 
 - **Batches of any size.** The chart puts small ones together before it draws. A batch costs what
-  it brings, however many rows are there already. In four cases the chart goes through all rows again: a
-  heatmap whose range grows, more than a million different bubbles, the lines of a map, and a sorted table with a
-  filter.
+  it brings, however many rows are there already. In three cases the chart goes through all rows again: a
+  heatmap whose range grows, more than a million different bubbles, and a sorted table with a filter.
 - **Keep the types.** Every batch needs the same columns with the same kinds of arrays.
 - **`expectedCount`** is optional and saves memory copies. Scatter plots, lines, maps and
   tables may receive more. Histograms and parallel coordinates check the number at the end.
