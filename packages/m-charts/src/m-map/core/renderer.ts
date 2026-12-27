@@ -1,6 +1,6 @@
 import type { Rows } from '../../client-data-view/core/rowList.js';
 import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
-import { createFramePace } from '../../plot-engine/core/rowWork.js';
+import { createFramePace, nextFrame } from '../../plot-engine/core/rowWork.js';
 import type { XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
 import type { MapCameraState } from './camera.js';
 import { MovingImages, type MovingImageBackend, type MovingImagePurpose, type MovingImageStep } from './movingImages.js';
@@ -337,6 +337,8 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     do {
       // Points of a stream already show without their order.
       isUrgent = this.scene.isBehind() || (!this.isRushing && !this.images.isWorking && !this.scene.areOrdersSettled());
+      // The frames of a gesture need the rest of the time.
+      if (isUrgent && this.isGesture) await nextFrame();
       await (isUrgent ? this.yieldToFrame() : new Promise((resolve) => { setTimeout(resolve, ORDER_PAUSE_MS); }));
     } while (!this.isDisposed && !this.scene.prepareOrders(isUrgent && !this.isGesture ? ORDER_MS : GESTURE_ORDER_MS));
     if (!this.isDisposed) await this.uploadFrame(this.scene.getFrame(this.isGesture));
