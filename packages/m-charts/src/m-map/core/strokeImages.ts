@@ -1,4 +1,4 @@
-import { yieldToPage } from '../../plot-engine/core/rowWork.js';
+import { createFramePace } from '../../plot-engine/core/rowWork.js';
 import type { MovingImageBackend } from './movingImages.js';
 import { equalValues, getPartKey } from './pointImages.js';
 import type { MapFrame, MapImage, MapStrokePart } from './scene.js';
@@ -111,6 +111,7 @@ export class StrokeImages {
     await Promise.all([new Promise((resolve) => { setTimeout(resolve, START_DELAY_MS); }), backend.waitForGpu()]);
     if (this.work !== work || !this.begin(work)) return;
     const pending: Promise<number>[] = [];
+    const yieldToFrame = createFramePace();
     let finishedAt = performance.now();
     for (const strokes of work.group.parts[0]!.all!(() => this.stepPoints)) {
       this.drawStep(work, strokes);
@@ -123,7 +124,7 @@ export class StrokeImages {
         else if (durationMs < STEP_MS && strokes.count > this.stepPoints / 2) this.stepPoints = Math.min(MAX_STEP_POINTS, this.stepPoints * 1.5);
         return durationMs;
       }));
-      await (pending.length >= MAX_PENDING_STEPS ? pending.shift() : yieldToPage());
+      await (pending.length >= MAX_PENDING_STEPS ? pending.shift() : yieldToFrame());
       if (this.work !== work) return;
     }
     await Promise.all(pending);

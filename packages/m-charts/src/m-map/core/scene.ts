@@ -44,8 +44,6 @@ const MAX_FRONT_POINTS = 300_000;
 /** What a frame may spend on them, and on strokes that would leave gaps. */
 const FRONT_MS = 8;
 const STROKE_MS = 24;
-/** The part of it for a sample, which others replace in a moment. */
-const SAMPLE_SHARE = 1 / 3;
 /** About how long a point of a stroke takes without its color. */
 const STROKE_POINT_MS = 1.5e-5;
 const MIN_STROKE_POINTS = 32_768;
@@ -821,8 +819,8 @@ export class MapScene {
       isReduced = drawn.isDraft || (isPreview && weight > 1);
       ({ all } = drawn);
     } else {
-      const { hasAll, thinning } = this.addPaths(state, points, chosen, pieceUnits, chosen.isReady ? room : { ...room, most: room.most * SAMPLE_SHARE });
-      isReduced = !chosen.isReady || (isPreview && thinning > 1);
+      const { hasAll, isSample } = this.addPaths(state, points, chosen, pieceUnits, isPreview || !chosen.isReady ? { ...room, most: room.front } : room);
+      isReduced = !chosen.isReady || (isPreview && isSample);
       if (!hasAll && chosen.isReady) all = getAll(chosen);
     }
     looks.paintStrokes(points, path !== undefined, opacity);
@@ -870,9 +868,11 @@ export class MapScene {
    * ways that start at its rows.
    */
   private addPaths(state: LayerState, out: StrokePoints, chosen: ChosenLevel, pieceUnits: number, { front, most }: StrokeRoom, mask?: RowMask): {
-    readonly hasAll: boolean; readonly thinning: number;
+    readonly hasAll: boolean; readonly isSample: boolean;
   } {
-    const { level: { blocks, count, cover }, view: { area, camera: { originX, originY } } } = chosen;
+    const { view: { area, camera: { originX, originY } } } = chosen;
+    const level = chosen.level.cover?.sample ?? chosen.level;
+    const { blocks, count, cover } = level;
     const visible = findBlocks(blocks, area, originX, originY);
     let total = 0;
     for (let index = 0; index < visible.length; index += 2) total += Math.min(count, visible[index + 1]! * BLOCK_ROWS) - visible[index]! * BLOCK_ROWS;
@@ -881,17 +881,19 @@ export class MapScene {
     if (cover !== null) total = count - sizes[NO_WAY]!;
     let layers = 1;
     let size = sizes[0]!;
-    while (layers < NO_WAY && size + sizes[layers]! <= front) size += sizes[layers++]!;
+    // A sample only has the ones in front.
+    while (level === chosen.level && layers < NO_WAY && size + sizes[layers]! <= front) size += sizes[layers++]!;
     // Every way of a sample has two points.
     const thinning = size <= most ? 1 : Math.ceil(size * 2 / most);
     out.clear();
-    this.addWays(state, out, chosen, { layers, mask, pieceUnits, thinning }, visible, { place: 0, run: 0 }, Infinity);
-    return { hasAll: thinning === 1 && size === total, thinning };
+    this.addWays(state, out, level, { layers, mask, pieceUnits, thinning }, visible, { place: 0, run: 0 }, Infinity);
+    const isSample = thinning > 1 || size < (chosen.level.cover?.sizes[0] ?? 0);
+    return { hasAll: !isSample && size === total && level === chosen.level, isSample };
   }
 
   /** Goes on with the ways of a level until there are `maxPoints` more or less. Null when nothing is left. */
   private addWays(
-    state: LayerState, out: StrokePoints, { level: { count, cover, rows, x, y } }: ChosenLevel,
+    state: LayerState, out: StrokePoints, { count, cover, rows, x, y }: PathLevel,
     { layers, mask, pieceUnits, thinning }: WayOptions, runs: readonly number[], start: WayPlace, maxPoints: number,
   ): WayPlace | null {
     const { altitude } = state;
@@ -944,7 +946,7 @@ export class MapScene {
     const visible = findBlocks(blocks, area, originX, originY);
     let next: WayPlace | null = { place: 0, run: 0 };
     return this.createSteps(state, (points) => {
-      next = this.addWays(state, points, chosen, { layers: NO_WAY, mask, pieceUnits, thinning: 1 }, visible, next!, getMaxPoints());
+      next = this.addWays(state, points, chosen.level, { layers: NO_WAY, mask, pieceUnits, thinning: 1 }, visible, next!, getMaxPoints());
       return next !== null;
     });
   }

@@ -1,5 +1,5 @@
 import { COVERAGE_BLOCK_ROWS, getCoverageLevels } from '../../plot-engine/core/coverage.js';
-import { yieldToPage } from '../../plot-engine/core/rowWork.js';
+import { createFramePace } from '../../plot-engine/core/rowWork.js';
 import { CHUNK_ROWS, createRowValues, RADIUS_STEPS_PER_PX, visitParts, type MapRowValues } from './buffers.js';
 import { cullPoints, type PointView } from './pointCulling.js';
 import type { MapFrame, MapImage, MapPart, MapPointPart } from './scene.js';
@@ -181,6 +181,7 @@ export class PointImages {
   private async run(work: Work): Promise<void> {
     const { backend } = this;
     const { frame, group } = work;
+    const yieldToFrame = createFramePace();
     // The first step would seem to take longer when the GPU still has frames to draw.
     await Promise.all([new Promise((resolve) => { setTimeout(resolve, START_DELAY_MS); }), backend.waitForGpu()]);
     if (this.work !== work) return;
@@ -188,7 +189,7 @@ export class PointImages {
     const culling = this.cull(frame, group.parts, TASK_MS);
     let next = culling.next();
     for (; next.done !== true; next = culling.next()) {
-      await yieldToPage();
+      await yieldToFrame();
       if (this.work !== work) return;
     }
     const parts = next.value;
@@ -207,7 +208,7 @@ export class PointImages {
         for (const [index, first, count] of splitRuns(runs)) {
           backend.uploadRows(part, index, first, count);
           if (performance.now() < endsAt) continue;
-          await yieldToPage();
+          await yieldToFrame();
           if (this.work !== work) return;
           endsAt = performance.now() + TASK_MS;
         }
