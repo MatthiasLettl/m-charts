@@ -34,9 +34,17 @@ const GOLDEN_RATIO = 0.618_033_988_749_895;
 /** A half float cannot add ones past 2048. */
 const MAX_FULL_COUNT = 2048;
 
+let sampleRows = new Uint32Array(0);
+let sampledRowCount = 0;
+
 /** Steps of the golden ratio spread evenly without a period that data could share. */
-const getSampleRow = (sample: number, rowCount: number): number =>
-  rowCount <= SAMPLE_ROWS ? sample : Math.floor((sample * GOLDEN_RATIO) % 1 * rowCount);
+function getSampleRows(rowCount: number): Uint32Array {
+  if (rowCount !== sampledRowCount) {
+    sampleRows = Uint32Array.from({ length: SAMPLE_ROWS }, (_, sample) => Math.floor((sample * GOLDEN_RATIO) % 1 * rowCount));
+    sampledRowCount = rowCount;
+  }
+  return sampleRows;
+}
 
 const samplesByColumn = new WeakMap<ArrayLike<number>, { readonly rowCount: number; readonly values: Float64Array }>();
 
@@ -44,7 +52,7 @@ const samplesByColumn = new WeakMap<ArrayLike<number>, { readonly rowCount: numb
 function getSamples(column: ArrayLike<number>, rowCount: number): Float64Array {
   let known = samplesByColumn.get(column);
   if (known?.rowCount !== rowCount) {
-    const values = Float64Array.from({ length: Math.min(rowCount, SAMPLE_ROWS) }, (_, sample) => column[getSampleRow(sample, rowCount)]!);
+    const values = Float64Array.from(getSampleRows(rowCount), (row) => column[row]!);
     samplesByColumn.set(column, known = { rowCount, values });
   }
   return known!.values;
@@ -63,13 +71,14 @@ export function estimateVisibleScatterPoints(
   // Few rows can still get other values.
   const isSampled = rowCount > SAMPLE_ROWS;
   const [xs, ys] = isSampled ? [getSamples(x, rowCount), getSamples(values, rowCount)] : [x, values];
+  const rows = isSampled && activeMask !== undefined ? getSampleRows(rowCount) : null;
   const samples = Math.min(rowCount, SAMPLE_ROWS);
   let visible = 0;
   for (let sample = 0; sample < samples; sample += 1) {
     const xValue = xs[sample]!;
     const yValue = ys[sample]!;
     if (!(xValue >= xRange.min && xValue <= xRange.max && yValue >= yRange.min && yValue <= yRange.max)) continue;
-    const row = getSampleRow(sample, rowCount);
+    const row = rows === null ? sample : rows[sample]!;
     if (activeMask === undefined || ((activeMask[row >>> 5] ?? 0) & (1 << (row & 31))) !== 0) visible += 1;
   }
   return visible * rowCount / Math.max(1, samples);
