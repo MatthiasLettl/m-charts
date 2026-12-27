@@ -382,6 +382,20 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
   }
 }
 
+// When another view has brushed the added rows already, its rows stay as they are.
+{
+  const values = Float32Array.from({ length: 70 }, (_, row) => row);
+  const own = { ...buffers, activeMask: undefined, rawValuesByAxis: { a: values, b: values }, recordCount: values.length };
+  boundParallelBuffers.add(own);
+  const brushes = { a: { max: 65, min: 5 } };
+  const first = new BrushSelection(own, brushes);
+  first.run(Infinity);
+  const rows = first.rows.slice();
+  const more = new BrushSelection(own, brushes, { rowCount: 40, rows: MarkedRows.list(Uint32Array.from({ length: 35 }, (_, index) => index + 5)) });
+  more.run(Infinity);
+  assert.deepEqual([more.result.selectedCount, first.rows], [61, rows]);
+}
+
 // Pages hold shares of the domain in 16 bits. Missing values and values outside of it stand out.
 {
   const source: Pick<ParallelBuffers, 'axisCount' | 'axisOrder' | 'domainsByAxis' | 'rawValuesByAxis'> = {

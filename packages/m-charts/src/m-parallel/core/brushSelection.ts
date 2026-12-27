@@ -73,7 +73,7 @@ export class BrushSelection {
     this.test = isKnown ? null : createBrushTest(buffers, this.activeBrushes);
     this.nextRow = earlier === undefined ? 0 : Math.floor(earlier.rowCount / 32) * 32;
     this.hasHidden = earlier === undefined || buffers.activeMask === undefined;
-    if (earlier !== undefined) this.mask.set(earlier.rows.mask ?? createRowMask(earlier.rows.rows, buffers.recordCount));
+    if (earlier !== undefined && !isKnown) this.mask.set(earlier.rows.mask ?? createRowMask(earlier.rows.rows, buffers.recordCount));
   }
 
   /** Works until `deadline`, at least one step. Returns whether all rows are checked. */

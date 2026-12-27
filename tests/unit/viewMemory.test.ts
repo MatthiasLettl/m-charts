@@ -5,6 +5,12 @@ import { runInNewContext } from 'node:vm';
 import { appendClientViewRows, createClientDataView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
 import { projectClientField, type ClientProjection } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
 import type { ClientDataTransformation, ClientDataView } from '../../packages/m-charts/src/client-data-view/core/types.ts';
+import { evaluateHistogramClientView } from '../../packages/m-charts/src/m-histogram/core/clientView.ts';
+import type { HistogramPlotSpec } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
+import { evaluateParallelClientView } from '../../packages/m-charts/src/m-parallel/core/clientView.ts';
+import { createParallelPlotBuffers, selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/index.ts';
+import { evaluateXyClientView } from '../../packages/m-charts/src/xy-plot/core/clientView.ts';
 import { createRowRunner } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 setFlagsFromString('--expose-gc');
@@ -54,6 +60,47 @@ for (const formula of formulas) {
     // The current ones, and a formula that is there with and without the filter.
     assert.ok(count <= 6, `${count} of ${results.length} results stay in memory: ${formula.op} with another ${name}`);
     assert.equal(view.getFilters().length, 2);
+  }
+}
+
+// The same for what charts make of a view, which itself remembers the rows of its last filters.
+{
+  const steps = STEPS * 4;
+  const [ids, values] = [{ length: ROWS } as readonly string[], x.subarray(0, ROWS)];
+  const createBinding = () => ({ view: createClientDataView({ dataset: { fields: { x: { kind: 'numeric', values } }, rowCount: ROWS } }) });
+  const [histogram, parallel, xy] = [createBinding(), createBinding(), createBinding()];
+  const buffers = createParallelPlotBuffers({ axisOrder: ['x'], ids, valuesByAxis: { x: values } });
+  const bars = { ids, valuesByParameter: { x: values } };
+  const points = { ids, x: values, xKey: 'x', y: { x: values } };
+  const provider = new AutoHistogramAggregationProvider('auto');
+  const plotSpec: HistogramPlotSpec = {
+    mode: 'histogram', parameters: [{ domain: { max: 1_000, min: 0 }, key: 'x', kind: 'numeric', label: 'X' }], subplots: [{ id: 'x', label: 'X', parameterKey: 'x' }],
+  };
+  const charts: Record<string, readonly [ClientDataView, () => object]> = {
+    histogram: [histogram.view, () => {
+      const { columns } = evaluateHistogramClientView(histogram, bars);
+      assert.ok(provider.build(columns, { plotSpec }).subplots[0]!.bins.length > 0);
+      return columns;
+    }],
+    parallel: [parallel.view, () => {
+      const result = evaluateParallelClientView(parallel, buffers).buffers;
+      assert.ok(selectParallelRecordIdsByBrushes(result, { x: { max: 500, min: 100 } }).selectedCount > 0);
+      return result;
+    }],
+    xy: [xy.view, () => evaluateXyClientView(xy, points, [0, 0, 0, 255], 4).renderColumns],
+  };
+  for (const [name, [view, read]] of Object.entries(charts)) {
+    const results = Array.from({ length: steps }, (_, step) => {
+      view.replaceState({
+        ...view.getState(), filters: [{ id: 'x', predicate: { field: 'x', op: 'gte', value: step } }],
+        styles: [{ channels: { color: { domain: [0, 1_000 + step], field: 'x', op: 'continuous', range: ['#ff0000', '#0000ff'] } }, id: 'color' }],
+      });
+      return [view.evaluate().activeMask, read()].map((result) => new WeakRef(result));
+    }).flat();
+    await new Promise((resolve) => { setTimeout(resolve); });
+    collectGarbage();
+    const count = results.filter((result) => result.deref() !== undefined).length;
+    assert.ok(count <= steps / 2, `${count} of ${results.length} results stay in memory: ${name}`);
   }
 }
 
