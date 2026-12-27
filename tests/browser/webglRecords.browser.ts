@@ -1,6 +1,6 @@
 import { createLinePlot, createMapPlot } from '@matthiaslettl/m-charts';
 import { WebglRecords } from '../../packages/m-charts/src/plot-engine/core/webglRecords.ts';
-import { createHost, frame } from './dataCore.browser';
+import { createHost, createIds, frame } from './dataCore.browser';
 
 /** Texels in a row of the texture. */
 const COLUMNS = 2048;
@@ -42,13 +42,13 @@ const getCounts = (words: number) => [1, 3].flatMap((row) => {
 /** Draws charts with these numbers of rows. Returns those with an error of WebGL. */
 export async function drawCounts(chart: 'line' | 'map'): Promise<{ readonly failed: number[]; readonly isSoftware: boolean }> {
   const createColumns = (count: number) => ({
-    x: Float64Array.from({ length: count }, (_, row) => row / count * 10), y: { value: Float64Array.from({ length: count }, (_, row) => 5 + 4 * Math.sin(row)) },
+    ids: createIds(count), x: Float64Array.from({ length: count }, (_, row) => row / count * 10), y: { value: Float64Array.from({ length: count }, (_, row) => 5 + 4 * Math.sin(row)) },
   });
   const host = createHost(800, 400);
   const [firstCount, ...counts] = getCounts(chart === 'line' ? 5 : 6);
   const options = { columns: createColumns(firstCount!), renderer: 'webgl2' as const };
   const plot = chart === 'line' ? await createLinePlot(host, {
-    ...options, spec: { plots: [{ id: 'y', label: 'Y', lines: [{ yKey: 'value' }] }], xLabel: 'X' },
+    ...options, axisMode: 'xy', mode: 'pan', spec: { plots: [{ id: 'y', label: 'Y', lines: [{ yKey: 'value' }] }], xLabel: 'X' },
     viewport: { x: { max: 10, min: 0 }, yByPlot: { y: { max: 10, min: 0 } } },
   }) : await createMapPlot(host, { ...options, spec: { layers: [{ type: 'line', yKey: 'value' }] } });
   const gl = host.querySelector('canvas')!.getContext('webgl2')!;
