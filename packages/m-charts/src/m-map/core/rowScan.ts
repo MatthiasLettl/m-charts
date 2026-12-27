@@ -19,6 +19,8 @@ const SCAN_MS = 3;
 const MAX_LONGITUDE = 540;
 /** Degrees, about a centimeter. */
 const EPSILON = 1e-7;
+/** Lines of a grid between two looks at the time. */
+const FILLED_LINES = 32;
 /** Room for positions, which are rounded to whole steps. */
 const MARGIN = 2;
 /** Rows whose positions are read together. */
@@ -44,9 +46,9 @@ export class DegreeGrid {
 
   /**
    * Gives every cell a new value. `fill` gets the lowest and the highest latitude of a line and its cells, whose first one
-   * starts at `west`. Rows of a cell can be up to `ROUNDING` outside of it.
+   * starts at `west`. Rows of a cell can be up to `ROUNDING` outside of it. Stops from time to time.
    */
-  fill(fillLine: (south: number, north: number, cells: Uint8Array) => void): void {
+  * fill(fillLine: (south: number, north: number, cells: Uint8Array) => void): Generator<undefined, void> {
     const { cellHeight, cells, south } = this;
     for (let line = 1; line <= INNER_SIZE; line += 1) {
       const own = cells.subarray(line * GRID_SIZE, (line + 1) * GRID_SIZE);
@@ -54,16 +56,22 @@ export class DegreeGrid {
       fillLine(start - cellHeight * ROUNDING, start + cellHeight * (1 + ROUNDING), own.subarray(1, INNER_SIZE + 1));
       own[0] = own[1]!;
       own[GRID_SIZE - 1] = own[INNER_SIZE]!;
+      if (line % FILLED_LINES === 0) yield;
     }
     cells.copyWithin(0, GRID_SIZE, 2 * GRID_SIZE);
     cells.copyWithin((GRID_SIZE - 1) * GRID_SIZE, INNER_SIZE * GRID_SIZE, (INNER_SIZE + 1) * GRID_SIZE);
   }
 
-  /** The same grid with only the cells that have a value. */
+  /** The same grid with a one for each cell that has this value, and zeros for the others. All of them are from 0 to 3. */
   pick(value: number): DegreeGrid {
     const { cellHeight, cells, cellWidth, south, west } = this;
     const grid = new DegreeGrid(west, south, west + cellWidth * INNER_SIZE, south + cellHeight * INNER_SIZE);
-    for (let cell = 0; cell < cells.length; cell += 1) grid.cells[cell] = Number(cells[cell] === value);
+    // Four cells at once.
+    const [from, to] = [new Uint32Array(cells.buffer), new Uint32Array(grid.cells.buffer)];
+    for (let four = 0; four < from.length; four += 1) {
+      const difference = from[four]! ^ value * 0x0101_0101;
+      to[four] = ~(difference | difference >>> 1) & 0x0101_0101;
+    }
     return grid;
   }
 }

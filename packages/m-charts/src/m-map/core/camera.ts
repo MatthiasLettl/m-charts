@@ -15,7 +15,7 @@ const GLOBE_MAX_ZOOM = 12;
 export const GLOBE_ZOOM = GLOBE_MAX_ZOOM - 1;
 const DEGREES = Math.PI / 180;
 /** A globe that is this close to flat has no back. */
-const HORIZON_TRANSITION = 0.999;
+export const HORIZON_TRANSITION = 0.999;
 
 /** Column-major, like in WebGL. */
 export type MapMatrix = ArrayLike<number>;

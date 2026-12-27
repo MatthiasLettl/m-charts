@@ -150,7 +150,7 @@ export class TablePoints {
       if (open.reach > last.reach) last = open;
       return open;
     };
-    grid.fill((south, north, cells) => {
+    yield* grid.fill((south, north, cells) => {
       const [top, bottom] = [north, south].map((latitude) => toFlat(latToRowUnits(Math.min(90, Math.max(-90, latitude)))) - originY) as [number, number];
       const step = width / cells.length;
       const [halfX, halfY] = [step * CELL_SHARE, (bottom - top) / 2];

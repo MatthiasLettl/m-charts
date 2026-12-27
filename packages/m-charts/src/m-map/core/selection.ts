@@ -1,4 +1,4 @@
-import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { isRowMarked, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { createRowRunner, KERNEL_ROWS, type RowRunner } from '../../plot-engine/core/rowKernels.js';
 import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { createFramePace } from '../../plot-engine/core/rowWork.js';
@@ -13,6 +13,7 @@ import { getWorldCopies, latToRowUnits, lonToUnits, toAltitude, unitsToLat, unit
 import { STROKE_START, type PathLevels } from './pathLevels.js';
 import { createRowScan, createTableGround, measureLongitudes, ROUNDING, scanRows, visitScan, type PointTable } from './rowScan.js';
 import type { LayerData, MapScene } from './scene.js';
+import { createScreenBounds } from './screenBounds.js';
 import { BLOCK_ROWS, findBlocks, type Blocks } from './spatialOrder.js';
 import { StrokeProjection } from './strokeGeometry.js';
 import { StrokeTrace } from './strokeTrace.js';
@@ -24,10 +25,14 @@ import { getUnitsInRectangle, type UnitArea } from './viewport.js';
 const CURVE_POINTS = 8;
 /** Blocks of a path between two looks at the time. */
 const WORK_BLOCKS = 128;
+/** Blocks at once when all of their rows need a place on the screen. */
+const SCREEN_BLOCKS = 32;
 /** The same to find the ones that an outline touches. */
 const CLASSIFIED_BLOCKS = 4096;
 /** Cells of a table that are often on the same side of an outline. */
 const CELL_RUN = 32;
+/** The fewest at once that are worth a look on the screen. */
+const SCREEN_CELL_RUN = 8;
 /** An asynchronous selection lets the page work after this time. */
 const SLICE_MS = 5;
 
@@ -55,8 +60,8 @@ interface ShapeTest {
   /** Adds the places where the shape can contain a point to the ones to test. */
   addPoint(points: Pick<PointBatch, 'add'>, row: number, x: number, y: number, altitude: number): void;
   hasStroke(state: LayerData, row: number): boolean;
-  /** The same for the way between two rows of a path. */
-  hasWay(x: number, y: number, altitude: number, endX: number, endY: number, endAltitude: number): boolean;
+  /** Marks the `open` rows of a path that are inside, or whose way to the next one touches the shape. */
+  findWays(touched: TouchedWays, words: number, getAltitude: (index: number) => number): void;
 }
 
 /** The outline on the ground in degrees. X is above 180 for a shape that crosses the antimeridian. */
@@ -110,6 +115,7 @@ function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionSha
     const isFlat = camera.globeness === 0 && state.altitudeRange[0] === 0 && state.altitudeRange[1] === 0;
     const test = shape.kind === 'ground' ? createGroundTest(shape.points, columns)
       : (isFlat ? createFlatTest(shape.points, camera, columns) : null) ?? createScreenTest(shape.points, camera, columns, state.altitudeRange);
+    yield;
     if (state.path === undefined) yield* visitMarks(state, test, rows, layers.length === 1);
     else for (const part of yield* state.path.complete()) yield* visitPath(state, part, test, rows);
   }
@@ -151,21 +157,21 @@ function* visitTable({ altitude }: LayerData, table: PointTable, test: ShapeTest
   yield* measureLongitudes(table);
   const { grid, minX, turns, width } = createTableGround(area, originX, originY, table);
   if (turns.length === 0) return;
-  grid.fill((south, north, cells) => {
+  const finest = test.grid === null ? SCREEN_CELL_RUN : 1;
+  yield* grid.fill((south, north, cells) => {
     const [minY, maxY] = [Math.min(90, north), Math.max(-90, south)].map((latitude) => Math.floor(latToRowUnits(latitude)) - originY) as [number, number];
     const step = width / cells.length;
     const classify = (first: number, count: number) => {
       const place = test.classify(Math.floor(minX + (first - ROUNDING) * step), minY, Math.floor(minX + (first + count + ROUNDING) * step), maxY);
-      if (count === 1 || place !== POLYGON_CELL_EDGE) {
+      if (count <= finest || place !== POLYGON_CELL_EDGE) {
         cells.fill(place, first, first + count);
         return;
       }
-      const size = count > CELL_RUN ? CELL_RUN : 1;
+      const size = count > CELL_RUN ? CELL_RUN : finest;
       for (let start = first; start < first + count; start += size) classify(start, Math.min(size, first + count - start));
     };
     classify(0, cells.length);
   });
-  yield;
   const inside = createRowScan(table, undefined, grid.pick(POLYGON_CELL_INSIDE), turns);
   for (const { from, marks, to } of scanRows(() => inside, table.x.length)) {
     for (let word = 0; word * 32 < to - from; word += 1) rows[from / 32 + word]! |= marks[word]!;
@@ -183,7 +189,7 @@ function* visitPath({ altitude }: LayerData, path: PathLevels, test: ShapeTest, 
   const { mask, table } = path;
   const { blocks, order, places: { x, y }, rowCount } = table;
   const ways = openTouchedWays(test.grid);
-  yield* visitRuns(yield* findTouchedBlocks(blocks, test), rowCount, (first, end, isInside) => {
+  yield* visitRuns(yield* findTouchedBlocks(blocks, test), rowCount, test, (first, end, isInside) => {
     const words = Math.ceil((end - first) / 32);
     for (let index = 0; index < words; index += 1) ways.points[index] = table.getActive(first / 32 + index);
     if (!isInside) {
@@ -208,7 +214,7 @@ function* visitBridges(
   for (; job.level === null; job.advance()) yield;
   const { level: { blocks, count, rows: entries, x, y } } = job;
   const getRow = (at: number) => entries[at]! & ~STROKE_START;
-  yield* visitRuns(yield* findTouchedBlocks(blocks, test), count, (first, end) => {
+  yield* visitRuns(yield* findTouchedBlocks(blocks, test), count, test, (first, end) => {
     const words = Math.ceil((end - first) / 32);
     ways.points.fill(0, 0, words);
     for (let at = first; at < Math.min(end, count - 1); at += 1) if (entries[at + 1]! < STROKE_START) mark(ways.points, at - first);
@@ -221,12 +227,15 @@ function* visitBridges(
 }
 
 /** Blocks of the same class that follow each other, up to `KERNEL_ROWS` rows at once. */
-function* visitRuns(touched: readonly number[], count: number, visit: (first: number, end: number, isInside: boolean) => void): Generator<undefined, void> {
+function* visitRuns(
+  touched: readonly number[], count: number, { grid }: ShapeTest, visit: (first: number, end: number, isInside: boolean) => void,
+): Generator<undefined, void> {
+  const maxBlocks = grid === null ? SCREEN_BLOCKS : KERNEL_ROWS / BLOCK_ROWS;
   let work = 0;
   for (let index = 0; index < touched.length;) {
     const [block, place] = [touched[index]!, touched[index + 1]];
     let blocks = 0;
-    for (; blocks < KERNEL_ROWS / BLOCK_ROWS && touched[index] === block + blocks && touched[index + 1] === place; index += 2) blocks += 1;
+    for (; blocks < maxBlocks && touched[index] === block + blocks && touched[index + 1] === place; index += 2) blocks += 1;
     visit(block * BLOCK_ROWS, Math.min(count, (block + blocks) * BLOCK_ROWS), place === POLYGON_CELL_INSIDE);
     work += blocks;
     if (work < WORK_BLOCKS) continue;
@@ -237,21 +246,8 @@ function* visitRuns(touched: readonly number[], count: number, visit: (first: nu
 
 /** The kernel decides most rows, and the ones next to the outline get the exact test. */
 function findWays(touched: TouchedWays, words: number, test: ShapeTest, getAltitude: (index: number) => number): void {
-  const { found, open, ways, x, y } = touched;
   touched.find(words * 32);
-  visitBits(open, words, (index) => {
-    const altitude = getAltitude(index);
-    const hasWay = (ways[index >>> 5]! >>> (index & 31) & 1) === 1;
-    if (hasPoint(test, x[index]!, y[index]!, altitude) ||
-        (hasWay && test.hasWay(x[index]!, y[index]!, altitude, x[index + 1]!, y[index + 1]!, getAltitude(index + 1)))) mark(found, index);
-  });
-}
-
-function hasPoint(test: ShapeTest, x: number, y: number, altitude: number): boolean {
-  let isInside = false;
-  const add = (_row: number, placeX: number, placeY: number) => { isInside ||= test.outline.contains(placeX, placeY); };
-  test.addPoint({ add }, 0, (x - test.originX) | 0, y - test.originY, altitude);
-  return isInside;
+  test.findWays(touched, words, getAltitude);
 }
 
 function visitBits(words: Uint32Array, count: number, visit: (index: number) => void): void {
@@ -370,6 +366,15 @@ function createUnitTest(outline: readonly Point[], originX: number, originY: num
       }
       return found;
     },
+    findWays({ found, open, ways, x, y }, words) {
+      visitBits(open, words, (index) => {
+        const ax = (x[index]! - originX) | 0;
+        const ay = y[index]! - originY;
+        const isFound = isRowMarked(ways, index) ? touches(ax, ay, ax + ((x[index + 1]! - x[index]!) | 0), y[index + 1]! - originY)
+          : pointShifts.some((shift) => sides.contains(ax + shift, ay));
+        if (isFound) mark(found, index);
+      });
+    },
     grid: grid && { grid, originX, originY },
     hasStroke({ ends, layer, order: { positions } }, row) {
       const ax = (positions.x[row]! - originX) | 0;
@@ -382,13 +387,6 @@ function createUnitTest(outline: readonly Point[], originX: number, originY: num
         return false;
       }
       return touches(ax, ay, ax + ((ends!.x[row]! - positions.x[row]!) | 0), ends!.y[row]! - originY);
-    },
-    hasWay(x, y, _altitude, endX, endY) {
-      const ax = (x - originX) | 0;
-      const bx = ax + ((endX - x) | 0);
-      const [ay, by] = [y - originY, endY - originY];
-      for (const shift of strokeShifts) if (touchesOutline(ax + shift, ay, bx + shift, by)) return true;
-      return false;
     },
     originX,
     originY,
@@ -410,15 +408,18 @@ function createScreenTest(
   const isGlobe = camera.globeness > 0;
   const pointShifts = isGlobe ? [0] : getWorldCopies(minX, maxX, 0.5).map((copy) => copy * WORLD_UNITS);
   const projections = (isGlobe ? [0] : getWorldCopies(minX, maxX, 1)).map((copy) => ({
-    projection: new StrokeProjection(camera, columns, copy), shift: copy * WORLD_UNITS,
+    hasPoints: pointShifts.includes(copy * WORLD_UNITS), projection: new StrokeProjection(camera, columns, copy), shift: copy * WORLD_UNITS,
   }));
   /** Copies that are far away need no projection. */
   const isNear = (x: number, endX: number, shift: number): boolean => {
     const ax = (x - camera.originX) | 0;
     const bx = ax + ((endX - x) | 0);
-    return isGlobe || (Math.max(ax, bx) + shift >= minX && Math.min(ax, bx) + shift <= maxX);
+    return isGlobe || area === null || (Math.max(ax, bx) + shift >= minX && Math.min(ax, bx) + shift <= maxX);
   };
+  const getScreenBounds = createScreenBounds(camera, altitudes);
   const clip = new Float64Array(4);
+  /** Of the rows that `findWays` looks at: steps from the origin, CSS pixels, and bits for the ones behind the camera or the horizon. */
+  const seen = Array.from({ length: SCREEN_BLOCKS * BLOCK_ROWS + 1 }, () => ({ delta: 0, hidden: 0, x: 0, y: 0 }));
   return {
     addPoint(points, row, x, y, altitude) {
       for (const shift of pointShifts) {
@@ -430,17 +431,58 @@ function createScreenTest(
       }
     },
     area,
-    // Heights and the curves of a globe can bring everything in the area out of the shape.
-    classify: () => POLYGON_CELL_EDGE,
+    classify(minX, minY, maxX, maxY) {
+      // A row on the other side of the world can be in another copy than the rest of its box.
+      if (!isGlobe && maxX >= WORLD_UNITS / 2) return POLYGON_CELL_EDGE;
+      let found = POLYGON_CELL_OUTSIDE;
+      for (const { hasPoints, shift } of projections) {
+        const box = getScreenBounds(minX + shift, minY, maxX + shift, maxY);
+        if (box === 'outside') continue;
+        const place = box === 'unknown' ? POLYGON_CELL_EDGE : classifyBox(sides.grid, outline, box.minX, box.minY, box.maxX, box.maxY);
+        if (place === POLYGON_CELL_INSIDE && hasPoints) return place;
+        if (place !== POLYGON_CELL_OUTSIDE) found = POLYGON_CELL_EDGE;
+      }
+      return found;
+    },
+    findWays({ found, open, ways, x, y }, words, getAltitude) {
+      for (const { hasPoints, projection, shift } of projections) {
+        // Rows come one after the other, and most of them are the end of the way before.
+        let known = -1;
+        const project = (index: number) => {
+          const place = seen[index]!;
+          if (index <= known) return place;
+          known = index;
+          place.delta = (x[index]! - camera.originX) | 0;
+          camera.toClip(place.delta + shift, y[index]! - camera.originY, getAltitude(index), clip);
+          const w = clip[2]!;
+          place.hidden = Number(w < camera.near) | Number(clip[3]! < 0) << 1;
+          place.x = (clip[0]! / w + 1) * camera.width / 2;
+          place.y = (1 - clip[1]! / w) * camera.height / 2;
+          return place;
+        };
+        const touchesWay = (from: typeof seen[number], index: number): boolean => {
+          const [startX, startY, endX, endY] = [x[index]!, y[index]!, x[index + 1]!, y[index + 1]!];
+          const to = project(index + 1);
+          if (projection.isStraight(startX, startY, endX, endY) && to.delta - from.delta === ((endX - startX) | 0)) {
+            if ((from.hidden & to.hidden) !== 0) return false;
+            if ((from.hidden | to.hidden) === 0) return touches(from.x, from.y, to.x, to.y);
+          }
+          return isNear(startX, endX, shift) && projection.visitWay(
+            startX, startY, getAltitude(index), endX, endY, getAltitude(index + 1), () => touches(projection.ax, projection.ay, projection.bx, projection.by),
+          );
+        };
+        visitBits(open, words, (index) => {
+          if (isRowMarked(found, index)) return;
+          const from = project(index);
+          if ((hasPoints && from.hidden === 0 && sides.contains(from.x, from.y)) || (isRowMarked(ways, index) && touchesWay(from, index))) mark(found, index);
+        });
+      }
+    },
     grid: null,
     hasStroke(state, row) {
       const { ends, order: { positions } } = state;
       return projections.some(({ projection, shift }) => (ends!.isCurved === true || isNear(positions.x[row]!, ends!.x[row]!, shift)) &&
         projection.visitStroke(state, row, () => touches(projection.ax, projection.ay, projection.bx, projection.by)));
-    },
-    hasWay(x, y, altitude, endX, endY, endAltitude) {
-      return projections.some(({ projection, shift }) => isNear(x, endX, shift) &&
-        projection.visitWay(x, y, altitude, endX, endY, endAltitude, () => touches(projection.ax, projection.ay, projection.bx, projection.by)));
     },
     originX: camera.originX,
     originY: camera.originY,
