@@ -87,8 +87,8 @@ The demo routes are:
     (`data/largeRows.ts`, `useLargeSizes`) and three filters. Chrome allows about 2.1 GB for
     one shared array, so a billion rows have at most two bytes per value, and the table then
     has no row colors and formulas. A page whose chart keeps the rows on the graphics card asks
-    it for the memory before it makes them. No page reads `sourceIndices` of a selection or
-    `getSelection` of a link, which could take 4 GB.
+    it for the memory before it makes them. With so many rows, no page reads `sourceIndices` of
+    a selection or `getSelection` of a link, which could take 4 GB.
   - `?formulas=1` turns on "Everything at once": every row gets its look, filters and own
     columns from formulas, which `data/formulas` turns into rules of the client data view.
     One kernel of the library runs up to 64 steps, and longer formulas are slow, so
