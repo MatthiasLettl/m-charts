@@ -3818,6 +3818,9 @@ const ids = new Proxy([] as string[], {
 Tables need no `ids` at all. For several WebGPU charts of the same rows, share the graphics
 memory with [one device](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md#share-one-gpu-device).
 
+A map keeps 16 bytes on the graphics card for each point that it has drawn, whatever the types of its columns
+are, and 12 bytes per row in your page for their order.
+
 `plot.dispose()` frees the memory of the graphics card at once. Without it, a browser may
 keep it for long.
 
