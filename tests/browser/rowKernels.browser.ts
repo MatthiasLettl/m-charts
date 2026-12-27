@@ -12,7 +12,7 @@ import { createHistogramRowBins } from '../../packages/m-charts/src/m-histogram/
 import { createAxisSteps, cutAxis } from '../../packages/m-charts/src/m-parallel/engine/linkAdapter.ts';
 import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
 import {
-  countLinesAside, createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, KERNEL_ROWS, prepareRowKernels, writeRows, type LineCounter, type LineCounting,
+  countLinesAside, createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, encodeRows, KERNEL_ROWS, prepareRowKernels, writeRows, type LineCounter, type LineCounting,
   type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { hasThreads, isShared } from '../../packages/m-charts/src/plot-engine/core/rowKernelThreads.ts';
@@ -139,21 +139,27 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     rows: { mask, op: 'mask' }, width: side,
   });
   const counted = new Map<string, Int32Array>();
+  const countLinesOf = (name: (typeof lineKinds)[number], counter: LineCounter, columns: typeof plain) => {
+    const table = counter.clear(side * side, name === 'lines' ? 1 : 4);
+    const add = counter.prepare(createLines(name, columns))!;
+    add(0, KERNEL_ROWS);
+    add(KERNEL_ROWS, rowCount);
+    counter.finish();
+    return table;
+  };
   for (const name of lineKinds) {
-    const count = (counter: LineCounter, columns: typeof plain) => {
-      const table = counter.clear(side * side, name === 'lines' ? 1 : 4);
-      const add = counter.prepare(createLines(name, columns))!;
-      add(0, KERNEL_ROWS);
-      add(KERNEL_ROWS, rowCount);
-      counter.finish();
-      return table;
-    };
+    const count = (counter: LineCounter, columns: typeof plain) => countLinesOf(name, counter, columns);
     result[name] = {
       isSame: isSame(count(oneCounter, plain), count(allCounter, shared)),
       oneThreadMs: time(() => count(oneCounter, plain)), threadsMs: time(() => count(allCounter, shared)),
     };
     counted.set(name, count(oneCounter, plain).slice());
   }
+
+  const [expected, tested] = [new Uint32Array(words), new Uint32Array(words)];
+  createRowRunner(kernels.combined!(plain))!.run(0, rowCount, expected);
+  const allRunner = createRowRunner(kernels.combined!(shared))!;
+  onePainter.paint(0, rowCount, one);
 
   // The workers count these alone. The last ones share their colors, for all rows or for a part of them at a time.
   const painting = { base: 1, paints: paints(shared) };
@@ -175,9 +181,18 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     for (const table of cancelled) table.cancel();
     const startedAt = performance.now();
     const tables = countAside();
-    await Promise.all(tables.map(({ settled }) => settled));
+    // The page needs a test, colors and a table in the meantime. The workers go on with the others afterwards.
+    let areJobsSame = true;
+    for (let round = 0; tables.some(({ state }) => state === 'running'); round += 1) {
+      if (round < 4) {
+        allRunner.run(0, rowCount, tested);
+        allPainter.paint(0, rowCount, all);
+        areJobsSame &&= isSame(tested, expected) && isSame(all, one) && isSame(countLinesOf('coloredLines', allCounter, shared), counted.get('coloredLines')!);
+      }
+      await new Promise((resolve) => setTimeout(resolve));
+    }
     result[title] = {
-      isSame: tables.every(({ state, table }, index) => state === 'done' && isSame(table, counted.get(names[index]!)!)),
+      isSame: areJobsSame && tables.every(({ state, table }, index) => state === 'done' && isSame(table, counted.get(names[index]!)!)),
       oneThreadMs: 0, threadsMs: Number((performance.now() - startedAt).toFixed(2)),
     };
   }
@@ -237,6 +252,21 @@ export async function compareThreads(rowCount: number, rounds = 5) {
   const [oneCodes, allCodes] = [new Uint8Array(rowCount), new Uint8Array(rowCount)];
   const encode = ({ codes }: typeof plain): RowWriting => ({ codes: Uint8Array, number: { op: 'column', values: codes }, rows: { op: 'all' } });
   const counts = [writeRows(encode(plain), rowCount, oneCodes)!.count, writeRows(encode(shared), rowCount, allCodes)!.count];
+  const palette = Uint32Array.from(new Set(plain.codes), (code) => code * 0x0101_0101);
+  const colors = Array.from([ArrayBuffer, SharedArrayBuffer], (Memory) => new Uint32Array(new Memory(rowCount * 4) as ArrayBuffer));
+  colors.forEach((values) => { for (let row = 0; row < rowCount; row += 1) values[row] = plain.codes[row]! * 0x0101_0101; });
+  const encoded = colors.map((base) => {
+    const out = new Uint8Array(rowCount);
+    const time = performance.now();
+    const end = encodeRows({ base, paints: [] }, palette, 0, rowCount, out);
+    // The last color of the first block that has it is not known here.
+    const early = encodeRows({ base, paints: [] }, palette.subarray(0, -1), 0, rowCount, new Uint8Array(rowCount));
+    return { early, end, ms: performance.now() - time, out };
+  });
+  result.encoded = {
+    isSame: encoded.every(({ early, end, out }) => end === rowCount && early === encoded[0]!.early && early !== null && early < rowCount && out.every((code, row) => palette[code] === colors[0]![row])),
+    oneThreadMs: encoded[0]!.ms, threadsMs: encoded[1]!.ms,
+  };
   result.numbers = {
     isSame: oneNumbers.every((value, row) => Object.is(value, allNumbers[row])) && counts.every((count) => count === rowCount) &&
       oneCodes.every((code, row) => code === allCodes[row] && code === plain.codes[row]),

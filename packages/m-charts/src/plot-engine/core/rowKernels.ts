@@ -269,6 +269,18 @@ export function createRowPainter(painting: FormPainting | RowPainting): RowPaint
   };
 }
 
+/**
+ * Writes the place of the color of each row in `palette`, see `RowEncoding`, from the row `from`, a multiple of 32, to the row `to`. Returns the first
+ * row of the first block with another color, or `to`. Null when this browser or this painting needs the slower way.
+ */
+export function encodeRows(encoded: RowPainting, palette: Uint32Array, from: number, to: number, out: Uint8Array): number | null {
+  const run = prepare({ encoded, palette });
+  if (run === null) return null;
+  const { results, stride } = run(from, to, { output: { at: from, out, place: 'painted' } });
+  for (let block = 0; block * stride < results.length; block += 1) if (results[block * stride + 1]! > 0) return from + block * KERNEL_ROWS;
+  return to;
+}
+
 /** More parts than this need more memory than they save time, unless their rows are grouped. */
 export const MAX_KERNEL_PARTS = 2048;
 

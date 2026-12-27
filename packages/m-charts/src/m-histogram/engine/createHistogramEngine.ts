@@ -1838,7 +1838,7 @@ function fitViewport(
   const pending = getPendingCounts(aggregation);
   if (pending === null) return fit(aggregation);
   const estimate = fitEstimate(pending.estimate);
-  const read = once(() => fit(aggregation).subplotById);
+  const read = once(() => fit(pending.getHeights()).subplotById);
   const viewport: HistogramViewport = {
     subplotById: Object.fromEntries(Object.entries(estimate.subplotById).map(([id, { x }]) => [id, { x, get y() { return read()[id]!.y; } }])),
   };

@@ -43,10 +43,10 @@ export class GpuLinePipelines {
 
   constructor(private readonly device: GPUDevice) {}
 
-  compute(name: ComputeStep, channels: CountChannels): GPUComputePipeline {
-    const key = `${name} ${channels}`;
+  compute(name: ComputeStep, channels: CountChannels, isCrowded = false): GPUComputePipeline {
+    const key = `${name} ${channels}${isCrowded ? ' crowded' : ''}`;
     let pipeline = this.pipelines.get(key) as GPUComputePipeline | undefined;
-    if (pipeline === undefined) this.pipelines.set(key, pipeline = this.device.createComputePipeline(this.computeDescriptor(name, channels)));
+    if (pipeline === undefined) this.pipelines.set(key, pipeline = this.device.createComputePipeline(this.computeDescriptor(name, channels, isCrowded)));
     return pipeline;
   }
 
@@ -88,14 +88,20 @@ export class GpuLinePipelines {
         for (const own of channels === 4 && isCount ? [4, 5] as const : [channels]) {
           add(`${name} ${own}`, () => this.device.createComputePipelineAsync(this.computeDescriptor(name, own)));
         }
+        if (name === 'change') {
+          add(`${name} ${channels} crowded`, () => this.device.createComputePipelineAsync(this.computeDescriptor(name, channels, true)));
+        }
       }
     }
   }
 
-  private computeDescriptor(name: ComputeStep, channels: CountChannels): GPUComputePipelineDescriptor {
+  private computeDescriptor(name: ComputeStep, channels: CountChannels, isCrowded = false): GPUComputePipelineDescriptor {
     const label = `parallel line ${name}`;
     return {
-      compute: { constants: name === 'unpack' ? {} : { CHANNELS: channels }, entryPoint: name, module: this.device.createShaderModule({ code: COMPUTE_STEPS[name], label }) },
+      compute: {
+        constants: name === 'unpack' ? {} : { CHANNELS: channels, ...(isCrowded && { CROWDED: 1 }) }, entryPoint: name,
+        module: this.device.createShaderModule({ code: COMPUTE_STEPS[name], label }),
+      },
       label, layout: 'auto',
     };
   }

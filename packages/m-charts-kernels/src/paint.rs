@@ -213,3 +213,49 @@ pub fn pack_forms(out: &mut Painted, shapes: &Painted, rotations: &Painted, rows
         }
     }
 }
+
+/// Places of a `Codes`, a power of two.
+const SLOTS: usize = 1024;
+
+/// The code of each color, by the place that `slot` gives it or the next free one.
+#[repr(C)]
+pub struct Codes {
+    colors: [u32; SLOTS],
+    /// One more than the code, or zero for a free place.
+    codes: [u32; SLOTS],
+}
+
+/// Writes the code of each color in 8 bits over the colors. Returns how many rows have a color without a code.
+pub fn encode(painted: &mut Painted, codes: &Codes, rows: usize) -> u32 {
+    let from = painted.as_mut_ptr();
+    let to = from.cast::<u8>();
+    let mut unknown = 0;
+    for row in 0..rows {
+        // A code is never behind the colors that are still to be read.
+        let color = unsafe { *from.add(row) };
+        let slot = slot(color);
+        // Most colors are at their first place, which leaves nothing to guess for the processor.
+        let is_first = codes.colors[slot] == color && codes.codes[slot] != 0;
+        let code = if is_first {
+            codes.codes[slot]
+        } else {
+            find(codes, color)
+        };
+        unknown += u32::from(code == 0);
+        unsafe { *to.add(row) = code.wrapping_sub(1) as u8 };
+    }
+    unknown
+}
+
+fn slot(color: u32) -> usize {
+    color.wrapping_mul(0x9e37_79b1) as usize >> 15 & (SLOTS - 1)
+}
+
+#[inline(never)]
+fn find(Codes { codes, colors }: &Codes, color: u32) -> u32 {
+    let mut slot = slot(color);
+    while codes[slot] != 0 && colors[slot] != color {
+        slot = (slot + 1) & (SLOTS - 1);
+    }
+    codes[slot]
+}

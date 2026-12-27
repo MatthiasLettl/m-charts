@@ -160,8 +160,9 @@ function createColors(
     if (isPlain && !hasOtherColor(painting, rowCount, packedDefault, from)) return none;
     let base: EncodedColors | undefined;
     const classes = classifyColors(painting, () => {
-      const basePainter = createRowPainter({ base: painting.base, isBaseRedFirst: painting.isBaseRedFirst, paints: [] });
-      base = basePainter ? encodeColors(rowCount, (start, target) => { basePainter.paint(start, start + target.length, target, 0); }, known?.base) ?? undefined : undefined;
+      const plain = { base: painting.base, isBaseRedFirst: painting.isBaseRedFirst, paints: [] };
+      const basePainter = createRowPainter(plain);
+      base = basePainter ? encodeColors(rowCount, (start, target) => { basePainter.paint(start, start + target.length, target, 0); }, known?.base, plain) ?? undefined : undefined;
       return base ?? null;
     }, known?.rows && !isMany(known.rows) ? known.rows : undefined);
     // With few rows, hidden ones have no color, but another filter can show them.

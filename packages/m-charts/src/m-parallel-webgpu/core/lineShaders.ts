@@ -81,6 +81,8 @@ struct Brushes {
 @group(0) @binding(7) var<uniform> brushes: Brushes;
 /** One count, four parts of a color, or five words with packed colors, see \`LINE_UNPACK_SHADER\`. */
 override CHANNELS: u32 = 1u;
+/** Whether to add up the rows of a cell before the table gets them. That pays off when neighbors have the same few cells, as threads wait for each other there. */
+override CROWDED: bool = false;
 
 fn colorOf(row: u32) -> u32 {
   if (uniforms.colors.step == 0u) { return colors[row]; }
@@ -102,21 +104,31 @@ fn entry(row: u32, axis: Axis, base: i32, count: u32) -> u32 {
   return clamp(u32(max(position, 0.0)), 3u, count + 2u);
 }
 
-/** Adds a line with step 1, or takes it away with step -1. Counts wrap, so the sign does not matter. */
-fn addLine(row: u32, step: u32) {
-  let cell = entry(row, uniforms.b, uniforms.baseB, uniforms.countB) * (uniforms.countA + 4u) + entry(row, uniforms.a, uniforms.baseA, uniforms.countA);
-  if (CHANNELS == 1u) {
-    atomicAdd(&table[cell], step);
-    return;
-  }
+fn cellOf(row: u32) -> u32 {
+  return entry(row, uniforms.b, uniforms.baseB, uniforms.countB) * (uniforms.countA + 4u) + entry(row, uniforms.a, uniforms.baseA, uniforms.countA);
+}
+
+/** What a row adds to its cell. */
+fn partsOf(row: u32) -> vec4<u32> {
   let color = colorOf(row);
   let alpha = color >> 24u;
-  if (alpha == 0u) { return; }
+  if (alpha == 0u) { return vec4<u32>(0u); }
   let shift = 16u + uniforms.colorShift;
   // As in countColoredLines: every row rounds at another place.
   let weight = alpha * 257u + 1u;
   let place = (((uniforms.firstRow + row) * 0x9e3779b1u) >> (40u - shift)) << 8u;
-  let parts = (vec4<u32>(color & 255u, (color >> 8u) & 255u, (color >> 16u) & 255u, 255u) * weight + place) >> vec4<u32>(shift);
+  return (vec4<u32>(color & 255u, (color >> 8u) & 255u, (color >> 16u) & 255u, 255u) * weight + place) >> vec4<u32>(shift);
+}
+
+/** Adds a line with step 1, or takes it away with step -1. Counts wrap, so the sign does not matter. */
+fn addLine(row: u32, step: u32) {
+  let cell = cellOf(row);
+  if (CHANNELS == 1u) {
+    atomicAdd(&table[cell], step);
+    return;
+  }
+  let parts = partsOf(row);
+  if (parts.w == 0u) { return; }
   if (CHANNELS == 4u) {
     for (var channel = 0u; channel < 4u; channel++) { atomicAdd(&table[cell * 4u + channel], parts[channel] * step); }
     return;
@@ -130,6 +142,32 @@ fn addLine(row: u32, step: u32) {
   // The top bit of each byte tells whether adding these colors to the lower sum ran over.
   for (var carry = ((low & added) | ((low | added) & ~high)) & 0x80808080u; carry != 0u; carry &= carry - 1u) {
     atomicAdd(&table[cell * 5u + 1u + (firstTrailingBit(carry) >> 3u)], step);
+  }
+}
+
+/** The same for all of 32 rows that have a bit. */
+fn addLines(row: u32, bits: u32, step: u32) {
+  if (!CROWDED) {
+    for (var rest = bits; rest != 0u; rest &= rest - 1u) { addLine(row + firstTrailingBit(rest), step); }
+    return;
+  }
+  var cells: array<u32, 32>;
+  for (var rest = bits; rest != 0u; rest &= rest - 1u) {
+    let bit = firstTrailingBit(rest);
+    cells[bit] = cellOf(row + bit);
+  }
+  for (var left = bits; left != 0u;) {
+    let cell = cells[firstTrailingBit(left)];
+    var sum = vec4<u32>(0u);
+    for (var rest = left; rest != 0u; rest &= rest - 1u) {
+      let bit = firstTrailingBit(rest);
+      if (cells[bit] != cell) { continue; }
+      left ^= 1u << bit;
+      if (CHANNELS == 1u) { sum.x++; } else { sum += partsOf(row + bit); }
+    }
+    for (var channel = 0u; channel < CHANNELS; channel++) {
+      if (sum[channel] != 0u) { atomicAdd(&table[cell * CHANNELS + channel], sum[channel] * step); }
+    }
   }
 }
 
@@ -184,10 +222,8 @@ fn change(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
   if (brushes.hasBefore != 0u) {
     was = page & select(0xffffffffu, before[word], brushes.beforeMasked != 0u) & insideBits(row, brushes.nowCount, brushes.beforeCount);
   }
-  for (var changed = now ^ was; changed != 0u; changed &= changed - 1u) {
-    let bit = firstTrailingBit(changed);
-    addLine(row + bit, select(0xffffffffu, 1u, ((now >> bit) & 1u) == 1u));
-  }
+  addLines(row, now & ~was, 1u);
+  addLines(row, was & ~now, 0xffffffffu);
 }
 
 /** Only counts the rows, spread over some sums, so that not every thread waits for the same one. */

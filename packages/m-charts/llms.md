@@ -1554,7 +1554,10 @@ counts. Every row is in the picture, and lines with a large share of the rows st
 
 While someone drags an axis or zooms, the chart draws from the same counts, so it stays
 fluid with 100 million rows as well. After a filter or a new color, the first picture can come from a
-sample, and the exact one replaces it a moment later.
+sample, and the exact one replaces it a moment later. If a slider changes a filter or a color, the picture
+follows it from such samples, and is exact when it rests.
+[All processor cores](https://m-charts.matthiaslettl.com/docs/guides/speed.md#use-all-processor-cores) and
+[small types](https://m-charts.matthiaslettl.com/docs/guides/speed.md#prepare-the-data) help this chart most.
 
 Counting rows per pair of axes and drawing these counts is also how
 [Stumpfegger and others](https://doi.org/10.1016/j.cag.2022.10.008) (2022) show billions of rows. They

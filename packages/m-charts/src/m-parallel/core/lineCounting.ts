@@ -308,7 +308,7 @@ function isSameRequest(left: LineCountRequest, right: LineCountRequest): boolean
 }
 
 /** Rows that lie evenly all over the data, but not at the same place of each stretch, as rows can repeat after a few. */
-function sampleRuns(total: number, share: number): { from: number; total: number }[] {
+export function sampleRuns(total: number, share: number): { from: number; total: number }[] {
   const count = Math.max(1, Math.floor(total * Math.min(1, share) / SAMPLE_RUN));
   const stretch = total / count;
   return Array.from({ length: count }, (_, index) => {
