@@ -1,6 +1,6 @@
 import { BLOCK_ROWS } from './buffers.js';
 import { MAX_BOXES, NO_BOUNDS, type HiddenPoints, type HiddenView } from './hiddenPoints.js';
-import { isPolar, latToRowUnits, WORLD_UNITS } from './mercator.js';
+import { latToRowUnits, toFlat, WORLD_UNITS } from './mercator.js';
 import { OpenPixels } from './openPixels.js';
 import type { PointView } from './pointCulling.js';
 import { encodePositions } from './positions.js';
@@ -114,7 +114,8 @@ export class TablePoints {
     const { valid, x, y } = encodePositions(read(table.x), read(table.y));
     const boxCount = Math.ceil(count / BLOCK_ROWS);
     for (let box = 0; box < boxCount; box += 1) hidden.bounds.set(NO_BOUNDS, box * 4);
-    hidden.shown.fill(1, 0, boxCount * 2);
+    // Nobody asks for a box without a position.
+    for (let word = 0; word < boxCount * 2; word += 1) hidden.shown[word] = valid === null ? 1 : valid[word] ?? 0;
     hidden.start(boxCount);
     for (let left = hidden.hide(0), rowCount; left > 0; left = hidden.hide(rowCount)) {
       const first = (left - 1) * BLOCK_ROWS;
@@ -177,9 +178,6 @@ export class TablePoints {
     yield;
   }
 }
-
-/** Y on a flat map, which ends before the poles. */
-const toFlat = (y: number): number => (!isPolar(y) ? y : y < WORLD_UNITS / 2 ? 0 : WORLD_UNITS);
 
 /** The ground that a view can show, from its center in steps. Null when this copy of the world is outside of it. */
 function findArea({ camera, copy, widthPx }: PointView, reach: number): UnitArea | null {

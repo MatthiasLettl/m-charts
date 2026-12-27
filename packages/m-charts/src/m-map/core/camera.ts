@@ -1,6 +1,6 @@
 import {
-  clampLatitude, EARTH_CIRCUMFERENCE_METERS, EARTH_RADIUS_METERS, latToRowUnits, latToUnits, lonToUnits, packPoles, unitsToLat, unitsToLon,
-  unpackPoles, WORLD_UNITS,
+  clampLatitude, EARTH_CIRCUMFERENCE_METERS, EARTH_RADIUS_METERS, latToRowUnits, latToUnits, lonToUnits, packPoles, toFlat, unitsToLat,
+  unitsToLon, unpackPoles, WORLD_UNITS,
 } from './mercator.js';
 import type { MapPosition, MapProjection, MapViewport, ResolvedMapViewport } from './types.js';
 
@@ -187,7 +187,7 @@ export class MapCamera {
     if (globeness < 1) {
       const x = deltaX * this.pxPerUnit;
       const { originY } = this;
-      const y = (Math.min(WORLD_UNITS, Math.max(0, unpackPoles(originY + deltaY))) - originY) * this.pxPerUnit;
+      const y = (toFlat(originY + deltaY) - originY) * this.pxPerUnit;
       const z = altitude * this.pxPerMeter;
       cx = m[0]! * x + m[4]! * y + m[8]! * z + m[12]!;
       cy = m[1]! * x + m[5]! * y + m[9]! * z + m[13]!;

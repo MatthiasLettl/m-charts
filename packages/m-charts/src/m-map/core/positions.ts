@@ -64,9 +64,8 @@ export function encodePositions(
       y[row] = units < 0 ? latToRowUnits(latitude) : units;
       if (valid !== null) valid[row >>> 5]! |= 1 << (row & 31);
     } else {
-      if (valid === null) {
-        valid = createFullMask(x.length, row);
-      }
+      // The kernels are done with the rows behind.
+      valid ??= createFullMask(x.length, hasKernels ? count : row);
       valid[row >>> 5]! &= ~(1 << (row & 31));
     }
   }
