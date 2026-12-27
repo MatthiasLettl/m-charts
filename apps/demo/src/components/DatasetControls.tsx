@@ -19,6 +19,8 @@ const SOURCES = {
 
 interface DatasetControlsProps {
   chart: 'histogram' | 'parallel' | 'scatter';
+  /** Sizes beyond the ones that all charts have. */
+  largeSizes?: readonly number[];
   /** Parameters that belong to the rows of before. */
   onChange?: (params: URLSearchParams) => void;
   pointCount: number;
@@ -29,7 +31,7 @@ interface DatasetControlsProps {
 
 /** Keep the original URL parameters and test IDs on both renderers. */
 export function DatasetControls({
-  chart, onChange, pointCount, renderer, streamKind, tableMode,
+  chart, largeSizes = [], onChange, pointCount, renderer, streamKind, tableMode,
 }: DatasetControlsProps) {
   const t = useTexts(getWorkbenchTexts);
   const [, setSearchParams] = useSearchParams();
@@ -116,7 +118,7 @@ export function DatasetControls({
           data-testid={`${prefix}-${chart === 'scatter' ? 'dataset-size' : 'point-count'}`}
           role="group"
         >
-          {getDemoSizes(chart === 'histogram' && streamKind !== null ? MAX_HISTOGRAM_STREAM_ROWS : undefined).map((count) => (
+          {[...getDemoSizes(chart === 'histogram' && streamKind !== null ? MAX_HISTOGRAM_STREAM_ROWS : undefined), ...largeSizes].map((count) => (
             <button
               aria-pressed={pointCount === count}
               className={pointCount === count ? 'is-active' : undefined}

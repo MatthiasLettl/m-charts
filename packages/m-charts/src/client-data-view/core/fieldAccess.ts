@@ -7,6 +7,7 @@ import { createRowRunner, writeRows, type KernelTimes } from '../../plot-engine/
 import { datetimeBigInt } from './expressions.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
 import { getFieldIdentity, getFormula, getValueFormula } from './formulaColumn.js';
+import { createTextColumns, type TextColumns } from './textColumn.js';
 import type { ClientDataField, ClientDataValue } from './types.js';
 
 /**
@@ -18,6 +19,7 @@ export interface ColumnCache {
   /** What else follows from some of them, see `derive`. */
   readonly derived: { readonly inputs: readonly object[]; readonly name: string; readonly value: unknown }[];
   readonly epochs: WeakMap<object, BigInt64Array | null>;
+  readonly texts: TextColumns;
   /** The same array can be numbers in one field and times in another. */
   readonly timeZones: ZoneMap;
   readonly zones: ZoneMap;
@@ -27,7 +29,7 @@ export interface ColumnCache {
 type ZoneMap = WeakMap<object, ColumnZones | 'read once' | 'useless'>;
 
 export function createColumnCache(): ColumnCache {
-  return { codes: new WeakMap(), derived: [], epochs: new WeakMap(), timeZones: new WeakMap(), zones: new WeakMap() };
+  return { codes: new WeakMap(), derived: [], epochs: new WeakMap(), texts: createTextColumns(), timeZones: new WeakMap(), zones: new WeakMap() };
 }
 
 /** Each of them can take some bytes per row. */

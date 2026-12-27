@@ -7,6 +7,7 @@ import {
 import {
   createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile, findHistogramBinRows, type HistogramBinLayout,
 } from '../core/linkTile.js';
+import { getReadyBins } from '../core/aggregation.js';
 import type {
   HistogramAggregationSet, HistogramBinDescriptor, HistogramColumns, HistogramParameterSpec, HistogramSelectionEvent, HistogramViewport,
 } from '../core/index.js';
@@ -80,7 +81,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
   if (engine === undefined || !hasPositionalRows(options.getColumns().sourceIndex)) return;
 
   const { getParameters } = engine;
-  const getAggregation = () => plot.commands.getStateSnapshot().aggregation;
+  const getSubplots = () => getReadyBins(plot.commands.getStateSnapshot().aggregation).subplots;
 
   function findParameter({ parameterKey }: HistogramBinLayout): HistogramParameterSpec | undefined {
     return options.getColumns().valuesByParameter[parameterKey] && getParameters().find(({ key }) => key === parameterKey);
@@ -105,7 +106,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
   /** Marks of the selected bins by subplot. */
   function findBins(descriptors: readonly HistogramBinDescriptor[]) {
     const result: { marks: Uint8Array; subplot: HistogramBinLayout }[] = [];
-    for (const subplot of getAggregation().subplots) {
+    for (const subplot of getSubplots()) {
       const marks = new Uint8Array(subplot.bins.length);
       const start = subplot.bins[0]?.descriptor.index ?? 0;
       let found = false;
@@ -186,7 +187,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
       if (engine.getSelectedRows().count > 0 || selectionFilters.length > 0 || own?.keepEmpty ||
         own?.rows().some((word) => word !== 0)) plot.commands.clearSelection();
     },
-    getRanges: (name) => getAggregation().subplots
+    getRanges: (name) => getSubplots()
       .filter((subplot) => name === undefined || subplot.subplotId === name).map(getRange),
     getSelection,
     observe(listener) {
@@ -219,7 +220,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
       createTile(request) {
         const selected = engine.getSelectedRows();
         return createHistogramTile({
-          aggregation: getAggregation(),
+          aggregation: plot.commands.getStateSnapshot().aggregation,
           columns: options.getColumns(),
           parameters: getParameters(),
           // A preview can also show selected rows that are hidden at the moment.
@@ -228,7 +229,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
         }, request);
       },
       getLayoutKey: () => JSON.stringify([
-        getAggregation().subplots.map((subplot) => createHistogramBinsKey(options.getColumns(), subplot)),
+        getSubplots().map((subplot) => createHistogramBinsKey(options.getColumns(), subplot)),
         objectKey(options.getColumns().color),
         objectKey(highlight ?? engine.getSelectedRows()),
       ]),

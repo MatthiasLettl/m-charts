@@ -1,14 +1,13 @@
-import { createRandom, sortRows } from './random.ts';
+import { type RowMaker, splitRows } from '../rowMaker.ts';
+import { createChunkRandom, createGaussian } from './random.ts';
 
-const NUMBERS = [
-  'distance', 'dropoffX', 'dropoffY', 'duration', 'fare', 'hour', 'pickupX', 'pickupY', 'price', 'speed', 'tip', 'wait',
-] as const;
-export type RideColumn = (typeof NUMBERS)[number];
+export type RideColumn =
+  | 'distance' | 'dropoffX' | 'dropoffY' | 'duration' | 'fare' | 'hour' | 'pickupX' | 'pickupY' | 'price' | 'speed' | 'tip' | 'wait';
 
 /** Made-up taxi rides of one day, in the order of their time. */
-export interface Rides extends Readonly<Record<RideColumn, Float32Array<ArrayBuffer>>> {
+export interface Rides extends Readonly<Record<RideColumn, Float32Array>> {
   /** City, suburbs or airport. */
-  readonly zone: Uint8Array<ArrayBuffer>;
+  readonly zone: Uint8Array;
 }
 
 /** What the charts show of each column. Few rides lie outside. */
@@ -28,18 +27,22 @@ const PEOPLE = VILLAGES.reduce((sum, village) => sum + village[3], 0);
 /** Rush hours in the morning and in the evening, and a few rides at night. */
 const RUSH = [8.2, 17.8] as const;
 
-export function createRides(count: number): Rides {
-  const random = createRandom(20_261);
-  const normal = () => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
-  const hours = new Float32Array(count);
-  for (let ride = 0; ride < count; ride += 1) {
-    const part = random();
-    const hour = part < 0.24 ? RUSH[0] + normal() * 1.1 : part < 0.56 ? RUSH[1] + normal() * 1.8 : part < 0.92 ? 13.5 + normal() * 5 : 24 + normal() * 1.6;
-    hours[ride] = (hour + 24) % 24;
-  }
-  const hour = Float32Array.from(sortRows(hours), (ride) => hours[ride]!);
-  const rides = Object.fromEntries(NUMBERS.map((key) => [key, new Float32Array(count)])) as Record<RideColumn, Float32Array<ArrayBuffer>>;
-  const zone = new Uint8Array(count);
+const SEED = 20_261;
+
+export const wallRideMaker: RowMaker<{ readonly rows: number }, Rides> = {
+  countRows: ({ rows }) => rows,
+  getColumns: () => ({
+    distance: 'f32', dropoffX: 'f32', dropoffY: 'f32', duration: 'f32', fare: 'f32', hour: 'f32', pickupX: 'f32', pickupY: 'f32',
+    price: 'f32', speed: 'f32', tip: 'f32', wait: 'f32', zone: 'u8',
+  }),
+  kind: 'wall-rides',
+  order: { key: 'hour', max: 24, min: 0 },
+  start: ({ rows }) => ({ fill: fillRides, starts: splitRows(rows) }),
+};
+
+function fillRides(chunk: number, { hour, zone, ...rides }: Rides): void {
+  const random = createChunkRandom(SEED, chunk);
+  const normal = createGaussian(random);
   const place = [0, 0];
   const goTo = (x: number, y: number) => { [place[0], place[1]] = [x, y]; };
   /** Streets cross at right angles, and a river without bridges runs through the city. */
@@ -57,8 +60,11 @@ export function createRides(count: number): Rides {
     goTo(x + normal() * size * 0.6, y + normal() * size * 0.5);
   };
   const airport = () => goTo(AIRPORT[0] + (random() - 0.5) * 1.4, AIRPORT[1] + (random() - 0.5) * 0.5 + normal() * 0.05);
-  for (let ride = 0; ride < count; ride += 1) {
-    const at = hour[ride]!;
+  for (let ride = 0; ride < zone.length; ride += 1) {
+    const part = random();
+    const time = part < 0.24 ? RUSH[0] + normal() * 1.1 : part < 0.56 ? RUSH[1] + normal() * 1.8 : part < 0.92 ? 13.5 + normal() * 5 : 24 + normal() * 1.6;
+    const at = (time + 24) % 24;
+    hour[ride] = at;
     // From 1 at night to 0 during the day, without a jump.
     const night = Math.min(1, Math.max(0, at > 12 ? (at - 21) / 2.5 : (6.5 - at) / 2.5));
     const rush = Math.exp(-(((at - RUSH[0]) / 1.4) ** 2)) + Math.exp(-(((at - RUSH[1]) / 1.9) ** 2));
@@ -91,7 +97,6 @@ export function createRides(count: number): Rides {
     [rides.pickupX[ride], rides.pickupY[ride], rides.dropoffX[ride], rides.dropoffY[ride]] = [startX, startY, endX, endY];
     zone[ride] = kind;
   }
-  return { ...rides, hour, zone };
 }
 
 /** The first row with this value or a larger one. */

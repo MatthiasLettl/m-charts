@@ -37,10 +37,12 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
     mirrored: createColumnSource(fill(new Float32Array(count), () => random()), count, { ...axis, encodedOffset: 5, encodedScale: -2 }),
     skewed: createColumnSource(fill(new Float32Array(count), () => random() ** 20 * 1e12), count),
     sorted: createColumnSource(fill(new Float32Array(count), (row) => Math.floor(row / 7)), count),
+    // So many different texts get a number when they are sorted for the first time.
+    text: createColumnSource(Array.from({ length: count }, (_, row) => (row % 61 === 0 ? null : `${names[row % 5]!} ${Math.floor(random() * 1e5)}${row % 77 === 0 ? ' 😀' : ''}`)), count),
     zone: createColumnSource(fill(new Uint8Array(count), () => Math.floor(random() * 7)), count, zone),
   };
   const kinds = Object.keys(sources) as (keyof typeof sources)[];
-  const limits = { page: 100, sample: 500, sorted: 900 };
+  const limits = { flips: 200, page: 100, sample: 500, sorted: 900 };
   const filters = [null, createRowMask(Array.from({ length: count }, (_, row) => row).filter((row) => row % 3 === 0 || (row >>> 10) % 5 === 1), count)];
   let pageCount = 0;
   for (const [index, first] of kinds.entries()) {
@@ -53,6 +55,7 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
         const order = runNow(filterOrder(sorted, mask, count));
         const search = createSearchedOrder(keys, mask, count, 'en', limits)!;
         assert.equal(search.count, order.count);
+        const known = search.withRows(order.read(0, order.count).slice());
         const label = `${names.join()} ${keys.map(({ isDescending }) => isDescending).join()} ${filter}`;
         for (let step = 0; step < 6; step += 1) {
           const from = step === 0 ? 0 : step === 1 ? Math.max(0, order.count - 60) : Math.floor(random() * order.count);
@@ -61,11 +64,19 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
           pageCount += 1;
           const row = order.getRow(from);
           assert.deepEqual([search.getRow(from), search.getPosition(row)], [row, from], label);
-          assert.deepEqual(search.mark(from, to + [0, 9000, 500, 20_000, 1, 3000][step]!, count), order.mark(from, to + [0, 9000, 500, 20_000, 1, 3000][step]!, count), `${label} marks ${from}`);
+          assert.equal(known.getPosition(row), from, label);
+          const end = to + [0, 9000, 500, 20_000, 1, 3000][step]!;
+          const marks = order.mark(from, end, count);
+          assert.deepEqual(search.mark(from, end, count), marks, `${label} marks ${from}`);
+          assert.deepEqual(known.mark(from, end, count), marks, `${label} marks ${from} to ${end} of known rows`);
+          // Someone who drags goes on from there.
+          for (const [start, stop] of [[from, end + 90], [from + 120, end + 80], [from - 40, end - 30]] as const) {
+            assert.deepEqual(known.mark(start, stop, count), order.mark(start, stop, count), `${label} marks ${start} to ${stop} after ${from} to ${end}`);
+          }
         }
         assert.ok(mask === null || Array.from({ length: 50 }, (_, line) => search.getNearRow(Math.floor(line * order.count / 50))).every((row) => hasRow(mask, row)));
         const hidden = mask === null ? count : 1;
-        assert.equal(search.getPosition(hidden), -1);
+        assert.deepEqual([search.getPosition(hidden), known.getPosition(hidden)], [-1, -1]);
       }
     }
   }

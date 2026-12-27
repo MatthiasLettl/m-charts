@@ -63,7 +63,8 @@ export interface DeviceTestSetup {
   /** Levels that ran before, when this test goes on where that one ended. */
   readonly before?: readonly StepResult[];
   readonly counts: readonly number[];
-  readonly hasOtherRenderer: boolean;
+  /** Whether the other renderer can draw so many points. */
+  readonly hasOtherRenderer: (count: number) => boolean;
   readonly explain: (error: unknown) => Problem;
   readonly measure: (step: Step, signal: AbortSignal) => Promise<StepResult>;
   readonly onStep: (step: Step, phase: 'cause' | 'levels' | 'repeat', results: readonly StepResult[]) => void;
@@ -142,7 +143,7 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
   // Two runs with different problems leave nothing to compare with.
   if (limit !== null && (end === 'slow' || end === 'incomplete' || end === 'late')) {
     const { count } = limit;
-    const plans: readonly Step[] = [{ count, isSmall: true }, { count: Math.round(count / 4) }, ...(hasOtherRenderer ? [{ count, isOtherRenderer: true }] : [])];
+    const plans: readonly Step[] = [{ count, isSmall: true }, { count: Math.round(count / 4) }, ...(hasOtherRenderer(count) ? [{ count, isOtherRenderer: true }] : [])];
     for (const plan of plans) {
       const run = await attempt(plan, 'cause');
       if (signal.aborted) return stopped();

@@ -3,7 +3,7 @@ import {
 } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
-import { countBits, countRowMask } from './rowMask.js';
+import { countBits, countRowMask, setRowMaskCount, type RowMask } from './rowMask.js';
 import type { ClientDataValue } from './types.js';
 
 /**
@@ -323,7 +323,8 @@ const MEASURE_STEP_ROWS = 2 ** 22;
 
 /** The smallest and largest finite value of a column, with pauses. */
 export function* measureColumnInSteps(values: ArrayLike<number>): RowWork<{ readonly max: number; readonly min: number } | undefined> {
-  const runner = isNumberArray(values) ? createRowRunner({ arg: { op: 'all' }, op: 'measure', values }) : null;
+  const runner = values.length >= MIN_KERNEL_ROWS && isNumberArray(values)
+    ? createRowRunner({ arg: { op: 'all' }, op: 'measure', values }) : null;
   const read = createBlockReader(values);
   const [block, found] = [new Float64Array(BLOCK_ROWS), new Float64Array(2)];
   let [max, min] = [-Infinity, Infinity];
@@ -406,6 +407,7 @@ export function createShapeTest(x: ShapeColumn, y: ShapeColumn, polygon?: ShapeP
 }
 
 function createShapeKernel(x: ShapeColumn, y: ShapeColumn, polygon: ShapePolygon | undefined): RowKernel | undefined {
+  if (x.read.values !== undefined && x.read.values.length < MIN_KERNEL_ROWS) return undefined;
   const inX = createRangeKernel(x.read, x);
   const inY = createRangeKernel(y.read, y);
   if (inX === undefined || inY === undefined) return undefined;
@@ -509,12 +511,22 @@ export function createRowwiseTest(matches: (row: number) => boolean): BlockTest 
   };
 }
 
+/** Null for tests that take loops. */
+const createRunner = ({ kernel }: BlockTest, rowCount: number): RowRunner | null =>
+  kernel === undefined || rowCount < MIN_KERNEL_ROWS ? null : createRowRunner(kernel);
+
 /** Runs a test over rows from `from` to `to`, which starts at a block. Returns how many of them it marks. */
-export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array): number {
-  const runner: RowRunner | null = test.kernel === undefined || to - from < MIN_KERNEL_ROWS ? null : createRowRunner(test.kernel);
+export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array, runner = createRunner(test, to - from)): number {
   if (runner !== null) return runner.run(from, to, out).markedCount;
   runLoops(test, from, to, out);
   return countRowMask(out.subarray(from >>> 5, Math.ceil(to / 32)));
+}
+
+/** The rows that pass a test as a mask, which must not change any more. */
+export function findRows(test: BlockTest, rowCount: number): RowMask {
+  const runner = createRunner(test, rowCount);
+  const mask = runner?.createMask(rowCount) ?? new Uint32Array(Math.ceil(rowCount / 32));
+  return setRowMaskCount(mask, runBlocks(test, 0, rowCount, mask, runner));
 }
 
 function runLoops(test: BlockTest, from: number, to: number, out: Uint32Array): void {

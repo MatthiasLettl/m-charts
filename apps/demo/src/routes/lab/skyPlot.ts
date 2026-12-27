@@ -14,10 +14,12 @@ export const BLEED = { bottom: -AXES.bottom, left: -AXES.left, right: -AXES.righ
 export const SKY = { dark: [5, 6, 10], light: [251, 250, 246] } as const satisfies Record<ThemeMode, readonly [number, number, number]>;
 export const toCssColor = ([red, green, blue]: readonly [number, number, number]) => `rgb(${red} ${green} ${blue})`;
 
+type View = ReturnType<typeof toViewport>;
+
 const ID = 'sky';
 export const SKY_SPEC: ScatterPlotOptions['spec'] = { plots: [{ id: ID, label: '', yKey: 'y' }], xLabel: '' };
 /** Farther out than anyone needs to go. */
-const SKY_DOMAIN: NonNullable<ScatterPlotOptions['dataDomain']> = { x: { max: 5, min: -5 }, yByPlot: { [ID]: { max: 2.5, min: -2.5 } } };
+const SKY_DOMAIN: View = { x: { max: 5, min: -5 }, yByPlot: { [ID]: { max: 2.5, min: -2.5 } } };
 
 export function getSkyTheme(themeMode: ThemeMode): NonNullable<ScatterPlotOptions['theme']> {
   const [red, green, blue] = SKY[themeMode];
@@ -37,9 +39,16 @@ const getRect = (host: HTMLElement) => ({
 });
 
 /** Whether one direction shows less than belongs to the place, as after a zoom into a flat box. */
-const isStretched = ({ x, yByPlot }: ReturnType<typeof toViewport>, { span }: Place, { heightCssPx, widthCssPx }: ReturnType<typeof getRect>) => (
+const isStretched = ({ x, yByPlot }: View, { span }: Place, { heightCssPx, widthCssPx }: ReturnType<typeof getRect>) => (
   (yByPlot[ID]!.max - yByPlot[ID]!.min) / span < 0.999 || (x.max - x.min) * heightCssPx / widthCssPx / span < 0.999
 );
+
+/** Where the middle of the sky is in the columns of a chart, and how many of their steps make one unit of it. */
+export interface SkyGrid { readonly middle: number; readonly steps: number }
+const convert = ({ x, yByPlot }: View, change: (value: number) => number): View => {
+  const convertRange = ({ max, min }: View['x']) => ({ max: change(max), min: change(min) });
+  return { x: convertRange(x), yByPlot: Object.fromEntries(Object.entries(yByPlot).map(([id, y]) => [id, convertRange(y)])) };
+};
 
 /** A picture has no axis to zoom alone. */
 export const ZOOM = { action: 'zoom', axisMode: 'xy' } as const;
@@ -58,34 +67,36 @@ export interface Sky {
   readonly steer: (place: Place) => void;
   readonly stopFlight: () => void;
   /** What the chart shows at a place. */
-  readonly toViewport: (place: Place) => ReturnType<typeof toViewport>;
+  readonly toViewport: (place: Place) => View;
 }
 
 /** A picture of stars that anyone can move through, with the same scale in both directions. */
-export async function createSky(host: HTMLElement, { fail, meter, radius, start, ...options }:
+export async function createSky(host: HTMLElement, { fail, grid = { middle: 0, steps: 1 }, meter, radius, start, ...options }:
   Pick<ScatterPlotOptions, 'columns' | 'theme'> & Partial<ScatterPlotOptions>
-  & { fail?: LabTools['fail']; meter: FrameMeter; radius: number; start?: (home: Place, farthest: number) => Place },
+  & { fail?: LabTools['fail']; grid?: SkyGrid; meter: FrameMeter; radius: number; start?: (home: Place, farthest: number) => Place },
 ): Promise<Sky> {
   const home = (): Place => ({ span: fitSpan(radius, getRect(host)), x: 0, y: 0 });
   let place = start?.(home(), getFarthestSpan(home().span, getRect(host))) ?? home();
+  let size = getRect(host);
+  const toChart = (view: View) => convert(view, (value) => grid.middle + value * grid.steps);
+  const toChartView = (next: Place) => toChart(toViewport(next, size, ID));
   const plot = await createScatterPlot(host, {
-    axisMode: 'xy', dataDomain: SKY_DOMAIN, mode: 'lasso', navigatorCssPx: 0, overviewMode: 'density', pointSizeScale: 0.5,
-    requestTimestampQuery: true, spec: SKY_SPEC, viewport: toViewport(place, getRect(host), ID), ...options,
+    axisMode: 'xy', dataDomain: toChart(SKY_DOMAIN), mode: 'lasso', navigatorCssPx: 0, overviewMode: 'density', pointSizeScale: 0.5,
+    requestTimestampQuery: true, spec: SKY_SPEC, viewport: toChartView(place), ...options,
   });
   // The library keeps the ranges when the page changes its size. A picture keeps its shape.
-  let size = getRect(host);
   const resizing = new ResizeObserver(() => {
     const next = getRect(host);
     if (next.widthCssPx <= 0 || next.heightCssPx <= 0 || (next.widthCssPx === size.widthCssPx && next.heightCssPx === size.heightCssPx)) return;
     const wasHome = Math.abs(place.span / fitSpan(radius, size) - 1) < 0.02;
     size = next;
-    plot.commands.setViewport(toViewport(wasHome ? home() : stayInSky(place, home().span, size), size, ID), 'programmatic', 'commit');
+    plot.commands.setViewport(toChartView(wasHome ? home() : stayInSky(place, home().span, size)), 'programmatic', 'commit');
   });
   resizing.observe(host);
   plot.on('viewportrender', meter.draw);
   plot.on('metrics', meter.metrics);
   if (fail !== undefined) reportLoss(plot, fail);
-  const move = (next: Place, phase: 'commit' | 'preview' = 'commit') => plot.commands.setViewport(toViewport(next, size, ID), 'programmatic', phase);
+  const move = (next: Place, phase: 'commit' | 'preview' = 'commit') => plot.commands.setViewport(toChartView(next), 'programmatic', phase);
   let flight: AbortController | null = null;
   const stopFlight = () => {
     flight?.abort();
@@ -93,7 +104,7 @@ export async function createSky(host: HTMLElement, { fail, meter, radius, start,
   };
   plot.on('viewportchange', ({ phase, reason, viewport }) => {
     const last = place;
-    const shown = viewport as ReturnType<typeof toViewport>;
+    const shown = convert(viewport as View, (value) => (value - grid.middle) / grid.steps);
     place = toPlace(shown, size, ID);
     if (reason === 'programmatic') return;
     // A turn of the wheel ends a moment later, when the next flight may have started already.
@@ -137,6 +148,6 @@ export async function createSky(host: HTMLElement, { fail, meter, radius, start,
       move(stayInSky(next, home().span, size));
     },
     stopFlight,
-    toViewport: (next) => toViewport(next, size, ID),
+    toViewport: toChartView,
   };
 }

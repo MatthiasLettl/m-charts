@@ -35,7 +35,9 @@ const getTimeMs = ({ timestampNs }: BenchmarkRecord, originNs = TIME_ORIGIN_NS) 
 const RECORD_VALUES: Record<BenchmarkColumn, (record: BenchmarkRecord, row: number, originNs: bigint) => number> = {
   accepted: ({ accepted }) => (accepted ? 1 : 0),
   barColor: (record) => (getColor(record) << 8 | 0xff) >>> 0,
+  coarseTime: () => Number.NaN,
   lineColor: (record) => toLineColor(getStyle(record)),
+  look: ({ accepted, phase }) => PHASES.indexOf(phase) * 2 + (accepted ? 1 : 0),
   phase: ({ phase }) => PHASES.indexOf(phase),
   secondaryDrift: ({ secondaryDrift }) => secondaryDrift ?? Number.NaN,
   secondarySignal: ({ secondarySignal }) => secondarySignal ?? Number.NaN,
@@ -75,7 +77,7 @@ export async function loadBenchmarkTables<Column extends BenchmarkColumn>(
     readonly columns: readonly Column[]; readonly rows: number; readonly secondary: readonly MixedTableRecord[]; readonly signal: AbortSignal;
   },
 ) {
-  const values = await loadRows(benchmarkRowMaker, { columns, rows }, signal, secondary.length) as BenchmarkTables<Column>;
+  const values = await loadRows(benchmarkRowMaker, { columns, rows }, signal, { extraRows: secondary.length }) as BenchmarkTables<Column>;
   writeRecords(values, secondary, rows, rows, TIME_ORIGIN_NS);
   return values;
 }

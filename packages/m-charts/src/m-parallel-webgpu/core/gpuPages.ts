@@ -3,7 +3,8 @@ import type { ParallelBuffers, ParallelRawValuesByAxis, ParallelWebgpuPackedPage
 import { readLineColors, readLineValues } from '../../m-parallel/core/lineTables.js';
 import { isNumericColumn, partlyShownColumns, readColumnRange, type NumericColumn } from '../../m-parallel/core/columnRange.js';
 import { PARALLEL_DENSITY_VALUE_STEPS } from '../../m-parallel/core/density.js';
-import { createPalette, getOnlyColumn, getPaintedRows } from '../../m-parallel/core/paintedStyles.js';
+import { createPalette, getPaintedRows } from '../../m-parallel/core/paintedStyles.js';
+import { getOnlyColumn } from '../../plot-engine/core/paintedColumns.js';
 import { createRowPacker, createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { createSharedArray, isShared } from '../../plot-engine/core/rowKernelThreads.js';
 import { GpuPainting, planPainting, type PaintColumn, type PaintPlan } from './gpuPainting.js';

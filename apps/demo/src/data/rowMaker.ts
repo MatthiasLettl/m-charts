@@ -1,3 +1,5 @@
+import { CELL_STARTS, groupRows, planParts, type RowOrder, sortPart } from './rowOrder.ts';
+
 export const COLUMN_TYPES = { f32: Float32Array, f64: Float64Array, u16: Uint16Array, u32: Uint32Array, u8: Uint8Array } as const;
 export type ColumnType = keyof typeof COLUMN_TYPES;
 export type RowColumn = Float32Array | Float64Array | Uint16Array | Uint32Array | Uint8Array;
@@ -8,8 +10,12 @@ export interface RowMaker<Request, Columns = RowColumns> {
   readonly countRows: (request: Request) => number;
   /** The columns of these rows. */
   readonly getColumns: (request: Request) => { readonly [Key in keyof Columns]: ColumnType };
+  /** For requests with whole columns. Without shared memory they only go to one worker, once. */
+  readonly isLarge?: true;
   /** Tells the worker which rows to make. */
   readonly kind: string;
+  /** For rows that come sorted. Their chunks are all of the usual size. */
+  readonly order?: RowOrder;
   readonly start: (request: Request) => {
     /** Fills the columns of one chunk. The rows of a chunk only depend on its number. */
     readonly fill: (chunk: number, columns: Columns) => void;
@@ -31,14 +37,27 @@ export function createColumns(types: Readonly<Record<string, ColumnType>>, rows:
   }));
 }
 
-/** All rows at once on this thread. */
-export function makeRows<Request, Columns>(maker: RowMaker<Request, Columns>, request: Request): Columns {
+/** All rows at once on this thread. The memory of `spare` takes them when it has the right size. */
+export function makeRows<Request, Columns>(maker: RowMaker<Request, Columns>, request: Request, spare?: Columns): Columns {
   const rows = maker.countRows(request);
-  const columns = createColumns(maker.getColumns(request), rows, (bytes) => new ArrayBuffer(bytes));
+  const types = maker.getColumns(request);
+  const allocate = (bytes: number) => new ArrayBuffer(bytes);
+  const isSpare = spare !== undefined && Object.values(spare as RowColumns).every(({ length }) => length === rows);
+  const columns = isSpare ? spare as RowColumns : createColumns(types, rows, allocate);
   if (rows === 0) return columns as Columns;
+  const { order } = maker;
   const { fill, starts } = maker.start(request);
-  for (let chunk = 0; chunk < starts.length - 1; chunk += 1) fill(chunk, sliceColumns(columns, starts[chunk]!, starts[chunk + 1]!) as Columns);
-  return columns as Columns;
+  const chunks = starts.length - 1;
+  const cellStarts = new Uint32Array(order === undefined ? 0 : chunks * CELL_STARTS);
+  for (let chunk = 0; chunk < chunks; chunk += 1) {
+    const slice = sliceColumns(columns, starts[chunk]!, starts[chunk + 1]!);
+    fill(chunk, slice as Columns);
+    if (order !== undefined) groupRows(slice, order, cellStarts.subarray(chunk * CELL_STARTS, (chunk + 1) * CELL_STARTS));
+  }
+  if (order === undefined) return columns as Columns;
+  const sorted = createColumns(types, rows, allocate);
+  for (const part of planParts(cellStarts)) sortPart(columns, sorted, order, starts, cellStarts, part);
+  return sorted as Columns;
 }
 
 export const sliceColumns = (columns: RowColumns, start: number, end: number): RowColumns =>

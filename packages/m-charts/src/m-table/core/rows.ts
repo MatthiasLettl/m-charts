@@ -1,5 +1,7 @@
 import { countBits, countRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { countMaskBlocks, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
+import { keepOnWorkers } from '../../plot-engine/core/sortThreads.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
 
 /** Which row is at which position. */
@@ -37,7 +39,7 @@ export function createPlainOrder(count: number): TableRowOrder {
   };
 }
 
-function markRange(mask: RowMask, from: number, to: number): void {
+export function markRange(mask: RowMask, from: number, to: number): void {
   for (let row = from; row < to;) {
     if ((row & 31) === 0 && to - row >= 32) {
       const words = (to - row) >>> 5;
@@ -50,15 +52,42 @@ function markRange(mask: RowMask, from: number, to: number): void {
   }
 }
 
-/** Sorted rows. */
-export function createListedOrder(rows: Uint32Array): TableRowOrder {
+/** Writing more marks than this takes longer than a look at all rows. */
+export const MAX_FLIPS = 1 << 18;
+
+/** Marks rows that are not marked, and the other way round. */
+function flipRows(mask: RowMask, rows: Uint32Array, from: number, to: number): void {
+  for (let position = from; position < to; position += 1) mask[rows[position]! >>> 5]! ^= 1 << (rows[position]! & 31);
+}
+
+/** Sorted rows. `markMany` marks more than `maxFlips` of them faster than one after the other. */
+export function createListedOrder(
+  rows: Uint32Array, markMany?: (from: number, to: number, rowCount: number) => RowMask | null, maxFlips = MAX_FLIPS,
+): TableRowOrder {
+  // Someone who drags over many rows only adds or leaves out a few at a time.
+  let last: { readonly from: number; readonly mask: RowMask; readonly to: number } | undefined;
   return {
     count: rows.length, getPosition: (row) => rows.indexOf(row), getRow: (position) => rows[position]!,
     mark(from, to, rowCount) {
-      const mask = new Uint32Array(rowMaskLength(rowCount));
-      for (let position = Math.max(0, from), end = Math.min(rows.length, to); position < end; position += 1) {
-        mask[rows[position]! >>> 5]! |= 1 << (rows[position]! & 31);
+      const [start, end] = [Math.max(0, from), Math.min(rows.length, to)];
+      if (end - start <= maxFlips) {
+        const mask = new Uint32Array(rowMaskLength(rowCount));
+        flipRows(mask, rows, start, end);
+        return mask;
       }
+      const size = rowMaskLength(rowCount);
+      let mask: RowMask | null | undefined;
+      if (last?.mask.length === size && Math.abs(start - last.from) + Math.abs(end - last.to) <= maxFlips) {
+        mask = createSharedArray(Uint32Array, size, rowCount);
+        mask.set(last.mask);
+        flipRows(mask, rows, Math.min(start, last.from), Math.max(start, last.from));
+        flipRows(mask, rows, Math.min(end, last.to), Math.max(end, last.to));
+      } else mask = markMany?.(start, end, rowCount);
+      if (mask == null) {
+        mask = new Uint32Array(size);
+        flipRows(mask, rows, start, end);
+      }
+      last = { from: start, mask, to: end };
       return mask;
     },
     read: (from, to) => rows.subarray(from, to),
@@ -102,7 +131,7 @@ export function createMaskedOrder(mask: RowMask): TableRowOrder {
     }
   };
   const read = (from: number, to: number): Uint32Array => {
-    if (list.length < to - from) list = new Uint32Array(to - from);
+    if (list.length < to - from) list = createSharedArray(Uint32Array, to - from);
     if (to <= from) return list.subarray(0, 0);
     findWord(from);
     let place = before - from;
@@ -148,6 +177,8 @@ export function* filterOrder(sorted: Uint32Array | null, mask: RowMask | null, r
     const order = createMaskedOrder(own === mask ? mask.slice() : own);
     return order.count === rowCount ? createPlainOrder(rowCount) : order;
   }
+  const kept = yield* keepOnWorkers(sorted, mask);
+  if (kept !== undefined) return createListedOrder(kept);
   const rows = new Uint32Array(countRowMask(mask));
   let count = 0;
   for (let start = 0; start < sorted.length; start += ROWS_PER_STEP) {
@@ -185,7 +216,8 @@ export function appendRows(order: TableRowOrder, from: number, to: number): Tabl
     getPosition: (row) => row >= first && row < to ? start + row - first : before.getPosition(row),
     getRow: (position) => position < start ? before.getRow(position) : first + position - start,
     mark(low, high, rowCount) {
-      const mask = before.mark(low, Math.min(high, start), rowCount);
+      // The order before keeps its marks for the next call.
+      const mask = before.mark(low, Math.min(high, start), rowCount).slice();
       markRange(mask, first + Math.max(0, low - start), first + Math.min(count, high) - start);
       return mask;
     },

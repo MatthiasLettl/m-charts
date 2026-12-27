@@ -1,14 +1,20 @@
 import type { FastScatterClientViewEvaluation, FastScatterPointColumns } from '../../m-scatter/core/index.js';
 import type { RowStyle } from '../../client-data-view/core/rowStyles.js';
 import {
-  createColorPacker, createFormPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
-  getFormStyle, getLargestSize, hasColumn, hasOwnColors, hasOwnForms, isSameColor, packForm,
+  COLOR_COLUMNS, createColorPacker, createFormPacker, DEFAULT_FORM, FORM_COLUMNS, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
+  getFormStyle, getLargestSize, hasColumn, hasOwnColors, hasOwnForms, hasPainting, isPackedColor, isSameColor, packForm,
 } from '../../m-scatter/core/pointStyles.js';
-import { RampValues } from '../../m-scatter/core/rampValues.js';
+import {
+  copyBytes, describeColumn, findPaintColumn, MAX_KEPT_BYTES, type ColumnLayer, type PaintColumn,
+} from '../../m-scatter/core/paintJob.js';
+import { RampValues, writeInBlocks } from '../../m-scatter/core/rampValues.js';
+import { findLargestSize, planColors, planForms, type StylePlan } from '../../m-scatter/core/stylePlan.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
+import { runInSlices } from '../../plot-engine/core/rowWork.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
 import { paceUploads } from '../../plot-engine-webgpu/core/upload.js';
 import { FAST_SCATTER_WEBGPU_STYLE_COMPOSE_SHADER } from './shaders.js';
+import { paintStyles } from './stylePainter.js';
 import type { FastScatterWebgpuPackedStyles } from './types.js';
 
 /** 1 MB. Chromium takes three times as long for all rows with larger parts. */
@@ -66,9 +72,12 @@ export class ScatterPointStyles {
   uploadBytes = 0;
   /** The styles before these, whose buffers these use as well. */
   private base: ScatterPointStyles | null = null;
+  /** The columns that the words follow from. */
+  private columns: PaintColumn<GPUBuffer>[] = [];
   private flags = 0;
   private floats?: ReadonlyMap<unknown, GPUBuffer>;
   private hasOwnColor = false;
+  private rowCount = 0;
   private sources: { colors?: Source; forms?: Source } = {};
 
   private constructor(private readonly device: GPUDevice, private capacity: number) {}
@@ -97,6 +106,7 @@ export class ScatterPointStyles {
     const styles = new ScatterPointStyles(device, capacity);
     styles.base = base;
     styles.floats = floats;
+    styles.rowCount = columns.x.length;
     const hasForms = hasOwnForms(columns);
     if (isIndexed && !hasForms && !hasOwnColors(columns)) {
       styles.flags = IS_INDEXED;
@@ -106,6 +116,11 @@ export class ScatterPointStyles {
     try {
       await styles.setColors(columns);
       if (hasForms) await styles.setForms(columns);
+      if (floats === undefined) {
+        // The styles of the source stay as they are.
+        for (const { buffer } of styles.columns) buffer.destroy();
+        styles.columns = [];
+      }
       return styles;
     } catch (error) {
       styles.destroy();
@@ -117,14 +132,17 @@ export class ScatterPointStyles {
     const keys = getColorKeys(columns);
     this.hasOwnColor = hasColumn(columns, 'color');
     const style = getColorStyle(columns);
-    const common = style === null ? getCommonColor(columns) : style.op === 'constant' ? unpackColor(style.value) : null;
+    const common = style === null ? hasPainting(columns, COLOR_COLUMNS) ? null : getCommonColor(columns) : style.op === 'constant' ? unpackColor(style.value) : null;
     if (common !== null) {
       this.color = common;
       return;
     }
     if (style === null || style.op === 'constant') {
       this.flags |= HAS_COLORS;
-      this.colors = this.getSharedBuffer('colors', keys) ?? await this.createWords('colors', columns.x.length, createColorPacker(columns));
+      const count = columns.x.length;
+      const plan = isPackedColor(columns) ? null : planColors(columns);
+      this.colors = this.getSharedBuffer('colors', keys, plan) ?? await this.paint('colors', plan, count) ??
+        await this.createWords('colors', count, createColorPacker(columns));
       this.sources.colors = { keys };
     } else {
       this.flags |= style.op === 'codes' ? HAS_COLOR_CODES : HAS_COLOR_RAMP;
@@ -136,21 +154,27 @@ export class ScatterPointStyles {
     const keys = getFormKeys(columns);
     const style = getFormStyle(columns);
     if (style === null || style.op === 'constant') {
-      const common = style === null ? getCommonForm(columns) : { form: style.value, size: getLargestSize(style) };
+      const common = style !== null ? { form: style.value, size: getLargestSize(style) } : hasPainting(columns, FORM_COLUMNS) ? null : getCommonForm(columns);
       if (common !== null) {
         this.form = common.form;
         this.maxPointSize = common.size;
         return;
       }
       this.flags |= HAS_FORMS;
-      const shared = this.getSharedBuffer('forms', keys);
+      const count = columns.x.length;
+      const plan = planForms(columns);
+      const shared = this.getSharedBuffer('forms', keys, plan);
       if (shared !== null) this.maxPointSize = this.base!.maxPointSize;
       else {
-        this.maxPointSize = 0;
-        const pack = createFormPacker(columns);
-        this.forms = await this.createWords('forms', columns.x.length, (words, start, rows) => {
-          this.maxPointSize = Math.max(this.maxPointSize, pack(words, start, rows));
-        });
+        this.forms = await this.paint('forms', plan, count);
+        if (this.forms !== null) this.maxPointSize = (await runInSlices(findLargestSize(plan!, count), () => true))!;
+        else {
+          this.maxPointSize = 0;
+          const pack = createFormPacker(columns);
+          this.forms = await this.createWords('forms', count, (words, start, rows) => {
+            this.maxPointSize = Math.max(this.maxPointSize, pack(words, start, rows));
+          });
+        }
       }
       this.forms ??= shared;
       this.sources.forms = { keys };
@@ -161,11 +185,38 @@ export class ScatterPointStyles {
     }
   }
 
+  /** Null when only the page can work the words out. */
+  private async paint(name: 'colors' | 'forms', plan: StylePlan | null, count: number): Promise<GPUBuffer | null> {
+    const painted = plan && await paintStyles(this.device, plan, count, () => this.createBuffer(name), (layer) => this.getColumn(layer));
+    this.uploadBytes += painted?.uploadBytes ?? 0;
+    return painted?.buffer ?? null;
+  }
+
+  /** A column of a rule, which is on the GPU already unless its values are new. */
+  private async getColumn(layer: ColumnLayer): Promise<PaintColumn<GPUBuffer>> {
+    const known = findPaintColumn([...this.columns, ...this.base?.columns ?? []], layer);
+    if (known !== undefined) {
+      if (!this.columns.includes(known)) this.columns.push(known);
+      return known;
+    }
+    const shared = this.floats?.get(layer.values);
+    if (shared !== undefined) return { buffer: shared, values: layer.values };
+    const { numbers, values, wordCount, write } = describeColumn(layer, this.rowCount);
+    const column = { buffer: await this.createWords('style-column', wordCount, write, { size: wordCount * 4 }), numbers, values };
+    this.columns.push(column);
+    return column;
+  }
+
   /** The buffer of `base` with the same words. */
-  private getSharedBuffer(name: 'colors' | 'forms', keys: readonly unknown[]): GPUBuffer | null {
-    const source = this.base?.sources[name];
-    return source !== undefined && source.lookup === undefined && source.keys.every((key, index) => key === keys[index])
-      ? this.base![name] : null;
+  private getSharedBuffer(name: 'colors' | 'forms', keys: readonly unknown[], plan: StylePlan | null): GPUBuffer | null {
+    const { base } = this;
+    const source = base?.sources[name];
+    if (source === undefined || source.lookup !== undefined || !source.keys.every((key, index) => key === keys[index])) return null;
+    for (const layer of plan?.layers ?? []) {
+      const column = layer.op === 'constant' ? undefined : findPaintColumn(base!.columns, layer);
+      if (column !== undefined && !this.columns.includes(column)) this.columns.push(column);
+    }
+    return base![name];
   }
 
   /** A buffer with the values of all rows. With another palette or scale it stays. */
@@ -182,9 +233,7 @@ export class ScatterPointStyles {
     if (style.op === 'ramp') {
       const column = this.floats?.get(style.values);
       if (column === undefined) {
-        return this.createWords(name, count, (words, start, rows) => {
-          numbers!.write(new Float32Array(words.buffer, words.byteOffset, rows), start, rows);
-        });
+        return this.createWords(name, count, writeInBlocks(count, (words, start, rows) => { numbers!.write(words, start, rows); }));
       }
       const buffer = this.createBuffer(name);
       const encoder = this.device.createCommandEncoder({ label: 'm-scatter-webgpu/copy-column' });
@@ -195,16 +244,20 @@ export class ScatterPointStyles {
     const codes = style.values;
     const perWord = 4 / codes.BYTES_PER_ELEMENT;
     return this.createWords(name, Math.ceil(count / perWord), (words, start, length) => {
-      const part = codes.subarray(start * perWord, (start + length) * perWord);
-      new Uint8Array(words.buffer, words.byteOffset, length * 4).set(new Uint8Array(part.buffer, part.byteOffset, part.byteLength));
-    }, createPaletteHeader(style));
+      copyBytes(codes.subarray(start * perWord, (start + length) * perWord), words);
+    }, { header: createPaletteHeader(style) });
   }
 
   /** Takes the shared buffers from the styles before these, whose other buffers can be destroyed then. */
   takeOver(): void {
     const { base } = this;
     this.base = null;
+    let keptBytes = 0;
+    const kept = this.columns.filter(({ buffer }) => (keptBytes += buffer.size) <= MAX_KEPT_BYTES);
+    for (const column of this.columns) if (!kept.includes(column) && !base?.columns.includes(column)) column.buffer.destroy();
+    this.columns = kept;
     if (base === null) return;
+    base.columns = base.columns.filter((column) => !kept.includes(column));
     for (const name of ['colors', 'forms'] as const) {
       const buffer = this[name];
       if (buffer === null || base[name] !== buffer) continue;
@@ -310,7 +363,7 @@ export class ScatterPointStyles {
   }
 
   get byteLength(): number {
-    return (this.colors?.size ?? 0) + (this.forms?.size ?? 0);
+    return this.columns.reduce((bytes, { buffer }) => bytes + buffer.size, (this.colors?.size ?? 0) + (this.forms?.size ?? 0));
   }
 
   get mode(): 'columns' | 'constant' | 'indexed' {
@@ -403,6 +456,7 @@ export class ScatterPointStyles {
   destroy(): void {
     if (this.colors !== this.base?.colors) this.colors?.destroy();
     if (this.forms !== this.base?.forms) this.forms?.destroy();
+    for (const column of this.columns) if (!this.base?.columns.includes(column)) column.buffer.destroy();
   }
 
   private appendPacked(packed: Uint32Array, start: number, maxPointSize?: number): { bytes: number; isRebound: boolean } {
@@ -450,10 +504,12 @@ export class ScatterPointStyles {
   }
 
   /** Fills a new buffer in parts, so that the page can work in between. */
-  private async createWords(label: string, count: number, fill: Fill, header?: Words): Promise<GPUBuffer> {
+  private async createWords(
+    label: string, count: number, fill: Fill, { header, size }: { readonly header?: Words; readonly size?: number } = {},
+  ): Promise<GPUBuffer> {
     const { queue } = this.device;
     const first = header?.length ?? 0;
-    const buffer = this.createBuffer(label, false, header && (first + count) * 4);
+    const buffer = this.createBuffer(label, false, header ? (first + count) * 4 : size);
     try {
       if (header !== undefined) queue.writeBuffer(buffer, 0, header);
       const words: Words = new Uint32Array(Math.min(CHUNK_ROWS, count));

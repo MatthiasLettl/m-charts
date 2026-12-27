@@ -95,6 +95,22 @@ export interface RowWriting {
   readonly codes?: typeof Uint8Array | typeof Uint16Array;
 }
 
+/** Rows that share the numbers of a summary. */
+export const SUMMARY_ROWS = 128;
+
+/** How many numbers each group of `SUMMARY_ROWS` rows has, the largest one, their sum and the smallest one. */
+export interface RowSummary {
+  readonly summary: NumberKernel;
+}
+
+/** How many rows of each group of `SUMMARY_ROWS` have a code of each kind. */
+export interface KindCounting {
+  readonly codes: Uint8Array | Uint16Array;
+  readonly kindCount: number;
+  /** The kind of each code, below 16. Kinds from `kindCount` on are not counted. */
+  readonly kinds: Uint8Array;
+}
+
 /** Gives each marked row 32 bits: a color as in 0xRRGGBBAA, or the bits of a 32-bit float. */
 export type RowPaint =
   | { readonly op: 'constant'; readonly rows: RowKernel; readonly value: number }
@@ -173,10 +189,23 @@ export interface FormPainting {
 /** Which rows to count, by the cell of their value. */
 export interface RowCounting {
   readonly cells: KernelCells;
-  /** Counts the classes of each cell on their own. A painting gives each row the number of its class. */
-  readonly classes?: RowPainting & { readonly count: number };
+  /** Counts the classes of each cell on their own. A painting gives each row the number of its class, unless a column has it. */
+  readonly classes?: RowPainting & { readonly codes?: Uint8Array; readonly count: number };
   /** Some of the rows that are counted once more, without classes. */
   readonly marked?: RowKernel;
+  readonly rows: RowKernel;
+}
+
+/** Counts rows by the cell of their value and by their color, however many colors there are. See `rowGroups.ts`. */
+export interface RowGrouping {
+  readonly cells: KernelCells;
+  readonly colors: RowPainting;
+  readonly rows: RowKernel;
+}
+
+/** Counts how often each number of a column of 8 or 16 bits occurs, from the smallest number of its type on. */
+export interface NumberCounting {
+  readonly counted: Int8Array | Int16Array | Uint8Array | Uint16Array;
   readonly rows: RowKernel;
 }
 
@@ -286,7 +315,8 @@ export interface LineSearch {
 }
 
 export type BlockKernel =
-  | FormPainting | RowSubtraction | LineCounting | LineSearch | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowWriting;
+  | FormPainting | KindCounting | LineCounting | LineSearch | NumberCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowGrouping | RowKernel | RowPacking | RowPainting
+  | RowSubtraction | RowSummary | RowWriting;
 
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
@@ -343,22 +373,32 @@ const BITS_OF = 42;
 const TO_EPOCHS = 43;
 const ELAPSE = 44;
 const SUBTRACT_ROWS = 45;
+const SUMMARIZE = 48;
+const COUNT_KINDS = 49;
+const COUNT_NUMBERS = 46;
+const GROUP = 47;
 const PACK = 40;
 const COUNT_LINES = 41;
-const KEEP_NEAR = 46;
-/** Where a table of lines is, counted from the start of its program. */
-export const LINE_TABLE_AT = 2 ** 20;
-/** Behind the sums of colors is room for smaller ones, as in `lines.rs`. */
+const KEEP_NEAR = 50;
+/** Where a table of counts is, from the start of its program. */
+export const TABLE_AT = 2 ** 20;
+/** Behind the sums of colored lines is room for smaller ones, as in `lines.rs`. */
 export const getTableBytes = (length: number, isColored: boolean): number => length * (isColored ? 6 : 4);
 
 const STEPS_BYTES = 48;
 export const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array] as const;
+const U32 = 4;
 const F32 = 6;
 const POLYGON_BYTES = 88;
 const CELLS_BYTES = 56;
 /** Where a tally and a count of places have their counts. */
 const TALLY_BYTES = 80;
 const PLACES_BYTES = 16;
+const GROUPS_BYTES = 72;
+/** A group of rows with the same color in a cell: the first value in 64 bits, the color, the cell, the count and the first row. */
+export const GROUP_BYTES = 24;
+/** A table with two to the power of this many places stays in the caches of most processors. */
+const GROUP_BITS = 17;
 /** Starts that one place of a guide can have. Each of them costs a step for every row. */
 const MAX_CELL_STEPS = 32;
 const MAX_GUIDE = 4096;
@@ -402,6 +442,29 @@ export interface KernelProgram {
   readonly tally?: { readonly end: number; readonly start: number };
   /** Counts colored lines, which need room for a second table and `finish_lines` in the end. */
   readonly isColored: boolean;
+  /** The same for a `RowGrouping`. */
+  readonly groups?: GroupTable;
+}
+
+/** Where a table of groups is, and where they go when it is full. */
+export interface GroupTable {
+  /** What the kernel knows about the table. */
+  readonly at: number;
+  readonly cellCount: number;
+  readonly end: number;
+  /** With more groups, the table has no room for those of another block. */
+  readonly limit: number;
+  readonly out: number;
+  /** Where the groups of each cell start. */
+  readonly starts: number;
+}
+
+function planGroups(at: number, cellCount: number): GroupTable {
+  const size = 2 ** GROUP_BITS;
+  const limit = size / 4 * 3 - KERNEL_ROWS;
+  const out = TABLE_AT + size * GROUP_BYTES;
+  const starts = out + (limit + KERNEL_ROWS) * GROUP_BYTES;
+  return { at, cellCount, end: starts + (cellCount + 2) * 4, limit, out, starts };
 }
 
 type ZonedStep = Pick<Extract<RowKernel, { readonly op: 'range' }>, 'max' | 'min'> & { readonly zones: KernelZones };
@@ -415,9 +478,7 @@ const toBytes = (values: ArrayBufferView): Uint8Array => new Uint8Array(values.b
 const isIn = <T extends string>(names: readonly T[], op: string): op is T => (names as readonly string[]).includes(op);
 
 /** Null for more columns or levels than a program can have, or for cells that are too close to each other. */
-export function compile(
-  kernel: BlockKernel, base: number,
-): KernelProgram | null {
+export function compile(kernel: BlockKernel, base: number): KernelProgram | null {
   const columns: ProgramColumn[] = [];
   let measureCount = 0;
   let depth = 0;
@@ -584,8 +645,20 @@ export function compile(
     const table = createTallyTable(counting);
     isPossible &&= table !== null;
     const steps = [...(marked === undefined ? [] : write(marked)), ...write(rows)];
-    const last: Step[] = [...(classes === undefined ? [] : paintAll(classes)), {
+    const codes = classes?.codes;
+    if (table !== null) new Uint32Array(table.buffer, 68, 2).set(codes ? [typeOf(codes), slot(codes) + 1] : [U32, 0]);
+    const last: Step[] = [...(classes === undefined || codes ? [] : paintAll(classes)), {
       a: slot(cells.values), b: typeOf(cells.values), code: TALLY, max: Number(marked !== undefined), pointers: TALLY_POINTERS, table: table ?? undefined,
+    }];
+    return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+  };
+  const group = ({ cells, colors, rows }: RowGrouping): Step[] => {
+    const table = createCellsTable(cells, GROUPS_BYTES);
+    isPossible &&= table !== null;
+    if (table !== null) new Uint32Array(table.buffer, CELLS_BYTES, 2).set([base + TABLE_AT, GROUP_BITS]);
+    const steps = write(rows);
+    const last: Step[] = [...paintAll(colors), {
+      a: slot(cells.values), b: typeOf(cells.values), code: GROUP, pointers: CELLS_POINTERS, table: table ?? undefined,
     }];
     return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
   };
@@ -609,10 +682,12 @@ export function compile(
     const { shift = 0, values = null } = colors ?? {};
     const paints = values === null || values instanceof Uint32Array ? [] : paintAll(values);
     new Uint32Array(table.buffer, STEPS_BYTES * 2).set([
-      width, base + LINE_TABLE_AT, ...(values === null ? [0, 0] : values instanceof Uint32Array ? [1, slot(values)] : [2, 0]), shift,
+      width, base + TABLE_AT, ...(values === null ? [0, 0] : values instanceof Uint32Array ? [1, slot(values)] : [2, 0]), shift,
     ]);
     return [...marks, { a: paints.length, code: SKIP_NONE }, ...paints, { a: slot(a.values), b: slot(b.values), code: COUNT_LINES, table }];
   };
+  const countNumbers = ({ counted, rows }: NumberCounting): Step[] =>
+    [...write(rows), { a: slot(counted), b: typeOf(counted), c: base + TABLE_AT, code: COUNT_NUMBERS }];
   const pack = ({ steps }: RowPacking): Step[] => {
     const table = new Uint8Array(STEPS_BYTES);
     writeSteps(table, 0, { ...steps, above: 0, high: 0, low: 0 });
@@ -641,10 +716,18 @@ export function compile(
     measureCount = 1;
     return [...write(rows), { code: KEEP_NEAR, table }];
   };
+  const countKinds = ({ codes, kindCount, kinds }: KindCounting): Step[] => {
+    const table = new Uint8Array(codes instanceof Uint8Array ? 1 << 8 : 1 << 16).fill(kindCount);
+    table.set(kinds);
+    return [{ a: slot(codes), b: codes.BYTES_PER_ELEMENT, code: COUNT_KINDS, max: kindCount, table }];
+  };
   const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
   const steps = 'op' in kernel ? write(kernel) : 'difference' in kernel ? subtractRows(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
-    'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] : 'cells' in kernel ? tally(kernel) : 'places' in kernel ? countPlaces(kernel) :
-    'number' in kernel ? writeNumbers(kernel) : 'paints' in kernel ? paintRows(kernel) : 'axes' in kernel ? findLines(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) : countLines(kernel);
+    'summary' in kernel ? [...calculate(kernel.summary), { code: SUMMARIZE }] : 'kinds' in kernel ? countKinds(kernel) :
+    'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] :
+    'cells' in kernel ? 'colors' in kernel ? group(kernel) : tally(kernel) : 'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? writeNumbers(kernel) :
+    'paints' in kernel ? paintRows(kernel) : 'axes' in kernel ? findLines(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) :
+    'counted' in kernel ? countNumbers(kernel) : countLines(kernel);
   if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
 
   // Tables follow the steps, each at a multiple of 16 bytes.
@@ -654,7 +737,8 @@ export function compile(
     size += Math.ceil((table?.byteLength ?? 0) / 16) * 16;
     return at;
   });
-  if ('width' in kernel && size > LINE_TABLE_AT) return null;
+  const isGrouping = 'cells' in kernel && 'colors' in kernel;
+  if (('width' in kernel || 'counted' in kernel || isGrouping) && size > TABLE_AT) return null;
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
   const zoned: KernelProgram['zoned'][number][] = [];
@@ -679,8 +763,10 @@ export function compile(
   if (!isPossible) return null;
   const tallyAt = tables.at(-1)!;
   return {
-    bytes, columns, foundCount: 1 + measureCount * 3, isColored: 'colors' in kernel && kernel.colors !== undefined, opCount: steps.length,
-    tally: 'cells' in kernel
+    bytes, columns, foundCount: 1 + measureCount * 3,
+    groups: isGrouping ? planGroups(tables.at(-1)!, kernel.cells.starts.length) : undefined,
+    isColored: 'width' in kernel && 'colors' in kernel && kernel.colors !== undefined, opCount: steps.length,
+    tally: 'cells' in kernel && !isGrouping
       ? { end: tallyAt + TALLY_BYTES + planTally(kernel).end, start: tallyAt + TALLY_BYTES }
       : 'rows' in kernel && 'places' in kernel
         ? { end: tallyAt + PLACES_BYTES + planPlaces(kernel.places.count).end, start: tallyAt + PLACES_BYTES }
@@ -821,31 +907,27 @@ function createCellsTable({ starts, values }: KernelCells, size = CELLS_BYTES): 
   return bytes;
 }
 
-const TALLY_POINTERS = [...CELLS_POINTERS, 56, 64, 68, 72];
+const TALLY_POINTERS = [...CELLS_POINTERS, 56, 64];
+/** Each class of a cell has its smallest value in 64 bits, its count and its first row. */
+export const PLACE_BYTES = 16;
 
-/** Where the counts are, in bytes from the first one. */
-export function planTally({ cells, classes }: RowCounting): Record<'counts' | 'end' | 'marked' | 'rows', number> {
+/** Where the marked rows of each cell are, in bytes from the first count. */
+export function planTally({ cells, classes }: RowCounting): Record<'end' | 'marked', number> {
   const cellCount = cells.starts.length;
-  const classCount = classes?.count ?? 0;
-  const counts = cellCount * classCount * 8;
-  const rows = counts + cellCount * (classCount || TALLY_TABLES) * 4;
-  const marked = rows + cellCount * classCount * 4;
-  return { counts, end: marked + cellCount * 4, marked, rows };
+  const marked = cellCount * (classes ? classes.count * PLACE_BYTES : TALLY_TABLES * 4);
+  return { end: marked + cellCount * 4, marked };
 }
 
 /** The same for a `PlaceCounting`, whose counts come first. */
 export const planPlaces = (count: number): Record<'end' | 'firstRows' | 'lastRows', number> =>
   ({ end: count * (2 + PLACE_ROWS) * 4, firstRows: count * 8, lastRows: count * 4 });
 
-/** Starts with the smallest values and the counts, whose places do not depend on the cells. */
+/** Starts with the counts, whose places do not depend on the cells. */
 function createTallyTable(counting: RowCounting): Uint8Array | null {
-  const { counts, end, marked, rows } = planTally(counting);
+  const { end, marked } = planTally(counting);
   const bytes = createCellsTable(counting.cells, TALLY_BYTES + end);
   if (bytes === null) return null;
-  const view = new DataView(bytes.buffer);
-  [counts, 0, 0, rows, marked].forEach((value, index) => { view.setUint32(56 + index * 4, TALLY_BYTES + value, true); });
-  view.setUint32(60, counting.classes?.count ?? 0, true);
-  new Float64Array(bytes.buffer, TALLY_BYTES, counts / 8).fill(Infinity);
+  new Uint32Array(bytes.buffer, 56, 3).set([TALLY_BYTES, counting.classes?.count ?? 0, TALLY_BYTES + marked]);
   return bytes;
 }
 

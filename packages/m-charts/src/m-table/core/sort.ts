@@ -1,6 +1,10 @@
 import { isNumberArray, type NumberArray } from '../../client-data-view/core/columnScan.js';
 import type { ClientDataValue } from '../../client-data-view/core/types.js';
-import { sampleRows, type TableColumnSource } from './columns.js';
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
+import { writeRows } from '../../plot-engine/core/rowKernels.js';
+import { sortColumn } from '../../plot-engine/core/sortThreads.js';
+import { createColumnSource, sampleRows, type TableColumnSource } from './columns.js';
+import { rankTexts } from './textRanks.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
 
 /** Whole numbers per row in the order of the values. `high` counts first. */
@@ -24,7 +28,23 @@ const DIGIT_BITS = 11;
 const DIGITS = 1 << DIGIT_BITS;
 const SHIFTS = [0, DIGIT_BITS, 2 * DIGIT_BITS] as const;
 const SIGN = 0x8000_0000;
-const RUN_LENGTH = 4096;
+/** With fewer rows, one thread is as fast. */
+const MANY_ROWS = 1 << 20;
+/** With more different texts, finding out which ones are the same takes longer than sorting all of them. */
+const MANY_TEXTS = 1 << 16;
+
+/** The places of the texts of a column with many different ones. */
+interface TextRanks {
+  readonly locale: string | undefined;
+  readonly ranks: Float64Array;
+}
+
+const textRanks = new WeakMap<TableColumnSource, TextRanks>();
+
+function getTextRanks(source: TableColumnSource, locale: string | undefined): Float64Array | undefined {
+  const known = textRanks.get(source);
+  return known !== undefined && known.locale === locale && known.ranks.length >= source.length ? known.ranks : undefined;
+}
 
 /**
  * Sorts rows by one or several columns. Rows with equal values keep their
@@ -35,17 +55,55 @@ export function* sortRows(keys: readonly TableSortKey[], rowCount: number, local
   let order: Uint32Array | null = null;
   // The last column first, since every pass keeps the order of equal rows.
   for (const { isDescending, source } of [...keys].reverse()) {
+    const sorted: Uint32Array | null | undefined = rowCount < MANY_ROWS ? undefined : yield* sortOnAllCores(source, order, rowCount, isDescending, locale);
+    if (sorted !== undefined) {
+      order = sorted;
+      continue;
+    }
     const sortKeys: SortKeys = yield* createSortKeys(source, rowCount, locale);
     order = yield* sortByKeys(sortKeys, order, rowCount, isDescending !== (sortKeys.isReversed ?? false));
   }
   return order;
 }
 
+/** Undefined when the page has no other threads, or when they cannot read the column. */
+function* sortOnAllCores(
+  source: TableColumnSource, order: Uint32Array | null, rowCount: number, isDescending: boolean, locale?: string,
+): RowWork<Uint32Array | null | undefined> {
+  const { values } = source;
+  const ranks = yield* rankCodes(source, locale);
+  if (ranks !== null) {
+    // Those without a value come last in both directions.
+    const last = ranks.reduce((count, rank) => count + Number(!Number.isNaN(rank)), 0);
+    const table = ranks.map((rank) => Number.isNaN(rank) ? last : isDescending ? last - 1 - rank : rank);
+    const own = createSharedArray(Uint16Array, rowCount);
+    const isWritten = writeRows({
+      codes: Uint16Array, number: { number: { op: 'column', values: values as Uint8Array | Uint16Array }, op: 'lookup', table }, rows: { op: 'all' },
+    }, rowCount, own);
+    if (isWritten === null) return undefined;
+    const sorted = yield* sortColumn(own, { rows: order });
+    return sorted === null ? order : sorted;
+  }
+  if (source.kind === 'categorical') yield* rankManyTexts(source, locale);
+  const numbers = getOrderedNumbers(source, locale);
+  if (numbers === null) return undefined;
+  const sorted = yield* sortColumn(numbers.values.subarray(0, rowCount), { isDescending: isDescending !== numbers.isReversed, rows: order });
+  return sorted === null ? order : sorted;
+}
+
+/** The place of each code of a column with texts or true and false, or NaN for one without a value. Null for other columns. */
+export function* rankCodes({ axis, kind, values }: TableColumnSource, locale?: string): RowWork<Float64Array | null> {
+  if ((kind !== 'categorical' && kind !== 'boolean') || !(values instanceof Uint8Array || values instanceof Uint16Array)) return null;
+  const codes = Uint16Array.from({ length: values instanceof Uint8Array ? 1 << 8 : 1 << 16 }, (_, code) => code);
+  const { low, missing }: SortKeys = yield* createSortKeys(createColumnSource(codes, codes.length, axis, kind), codes.length, locale);
+  return Float64Array.from(low, (key, code) => missing?.[code] ? NaN : key);
+}
+
 function* sortByKeys({ high, isOwned = false, low, missing }: SortKeys, input: Uint32Array | null, rowCount: number, isDescending: boolean): RowWork<Uint32Array | null> {
   let order = input;
   let count = rowCount;
   if (missing !== null) {
-    order = new Uint32Array(rowCount);
+    order = createSharedArray(Uint32Array, rowCount);
     count = 0;
     for (const isMissing of [0, 1]) {
       let end = count;
@@ -107,7 +165,7 @@ function* sortByWord(
       places[next] = place;
       place += size;
     }
-    const nextRows: Uint32Array = spareRows ?? new Uint32Array(rowCount);
+    const nextRows: Uint32Array = spareRows ?? createSharedArray(Uint32Array, rowCount);
     const nextKeys: Uint32Array | null = index === passes.length - 1 ? null : spareKeys ?? new Uint32Array(count);
     for (let start = 0; start < count; start += ROWS_PER_STEP) {
       scatter(keys, rows, nextKeys, nextRows, places, shift, start, Math.min(count, start + ROWS_PER_STEP));
@@ -175,9 +233,12 @@ function scatter(
 }
 
 /** The array of a column when its numbers have the order of the values. With `isReversed`, larger numbers come first. */
-export function getOrderedNumbers({ axis, kind, values }: TableColumnSource): {
+export function getOrderedNumbers(source: TableColumnSource, locale?: string): {
   readonly isReversed: boolean; readonly values: BigInt64Array | BigUint64Array | NumberArray;
 } | null {
+  const ranks = getTextRanks(source, locale);
+  if (ranks !== undefined) return { isReversed: false, values: ranks };
+  const { axis, kind, values } = source;
   const isInteger = values instanceof BigInt64Array || values instanceof BigUint64Array;
   if ((kind !== 'numeric' && kind !== 'datetime-ns') || !(isInteger || isNumberArray(values))) return null;
   if (axis?.kind === 'numeric') {
@@ -193,9 +254,10 @@ export function getOrderedNumbers({ axis, kind, values }: TableColumnSource): {
 
 export function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: string): RowWork<SortKeys> {
   const { kind } = source;
-  if (kind === 'categorical') return yield* createTextKeys(source, rowCount, locale);
-  const numbers = getOrderedNumbers(source);
+  if (kind === 'categorical') yield* rankManyTexts(source, locale);
+  const numbers = getOrderedNumbers(source, locale);
   if (numbers !== null) return { ...yield* createArrayKeys(numbers.values, rowCount), isReversed: numbers.isReversed };
+  if (kind === 'categorical') return yield* createTextKeys(source, rowCount, locale);
   if (kind === 'numeric' || kind === 'datetime-ns') {
     const keys = yield* createBigIntKeys(source, rowCount);
     if (keys !== null) return keys;
@@ -354,16 +416,37 @@ function readNumbers(read: (row: number) => number, low: Uint32Array, high: Uint
   return missingCount;
 }
 
+/** Remembers the places of all texts, unless there are only few different ones. */
+function* rankManyTexts(source: TableColumnSource, locale?: string): RowWork<void> {
+  const { axis, length, values } = source;
+  // Categories have a number for each text.
+  if (ArrayBuffer.isView(values) || getTextRanks(source, locale) !== undefined) return;
+  const texts = new Set(sampleRows(length, MANY_TEXTS).map((row) => values[row]));
+  if (texts.size < MANY_TEXTS / 4) return;
+  const labels = createLabels(axis);
+  textRanks.set(source, { locale, ranks: yield* rankTexts((row) => readText(values[row], labels), length, locale) });
+}
+
+function createLabels(axis: TableColumnSource['axis']): ReadonlyMap<unknown, string> | null {
+  return axis?.kind === 'categorical' ? new Map(axis.categories.map(({ encoded, label }) => [encoded, label])) : null;
+}
+
+function readText(value: ClientDataValue, labels: ReadonlyMap<unknown, string> | null): string | null {
+  if (typeof value === 'string') return value;
+  const text = labels !== null && typeof value === 'number' ? labels.get(value) : value;
+  return text == null || Number.isNaN(text) ? null : String(text);
+}
+
 /** The place of each text among the different texts of a column. */
 function* createTextKeys({ axis, values }: TableColumnSource, rowCount: number, locale?: string): RowWork<SortKeys> {
-  const labels = axis?.kind === 'categorical' ? new Map<unknown, string>(axis.categories.map(({ encoded, label }) => [encoded, label])) : null;
+  const labels = createLabels(axis);
   const texts: string[] = [];
   const low = new Uint32Array(rowCount);
   const missing = new Uint8Array(rowCount);
   /** The number of a text, or -1 without one. */
   const addText = (value: ClientDataValue): number => {
-    const text = labels !== null && typeof value === 'number' ? labels.get(value) : value;
-    return text == null || Number.isNaN(text) ? -1 : texts.push(String(text)) - 1;
+    const text = readText(value, labels);
+    return text === null ? -1 : texts.push(text) - 1;
   };
   const find = createTextLookup(values, addText);
   let missingCount = 0;
@@ -371,15 +454,7 @@ function* createTextKeys({ axis, values }: TableColumnSource, rowCount: number, 
     missingCount += readTexts(values, find, low, missing, start, Math.min(rowCount, start + (ROWS_PER_STEP >> 2)));
     yield;
   }
-  const { compare } = new Intl.Collator(locale, { numeric: true });
-  const sorted: Uint32Array = yield* sortTexts(texts, compare);
-  const ranks = new Uint32Array(texts.length);
-  let rank = 0;
-  for (let index = 0; index < sorted.length; index += 1) {
-    if (index > 0 && compare(texts[sorted[index - 1]!]!, texts[sorted[index]!]!) !== 0) rank += 1;
-    ranks[sorted[index]!] = rank;
-    if (index % RUN_LENGTH === 0) yield;
-  }
+  const ranks = yield* rankTexts((index) => texts[index]!, texts.length, locale);
   for (let start = 0; start < rowCount; start += ROWS_PER_STEP) {
     replaceByRank(low, ranks, start, Math.min(rowCount, start + ROWS_PER_STEP));
     yield;
@@ -418,32 +493,6 @@ function readTexts(
   return missingCount;
 }
 
-function replaceByRank(low: Uint32Array, ranks: Uint32Array, from: number, to: number): void {
+function replaceByRank(low: Uint32Array, ranks: Float64Array, from: number, to: number): void {
   for (let row = from; row < to; row += 1) low[row] = ranks[low[row]!]!;
-}
-
-/** Merges short runs, so that a column with millions of different texts does not block the page. */
-function* sortTexts(texts: readonly string[], compare: (left: string, right: string) => number): RowWork<Uint32Array> {
-  const count = texts.length;
-  let from = Uint32Array.from({ length: count }, (_, index) => index);
-  for (let start = 0; start < count; start += RUN_LENGTH) {
-    from.subarray(start, start + RUN_LENGTH).sort((left, right) => compare(texts[left]!, texts[right]!));
-    yield;
-  }
-  let to = new Uint32Array(count);
-  for (let size = RUN_LENGTH; size < count; size *= 2) {
-    for (let start = 0; start < count; start += size * 2) {
-      const middle = Math.min(count, start + size);
-      const end = Math.min(count, start + size * 2);
-      let left = start;
-      let right = middle;
-      for (let index = start; index < end; index += 1) {
-        const takesLeft = left < middle && (right >= end || compare(texts[from[left]!]!, texts[from[right]!]!) <= 0);
-        to[index] = from[takesLeft ? left++ : right++]!;
-        if (index % RUN_LENGTH === 0) yield;
-      }
-    }
-    [from, to] = [to, from];
-  }
-  return from;
 }

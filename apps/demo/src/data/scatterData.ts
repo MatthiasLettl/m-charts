@@ -1,6 +1,7 @@
 import {
   calculateFastScatterDomain,
   createAxisTitle,
+  createFastScatterClientDataView,
   type FastScatterDatasetSchema,
   type FastScatterDisplayColumns,
   type FastScatterEncodedAxis,
@@ -11,10 +12,11 @@ import {
   type FastScatterWebgpuStreamSource,
 } from '@matthiaslettl/m-charts';
 
-import { getTimeSteps, MAX_POINT_SIZE, SIGNAL_RANGE, SIGNAL_STEP, TIME_ORIGIN_NS, TIME_STEP_MS } from './benchmarkRows.ts';
+import { benchmarkRowMaker, getCoarseTimeMs, getTimeSteps, LOOK_COLORS, MAX_POINT_SIZE, SIGNAL_RANGE, SIGNAL_STEP, TIME_ORIGIN_NS, TIME_STEP_MS } from './benchmarkRows.ts';
 import { type BenchmarkBatch, type BenchmarkStreamOptions, openBenchmarkStream } from './benchmarkStream.ts';
 import { type BenchmarkTables, getRange, loadBenchmarkTables, nameRows } from './benchmarkTables.ts';
 import { createLazyIndexedArray } from './identity.ts';
+import { loadRows } from './loadRows.ts';
 import type { MixedTableRecord } from './mixedTableFixtures.ts';
 
 const SCATTER_SCHEMA: FastScatterDatasetSchema = {
@@ -147,6 +149,45 @@ export async function loadScatterColumns(rows: number, secondary: readonly Mixed
     },
   };
 }
+
+/**
+ * One chart with five bytes per row: the signal over a coarse time, and a look. That is all the memory that computers
+ * have for hundreds of millions of rows.
+ */
+export async function loadLargeScatterColumns(rows: number, signal: AbortSignal, onProgress: (share: number) => void): Promise<{
+  readonly byteLength: number;
+  readonly columns: FastScatterDisplayColumns;
+  readonly look: Uint8Array;
+  readonly spec: FastScatterPlotSpec;
+}> {
+  const { coarseTime, look, signalSteps } = await loadRows(benchmarkRowMaker, { columns: ['coarseTime', 'look', 'signalSteps'], rows }, signal, { onProgress });
+  const { signalValue, timestampNs } = getScatterAxes(rows, []);
+  const encodedScaleMs = getCoarseTimeMs(rows);
+  const { plots, xLabel } = getScatterSpec(false);
+  return {
+    byteLength: coarseTime!.byteLength + look!.byteLength + signalSteps!.byteLength,
+    columns: {
+      ...nameRows(rows, []),
+      axisByColumn: {
+        signalValue: signalValue!,
+        timestampNs: { ...timestampNs, domain: { max: Math.floor(getTimeSteps(rows - 1) * TIME_STEP_MS / encodedScaleMs), min: 0 }, encodedScaleMs } as FastScatterEncodedAxis,
+      },
+      x: coarseTime!,
+      xKey: SCATTER_SCHEMA.x.column,
+      y: { signalValue: signalSteps! },
+    },
+    look: look!,
+    spec: { plots: plots.filter(({ yKey }) => yKey === 'signalValue'), xLabel },
+  };
+}
+
+/** Colors and filters of a table that is too large for a panel with fields of its own. */
+export const createLargeScatterView = (columns: FastScatterPointColumns, look: Uint8Array) => createFastScatterClientDataView({
+  columns,
+  datasetKey: 'scatter-large-demo',
+  fields: { look: { kind: 'numeric', values: look } },
+  state: { styles: [{ channels: { color: { field: 'look', op: 'categorical', values: Object.fromEntries(LOOK_COLORS.entries()) } }, id: 'look' }] },
+});
 
 export async function openScatterStream(options: BenchmarkStreamOptions): Promise<{
   readonly firstBatch: FastScatterWebgpuStreamBatch;

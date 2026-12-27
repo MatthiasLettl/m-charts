@@ -1,6 +1,7 @@
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
 import { findStart, roundUp } from '../../plot-engine/core/numberSteps.js';
+import { getOnlyColumn, paintAll, replaceColumns } from '../../plot-engine/core/paintedColumns.js';
 import type { CellPaint, KernelNumbers, RowPaint, RowPainting } from '../../plot-engine/core/rowKernels.js';
 import { createRowPainter } from '../../plot-engine/core/rowKernels.js';
 
@@ -17,31 +18,46 @@ export interface RowColors {
 }
 
 export interface RowClasses {
+  /** The column with these numbers, if there is one. */
+  readonly codes?: Uint8Array;
   /** Gives each row the number of its class. */
   readonly painting: RowPainting;
   /** The same for the loops without a kernel. */
   read(start: number, target: Uint32Array): void;
 }
 
-/** More classes than this do not fit into two bytes for each row. */
-const MAX_COLORS = 0x1_0000;
+/** Colors that are too many for a class each. */
+export interface ManyColors {
+  /** Null when only the loop without a kernel can do it. */
+  readonly painting: RowPainting | null;
+  /** The color of a row, for this loop. */
+  read(row: number): number;
+}
+
+/** More classes than this do not fit into a byte for each row. */
+const MAX_ENCODED_COLORS = 256;
+/** With more classes, most of them are in no row of a bar. */
+const MAX_PAINTED_CLASSES = 4096;
 
 /** Classes that came from a color of each row. */
 export interface EncodedColors extends RowColors {
-  readonly codes: GrowingColumn<Uint8Array | Uint16Array>;
+  readonly codes: GrowingColumn<Uint8Array>;
 }
+
+/** Whether the colors have no classes. */
+export const isMany = (colors: ManyColors | RowColors | null): colors is ManyColors => colors !== null && 'painting' in colors;
 
 /** Classes for a color of each row, or null for too many colors. Only looks at the rows after those that are `known`. */
 export function encodeColors(
   rowCount: number, readColors: (start: number, target: Uint32Array) => void, known?: EncodedColors,
 ): EncodedColors | null {
-  let codes = known?.codes ?? new GrowingColumn<Uint8Array | Uint16Array>(new Uint8Array(0), rowCount, { isExpected: true });
+  const codes = known?.codes ?? new GrowingColumn(new Uint8Array(0), rowCount, { isExpected: true });
   const firstRow = codes.view().length;
   const block = new Uint32Array(Math.min(rowCount - firstRow, 4096));
-  const found = new Uint16Array(block.length);
+  const found = new Uint8Array(block.length);
   // Open addressing, as a `Map` would take several times as long.
-  let slots = new Uint32Array(1024);
-  let palette = new Uint32Array(slots.length / 2);
+  const slots = new Uint32Array(MAX_ENCODED_COLORS * 4);
+  const palette = new Uint32Array(MAX_ENCODED_COLORS);
   let count = 0;
   const findSlot = (color: number) => {
     let slot = (Math.imul(color, 0x9e37_79b1) >>> 15) % slots.length;
@@ -52,12 +68,6 @@ export function encodeColors(
     palette[count] = color;
     count += 1;
     slots[findSlot(color)] = count;
-    if (count < palette.length) return;
-    const before = palette;
-    palette = new Uint32Array(count * 2);
-    palette.set(before);
-    slots = new Uint32Array(count * 4);
-    for (let code = 0; code < count; code += 1) slots[findSlot(before[code]!)] = code + 1;
   };
   known?.palette.forEach(addColor);
   let lastColor = -1;
@@ -72,17 +82,12 @@ export function encodeColors(
         lastColor = color;
         lastCode = slots[slot]! - 1;
         if (lastCode < 0) {
-          if (count === MAX_COLORS) return null;
+          if (count === MAX_ENCODED_COLORS) return null;
           lastCode = count;
           addColor(color);
         }
       }
       found[index] = lastCode;
-    }
-    const before = codes.view();
-    if (count > 256 && before instanceof Uint8Array) {
-      codes = new GrowingColumn<Uint8Array | Uint16Array>(new Uint16Array(0), codes.capacity, { isExpected: true });
-      codes.append(before);
     }
     codes.append(found.subarray(0, colors.length));
   }
@@ -91,15 +96,27 @@ export function encodeColors(
   return { classes, codes, palette: palette.slice(0, count) };
 }
 
-function classifyCodes(codes: Uint8Array | Uint16Array, count: number): RowClasses {
+function classifyCodes(codes: Uint8Array, count: number): RowClasses {
   return {
-    painting: { base: 0, paints: [{ op: 'codes', palette: Uint32Array.from({ length: count }, (_, code) => code), rows: { op: 'all' }, values: codes }] },
+    codes, painting: { base: 0, paints: [{ op: 'codes', palette: Uint32Array.from({ length: count }, (_, code) => code), rows: { op: 'all' }, values: codes }] },
     read(start, target) { for (let index = 0; index < target.length; index += 1) target[index] = codes[start + index]!; },
   };
 }
 
+/** With so few classes, all bins of a column of 16 bits follow from one count, see `createNumberBins`. */
+const MAX_FEW_CLASSES = 4;
+
 /** Classes for the colors of a painting, or null when it has too many of them. `base` has classes of its own if it differs by row. */
-export function classifyColors({ base, fade, paints }: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
+export function classifyColors(painting: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
+  const colors = classifyPaints(painting, encodeBase);
+  const column = colors !== null && colors.palette.length > MAX_FEW_CLASSES ? getOnlyColumn(painting) : null;
+  if (!(column instanceof Uint8Array)) return colors;
+  // With its numbers as classes, the counts stay the same for all colors that follow from them.
+  const numbers = Uint8Array.from({ length: 256 }, (_, number) => number);
+  return { classes: classifyCodes(column, numbers.length), palette: paintAll(replaceColumns(painting, () => numbers, (mask) => mask), numbers.length) };
+}
+
+function classifyPaints({ base, fade, paints }: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
   if (fade !== undefined) return null;
   const palette: number[] = [];
   const classPaints: (CellPaint | RowPaint)[] = [];
@@ -131,7 +148,7 @@ export function classifyColors({ base, fade, paints }: RowPainting, encodeBase: 
       palette.push(...colors);
     } else return null;
   }
-  if (palette.length > MAX_COLORS) return null;
+  if (palette.length > MAX_PAINTED_CLASSES) return null;
   const painting: RowPainting = { base: 0, paints: classPaints };
   const painter = createRowPainter(painting);
   return painter && {

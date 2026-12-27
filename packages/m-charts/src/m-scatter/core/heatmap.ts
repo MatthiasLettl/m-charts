@@ -184,7 +184,7 @@ export async function findHeatmapRowsAsync(
     return found.rows;
   }
   const search = createHeatmapSearch(aggregation, isMarked)!;
-  return await runInSlices(search.start, search.end, SLICE_MS, isCurrent, search.run) ? search.rows : undefined;
+  return await runInSlices(search.start, search.end, SLICE_MS, isCurrent, search.run, [x, yValues]) ? search.rows : undefined;
 }
 
 /** Source indices of all rows in the marked cells, for a heat map that only has a list of them. */

@@ -137,6 +137,9 @@ export const getScatterTexts = createTexts({
   'unchanged {$value}': 'unverändert {$value}',
   'Idle + Ramp phases': 'Phasen Leerlauf und Anlauf',
   'Accepted only': 'Nur angenommene',
+  'Rows made so far': 'Bisher erzeugte Zeilen',
+  'One chart with compact columns: two bytes for the time, two for the value and one for the color. Times are rounded to {$minutes :number} minutes.':
+    'Ein Diagramm mit kompakten Spalten: zwei Bytes für die Zeit, zwei für den Wert und eins für die Farbe. Zeiten sind auf {$minutes :number} Minuten gerundet.',
   'Numeric axis: {$name}. Applied in the order listed, between source and result filters.':
     'Zahlenachse: {$name}. Gilt in dieser Reihenfolge, nach den Filtern vor dem Umrechnen und vor den Filtern danach.',
   'Hide point (null)': 'Punkt ausblenden (null)',

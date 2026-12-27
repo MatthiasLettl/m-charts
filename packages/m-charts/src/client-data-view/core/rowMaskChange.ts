@@ -70,11 +70,6 @@ function createDifference(mask: RowMask, other: RowMask) {
     : createRowRunner({ args: [{ mask, op: 'mask' }, { arg: { mask: other, op: 'mask' }, op: 'not' }], op: 'and' });
   return {
     count: () => runner?.run(0, rowCount).markedCount ?? countRowMask(combineRowMasks(mask, other, 'subtract')),
-    mask() {
-      if (runner === null) return combineRowMasks(mask, other, 'subtract');
-      const rows = new Uint32Array(mask.length);
-      runner.run(0, rowCount, rows);
-      return rows;
-    },
+    mask: () => combineRowMasks(mask, other, 'subtract'),
   };
 }

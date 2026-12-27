@@ -2,12 +2,13 @@ import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import {
   collectCells, createCounts, fillMask, type BinCounts, type CountedRows, type NumberColumn,
 } from '../../m-histogram/core/binCounts.js';
-import { createBinCells, type BinCells, type BinGrid } from '../../m-histogram/core/binGrid.js';
+import { createBinCells, isCompact, type BinCells, type BinGrid } from '../../m-histogram/core/binGrid.js';
 import { MIN_ROWS_TO_WAIT, type CountElsewhere } from '../../m-histogram/core/binRows.js';
 import type { RowClasses } from '../../m-histogram/core/colorClasses.js';
 import type { LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
+import { mayHaveThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { runInSlices, type RowWork } from '../../plot-engine/core/rowWork.js';
 import {
   createCountShader, getNumberFormat, PARAMS_BYTES, planFound, ROWS_PER_GROUP, type CountVariant, type NumberFormat,
@@ -31,23 +32,25 @@ interface GpuPart {
   release(): void;
 }
 
+/** A number for each row, from a column or a painting. */
+interface GpuRows {
+  readonly BYTES_PER_ELEMENT: number;
+  /** Other charts can use the same rows. */
+  readonly column?: NumberColumn;
+  readonly length: number;
+  subarray(from: number, to: number): NumberColumn;
+}
+
 interface GpuColumn {
   /** When the column got its last new rows. */
   grownAt: number;
-  parts: GpuPart[];
+  readonly parts: GpuPart[];
   /** Rows that are on the graphics card. */
   rowCount: number;
   /** Null for a column that no chart shows any more. */
-  values: NumberColumn | null;
+  rows: GpuRows | null;
+  readonly rowsPerPart: number;
   upload: Promise<void> | null;
-}
-
-/** The class of each row. */
-interface GpuClasses {
-  readonly bits: 8 | 16;
-  readonly buffer: GPUBuffer;
-  readonly rowCount: number;
-  readonly source: RowClasses;
 }
 
 /**
@@ -56,7 +59,7 @@ interface GpuClasses {
  * milliseconds. Whatever fails here is counted on the processor.
  */
 export class GpuCounter implements CountElsewhere {
-  private classes: GpuClasses | null = null;
+  private classes: { readonly column: GpuColumn; readonly source: RowClasses } | null = null;
   private readonly columns = new Map<NumberColumn, GpuColumn>();
   private isDisposed = false;
   private readonly masks: { buffer: GPUBuffer; rows: RowMask }[] = [];
@@ -73,26 +76,33 @@ export class GpuCounter implements CountElsewhere {
       const longer = columns.find((other) => continues(other, values));
       if (longer === undefined) release(column);
       else {
-        this.columns.set(longer, Object.assign(column, { grownAt: performance.now(), values: longer }));
+        this.columns.set(longer, Object.assign(column, { grownAt: performance.now(), rows: toGpuRows(longer) }));
         clearTimeout(this.settleTimer);
         this.settleTimer = setTimeout(() => { for (const grown of this.columns.values()) void this.upload(grown); }, SETTLED_MS);
       }
     }
     for (const values of columns) {
       if (values.length < MIN_ROWS_TO_WAIT || this.columns.has(values)) continue;
-      const column: GpuColumn = { grownAt: -Infinity, parts: [], rowCount: 0, upload: null, values };
+      // Each number of such a column is counted once. Other threads do that as fast, and without a copy.
+      if (isCompact(values) && mayHaveThreads(values)) continue;
+      const column = createGpuColumn(toGpuRows(values), this.getRowsPerPart(values));
       this.columns.set(values, column);
       void this.upload(column);
     }
   }
 
+  forget(): void {
+    for (const column of this.columns.values()) release(column);
+    this.columns.clear();
+    for (const mask of this.masks) if (mask !== undefined) mask.rows = new Uint32Array(0);
+  }
+
   dispose(): void {
     this.isDisposed = true;
     clearTimeout(this.settleTimer);
-    for (const column of this.columns.values()) release(column);
-    this.columns.clear();
+    this.forget();
     for (const { buffer } of this.masks.splice(0)) buffer.destroy();
-    this.classes?.buffer.destroy();
+    if (this.classes !== null) release(this.classes.column);
     this.classes = null;
   }
 
@@ -106,27 +116,27 @@ export class GpuCounter implements CountElsewhere {
       column.grownAt = -Infinity;
       const upload = this.upload(column);
       if (isClose) await upload;
-      if (column.values === null || column.rowCount < values.length) return null;
+      if (column.rows === null || column.rowCount < values.length) return null;
     }
-    const rowsPerPart = this.getRowsPerPart(values);
+    const { rowsPerPart } = column;
     const classes = colors?.classes ?? null;
     const classCount = classes === null ? 0 : colors!.palette.length;
     const cells = createBinCells(grid, values);
     if (cells === null) return createCounts(grid, classCount, marks !== null);
     const found = planFound(cells.starts.length, classCount || 1);
     if (found.marked > MAX_PLACES) return null;
-    const codes = classes === null ? null : await this.uploadClasses(classes, values.length, classCount);
+    const codes = classes === null ? null : await this.uploadClasses(classes, values.length, classCount, rowsPerPart);
 
     const { device } = this.context;
     const format = getNumberFormat(values);
     const used = found.marked + (marks === null ? 0 : cells.starts.length);
     const variant: CountVariant = {
-      ...format, classBits: codes?.bits ?? 0, hasMarks: marks !== null, hasMask: mask !== null,
+      ...format, classBits: codes === null ? 0 : codes.rows!.BYTES_PER_ELEMENT * 8 as 8 | 16, hasMarks: marks !== null, hasMask: mask !== null,
       localSize: LOCAL_SIZES.find((size) => used <= size) ?? 0, step: 'count',
     };
     const steps = codes === null ? ['count'] as const : format.bits === 64 ? ['count', 'low', 'row'] as const : ['count', 'row'] as const;
     const pipelines = await Promise.all(steps.map((step) => this.getPipeline({ ...variant, step })));
-    if (this.isDisposed) return null;
+    if (this.isDisposed || column.rows === null) return null;
 
     const [shown, marked] = [mask, marks].map((bits, slot) => bits && this.uploadMask(slot, bits, values.length));
     const temporary: GPUBuffer[] = [];
@@ -146,11 +156,12 @@ export class GpuCounter implements CountElsewhere {
       const parts = column.parts.slice(0, Math.ceil(values.length / rowsPerPart)).map(({ buffer }, index) => {
         const firstRow = index * rowsPerPart;
         const rowCount = Math.min(rowsPerPart, values.length - firstRow);
-        const bind = (rows: GPUBuffer | null | undefined, bits: number) =>
-          rows ? { buffer: rows, offset: firstRow * bits / 8, size: Math.ceil(rowCount * bits / 32) * 4 } : null;
+        const bind = (rows: GPUBuffer | null | undefined) =>
+          rows ? { buffer: rows, offset: firstRow / 8, size: Math.ceil(rowCount / 32) * 4 } : null;
         const bindings: (GPUBindingResource | null)[] = [
           { buffer: create(PARAMS_BYTES, GPUBufferUsage.UNIFORM, createParams(cells, grid, format, { classCount: classCount || 1, firstRow, rowCount })) },
-          { buffer }, { buffer: starts }, { buffer: result }, bind(shown, 1), bind(marked, 1), bind(codes?.buffer, codes?.bits ?? 0),
+          { buffer }, { buffer: starts }, { buffer: result }, bind(shown), bind(marked),
+          codes && { buffer: codes.parts[index]!.buffer },
         ];
         return { entries: bindings.flatMap((resource, binding) => resource ? [{ binding, resource }] : []), groupCount: Math.ceil(rowCount / ROWS_PER_GROUP) };
       });
@@ -196,53 +207,54 @@ export class GpuCounter implements CountElsewhere {
 
   /** Uploads the rows that are missing, also those that arrive in the meantime. */
   private upload(column: GpuColumn): Promise<void> {
-    if (column.values === null || column.rowCount === column.values.length) return Promise.resolve();
+    if (column.rows === null || column.rowCount === column.rows.length) return Promise.resolve();
     return column.upload ??= this.uploadRows(column).catch(() => {
       // The processor counts these rows.
       release(column);
     }).finally(() => {
       column.upload = null;
-      if (column.values === null) release(column);
+      if (column.rows === null) release(column);
     });
   }
 
   private async uploadRows(column: GpuColumn): Promise<void> {
+    const { parts, rowsPerPart } = column;
     const isNew = column.rowCount === 0;
     for (;;) {
-      const { grownAt, parts, rowCount, values } = column;
-      if (values === null || rowCount === values.length || performance.now() - grownAt < SETTLED_MS) break;
-      const rowsPerPart = this.getRowsPerPart(values);
+      const { grownAt, rowCount, rows } = column;
+      if (rows === null || rowCount === rows.length || performance.now() - grownAt < SETTLED_MS) break;
       const index = Math.floor(rowCount / rowsPerPart);
       const firstRow = index * rowsPerPart;
-      const rows = values.subarray(firstRow, firstRow + rowsPerPart);
+      const count = Math.min(rowsPerPart, rows.length - firstRow);
       const known = parts[index];
-      if (known === undefined) parts.push(await this.uploadPart(values, firstRow, rows));
+      if (known === undefined) parts.push(await this.uploadPart(rows, firstRow, count));
       else {
-        const part = known.buffer.size >= rows.byteLength ? known : await this.createLongerPart(known, rows.byteLength, rowsPerPart * values.BYTES_PER_ELEMENT);
+        const byteLength = count * rows.BYTES_PER_ELEMENT;
+        const part = known.buffer.size >= byteLength ? known : await this.createLongerPart(known, byteLength, rowsPerPart * rows.BYTES_PER_ELEMENT);
         parts[index] = part;
         const start = rowCount - firstRow;
-        await runInSlices(this.write(part.buffer, rows, start - start % 32), () => true, true);
+        await runInSlices(this.write(part.buffer, rows, firstRow, count, start - start % 32), () => true, true);
       }
-      column.rowCount = firstRow + rows.length;
+      column.rowCount = firstRow + count;
     }
     // The first gesture does not have to wait for it.
-    if (isNew && column.values !== null) {
+    if (isNew && column.rows?.column !== undefined) {
       await this.getPipeline({
-        ...getNumberFormat(column.values), classBits: 0, hasMarks: false, hasMask: false, localSize: LOCAL_SIZES[0]!, step: 'count',
+        ...getNumberFormat(column.rows.column), classBits: 0, hasMarks: false, hasMask: false, localSize: LOCAL_SIZES[0]!, step: 'count',
       });
     }
   }
 
-  private async uploadPart(column: NumberColumn, firstRow: number, values: NumberColumn): Promise<GpuPart> {
+  private async uploadPart(rows: GpuRows, firstRow: number, count: number): Promise<GpuPart> {
     const create = async () => {
-      const buffer = await this.createBuffer(values.byteLength);
+      const buffer = await this.createBuffer(count * rows.BYTES_PER_ELEMENT);
       // Other charts may wait for a shared column, so it is written to its end.
-      await runInSlices(this.write(buffer, values), () => true, true);
+      await runInSlices(this.write(buffer, rows, firstRow, count), () => true, true);
       return { buffer };
     };
     const { shareColumn } = this.context;
-    if (shareColumn !== undefined) {
-      const { column: { buffer }, release } = await shareColumn(column, `count ${firstRow}`, create);
+    if (shareColumn !== undefined && rows.column !== undefined) {
+      const { column: { buffer }, release } = await shareColumn(rows.column, `count ${firstRow} ${count}`, create);
       return { buffer, release };
     }
     const { buffer } = await create();
@@ -250,55 +262,37 @@ export class GpuCounter implements CountElsewhere {
   }
 
   private async createLongerPart({ buffer, release }: GpuPart, byteLength: number, maxByteLength: number): Promise<GpuPart> {
-    const longer = await this.createLongerBuffer(buffer, Math.min(maxByteLength, byteLength * 2));
+    const { device } = this.context;
+    const longer = await this.createBuffer(Math.min(maxByteLength, byteLength * 2));
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(buffer, 0, longer, 0, buffer.size);
+    device.queue.submit([encoder.finish()]);
     release();
     return { buffer: longer, release: () => { longer.destroy(); } };
   }
 
-  private async createLongerBuffer(buffer: GPUBuffer, byteLength: number): Promise<GPUBuffer> {
-    const { device } = this.context;
-    const longer = await this.createBuffer(byteLength);
-    const encoder = device.createCommandEncoder();
-    encoder.copyBufferToBuffer(buffer, 0, longer, 0, buffer.size);
-    device.queue.submit([encoder.finish()]);
-    return longer;
-  }
-
   /** Classes stay for the next counts, as finding them takes much longer than counting. */
-  private async uploadClasses(source: RowClasses, rowCount: number, classCount: number): Promise<GpuClasses> {
+  private async uploadClasses(source: RowClasses, rowCount: number, classCount: number, rowsPerPart: number): Promise<GpuColumn> {
+    const rows = source.codes?.length === rowCount ? toGpuRows(source.codes) : paintGpuRows(source, rowCount, classCount);
     const known = this.classes;
-    if (known?.source === source) return known;
-    this.classes = null;
-    const bits = classCount > 256 ? 16 : 8;
-    const byteLength = rowCount * bits / 8;
-    const isLonger = known !== null && known.bits === bits && continues(source, known.source);
-    const buffer = !isLonger ? await this.createBuffer(byteLength)
-      : known.buffer.size >= byteLength ? known.buffer : await this.createLongerBuffer(known.buffer, byteLength * 2);
-    if (known !== null && known.buffer !== buffer) known.buffer.destroy();
-    const firstRow = isLonger ? known.rowCount - known.rowCount % 32 : 0;
-    await runInSlices(this.writeClasses(buffer, source, firstRow, rowCount, bits), () => !this.isDisposed);
-    return this.classes = { bits, buffer, rowCount, source };
+    const isLonger = known !== null && continues(source, known.source) && known.column.rows?.BYTES_PER_ELEMENT === rows.BYTES_PER_ELEMENT;
+    if (known !== null && !isLonger) release(known.column);
+    const column = isLonger ? known.column : createGpuColumn(rows, rowsPerPart);
+    column.rows = rows;
+    this.classes = { column, source };
+    await this.upload(column);
+    if (column.rowCount !== rowCount) throw new Error('The graphics card does not have these classes.');
+    return column;
   }
 
-  private *writeClasses(buffer: GPUBuffer, source: RowClasses, firstRow: number, rowCount: number, bits: 8 | 16): RowWork<void> {
-    const block = new Uint32Array(ROWS_PER_UPLOAD);
-    const codes = new (bits === 8 ? Uint8Array : Uint16Array)(ROWS_PER_UPLOAD);
-    for (let start = firstRow; start < rowCount; start += ROWS_PER_UPLOAD) {
-      const count = Math.min(ROWS_PER_UPLOAD, rowCount - start);
-      source.read(start, block.subarray(0, count));
-      codes.set(block);
-      this.context.device.queue.writeBuffer(buffer, start * bits / 8, codes, 0, Math.ceil(count * bits / 32) * 32 / bits);
-      yield;
-    }
-  }
-
-  private *write(buffer: GPUBuffer, values: NumberColumn, firstRow = 0): RowWork<void> {
-    for (let start = firstRow; start < values.length; start += ROWS_PER_UPLOAD) {
-      const rows = values.subarray(start, start + ROWS_PER_UPLOAD);
-      const isWhole = rows.byteLength % 4 === 0;
-      const bytes = isWhole ? rows : new Uint8Array(Math.ceil(rows.byteLength / 4) * 4);
-      if (!isWhole) (bytes as Uint8Array).set(new Uint8Array(rows.buffer, rows.byteOffset, rows.byteLength));
-      this.context.device.queue.writeBuffer(buffer, start * values.BYTES_PER_ELEMENT, bytes);
+  /** Writes `count` rows from `firstRow` on, which go to the start of the buffer. Those before `start` are there already. */
+  private *write(buffer: GPUBuffer, rows: GpuRows, firstRow: number, count: number, start = 0): RowWork<void> {
+    for (let from = start; from < count; from += ROWS_PER_UPLOAD) {
+      const values = rows.subarray(firstRow + from, firstRow + Math.min(count, from + ROWS_PER_UPLOAD));
+      const isWhole = values.byteLength % 4 === 0;
+      const bytes = isWhole ? values : new Uint8Array(Math.ceil(values.byteLength / 4) * 4);
+      if (!isWhole) (bytes as Uint8Array).set(new Uint8Array(values.buffer, values.byteOffset, values.byteLength));
+      this.context.device.queue.writeBuffer(buffer, from * rows.BYTES_PER_ELEMENT, bytes);
       yield;
     }
   }
@@ -329,8 +323,29 @@ export class GpuCounter implements CountElsewhere {
   }
 }
 
+const createGpuColumn = (rows: GpuRows, rowsPerPart: number): GpuColumn =>
+  ({ grownAt: -Infinity, parts: [], rowCount: 0, rows, rowsPerPart, upload: null });
+
+const toGpuRows = (column: NumberColumn): GpuRows => ({
+  BYTES_PER_ELEMENT: column.BYTES_PER_ELEMENT, column, length: column.length, subarray: (from, to) => column.subarray(from, to),
+});
+
+/** Works out the classes when they are on their way to the graphics card. */
+function paintGpuRows(source: RowClasses, length: number, classCount: number): GpuRows {
+  const block = new Uint32Array(ROWS_PER_UPLOAD);
+  const codes = new (classCount > 256 ? Uint16Array : Uint8Array)(ROWS_PER_UPLOAD);
+  return {
+    BYTES_PER_ELEMENT: codes.BYTES_PER_ELEMENT, length,
+    subarray(from, to) {
+      source.read(from, block.subarray(0, to - from));
+      codes.set(block);
+      return codes.subarray(0, to - from);
+    },
+  };
+}
+
 function release(column: GpuColumn): void {
-  column.values = null;
+  column.rows = null;
   // An upload releases its parts at its end.
   if (column.upload === null) for (const part of column.parts.splice(0)) part.release();
 }

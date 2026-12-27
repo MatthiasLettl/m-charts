@@ -1,8 +1,8 @@
 import { getFirstHeatmapSourceIndices } from './heatmap.js';
-import { canSearchDirectly, getHoverGrid, getHoverRows, prepareHoverRows, visitRowsInBox, type HoverBox } from './hoverGrid.js';
+import { canSearchDirectly, findHoverRows, getHoverGrid, getHoverRows, prepareHoverRows, visitRowsInBox, type HoverBox } from './hoverGrid.js';
 import { createXyPointRef as createFastScatterPointRef } from '../../xy-plot/core/pointRef.js';
 import {
-  getPointIndexAtXOrder, isScatterXSorted, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder,
+  getPointIndexAtXOrder, getXScanRange, isScatterXSorted, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder,
 } from './xOrder.js';
 import { resolveScatterId } from './sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
@@ -376,12 +376,15 @@ function isOrderedForHover({ x, xOrder }: Pick<FastScatterPointColumns, 'x' | 'x
 
 /** Null when a hover over this column is fast. */
 export function prepareScatterHover(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder' | 'y'>, yKey: string, box: HoverBox, hoverIndex?: FastScatterHoverIndexSet | null,
+  columns: Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'>, yKey: string, box: HoverBox,
+  hoverIndex?: FastScatterHoverIndexSet | null,
 ): Promise<void> | null {
   const yValues = columns.y[yKey];
   const isIndexed = hoverIndex?.pointCount === columns.x.length && hoverIndex.gridsByYKey[yKey] !== undefined;
-  return yValues === undefined || isIndexed || isOrderedForHover(columns) || canSearchDirectly(columns.x, yValues, columns.x.length)
-    ? null : prepareHoverRows(columns, yValues, yKey, box);
+  if (yValues === undefined || isIndexed || columns.x.length <= MAX_SCANNED_ROWS || columns.xOrder !== undefined) return null;
+  const { endIndex, startIndex } = isScatterXSorted(columns.x) ? getXScanRange(columns, box.x) : { endIndex: columns.x.length, startIndex: 0 };
+  return endIndex - startIndex <= MAX_SCANNED_ROWS || canSearchDirectly(columns.x, yValues, endIndex - startIndex)
+    ? null : prepareHoverRows(columns, yValues, yKey, box, startIndex, endIndex);
 }
 
 /** The values that are not farther from the pointer than this. */
@@ -544,7 +547,9 @@ export function lookupFastScatterNearestPoint(
   const [firstRow, endRow] = input.columns.xOrder === undefined ? [scanStartIndex, scanEndIndex] : [0, rowCount];
   const isDirect = isLarge && canSearchDirectly(input.columns.x, yColumn, endRow - firstRow);
   const builtGrid = isLarge && !isDirect ? getHoverGrid(input.columns, yColumn, plot.yKey) : null;
-  const near = isLarge && !isDirect && builtGrid === null ? getHoverRows(input.columns, yColumn, box) : null;
+  const isEligible = input.isPointEligible && ((row: number) => input.isPointEligible!(row, plot.id));
+  const near = !isLarge || builtGrid !== null ? null : (isDirect ? null : getHoverRows(input.columns, yColumn, box)) ??
+    (isDirect || !isOrdered ? findHoverRows(input.columns, yColumn, box, firstRow, endRow, isEligible) : null);
   const hoverGrid = ownGrid ?? builtGrid?.grid;
   if (compactHover !== undefined) {
     visitFastScatterCompactHoverCandidates(
@@ -571,10 +576,8 @@ export function lookupFastScatterNearestPoint(
   } else if (near !== null) {
     near.rows.forEach(considerPoint);
     visitRowsInBox(input.columns.x, yColumn, box, near.end, rowCount, considerPoint);
-  } else if (isDirect || (hoverGrid === undefined && !isOrdered)) {
-    visitRowsInBox(input.columns.x, yColumn, box, firstRow, endRow, considerPoint);
   } else if (hoverGrid === undefined) {
-    if (input.columns.xOrder === undefined && input.isPointEligible === undefined) {
+    if (input.columns.xOrder === undefined && (isLarge || input.isPointEligible === undefined)) {
       visitNearestSortedXFallbackCandidates(
         input.columns,
         scanStartIndex,

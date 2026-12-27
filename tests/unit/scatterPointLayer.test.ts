@@ -38,11 +38,11 @@ assert.deepEqual([[...mapped.bitset], mapped.count, mapped.pending], [[5], 2, fa
 
 const words = new Uint32Array(2);
 const readBytes = (values: Uint32Array) => [...new Uint8Array(values.buffer, values.byteOffset, values.byteLength)];
-createColorPacker({ color: Uint32Array.of(0, 0x11223344, 0x556677ff), colorFormat: 'rgba32' })(words, 1, 2);
+createColorPacker({ color: Uint32Array.of(0, 0x11223344, 0x556677ff), colorFormat: 'rgba32', x: new Float32Array(3) })(words, 1, 2);
 assert.deepEqual(readBytes(words), [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0xff]);
-createColorPacker({ color: Uint8Array.of(1, 2, 3, 200, 4, 5, 6, 100), opacity: Float32Array.of(0.5, 7) })(words, 0, 2);
+createColorPacker({ color: Uint8Array.of(1, 2, 3, 200, 4, 5, 6, 100), opacity: Float32Array.of(0.5, 7), x: new Float32Array(2) })(words, 0, 2);
 assert.deepEqual(readBytes(words), [1, 2, 3, 100, 4, 5, 6, 100]);
-createColorPacker({ opacity: Float32Array.of(0.2, Number.NaN) })(words, 0, 2);
+createColorPacker({ opacity: Float32Array.of(0.2, Number.NaN), x: new Float32Array(2) })(words, 0, 2);
 assert.deepEqual(readBytes(words), [255, 255, 255, 51, 255, 255, 255, 0], 'white takes the color of the theme');
 
 assert.equal(getCommonForm({ size: Float32Array.of(4, 4, 5) }), null);
