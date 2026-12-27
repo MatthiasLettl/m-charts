@@ -114,10 +114,11 @@ try {
   // Nothing changes while the GPU keeps up.
   const backend = new FakeBackend();
   let isNeeded = false;
-  const images = new MovingImages(backend, () => { isNeeded = true; });
+  const shares: number[] = [];
+  const images = new MovingImages(backend, () => { isNeeded = true; }, (share) => { shares.push(share); });
   const scene = createScene();
   backend.delayMs = 5;
-  images.measure(true);
+  images.measure(scene, true);
   await pause(30);
   assert.ok(!isNeeded && images.getFrame(scene) === null && backend.images.length === 0);
 
@@ -125,7 +126,7 @@ try {
   backend.delayMs = 40;
   for (let frame = 0; frame < 3; frame += 1) {
     assert.equal(isNeeded, false);
-    images.measure(true);
+    images.measure(scene, true);
     await pause(60);
   }
   assert.ok(isNeeded);
@@ -157,7 +158,17 @@ try {
   assert.equal(backend.images.length, 2);
 
   // Heights and globes have no flat ground.
-  assert.equal(images.getFrame(createScene('height')), null);
+  const high = createScene('height');
+  assert.equal(images.getFrame(high), null);
+  // They show fewer rows when the GPU needs longer for a frame.
+  assert.equal(shares.length, 0);
+  backend.delayMs = 80;
+  images.measure(high, true);
+  await pause(120);
+  assert.ok(shares.length === 1 && shares[0]! > 0.1 && shares[0]! <= 0.25, String(shares));
+  images.measure(high, false);
+  await pause(120);
+  assert.equal(shares.length, 1, 'a view at rest shows all of them');
 
   // A fast image ends it, such as after zooming in.
   backend.delayMs = 0;
