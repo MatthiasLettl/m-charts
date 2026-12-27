@@ -9,8 +9,8 @@ import {
 } from './lineRows.js';
 import type { LineColumns } from './types.js';
 
-/** With more changes, all cores read all bits faster. */
-const MAX_CHANGED_SHARE = 1 / 32;
+/** With more changes, reading the bits of all rows is faster. */
+const MAX_CHANGED_SHARE = 1 / 256;
 
 /** The rows of all lines in the order that they are drawn in, with the columns that the lines show. */
 export class LineTable {
