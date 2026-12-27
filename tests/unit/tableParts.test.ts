@@ -159,6 +159,35 @@ assert.ok(checked > 50);
   }
 }
 
+// A quoted text of any length ends with its quote, also when it has line ends and reaches over many parts.
+for (const length of [999_999, 1_000_001, 9_000_000]) {
+  const part = 'one line, "" and\nanother\r\n';
+  const long = part.repeat(length / part.length).padEnd(length, 'ü');
+  const text = `id,text\n1,"${long}"\n2,"Rome, ""Italy"""\n3,Oslo\n`;
+  const checkText = (table: TableFileData | string) => {
+    assert.ok(typeof table !== 'string');
+    assert.deepEqual([table.rowCount, table.longRows, table.shortRows, [...table.columns[0]!.values]], [3, 0, 0, [1, 2, 3]]);
+    const { categories, values } = table.columns[1]!;
+    assert.deepEqual([...values].map((code) => categories![code]!.length), [long.replaceAll('""', '"').length, 13, 4]);
+  };
+  const bytes = Buffer.from(text);
+  checkText(await read(new Blob([bytes]), LIMITS));
+  checkText(await read(cut(bytes, createRandom(length), 200_000), LIMITS, { workers: openReaders(createRandom(5)) }));
+  const rows: string[][] = [];
+  const reader = new CsvRows(',', (cells) => rows.push(cells));
+  reader.push(text.slice(0, 700_000));
+  reader.push(text.slice(700_000));
+  reader.end();
+  assert.deepEqual(rows.slice(1), [['1', long.replaceAll('""', '"')], ['2', 'Rome, "Italy"'], ['3', 'Oslo']]);
+}
+// A quote that nobody closes stays in its cell, whether there are other quotes far behind it or none.
+for (const [count, last] of [[1_500, '1,"Rome, Italy"'], [17_500, '1,Rome']] as const) {
+  const rows = Array.from({ length: count }, (_, row) => `${row},${'x'.repeat(1000)}`).join('\n');
+  const table = await read(new Blob([`id,text\n7,"stray\n${rows}\n${last}\n`]), LIMITS);
+  assert.ok(typeof table !== 'string');
+  assert.deepEqual([table.rowCount, table.longRows, table.columns[1]!.categories], [count + 2, 0, ['"stray', last.includes('"') ? 'Rome, Italy' : 'Rome', 'x'.repeat(1000)]]);
+}
+
 // The first rows arrive before the end of the response.
 {
   const rows = Array.from({ length: 60_000 }, (_, row) => `${row},${row % 7}\n`).join('');
@@ -249,6 +278,21 @@ await assert.rejects(readTableFile(new ReadableStream({
     server.closeAllConnections();
     server.close();
   }
+}
+
+// A damaged Parquet file with fewer values than rows must not show others in their place.
+{
+  const id = { name: 'id', type: 'int32', values: [1, 2, 3, 4] } as const;
+  for (const [values, options] of [[[3, 4], {}], [[3, 4, 5], { groupRows: 2, pageRows: 1 }]] as const) {
+    await assert.rejects(read(new Blob([writeParquet([id, { name: 'price', type: 'double', values }], options)]), LIMITS), /The column price is damaged/u);
+  }
+  await assert.rejects(read(new Blob([writeParquet([id, { name: 'zone', type: 'text', values: ['a', 'b'] }])]), LIMITS), /The column zone is damaged/u);
+  // A row with a name that the dictionary does not have. Its codes are the last byte before the footer.
+  const bytes = writeParquet([id, { name: 'zone', type: 'text', usesDictionary: true, values: ['aa', 'bb', 'cc', 'aa'] }]);
+  const codes = bytes.length - 8 - new DataView(bytes.buffer).getUint32(bytes.length - 8, true) - 2;
+  assert.equal(bytes[codes], 0b0010_0100);
+  bytes[codes] = 0b0011_0100;
+  await assert.rejects(read(new Blob([bytes]), LIMITS), /The column zone is damaged/u);
 }
 
 console.log('table parts tests passed');

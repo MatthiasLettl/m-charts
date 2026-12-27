@@ -63,8 +63,6 @@ export class TableFileError extends Error {
   }
 }
 
-/** A longer quoted cell is more likely a stray quote. */
-const MAX_QUOTED_LENGTH = 1_000_000;
 const MAX_COLUMNS = 100;
 
 export interface ReadOptions {
@@ -229,7 +227,7 @@ export function findLayout(text: string, isWhole: boolean): CsvLayout {
   return { ...layout, header: null, skippedLines: first, start: above + first, width };
 }
 
-/** Splits CSV text that arrives in pieces into rows, with quoted cells as in RFC 4180. */
+/** Splits CSV text that arrives in pieces into rows, with quoted cells as in RFC 4180. `csv-wasm` reads the whole file. */
 export class CsvRows {
   private rest = '';
 
@@ -260,9 +258,7 @@ export class CsvRows {
           let close = text.indexOf('"', at + 1);
           while (close !== -1 && text[close + 1] === '"') close = text.indexOf('"', close + 2);
           // A quote at the very end could be the first half of an escaped one.
-          if (!isLast && (close === -1 ? text.length - at < MAX_QUOTED_LENGTH : close === text.length - 1)) {
-            return text.slice(rowStart);
-          }
+          if (!isLast && (close === -1 || close === text.length - 1)) return text.slice(rowStart);
           if (close !== -1) {
             quoted = text.slice(at + 1, close).replaceAll('""', '"');
             at = close + 1;
