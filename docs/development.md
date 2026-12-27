@@ -519,10 +519,27 @@ pnpm benchmark:parallel:webgpu
 pnpm benchmark:renderers
 pnpm benchmark:data-core
 pnpm benchmark:interaction
+pnpm benchmark:operations
+pnpm benchmark:streaming
+pnpm benchmark:files
 pnpm benchmark:demo
 ```
 
+`pnpm benchmark:operations` measures each step of working with a chart: starting, zooming, selecting,
+filtering, coloring and linking. `--shared` lets all cores test rows, and `--styled` gives every row a look of
+its own, three filters and two formulas. `--profile --step filter` lists the functions that take the most time in
+one step.
+
+`pnpm benchmark:streaming` measures how fast rows of a stream show and whether the page answers meanwhile. With
+`--server`, they come from a server on this computer.
+
+`pnpm benchmark:files --files rides.csv` measures how long the explorer of the built demo takes to open CSV and
+Parquet files.
+
 `pnpm benchmark:demo` measures what a visitor of the built demo waits for, per page and size.
+
+The comment at the top of each of these four scripts lists its options. Run them one at a time, as everything
+else that a computer does distorts the numbers.
 
 `pnpm benchmark:data-core` measures linked plots, background selection and the
 density overview at 1M and 10M rows. [docs/benchmarks.md](benchmarks.md)

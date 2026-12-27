@@ -18,10 +18,11 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     'histogram with few rows': { batch: 30, chart: 'histogram', rows: 400 },
     'histogram with selected rows': { batch: 20_000, chart: 'histogram', hasFewColors: true, rows: 200_000, selected: 400 },
     'line': { batch: 20_000, chart: 'line', rows: 200_000 },
+    'line with another filter': { batch: 10_000, chart: 'line', keepsStyles: true, rows: 60_000 },
     'line with calculated positions': { batch: 20_000, chart: 'line', position: 'formula', rows: 200_000 },
     'line with few rows': { batch: 30, chart: 'line', rows: 400 },
     // A map orders its points again with this number of rows. Until then new points are above the others.
-    'map': { batch: 20_000, chart: 'map', rows: 180_000 },
+    'map': { batch: 20_000, chart: 'map', rows: 200_000 },
     'map with calculated positions': { batch: 20_000, chart: 'map', position: 'formula', rows: 200_000 },
     'map with few rows': { batch: 30, chart: 'map', rows: 400 },
     'map with paths': { batch: 20_000, chart: 'paths', rows: 200_000 },

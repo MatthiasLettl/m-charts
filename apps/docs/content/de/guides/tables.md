@@ -1,11 +1,11 @@
 ---
 title: Tabellen
-description: Scrolle, sortiere, wähle aus und zoome in bis zu 25 Millionen Zeilen, mit den Gesten und Verknüpfungen der Diagramme.
-source: 30003ddf8a34
+description: Scrolle, sortiere, wähle aus und zoome in Hunderten Millionen Zeilen, mit den Gesten und Verknüpfungen der Diagramme.
+source: 3e13babfb8ae
 ---
 
 `createTablePlot` zeigt Zeilen und Spalten mit den Werten der anderen Diagramme. Datenformat, Gesten,
-Befehle und Ereignisse sind dieselben, und auch mit 25 Millionen Zeilen bleibt es flüssig. Zoom heraus,
+Befehle und Ereignisse sind dieselben, und auch mit Hunderten Millionen Zeilen bleibt es flüssig. Zoom heraus,
 bis alle Zeilen passen, und der Text wird zu Balken und Farben.
 
 ::example{name="table"}
@@ -275,7 +275,8 @@ und hat größere Ziele für Finger.
 - Nach dem Sortieren schätzt die Tabelle an einer Stichprobe, welche Werte zu sehen sind, und findet ihre
   Zeilen in einem Durchlauf. Die Idee stammt von
   [Floyd und Rivest](https://doi.org/10.1145/360680.360691) (1975). Die Reihenfolge aller Zeilen folgt im
-  Hintergrund, mit einem Radixsort in Schritten von 8 ms.
+  Hintergrund, mit einem Radixsort. Ab etwa 500 Millionen Zeilen passt eine Liste aller Zeilen nicht mehr in den
+  Speicher eines Browsers. Dann sucht die Tabelle weiter nur die sichtbaren.
 - Eine Auswahl ist ein Bit pro Zeile. Zur Liste wird sie erst, wenn du `sourceIndices` liest.
 - Die Übersicht liest vorbereitete Zusammenfassungen von je 128 Zeilen, für jede Spalte. Sie entstehen
   im Hintergrund, sobald du herauszoomst, in höchstens 5 ms pro Bild.

@@ -20,6 +20,7 @@ mod order;
 mod paint;
 mod path;
 mod peaks;
+mod picture;
 mod polygon;
 mod scan;
 mod strokes;
@@ -853,4 +854,44 @@ pub unsafe extern "C" fn find_texts(
             *out.add((first + row) / 32) |= 1 << ((first + row) % 32);
         });
     }
+}
+
+/// Reads the lines through one row of cells, see `picture::cells`.
+///
+/// # Safety
+/// `view` has the room that `linePainter.ts` gives it, here and in the functions below.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn line_cells(view: &picture::View, row: usize) {
+    unsafe { picture::cells(view, row) }
+}
+
+/// Draws one half of a picture of lines, see `picture::half`.
+///
+/// # Safety
+/// See `line_cells`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn line_half(view: &picture::View) {
+    unsafe { picture::half(view) }
+}
+
+/// Adds single lines to a picture, see `picture::strokes`.
+///
+/// # Safety
+/// See `line_cells`. `strokes` points to `count` lines.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn line_strokes(
+    view: &picture::View,
+    strokes: *const picture::Stroke,
+    count: usize,
+) {
+    unsafe { picture::strokes(view, core::slice::from_raw_parts(strokes, count)) }
+}
+
+/// Colors a picture of lines by their shares, see `picture::means`.
+///
+/// # Safety
+/// See `line_cells`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn line_means(view: &picture::View) {
+    unsafe { picture::means(view) }
 }

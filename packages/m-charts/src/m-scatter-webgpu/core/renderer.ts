@@ -43,16 +43,13 @@ import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
-import { createCoveragePhases, createScatteredPhases, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
-import {
-  FAST_SCATTER_WEBGPU_AGGREGATE_SHADER,
-  FAST_SCATTER_WEBGPU_COMPOSITE_SHADER,
-  FAST_SCATTER_WEBGPU_SHADER,
-} from './shaders.js';
+import { createCoveragePhases, createScatteredPhases, createSortedPhases, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
+import { getScatterPipelines, type ScatterPipelines } from './pipelines.js';
 import {
   encodeFastScatterWebgpuRange,
   encodeFastScatterWebgpuValue,
 } from './packing.js';
+import { getCompactBytes, getCompactEncoding, isCompact, type CompactColumn } from './compactColumn.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
 import {
@@ -84,6 +81,7 @@ import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
 import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { ScatterPointStyles } from './pointStyles.js';
+import { hasOwnColors, hasOwnForms } from '../../m-scatter/core/pointStyles.js';
 import { getStylePainting, hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import type {
   FastScatterWebgpuAggregationBackend,
@@ -130,37 +128,28 @@ interface ColumnUser extends OriginUser<EncodedColumn> {
 
 type ColumnMove = OriginMove<EncodedColumn, ColumnUser>;
 
-interface GpuResources {
-  aggregateBindGroupLayout: GPUBindGroupLayout;
-  aggregatePipeline: GPURenderPipeline;
-  backgroundPipeline: GPURenderPipeline;
-  bindGroupLayout: GPUBindGroupLayout;
+interface GpuResources extends ScatterPipelines {
   cacheHeight: number;
   cacheTexture: GPUTexture;
   cacheView: GPUTextureView;
   cacheWidth: number;
-  compositeBindGroupLayout: GPUBindGroupLayout;
-  compositePipeline: GPURenderPipeline;
-  /** Puts a layer on top of the cached frame. */
-  layerPipeline: GPURenderPipeline;
-  compositeSampler: GPUSampler;
   /** Created with the first frame that shows counts. */
   densityLayer: ScatterDensityLayer | null;
   /** Created with the first frame that has many rows. */
   pointLayer: ScatterPointLayer | null;
   identitySourceOrder: boolean;
   inverseSourceIndex?: Uint32Array;
-  pointPipeline: GPURenderPipeline;
   plots: PlotResources[];
   pointCapacity: number;
   selectedBuffer: GPUBuffer;
   selectedCapacity: number;
   selectedCount: number;
   selectedDense: boolean;
-  shaderModule: GPUShaderModule;
   /** The styles to draw: of the source, or as a client view computes them. */
   styles: ScatterPointStyles;
   sourceStyles: ScatterPointStyles;
+  /** Whether `sourceStyles` are still to come, since heat maps and bubbles do not show them. */
+  lacksStyles: boolean;
   uploadBytes: number;
   workTexture: GPUTexture;
   workView: GPUTextureView;
@@ -237,7 +226,9 @@ const UPLOAD_FLUSH_CHUNKS = 16;
 const MAX_UPLOAD_STAGING_BYTES =
   UPLOAD_FLUSH_CHUNKS * UPLOAD_CHUNK_POINTS * 4;
 /** Rows of a frame that are in work at once. */
-const PHASE_ROWS = { max: 2 ** 23, min: 2 ** 18 } as const;
+const PHASE_ROWS = { max: 2 ** 24, min: 2 ** 18 } as const;
+/** More of the largest marks would take longer than an image of the screen. */
+const FIRST_PHASE_MARKS = 65_536;
 /** The GPU gets about this much of a frame at once, so that cached frames can come in between. */
 const EXACT_SLICE_MS = 16;
 /** The same during a gesture, which needs a cached frame for each image of the screen. */
@@ -395,6 +386,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private pendingDraw = false;
   /** The last frame waits to be moved until the GPU has shown an earlier view. */
   private pendingCachedDraw = false;
+  /** Whether the last rows did not get onto the graphics card. */
+  private hasFailed = false;
   private pointCapacity: number;
   private sampleReady = false;
   private rebuildVersion = 0;
@@ -529,7 +522,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (aggregateVisualChanged) this.aggregateVisualDirty = true;
 
     if (rebuild && this.context !== null) {
-      void this.rebuildResources();
+      this.pointCapacity = normalizePointCapacity(this.rendererOptions.pointCapacity, this.options.columns.x.length);
+      void this.replaceRows();
       return;
     }
     // Points cannot wait for a selection that is still looked up.
@@ -571,6 +565,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     sourceColumns = columns,
     startPoint,
   }: FastScatterRendererAppendOptions): Promise<void> {
+    if (this.gpu?.lacksStyles === true) await this.addSourceStyles(this.gpu);
     if (this.disposed) return;
     const previousCount = this.options.columns.x.length;
     if (startPoint !== previousCount || columns.x.length < startPoint) {
@@ -808,7 +803,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   /** Whether frames are quick enough to draw them all the time while the view moves. */
   private canFollow(): boolean {
     return this.isMoving && performance.now() - this.movedAt < MOVING_INTERVAL_MS && !this.streamingAppendPending &&
-      this.easterEggPlayback === null && normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points' &&
+      this.easterEggPlayback === null && this.showsPoints &&
       this.getExpectedFrameMs() <= MAX_FOLLOWING_FRAME_MS;
   }
 
@@ -819,7 +814,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   /** Renews the cached frame during a gesture that has moved too far away from it. */
   private drawGestureFrame({ overscan, viewport }: CachedFrameSnapshot): void {
-    const isPoints = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
+    const isPoints = this.showsPoints;
     if (
       this.exactFrame !== null || this.inFlightExactFrameCount > 0 || this.streamingAppendPending ||
       (isPoints && this.options.columns.x.length * msPerMark.row * this.options.spec.plots.length > MAX_GESTURE_FRAME_MS) ||
@@ -868,7 +863,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   completeAggregation(): void {
     const { context, gpu } = this;
     if (this.disposed || context === null || gpu === null) return;
-    if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points') return;
+    if (this.showsPoints) return;
     // A hidden chart keeps the cells it showed last.
     if (this.canvasSize.width === 0 || this.canvasSize.height === 0) return;
     const previous = this.aggregation;
@@ -893,7 +888,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       !Number.isInteger(pointIndex) || pointIndex < 0 ||
       pointIndex >= this.options.columns.x.length
     ) return false;
-    if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points') {
+    if (!this.showsPoints) {
       return false;
     }
     if (!clientRowIsActive(this.options.columns.activeMask, pointIndex)) return false;
@@ -1167,6 +1162,19 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
   }
 
+  private async replaceRows(): Promise<void> {
+    const { lifecycle } = this.rendererOptions;
+    try {
+      await this.rebuildResources();
+      if (this.gpu === null || !this.hasFailed) return;
+      this.hasFailed = false;
+      lifecycle?.onRecovered?.();
+    } catch (error) {
+      this.hasFailed = true;
+      if (!this.disposed) lifecycle?.onError?.(error);
+    }
+  }
+
   private async rebuildResources(): Promise<void> {
     const context = this.context;
     if (context === null || this.disposed) return;
@@ -1196,6 +1204,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.lifetime.signal,
       // A growing source writes into its buffers, so only complete ones are shared.
       this.rendererOptions.pointCapacity === undefined,
+      this.showsPoints,
     );
     if (this.disposed || version !== this.rebuildVersion) {
       destroyGpuResources(next);
@@ -1206,7 +1215,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.originRun.cancel();
     this.gpu = next;
     this.builtVersion = version;
-    if (this.clientViewEvaluation !== null) {
+    if (this.isViewOutdated) {
       await this.applyClientViewResources();
       if (this.disposed || version !== this.rebuildVersion) return;
     }
@@ -1239,7 +1248,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private async showSample(context: LeasedWebgpuContext, version: number): Promise<void> {
     const { indexedStyle, packedStyles } = this.rendererOptions;
     const { options: { spec } } = this;
-    if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points' || indexedStyle === true || packedStyles !== undefined) return;
+    if (!this.showsPoints || indexedStyle === true || packedStyles !== undefined) return;
     const columns = createScatterSample(this.clientViewEvaluation?.renderColumns ?? this.options.columns, spec.plots.map(({ yKey }) => yKey));
     if (columns === null) return;
     const gpu = await createGpuResources(context, columns, spec, false, undefined, undefined, undefined, true, this.lifetime.signal);
@@ -1282,11 +1291,35 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     destroyGpuResources(gpu);
   }
 
-  /** Whether the GPU still lacks something of the client view that the mode shows. */
+  private get showsPoints(): boolean {
+    return normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
+  }
+
+  /** Whether the GPU still lacks something that the mode shows. */
   private get isViewOutdated(): boolean {
-    const { clientViewEvaluation: evaluation, gpu } = this;
-    return evaluation !== null && gpu !== null && (gpu.clientViewAppliedEvaluation !== evaluation ||
-      (gpu.styledEvaluation !== evaluation && normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points'));
+    const { clientViewEvaluation: evaluation, gpu, showsPoints } = this;
+    return gpu !== null && ((showsPoints && gpu.lacksStyles) || (evaluation !== null &&
+      (gpu.clientViewAppliedEvaluation !== evaluation || (showsPoints && gpu.styledEvaluation !== evaluation))));
+  }
+
+  private async addSourceStyles(gpu: GpuResources): Promise<void> {
+    const { device } = this.context!;
+    const styles = await ScatterPointStyles.fromColumns(
+      device, this.clientViewEvaluation === null ? this.options.columns : this.sourceColumns, gpu.pointCapacity,
+    );
+    if (this.disposed || this.gpu !== gpu || !gpu.lacksStyles) {
+      styles.destroy();
+      return;
+    }
+    if (gpu.styles === gpu.sourceStyles) gpu.styles = styles;
+    gpu.sourceStyles.destroy();
+    gpu.sourceStyles = styles;
+    gpu.lacksStyles = false;
+    gpu.uploadBytes += styles.byteLength;
+    this.totalSourceUploadBytes += styles.byteLength;
+    recreatePlotBindGroups(device, gpu);
+    this.exactRequested = true;
+    this.scheduleDraw();
   }
 
   private applyClientViewResources(): Promise<void> {
@@ -1294,7 +1327,12 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     // Retain only the latest requested projection plus one in-flight upload.
     // Rapid mutations must not queue closures retaining every derived array.
     const task = Promise.resolve().then(async () => {
-      while (!this.disposed && this.clientViewEvaluation !== null && this.isViewOutdated) {
+      while (!this.disposed && this.isViewOutdated) {
+        if (this.showsPoints && this.gpu!.lacksStyles) {
+          await this.addSourceStyles(this.gpu!);
+          continue;
+        }
+        if (this.clientViewEvaluation === null) return;
         // During a brush in a linked chart, each picture is finished before the next one takes the latest rows.
         if (this.exactFrame !== null && this.followsBrush(this.clientViewEvaluation)) {
           await waitForGpuWork(this.context!.device.queue);
@@ -1311,7 +1349,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private followsBrush({ activeMask, renderColumns, sourceStyleMode }: FastScatterClientViewEvaluation): boolean {
     const shown = this.gpu?.clientViewAppliedEvaluation;
     return this.cacheReady && shown != null && isPreviewRowMask(activeMask) &&
-      normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points' &&
+      this.showsPoints &&
       shown.sourceStyleMode === sourceStyleMode && hasSameStyles(shown.renderColumns, renderColumns) &&
       shown.renderColumns.x === renderColumns.x &&
       Object.keys(renderColumns.y).every((key) => shown.renderColumns.y[key] === renderColumns.y[key]);
@@ -1358,7 +1396,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         nextYByKey.set(plot.yKey, await createColumn(values, `y/${plot.yKey}`));
       }
 
-      const showsStyles = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
+      const { showsPoints: showsStyles } = this;
       const styled = gpu.styledEvaluation;
       const reuseStyles = !showsStyles || (styled?.sourceStyleMode === evaluation.sourceStyleMode &&
         hasSameStyles(styled.renderColumns, evaluation.renderColumns));
@@ -1459,7 +1497,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     let selection: SelectionBits | null = getKnownBits(rows, columns, gpu.pointCapacity);
     if (selection !== null) {
       this.selectionRun.cancel();
-    } else if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points') {
+    } else if (this.showsPoints) {
       this.selectionRun.cancel();
       selection = createSelectionBits(
         listRows(rows), x.length, gpu.identitySourceOrder ? undefined : sourceIndex,
@@ -1606,7 +1644,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   /** Moves the origin of columns that are too coarse for this view. Many rows take several frames. */
   private sharpenPositions(device: GPUDevice, gpu: GpuResources): void {
-    if (this.originRun.busy || normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points') return;
+    if (this.originRun.busy || !this.showsPoints) return;
     const canvas = this.canvasSize;
     const { viewport } = this.options;
     const users: ColumnUser[] = [];
@@ -2062,12 +2100,13 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         const maxRows = getMaxPhaseRows(frame.sliceMs);
         const markShare = selectedPass ? share * gpu.selectedCount / options.columns.x.length : share;
         const hasOneColor = selectedPass || gpu.styles.hasOneColor;
-        const phases = hasOneColor && !isGrowing
-          ? createScatteredPhases(visibleRange.start, visibleRange.end, { maxRows, share: markShare })
+        const { end, start } = visibleRange;
+        const phaseOptions = { firstMarks: FIRST_PHASE_MARKS, maxRows, share: markShare };
+        const phases = isGrowing || !(hasOneColor || gpu.xSorted)
           // Rows right before the first one are out of view, except for those that the last frame has.
-          : createCoveragePhases(isGrowing ? visibleRange.start : visibleRange.start - visibleRange.start % 32, visibleRange.end, {
-              maxRows, order: hasOneColor ? 'any' : gpu.xSorted ? 'sorted' : 'last-first', share: markShare,
-            });
+          ? createCoveragePhases(isGrowing ? start : start - start % 32, end, { ...phaseOptions, order: hasOneColor ? 'any' : gpu.xSorted ? 'sorted' : 'last-first' })
+          : hasOneColor ? createScatteredPhases(start, end, phaseOptions)
+            : createSortedPhases(start, end, { ...phaseOptions, rowCount: options.columns.x.length });
         const steps = layer.prepare({
           buffers: getPointBuffers(gpu, plot),
           height: imageHeight,
@@ -3005,9 +3044,11 @@ async function createGpuResources(
   clientViewEnabled = false,
   signal?: AbortSignal,
   shareColumns = false,
+  showsStyles = true,
 ): Promise<GpuResources> {
   const { device } = context;
   const pointCapacity = normalizePointCapacity(requestedPointCapacity, columns.x.length);
+  const lacksStyles = !showsStyles && !indexedStyle && packedStyles === undefined && (hasOwnColors(columns) || hasOwnForms(columns));
   const yKeys = [...new Set(spec.plots.map((plot) => plot.yKey))];
   const yDomainByKey = new Map<string, FastScatterRange>();
   for (const plot of spec.plots) {
@@ -3039,7 +3080,7 @@ async function createGpuResources(
         ? createIdentityEncodedColumn(device, 'm-scatter-webgpu/x-identity')
         : createColumn(columns.x, 'm-scatter-webgpu/x', dataDomain?.x),
       packedStyles === undefined
-        ? ScatterPointStyles.fromColumns(device, columns, pointCapacity, { isIndexed: indexedStyle })
+        ? ScatterPointStyles.fromColumns(device, lacksStyles ? { ids: [], x: columns.x, y: {} } : columns, pointCapacity, { isIndexed: indexedStyle })
         : ScatterPointStyles.fromPacked(device, packedStyles, columns.x.length, pointCapacity, signal),
       createSourceMapping(columns),
       indexedXMode === 0 ? runInSlices(checkScatterXOrder(columns.x), () => !signal?.aborted) : null,
@@ -3051,13 +3092,15 @@ async function createGpuResources(
           await createColumn(values, `m-scatter-webgpu/y/${yKey}`, yDomainByKey.get(yKey)),
         ] as const;
       })),
+      getScatterPipelines(device, context.format),
     ]);
   } catch (error) {
     // A shared device outlives this plot, so a cancelled start must clean up.
     for (const task of columnTasks) void task.then(releaseEncodedColumn, () => undefined);
     throw error;
   }
-  const [x, styles, sourceMapping, , encodedYColumns] = created;
+  const [x, styles, sourceMapping, , encodedYColumns, pipelines] = created;
+  const { bindGroupLayout, compositeBindGroupLayout, compositeSampler } = pipelines;
   const yByKey = new Map<string, EncodedColumn>(encodedYColumns);
   const selectedBuffer = device.createBuffer({
     label: 'm-scatter-webgpu/selected-indices',
@@ -3072,148 +3115,6 @@ async function createGpuResources(
   });
   if (columns.activeMask) writeWords(device.queue, visibleBuffer, columns.activeMask.subarray(0, visibleWordCount));
   else markAll(device.queue, visibleBuffer);
-  const bindGroupLayout = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, buffer: { type: 'uniform' }, visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX },
-      { binding: 1, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 2, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 3, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 4, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 5, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 6, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 7, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-    ],
-    label: 'm-scatter-webgpu/point-bindings',
-  });
-  const shaderModule = device.createShaderModule({
-    code: FAST_SCATTER_WEBGPU_SHADER,
-    label: 'm-scatter-webgpu/point-shader',
-  });
-  const compilationInfo = await shaderModule.getCompilationInfo();
-  const shaderErrors = compilationInfo.messages.filter(
-    (message) => message.type === 'error',
-  );
-  if (shaderErrors.length > 0) {
-    throw new Error(
-      `m-scatter-webgpu WGSL compilation failed: ${shaderErrors
-        .map((message) => `${message.lineNum}:${message.linePos} ${message.message}`)
-        .join('; ')}`,
-    );
-  }
-  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
-  const pointPipeline = await device.createRenderPipelineAsync({
-      fragment: {
-        entryPoint: 'pointFragment',
-        module: shaderModule,
-        targets: [{
-          blend: {
-            alpha: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'one' },
-            color: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'src-alpha' },
-          },
-          format: context.format,
-        }],
-      },
-      label: 'm-scatter-webgpu/point-pipeline',
-      layout: pipelineLayout,
-      primitive: { topology: 'triangle-strip' },
-      vertex: {
-        entryPoint: 'pointVertex',
-        module: shaderModule,
-      },
-    });
-  const backgroundPipeline = device.createRenderPipeline({
-    fragment: {
-      entryPoint: 'backgroundFragment',
-      module: shaderModule,
-      targets: [{ format: context.format }],
-    },
-    label: 'm-scatter-webgpu/background-pipeline',
-    layout: pipelineLayout,
-    primitive: { topology: 'triangle-list' },
-    vertex: { entryPoint: 'backgroundVertex', module: shaderModule },
-  });
-  const aggregateBindGroupLayout = device.createBindGroupLayout({
-    label: 'm-scatter-webgpu/aggregate-bindings',
-    entries: [
-      {
-        binding: 0,
-        buffer: { type: 'uniform' },
-        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX,
-      },
-      {
-        binding: 1,
-        buffer: { type: 'read-only-storage' },
-        visibility: GPUShaderStage.VERTEX,
-      },
-    ],
-  });
-  const aggregateModule = device.createShaderModule({
-    code: FAST_SCATTER_WEBGPU_AGGREGATE_SHADER,
-    label: 'm-scatter-webgpu/aggregate-shader',
-  });
-  const aggregateCompilationInfo = await aggregateModule.getCompilationInfo();
-  const aggregateShaderErrors = aggregateCompilationInfo.messages.filter(
-    (message) => message.type === 'error',
-  );
-  if (aggregateShaderErrors.length > 0) {
-    throw new Error(
-      `m-scatter-webgpu aggregate WGSL compilation failed: ${aggregateShaderErrors
-        .map((message) => `${message.lineNum}:${message.linePos} ${message.message}`)
-        .join('; ')}`,
-    );
-  }
-  const aggregatePipeline = await device.createRenderPipelineAsync({
-    fragment: {
-      entryPoint: 'aggregateFragment',
-      module: aggregateModule,
-      targets: [{
-        blend: {
-          alpha: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'one' },
-          color: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'src-alpha' },
-        },
-        format: context.format,
-      }],
-    },
-    label: 'm-scatter-webgpu/aggregate-pipeline',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [aggregateBindGroupLayout] }),
-    primitive: { topology: 'triangle-strip' },
-    vertex: { entryPoint: 'aggregateVertex', module: aggregateModule },
-  });
-  const compositeBindGroupLayout = device.createBindGroupLayout({
-    label: 'm-scatter-webgpu/composite-bindings',
-    entries: [
-      { binding: 0, sampler: { type: 'filtering' }, visibility: GPUShaderStage.FRAGMENT },
-      { binding: 1, texture: { sampleType: 'float' }, visibility: GPUShaderStage.FRAGMENT },
-      {
-        binding: 2,
-        buffer: { type: 'uniform' },
-        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX,
-      },
-    ],
-  });
-  const compositeModule = device.createShaderModule({
-    code: FAST_SCATTER_WEBGPU_COMPOSITE_SHADER,
-    label: 'm-scatter-webgpu/composite-shader',
-  });
-  const [compositePipeline, layerPipeline] = [undefined, {
-    alpha: { dstFactor: 'one-minus-src-alpha', srcFactor: 'one' }, color: { dstFactor: 'one-minus-src-alpha', srcFactor: 'one' },
-  } satisfies GPUBlendState].map((blend) => device.createRenderPipeline({
-    fragment: {
-      entryPoint: 'compositeFragment',
-      module: compositeModule,
-      targets: [{ blend, format: context.format }],
-    },
-    label: 'm-scatter-webgpu/composite-pipeline',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [compositeBindGroupLayout] }),
-    primitive: { topology: 'triangle-strip' },
-    vertex: { entryPoint: 'compositeVertex', module: compositeModule },
-  })) as [GPURenderPipeline, GPURenderPipeline];
-  const compositeSampler = device.createSampler({
-    addressModeU: 'clamp-to-edge',
-    addressModeV: 'clamp-to-edge',
-    magFilter: 'linear',
-    minFilter: 'linear',
-  });
   const cacheTexture = createCacheTexture(device, context.format, 1, 1);
   const cacheView = cacheTexture.createView();
   const workTexture = createCacheTexture(device, context.format, 1, 1);
@@ -3260,21 +3161,13 @@ async function createGpuResources(
     .reduce((total, value) => total + (value.reused ? 0 : value.byteLength), 0);
 
   return {
-    aggregateBindGroupLayout,
-    aggregatePipeline,
-    backgroundPipeline,
-    bindGroupLayout,
+    ...pipelines,
     cacheHeight: 1,
     cacheTexture,
     cacheView,
     cacheWidth: 1,
-    compositeBindGroupLayout,
-    compositePipeline,
-    compositeSampler,
-    layerPipeline,
     densityLayer: null,
     pointLayer: null,
-    pointPipeline,
     identitySourceOrder: sourceMapping.identity,
     inverseSourceIndex: sourceMapping.inverse,
     plots,
@@ -3283,9 +3176,9 @@ async function createGpuResources(
     selectedCapacity: 1,
     selectedCount: 0,
     selectedDense: false,
-    shaderModule,
     styles,
     sourceStyles: styles,
+    lacksStyles,
     uploadBytes: columnUploadBytes + styles.byteLength,
     workTexture,
     workView,
@@ -3302,9 +3195,7 @@ async function createGpuResources(
   };
 }
 
-function isStoredRaw(values: ArrayLike<number>): boolean {
-  return values instanceof Float32Array || values instanceof Uint8Array || values instanceof Uint16Array;
-}
+const isStoredRaw = (values: ArrayLike<number>): boolean => values instanceof Float32Array || isCompact(values);
 
 function releaseEncodedColumn(column: EncodedColumn): void {
   if (column.release) column.release();
@@ -3320,16 +3211,10 @@ async function createEncodedColumn(
 ): Promise<EncodedColumn> {
   const pointCount = values.length;
   const pointCapacity = normalizePointCapacity(requestedCapacity, pointCount);
-  const compactUint8 = values instanceof Uint8Array;
-  const compactUint16 = values instanceof Uint16Array;
-  const compactInteger = compactUint8 || compactUint16;
+  const compactInteger = isCompact(values);
   const directFloat32 = values instanceof Float32Array;
-  const byteLength = Math.max(
-    EMPTY_BUFFER_BYTES,
-    compactInteger
-      ? Math.ceil(pointCapacity / (compactUint8 ? 4 : 2)) * Uint32Array.BYTES_PER_ELEMENT
-      : pointCapacity * Float32Array.BYTES_PER_ELEMENT,
-  );
+  const storageMode = compactInteger ? values.BYTES_PER_ELEMENT as 1 | 2 : 0;
+  const byteLength = encodedColumnAllocationBytes(storageMode, pointCapacity);
   if (byteLength > device.limits.maxStorageBufferBindingSize) {
     throw new Error(
       `${label} requires ${byteLength} bytes, exceeding maxStorageBufferBindingSize ${device.limits.maxStorageBufferBindingSize}.`,
@@ -3355,7 +3240,7 @@ async function createEncodedColumn(
   // The initial display range of a singleton may span years around an
   // epoch timestamp. Anchor at the value so later milliseconds stay distinct.
   const useRequestedRange = max > min && Number.isFinite(requestedMin) && Number.isFinite(requestedMax);
-  const offset = compactInteger || directFloat32
+  const offset = directFloat32
     ? 0
     : useRequestedRange
       ? requestedMin!
@@ -3365,7 +3250,7 @@ async function createEncodedColumn(
     : useRequestedRange && requestedMax! > offset
       ? requestedMax! - offset
       : Number.isFinite(max) && max > offset ? max - offset : 1;
-  const encoding = { offset, scale };
+  const encoding = compactInteger ? getCompactEncoding(values) : { offset, scale };
   const buffer = device.createBuffer({
     label,
     size: byteLength,
@@ -3380,12 +3265,10 @@ async function createEncodedColumn(
   }
   return {
     buffer,
-    byteLength: compactInteger
-      ? Math.ceil(pointCount / (compactUint8 ? 4 : 2)) * Uint32Array.BYTES_PER_ELEMENT
-      : pointCount * Float32Array.BYTES_PER_ELEMENT,
+    byteLength: encodedColumnAllocationBytes(storageMode, pointCount),
     encoding,
     awaitingValues: !Number.isFinite(min),
-    storageMode: compactUint8 ? 1 : compactUint16 ? 2 : 0,
+    storageMode,
     values,
   };
 }
@@ -3422,15 +3305,9 @@ function writeBytes(queue: GPUQueue, buffer: GPUBuffer, at: number, bytes: Uint8
 function createColumnWriter(
   values: ArrayLike<number>, { offset, scale }: ColumnEncoding,
 ): (start: number, end: number) => { at: number; bytes: Uint8Array<ArrayBuffer> } {
-  if (values instanceof Uint8Array || values instanceof Uint16Array || (values instanceof Float32Array && offset === 0 && scale === 1)) {
-    const size = values.BYTES_PER_ELEMENT;
-    return (start, end) => {
-      const bytes = new Uint8Array(values.buffer as ArrayBuffer, values.byteOffset + start * size, (end - start) * size);
-      if (bytes.length % 4 === 0) return { at: start * size, bytes };
-      const padded = new Uint8Array(Math.ceil(bytes.length / 4) * 4);
-      padded.set(bytes);
-      return { at: start * size, bytes: padded };
-    };
+  if (isCompact(values)) return (start, end) => ({ at: start * values.BYTES_PER_ELEMENT, bytes: getCompactBytes(values, start, end) });
+  if (values instanceof Float32Array && offset === 0 && scale === 1) {
+    return (start, end) => ({ at: start * 4, bytes: new Uint8Array(values.buffer as ArrayBuffer, values.byteOffset + start * 4, (end - start) * 4) });
   }
   // Rows without a finite value become NaN.
   const painter = isKernelColumn(values) ? createRowPainter({
@@ -3587,24 +3464,9 @@ function uploadEncodedColumnRange(
   }
   const pointsPerWord = column.storageMode === 1 ? 4 : column.storageMode === 2 ? 2 : 1;
   const alignedStart = Math.floor(startPoint / pointsPerWord) * pointsPerWord;
-  const alignedEnd = Math.ceil(endPoint / pointsPerWord) * pointsPerWord;
   let upload: ArrayBufferView;
-  if (column.storageMode === 1) {
-    if (alignedStart === startPoint && alignedEnd === endPoint) {
-      upload = (values as Uint8Array).subarray(alignedStart, endPoint);
-    } else {
-      const bytes = new Uint8Array(alignedEnd - alignedStart);
-      bytes.set((values as Uint8Array).subarray(alignedStart, endPoint));
-      upload = bytes;
-    }
-  } else if (column.storageMode === 2) {
-    if (alignedStart === startPoint && alignedEnd === endPoint) {
-      upload = (values as Uint16Array).subarray(alignedStart, endPoint);
-    } else {
-      const words = new Uint16Array(alignedEnd - alignedStart);
-      words.set((values as Uint16Array).subarray(alignedStart, endPoint));
-      upload = words;
-    }
+  if (column.storageMode !== 0) {
+    upload = getCompactBytes(values as ArrayLike<number> as CompactColumn, alignedStart, endPoint);
   } else if (
     values instanceof Float32Array &&
     column.encoding.offset === 0 && column.encoding.scale === 1

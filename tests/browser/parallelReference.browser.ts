@@ -665,3 +665,92 @@ function measure(drawn: ArrayLike<number>, expected: ArrayLike<number>, width: n
   }
   return { extra: outside(drawn, expected), missing: outside(expected, drawn), painted: painted / (width * height), tone };
 }
+
+/**
+ * Moves the axes of a client view with a filter, colors, a formula, a zoomed axis and a brush. Compares the picture and the rows
+ * under the pointer with those of a plot that starts in this order, and the picture after the way back with the first one.
+ */
+export async function compareMovedAxes({ renderer, rows }: { renderer: 'webgl2' | 'webgpu'; rows: number }) {
+  let seed = 61;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const column = () => Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : row % 40 === 0 ? Number.NaN : (random() + random()) * 50);
+  const valuesByAxis = { a: column(), b: column(), c: Uint8Array.from({ length: rows }, () => random() * 101), d: column() };
+  // The last one keeps two axes next to each other and comes with another brush.
+  const orders = { first: ['a', 'b', 'c', 'd'], next: ['c', 'a', 'd', 'b'], last: ['c', 'a', 'b', 'd'] };
+  const brushes = { first: { a: { max: 60, min: 30 } }, last: { a: { max: 75, min: 50 } } };
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 700));
+  const field = (name: string) => ({ field: name, op: 'field' as const });
+  const create = async (axisOrder: string[], brushIntervals = brushes.first) => {
+    const buffers = createParallelPlotBuffers({ axisOrder, ids: { length: rows } as unknown as string[], valuesByAxis });
+    const view = createParallelClientDataView({ buffers, state: {
+      filters: [{ id: 'c', predicate: { field: 'c', max: 90, min: 5, op: 'between' } }],
+      styles: [{ channels: { color: { domain: [0, 100], field: 'a', op: 'continuous', range: [toHex(from), toHex(to)] } }, id: 'color' }],
+      transformations: [{ expression: { left: field('a'), op: 'add', right: field('d') }, id: 'sum', op: 'calculate', output: 'sum' }],
+    } });
+    const plot = await createParallelPlot(host, { buffers, clientView: { fieldByAxis: { d: 'sum' }, view }, renderMode: 'density', renderer });
+    plot.commands.setAxisViewports({ b: { max: 80, min: 20 } });
+    plot.commands.commitBrushIntervals(brushIntervals);
+    await wait();
+    return { buffers, plot };
+  };
+  type Plot = Awaited<ReturnType<typeof create>>['plot'];
+  const read = async (plot: Plot) => {
+    const canvas = host.querySelector('canvas')!;
+    const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!;
+    plot.commands.render();
+    copy.drawImage(canvas, 0, 0);
+    const hit = await plot.commands.resolveInspectionAtPoint({ axisPosition: 1.4, maxDistancePx: 4, normalizedValue: 0.5, plotHeightPx: 400, plotWidthPx: 800 });
+    const { brush, selection } = plot.commands.getStateSnapshot();
+    return {
+      axes: plot.commands.getLayout().axisOrder.join(''), brushes: JSON.stringify(brush.brushIntervals), pixels: copy.getImageData(0, 0, canvas.width, canvas.height).data,
+      rows: [...hit?.sourceIndices ?? []], selected: selection.selectedCount,
+    };
+  };
+  const compare = (left: Uint8ClampedArray, right: Uint8ClampedArray) => {
+    let far = 0;
+    for (let at = 0; at < left.length; at++) if (Math.abs(left[at]! - right[at]!) > 3) far++;
+    return far / left.length;
+  };
+  const { buffers, plot } = await create(orders.first);
+  const layouts: string[] = [];
+  let events = 0;
+  let refused = '';
+  let shots: Awaited<ReturnType<typeof read>>[];
+  try {
+    plot.on('layoutchange', ({ layout }) => { layouts.push(layout.axisOrder.join('')); });
+    plot.on('axisviewportchange', () => { events += 1; });
+    const before = await read(plot);
+    plot.update({ buffers: { ...buffers, axisOrder: orders.next } });
+    // The labels do not wait for the picture.
+    const soon = layouts.at(-1);
+    await wait();
+    const moved = await read(plot);
+    try { plot.update({ buffers: { ...buffers, rawValuesByAxis: { ...buffers.rawValuesByAxis } } }); } catch (error) { refused = (error as Error).name; }
+    plot.update({ buffers });
+    await wait();
+    const back = await read(plot);
+    plot.update({ brushIntervals: brushes.last, buffers: { ...buffers, axisOrder: orders.last } });
+    await wait();
+    shots = [before, moved, back, await read(plot)];
+    layouts.push(soon!);
+  } finally {
+    plot.dispose();
+  }
+  const other = await create(orders.last, brushes.last);
+  const last = await read(other.plot);
+  other.plot.dispose();
+  const direct = await create(orders.next);
+  try {
+    const expected = await read(direct.plot);
+    const [before, moved, back, both] = shots as [typeof expected, typeof expected, typeof expected, typeof expected];
+    const facts = ({ axes, brushes, rows, selected }: typeof expected) => ({ axes, brushes, rows, selected });
+    return {
+      back: facts(back), before: facts(before), changed: compare(before.pixels, moved.pixels), direct: facts(expected), events,
+      far: compare(moved.pixels, expected.pixels), farBack: compare(back.pixels, before.pixels), farBoth: compare(both.pixels, last.pixels),
+      both: facts(both), last: facts(last), moved: facts(moved), refused, soon: layouts.at(-1),
+    };
+  } finally {
+    direct.plot.dispose();
+  }
+}

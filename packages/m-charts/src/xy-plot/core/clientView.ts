@@ -17,7 +17,7 @@ import {
   type ClientDataViewState,
   type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
-import { defineStyleColumn, renameSizeToWidth } from './styleColumns.js';
+import { defineStyleColumn, hasStylesAlike, renameSizeToWidth } from './styleColumns.js';
 import type { XyColumns } from './types.js';
 
 export interface XyClientViewBinding {
@@ -190,7 +190,8 @@ export function evaluateXyClientView(
   // Few rows get no number where a filter hides them, so that a kernel can add some of those before.
   const keepsPositions = first !== undefined && (!transformedX || continues(coordinates.x, first.coordinates.x)) &&
     [...transformedYKeys].every((key) => continues(coordinates.y[key]!, first.coordinates.y[key]!));
-  if (keepsPositions && first.fallbackColor === fallbackColor) {
+  // Without the styles of hidden rows, a chart would keep what it drew for them, also after a filter that shows them.
+  if (keepsPositions && first.fallbackColor === fallbackColor && hasStylesAlike(interactionColumns, first.result.interactionColumns)) {
     markAppended(interactionColumns, first.result.interactionColumns);
     markAppended(result, first.result);
   }

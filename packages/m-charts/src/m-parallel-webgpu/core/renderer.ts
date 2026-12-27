@@ -28,13 +28,13 @@ import {
   resolveParallelRepresentativeRecordCount,
 } from '../../m-parallel/core/density.js';
 import { addInspectedRows, inspectParallelColumns, type ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
-import { countVisibleRows, createMarkedLayer, markLongerLayer, type LineRows } from '../../m-parallel/core/lineCounting.js';
+import { countVisibleRows, createMarkedLayer, hasSameLines, markLongerLayer, type LineRows } from '../../m-parallel/core/lineCounting.js';
 import { createLineComposite } from '../../m-parallel/core/lineDrawing.js';
 import { ParallelLineField } from '../../m-parallel/core/lineField.js';
 import { LineFieldLoop } from '../../m-parallel/core/lineFieldLoop.js';
 import { hasSameDomains } from '../../m-parallel/core/lineTables.js';
 import { boundParallelBuffers } from '../../m-parallel/core/keptLineCounts.js';
-import { hasSameRows, MarkedRows } from '../../m-parallel/core/markedRows.js';
+import { hasSameBrushes, hasSameRows, MarkedRows } from '../../m-parallel/core/markedRows.js';
 import type { ParallelFastRendererLike } from '../../m-parallel/engine/index.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
@@ -218,7 +218,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
 
   /** Shows other values, colors or visible rows of the same data. */
   updateClientViewBuffers(buffers: ParallelBuffers, selected?: MarkedRows): Promise<void> {
-    if (buffers.recordCount !== this.buffers.recordCount || buffers.axisOrder !== this.buffers.axisOrder) {
+    const { axisOrder, recordCount } = this.buffers;
+    if (buffers.recordCount !== recordCount || buffers.axisOrder.length !== axisOrder.length || !buffers.axisOrder.every((axis) => axisOrder.includes(axis))) {
       return Promise.reject(new TypeError('Client views must retain the source row count and axes.'));
     }
     this.requested = { buffers, selected };
@@ -344,7 +345,10 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     const { gpu, rows } = this;
     if (gpu === null || buffers.recordCount < GPU_BRUSH_ROWS || !boundParallelBuffers.has(buffers) ||
       buffers.rawValuesByAxis !== this.buffers.rawValuesByAxis || !gpu.images.findsRows(buffers, brushIntervals)) return null;
-    return getMarkedRows(createCountedResult(buffers, brushIntervals, rows[0]!.count));
+    const found = getMarkedRows(createCountedResult(buffers, brushIntervals, rows[0]!.count));
+    const marked = this.marked[2];
+    // Moved axes leave the rows as they are, and their number is known already.
+    return marked?.brushes !== undefined && hasSameBrushes(marked, found) ? marked : found;
   }
 
   async selectByBrushes(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals): Promise<ParallelBrushSelectionResult> {
@@ -491,11 +495,17 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       const { buffers: next, selected } = requested;
       const { gpu } = this;
       const before = gpu?.pages.uploadBytes ?? 0;
+      const isSame = hasSameLines(this.buffers, next);
+      const isSelected = selected === undefined || hasSameRows(this.marked[2], selected);
       this.version++;
       this.buffers = next;
       gpu?.pages.update(next);
-      if (selected !== undefined) this.marked[2] = selected;
-      this.updateRows();
+      if (!isSelected) this.marked[2] = selected;
+      if (!isSame) this.updateRows();
+      else {
+        if (!isSelected) this.markLayer(2);
+        gpu?.field.setAxes(next, this.viewports);
+      }
       this.diagnostics = { ...this.diagnostics, styleMode: styleModeOf(next) };
       gpu?.loop.refresh();
       await gpu?.pages.loading;

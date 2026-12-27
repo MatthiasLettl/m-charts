@@ -1,6 +1,6 @@
 import type { ParallelBuffers } from '../core/buffers.js';
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
-import { evaluateParallelClientView, type ParallelClientViewBinding } from '../core/clientView.js';
+import { evaluateParallelClientView, hasMovedAxes, type ParallelClientViewBinding } from '../core/clientView.js';
 import { MarkedRows } from '../core/markedRows.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { getParallelInternals, getParallelStreamTarget } from './createParallelEngine.js';
@@ -18,6 +18,7 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
   const { clientView } = options;
   let { buffers } = options;
   if (!clientView) return;
+  let given = buffers;
   let theme = options.theme;
   const evaluate = () => evaluateParallelClientView(
     clientView, buffers, theme?.lineColor.map((v) => Math.round(v * 255)),
@@ -64,14 +65,20 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
         // The brushes stay on the axes, so other values mean other rows.
         if (buffers.axisOrder.some((axis) => rawValuesByAxis[axis] !== next[axis])) link.selectBrushesAgain();
       };
-      plot.update = ({ buffers: next, ...mutable }) => {
-        if (next !== undefined && next !== buffers) {
-          throw new TypeError('Parallel source buffers are immutable while clientView is attached; recreate the view and plot for a new dataset.');
+      plot.update = ({ buffers: next = given, ...mutable }) => {
+        const isMoved = next !== given;
+        if (isMoved) {
+          if (!hasMovedAxes(next, buffers)) {
+            throw new TypeError('Parallel source buffers are immutable while clientView is attached, except for the order of the axes; recreate the view and plot for a new dataset.');
+          }
+          given = next;
+          // These may still have the rows in the order of before.
+          buffers = { ...next, webglSegmentBuffers: undefined, webgpuPackedData: undefined };
         }
-        if (mutable.theme !== undefined && mutable.theme !== theme) {
-          theme = mutable.theme;
+        if (isMoved || (mutable.theme !== undefined && mutable.theme !== theme)) {
+          theme = mutable.theme ?? theme;
           const { brushIntervals, ...others } = mutable;
-          // New brushes are a commit of their own, also next to a new theme.
+          // New brushes are a commit of their own, also next to a new theme or order.
           if (brushIntervals !== undefined) update({ brushIntervals });
           apply(others);
         } else update(mutable);

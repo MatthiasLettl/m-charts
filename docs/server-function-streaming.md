@@ -22,9 +22,8 @@ each traced `.ts` source as `.js` without rewriting explicit `.ts` import
 suffixes, so this keeps the compiled function loadable while TypeScript still
 resolves the source module during local development and validation.
 
-The 1M, 10M, and 25M demonstrations never use this function. They remain
-browser-local: streaming reads their IndexedDB pages when present and falls
-back to the identical seeded browser worker when a stored copy is absent.
+The other streams of the demo never use this function. Workers of the page
+make their rows, always the same ones for a size, and store nothing.
 
 ## End-to-end path
 

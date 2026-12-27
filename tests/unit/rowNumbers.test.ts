@@ -6,7 +6,10 @@ import { createColumnCache, getColumnCodes } from '../../packages/m-charts/src/c
 import { compileNumberBlocks } from '../../packages/m-charts/src/client-data-view/core/numberBlocks.ts';
 import { compileBlockTest } from '../../packages/m-charts/src/client-data-view/core/predicates.ts';
 import type { ClientDataExpression, ClientDataField, ClientDataPredicate } from '../../packages/m-charts/src/client-data-view/index.ts';
-import { KERNEL_ROWS, writeRows } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+import { compile } from '../../packages/m-charts/src/plot-engine/core/rowKernelProgram.ts';
+import {
+  createRowPainter, KERNEL_ROWS, writeRows, type KernelNumbers, type NumberKernel, type RowKernel, type RowPaint,
+} from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 let seed = 5;
 const random = () => {
@@ -90,6 +93,51 @@ for (let round = 0; round < 80; round += 1) {
     assert.equal((activeMask[row >>> 5]! >>> (row & 31) & 1) === 1, isMatch, `${JSON.stringify(predicate)}, row ${row}: ${a} and ${b}`);
   }
 }
+
+// Programs that keep results for later steps paint the same as a plain loop, also where some blocks leave steps out.
+const narrow = Float32Array.from({ length: rowCount }, (_, row) => row < KERNEL_ROWS ? 0.25 : random() < 0.1 ? NaN : random());
+const numbers = [narrow, Uint8Array.from({ length: rowCount }, () => random() * 5), fields.wide!.values as Float64Array];
+type Reader = (row: number) => number;
+const finite = (value: number) => Number.isFinite(value) ? value : NaN;
+let kept = 0;
+for (let round = 0; round < 120; round += 1) {
+  const parts: [NumberKernel, Reader][] = numbers.map((values: KernelNumbers) => [{ op: 'column', values }, (row) => finite(values[row]!)]);
+  for (let count = 0; count < 6; count += 1) {
+    const [number, read] = pick(parts);
+    const [other, readOther] = pick(parts);
+    const factor = pick([0.3, 2, 5]);
+    parts.push(pick<() => [NumberKernel, Reader]>([
+      () => [{ number: { numbers: [number, { number, op: 'round' }], op: 'subtract' }, op: 'abs' }, (row) => Math.abs(read(row) - Math.round(read(row)))],
+      () => [{ numbers: [number, other], op: 'add' }, (row) => finite(read(row) + readOther(row))],
+      () => [{ numbers: [{ numbers: [number, { op: 'number', value: factor }], op: 'multiply' }, other], op: 'subtract' }, (row) => finite(finite(read(row) * factor) - readOther(row))],
+    ])());
+  }
+  const createRows = (depth: number): [RowKernel, (row: number) => boolean] => {
+    const [[number, read], [other, readOther]] = [pick(parts), pick(parts)];
+    if (depth === 0) return random() < 0.5 ? [{ max: 0.4, min: 0.1, number, op: 'between' }, (row) => read(row) >= 0.1 && read(row) <= 0.4]
+      : [{ numbers: [number, other], op: 'lt' }, (row) => read(row) < readOther(row)];
+    const [left, right] = [createRows(depth - 1), createRows(depth - 1)];
+    return random() < 0.5 ? [{ args: [left[0], right[0]], op: 'and' }, (row) => left[1](row) && right[1](row)]
+      : [{ args: [left[0], right[0]], op: 'or' }, (row) => left[1](row) || right[1](row)];
+  };
+  const ramp = { isClamped: false, span: 1, start: 0, to: { max: Infinity, min: -Infinity, numbers: [0, 1] } } as const;
+  const paints = Array.from({ length: 4 }, (): [RowPaint, (row: number) => number] => {
+    const [number, read] = pick(parts);
+    const [rows, hasRow] = random() < 0.4 ? [{ op: 'all' } as const, () => true] : createRows(2);
+    return [{ number, op: 'formula', ramp, rows }, (row) => hasRow(row) ? read(row) : NaN];
+  });
+  const painting = { base: 0, paints: paints.map(([paint]) => paint) };
+  const { bytes, opCount } = compile(painting, 0)!;
+  kept += Number(Array.from({ length: opCount }, (_, step) => new Uint32Array(bytes.buffer)[step * 8]).includes(51));
+  const words = new Uint32Array(rowCount);
+  createRowPainter(painting)!.paint(0, rowCount, words);
+  const painted = new Float32Array(words.buffer);
+  for (let row = round % 7; row < rowCount; row += 7) {
+    const value = paints.reduce((last, [, read]) => Number.isNaN(read(row)) ? last : read(row), 0);
+    if (painted[row] !== Math.fround(value)) assert.fail(`painting ${round}, row ${row}: ${painted[row]} instead of ${value}`);
+  }
+}
+assert.ok(kept > 60, `${kept} programs kept a result`);
 
 // Categories that are stored as numbers are their own codes, unless one of them does not fit.
 for (const [values, hasOwnCodes] of [

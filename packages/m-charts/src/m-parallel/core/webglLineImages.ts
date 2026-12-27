@@ -1,4 +1,6 @@
-import { createLineCounter, MIN_KERNEL_ROWS, type LineCounter } from '../../plot-engine/core/rowKernels.js';
+import { readWebglGpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { createLineCounter, hasRowKernels, MIN_KERNEL_ROWS, type LineCounter } from '../../plot-engine/core/rowKernels.js';
+import { QUAD_CORNER_GLSL, READ_RECORD_GLSL, WebglRecords } from '../../plot-engine/core/webglRecords.js';
 import { AsideLineCounts, cpuCountMs, CpuLineCount, gatherLines, type AsideCounts, type LineCountRequest, type LineRows } from './lineCounting.js';
 import { KeptLineCounts } from './keptLineCounts.js';
 import type { LineBackend, LineCountTask, LinePicture, LineTable, LineView } from './lineField.js';
@@ -12,6 +14,7 @@ import {
   lineSumScale,
   type LineComposite,
 } from './lineDrawing.js';
+import { createLinePainter, STROKE_NUMBERS, type LinePainter, type PaintTable } from './linePainter.js';
 import { LINE_TABLE_EXTRA, lineTableSize, writeEntryRows, type AxisSteps, type LineRange } from './lineTables.js';
 
 export interface WebglLineTable extends LineTable {
@@ -21,7 +24,8 @@ export interface WebglLineTable extends LineTable {
   /** Cells that are drawn as lines, and whether the table holds others. */
   readonly heavy: Uint32Array;
   readonly light: boolean;
-  readonly texture: WebGLTexture;
+  /** The sums of its cells, or just their numbers where the CPU draws. */
+  readonly sums: WebGLTexture | Uint32Array;
 }
 
 export interface WebglLineImage {
@@ -35,6 +39,8 @@ export interface WebglLineImage {
   readonly width: number;
 }
 
+/** Pixels of lines from which starting a kernel for them pays off. */
+const MIN_PAINTED_PIXELS = 2 ** 16;
 /** Screens show a frame every 17 ms or sooner. */
 const LATE_FRAME_MS = 25;
 
@@ -194,15 +200,21 @@ void main() {
 }
 `;
 
+/** Reads one of the lines that `createHeavyStrokes` writes. */
+const READ_STROKE_GLSL = `${READ_RECORD_GLSL}
+uniform highp sampler2D u_records;
+vec2 readEnds(int line) { return readRecord(u_records, line * 2).xy; }
+vec4 readColor(int line) { return readRecord(u_records, line * 2 + 1); }
+`;
+
 /** Lines of one cell of a table at once. */
 const HEAVY_VERTEX = `#version 300 es
-layout(location = 0) in float a_y;
-layout(location = 1) in vec4 a_sum;
-uniform float u_scale;
+${READ_STROKE_GLSL}
 out vec4 v_sum;
 void main() {
-  v_sum = a_sum * u_scale;
-  gl_Position = vec4((gl_VertexID & 1) == 0 ? -1.0 : 1.0, a_y * 2.0 - 1.0, 0.0, 1.0);
+  int end = gl_VertexID & 1;
+  v_sum = readColor(gl_VertexID / 2);
+  gl_Position = vec4(end == 0 ? -1.0 : 1.0, readEnds(gl_VertexID / 2)[end] * 2.0 - 1.0, 0.0, 1.0);
 }
 `;
 
@@ -236,21 +248,18 @@ void main() {
 
 /** Shares of lines, each as a strip that reaches over all pixels it touches. */
 const SHARES_VERTEX = `#version 300 es
-layout(location = 0) in float a_left;
-layout(location = 1) in float a_right;
-layout(location = 2) in vec4 a_sum;
+${READ_STROKE_GLSL}
+${QUAD_CORNER_GLSL}
 uniform vec2 u_size;
-uniform float u_scale;
-uniform bool u_premultiply;
 flat out vec2 v_ends;
 flat out vec4 v_sum;
 void main() {
-  bool right = (gl_VertexID & 1) == 1;
-  v_ends = vec2(a_left, a_right) * u_size.y;
-  v_sum = (u_premultiply ? vec4(a_sum.rgb * a_sum.a, a_sum.a) : a_sum) * u_scale;
+  vec2 corner = getQuadCorner();
+  v_ends = readEnds(gl_VertexID / 6) * u_size.y;
+  v_sum = readColor(gl_VertexID / 6);
   float reach = 1.0 + abs(v_ends.y - v_ends.x) * 0.5 / u_size.x;
-  float y = (right ? v_ends.y : v_ends.x) + (gl_VertexID < 2 ? -reach : reach);
-  gl_Position = vec4(right ? 1.0 : -1.0, y / u_size.y * 2.0 - 1.0, 0.0, 1.0);
+  float y = mix(v_ends.x, v_ends.y, corner.x) + (corner.y * 2.0 - 1.0) * reach;
+  gl_Position = vec4(corner.x * 2.0 - 1.0, y / u_size.y * 2.0 - 1.0, 0.0, 1.0);
 }
 `;
 
@@ -342,13 +351,16 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   private readonly lineVao: WebGLVertexArrayObject;
   private readonly positionBuffer: WebGLBuffer;
   private readonly colorBuffer: WebGLBuffer;
-  private readonly heavyVao: WebGLVertexArrayObject;
-  private readonly heavyBuffer: WebGLBuffer;
-  private readonly shareVao: WebGLVertexArrayObject;
+  private readonly strokeRecords: WebglRecords;
   private readonly targets = new Map<string, Target>();
   private edgeTexture: { texture: WebGLTexture; width: number } | null = null;
   private fences: WebGLSync[] = [];
   private lateFrames = 0;
+  /** Draws pictures on the CPU if there is no graphics card, as shaders would run there too, only slower. */
+  private painter: LinePainter | null | undefined;
+  /** Time for the pictures of this frame in full size, and whether those of an earlier frame took too long. */
+  private paintMs = 0;
+  private paintsLate = false;
   private readonly keptCounts = new KeptLineCounts<Int32Array>(({ layer }) => cpuCountMs(layer));
   private readonly aside = new AsideLineCounts();
   /** Memory for the table that is counted at the moment. */
@@ -366,25 +378,15 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     this.lineVao = required(gl.createVertexArray());
     this.positionBuffer = required(gl.createBuffer());
     this.colorBuffer = required(gl.createBuffer());
-    this.heavyVao = required(gl.createVertexArray());
-    this.heavyBuffer = required(gl.createBuffer());
+    if (readWebglGpuInfo(gl).software !== true) this.painter = null;
     gl.bindVertexArray(this.lineVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 1, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer);
     gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 0, 0);
-    gl.bindVertexArray(this.heavyVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.heavyBuffer);
-    gl.enableVertexAttribArray(0);
-    gl.enableVertexAttribArray(1);
-    this.shareVao = required(gl.createVertexArray());
-    gl.bindVertexArray(this.shareVao);
-    for (const attribute of [0, 1, 2]) {
-      gl.enableVertexAttribArray(attribute);
-      gl.vertexAttribDivisor(attribute, 1);
-    }
     gl.bindVertexArray(null);
+    this.strokeRecords = new WebglRecords(gl, 'parallel lines');
   }
 
   /** Why this context cannot add up lines, or null. */
@@ -425,22 +427,25 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
         if (counter === null || !counter.run(deadline)) return null;
         const { channels, heavy, height, table, unit, width } = counter;
         const counts = new Uint32Array(table.buffer, table.byteOffset, table.length);
-        texture ??= this.createTexture(channels === 4 ? gl.RGBA32UI : gl.R32UI, width, height);
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-        const lines = Math.max(1, Math.ceil(2 ** 20 / (width * channels)));
-        while (line < height) {
-          const count = Math.min(lines, height - line);
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, line, width, count, channels === 4 ? gl.RGBA_INTEGER : gl.RED_INTEGER,
-            gl.UNSIGNED_INT, counts, line * width * channels);
-          line += count;
-          if (line < height && performance.now() >= deadline) return null;
+        const isPainted = request.layer.buffers.recordCount >= MIN_KERNEL_ROWS && this.openPainter() !== null;
+        if (!isPainted) {
+          texture ??= this.createTexture(channels === 4 ? gl.RGBA32UI : gl.R32UI, width, height);
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+          const lines = Math.max(1, Math.ceil(2 ** 20 / (width * channels)));
+          while (line < height) {
+            const count = Math.min(lines, height - line);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, line, width, count, channels === 4 ? gl.RGBA_INTEGER : gl.RED_INTEGER,
+              gl.UNSIGNED_INT, counts, line * width * channels);
+            line += count;
+            if (line < height && performance.now() >= deadline) return null;
+          }
         }
         this.gpuBytes += counts.byteLength;
         counter = null;
         return {
           a: request.a, b: request.b, channels, heavy: heavy.cells, light: heavy.threshold > 1,
-          texture, unit, version: request.layer.version,
+          sums: texture ?? counts.slice(), unit, version: request.layer.version,
         };
       },
     };
@@ -448,7 +453,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
 
   releaseTable(table: WebglLineTable): void {
     this.gpuBytes -= tableBytes(table);
-    this.gl.deleteTexture(table.texture);
+    if (!(table.sums instanceof Uint32Array)) this.gl.deleteTexture(table.sums);
   }
 
   releaseImage(image: WebglLineImage): void {
@@ -462,6 +467,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     this.counter = undefined;
     for (const target of this.targets.values()) this.releaseTarget(target);
     this.targets.clear();
+    this.painter?.rest();
   }
 
   isBehind(): boolean {
@@ -471,7 +477,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
       if (done) gl.deleteSync(fence);
       return !done;
     });
-    return this.fences.length >= 3 || this.lateFrames >= 3;
+    return this.fences.length >= 3 || this.lateFrames >= 3 || this.paintsLate;
   }
 
   /** Marks the end of one frame for `isBehind`. */
@@ -479,6 +485,8 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     const { gl } = this;
     // Some browsers let the page wait for a busy GPU, so that no fence is ever open when it looks.
     const drawnAt = performance.now();
+    if (this.paintMs > 0) this.paintsLate = this.paintMs > LATE_FRAME_MS;
+    this.paintMs = 0;
     requestAnimationFrame(() => { this.lateFrames = performance.now() - drawnAt > LATE_FRAME_MS ? this.lateFrames + 1 : 0; });
     if (this.fences.length >= 4) return;
     const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -491,23 +499,20 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     const { gl } = this;
     const result = this.reuseImage(image, layer.styled ? 4 : 1, view, 1);
     result.scale = 1;
+    const lines = gatherLines(layer, axisA, axisB, rangeA, rangeB, view.grid);
+    const painter = lines.count * result.width >= MIN_PAINTED_PIXELS ? this.openPainter() : null;
+    if (painter !== null) return this.paint(painter, result, view, null, createStrokes(lines), layer.styled && lines.count > result.height);
     const target = this.lineTarget(result, layer.styled);
     this.clear(target, result);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
-    const lines = gatherLines(layer, axisA, axisB, rangeA, rangeB, view.grid);
     this.drawLineBatch(lines, { alpha: 1, color: [1, 1, 1, 1], premultiply: true });
     // Fewer lines leave most pixels to one of them.
     const shares = view.fine && target !== result.framebuffer && lines.count > result.height ? this.shareTarget(result) : null;
     if (shares !== null) {
       this.clear(shares, result);
-      this.drawShares(shares, result, lines.count, { premultiply: true, scale: 1 }, () => {
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
-        gl.vertexAttribPointer(0, 1, gl.FLOAT, false, 8, 0);
-        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 8, 4);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer);
-        gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 8, 0);
-      });
+      this.strokeRecords.write(createStrokes(lines));
+      this.drawShares(shares, result, lines.count);
     }
     gl.disable(gl.BLEND);
     this.finish(target, result, shares);
@@ -553,12 +558,21 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     const fine = view.fine && (size + LINE_BLOCK_2) * 2 <= this.maxTextureSize ? 2 : 1;
     const scale = lineSumScale(layer.count, size * slope) / unit;
     result.scale = 1 / (scale * unit);
+    const perLine = 1 / (scale * unit * samples);
+    const crowd = view.fine ? lineCrowd(layer.count) : 0;
+    const strokes = createHeavyStrokes(table, edges, result.height, scale);
+    const { sums: source } = table;
+    if (source instanceof Uint32Array) {
+      return this.paint(this.painter!, result, view, table.light ? {
+        crowd, edges, entries: lineTableSize(table.a), fine: view.fine ? 2 : 1, lines: perLine, samples, scale, table: source,
+      } : null, strokes, channels === 4);
+    }
     const target = this.lineTarget(result, view.fine && channels === 4);
     const shares = target !== result.framebuffer ? this.shareTarget(result) : null;
     if (!table.light) {
       this.clear(target, result);
       if (shares !== null) this.clear(shares, result);
-      this.drawHeavyLines(target, shares, table, edges, result, scale);
+      this.drawHeavyLines(target, shares, strokes, result);
       this.finish(target, result, shares);
       return result;
     }
@@ -578,7 +592,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
       gl.bindTexture(gl.TEXTURE_2D, source);
       return uniform;
     };
-    let uniform = pass(cells.framebuffer, size, size, 'cells', CELLS_FRAGMENT, table.texture);
+    let uniform = pass(cells.framebuffer, size, size, 'cells', CELLS_FRAGMENT, source);
     gl.uniform1i(uniform('u_table'), 0);
     gl.activeTexture(gl.TEXTURE1);
     this.uploadEdges(edges, size + 1);
@@ -593,7 +607,6 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     const first = this.target(`first ${kind}`, channels, ...firstSize);
     const second = this.target(`second ${kind}`, channels, ...secondSize);
     const middle = Math.ceil(width / 2 - 0.5);
-    const perLine = 1 / (scale * unit * samples);
     for (const swap of [0, 1]) {
       const from = swap === 0 ? 0 : middle;
       const to = swap === 0 ? middle : result.width;
@@ -615,7 +628,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
         gl.uniform1i(uniform('u_samples'), samples);
         gl.uniform1i(uniform('u_shares'), picture === target ? 0 : 1);
         gl.uniform1i(uniform('u_cells'), 1);
-        gl.uniform1f(uniform('u_crowd'), picture === target && view.fine ? lineCrowd(layer.count) : 0);
+        gl.uniform1f(uniform('u_crowd'), picture === target ? crowd : 0);
         gl.uniform4f(uniform('u_lines'), channels === 1 ? perLine : 0, 0, 0, channels === 1 ? 0 : perLine);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, cells.texture);
@@ -627,7 +640,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
       }
     }
     gl.bindVertexArray(null);
-    this.drawHeavyLines(target, shares, table, edges, result, scale);
+    this.drawHeavyLines(target, shares, strokes, result);
     this.finish(target, result, shares);
     return result;
   }
@@ -674,72 +687,60 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     gl.clear(gl.COLOR_BUFFER_BIT);
   }
 
-  /** Adds the heavy cells to a picture that was drawn or cleared before. */
-  private drawHeavyLines(
-    target: WebGLFramebuffer, shares: WebGLFramebuffer | null, { a, b, channels, heavy }: WebglLineTable, edges: Uint32Array,
-    image: WebglLineImage, scale: number,
-  ): void {
-    if (heavy.length === 0) return;
+  /** Null where shaders are the better way, or the only one. */
+  private openPainter(): LinePainter | null {
+    return this.painter ??= this.painter === undefined && hasRowKernels() ? createLinePainter() : null;
+  }
+
+  /** Fills a picture on the CPU. Colors only mix by the shares of the lines where the quality counts. */
+  private paint(
+    painter: LinePainter, image: WebglLineImage, { area, coarse, fine }: LineView, table: PaintTable | null, strokes: Float32Array, shares: boolean,
+  ): WebglLineImage {
     const { gl } = this;
-    const size = image.height;
-    const width = lineTableSize(a);
-    const rowsA = new Uint32Array(width);
-    const rowsB = new Uint32Array(lineTableSize(b));
-    writeEntryRows(edges, size, rowsA);
-    writeEntryRows(edges.subarray(size + 1), size, rowsB);
-    const stride = channels + 1;
-    const count = heavy.length / stride;
-    const vertices = new Float32Array(count * 2 * stride);
-    for (let line = 0; line < count; line++) {
-      const cell = heavy[line * stride]!;
-      const at = line * 2 * stride;
-      vertices[at] = (rowsA[cell % width]! + 0.5) / size;
-      vertices[at + stride] = (rowsB[Math.floor(cell / width)]! + 0.5) / size;
-      for (let channel = 1; channel <= channels; channel++) {
-        vertices[at + channel] = vertices[at + stride + channel] = heavy[line * stride + channel]!;
-      }
-    }
+    const { channels, height, width } = image;
+    const started = performance.now();
+    const picture = painter.paint(
+      { channels, columns: width, rows: height, shares: fine && shares, width: (area.right - area.left) / coarse }, table, strokes);
+    gl.bindTexture(gl.TEXTURE_2D, image.texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, channels === 4 ? gl.RGBA : gl.RED, gl.FLOAT, picture);
+    if (coarse === 1) this.paintMs += performance.now() - started;
+    return image;
+  }
+
+  /** Adds single lines to a picture that was drawn or cleared before. */
+  private drawHeavyLines(target: WebGLFramebuffer, shares: WebGLFramebuffer | null, strokes: Float32Array, image: WebglLineImage): void {
+    const count = strokes.length / STROKE_NUMBERS;
+    if (count === 0) return;
+    const { gl } = this;
     const { program, uniform } = this.use('heavy', HEAVY_VERTEX, HEAVY_FRAGMENT);
     gl.useProgram(program);
     gl.bindFramebuffer(gl.FRAMEBUFFER, target);
-    gl.viewport(0, 0, image.width, size);
-    gl.uniform1f(uniform('u_scale'), scale);
-    gl.bindVertexArray(this.heavyVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.heavyBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STREAM_DRAW);
-    gl.vertexAttribPointer(0, 1, gl.FLOAT, false, stride * 4, 0);
-    gl.vertexAttribPointer(1, channels, gl.FLOAT, false, stride * 4, 4);
+    gl.viewport(0, 0, image.width, image.height);
+    gl.uniform1i(uniform('u_records'), 0);
+    this.strokeRecords.write(strokes);
+    this.strokeRecords.bind(0);
+    gl.bindVertexArray(this.vao);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
     gl.drawArrays(gl.LINES, 0, count * 2);
-    if (shares !== null) {
-      this.drawShares(shares, image, count, { premultiply: false, scale }, () => {
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.heavyBuffer);
-        gl.vertexAttribPointer(0, 1, gl.FLOAT, false, stride * 8, 0);
-        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, stride * 8, stride * 4);
-        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride * 8, 4);
-      });
-    }
+    if (shares !== null) this.drawShares(shares, image, count);
     gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
   }
 
-  /** Adds the shares of lines whose ends and colors `bind` tells, one line per instance. */
-  private drawShares(
-    target: WebGLFramebuffer, { height, width }: WebglLineImage, count: number,
-    { premultiply, scale }: { premultiply: boolean; scale: number }, bind: () => void,
-  ): void {
+  /** Adds the shares of the first `count` lines of the records. */
+  private drawShares(target: WebGLFramebuffer, { height, width }: WebglLineImage, count: number): void {
     const { gl } = this;
     const { program, uniform } = this.use('shares', SHARES_VERTEX, SHARES_FRAGMENT);
     gl.useProgram(program);
     gl.bindFramebuffer(gl.FRAMEBUFFER, target);
     gl.viewport(0, 0, width, height);
     gl.uniform2f(uniform('u_size'), width, height);
-    gl.uniform1f(uniform('u_scale'), scale);
-    gl.uniform1i(uniform('u_premultiply'), premultiply ? 1 : 0);
-    gl.bindVertexArray(this.shareVao);
-    bind();
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    gl.uniform1i(uniform('u_records'), 0);
+    this.strokeRecords.bind(0);
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, count * 6);
     gl.bindVertexArray(null);
   }
 
@@ -798,9 +799,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     for (const { program } of this.programs.values()) gl.deleteProgram(program);
     gl.deleteBuffer(this.positionBuffer);
     gl.deleteBuffer(this.colorBuffer);
-    gl.deleteBuffer(this.heavyBuffer);
-    gl.deleteVertexArray(this.heavyVao);
-    gl.deleteVertexArray(this.shareVao);
+    this.strokeRecords.dispose();
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.lineVao);
   }
@@ -895,6 +894,46 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     this.programs.set(name, result);
     return result;
   }
+}
+
+/** Lines from `gatherLines`, with their opacity in their colors. */
+function createStrokes({ colors, count, positions }: { colors: Uint32Array | null; count: number; positions: Float32Array }): Float32Array {
+  const strokes = new Float32Array(count * STROKE_NUMBERS);
+  const bytes = colors && new Uint8Array(colors.buffer);
+  for (let line = 0; line < count; line++) {
+    const at = line * STROKE_NUMBERS;
+    strokes[at] = positions[line * 2]!;
+    strokes[at + 1] = positions[line * 2 + 1]!;
+    if (bytes === null) {
+      strokes[at + 4] = 1;
+      continue;
+    }
+    const alpha = bytes[at + 3]! / 255;
+    for (let channel = 0; channel < 3; channel++) strokes[at + 4 + channel] = bytes[at + channel]! / 255 * alpha;
+    strokes[at + 7] = alpha;
+  }
+  return strokes;
+}
+
+/** The cells of a table that are drawn as lines, see `STROKE_NUMBERS`. */
+function createHeavyStrokes({ a, b, channels, heavy }: WebglLineTable, edges: Uint32Array, size: number, scale: number): Float32Array {
+  const stride = channels + 1;
+  const count = heavy.length / stride;
+  const strokes = new Float32Array(count * STROKE_NUMBERS);
+  if (count === 0) return strokes;
+  const width = lineTableSize(a);
+  const rowsA = new Uint32Array(width);
+  const rowsB = new Uint32Array(lineTableSize(b));
+  writeEntryRows(edges, size, rowsA);
+  writeEntryRows(edges.subarray(size + 1), size, rowsB);
+  for (let line = 0; line < count; line++) {
+    const cell = heavy[line * stride]!;
+    const at = line * STROKE_NUMBERS;
+    strokes[at] = (rowsA[cell % width]! + 0.5) / size;
+    strokes[at + 1] = (rowsB[Math.floor(cell / width)]! + 0.5) / size;
+    for (let channel = 0; channel < channels; channel++) strokes[at + 4 + channel] = heavy[line * stride + 1 + channel]! * scale;
+  }
+  return strokes;
 }
 
 function tableBytes({ a, b, channels }: { a: AxisSteps; b: AxisSteps; channels: number }): number {

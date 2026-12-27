@@ -13,9 +13,11 @@ any good computer. This page is for the cases where that is not enough.
 | Phones | 1 million |
 | Office laptops without a separate graphics card | 5 million |
 | Current laptops and desktop computers | 25 million, and up to 100 million with enough memory |
+| Strong computers with WebGPU | [Up to a billion](#hundreds-of-millions-of-rows) |
 
 Two numbers decide. **Memory:** each row takes 4 bytes per `Float32` column in your page, and
-about the same on the graphics card. **Pixels:** a large window on a high-resolution screen
+about the same on the graphics card. Smaller types take less, and colors and sizes from
+[rules](/guides/filter-and-style/) take almost nothing. **Pixels:** a large window on a high-resolution screen
 costs more than more rows do. Measured numbers are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), and the
 [device test](https://m-charts.matthiaslettl.com/lab) of the demo finds the limit of your own
@@ -28,7 +30,7 @@ virtual machines and some company laptops draw with the processor.
 
 ```ts software
 const { gpu, renderer, software } = plot.getDiagnostics();
-if (software) element.textContent = 'Your browser draws without a graphics card. Large data will be slow.';
+if (software) element.textContent = 'Your browser draws without a graphics card. Very large data will be slow.';
 console.log(renderer, gpu);
 ```
 
@@ -46,7 +48,10 @@ acceleration when available" is off.
 
 - **Sort by X.** Lines start faster then, and scatter plots find the point under the pointer at
   once.
-- **Use `Float32Array`** where seven digits are enough.
+- **Use the smallest type that fits:** `Float32Array` where seven digits are enough, and `Uint8Array`,
+  `Uint16Array` or `Int16Array` for small whole numbers. They take less memory, also on the graphics card
+  with WebGPU, and filters and counts read them faster. A browser gives one array 2 to 4 GB at most, so a
+  billion rows need columns of one or two bytes.
 - **Pass what you know.** `dataDomain` in scatter plots and lines and `domain` in histograms
   each save a scan over all rows.
 - **Prepare in a worker,** so that the page stays usable while loading. See
@@ -75,8 +80,29 @@ Cross-Origin-Embedder-Policy: require-corp
 ```
 
 They also keep out images, frames and scripts from other sites that do not agree to it, so try the page
-afterwards. If your site sets a content security policy, it needs `blob:` in
+afterwards. If they do keep something out that you need, browsers like Chrome and Edge take one other header instead,
+on computers from [version 137](https://chromestatus.com/feature/5141940204208128) and on Android from 146. It
+[isolates the page alone](https://github.com/WICG/document-isolation-policy#document-isolation-policy-in-a-nutshell), so windows
+and frames of other sites keep working, and their images load without cookies. Other browsers ignore it and use one core:
+
+```http isolation
+Document-Isolation-Policy: isolate-and-credentialless
+```
+
+If your site sets a content security policy, it needs `blob:` in
 [`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
+
+## Hundreds of millions of rows
+
+A billion rows work in every chart but maps, which end at about 200 million. On an Apple M4 Pro, a scatter plot
+with a billion points starts within two seconds and then answers a new filter in a fraction of one. That needs a
+few things:
+
+- **Columns of one or two bytes** in shared memory. Two `Uint16Array` for the position and one `Uint8Array` for the
+  color are 5 GB for a billion rows.
+- **WebGPU**, and a graphics card with room for the same columns. WebGL2 needs 4 bytes for each value.
+- **No list of all rows.** Do not read `sourceIndices` of a large selection, which takes 4 bytes per row.
+  `selectedCount` has the number, and a mask of a [link](/guides/linked-plots/) takes one bit per row.
 
 ## Memory
 

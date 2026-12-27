@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeichne Messwerte, während sie eintreffen, folge den neuesten, und halte an, wenn jemand genauer hinsieht.
-source: 7b18de3899c8
+source: bb67fff6ee4f
 ---
 
 In dieser Anleitung zeichnest du eine Linie, die pro Sekunde um tausend Werte wächst. Das dauert etwa
@@ -24,8 +24,7 @@ Ein Paket hat dieselbe Form wie die Spalten eines normalen Diagramms:
 
 ::code{name="batch"}
 
-Sammle die Werte kurz, statt jeden einzeln zu senden. Fünf Pakete pro Sekunde sehen flüssig aus und
-lassen Zeit für alles andere.
+Pakete können beliebig groß sein. Das Diagramm fasst zusammen, was zwischen zwei Bildern ankommt.
 
 ## 2. Das Diagramm
 

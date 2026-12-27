@@ -61,6 +61,7 @@ export function createFastScatterWebgpuPlot(
             backend: 'webgpu',
           })),
           onError: (error) => lifecycle.onError(error),
+          onRecovered: () => lifecycle.onReady(),
         },
         packedStyles,
         pointCapacity,

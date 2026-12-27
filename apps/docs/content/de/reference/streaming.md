@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Quellen, Optionen und die Steuerung von Diagrammen, die wachsen.
-source: 6185458f7d95
+source: 5673082bc4d0
 ---
 
 Wie du sie nutzt, beschreibt [Live-Daten](/guides/streaming/).
@@ -9,10 +9,19 @@ Wie du sie nutzt, beschreibt [Live-Daten](/guides/streaming/).
 ## Optionen
 
 Die Funktionen mit `Streaming` im Namen nehmen die Optionen des normalen Diagramms. Es fehlt, was die Quelle
-mitbringt: `columns`, `spec`, `dataDomain`, `buffers` bei parallelen Koordinaten, `aggregation` bei Histogrammen,
-und `clientView`. Dazu kommen:
+mitbringt: `columns`, `spec`, `dataDomain`, `buffers` bei parallelen Koordinaten und `aggregation` bei
+Histogrammen. Dazu kommen:
 
 ::api{name="LineStreamingPlotOptions" only="dataSource,viewportPolicy,pauseViewportFollowingOnInteraction,onStreamProgress,signal"}
+
+`clientView` hat hier keine `view`, denn die legt das Diagramm aus seinen Zeilen an:
+
+| Diagramm | Felder von `clientView` |
+| --- | --- |
+| Streudiagramm, Linien, Karte | `state`, `xField`, `yFieldByKey`, `onListenerError` |
+| Histogramm | `state`, `fieldByParameter`, `onListenerError` |
+| Parallele Koordinaten | `state`, `fieldByAxis`, `onListenerError` |
+| Tabelle | `state`, `fieldByKey`, `onListenerError` |
 
 ## Die Quelle
 
@@ -25,8 +34,8 @@ Die anderen unterscheiden sich darin, was sie im Voraus wissen:
 | Diagramm | Felder |
 | --- | --- |
 | Karte | Wie oben. `domain` ist ein Gebiet mit `x` und `y`, jeweils mit `min` und `max`. |
-| Histogramm | `batches`, `spec`, `expectedCount`, `initialCapacity` |
-| Parallele Koordinaten | `batches`, `domainsByAxis`, `expectedCount`, `initialCapacity`, `missingValueCountByAxis` |
+| Histogramm | `batches`, `spec`, `expectedCount`, `idAt`, `initialCapacity` |
+| Parallele Koordinaten | `batches`, `domainsByAxis`, `expectedCount`, `idAt`, `initialCapacity`, `missingValueCountByAxis` |
 | Tabelle | `batches`, `spec`, `expectedCount`, `initialCapacity` |
 
 ## Die Steuerung
@@ -52,5 +61,6 @@ Automatische Änderungen des sichtbaren Bereichs melden das normale `viewportcha
 
 | Funktion | Ergebnis |
 | --- | --- |
+| `readColumnBatches(body, { columns, rowsPerBlock, signal })` | Pakete von Spalten aus einer [binären Antwort](/guides/streaming/#von-deinem-server) |
 | `createScatterJsonRecordBatchSource(stream, { schema })` | Pakete von Zeilen aus `{ "records": [ … ] }` |
 | `createScatterStreamSourceFromRecordBatches(batches)` | Eine Quelle für `createScatterStreamingPlot` |

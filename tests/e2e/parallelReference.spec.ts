@@ -116,6 +116,30 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     });
   }
 
+  for (const rows of [3_000, 1_200_000]) {
+    test(`${renderer} parallel plots move the axes of a client view with ${rows} rows`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareMovedAxes(options),
+        { fixture, options: { renderer, rows } });
+      expect(errors).toEqual([]);
+      expect(result).toMatchObject({ events: 0, refused: 'TypeError', soon: 'cadb' });
+      expect(result.changed).toBeGreaterThan(0.05);
+      expect(result.moved).toEqual(result.direct);
+      expect(result.moved.axes).toBe('cadb');
+      expect(result.moved.rows.length).toBeGreaterThan(0);
+      expect(result.back).toEqual(result.before);
+      expect(result.both).toEqual(result.last);
+      expect(result.both.selected).not.toBe(result.before.selected);
+      expect(result.far).toBeLessThan(0.001);
+      expect(result.farBack).toBeLessThan(0.001);
+      expect(result.farBoth).toBeLessThan(0.001);
+    });
+  }
+
   for (const fails of [false, true]) {
     test(`${renderer} parallel plots draw the same from columns in shared memory${fails ? ' when the threads fail' : ''}`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);

@@ -84,7 +84,7 @@ function registerViewportTests(renderer: string) {
   });
 
   test('scatter resumes following from a zoomed URL while a subplot has the focus', async ({ page }) => {
-    await page.goto(`/m-scatter?renderer=${renderer.toLowerCase()}&points=1000000&webgpuData=${stream}&__e2eStreamUnknownDomain=1&__e2eScatterFastRouteStateHook=1&xMin=100000&xMax=200000`);
+    await page.goto(`/m-scatter?renderer=${renderer.toLowerCase()}&points=1000000&webgpuData=stream-local&__e2eStreamUnknownDomain=1&__e2eScatterFastRouteStateHook=1&xMin=100000&xMax=200000`);
     const controls = page.getByTestId('streaming-viewport-controls');
     await expect(controls).toHaveAttribute('data-following', 'false');
     await page.evaluate(() => window.__scatterFastRouteStateTestHook!.setFocusedPlot('signal'));

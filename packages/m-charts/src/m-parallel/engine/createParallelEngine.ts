@@ -12,6 +12,7 @@ import {
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
 import { BrushSelection } from '../core/brushSelection.js';
+import { boundParallelBuffers } from '../core/keptLineCounts.js';
 import {
   normalizeParallelBrushIntervals,
   selectParallelRecordIdsByBrushes,
@@ -1440,7 +1441,8 @@ export function createParallelEngine(
       ) {
         if (previousBuffers.activeMask !== undefined && optionsState.buffers.activeMask !== undefined &&
           previousBuffers.recordCount === optionsState.buffers.recordCount &&
-          previousBuffers.axisOrder === optionsState.buffers.axisOrder &&
+          // Client views only ever move their axes.
+          (previousBuffers.axisOrder === optionsState.buffers.axisOrder || [previousBuffers, optionsState.buffers].every((buffers) => boundParallelBuffers.has(buffers))) &&
           optionsState.preserveDrawingBuffer === previousPreserveDrawingBuffer && renderer?.updateClientViewBuffers !== undefined) {
           cancelScheduledSelectedVisualUpdate();
           selectionRequestSequence += 1;
@@ -1487,6 +1489,10 @@ export function createParallelEngine(
           }, (error: unknown) => {
             if (!disposed && renderer === activeRenderer && optionsState.buffers === requestedBuffers) handleSetupError(error, 'Client-view buffer update failed.');
           });
+          if (previousBuffers.axisOrder !== requestedBuffers.axisOrder) {
+            syncBrushOverlay();
+            emitLayoutChange('data');
+          }
           return;
         }
         cancelScheduledSelectedVisualUpdate();

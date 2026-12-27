@@ -12,6 +12,7 @@ import { chromium, firefox, webkit } from '@playwright/test';
  *   pnpm benchmark:operations --charts line --modes points,series,unsorted
  *
  * `--shared` puts the columns into shared memory on a page that is isolated from other origins, so that all cores can test rows.
+ * `--styled` gives every row its own color, size, shape, opacity and direction, and adds three filters and two formulas.
  * `--profile` lists the functions that take the most time, and `--profile --step brushFirst` only those of one step.
  * `firstMs` is the time until the first picture, `doneMs` until the last one, `blockedMs` the longest time in which the page did not answer.
  */
@@ -80,16 +81,16 @@ try {
                   else console.table(summarize((await session.send('Profiler.stop')).profile));
                 });
               }
-              const result = await page.evaluate(([chart, renderer, rows, mode, shared, limit]) =>
+              const result = await page.evaluate(([chart, renderer, rows, mode, shared, limit, styled]) =>
                 (globalThis as unknown as { benchmark: typeof import('../tests/browser/operations.browser.js') })
-                  .benchmark.measureOperations(chart as never, renderer as never, Number(rows), mode as never, shared === 'shared', limit === '' ? {} : { previewRowLimit: Number(limit) }),
-              [chart, renderer, rows, mode, isShared ? 'shared' : '', list('preview-limit', '')[0]!])
+                  .benchmark.measureOperations(chart as never, renderer as never, Number(rows), mode as never, shared === 'shared', limit === '' ? {} : { previewRowLimit: Number(limit) }, styled === 'styled'),
+              [chart, renderer, rows, mode, isShared ? 'shared' : '', list('preview-limit', '')[0]!, process.argv.includes('--styled') ? 'styled' : ''])
                 .catch((error: Error) => ({ error: error.message.split('\n')[0] }));
               if (session && step === '') console.table(summarize((await session.send('Profiler.stop')).profile));
               if (process.argv.includes('--table')) {
                 console.log(`\n${name} ${chart} ${mode} ${renderer} ${rows}`);
                 console.table(result);
-              } else console.log(JSON.stringify({ browser: name, chart, mode, renderer, rows: Number(rows), ...result }));
+              } else console.log(JSON.stringify({ browser: name, chart, mode, renderer, rows: Number(rows), shared: isShared, styled: process.argv.includes('--styled'), ...result }));
             } finally {
               await browser.close();
             }

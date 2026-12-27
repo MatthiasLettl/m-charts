@@ -338,7 +338,10 @@ export class HistogramWebglRenderer {
     const previousGpuDurationMs = previousTiming?.disjoint ? undefined : previousTiming?.durationMs;
     const startedAt = now();
     const gl = this.gl;
-    const buffers = this.uploadBuffersIfNeeded();
+    this.uploadBuffersIfNeeded();
+    const buffers = this.currentBuffers;
+    // A listener of the upload can draw newer counts or remove the plot.
+    if (this.disposed || buffers === null) return null;
     const theme = resolveHistogramRendererTheme(this.options.theme);
 
     this.gpuTimer.begin();
@@ -419,10 +422,8 @@ export class HistogramWebglRenderer {
     this.emitMetrics({ phase: 'dispose' });
   }
 
-  private uploadBuffersIfNeeded(): HistogramRendererBuffers {
-    if (!this.buffersDirty && this.currentBuffers !== null) {
-      return this.currentBuffers;
-    }
+  private uploadBuffersIfNeeded(): void {
+    if (!this.buffersDirty && this.currentBuffers !== null) return;
 
     const startedAt = now();
     const buffers = buildHistogramRendererBuffers({
@@ -460,8 +461,6 @@ export class HistogramWebglRenderer {
         separatorInstanceCount: buffers.metrics.separatorInstanceCount,
       }),
     });
-
-    return buffers;
   }
 
   private syncCanvasSize(): void {

@@ -338,8 +338,8 @@ const word = new Uint32Array(1);
 const float = new Float32Array(word.buffer);
 
 /** The code of the first stored number from `value` on, like `toCode` in the shader. */
-function toCode(value: number, mode: number): number {
-  if (mode !== 0) return Math.min(0xffff_ffff, Math.max(0, Math.ceil(value)));
+function toCode(value: number, { encoding: { offset }, storageMode }: GpuColumn): number {
+  if (storageMode !== 0) return Math.min(0xffff_ffff, Math.max(0, Math.ceil(value) - offset));
   float[0] = roundUpToFloat(value) + 0;
   return (word[0]! >>> 31 === 1 ? ~word[0]! : word[0]! | 0x8000_0000) >>> 0;
 }
@@ -358,10 +358,10 @@ export async function countBubblesWithGpu(
   if (grid !== null && cellStarts === null) return null;
   const cellCount = grid === null ? 0 : grid.columnCount * grid.lineCount * (selected === null ? 1 : 2);
   const [columns, lines] = cellStarts === null ? [new Float64Array(1), new Float64Array(1)] : [cellStarts.x, cellStarts.y];
-  const toAxis = (starts: Float64Array, { storageMode: mode }: GpuColumn) => ({
-    codes: Uint32Array.from(starts, (start) => toCode(start, mode)),
+  const toAxis = (starts: Float64Array, column: GpuColumn) => ({
+    codes: Uint32Array.from(starts, (start) => toCode(start, column)),
     density: starts.length < 2 ? 0 : (starts.length - 1) / (starts.at(-1)! - starts[0]!),
-    origin: mode === 0 ? roundUpToFloat(starts[0]!) : starts[0]!,
+    origin: column.storageMode === 0 ? roundUpToFloat(starts[0]!) : starts[0]! - column.encoding.offset,
   });
   const [xAxis, yAxis] = [toAxis(columns, x), toAxis(lines, y)];
   if (![xAxis, yAxis].every(({ density, origin }) => density < Number.MAX_VALUE && Math.abs(origin) < Number.MAX_VALUE)) return null;
@@ -387,8 +387,8 @@ export async function countBubblesWithGpu(
     const stepCount = Math.max(1, Math.ceil(rowCount / STEP_ROWS));
     const params = new Uint32Array(stepCount * PARAMS_STRIDE / 4);
     const floats = new Float32Array(params.buffer);
-    const [xStart, yStart] = [toCode(bounds.xMin, x.storageMode), toCode(bounds.yMin, y.storageMode)];
-    const [xEnd, yEnd] = [toCode(getNext(bounds.xMax), x.storageMode), toCode(getNext(bounds.yMax), y.storageMode)];
+    const [xStart, yStart] = [toCode(bounds.xMin, x), toCode(bounds.yMin, y)];
+    const [xEnd, yEnd] = [toCode(getNext(bounds.xMax), x), toCode(getNext(bounds.yMax), y)];
     const paramsBuffer = createBuffer('params', params.byteLength, UNIFORM | COPY_DST);
     const startsBuffer = createBuffer('starts', (columns.length + lines.length) * 4, STORAGE | COPY_DST);
     device.queue.writeBuffer(startsBuffer, 0, xAxis.codes);
