@@ -977,7 +977,8 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       const difference = await page.evaluate(async ({ fixture, shots }) => (await import(fixture)).comparePngs(...shots), { fixture, shots });
       expect(difference.painted).toBeGreaterThan(0.2);
       // Wide lines have round ends. The selection gives them to every line of the reference, but not to those of a picture.
-      expect(difference.mean).toBeLessThan(look === 'selected' ? 1 : 0.02);
+      // Without a GPU that changes three times as many pixels at the edges of the lines, each by about one sample of four.
+      expect(difference.mean).toBeLessThan(look !== 'selected' ? 0.02 : hardware ? 1 : 2);
       expect(difference.strong).toBeLessThan(look === 'selected' ? 0.005 : 0.0002);
     });
   }
