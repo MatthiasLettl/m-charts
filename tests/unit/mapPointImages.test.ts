@@ -261,3 +261,19 @@ const start = () => {
   images.dispose();
   assert.ok(backend.images.every(({ isDisposed }) => isDisposed));
 }
+
+// Nothing stays of a table that a smaller one replaces, and nothing of the last one after the end.
+{
+  const { images } = start();
+  const hasTable = () => (Reflect.get(images, 'found') as { readonly views: readonly unknown[] }).views.length > 0;
+  const apply = (scene: MapScene) => images.apply(scene.getFrame(false), { isComplete: true, isPreview: false });
+  const scene = createScene([{ id: 'all', type: 'point', yKey: 'lat' }]);
+  apply(scene);
+  assert.ok(hasTable());
+  scene.update({ columns: slice(10) });
+  apply(scene);
+  assert.ok(!hasTable());
+  apply(createScene([{ id: 'all', type: 'point', yKey: 'lat' }]));
+  images.dispose();
+  assert.ok(!hasTable());
+}

@@ -1,5 +1,5 @@
 import {
-  createHistogramPlot, createLinePlot, createParallelPlot, createParallelPlotBuffers, createTablePlot, type ResolvedPlotRenderer,
+  createHistogramPlot, createLinePlot, createMapPlot, createParallelPlot, createParallelPlotBuffers, createTablePlot, type ResolvedPlotRenderer,
 } from '@matthiaslettl/m-charts/plots';
 
 const createIds = (count: number) => Array.from({ length: count }, (_, row) => String(row));
@@ -20,6 +20,13 @@ const charts = {
   line: {
     create: (host: HTMLElement, columns: object, renderer: ResolvedPlotRenderer) => createLinePlot(host, {
       ...columns, axisMode: 'xy', mode: 'pan', renderer, spec: { plots: [{ id: 'b', label: 'B', lines: [{ yKey: 'b' }] }], xLabel: 'A' }, viewport: { x: range, yByPlot: { b: range } },
+    } as never),
+    read: (a: Float64Array, b: Float64Array) => ({ columns: { ids: createIds(a.length), series: Uint8Array.from(a, (_, row) => row % 40), x: a, y: { b } } }),
+  },
+  // The points are in an image with the ones that others do not hide.
+  map: {
+    create: (host: HTMLElement, columns: object, renderer: ResolvedPlotRenderer) => createMapPlot(host, {
+      ...columns, renderer, spec: { layers: [{ type: 'line', yKey: 'b' }, { type: 'point', yKey: 'b' }] }, viewport: { center: { x: 5, y: 5 }, zoom: 5 },
     } as never),
     read: (a: Float64Array, b: Float64Array) => ({ columns: { ids: createIds(a.length), series: Uint8Array.from(a, (_, row) => row % 40), x: a, y: { b } } }),
   },
