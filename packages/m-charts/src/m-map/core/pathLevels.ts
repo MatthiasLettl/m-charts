@@ -436,7 +436,7 @@ class CullJob extends LevelJob {
   }
 
   private add({ rows, x, y }: Rows, { from, isNext }: Part, order: Uint32Array | null): void {
-    const { culler, path: { table }, previous, view: { only } } = this;
+    const { culler, path: { table }, previous, view: { forms, only } } = this;
     const { length } = rows;
     // The row before belongs to these ones when its way goes to the first of them.
     const start = previous === null ? 0 : 1;
@@ -447,10 +447,12 @@ class CullJob extends LevelJob {
     ways.y.set(y, start);
     if (order === null) ways.rows.set(rows, start);
     else for (let index = 0; index < length; index += 1) ways.rows[start + index] = order[rows[index]! & ~STROKE_START]! + (rows[index]! >= STROKE_START ? STROKE_START : 0);
+    const places = new Uint32Array(forms === null ? 0 : count);
     for (let index = 0; index < count; index += 1) {
-      const row = ways.rows[index]! & ~STROKE_START;
+      const row = places[index] = ways.rows[index]! & ~STROKE_START;
       ways.paths[index] = table.getPath(row) + (only === undefined || hasPosition(only, row) ? 0 : SKIPPED);
     }
+    forms?.read(places, ways.forms);
     if (count > 0) this.previous = { entry: ways.rows[count - 1]!, x: ways.x[count - 1]!, y: ways.y[count - 1]! };
     const kept = culler!.cull(count, isNext, this.rest === null, this.keptLayers);
     if (kept === 0) return;
@@ -666,7 +668,7 @@ export class PathLevels {
   /** Rather strokes with corners of up to 2 pixels than a frame that waits. */
   private getOther(view: PathView): ChosenLevel {
     if (!this.table.isReady) return { isReady: false, level: this.getDraft(), view };
-    const known = this.culled.filter((job) => job.level !== null && job.view.only === undefined && coversView(job.view, { ...view, isPreview: true }))
+    const known = this.culled.filter((job) => job.level !== null && job.view.only === undefined && coversView(job.view, { ...view, forms: job.view.forms, isPreview: true }))
       .sort((left, right) => Math.abs(left.view.shift - view.shift) - Math.abs(right.view.shift - view.shift));
     if (known.length > 0) return { isReady: false, level: known[0]!.level!, view: known[0]!.view };
     const levels = [...this.scales.values()].flatMap(({ level }) =>

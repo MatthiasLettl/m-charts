@@ -55,13 +55,10 @@ pub fn is_polar(y: u32) -> bool {
 
 /// Y on a flat map, which ends before the poles.
 pub fn to_flat(y: u32) -> f64 {
-    if !is_polar(y) {
-        f64::from(y)
-    } else if y < POLAR_STEPS {
-        0.0
-    } else {
-        4_294_967_296.0
-    }
+    let (y, steps, end) = (f64::from(y), f64::from(POLAR_STEPS), 4_294_967_296.0);
+    let north = (steps - y).max(0.0);
+    let south = (y - (end - steps)).max(0.0);
+    (y + (south - north) * POLAR_STRETCH).clamp(0.0, end)
 }
 
 impl Last {

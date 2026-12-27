@@ -41,6 +41,9 @@ export const packPoles = (y: number): number =>
 export const unpackPoles = (y: number): number =>
   y < POLAR_STEPS ? y - (POLAR_STEPS - y) * POLAR_STRETCH : y > SOUTH_STEPS ? y + (y - SOUTH_STEPS) * POLAR_STRETCH : y;
 
+/** Y of a row on a flat map, which ends before the poles. */
+export const toFlat = (y: number): number => Math.min(WORLD_UNITS, Math.max(0, unpackPoles(y)));
+
 export const isPolar = (y: number): boolean => y < POLAR_STEPS || y > SOUTH_STEPS;
 
 /** Y of a row with this latitude, see `POLAR_STEPS`. */

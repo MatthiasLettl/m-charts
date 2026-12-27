@@ -1,6 +1,6 @@
 import { createKernelMemory } from '../../plot-engine/core/rowKernels.js';
 import { BLOCK_ROWS } from './buffers.js';
-import { isPolar, WORLD_UNITS } from './mercator.js';
+import { isPolar, toFlat } from './mercator.js';
 
 /** Boxes of `BLOCK_ROWS` rows that one call can go through. */
 export const MAX_BOXES = 512;
@@ -278,6 +278,3 @@ class PlainPoints {
 /** The kernels work with 32-bit floats here. */
 const { fround } = Math;
 const DEPTH_PER_LOG = fround(FULL / fround(6.238_325));
-
-/** Y on a flat map, which ends before the poles. */
-const toFlat = (y: number): number => (!isPolar(y) ? y : y < WORLD_UNITS / 2 ? 0 : WORLD_UNITS);

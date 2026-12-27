@@ -1,9 +1,11 @@
-import { createRowStyles, RowStyles } from '../../xy-plot/core/rowStyles.js';
+import { areOpaque, createRowStyles, RowStyles } from '../../xy-plot/core/rowStyles.js';
 import { getStylePainting } from '../../xy-plot/core/styleColumns.js';
 import { packPointStyle, packStrokeStyle, PART_ROWS, STROKE_WORDS, type StrokePoints } from './buffers.js';
+import { SEE_THROUGH } from './hiddenStrokes.js';
 import {
   DEFAULT_MAP_POINT_SIZE_CSS_PX, getLayerLook, MAP_SHAPES, type ResolvedMapLayer, type ResolvedMapSpec,
 } from './spec.js';
+import type { StrokeForms } from './strokeCulling.js';
 import type { MapColor, MapColumns } from './types.js';
 
 const DEGREES = Math.PI / 180;
@@ -11,6 +13,12 @@ const DEGREES = Math.PI / 180;
 const COLUMN_MS = 2e-5;
 /** Fewer points say little about the time for one. */
 const MIN_MEASURED_POINTS = 16_384;
+/** A pixel can not count as many strokes as it takes to hide others when they let more through. */
+const MIN_HIDING_OPACITY = 1 / 64;
+/** More than any stroke has. */
+const NOTHING_HIDES = 2;
+/** Rows that tell how opaque most of them are. */
+const SAMPLED_ROWS = 1024;
 const createPart = () => ({
   partColors: new Uint32Array(PART_ROWS), partNumbers: new Float32Array(PART_ROWS), partPaths: new Uint32Array(PART_ROWS),
   partShapes: new Float32Array(PART_ROWS), partTurns: new Float32Array(PART_ROWS),
@@ -47,18 +55,24 @@ export class RowLooks {
   /** Of the most transparent series, without the opacities of single rows. */
   readonly opacity: number;
   private readonly largestSize: number;
+  private readonly smallestSize: number;
   private readonly angles: ArrayLike<number> | undefined;
   private readonly colors: Uint32Array;
   private readonly dashes: Uint8Array;
   /** Four bytes for each row. */
   private readonly channels: Uint8Array | undefined;
   private readonly ownColors: RowStyles | undefined;
+  /** Whether all strokes are as wide as each other, and at least as opaque as the most transparent series. */
+  private readonly hasSameForms: boolean;
   private readonly opacities: Float32Array;
+  /** Of some strokes at one scale, from the most transparent one on. */
+  private readonly sample: { opacities: readonly number[]; scale: number };
   /** The same for all points, unless rows have a style of their own. */
   private readonly pointStyle: number | undefined;
   private readonly rowOpacity: RowStyles | undefined;
   private readonly rotations: RowStyles | undefined;
   private readonly rotationScale: number = 1;
+  private readonly rowCount: number;
   private readonly series: ArrayLike<number> | undefined;
   private readonly shape: number;
   private readonly shapes: RowStyles | undefined;
@@ -117,8 +131,13 @@ export class RowLooks {
     if ([this.angles, this.rotations, this.shapes, this.sizes].every((column) => column === undefined)) {
       this.pointStyle = packPointStyle(this.size, this.shape, 0, false);
     }
-    const largest = Math.max(previous.looks?.largestSize ?? 0, this.sizes?.getLargestNumber(previous.start) ?? 0);
+    const [least, most] = this.sizes?.getPositiveRange(previous.start) ?? [Infinity, 0];
+    const largest = Math.max(known?.largestSize ?? 0, most);
     this.largestSize = largest;
+    this.smallestSize = Math.min(known?.smallestSize ?? Infinity, least);
+    this.hasSameForms = known?.hasSameForms !== false && layer.type === 'line' && this.findSameForms(previous.start);
+    this.sample = known?.sample ?? { opacities: [], scale: 0 };
+    this.rowCount = columns.x.length;
     this.maxRadius = isPoint ? Math.max(this.size, largest) : Math.max(...this.widths, largest) / 2;
   }
 
@@ -163,6 +182,50 @@ export class RowLooks {
       }
     }
     if (count >= MIN_MEASURED_POINTS) this.pointMs = (performance.now() - startedAt) / count;
+  }
+
+  /** See `hasSameForms`. It is known for the rows before `start`. */
+  private findSameForms(start: number): boolean {
+    const { channels, ownColors, widths } = this;
+    return this.sizes === undefined && widths.every((width) => width === widths[0]) && !this.hasDashes &&
+      this.rowOpacity === undefined && ownColors?.hasOpaqueColors(start) !== false &&
+      (channels === undefined || (channels.byteOffset % 4 === 0 && areOpaque(new Uint32Array(channels.buffer, channels.byteOffset, channels.length / 4), 24, start)));
+  }
+
+  /** Tells which strokes hide others. Null when all of them do, and are as wide as each other. */
+  getStrokeForms(scale: number, opacityScale: number): StrokeForms | null {
+    const { dashes, sample, series, sizes, widths } = this;
+    if (this.hasSameForms && this.opacity * opacityScale >= MIN_HIDING_OPACITY) return null;
+    const visit = (rows: Uint32Array, onStroke: (index: number, opacity: number, widthPx: number) => void) => {
+      const { length } = rows;
+      const colors = new Uint32Array(length);
+      const { partNumbers, partPaths } = getPart();
+      this.writeColors(rows, colors, 1);
+      sizes?.readNumbers(rows, partNumbers.subarray(0, length));
+      for (let index = 0; index < length; index += 1) {
+        const path = series === undefined ? 0 : partPaths[index]!;
+        const own = sizes === undefined ? 0 : partNumbers[index]!;
+        const widthPx = (own > 0 ? own : widths[path]!) * scale;
+        // Others show between the parts of a pattern.
+        onStroke(index, dashes[path] === 0 ? (colors[index]! >>> 24) / 255 * Math.min(1, widthPx) : 0, widthPx);
+      }
+    };
+    if (sample.scale !== scale) {
+      const found: number[] = [];
+      const step = Math.max(1, this.rowCount / SAMPLED_ROWS);
+      visit(Uint32Array.from({ length: Math.min(this.rowCount, SAMPLED_ROWS) }, (_, index) => index * step), (_, own) => found.push(own));
+      Object.assign(sample, { opacities: found.sort((left, right) => left - right), scale });
+    }
+    const hiding = sample.opacities.filter((own) => own * opacityScale >= MIN_HIDING_OPACITY);
+    // With the few most transparent ones, many more strokes would have to be in front of others.
+    const opacity = hiding[Math.floor(hiding.length / 4)] ?? NOTHING_HIDES;
+    const narrowest = Math.max(1, Math.min(this.smallestSize, ...widths) * scale);
+    return {
+      key: this.origin, opacity, scale,
+      read: (rows, out) => (opacity === NOTHING_HIDES && this.hasSameForms ? out.fill(SEE_THROUGH, 0, rows.length) : visit(rows, (index, own, widthPx) => {
+        out[index] = Math.min(127, Math.round((widthPx - narrowest) / 2)) + (own >= opacity ? 0 : SEE_THROUGH);
+      })),
+    };
   }
 
   /** Leaves the series of the rows in `partPaths`. */
@@ -220,7 +283,7 @@ export class RowLooks {
   }
 
   /** Radii in CSS pixels and shapes of some points. One by one they would take long in an order that has nothing to do with the table. */
-  readForms(rows: Uint32Array, radii: Float32Array, shapes: Float32Array): void {
+  readForms(rows: Uint32Array, radii: Float32Array | Float64Array, shapes: Float32Array): void {
     const { shape, size } = this;
     if (this.sizes === undefined) radii.fill(size);
     else {
@@ -238,8 +301,8 @@ export class RowLooks {
   }
 }
 
-/** Opacity bytes of up to 64 strokes with one on top of the other, by the opacity byte of one of them. */
-const stacked = new Uint8Array(256 * 65);
+/** Opacity bytes of up to 255 strokes with one on top of the other, by the opacity byte of one of them. */
+const stacked = new Uint8Array(256 * 256);
 let stackedOpacity = -1;
 
 function stackOpacities(words: Uint32Array, weights: Uint8Array, opacity: number): void {

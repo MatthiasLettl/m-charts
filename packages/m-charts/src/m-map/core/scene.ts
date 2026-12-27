@@ -41,7 +41,7 @@ const MAX_STROKE_POINTS = 1_000_000;
 const MAX_BUFFER_POINTS = 4_000_000;
 /** Strokes in front of another one that hide it, when they are not transparent. */
 const MIN_LAYERS = 4;
-const MAX_LAYERS = 64;
+const MAX_LAYERS = 254;
 /** The rest of a stroke behind so many others that nobody sees it. */
 const HIDDEN_OPACITY = 0.02;
 /** Strokes in front of the others until an image has all of them. */
@@ -369,6 +369,7 @@ export class MapScene {
     this.resetLayers();
     this.lastSelectedMask = selectedMask;
     this.lastLayers = [];
+    if (this.hasSelectedRows(start)) for (const { selected } of layers) selected.clear();
     this.layers = this.createLayers(layers, start);
     // The looks of the rows before stay as well.
     this.layers.forEach((state, index) => {
@@ -379,6 +380,13 @@ export class MapScene {
       state.lookValues = old.lookValues;
     });
     if (start > columns.x.length) throw new RangeError('A stream can only add rows.');
+  }
+
+  /** Whether a row from `start` on is selected, for source indices that grow with the rows. An application can select rows before they arrive. */
+  private hasSelectedRows(start: number): boolean {
+    const { columns: { sourceIndex }, selectedRows = [] } = this.options;
+    const first = sourceIndex?.[start] ?? start;
+    return selectedRows instanceof RowList ? selectedRows.rowCount > first : selectedRows.some((id) => id >= first);
   }
 
   /** The processor does the work of the GPU. */
@@ -749,7 +757,8 @@ export class MapScene {
 
   private createStrokeParts(state: LayerState, isPreview: boolean): MapPart[] {
     return this.getStrokeImages(state, isPreview).flatMap(({ image, points: { weights } }) => {
-      if (image === null || image.count === 0) return [];
+      // A sample can miss the only strokes in view.
+      if (image === null || (image.count === 0 && image.all === null)) return [];
       const part = this.createStrokePart(state, image.buffer, image.count, image.weight, image.maxWay);
       const { all } = image;
       // The colors have it already.
@@ -927,7 +936,9 @@ export class MapScene {
   private getPathView({ altitudeRange: [low, high], looks }: LayerState, visible: UnitArea | null, isPreview: boolean, only?: RowMask): PathView {
     const { camera, pixelRatio } = this;
     const isGlobe = camera.globeness > 0;
-    const opacity = looks.opacity * (this.options.opacityScale ?? 1);
+    const { opacityScale = 1 } = this.options;
+    const forms = looks.getStrokeForms(this.sizeScale * pixelRatio, opacityScale);
+    const opacity = (forms?.opacity ?? looks.opacity) * opacityScale;
     // As a power of 2, so that small changes keep the strokes.
     const layers = 2 ** Math.ceil(Math.log2(Math.log(HIDDEN_OPACITY) / Math.log(1 - Math.min(0.99, Math.max(0.01, opacity)))));
     return {
@@ -935,6 +946,7 @@ export class MapScene {
       camera,
       copies: this.getCopies(),
       detail: visible === null && !isGlobe ? new PathDetail(camera, pixelRatio) : null,
+      forms,
       isOnScreen: visible === null || low !== 0 || high !== 0,
       isPreview,
       layers: Math.min(MAX_LAYERS, Math.max(MIN_LAYERS, layers)),
@@ -1112,7 +1124,7 @@ export class MapScene {
     };
     finishPaths(() => { for (const state of layers) if (state.path !== undefined) this.getStrokeImages(state, false); });
     // Many selected rows of a path have strokes of their own.
-    if (getRowsCount(this.options.selectedRows) > 0) finishPaths(() => { for (const state of layers) this.getSelected(state, false); });
+    if (getRowsCount(this.options.selectedRows) > 0) finishPaths(() => { for (const state of layers) if (state.path !== undefined) this.getSelected(state, false); });
   }
 
   /** Prepares the next scale of large paths before a zoom needs it, for a few milliseconds. False when there is nothing left to do. */
@@ -1291,7 +1303,7 @@ export class MapScene {
       const { hasAll } = this.addPaths(state, points, chosen, pieceUnits, this.getStrokeRoom(state, visible), mask);
       const all: MapStrokePart['all'] = hasAll || !chosen.isReady ? null : (getMaxPoints) => this.createWays(state, chosen, pieceUnits, getMaxPoints, mask);
       return {
-        isSample: !chosen.isReady, parts: this.createStrokeHighlight(state, points, halo, SELECTION_HALO_CSS_PX).map((own) => ({ ...own, all })), window,
+        isSample: !chosen.isReady, parts: this.createStrokeHighlight(state, points, halo, SELECTION_HALO_CSS_PX, all), window,
       };
     }
     const rows: number[] = [];
@@ -1398,10 +1410,10 @@ export class MapScene {
     return [{ ...point, haloColor, haloPx, opacity: 1 }, point];
   }
 
-  private createStrokeHighlight(state: LayerState, points: StrokePoints, haloColor: HaloColor, haloPx: number): MapStrokePart[] {
-    if (points.count === 0) return [];
+  private createStrokeHighlight(state: LayerState, points: StrokePoints, haloColor: HaloColor, haloPx: number, all: MapStrokePart['all'] = null): MapStrokePart[] {
+    if (points.count === 0 && all === null) return [];
     state.looks.paintStrokes(points, state.path !== undefined);
-    const part = this.createStrokePart(state, createMapBuffer(points.words, points.count * STROKE_WORDS), points.count, 1, points.maxWay);
+    const part = { ...this.createStrokePart(state, createMapBuffer(points.words, points.count * STROKE_WORDS), points.count, 1, points.maxWay), all };
     return [{ ...part, haloColor, haloPx, opacity: 1 }, part];
   }
 }

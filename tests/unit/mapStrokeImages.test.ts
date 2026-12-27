@@ -27,7 +27,7 @@ const createScene = (isSoftware = false) => {
     columns: { ids: [], series, x, y: { lat: y } },
     spec: resolveMapSpec({
       layers: [{ connect: 'series', type: 'line', yKey: 'lat' }],
-      series: Array.from({ length: PATHS }, (_, path) => ({ color: '#36f', id: `${path}`, opacity: 0.2 })),
+      series: Array.from({ length: PATHS }, (_, path) => ({ color: [51, 102, 255, 255], id: `${path}`, opacity: 0.2 })),
     }),
   }, createCamera(5));
   if (isSoftware) scene.useSoftware();

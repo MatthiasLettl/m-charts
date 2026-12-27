@@ -93,6 +93,8 @@ interface Found {
   readonly views: readonly (PointView | null)[];
 }
 
+const NOTHING: Found = { points: [], views: [] };
+
 export type SceneFrame = MapFrame & { readonly parts: readonly MapPart[] };
 
 /**
@@ -106,8 +108,9 @@ export class PointImages {
   /** The newest one first. */
   private images: readonly GroupImage[] = [];
   private releaseTimer: ReturnType<typeof setTimeout> | undefined;
+  /** For the last views. */
+  private found = NOTHING;
   /** Steps that the GPU finished at about the same time, and the limit before them. */
-  private found: Found = { points: [], views: [] };
   private finished = { at: 0, count: 0, rows: 0, startedAt: 0, stepRows: START_STEP_ROWS };
   private minStepRows = MIN_STEP_ROWS;
   private stepRows = START_STEP_ROWS;
@@ -157,6 +160,8 @@ export class PointImages {
     }
     for (const old of this.images) if (!images.includes(old)) old.image.dispose();
     this.images = images;
+    // It has the columns of a table, which can be gone.
+    if (images.length === 0 && missing === undefined && !isPreview) this.found = NOTHING;
     if (missing === undefined) {
       this.work = null;
     } else if (this.work === null || getNewRuns(this.work.group, missing) === null) {
@@ -174,6 +179,7 @@ export class PointImages {
   /** Forgets everything, such as after the GPU was lost. */
   reset(): void {
     this.work = null;
+    this.found = NOTHING;
     for (const { image } of this.images) image.dispose();
     this.images = [];
   }

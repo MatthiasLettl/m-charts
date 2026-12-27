@@ -8,6 +8,8 @@ const NO_WAY: u32 = 255;
 const START: u32 = 1 << 31;
 /// Marks rows whose way does not count.
 const SKIPPED: u32 = 1 << 31;
+/// Marks ways that do not hide the ones behind them. The other bits have the pixels beside the middle to each side.
+const SEE_THROUGH: u8 = 128;
 /// Squares of 16 pixels, and of 128.
 const SMALL: usize = 4;
 const LARGE: usize = 7;
@@ -82,6 +84,8 @@ pub struct Ways {
     ranks: *mut u8,
     /// Where the fewest paths are in front of a way.
     pixels: *mut u32,
+    /// With `SEE_THROUGH`, or null when all ways hide others and are as wide as each other.
+    forms: *const u8,
 }
 
 impl Pixels {
@@ -99,8 +103,9 @@ impl Pixels {
         }
     }
 
+    /// Without `HIDES` it only looks at the pixel.
     #[inline(always)]
-    unsafe fn visit(&mut self, at: usize, column: usize, line: usize) {
+    unsafe fn visit<const HIDES: bool>(&mut self, at: usize, column: usize, line: usize) {
         if at as u32 == self.last {
             return;
         }
@@ -110,26 +115,26 @@ impl Pixels {
         unsafe {
             let pixel = &mut *self.pixels.add(at);
             let count = *pixel >> COUNT_SHIFT;
-            if count == self.layers {
+            let is_own = *pixel & PATH_BITS == path;
+            // More visits of one path would be drawn on top of each other.
+            if count == self.layers || (is_own && (*pixel & 0xffff) >= MAX_VISITS * VISIT) {
+                return;
+            }
+            self.rank = count - u32::from(is_own);
+            if !HIDES {
                 return;
             }
             let small = &mut *self.small.add(at >> (2 * SMALL));
-            if *pixel & PATH_BITS != path {
-                self.rank = count;
+            if is_own {
+                *pixel += VISIT;
+                small.close_one(path);
+            } else {
                 *pixel = ((count + 1) << COUNT_SHIFT) + VISIT + path;
                 if count + 1 < self.layers {
                     return;
                 }
                 small.open -= 1;
                 self.open -= 1;
-            } else {
-                // More visits of one path would be drawn on top of each other.
-                if (*pixel & 0xffff) >= MAX_VISITS * VISIT {
-                    return;
-                }
-                self.rank = count - 1;
-                *pixel += VISIT;
-                small.close_one(path);
             }
             if small.is_closed(path) {
                 let large = &mut *self.large(column, line);
@@ -144,7 +149,11 @@ impl Pixels {
 
     /// How many paths are in front of a way where the fewest of them are, and that pixel.
     #[inline(always)]
-    unsafe fn add(&mut self, [from_x, from_y]: [f64; 2], [way_x, way_y]: [f64; 2]) -> (u32, u32) {
+    unsafe fn add<const HIDES: bool>(
+        &mut self,
+        [from_x, from_y]: [f64; 2],
+        [way_x, way_y]: [f64; 2],
+    ) -> (u32, u32) {
         let (columns, lines) = (f64::from(self.columns), f64::from(self.lines));
         let steps = ceil(way_x.abs().max(way_y.abs()));
         let mut best = (NO_WAY, 0);
@@ -155,7 +164,7 @@ impl Pixels {
                 let line = from_y + step_y * f64::from(step);
                 if column >= 0.0 && column < columns && line >= 0.0 && line < lines {
                     let (column, line) = (column as usize, line as usize);
-                    unsafe { self.visit(self.find(column, line), column, line) };
+                    unsafe { self.visit::<HIDES>(self.find(column, line), column, line) };
                     if self.rank < best.0 {
                         best = (self.rank, self.last);
                     }
@@ -213,7 +222,7 @@ impl Pixels {
                     continue;
                 }
             }
-            unsafe { self.visit(at, column, line) };
+            unsafe { self.visit::<HIDES>(at, column, line) };
             if self.rank < best.0 {
                 best = (self.rank, self.last);
             }
@@ -221,6 +230,47 @@ impl Pixels {
         }
         best
     }
+
+    /// The same for a way with a form. Its sides only matter when others hide its middle.
+    #[inline(always)]
+    unsafe fn add_form(&mut self, from: [f64; 2], way: [f64; 2], form: u8) -> (u32, u32) {
+        if form < SEE_THROUGH {
+            let best = unsafe { self.add::<true>(from, way) };
+            if best.0 != NO_WAY || form == 0 {
+                return best;
+            }
+        }
+        unsafe { self.look(from, way, f64::from(form & !SEE_THROUGH)) }
+    }
+
+    /// The same without hiding anything.
+    #[inline(never)]
+    unsafe fn look(&mut self, from: [f64; 2], way: [f64; 2], side: f64) -> (u32, u32) {
+        let length = sqrt(way[0] * way[0] + way[1] * way[1]);
+        let [x, y] = if length > 0.0 {
+            [way[0] / length, way[1] / length]
+        } else {
+            [1.0, 0.0]
+        };
+        let mut best = (NO_WAY, 0);
+        let mut offset = -side;
+        while offset <= side && best.0 == NO_WAY {
+            self.last = u32::MAX;
+            let from = [
+                from[0] - x * side - y * offset,
+                from[1] - y * side + x * offset,
+            ];
+            let way = [way[0] + 2.0 * x * side, way[1] + 2.0 * y * side];
+            best = unsafe { self.add::<false>(from, way) };
+            offset += 1.0;
+        }
+        self.last = u32::MAX;
+        best
+    }
+}
+
+fn sqrt(value: f64) -> f64 {
+    f64x2_extract_lane::<0>(f64x2_sqrt(f64x2_splat(value)))
 }
 
 fn ceil(value: f64) -> f64 {
@@ -280,7 +330,12 @@ pub unsafe fn cull(
                     f64::from((*ways.x.add(next)).wrapping_sub(x) as i32) * pixels.scale,
                     (f64::from(*ways.y.add(next)) - f64::from(y)) * pixels.scale,
                 ];
-                let (rank, pixel) = pixels.add(from, way);
+                let form = if ways.forms.is_null() {
+                    0
+                } else {
+                    *ways.forms.add(index)
+                };
+                let (rank, pixel) = pixels.add_form(from, way, form);
                 if rank < kept_layers {
                     *ways.ranks.add(index) = rank as u8;
                     *ways.pixels.add(index) = pixel;
