@@ -42,6 +42,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     // and points that show through by less than half a step are left out.
     ['shows all rows after changes while they were on their way', 'compareEarlyChanges', 4_200_000, 1],
     ['shows arrays that have other values than before', 'compareRefilledColumns', 100_000, 0],
+    ['shows whole numbers with a sign where floats are', 'compareSignedColumns', 3_001, 1],
   ] as const) {
     test(`${renderer} ${title}`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');

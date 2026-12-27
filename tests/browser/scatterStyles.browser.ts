@@ -329,6 +329,31 @@ export async function compareRefilledColumns(renderer: 'webgl2' | 'webgpu', rows
   return result;
 }
 
+/** Compares charts of whole numbers with a sign with charts of the same numbers as floats. */
+export async function compareSignedColumns(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const { createChart } = createCharts(renderer, 1);
+  const result: Record<string, PictureComparison> = {};
+  for (const [Type, limit] of [[Int8Array, 100], [Int16Array, 30_000]] as const) {
+    const create = (Column: Float32ArrayConstructor | Int8ArrayConstructor | Int16ArrayConstructor) => {
+      const fill = (step: number) => new Column(Array.from({ length: rows }, (_, row) => Math.trunc((row * step % 1 * 2 - 1) * limit)));
+      return { ids: [], x: fill(0.754_877), y: { y: fill(0.569_840) } };
+    };
+    const half = { max: limit / 2, min: -limit / 2 };
+    const charts = [await createChart(0, null, 'points', create(Type)), await createChart(1, null, 'points', create(Float32Array))];
+    for (const [name, change] of [
+      ['points', (chart) => { chart.commands.setViewport({ x: { max: limit, min: -limit }, yByPlot: { y: { max: limit, min: -limit } } }); }],
+      ['selection', (chart) => { chart.commands.selectRectangle({ bounds: { x: half, y: half, yKey: 'y' }, plotId: 'y' }); }],
+      ['heatmap', (chart) => { chart.update({ visualizationMode: 'heatmap' }); }], ['bubble', (chart) => { chart.update({ visualizationMode: 'bubble' }); }],
+    ] as const satisfies readonly (readonly [string, (chart: Awaited<ReturnType<typeof createChart>>) => void])[]) {
+      charts.forEach(change);
+      await settle();
+      result[`${Type.name} ${name}`] = await comparePictures();
+    }
+    charts.forEach(removeChart);
+  }
+  return result;
+}
+
 /** Rows from the one on top to the one below all others. Blocks of rows that are far apart come first, then those in the middle between them. */
 function* listFromTop(rows: number, blockRows: number, distance: number): Generator<number, void> {
   function* list(offset: number, step: number) {

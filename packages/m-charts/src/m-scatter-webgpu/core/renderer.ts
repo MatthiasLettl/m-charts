@@ -53,6 +53,7 @@ import {
   encodeFastScatterWebgpuRange,
   encodeFastScatterWebgpuValue,
 } from './packing.js';
+import { getCompactBytes, getCompactEncoding, isCompact, type CompactColumn } from './compactColumn.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
 import {
   scatterGpuSelections,
@@ -3205,9 +3206,7 @@ async function createGpuResources(
   };
 }
 
-function isStoredRaw(values: ArrayLike<number>): boolean {
-  return values instanceof Float32Array || values instanceof Uint8Array || values instanceof Uint16Array;
-}
+const isStoredRaw = (values: ArrayLike<number>): boolean => values instanceof Float32Array || isCompact(values);
 
 function releaseEncodedColumn(column: EncodedColumn): void {
   if (column.release) column.release();
@@ -3223,16 +3222,10 @@ async function createEncodedColumn(
 ): Promise<EncodedColumn> {
   const pointCount = values.length;
   const pointCapacity = normalizePointCapacity(requestedCapacity, pointCount);
-  const compactUint8 = values instanceof Uint8Array;
-  const compactUint16 = values instanceof Uint16Array;
-  const compactInteger = compactUint8 || compactUint16;
+  const compactInteger = isCompact(values);
   const directFloat32 = values instanceof Float32Array;
-  const byteLength = Math.max(
-    EMPTY_BUFFER_BYTES,
-    compactInteger
-      ? Math.ceil(pointCapacity / (compactUint8 ? 4 : 2)) * Uint32Array.BYTES_PER_ELEMENT
-      : pointCapacity * Float32Array.BYTES_PER_ELEMENT,
-  );
+  const storageMode = compactInteger ? values.BYTES_PER_ELEMENT as 1 | 2 : 0;
+  const byteLength = encodedColumnAllocationBytes(storageMode, pointCapacity);
   if (byteLength > device.limits.maxStorageBufferBindingSize) {
     throw new Error(
       `${label} requires ${byteLength} bytes, exceeding maxStorageBufferBindingSize ${device.limits.maxStorageBufferBindingSize}.`,
@@ -3258,7 +3251,7 @@ async function createEncodedColumn(
   // The initial display range of a singleton may span years around an
   // epoch timestamp. Anchor at the value so later milliseconds stay distinct.
   const useRequestedRange = max > min && Number.isFinite(requestedMin) && Number.isFinite(requestedMax);
-  const offset = compactInteger || directFloat32
+  const offset = directFloat32
     ? 0
     : useRequestedRange
       ? requestedMin!
@@ -3268,7 +3261,7 @@ async function createEncodedColumn(
     : useRequestedRange && requestedMax! > offset
       ? requestedMax! - offset
       : Number.isFinite(max) && max > offset ? max - offset : 1;
-  const encoding = { offset, scale };
+  const encoding = compactInteger ? getCompactEncoding(values) : { offset, scale };
   const buffer = device.createBuffer({
     label,
     size: byteLength,
@@ -3283,12 +3276,10 @@ async function createEncodedColumn(
   }
   return {
     buffer,
-    byteLength: compactInteger
-      ? Math.ceil(pointCount / (compactUint8 ? 4 : 2)) * Uint32Array.BYTES_PER_ELEMENT
-      : pointCount * Float32Array.BYTES_PER_ELEMENT,
+    byteLength: encodedColumnAllocationBytes(storageMode, pointCount),
     encoding,
     awaitingValues: !Number.isFinite(min),
-    storageMode: compactUint8 ? 1 : compactUint16 ? 2 : 0,
+    storageMode,
     values,
   };
 }
@@ -3325,15 +3316,9 @@ function writeBytes(queue: GPUQueue, buffer: GPUBuffer, at: number, bytes: Uint8
 function createColumnWriter(
   values: ArrayLike<number>, { offset, scale }: ColumnEncoding,
 ): (start: number, end: number) => { at: number; bytes: Uint8Array<ArrayBuffer> } {
-  if (values instanceof Uint8Array || values instanceof Uint16Array || (values instanceof Float32Array && offset === 0 && scale === 1)) {
-    const size = values.BYTES_PER_ELEMENT;
-    return (start, end) => {
-      const bytes = new Uint8Array(values.buffer as ArrayBuffer, values.byteOffset + start * size, (end - start) * size);
-      if (bytes.length % 4 === 0) return { at: start * size, bytes };
-      const padded = new Uint8Array(Math.ceil(bytes.length / 4) * 4);
-      padded.set(bytes);
-      return { at: start * size, bytes: padded };
-    };
+  if (isCompact(values)) return (start, end) => ({ at: start * values.BYTES_PER_ELEMENT, bytes: getCompactBytes(values, start, end) });
+  if (values instanceof Float32Array && offset === 0 && scale === 1) {
+    return (start, end) => ({ at: start * 4, bytes: new Uint8Array(values.buffer as ArrayBuffer, values.byteOffset + start * 4, (end - start) * 4) });
   }
   // Rows without a finite value become NaN.
   const painter = isKernelColumn(values) ? createRowPainter({
@@ -3491,24 +3476,9 @@ function uploadEncodedColumnRange(
   }
   const pointsPerWord = column.storageMode === 1 ? 4 : column.storageMode === 2 ? 2 : 1;
   const alignedStart = Math.floor(startPoint / pointsPerWord) * pointsPerWord;
-  const alignedEnd = Math.ceil(endPoint / pointsPerWord) * pointsPerWord;
   let upload: ArrayBufferView;
-  if (column.storageMode === 1) {
-    if (alignedStart === startPoint && alignedEnd === endPoint) {
-      upload = (values as Uint8Array).subarray(alignedStart, endPoint);
-    } else {
-      const bytes = new Uint8Array(alignedEnd - alignedStart);
-      bytes.set((values as Uint8Array).subarray(alignedStart, endPoint));
-      upload = bytes;
-    }
-  } else if (column.storageMode === 2) {
-    if (alignedStart === startPoint && alignedEnd === endPoint) {
-      upload = (values as Uint16Array).subarray(alignedStart, endPoint);
-    } else {
-      const words = new Uint16Array(alignedEnd - alignedStart);
-      words.set((values as Uint16Array).subarray(alignedStart, endPoint));
-      upload = words;
-    }
+  if (column.storageMode !== 0) {
+    upload = getCompactBytes(values as ArrayLike<number> as CompactColumn, alignedStart, endPoint);
   } else if (
     values instanceof Float32Array &&
     column.encoding.offset === 0 && column.encoding.scale === 1

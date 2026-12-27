@@ -5,11 +5,12 @@ import { findBubblePlaces } from '../../packages/m-charts/src/m-scatter/core/bub
 import { createPixelGrid, type BubbleView } from '../../packages/m-charts/src/m-scatter/core/bubbles.ts';
 import { findHeatmapRowsAsync, getFirstHeatmapSourceIndices, type HeatmapCounter, type HeatmapRowFinder } from '../../packages/m-charts/src/m-scatter/core/heatmap.ts';
 import { countBubblesWithGpu } from '../../packages/m-charts/src/m-scatter-webgpu/core/bubbleCounter.ts';
+import { getCompactBytes, getCompactEncoding, isCompact, type CompactColumn } from '../../packages/m-charts/src/m-scatter-webgpu/core/compactColumn.ts';
 import { countHeatmapWithGpu, findCellRowsWithGpu, type HeatmapGpuRows } from '../../packages/m-charts/src/m-scatter-webgpu/core/heatmapCounter.ts';
 import { findRepeatedRowsWithGpu } from '../../packages/m-charts/src/m-scatter-webgpu/core/repeatedRows.ts';
 import { runNow, type RowWork } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
-type Column = Float32Array | Float64Array | Uint8Array | Uint16Array;
+type Column = CompactColumn | Float32Array | Float64Array;
 
 async function createDevice() {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -29,10 +30,10 @@ function createBuffer(device: GPUDevice, { buffer, byteLength, byteOffset }: Arr
 
 /** Stores a column like the renderer. */
 function upload(device: GPUDevice, values: Column): HeatmapGpuRows['x'] {
-  if (!(values instanceof Float64Array)) {
-    const storageMode = values instanceof Uint8Array ? 1 : values instanceof Uint16Array ? 2 : 0;
-    return { buffer: createBuffer(device, values), encoding: { offset: 0, scale: 1 }, storageMode, values };
+  if (isCompact(values)) {
+    return { buffer: createBuffer(device, getCompactBytes(values, 0, values.length)), encoding: getCompactEncoding(values), storageMode: values.BYTES_PER_ELEMENT as 1 | 2, values };
   }
+  if (values instanceof Float32Array) return { buffer: createBuffer(device, values), encoding: { offset: 0, scale: 1 }, storageMode: 0, values };
   const offset = values[0]!;
   return { buffer: createBuffer(device, Float32Array.from(values, (value) => (value - offset) / 1000)), encoding: { offset, scale: 1000 }, storageMode: 0, values };
 }
@@ -56,6 +57,7 @@ export async function compareHeatmapCounts(rowCount: number) {
     ['float', Float32Array, 0.1, 0.7], ['float until zero', Float32Array, -1, 0], ['float around zero', Float32Array, -1, 1],
     ['double', Float64Array, -3, 1 / 3], ['time', Float64Array, 1.7e12, 1.7e12 + 86_400_000],
     ['uint8', Uint8Array, 3, 201], ['uint16', Uint16Array, 100.5, 50_000.25],
+    ['int8', Int8Array, -100, 99.5], ['int16', Int16Array, -20_000.25, 30_000.75],
   ];
   const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, () => random() * 2 ** 32);
   const marks = Uint32Array.from(mask, (_, word) => word % 50 < 10 ? 0 : random() * 2 ** 32);
@@ -143,6 +145,7 @@ export async function compareBubblePlaces(rowCount: number) {
   const cases: readonly (readonly [string, new (length: number) => Column, new (length: number) => Column, number])[] = [
     ['float', Float32Array, Float32Array, 1e6], ['double', Float64Array, Float64Array, 3e3], ['float and double', Float32Array, Float64Array, 700],
     ['uint8 and uint16', Uint8Array, Uint16Array, 5e4], ['uint16 and float', Uint16Array, Float32Array, 100],
+    ['int8 and int16', Int8Array, Int16Array, 5e4],
   ];
   const wrong: string[] = [];
   const marked: Record<string, number> = {};
@@ -213,14 +216,15 @@ export async function compareBubbles(rowCount: number) {
   const isMarked = (words: Uint32Array, row: number) => (words[row >>> 5]! >>> (row & 31) & 1) === 1;
   const cases: readonly (readonly [string, new (length: number) => Column, new (length: number) => Column, number, number])[] = [
     ['float', Float32Array, Float32Array, -3e3, 3e3], ['float with few places', Float32Array, Float32Array, -40, 40],
-    ['uint16', Uint16Array, Uint16Array, 0, 900], ['uint8 and float', Uint8Array, Float32Array, 0, 200], ['row numbers', Float64Array, Uint16Array, 0, 5e4],
+    ['uint16', Uint16Array, Uint16Array, 0, 900], ['int8 and int16', Int8Array, Int16Array, -100, 100],
+    ['uint8 and float', Uint8Array, Float32Array, 0, 200], ['row numbers', Float64Array, Uint16Array, 0, 5e4],
   ];
   const wrong: string[] = [];
   const passes: Record<string, number> = {};
   for (const [name, X, Y, min, max] of cases) {
     const fill = (Type: new (length: number) => Column) => {
       const values = new Type(rowCount);
-      const isWhole = Type === Uint8Array || Type === Uint16Array;
+      const isWhole = Type !== Float32Array && Type !== Float64Array;
       for (let row = 0; row < rowCount; row += 1) {
         // Some places have many rows.
         const value = Math.floor(min + (max - min) * (row % 3 === 0 ? random() ** 6 : random()));

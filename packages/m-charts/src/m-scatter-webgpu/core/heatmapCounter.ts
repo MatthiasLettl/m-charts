@@ -166,8 +166,9 @@ function getPipeline(device: GPUDevice, entryPoint: EntryPoint): Promise<GPUComp
 
 /** Where the bins of an axis start in the numbers that the GPU has. */
 function encodeStarts(starts: Float64Array, { encoding: { offset, scale }, storageMode, values }: GpuColumn) {
-  const isExact = storageMode === 1 || storageMode === 2 || (storageMode === 0 && values instanceof Float32Array && offset === 0 && scale === 1);
-  const encoded = isExact ? starts.map(roundUpToFloat) : starts.map((start) => (start - offset) / scale);
+  const isWhole = storageMode === 1 || storageMode === 2;
+  const isExact = isWhole || (storageMode === 0 && values instanceof Float32Array && offset === 0 && scale === 1);
+  const encoded = starts.map((start) => isWhole ? roundUpToFloat(Math.ceil(start) - offset) : isExact ? roundUpToFloat(start) : (start - offset) / scale);
   const [first, last] = [encoded[0]!, encoded.at(-1)!];
   // Shaders may take numbers below the smallest normal one for zero.
   const isNormal = encoded.every((start) => start === 0 || Math.abs(start) >= MIN_NORMAL);
