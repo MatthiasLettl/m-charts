@@ -18,6 +18,7 @@ import { getTableTexts } from '../intl/texts/table.ts';
 import { translateAll } from '../intl/translateAll.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
+import { narrowRows, type SelectedRows } from '../state/demoClientView.ts';
 import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, useLargeSizes } from '../state/demoRows.ts';
 import { getRuleId } from '../state/ruleIds.ts';
 import { noteDrawing } from '../state/liveNumbers.ts';
@@ -375,6 +376,9 @@ export function MTablePlotRoute() {
     if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
     if (action === 'import') setImportCount((count) => count + 1);
   }, [clearSelection]);
+  const keepSelected = useCallback((selection: SelectedRows, isInside: boolean) => {
+    if (rides !== null) setKeptRows((before) => narrowRows(before, selection, rides.pickup.length, isInside));
+  }, [rides]);
   const homeColumns = createRideSpec(t, () => undefined, () => '', rides).columns;
   const rowCount = isLive ? loaded : rides?.pickup.length ?? 0;
   const isOverview = rowHeight < TEXT_ROW_HEIGHT;
@@ -560,7 +564,7 @@ export function MTablePlotRoute() {
                     : t('Copied {$count :number} rows. Paste them into a spreadsheet.', { count: copied.count })}
               </p>
             </section>
-            {view === null || isLarge ? null : <DataPanel chart="table" onApplied={finishRule} selectedSourceIndices={selected} view={view} />}
+            {view === null || isLarge ? null : <DataPanel chart="table" onApplied={finishRule} onKeepRows={keepSelected} selectedSourceIndices={selected} view={view} />}
             <section className="control-section">
               <details className="control-disclosure route-advanced-diagnostics">
                 <summary><h2>{t('Advanced diagnostics')}</h2></summary>

@@ -1364,40 +1364,16 @@ export function MHistogramPlotRoute() {
     if (plot === null || datasetState.status !== 'loaded') {
       return;
     }
-    // A new streaming plot starts from the options it was created with.
-    // Re-sending the viewport would pin it before the stream has grown, so only
-    // apply options that changed while the plot was starting.
-    const newPlot = updatedPlotVersionRef.current !== plotVersion;
+    // A new plot has the options it was created with, also its rows. Only the ones that changed while it was starting are left.
+    const created = updatedPlotVersionRef.current === plotVersion ? null : createdOptionsRef.current;
     updatedPlotVersionRef.current = plotVersion;
-    if (newPlot && datasetState.streamingSource !== undefined) {
-      const created = createdOptionsRef.current;
-      const changed = {
-        ...(created?.binSizes !== binSizes ? { binSizes } : {}),
-        ...(created?.focusedSubplotId !== focusedSubplotId ? { focusedSubplotId } : {}),
-        ...(created?.theme !== histogramTheme ? { theme: histogramTheme } : {}),
-      };
-      if (Object.keys(changed).length > 0) {
-        plot.update(changed);
-        setSnapshot(plot.commands.getStateSnapshot());
-        plot.commands.render();
-      }
-      return;
-    }
-    const currentSnapshot = plot.commands.getStateSnapshot();
-    const preserveViewport = areHistogramBinSizeStatesEqual(
-      currentSnapshot.binSizes,
-      binSizes,
-    );
-    plot.update({
-      binSizes,
-      ...(histMode === 'bar' ? { aggregation: datasetState.aggregation } : {}),
-      ...(datasetState.streamingSource === undefined
-        ? { columns: datasetState.columns, spec: datasetState.spec }
-        : {}),
-      focusedSubplotId,
-      theme: histogramTheme,
-      ...(preserveViewport ? { viewport: currentSnapshot.viewport } : {}),
-    });
+    const changed = {
+      ...(created?.binSizes !== binSizes ? { binSizes } : {}),
+      ...(created?.focusedSubplotId !== focusedSubplotId ? { focusedSubplotId } : {}),
+      ...(created?.theme !== histogramTheme ? { theme: histogramTheme } : {}),
+    };
+    if (Object.keys(changed).length > 0) plot.update(changed);
+    else if (datasetState.streamingSource !== undefined) return;
     const updatedSnapshot = plot.commands.getStateSnapshot();
     lastCommittedViewportRef.current = updatedSnapshot.viewport;
     setSnapshot(updatedSnapshot);
@@ -1410,7 +1386,6 @@ export function MHistogramPlotRoute() {
     binSizes,
     datasetState,
     focusedSubplotId,
-    histMode,
     histogramTheme,
     plotVersion,
   ]);
@@ -2240,13 +2215,13 @@ export function MHistogramPlotRoute() {
                 : 'copied' in exportStatus ? t('Copied {$count :number} selected IDs.', { count: exportStatus.copied })
                   : t('Downloaded {$count :number} selected records.', { count: exportStatus.downloaded })}</p>
             </section>
-            {clientViewBinding && !isLarge && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? []}
+            {clientViewBinding && !isLarge && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? new Uint32Array()}
               selectedCount={selection?.selectedSourceCount ?? 0}
-              resolveSelectedSourceIndices={() => {
+              resolveSelection={() => {
                 const plot = plotRef.current;
                 // A replacement plot (e.g. after a renderer switch) holds the rows without a gesture to materialize.
-                return plot?.commands.materializeSelectionSourceIndices()?.sourceIndices ??
-                  plot?.commands.getStateSnapshot().selectedSourceIndices ?? [];
+                return plot?.commands.materializeSelectionSourceIndices() ??
+                  { sourceIndices: plot?.commands.getStateSnapshot().selectedSourceIndices ?? new Uint32Array() };
               }}
               onApplied={(action) => {
               if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
@@ -2940,28 +2915,6 @@ function areHistogramViewportsApproximatelyEqual(
       !areNumbersApproximatelyEqual(leftViewport.x.max, rightViewport.x.max) ||
       !areNumbersApproximatelyEqual(leftViewport.y.min, rightViewport.y.min) ||
       !areNumbersApproximatelyEqual(leftViewport.y.max, rightViewport.y.max)
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function areHistogramBinSizeStatesEqual(
-  left: readonly HistogramBinSizeState[],
-  right: readonly HistogramBinSizeState[],
-): boolean {
-  if (left.length !== right.length) {
-    return false;
-  }
-  for (let index = 0; index < left.length; index += 1) {
-    const leftState = left[index];
-    const rightState = right[index];
-    if (
-      leftState?.subplotId !== rightState?.subplotId ||
-      leftState?.parameterKey !== rightState?.parameterKey ||
-      leftState?.mode !== rightState?.mode ||
-      leftState?.binSize !== rightState?.binSize
     ) {
       return false;
     }

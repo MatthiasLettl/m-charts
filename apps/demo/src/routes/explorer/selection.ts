@@ -193,12 +193,21 @@ export function createSelection({ findRows, link, rowCount }: {
   return selection;
 }
 
+// Loops, as `map` with a function for every word takes several milliseconds for each step of a drag.
 function unite(a: RowMask, b: RowMask): RowMask {
-  return a.map((word, index) => word | b[index]!);
+  const all = a.slice();
+  for (let word = 0; word < all.length; word += 1) all[word]! |= b[word]!;
+  return all;
+}
+
+function intersect(a: RowMask, b: RowMask): RowMask {
+  const both = a.slice();
+  for (let word = 0; word < both.length; word += 1) both[word]! &= b[word]!;
+  return both;
 }
 
 function hideFiltered(mask: RowMask, visible: RowMask | null, rowCount: number) {
-  const both = visible === null ? mask : mask.map((word, index) => word & visible[index]!);
+  const both = visible === null ? mask : intersect(mask, visible);
   return { count: countRowMask(both), mask: both, rows: selectRowMask(both, rowCount) };
 }
 

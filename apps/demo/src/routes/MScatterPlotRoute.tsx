@@ -1,7 +1,9 @@
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from '../components/ClientPipelinePanel';
-import { type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView';
+import {
+  type DemoClientFields, findRange, keepRows, loadDemoClientFields, MAX_LISTED_ROWS, removeKeptRows, useDisposeClientView,
+} from '../state/demoClientView';
 import {
   startTransition,
   useCallback,
@@ -1455,6 +1457,7 @@ export function MScatterPlotRoute() {
     if (clientView === null) return;
     clearSelectedSourceIndices();
     setSelectionMenu(null);
+    removeKeptRows(clientView);
     const current = clientView.getState();
     await applyClientMutation(() => clientView.replaceState({
       ...current,
@@ -1505,23 +1508,29 @@ export function MScatterPlotRoute() {
     fitClientViewViewport();
   }, [applyClientMutation, clientView, fitClientViewViewport]);
 
+  const findNumericRange = useCallback((view: ClientDataView, fields: ClientDataView['dataset']['fields'], key: string, mask?: Uint32Array) => {
+    if (fields[key] !== view.dataset.fields[key]) return findRange(fields[key]?.values, mask);
+    // The values of an unchanged field would be decoded for all rows. The ends of the column are enough.
+    const axis = plottedDataset?.columns.axisByColumn?.[key];
+    if (axis !== undefined && axis.kind !== 'numeric') return null;
+    const range = findRange(plottedDataset?.columns.y[key], mask);
+    const decode = (value: number) => value * (axis?.encodedScale ?? 1) + (axis?.encodedOffset ?? 0);
+    return range && { max: decode(range.max), min: decode(range.min) };
+  }, [plottedDataset]);
+
   const applyClientRangeFilter = useCallback(() => {
     const plot = clientViewNumericPlot;
     if (plot === null || clientView === null) return;
     const fields = clientFilterStage === 'source' ? clientView.dataset.fields : clientView.evaluate().fields;
-    const values = fields[plot.yKey]?.values;
-    let min = Infinity; let max = -Infinity;
-    if (values) for (let i = 0; i < values.length; i++) {
-      const value = values[i];
-      if (typeof value === 'number' && Number.isFinite(value)) { min = Math.min(min, value); max = Math.max(max, value); }
-    }
-    if (!Number.isFinite(min)) return;
+    const range = findNumericRange(clientView, fields, plot.yKey);
+    if (range === null) return;
+    const { max, min } = range;
     const span = max - min;
     void upsertClientFilter({
       id: 'demo-range', stage: clientFilterStage,
       predicate: { field: plot.yKey, min: min + span * 0.25, max: max - span * 0.25, op: 'between' },
     });
-  }, [clientViewNumericPlot, clientView, clientFilterStage, upsertClientFilter]);
+  }, [clientViewNumericPlot, clientView, clientFilterStage, findNumericRange, upsertClientFilter]);
 
   const applyClientCategoricalFilter = useCallback(() => {
     if (plottedDataset?.columns.y.phase === undefined) return;
@@ -1596,14 +1605,10 @@ export function MScatterPlotRoute() {
     if (clientView === null || plottedDataset === null || plot === null) return;
     // Style expressions read semantic values, before chart coordinate encoding.
     const evaluation = clientView.evaluate();
-    const values = evaluation.fields[plot.yKey]?.values;
-    let min = Infinity; let max = -Infinity;
-    for (const row of evaluation.activeSourceIndices) {
-      const value = values?.[row];
-      if (typeof value === 'number' && Number.isFinite(value)) { min = Math.min(min, value); max = Math.max(max, value); }
-    }
-    if (!Number.isFinite(min)) return;
-    const range = min === max ? { min: min - 1, max: max + 1 } : { min, max };
+    const found = findNumericRange(clientView, evaluation.fields, plot.yKey, evaluation.activeMask);
+    if (found === null) return;
+    const { max, min } = found;
+    const range = min === max ? { min: min - 1, max: max + 1 } : found;
     const categoryField = plottedDataset.columns.y.phase === undefined ? plot.yKey : 'phase';
     const rule: ClientDataViewState['styles'][number] = {
       channels: {
@@ -1649,7 +1654,7 @@ export function MScatterPlotRoute() {
       revision: current.revision,
       styles,
     }));
-  }, [applyClientMutation, clientView, clientViewNumericPlot, plottedDataset, styleColorMode, styleShape, styleChannels]);
+  }, [applyClientMutation, clientView, clientViewNumericPlot, findNumericRange, plottedDataset, styleColorMode, styleShape, styleChannels]);
 
   const inspectClientGlyphs = useCallback(() => {
     if (clientView === null || clientViewColumns === null || plottedDataset === null) return;
@@ -1685,13 +1690,14 @@ export function MScatterPlotRoute() {
 
   const keepSelectionWithClientFilter = useCallback(async (mode: 'inside' | 'outside') => {
     if (clientView === null || latestSelectionEvent === null) return;
-    if (latestSelectionEvent.sourceIndices.length === 0) return;
+    if (latestSelectionEvent.selectedCount === 0) return;
     // Selection coordinates may be transformed. Freeze the exact source rows
     // selected on screen so filtering never reinterprets them as raw values.
     const ids = new Set(clientView.getFilters().map((filter) => filter.id));
     let id = 'demo-selection';
     for (let suffix = 2; ids.has(id); suffix += 1) id = `demo-selection-${suffix}`;
-    if (!await applyClientMutation(() => clientView.addFilter({
+    if (latestSelectionEvent.selectedCount > MAX_LISTED_ROWS) keepRows(clientView, latestSelectionEvent, mode === 'inside');
+    else if (!await applyClientMutation(() => clientView.addFilter({
       id,
       predicate: { field: 'sourceRow', op: mode === 'inside' ? 'in' : 'notIn',
         values: Array.from(latestSelectionEvent.sourceIndices) },
@@ -3218,6 +3224,7 @@ export function MScatterPlotRoute() {
                       </div>}
                       <ClientViewItemList
                         items={clientViewState.filters}
+                        view={clientView}
                         onToggle={(id, enabled) => { void applyClientMutation(() => clientView.replaceState({ ...clientView.exportState(), filters: clientView.getState().filters.map((item) => item.id === id ? { ...item, enabled } : item) })); }}
                         onMove={(id, direction) => { void applyClientMutation(() => {
                           const items = [...clientView.getState().filters]; const index = items.findIndex((item) => item.id === id);
