@@ -10,10 +10,11 @@ import { rowsToSourceIndices } from '../../xy-plot/core/asyncSelection.js';
 import { createXySelectionState, mergeXySelectionSourceIndices } from '../../xy-plot/core/selection.js';
 import { findRow, invalidateRows, resolveRowId } from '../../xy-plot/core/sourceSelection.js';
 import { linkedSelections, ownSelections, selectionInputs } from '../../xy-plot/engine/selectionState.js';
+import { summarizeRows } from '../../plot-engine/core/rowKernels.js';
 import type { XyRenderState } from '../../xy-plot/engine/state.js';
 import { getRowLooks, viewSources } from '../core/clientView.js';
 import {
-  createDefaultTableSpec, createTableSources, getTableRowCount, resolveTableColumns, sampleRows, type ResolvedTableColumn, type TableColumnSource,
+  createDefaultTableSpec, createTableSources, getNumberKernel, getTableRowCount, resolveTableColumns, sampleRows, type ResolvedTableColumn, type TableColumnSource,
 } from '../core/columns.js';
 import {
   clamp, clampTableViewport, createTableGeometry, DEFAULT_ROW_HEIGHT, equalTableViewports, getBoxX, getMinRowHeight, MIN_TEXT_ROW_HEIGHT,
@@ -620,7 +621,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     void runInSlices(work, () => !disposed && version === orderVersion).then((next) => {
       isCompleting = false;
       if (next !== null && !disposed && version === orderVersion) {
-        order = next;
+        // A search finds the place of a row and marks a range of them faster than a list of all rows.
+        order = next.isPlain || next.count !== before.count ? next
+          : { ...next, getPosition: (row) => before.getPosition(row), mark: (from, to, count) => before.mark(from, to, count) };
         searched = null;
         positions = { byRow: positions.order === before ? positions.byRow : new Map(), order };
         // A stream added rows in the meantime.
@@ -689,7 +692,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       const [count, own] = [rowCount, known];
       schedule(`look-${id}`, async () => {
         if (own.count >= count) return;
-        const domain = await runInSlices(readDomain(readNumber, own.count, count, own.domain), () => !disposed && domains.get(id) === own, true);
+        const domain = measureDomain(source, own.count, count, own.domain) ??
+          await runInSlices(readDomain(readNumber, own.count, count, own.domain), () => !disposed && domains.get(id) === own, true);
         if (domain === null) return;
         Object.assign(own, { count, domain });
         looks.delete(id);
@@ -711,8 +715,13 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (known === undefined || !hasSameCategories(known.categories, categories)) levels.set(id, known = { categories, count: 0, levels: null });
     if (known.count === order.count) return known.levels;
     const [own, rows] = [known, order];
-    const work = () => readNumber === null
-      ? createCategoryLevels(rows, (row) => getCategoryCode(source.values[row], categories!), own) : createNumberLevels(rows, readNumber, own);
+    const work = () => {
+      if (readNumber !== null) return createNumberLevels(rows, readNumber, own, getNumberKernel(source));
+      const { values } = source;
+      const codes = values instanceof Uint8Array || values instanceof Uint16Array
+        ? { codes: values, kinds: Uint8Array.from({ length: 1 << 8 * values.BYTES_PER_ELEMENT }, (_, code) => getCategoryCode(code, categories!)) } : null;
+      return createCategoryLevels(rows, (row) => getCategoryCode(values[row], categories!), own, codes);
+    };
     if (own.count > 0 && rows.count - own.count <= ROWS_PER_STEP) return Object.assign(own, { count: rows.count, levels: runNow(work()) }).levels;
     if (pendingWork.has(`levels-${id}`)) return null;
     schedule(`levels-${id}`, async () => {
@@ -1566,6 +1575,22 @@ function findDomain(values: readonly number[], { max, min }: Domain): Domain {
     min = Math.min(min, value);
   }
   return { max, min };
+}
+
+/** The same as `readDomain` at once. Null when this browser or the column needs the slower way. */
+function measureDomain(source: TableColumnSource, from: number, to: number, known: Domain): Domain | null {
+  const kernel = getNumberKernel(source);
+  const numbers = kernel && summarizeRows(kernel, from - from % 32, to);
+  if (numbers === null) return null;
+  let { max, min } = known;
+  for (let at = 0; at < numbers.length; at += 4) {
+    // An empty group has none of both.
+    if (!(numbers[at]! > 0)) continue;
+    max = Math.max(max, numbers[at + 1]!);
+    min = Math.min(min, numbers[at + 3]!);
+  }
+  // Infinite values do not count, but the largest and smallest numbers hide behind them here.
+  return Number.isFinite(max - min) || max < min ? { max, min } : null;
 }
 
 /** Adds the rows from `from` on to the domain of those before them. */

@@ -1,6 +1,6 @@
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
-import { BLOCK_ROWS, createAllTest, runBlocks } from './columnScan.js';
+import { BLOCK_ROWS, createAllTest, findRows, runBlocks } from './columnScan.js';
 import { shareColumnCache } from './encoding.js';
 import { createEvaluation } from './evaluation.js';
 import { compileDataExpression, datetimeBigInt } from './expressions.js';
@@ -8,7 +8,9 @@ import { createColumnCache, followColumn, type ColumnCache } from './fieldAccess
 import { getFieldLength } from './fieldDecoding.js';
 import { isFormulaField } from './formulaColumn.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
-import { countRowMask, createFullRowMask, getRowMaskCount, rowMaskLength, setRowMaskCount, type RowMask } from './rowMask.js';
+import {
+  combineRowMasks, countRowMask, createFullRowMask, getRowMaskCount, rowMaskLength, setRowMaskCount, type RowMask,
+} from './rowMask.js';
 import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
 import { evaluateTransformation, type KnownFormulas } from './transformations.js';
 import type {
@@ -24,6 +26,8 @@ import type {
 } from './types.js';
 
 interface EvaluationCache {
+  /** The mask without a filter, so that charts know it again. */
+  allRows: RowMask | null;
   filters: string;
   transformations: string;
   /** What the formulas of the state calculate, with or without a filter. */
@@ -100,10 +104,15 @@ function evaluateStages(
     const tests = filters.filter(({ enabled }) => enabled !== false)
       .map(({ predicate }) => compileBlockTest(predicate, fields, validatedPredicate, columnCache));
     if (tests.length === 0) return null;
-    const from = known === undefined ? 0 : knownRows - knownRows % BLOCK_ROWS;
-    const before = known === undefined ? 0 : getRowMaskCount(known) - countRowMask(known.subarray(from >>> 5));
-    const mask = known === undefined ? new Uint32Array(rowMaskLength(rowCount)) : extendColumn(known, rowMaskLength(rowCount), from >>> 5);
-    let count = runBlocks(createAllTest(tests), from, rowCount, mask);
+    const test = createAllTest(tests);
+    if (known === undefined) {
+      const mask = findRows(test, rowCount);
+      return within === undefined ? mask : combineRowMasks(mask, within, 'intersect');
+    }
+    const from = knownRows - knownRows % BLOCK_ROWS;
+    const before = getRowMaskCount(known) - countRowMask(known.subarray(from >>> 5));
+    const mask = extendColumn(known, rowMaskLength(rowCount), from >>> 5);
+    let count = runBlocks(test, from, rowCount, mask);
     if (within !== undefined) {
       for (let word = from >>> 5; word < mask.length; word += 1) mask[word]! &= within[word]!;
       count = countRowMask(mask.subarray(from >>> 5));
@@ -112,8 +121,10 @@ function evaluateStages(
   };
 
   const filterStartedAt = performance.now();
+  let allRows = isLonger ? null : previous?.allRows ?? null;
   const knownMask = isLonger && hasSameFilters ? previous.sourceMask : undefined;
-  const sourceMask = reuseFilters ? previous!.sourceMask : filter(sourceFilters, dataset.fields, knownMask) ?? createFullRowMask(rowCount, knownMask);
+  const sourceMask = reuseFilters ? previous!.sourceMask
+    : filter(sourceFilters, dataset.fields, knownMask) ?? (allRows ??= createFullRowMask(rowCount, knownMask));
   let filterMs = reuseFilters ? 0 : performance.now() - filterStartedAt;
 
   const transformationStartedAt = performance.now();
@@ -174,7 +185,8 @@ function evaluateStages(
   });
   if (isAppended) markAppended(evaluation, previous!.evaluation);
   return {
-    evaluation, filters: filtersKey, formulas, outputs, postFilters: postFiltersKey, sourceMask, styles: stylesKey, transformations: transformationsKey,
+    allRows, evaluation, filters: filtersKey, formulas, outputs, postFilters: postFiltersKey, sourceMask, styles: stylesKey,
+    transformations: transformationsKey,
   };
 }
 

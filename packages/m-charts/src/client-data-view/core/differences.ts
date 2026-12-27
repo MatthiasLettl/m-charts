@@ -1,7 +1,9 @@
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
-import { KERNEL_ROWS, MAX_KERNEL_PARTS, writeDifferences, writeRows, isAscending as checkOrder, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
-import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
-import { sortRows } from '../../plot-engine/core/sortRows.js';
+import { createRowRunner, KERNEL_ROWS, MAX_KERNEL_PARTS, writeDifferences, writeRows, isAscending as checkOrder, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import { createSharedArray, MIN_THREAD_ROWS } from '../../plot-engine/core/rowKernelThreads.js';
+import { runNow } from '../../plot-engine/core/rowWork.js';
+import { sortColumn, sortRows } from '../../plot-engine/core/sortRows.js';
+import { numberOnWorkers, type SortNumbers } from '../../plot-engine/core/sortThreads.js';
 import { BLOCK_ROWS, isNumberArray, type BlockReader } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
 import { createNumberReader, derive, getColumnCodes, getTimeNumbers, getUsedValues, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
@@ -231,7 +233,9 @@ function getPartKey(value: ClientDataValue, kind: ClientDataField['kind']): Clie
 
 /** Gives rows that belong together the same number, for any number of parts. */
 function findManyParts(fields: readonly ClientDataField[], cache: ColumnCache, rowCount: number): RowParts {
-  const { isSame, rows } = sortByFields(fields, cache, rowCount);
+  const { isSame, keys, rows } = sortByFields(fields, cache, rowCount);
+  const found = keys && runNow(numberOnWorkers(rows, keys));
+  if (found) return found;
   const codes = new Uint32Array(rowCount);
   let part = 0;
   for (let index = 1; index < rowCount; index += 1) {
@@ -243,14 +247,31 @@ function findManyParts(fields: readonly ClientDataField[], cache: ColumnCache, r
 }
 
 /** All rows in the order of these fields, the first one first. */
-function sortByFields(
-  fields: readonly ClientDataField[], cache: ColumnCache, rowCount: number,
-): { readonly rows: Uint32Array; isSame(row: number, other: number): boolean } {
+function sortByFields(fields: readonly ClientDataField[], cache: ColumnCache, rowCount: number): {
+  readonly rows: Uint32Array;
+  /** Rows are the same when all of these numbers are. */
+  readonly keys?: readonly SortNumbers[];
+  isSame(row: number, other: number): boolean;
+} {
+  // Every sort keeps the order of equal rows, so the last field comes first.
+  const lastFirst = [...fields].reverse();
+  const quickKeys = rowCount < MIN_THREAD_ROWS ? [] : lastFirst.flatMap((field) => getQuickKey(field, cache, rowCount) ?? []);
+  if (quickKeys.length === fields.length) {
+    let order: Uint32Array | null | undefined = null;
+    for (const key of quickKeys) {
+      const sorted: Uint32Array | null | undefined = runNow(sortColumn(key, { rows: order }));
+      order = sorted === null ? order : sorted;
+      if (order === undefined) break;
+    }
+    if (order !== undefined) {
+      const isSame = (left: bigint | number, right: bigint | number) => left === right || Number.isNaN(left) && Number.isNaN(right);
+      return { isSame: (row, other) => quickKeys.every((key) => isSame(key[row]!, key[other]!)), keys: quickKeys, rows: order ?? createRowNumbers(rowCount) };
+    }
+  }
   const rows = createRowNumbers(rowCount);
-  const keysByField = fields.map((field) => createSortKeys(field, cache, rowCount));
-  const keys = keysByField.reverse().flatMap((own) => own ?? []);
+  const keysByField = lastFirst.map((field) => createSortKeys(field, cache, rowCount));
   if (!keysByField.includes(null)) {
-    // Every sort keeps the order of equal rows, so the last key comes first.
+    const keys = keysByField.flatMap((own) => own ?? []);
     for (const key of keys) sortRows(rows, key);
     return { isSame: (row, other) => keys.every((key) => key[row] === key[other]), rows };
   }
@@ -275,7 +296,8 @@ function sortByFields(
 function orderRows(field: ClientDataField | undefined, codes: RowParts['codes'], cache: ColumnCache, rowCount: number): Uint32Array | null {
   const rows = field === undefined || isInOrder(field) ? null : sortByFields([field], cache, rowCount).rows;
   if (codes === undefined || rows === null && checkOrder(codes) === true) return rows;
-  return sortRows(rows ?? createRowNumbers(rowCount), codes);
+  const sorted = runNow(sortColumn(codes, { rows }));
+  return sorted === undefined ? sortRows(rows ?? createRowNumbers(rowCount), codes) : sorted ?? rows;
 }
 
 function createRowNumbers(rowCount: number): Uint32Array {
@@ -301,6 +323,30 @@ function isInOrder(field: ClientDataField, from = 0): boolean {
   return values !== undefined && checkOrder(from === 0 ? values : values.subarray(from)) === true;
 }
 
+/** Numbers in the order of the values that all cores can sort. Null when that needs a closer look at the missing ones. */
+function getQuickKey(field: ClientDataField, cache: ColumnCache, rowCount: number): SortNumbers | null {
+  if (field.kind !== 'numeric' && field.kind !== 'datetime-ns') {
+    const ranks = rankCodes(field, cache);
+    if (ranks === null) return null;
+    const number = { number: { op: 'column', values: ranks.codes }, op: 'lookup', table: Float64Array.from(ranks.ranks) } as const;
+    const key = createSharedArray(Uint16Array, rowCount);
+    return writeRows({ codes: Uint16Array, number, rows: { op: 'all' } }, rowCount, key) && key;
+  }
+  if (getEpochHalves(field) !== null) return field.values as BigInt64Array;
+  const read = field.kind === 'numeric' ? createNumberReader(field) : getTimeNumbers(field)?.read;
+  if (read === undefined) return null;
+  const isPlain = field.kind === 'numeric' && !isFieldDecoded(field) && getFormula(field) === undefined && isNumberArray(field.values);
+  let key = field.values as Float64Array;
+  if (!isPlain) {
+    if (read.number === undefined) return null;
+    key = createSharedArray(Float64Array, rowCount);
+    if (writeRows({ number: read.number, rows: { op: 'all' } }, rowCount, key) === null) return null;
+  }
+  const count = (min: number, max: number) => createRowRunner({ max, min, op: 'range', values: key })?.run(0, rowCount).markedCount;
+  // Numbers that are not there come last. `compareValues` puts others somewhere else.
+  return count(-Number.MAX_VALUE, Number.MAX_VALUE) === rowCount || isPlain && count(-Infinity, -Infinity) === 0 ? key : null;
+}
+
 /** Numbers in the order of the values, the least important ones first. Null when only a comparison of the values can tell their order. */
 function createSortKeys(field: ClientDataField, cache: ColumnCache, rowCount: number): readonly ArrayLike<number>[] | null {
   if (field.kind === 'numeric' || field.kind === 'datetime-ns') {
@@ -318,18 +364,25 @@ function createSortKeys(field: ClientDataField, cache: ColumnCache, rowCount: nu
     const numbers = read && placeMissing(copyNumbers(read, rowCount), field);
     return numbers ? [numbers] : null;
   }
-  const codes = getColumnCodes(field, cache);
+  const ranked = rankCodes(field, cache);
+  return ranked && [ranked.codes.map((code) => ranked.ranks[code]!) as Uint16Array];
+}
+
+/** The place of each code among the values of a column. Null for too many of them, and without a clear order. */
+function rankCodes(field: ClientDataField, cache: ColumnCache): { readonly codes: Uint8Array | Uint16Array; readonly ranks: Uint16Array } | null {
+  const known = getColumnCodes(field, cache);
   // The order of booleans next to numbers depends on which ones meet.
-  if (codes === null || (field.kind === 'boolean' && codes.values.some((value) => typeof value !== 'boolean' && value != null))) return null;
-  const compare = (code: number, other: number) => compareValues(codes.values[code], codes.values[other], field.kind);
-  const sorted = [...codes.values.keys()].sort(compare);
+  if (known === null || (field.kind === 'boolean' && known.values.some((value) => typeof value !== 'boolean' && value != null))) return null;
+  const { codes, values } = known;
+  const compare = (code: number, other: number) => compareValues(values[code], values[other], field.kind);
+  const sorted = [...values.keys()].sort(compare);
   const ranks = new Uint16Array(sorted.length);
   // Several codes can stand for the same value.
   for (let index = 1, rank = 0; index < sorted.length; index += 1) {
     if (compare(sorted[index - 1]!, sorted[index]!) !== 0) rank += 1;
     ranks[sorted[index]!] = rank;
   }
-  return [codes.codes.map((code) => ranks[code]!) as Uint16Array];
+  return { codes, ranks };
 }
 
 /**

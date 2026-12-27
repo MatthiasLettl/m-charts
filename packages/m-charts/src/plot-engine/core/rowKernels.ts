@@ -1,15 +1,16 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
-  checkZones, compile, getKnownParts, getOutputLength, KERNEL_ROWS, LINE_TABLE_AT, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
-  type BlockKernel, type BlockOutput, type FormPainting, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting, type PlaceCounting, type RowCounting, type RowKernel,
-  type RowPainting, type RowSubtraction, type RowWriting,
+  checkZones, compile, getKnownParts, getOutputLength, GROUP_BYTES, KERNEL_ROWS, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, SUMMARY_ROWS, TABLE_AT, TALLY_TABLES, TYPES, typeOf,
+  type BlockKernel, type BlockOutput, type FormPainting, type GroupTable, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type KindCounting, type LineCounting,
+  type NumberCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
-import { createSharedArray, prepareThreads, runOnThreads } from './rowKernelThreads.js';
+import { createArrayLike, createSharedArray, isShared, prepareThreads, runOnOtherThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
-  BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelRamp,
-  type KernelTimes, type KernelZones, type LineCounting, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting, type RowKernel, type RowPaint, type RowPainting, type RowWriting,
+  BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, SUMMARY_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries,
+  type KernelNumbers, type KernelRamp, type KernelTimes, type KernelZones, type LineCounting, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting,
+  type RowKernel, type RowPaint, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
 /**
@@ -34,7 +35,7 @@ export interface KernelModule {
   readonly painted: number;
 }
 
-interface Kernels extends KernelModule {
+export interface Kernels extends KernelModule {
   readonly exports: WebAssembly.Exports;
   readonly memory: WebAssembly.Memory;
   run(ops: number, count: number, rows: number): number;
@@ -69,6 +70,12 @@ function createKernels(module: WebAssembly.Module): Kernels {
     numbers: numbers(), painted: painted(), run,
   };
   return engine;
+}
+
+/** Kernels with a memory of their own, so that a table stays there from step to step. */
+export function openOwnKernels(): Kernels | null {
+  const module = getKernels()?.module;
+  return module === undefined ? null : createKernels(module);
 }
 
 /** Whether this browser can run kernels at all. */
@@ -121,29 +128,39 @@ export interface RowRunner {
    * from zero on. `from` has to be a multiple of 32. The marks start at the word `at` of `out`, if given.
    */
   run(from: number, to: number, out?: Uint32Array, at?: number): KernelResult;
+  /** Other threads look at the rows while the page does something else. Null when they cannot do it. */
+  runLater(from: number, to: number): Promise<KernelResult | null>;
+  /** An empty mask, in shared memory if a tested column is. Then all cores can also use the mask. */
+  createMask(rowCount: number): Uint32Array;
 }
 
 /** Null when this browser or this kernel needs the slower way. */
 export function createRowRunner(kernel: RowKernel): RowRunner | null {
   const run = prepare(kernel);
   return run && {
-    run(from, to, out, at = from >>> 5) {
-      const { results, stride } = run(from, to, { output: out && { at, out, place: 'mask' } });
-      let count = 0;
-      let markedCount = 0;
-      const ranges = Array.from({ length: (stride - 2) / 3 }, () => ({ finiteCount: 0, max: -Infinity, min: Infinity }));
-      for (let block = 0; block < results.length; block += stride) {
-        markedCount += results[block]!;
-        count += results[block + 1]!;
-        ranges.forEach((range, index) => {
-          range.min = Math.min(range.min, results[block + 2 + index * 3]!);
-          range.max = Math.max(range.max, results[block + 3 + index * 3]!);
-          range.finiteCount += results[block + 4 + index * 3]!;
-        });
-      }
-      return { count, markedCount, ranges };
+    createMask: (rowCount) => createArrayLike(Uint32Array, Math.ceil(rowCount / 32), run.columns.find(isShared)),
+    run: (from, to, out, at = from >>> 5) => sumBlocks(run(from, to, { output: out && { at, out, place: 'mask' } })),
+    async runLater(from, to) {
+      const blocks = await run.later(from, to);
+      return blocks && sumBlocks(blocks);
     },
   };
+}
+
+function sumBlocks({ results, stride }: BlockResults): KernelResult {
+  let count = 0;
+  let markedCount = 0;
+  const ranges = Array.from({ length: (stride - 2) / 3 }, () => ({ finiteCount: 0, max: -Infinity, min: Infinity }));
+  for (let at = 0; at < results.length; at += stride) {
+    markedCount += results[at]!;
+    count += results[at + 1]!;
+    ranges.forEach((range, index) => {
+      range.min = Math.min(range.min, results[at + 2 + index * 3]!);
+      range.max = Math.max(range.max, results[at + 3 + index * 3]!);
+      range.finiteCount += results[at + 4 + index * 3]!;
+    });
+  }
+  return { count, markedCount, ranges };
 }
 
 export interface PeakFinder {
@@ -174,6 +191,38 @@ export function isAscending(values: KernelNumbers): boolean | null {
     }
   }
   return true;
+}
+
+/**
+ * Four numbers for each group of `SUMMARY_ROWS` rows, see `RowSummary`, from the row `from`, a multiple of 32, to the row `to`. With `rows`, for the
+ * rows of this list. Null when this browser needs the slower way.
+ */
+export function summarizeRows(summary: NumberKernel, from: number, to: number, rows?: Uint32Array): Float64Array | null {
+  const run = prepare({ summary });
+  if (run === null) return null;
+  const blockLength = KERNEL_ROWS / SUMMARY_ROWS * 4;
+  const out = createSharedArray(Float64Array, Math.ceil((to - from) / KERNEL_ROWS) * blockLength, to - from);
+  run(from, to, { output: { at: 0, blockLength, out, place: 'numbers' }, rows });
+  return out;
+}
+
+/** How many rows of each group have a code of each kind, see `KindCounting`, all kinds of a group one after the other. */
+export function countKinds(counting: KindCounting, from: number, to: number, rows?: Uint32Array): Uint8Array | null {
+  const run = prepare(counting);
+  if (run === null) return null;
+  const blockLength = KERNEL_ROWS / SUMMARY_ROWS * counting.kindCount;
+  const out = createSharedArray(Uint8Array, Math.ceil((to - from) / KERNEL_ROWS) * blockLength, to - from);
+  run(from, to, { output: { at: 0, blockLength, out, place: 'painted' }, rows });
+  return out;
+}
+
+/** The marks of the rows of a list, one after the other. */
+export function gatherMarks(mask: Uint32Array, rows: Uint32Array): Uint32Array | null {
+  const run = prepare({ mask, op: 'mask' });
+  if (run === null) return null;
+  const out = new Uint32Array(Math.ceil(rows.length / 32));
+  run(0, rows.length, { output: { at: 0, out, place: 'mask' }, rows });
+  return out;
 }
 
 /** How many rows of each block a mask marks. */
@@ -277,10 +326,9 @@ export interface LineCounter {
 
 /** Null when this browser needs the slower way. */
 export function createLineCounter(): LineCounter | null {
-  const module = getKernels()?.module;
-  if (module === undefined) return null;
-  const engine = createKernels(module);
-  const at = engine.base + LINE_TABLE_AT;
+  const engine = openOwnKernels();
+  if (engine === null) return null;
+  const at = engine.base + TABLE_AT;
   let table = new Int32Array(0);
   return {
     clear(length) {
@@ -291,6 +339,32 @@ export function createLineCounter(): LineCounter | null {
     prepare(lines) {
       const run = prepare(lines, engine);
       return run && ((from, to) => { run(from, to, { table }); });
+    },
+  };
+}
+
+export interface NumberCounter {
+  /** Counts from `from`, a multiple of 32, to `to`. The next work of a kernel overwrites the result. */
+  count(from: number, to: number): Int32Array;
+  /** See `RowCounter`. Nothing overwrites this result. */
+  countLater(from: number, to: number): Promise<Int32Array | null>;
+}
+
+/** Null when this browser needs the slower way. */
+export function createNumberCounter(counting: NumberCounting): NumberCounter | null {
+  const engine = getKernels();
+  const run = prepare(counting);
+  const length = 256 ** counting.counted.BYTES_PER_ELEMENT;
+  if (engine === null || run === null || !reserve(engine, engine.base + TABLE_AT + length * 4)) return null;
+  return {
+    count(from, to) {
+      const table = new Int32Array(engine.memory.buffer, engine.base + TABLE_AT, length).fill(0);
+      run(from, to, { table });
+      return table;
+    },
+    async countLater(from, to) {
+      const table = new Int32Array(length);
+      return await run.later(from, to, { table }) && table;
     },
   };
 }
@@ -329,6 +403,8 @@ export interface RowCounts {
 export interface RowCounter {
   /** Counts the rows from `from`, a multiple of 32, to `to`. */
   count(from: number, to: number): RowCounts;
+  /** Other threads count while the page does something else. Null when they cannot do it. */
+  countLater(from: number, to: number): Promise<RowCounts | null>;
 }
 
 /** Null when this browser or this counting needs the slower way. */
@@ -338,32 +414,41 @@ export function createRowCounter(counting: RowCounting): RowCounter | null {
   const places = planTally(counting);
   const cellCount = starts.length;
   const classCount = classes?.count ?? 0;
+  const add = (tallies: readonly Uint8Array[]) => {
+    const result: RowCounts = {
+      counts: new Uint32Array(cellCount * (classCount || 1)), firstRows: new Uint32Array(cellCount * classCount),
+      firstValues: new Float64Array(cellCount * classCount).fill(Infinity), marked: new Uint32Array(marked === undefined ? 0 : cellCount),
+    };
+    for (const { buffer, byteOffset } of tallies) {
+      const words = new Uint32Array(buffer, byteOffset, places.marked / 4);
+      if (classCount > 0) addPlaces(result, words, new Float64Array(buffer, byteOffset, places.marked / 8), classCount);
+      else for (let at = TALLY_TABLES; at < words.length; at += 1) result.counts[Math.floor(at / TALLY_TABLES)]! += words[at]!;
+      const marks = new Uint32Array(buffer, byteOffset + places.marked, result.marked.length);
+      for (let cell = 1; cell < marks.length; cell += 1) result.marked[cell]! += marks[cell]!;
+    }
+    return result;
+  };
   return run && {
-    count(from, to) {
-      const result: RowCounts = {
-        counts: new Uint32Array(cellCount * (classCount || 1)), firstRows: new Uint32Array(cellCount * classCount),
-        firstValues: new Float64Array(cellCount * classCount).fill(Infinity), marked: new Uint32Array(marked === undefined ? 0 : cellCount),
-      };
-      const { counts, firstRows, firstValues } = result;
-      for (const { buffer, byteOffset } of run(from, to).tallies) {
-        const tables = new Uint32Array(buffer, byteOffset + places.counts, cellCount * (classCount || TALLY_TABLES));
-        const width = tables.length / counts.length;
-        for (let at = classCount || 1; at < counts.length; at += 1) {
-          for (let table = 0; table < width; table += 1) counts[at]! += tables[at * width + table]!;
-        }
-        new Uint32Array(buffer, byteOffset + places.marked, result.marked.length)
-          .forEach((count, cell) => { result.marked[cell]! += cell && count; });
-        const rows = new Uint32Array(buffer, byteOffset + places.rows, firstRows.length);
-        new Float64Array(buffer, byteOffset, firstValues.length).forEach((value, at) => {
-          // A thread without a block left everything empty.
-          if (tables[at] === 0 || value > firstValues[at]! || value === firstValues[at] && rows[at]! > firstRows[at]!) return;
-          firstValues[at] = value;
-          firstRows[at] = rows[at]!;
-        });
-      }
-      return result;
+    count: (from, to) => add(run(from, to).tallies),
+    async countLater(from, to) {
+      const job = await run.later(from, to);
+      return job && add(job.tallies);
     },
   };
+}
+
+/** Adds what a thread has counted, see `PLACE_BYTES`. */
+function addPlaces({ counts, firstRows, firstValues }: RowCounts, words: Uint32Array, values: Float64Array, firstPlace: number): void {
+  for (let place = firstPlace; place < counts.length; place += 1) {
+    const count = words[place * 4 + 2]!;
+    if (count === 0) continue;
+    counts[place]! += count;
+    const value = values[place * 2]!;
+    const row = words[place * 4 + 3]!;
+    if (value > firstValues[place]! || (value === firstValues[place] && row > firstRows[place]!)) continue;
+    firstValues[place] = value;
+    firstRows[place] = row;
+  }
 }
 
 export interface PlaceCounts {
@@ -436,10 +521,20 @@ export function createKernelZones(values: KernelNumbers): KernelZones | null {
   return zones;
 }
 
+/** Rows by cell and color, as in `groups.rs`. */
+export interface RowGroups {
+  /** Where the groups of each cell start in `groups`, and then where those of each cell end. */
+  readonly bounds: Uint32Array;
+  readonly cellCount: number;
+  readonly groups: Uint8Array;
+}
+
 /** What each block returned and found: marked rows, counted rows, and three numbers for each measured column. */
 interface BlockResults {
   readonly results: Float64Array;
   readonly stride: number;
+  /** What each thread found, in several parts when its table was full. */
+  readonly groups: RowGroups[];
   /** What each thread counted. */
   readonly tallies: Uint8Array[];
 }
@@ -456,25 +551,42 @@ export interface BlockJob extends BlockResults {
   readonly to: number;
 }
 
-function prepare(
-  kernel: BlockKernel, engine = getKernels(),
-): ((from: number, to: number, places?: Pick<BlockJob, 'output' | 'rows' | 'table'>) => BlockResults) | null {
+type JobPlaces = Pick<BlockJob, 'output' | 'rows' | 'table'>;
+
+export interface BlockRunner {
+  (from: number, to: number, places?: JobPlaces): BlockResults;
+  /** Leaves everything to other threads. Null when they cannot do it. */
+  later(from: number, to: number, places?: JobPlaces): Promise<BlockResults | null>;
+  readonly columns: readonly ArrayBufferView[];
+}
+
+/** Null when this browser or this kernel needs the slower way. */
+export function prepare(kernel: BlockKernel, engine = getKernels()): BlockRunner | null {
   const program = engine && compile(kernel, engine.base);
-  if (engine === null || program === null || !reserve(engine, engine.base + program.bytes.byteLength)) return null;
+  if (engine === null || program === null || !reserve(engine, engine.base + (program.groups?.end ?? program.bytes.byteLength))) return null;
   const stride = 1 + program.foundCount;
-  return (from, to, places) => {
-    const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
-    const job: BlockJob = { ...places, from, program, results: new Float64Array(blockCount * stride), stride, tallies: [], to };
+  const createJob = (from: number, to: number, places?: JobPlaces): BlockJob =>
+    ({ ...places, from, groups: [], program, results: new Float64Array(Math.ceil((to - from) / KERNEL_ROWS) * stride), stride, tallies: [], to });
+  const run = (from: number, to: number, places?: JobPlaces) => {
+    const job = createJob(from, to, places);
     if (runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) === null) {
-      createBlockLoop(engine, job)(0, blockCount);
+      createBlockLoop(engine, job)(0, job.results.length / stride);
     }
     const { tally } = program;
     if (tally !== undefined) job.tallies.push(new Uint8Array(engine.memory.buffer, engine.base + tally.start, tally.end - tally.start));
     return job;
   };
+  return Object.assign(run, {
+    columns: program.columns.map(({ values }) => values),
+    async later(from: number, to: number, places?: JobPlaces) {
+      const job = createJob(from, to, places);
+      return await runOnOtherThreads(engine, job) ? job : null;
+    },
+  });
 }
 
-function reserve({ memory }: Kernels, end: number): boolean {
+/** Whether the memory has `end` bytes now. */
+export function reserve({ memory }: Kernels, end: number): boolean {
   const missing = end - memory.buffer.byteLength;
   if (missing <= 0) return true;
   try {
@@ -487,12 +599,14 @@ function reserve({ memory }: Kernels, end: number): boolean {
 
 /** Runs blocks of a job on this thread. Workers have the same loop, see `rowKernelThreads.ts`. */
 function createBlockLoop(
-  engine: Kernels, { from, output, program, results, rows, stride, to }: BlockJob,
+  engine: Kernels, { from, groups, output, program, results, rows, stride, to }: BlockJob,
 ): (firstBlock: number, endBlock: number) => void {
   const { base, memory: { buffer } } = engine;
   const bytes = new Uint8Array(buffer);
   // Counts have to start from zero again.
   if (engine.program !== program || program.tally !== undefined) bytes.set(program.bytes, base);
+  // Those of the last blocks are still in the table.
+  if (engine.program !== program && program.groups !== undefined) bytes.fill(0, base + TABLE_AT, base + program.groups.out);
   engine.program = program;
   const found = new Float64Array(buffer, engine.found, program.foundCount);
   const first = new Uint32Array(buffer, engine.first, 1);
@@ -518,6 +632,7 @@ function createBlockLoop(
       found.fill(0);
       results[block * stride] = engine.run(base, program.opCount, end - start);
       results.set(found, block * stride + 1);
+      if (program.groups !== undefined && found[0]! > program.groups.limit) groups.push(splitGroups(engine, program.groups));
       if (output === undefined) continue;
       if (output.isScattered && rows !== undefined) {
         for (let index = start; index < end; index += 1) output.out[output.at + rows[index]!] = written![index - start]!;
@@ -526,6 +641,16 @@ function createBlockLoop(
       output.out.set(written!.subarray(0, getOutputLength(output, end - start)), output.at + getOutputLength(output, block * KERNEL_ROWS));
     }
   };
+}
+
+/** Empties the table of a kernel. */
+export function splitGroups({ base, exports, memory: { buffer } }: Kernels, { at, cellCount, out, starts }: GroupTable): RowGroups {
+  (exports.split_groups as (...args: number[]) => void)(base + at, base + starts, cellCount + 2, base + out);
+  const ends = new Uint32Array(buffer, base + starts, cellCount + 1).map((start) => start * GROUP_BYTES);
+  const bounds = new Uint32Array(cellCount * 2);
+  bounds.set(ends.subarray(0, cellCount));
+  bounds.set(ends.subarray(1), cellCount);
+  return { bounds, cellCount, groups: new Uint8Array(buffer).slice(base + out, base + out + ends[cellCount]!) };
 }
 
 /** Values of a column or bits of a mask, one after the other. */

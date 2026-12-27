@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 
 import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/aggregation.js';
 import { createHistogramClientDataView, evaluateHistogramClientView } from '../../packages/m-charts/src/m-histogram/core/clientView.js';
+import type { RowColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.js';
+import { getHistogramRows } from '../../packages/m-charts/src/m-histogram/core/histogramRows.js';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.js';
 import type { HistogramAggregationSet, HistogramColumns, HistogramPlotSpec } from '../../packages/m-charts/src/m-histogram/core/index.js';
 import type { ClientStyleChannels, ClientStyleRule } from '../../packages/m-charts/src/client-data-view/index.js';
@@ -84,6 +86,23 @@ for (const [name, styles] of Object.entries(rules)) {
   assert.deepEqual(before.map((bin) => bin.stack[0]!.color), [0xff0000ff, 0x00ff00ff, 0x0000ffff, 0x000000ff]);
   assert.deepEqual(after.map((bin) => bin.stack[0]!.color), [0xff0000ff, 0xff00ffff, 0x0000ffff, 0x111111ff]);
   assert.deepEqual(before.map((bin) => bin.totalCount), after.map((bin) => bin.totalCount));
+}
+
+// The same for a column of bytes, even with another number of colors in other places.
+{
+  const columns: HistogramColumns = { ids: { length: rowCount } as string[], parameters, valuesByParameter };
+  const binding = { view: createHistogramClientDataView({ columns }) };
+  const provider = new AutoHistogramAggregationProvider();
+  const ranges: [number, number][] = [[0, 255], [100, 120], [200, 30]];
+  const classes = new Set(ranges.map((range) => {
+    binding.view.replaceState({ ...binding.view.exportState(), styles: [{ channels: ramp('bytes', range, ['#0000ff', '#ff8000']), id: 'bytes' }] });
+    const { columns: projected } = evaluateHistogramClientView(binding, columns);
+    const expected = summarize(buildHistogramAggregation({ ...projected }, { plotSpec: spec }));
+    assert.deepEqual(summarize(provider.build(projected, { plotSpec: spec })), expected);
+    return (getHistogramRows(projected).getColors(projected) as RowColors).classes;
+  }));
+  // Counts stay as long as the classes do.
+  assert.equal(classes.size, 1);
 }
 
 console.log('Histogram color class tests passed');

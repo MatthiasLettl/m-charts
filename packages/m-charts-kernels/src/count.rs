@@ -33,14 +33,24 @@ pub struct Cells {
 #[repr(C)]
 pub struct Tally {
     pub cells: Cells,
-    /// Without classes, four rows write to four tables, so that equal values do not wait for each other.
+    /// Without classes, four rows write to four tables, so that equal values do not wait for each other. Else each
+    /// class of each cell has a `Place`.
     counts: *mut u32,
     /// Zero when the rows have no classes.
     classes: u32,
-    /// The smallest value of each class in each cell, and its first row.
-    first_values: *mut f64,
-    first_rows: *mut u32,
     marked: *mut u32,
+    /// The type of the classes, and one more than the place of their column. That is zero when they are painted.
+    pub class_kind: u32,
+    pub class_column: u32,
+}
+
+/// All about the rows of a class in a cell, so that a row only needs one place in the memory.
+#[repr(C)]
+struct Place {
+    /// The smallest value and its first row.
+    first_value: f64,
+    count: u32,
+    first_row: u32,
 }
 
 /// Four values.
@@ -239,7 +249,7 @@ struct Found(Painted);
 static mut FOUND: Found = Found([0; BLOCK]);
 
 /// Finds the cells of the rows that belong to each word of a mask. Skips words without a row.
-unsafe fn find(
+pub unsafe fn find(
     values: *const u8,
     kind: u32,
     cells: &Cells,
@@ -305,82 +315,119 @@ pub unsafe fn paint(
     }
 }
 
+/// Counts how often each number of 8 or 16 bits occurs.
+pub unsafe fn numbers(values: *const u8, kind: u32, rows: usize, mask: &Mask, counts: *mut u32) {
+    macro_rules! count {
+        ($type:ty, $sign:literal) => {
+            for (at, &word) in mask[..rows.div_ceil(32)].iter().enumerate() {
+                if word == 0 {
+                    continue;
+                }
+                let is_whole = word == u32::MAX;
+                for row in 0..32 {
+                    unsafe {
+                        let value = *values.cast::<$type>().add(at * 32 + row) ^ $sign;
+                        let step = if is_whole { 1 } else { word >> row & 1 };
+                        *counts.add(value as usize) += step;
+                    }
+                }
+            }
+        };
+    }
+    match kind {
+        U8 => count!(u8, 0),
+        I8 => count!(u8, 0x80),
+        U16 => count!(u16, 0),
+        _ => count!(u16, 0x8000),
+    }
+}
+
 /// `marked` are the rows to count once more.
 pub unsafe fn tally(
     values: *const u8,
     kind: u32,
     tally: &Tally,
-    first_row: u32,
-    rows: usize,
+    (first_row, rows): (u32, usize),
     mask: &Mask,
     marked: Option<&Mask>,
-    classes: &Painted,
+    classes: *const u8,
 ) {
     unsafe {
         let found = find(values, kind, &tally.cells, rows, mask);
-        let wide = if tally.classes == 0 || kind == F32 {
-            values.cast()
-        } else {
-            widen(values, kind, rows, 0)
-        };
-        for (word, &bits) in mask[..rows.div_ceil(32)].iter().enumerate() {
-            if bits == 0 {
-                continue;
+        if let Some(marked) = marked {
+            for (word, &bits) in mask[..rows.div_ceil(32)].iter().enumerate() {
+                for_bits(marked[word] & bits, |bit| {
+                    *tally.marked.add(found[word * 32 + bit] as usize) += 1;
+                });
             }
-            let start = word * 32;
-            let found = &mut found[start..start + 32];
+        }
+        if tally.classes == 0 {
+            count_cells(found, rows, mask, tally.counts);
+            return;
+        }
+        let wide = widen(values, kind, rows, 0);
+        let places = tally.counts.cast::<Place>();
+        macro_rules! count {
+            ($type:ty) => {
+                for (word, &bits) in mask[..rows.div_ceil(32)].iter().enumerate() {
+                    for_bits(bits, |bit| {
+                        let row = word * 32 + bit;
+                        let class = *classes.cast::<$type>().add(row) as usize;
+                        let cell = *found.get_unchecked(row) as usize;
+                        let place = &mut *places.add(cell * tally.classes as usize + class);
+                        let value = *wide.add(row);
+                        // Colors stack in the order of their first value.
+                        if value < place.first_value || place.count == 0 {
+                            place.first_value = value;
+                            place.first_row = first_row + row as u32;
+                        }
+                        place.count += 1;
+                    });
+                }
+            };
+        }
+        match tally.class_kind {
+            U8 => count!(u8),
+            _ => count!(u32),
+        }
+    }
+}
+
+#[inline(always)]
+pub fn for_bits(bits: u32, mut run: impl FnMut(usize)) {
+    if bits == u32::MAX {
+        (0..32).for_each(run);
+        return;
+    }
+    let mut rest = bits;
+    while rest != 0 {
+        run(rest.trailing_zeros() as usize);
+        rest &= rest - 1;
+    }
+}
+
+unsafe fn count_cells(found: &mut Painted, rows: usize, mask: &Mask, counts: *mut u32) {
+    for (word, &bits) in mask[..rows.div_ceil(32)].iter().enumerate() {
+        if bits == 0 {
+            continue;
+        }
+        let found = found[word * 32..word * 32 + 32].as_mut_ptr();
+        unsafe {
             if bits != u32::MAX {
                 // Cell zero takes the hidden rows.
-                let found = found.as_mut_ptr().cast::<v128>();
+                let found = found.cast::<v128>();
                 for four in 0..8 {
                     let cell = v128_and(v128_load(found.add(four)), spread4(bits >> (four * 4)));
                     v128_store(found.add(four), cell);
                 }
             }
-            if let Some(marked) = marked {
-                let mut rest = marked[word] & bits;
-                while rest != 0 {
-                    *tally
-                        .marked
-                        .add(found[rest.trailing_zeros() as usize] as usize) += 1;
-                    rest &= rest - 1;
-                }
-            }
-            if tally.classes == 0 {
-                let pairs = found.as_ptr().cast::<u64>();
-                for two in 0..8 {
-                    let (a, b) = (*pairs.add(two * 2), *pairs.add(two * 2 + 1));
-                    *tally.counts.add(a as u32 as usize * 4) += 1;
-                    *tally.counts.add((a >> 32) as usize * 4 + 1) += 1;
-                    *tally.counts.add(b as u32 as usize * 4 + 2) += 1;
-                    *tally.counts.add((b >> 32) as usize * 4 + 3) += 1;
-                }
-                continue;
-            }
-            let mut places = [u32x4_splat(0); 8];
-            for (four, place) in places.iter_mut().enumerate() {
-                let cell = v128_load(found.as_ptr().cast::<v128>().add(four));
-                // Rows after the last one still have the numbers of another painting.
-                let class = v128_and(
-                    v128_load(classes[start..].as_ptr().cast::<v128>().add(four)),
-                    spread4(bits >> (four * 4)),
-                );
-                *place = i32x4_add(i32x4_mul(cell, u32x4_splat(tally.classes)), class);
-            }
-            for lane in 0..32 {
-                let place = *places.as_ptr().cast::<u32>().add(lane) as usize;
-                *tally.counts.add(place) += 1;
-                let row = start + lane;
-                let value = if kind == F32 {
-                    f64::from(*values.cast::<f32>().add(row))
-                } else {
-                    *wide.add(row)
-                };
-                // Colors stack in the order of their first value.
-                if value < *tally.first_values.add(place) {
-                    *tally.first_values.add(place) = value;
-                    *tally.first_rows.add(place) = first_row + row as u32;
-                }
+            let pairs = found.cast::<u64>();
+            for two in 0..8 {
+                let (a, b) = (*pairs.add(two * 2), *pairs.add(two * 2 + 1));
+                *counts.add(a as u32 as usize * 4) += 1;
+                *counts.add((a >> 32) as usize * 4 + 1) += 1;
+                *counts.add(b as u32 as usize * 4 + 2) += 1;
+                *counts.add((b >> 32) as usize * 4 + 3) += 1;
             }
         }
     }

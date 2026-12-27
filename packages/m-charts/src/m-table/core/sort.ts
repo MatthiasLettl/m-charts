@@ -1,6 +1,9 @@
 import { isNumberArray, type NumberArray } from '../../client-data-view/core/columnScan.js';
 import type { ClientDataValue } from '../../client-data-view/core/types.js';
-import { sampleRows, type TableColumnSource } from './columns.js';
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
+import { writeRows } from '../../plot-engine/core/rowKernels.js';
+import { sortColumn } from '../../plot-engine/core/sortRows.js';
+import { createColumnSource, sampleRows, type TableColumnSource } from './columns.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
 
 /** Whole numbers per row in the order of the values. `high` counts first. */
@@ -25,6 +28,8 @@ const DIGITS = 1 << DIGIT_BITS;
 const SHIFTS = [0, DIGIT_BITS, 2 * DIGIT_BITS] as const;
 const SIGN = 0x8000_0000;
 const RUN_LENGTH = 4096;
+/** With fewer rows, one thread is as fast. */
+const MANY_ROWS = 1 << 20;
 
 /**
  * Sorts rows by one or several columns. Rows with equal values keep their
@@ -35,17 +40,54 @@ export function* sortRows(keys: readonly TableSortKey[], rowCount: number, local
   let order: Uint32Array | null = null;
   // The last column first, since every pass keeps the order of equal rows.
   for (const { isDescending, source } of [...keys].reverse()) {
+    const sorted: Uint32Array | null | undefined = rowCount < MANY_ROWS ? undefined : yield* sortOnAllCores(source, order, rowCount, isDescending, locale);
+    if (sorted !== undefined) {
+      order = sorted;
+      continue;
+    }
     const sortKeys: SortKeys = yield* createSortKeys(source, rowCount, locale);
     order = yield* sortByKeys(sortKeys, order, rowCount, isDescending !== (sortKeys.isReversed ?? false));
   }
   return order;
 }
 
+/** Undefined when the page has no other threads, or when they cannot read the column. */
+function* sortOnAllCores(
+  source: TableColumnSource, order: Uint32Array | null, rowCount: number, isDescending: boolean, locale?: string,
+): RowWork<Uint32Array | null | undefined> {
+  const { values } = source;
+  const ranks = yield* rankCodes(source, locale);
+  if (ranks !== null) {
+    // Those without a value come last in both directions.
+    const last = ranks.reduce((count, rank) => count + Number(!Number.isNaN(rank)), 0);
+    const table = ranks.map((rank) => Number.isNaN(rank) ? last : isDescending ? last - 1 - rank : rank);
+    const own = createSharedArray(Uint16Array, rowCount);
+    const isWritten = writeRows({
+      codes: Uint16Array, number: { number: { op: 'column', values: values as Uint8Array | Uint16Array }, op: 'lookup', table }, rows: { op: 'all' },
+    }, rowCount, own);
+    if (isWritten === null) return undefined;
+    const sorted = yield* sortColumn(own, { rows: order });
+    return sorted === null ? order : sorted;
+  }
+  const numbers = getOrderedNumbers(source);
+  if (numbers === null) return undefined;
+  const sorted = yield* sortColumn(numbers.values.subarray(0, rowCount), { isDescending: isDescending !== numbers.isReversed, rows: order });
+  return sorted === null ? order : sorted;
+}
+
+/** The place of each code of a column with texts or true and false, or NaN for one without a value. Null for other columns. */
+export function* rankCodes({ axis, kind, values }: TableColumnSource, locale?: string): RowWork<Float64Array | null> {
+  if ((kind !== 'categorical' && kind !== 'boolean') || !(values instanceof Uint8Array || values instanceof Uint16Array)) return null;
+  const codes = Uint16Array.from({ length: values instanceof Uint8Array ? 1 << 8 : 1 << 16 }, (_, code) => code);
+  const { low, missing }: SortKeys = yield* createSortKeys(createColumnSource(codes, codes.length, axis, kind), codes.length, locale);
+  return Float64Array.from(low, (key, code) => missing?.[code] ? NaN : key);
+}
+
 function* sortByKeys({ high, isOwned = false, low, missing }: SortKeys, input: Uint32Array | null, rowCount: number, isDescending: boolean): RowWork<Uint32Array | null> {
   let order = input;
   let count = rowCount;
   if (missing !== null) {
-    order = new Uint32Array(rowCount);
+    order = createSharedArray(Uint32Array, rowCount);
     count = 0;
     for (const isMissing of [0, 1]) {
       let end = count;
@@ -107,7 +149,7 @@ function* sortByWord(
       places[next] = place;
       place += size;
     }
-    const nextRows: Uint32Array = spareRows ?? new Uint32Array(rowCount);
+    const nextRows: Uint32Array = spareRows ?? createSharedArray(Uint32Array, rowCount);
     const nextKeys: Uint32Array | null = index === passes.length - 1 ? null : spareKeys ?? new Uint32Array(count);
     for (let start = 0; start < count; start += ROWS_PER_STEP) {
       scatter(keys, rows, nextKeys, nextRows, places, shift, start, Math.min(count, start + ROWS_PER_STEP));

@@ -5,7 +5,7 @@ import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-
 import { hasRow as isMarked } from '../../packages/m-charts/src/m-histogram/core/binCounts.ts';
 import { findBin, type BinGrid } from '../../packages/m-charts/src/m-histogram/core/binGrid.ts';
 import { BinRows } from '../../packages/m-charts/src/m-histogram/core/binRows.ts';
-import { encodeColors, type EncodedColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.ts';
+import { encodeColors, isMany, type EncodedColors, type ManyColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.ts';
 import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
 import { ParallelStreamStorage } from '../../packages/m-charts/src/m-parallel-webgpu/adapters/streamStorage.ts';
 import type { ParallelWebgpuStreamBatch } from '../../packages/m-charts/src/m-parallel-webgpu/index.ts';
@@ -238,7 +238,7 @@ for (const usesKernels of [true, false]) {
   };
   const means = { usesKernels };
   for (const has of [{}, { mask: true }, { marks: true }, { colors: true }, { colors: true, marks: true, mask: true }] as { colors?: true; marks?: true; mask?: true }[]) {
-    let earlier: { colors: EncodedColors | null; marks: Uint32Array | null; mask: Uint32Array | null; rows: BinRows } | null = null;
+    let earlier: { colors: EncodedColors | ManyColors | null; marks: Uint32Array | null; mask: Uint32Array | null; rows: BinRows } | null = null;
     let grid!: BinGrid;
     let followed = 0;
     for (let length = 1000, step = 0; length < count; step += 1) {
@@ -250,8 +250,14 @@ for (const usesKernels of [true, false]) {
         const firstBin = Math.floor(min / size);
         grid = { binCount: Math.floor(max / size) - firstBin + 1, firstBin, last: max, max, min, origin: 0, size };
       }
-      const next = {
-        colors: has.colors ? encodeColors(length, (start, target) => target.set(colors.subarray(start, start + target.length)), earlier?.colors ?? undefined) : null,
+      const before = earlier?.colors ?? null;
+      const encoded = has.colors && !isMany(before)
+        ? encodeColors(length, (start, target) => target.set(colors.subarray(start, start + target.length)), before as EncodedColors | null ?? undefined) : null;
+      // At some point, there are too many for classes.
+      const many: ManyColors = { painting: { base: colors, paints: [] }, read: (row) => colors[row]! };
+      if (isMany(before)) markAppended(many, before);
+      const next: NonNullable<typeof earlier> = {
+        colors: has.colors ? encoded ?? many : null,
         marks: has.marks ? cut(allMarked, length) : null, mask: has.mask ? cut(allShown, length) : null,
         rows: new BinRows(values.subarray(0, length), grid, means),
       };
@@ -261,7 +267,7 @@ for (const usesKernels of [true, false]) {
         if (mask) markAppended(mask, earlier.mask!);
         if (step % 8 > 0) rows.extend(earlier.rows);
       }
-      if (rows.countOpenRows(next) < length) followed += 1;
+      if (Math.max(rows.countOpenRows(next), rows.countOpenColors(next)) < length) followed += 1;
       const { counts, dropped, marked, stacks } = rows.count(next).read();
       const expected = { counts: new Array<number>(grid.binCount).fill(0), dropped: 0, marked: new Array<number>(grid.binCount).fill(0) };
       const firsts = Array.from({ length: grid.binCount }, () => new Map<number, { count: number; row: number; value: number }>());
@@ -282,7 +288,7 @@ for (const usesKernels of [true, false]) {
       const label = `${Object.keys(has).join()}, ${length} rows, step ${step}, with kernels: ${usesKernels}`;
       assert.deepEqual({ counts: [...counts], dropped, marked: marked && [...marked] }, { ...expected, marked: has.marks ? expected.marked : null }, label);
       if (has.colors) {
-        assert.deepEqual(stacks!.map((stack) => stack.map(({ color, count }) => [color, count])), firsts.map((bin) =>
+        assert.deepEqual(stacks!.map(({ segments }) => segments.map(({ color, count }) => [color, count])), firsts.map((bin) =>
           [...bin].sort(([, left], [, right]) => left.value - right.value || left.row - right.row).map(([color, { count }]) => [color, count])), label);
       }
       earlier = next;

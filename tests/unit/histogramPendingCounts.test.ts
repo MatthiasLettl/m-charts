@@ -76,10 +76,9 @@ for (const usesKernels of [true, false]) {
   assert.deepEqual([results, counts.map(({ isDone }) => isDone)], [[false, false, false, true], [false, false, false, true]]);
   assert.deepEqual(readBins(steps.at(-1)!), buildPlain(columns, zoom({ max: 23, min: 5 })));
   const [first, second] = [40, 41].map((max) => getPendingCounts(provider.build(columns, zoom({ max, min: 5 })))!);
-  let isCurrent = true;
-  const waiting = first!.wait(() => isCurrent);
-  await new Promise((resolve) => setTimeout(resolve));
-  isCurrent = false;
+  // The next gesture comes right after the start of the first count.
+  let isStarted = false;
+  const waiting = first!.wait(() => !isStarted && (isStarted = true));
   assert.deepEqual([await waiting, first!.isDone, await second!.wait(() => true)], [false, true, true]);
 
   // The widest view is still there on the way back.
@@ -116,8 +115,10 @@ const elsewhere: CountElsewhere = {
     if (answer === 'error') throw new Error('The device is lost.');
     return answer === 'counts' ? runNow(countBins(column, grid, rows, false)) : null;
   },
+  forget() { forgotten += 1; },
   prepare(next) { shown = next; },
 };
+let forgotten = 0;
 const provider = new AutoHistogramAggregationProvider();
 await getPendingCounts(provider.build(columns, zoom({ max: 100, min: 0 })))!.wait(() => true);
 provider.countElsewhere(elsewhere);
@@ -131,3 +132,15 @@ assert.deepEqual(asked, answers);
 provider.countElsewhere(undefined);
 assert.equal(await getPendingCounts(provider.build(columns, zoom({ max: 53, min: 1 })))!.wait(() => true), true);
 assert.equal(asked.length, 3);
+
+// An application can write other rows into the same arrays. Whoever has a copy of them learns about it.
+provider.countElsewhere(elsewhere);
+assert.equal(forgotten, 0);
+const activeMask = createRowMask(Array.from({ length: rowCount }, (_, row) => row), rowCount);
+const first = { ...columns, activeMask };
+assert.equal(readBins(provider.build(first, zoom({ max: 100, min: 0 }))).reduce((sum, { totalCount }) => sum + totalCount, 0), rowCount - 4);
+values.fill(7, 0, 1000);
+activeMask.fill(0, 32);
+const refilled = { ...first };
+assert.deepEqual(readBins(provider.build(refilled, zoom({ max: 100, min: 0 }))), buildPlain(refilled, zoom({ max: 100, min: 0 })));
+assert.equal(forgotten, 2);
