@@ -1,5 +1,6 @@
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { writeToBuffer } from '../../plot-engine/core/webglBuffer.js';
 import { WebglRecords, WebglStrips } from '../../plot-engine/core/webglRecords.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 import { LINE_POINT_BYTES, LINE_POINT_WORDS, type LinePoints } from './linePoints.js';
@@ -251,7 +252,7 @@ export class LineWebglRenderer extends LineRenderer {
     target.generation = points.generation;
     if (firstNew > 0 && !points.isFinal && byteLength <= target.byteLength) {
       const start = firstNew * LINE_POINT_WORDS;
-      if (points.count > firstNew) gl.bufferSubData(gl.ARRAY_BUFFER, start * 4, points.floats, start, points.count * LINE_POINT_WORDS - start);
+      if (points.count > firstNew) writeToBuffer(gl, target.byteLength, start * 4, points.floats, start, points.count * LINE_POINT_WORDS - start);
       return byteLength - start * 4;
     }
     const floats = points.getUpload();

@@ -1,14 +1,15 @@
-import { GROUP_BYTES, type RowGrouping } from './rowKernelProgram.js';
+import { GROUP_BYTES, type KernelCells, type RowGrouping } from './rowKernelProgram.js';
 import {
-  createRowRunner, hasRowKernels, openOwnKernels, prepare, reserve, splitGroups, type Kernels, type RowGroups, type RowRunner,
+  createPartGrouper, createRowRunner, hasRowKernels, openOwnKernels, prepare, reserve, splitGroups, type Kernels, type RowGroups, type RowRunner,
 } from './rowKernels.js';
-import { isShared, mergeOnOtherThreads, toShared } from './rowKernelThreads.js';
+import { mergeOnOtherThreads, toShared } from './rowKernelThreads.js';
 import type { RowWork } from './rowWork.js';
 
 /**
- * Counts rows by cell and color when there are thousands of colors. Every
- * thread has a small table that stays in its caches. What the tables find is
- * merged cell by cell, so that no two threads write to the same place.
+ * Counts rows by cell and color when there are thousands of colors. Threads
+ * split the rows by their color first. Then each of them counts the rows of
+ * other colors, in a small table that stays in its caches. What the tables
+ * find is merged cell by cell, so that no two threads write to the same place.
  */
 
 /** Words of each group: two for its smallest value, then its color, the rows up to its end, its rows and the first row with that value. */
@@ -25,9 +26,15 @@ export type GroupList = Uint32Array;
 const ROWS_PER_STEP = 1 << 18;
 /** The same when most rows are left out. */
 const ROWS_PER_SEARCH = 1 << 20;
-/** The threads merge what they have before more rows follow, so that they never need the memory for groups of all rows. */
-const ROWS_PER_ROUND = 1 << 24;
+/** With more groups, the threads merge what they have before more rows follow, so that they never need the memory for groups of all rows. */
 const MAX_WAITING_BYTES = 1 << 27;
+
+/** A column whose cells get their colors counted. */
+export interface GroupedColumn {
+  readonly cells: KernelCells;
+  /** The cells of each result. */
+  readonly lists: readonly (readonly number[])[];
+}
 
 export interface GroupedRows {
   readonly lists: readonly GroupList[];
@@ -38,37 +45,48 @@ export interface GroupedRows {
 /** Lists with every color once and in order are also parts. */
 export type KnownGroups = readonly GroupList[] | RowGroups;
 
+/** What is known about each column. */
+type KnownColumns = readonly (readonly KnownGroups[])[];
+
 export interface RowGrouper {
   /** Groups the rows of some parts on this thread and adds them to those that are `known`. Each part starts at a multiple of 32. */
-  group(parts: readonly (readonly [first: number, end: number])[], known?: readonly KnownGroups[]): RowWork<GroupedRows>;
-  /** Leaves the rows from `from` to `to` to other threads. Null when they cannot do it. */
-  groupLater(from: number, to: number, known?: readonly KnownGroups[]): Promise<GroupedRows | null>;
+  group(parts: readonly (readonly [first: number, end: number])[], known?: KnownColumns): RowWork<readonly GroupedRows[]>;
+  /** Leaves the rows from `from` to `to` to other threads. Null when they cannot do it, or after `signal`. */
+  groupLater(from: number, to: number, known?: KnownColumns, signal?: AbortSignal): Promise<readonly GroupedRows[] | null>;
 }
 
 /**
- * `lists` has the cells of each result. When only few rows count, they are looked up first, so that no others get a color.
- * Null when this browser or this painting needs the slower way.
+ * Counts several columns in one pass, as the color of each row often takes most of the time. When only few rows count,
+ * they are looked up first, so that no others get a color. Null when this browser or this painting needs the slower way.
  */
-export function createRowGrouper(allRows: RowGrouping, lists: readonly (readonly number[])[], hasFewRows = false): RowGrouper | null {
-  const grouping: RowGrouping = hasFewRows ? { ...allRows, rows: { op: 'all' } } : allRows;
+export function createRowGrouper(allRows: Omit<RowGrouping, 'cells'>, columns: readonly GroupedColumn[], hasFewRows = false): RowGrouper | null {
+  const grouping: RowGrouping = { ...allRows, cells: columns.map(({ cells }) => cells), ...(hasFewRows && { rows: { op: 'all' } }) };
   const finder = hasFewRows ? createRowRunner(allRows.rows) : null;
   if (!hasRowKernels() || prepare(grouping) === null || (hasFewRows && finder === null)) return null;
-  const cellCount = grouping.cells.starts.length;
-  /** Other threads can only read shared memory. */
-  const share = (part: KnownGroups): RowGroups => {
-    if ('groups' in part) return isShared(part.groups) ? part : { ...part, groups: toShared(part.groups) };
+  // The cells of a column follow those of the one before.
+  const firstCells = columns.map((_, index) => columns.slice(0, index).reduce((sum, { cells: { starts } }) => sum + starts.length, 0));
+  const cellCount = firstCells.at(-1)! + columns.at(-1)!.cells.starts.length;
+  const lists = columns.flatMap((column, index) => column.lists.map((cells) => cells.map((cell) => firstCells[index]! + cell)));
+  const joinParts = (parts: readonly { readonly column: number; readonly part: RowGroups }[]): RowGroups[] => parts.map(({ column, part }) => {
     const bounds = new Uint32Array(cellCount * 2);
-    const groups = new Uint8Array(new SharedArrayBuffer(part.reduce((sum, { byteLength }, index) => sum + (lists[index]!.length > 0 ? byteLength : 0), 0)));
-    let at = 0;
-    part.forEach((list, index) => {
-      const [cell] = lists[index]!;
-      if (cell === undefined) return;
-      groups.set(new Uint8Array(list.buffer, list.byteOffset, list.byteLength), at);
-      bounds[cell] = at;
-      at += list.byteLength;
-      bounds[cell + cellCount] = at;
+    bounds.set(part.bounds.subarray(0, part.cellCount), firstCells[column]);
+    bounds.set(part.bounds.subarray(part.cellCount), cellCount + firstCells[column]!);
+    return { ...part, bounds, cellCount };
+  });
+  const splitParts = (parts: readonly RowGroups[], read: (list: number) => GroupList): GroupedRows[] => {
+    let firstList = 0;
+    return columns.map((column, index) => {
+      const own = { cellCount: column.cells.starts.length, first: firstCells[index]!, firstList };
+      firstList += column.lists.length;
+      const result = column.lists.map((_, list) => read(own.firstList + list));
+      return {
+        lists: result,
+        parts: parts.length === 0 ? [result] : parts.map(({ bounds, ...part }) => ({
+          ...part, cellCount: own.cellCount,
+          bounds: Uint32Array.from({ length: own.cellCount * 2 }, (_, at) => bounds[own.first + (at < own.cellCount ? at : cellCount + at - own.cellCount)]!),
+        })),
+      };
     });
-    return { bounds, cellCount, groups, isMerged: true };
   };
   return {
     * group(parts, known = []) {
@@ -88,37 +106,59 @@ export function createRowGrouper(allRows: RowGrouping, lists: readonly (readonly
         const words = new Uint32Array(groups.buffer, groups.byteOffset, groups.length / 4);
         for (let at = ROW_WORD; at < words.length; at += GROUP_WORDS) words[at] = rows![words[at]!]!;
       }
-      const result = yield* mergeGroups(kernels, lists, [...known, ...found]);
+      const knownParts = known.flatMap((list, column) => list.flatMap((part) => 'groups' in part ? [{ column, part }] : []));
+      const knownLists = columns.flatMap((column, index) => column.lists.map((_, list) => (known[index] ?? []).flatMap((part) => 'groups' in part ? [] : [part[list]!])));
+      const result = yield* mergeGroups(kernels, lists, [...joinParts(knownParts), ...found], knownLists);
       if (unused.length < MAX_UNUSED) unused.push(kernels);
-      return { lists: result, parts: [result] };
+      return splitParts([], (list) => result[list]!);
     },
-    async groupLater(from, to, known = []) {
+    async groupLater(from, to, known = [], signal) {
       // This thread finds them faster than others have started.
       if (hasFewRows) return null;
-      const run = prepare(grouping);
-      let waiting = known.map(share);
+      const grouper = createPartGrouper(grouping);
+      if (grouper === null) return null;
+      const { rowsAtOnce } = grouper;
+      // Other threads can only read shared memory.
+      let waiting = joinParts(known.flatMap((parts, column) => parts.map((part) => ({
+        column, part: 'groups' in part ? { ...part, groups: toShared(part.groups) } : joinLists(columns[column]!, part),
+      }))));
       let limit = MAX_WAITING_BYTES;
-      for (let start = from; start < to; start += ROWS_PER_ROUND) {
-        const found = await run?.later(start, Math.min(to, start + ROWS_PER_ROUND));
-        if (!found) return null;
-        waiting = [...waiting, ...found.groups].filter(({ groups }) => groups.length > 0);
-        if (countBytes(waiting) <= limit || start + ROWS_PER_ROUND >= to) continue;
-        const merged = await mergeOnOtherThreads(lists, waiting);
+      for (let start = from; start < to; start += rowsAtOnce) {
+        const end = Math.min(to, start + rowsAtOnce);
+        const found = await grouper.group(start, end, signal);
+        if (found === null) return null;
+        waiting = [...waiting, ...found].filter(({ groups }) => groups.length > 0);
+        if (countBytes(waiting) <= limit || end === to) continue;
+        const merged = await mergeOnOtherThreads(lists, waiting, signal);
         if (merged === null) return null;
         waiting = [...merged];
         limit = Math.max(MAX_WAITING_BYTES, countBytes(waiting) * 2);
       }
-      const parts = waiting.length === 0 ? [] : await mergeOnOtherThreads(lists, waiting);
-      return parts && {
-        lists: lists.map(([cell = 0]) => {
-          const part = parts.find(({ bounds }) => bounds[cell + cellCount]! > bounds[cell]!);
-          return part === undefined ? new Uint32Array(0)
-            : new Uint32Array(part.groups.buffer, part.bounds[cell], (part.bounds[cell + cellCount]! - part.bounds[cell]!) / 4);
-        }),
-        parts,
-      };
+      const parts = waiting.length === 0 ? [] : await mergeOnOtherThreads(lists, waiting, signal);
+      return parts && splitParts(parts, (list) => {
+        const [cell = 0] = lists[list]!;
+        const part = parts.find(({ bounds }) => bounds[cell + cellCount]! > bounds[cell]!);
+        return part === undefined ? new Uint32Array(0)
+          : new Uint32Array(part.groups.buffer, part.bounds[cell], (part.bounds[cell + cellCount]! - part.bounds[cell]!) / 4);
+      });
     },
   };
+}
+
+/** Puts lists into shared memory, as the kernels leave them. */
+function joinLists({ cells: { starts: { length: cellCount } }, lists }: GroupedColumn, known: readonly GroupList[]): RowGroups {
+  const bounds = new Uint32Array(cellCount * 2);
+  const groups = new Uint8Array(new SharedArrayBuffer(known.reduce((sum, { byteLength }, index) => sum + (lists[index]!.length > 0 ? byteLength : 0), 0)));
+  let at = 0;
+  known.forEach((list, index) => {
+    const [cell] = lists[index]!;
+    if (cell === undefined) return;
+    groups.set(new Uint8Array(list.buffer, list.byteOffset, list.byteLength), at);
+    bounds[cell] = at;
+    at += list.byteLength;
+    bounds[cell + cellCount] = at;
+  });
+  return { bounds, cellCount, groups, isMerged: true };
 }
 
 function* findRows(finder: RowRunner, parts: readonly (readonly [first: number, end: number])[]): RowWork<Uint32Array> {
@@ -152,37 +192,32 @@ const MAX_UNUSED = 2;
 
 const countBytes = (parts: readonly RowGroups[]): number => parts.reduce((sum, { groups }) => sum + groups.length, 0);
 
-/** The same as in the workers, see `rowKernelThreads.ts`. */
-function* mergeGroups(kernels: Kernels, lists: readonly (readonly number[])[], parts: readonly KnownGroups[]): RowWork<readonly GroupList[]> {
+/** The same as in the workers, see `rowKernelThreads.ts`. Next to the parts, `known` has more groups of each list, in order. */
+function* mergeGroups(
+  kernels: Kernels, lists: readonly (readonly number[])[], parts: readonly RowGroups[], known: readonly (readonly GroupList[])[],
+): RowWork<readonly GroupList[]> {
   const { base, exports, memory } = kernels;
   const merge = exports.merge_groups as (groups: number, known: number, count: number, spare: number, slots: number, bits: number) => number;
   const result: GroupList[] = [];
   kernels.program = undefined;
   for (const [index, cells] of lists.entries()) {
+    const found = cells.flatMap((cell) => parts.map(({ bounds, cellCount, groups, isMerged }) => ({ isMerged, part: groups.subarray(bounds[cell], bounds[cell + cellCount]) })));
+    for (const list of known[index] ?? []) found.push({ isMerged: true, part: new Uint8Array(list.buffer, list.byteOffset, list.byteLength) });
     // The longest list in order comes first and stays as it is.
-    let known: Uint8Array = new Uint8Array(0);
-    const found: Uint8Array[] = [];
-    const add = (groups: Uint8Array, isMerged?: boolean) => {
-      found.push(groups);
-      if (isMerged && groups.length > known.length) known = groups;
-    };
-    for (const part of cells.length === 0 ? [] : parts) {
-      if ('groups' in part) for (const cell of cells) add(part.groups.subarray(part.bounds[cell], part.bounds[cell + part.cellCount]), part.isMerged);
-      else add(new Uint8Array(part[index]!.buffer, part[index]!.byteOffset, part[index]!.byteLength), true);
-    }
-    const length = found.reduce((sum, part) => sum + part.length, 0);
-    const added = length - known.length;
+    const first = found.reduce<Uint8Array>((longest, { isMerged, part }) => isMerged && part.length > longest.length ? part : longest, new Uint8Array(0));
+    const length = found.reduce((sum, { part }) => sum + part.length, 0);
+    const added = length - first.length;
     const bits = 33 - Math.clz32(added / GROUP_BYTES);
     if (!reserve(kernels, base + length + added + 4 * 2 ** bits)) throw new RangeError('There is not enough memory for the colors of all rows.');
     const own = new Uint8Array(memory.buffer);
-    own.set(known, base);
-    let at = base + known.length;
-    for (const part of found) {
-      if (part === known) continue;
+    own.set(first, base);
+    let at = base + first.length;
+    for (const { part } of found) {
+      if (part === first) continue;
       own.set(part, at);
       at += part.length;
     }
-    const count = merge(base, known.length / GROUP_BYTES, length / GROUP_BYTES, at, at + added, bits);
+    const count = merge(base, first.length / GROUP_BYTES, length / GROUP_BYTES, at, at + added, bits);
     result.push(new Uint32Array(memory.buffer.slice(base, base + count * GROUP_BYTES)));
     yield;
   }
