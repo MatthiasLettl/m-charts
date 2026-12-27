@@ -135,7 +135,8 @@ function getTextColumn(columns: KnownTexts, values: ArrayLike<ClientDataValue>, 
   if (known === undefined) {
     columns.set(values, 'pending');
     void runInSlices(encodeTexts(values, isLowered), () => true, true).then(async (column) => {
-      if (column !== null) await prepareRowKernels([column.starts]);
+      // Only they can use the texts, and the page searches row by row until then.
+      if (column !== null) await prepareRowKernels([column.starts], Infinity);
       columns.set(values, column ?? 'useless');
     });
   }

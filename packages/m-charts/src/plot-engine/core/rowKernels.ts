@@ -119,10 +119,10 @@ function getMemory(engine: Kernels, bytes: number): KernelMemory | null {
 
 /**
  * Starts threads for these columns before the first job, which would otherwise run on one core.
- * Resolves when they can help, or at once when they never will.
+ * Resolves when they can help or after `maxMs`, or at once when they never will.
  */
-export function prepareRowKernels(columns: Iterable<unknown>): Promise<void> {
-  return prepareThreads(columns, getKernels);
+export function prepareRowKernels(columns: Iterable<unknown>, maxMs?: number): Promise<void> {
+  return prepareThreads(columns, getKernels, maxMs);
 }
 
 export interface KernelResult {

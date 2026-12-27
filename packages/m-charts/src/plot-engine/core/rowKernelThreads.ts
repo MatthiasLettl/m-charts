@@ -386,7 +386,7 @@ export function mayHaveThreads(values: ArrayBufferView): boolean {
 const MAX_START_MS = 150;
 
 /** Starts the workers before the first job for these columns. Resolves when they can help, or at once when they never will. */
-export async function prepareThreads(columns: Iterable<unknown>, getModule: () => KernelModule | null): Promise<void> {
+export async function prepareThreads(columns: Iterable<unknown>, getModule: () => KernelModule | null, maxMs = MAX_START_MS): Promise<void> {
   if (threads === undefined) {
     let isUseful = false;
     for (const values of columns) isUseful ||= ArrayBuffer.isView(values) && isShared(values) && (values as Uint8Array).length >= MIN_THREAD_ROWS;
@@ -394,7 +394,8 @@ export async function prepareThreads(columns: Iterable<unknown>, getModule: () =
     if (module === null) return;
     threads = startThreads(module);
   }
-  if (threads !== null && !threads.isSettled) await Promise.race([threads.settled, new Promise((resolve) => { setTimeout(resolve, MAX_START_MS); })]);
+  if (threads === null || threads.isSettled) return;
+  await (maxMs === Infinity ? threads.settled : Promise.race([threads.settled, new Promise((resolve) => { setTimeout(resolve, maxMs); })]));
 }
 
 /** Starts the workers. They help from the next job on that comes after their answer. */
