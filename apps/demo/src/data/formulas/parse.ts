@@ -49,7 +49,15 @@ const literal = (value: ClientDataScalar): ClientDataExpression => ({ op: 'liter
 const readLiteral = (expression: ClientDataExpression) => (expression.op === 'literal' && typeof expression.value === 'number' ? expression.value : null);
 
 const NEUTRAL: Partial<Record<BinaryOp, number>> = { add: 0, divide: 1, multiply: 1, power: 1, subtract: 0 };
-/** Works constants out at once, so that sliders cost no time per row. Charts are only quick with formulas of up to 64 steps. */
+/** Factors that never round, like the ones divided by them. */
+function isPowerOfTwo(value: number): boolean {
+  const size = Math.abs(value);
+  return size > 0 && size < Infinity && 2 ** Math.round(Math.log2(size)) === size;
+}
+/**
+ * Works constants out at once, so that sliders cost no time per row. Charts are only quick with formulas of up to 64 steps.
+ * Every result stays the same to its last digit, as people compare them: 49 / 49 is 1, but 49 times 1 / 49 is not.
+ */
 export function binary(op: BinaryOp, left: ClientDataExpression, right: ClientDataExpression): ClientDataExpression {
   const [a, b] = [readLiteral(left), readLiteral(right)];
   if (a !== null && b !== null) {
@@ -57,9 +65,11 @@ export function binary(op: BinaryOp, left: ClientDataExpression, right: ClientDa
   }
   if (b === null) return a !== null && (op === 'add' || op === 'multiply') ? binary(op, right, left) : { left, op, right };
   if (b === NEUTRAL[op]) return left;
-  if (op === 'divide' && b !== 0) return binary('multiply', left, literal(1 / b));
-  // Two factors in a row are one, and so are two summands.
-  if ((op === 'add' || op === 'multiply') && left.op === op && readLiteral(left.right) !== null) return binary(op, left.left, binary(op, left.right, right));
+  if (op === 'divide' && isPowerOfTwo(b) && isPowerOfTwo(1 / b)) return binary('multiply', left, literal(1 / b));
+  if (op === 'multiply' && left.op === op) {
+    const factor = readLiteral(left.right);
+    if (factor !== null && (isPowerOfTwo(factor) || isPowerOfTwo(b)) && factor * b / b === factor) return binary(op, left.left, literal(factor * b));
+  }
   if (op === 'subtract') return binary('add', left, literal(-b));
   return { left, op, right };
 }
