@@ -159,7 +159,10 @@ export interface FastScatterSelectedMaskBuildResult {
 }
 
 interface PartialFrame {
+  readonly at: number;
   readonly columns: FastScatterPointColumns;
+  /** Something changed since it started. */
+  isOutdated?: boolean;
   readonly renderPlan: FastScatterSubplotRenderPlan;
   readonly viewport: FastScatterViewport;
 }
@@ -190,6 +193,7 @@ const MAX_GESTURE_ROWS = 1_000_000;
 const MIN_LEARNED_ROWS = 100_000;
 /** A careful guess for computers without a graphics card, so that the first picture of many rows does not stop them for seconds. */
 const SOFTWARE_ROW_MS = 9e-5;
+const SOFTWARE_BUBBLE_MS = 5e-4;
 /** Wait after a complete frame before drawing an image with margins for the next gesture. */
 const NEXT_IMAGE_DELAY_MS = 150;
 /** A complete frame that keeps the GPU or the CPU busy for longer is slow. */
@@ -1108,11 +1112,24 @@ export class FastScatterWebglRenderer implements FastScatterController {
       if (!this.hasNewBubbles) return;
     }
     this.hasNewBubbles = false;
+    this.startBubbleImage(renderPlan, images, MOVING_MARGIN);
+    this.continueImage();
+  }
+
+  private startBubbleImage(renderPlan: FastScatterSubplotRenderPlan, images: ScatterInteractionImages, margin: number): void {
     this.imageStart = null;
     images.start(renderPlan.items, this.widthPx, this.heightPx,
       (items, target) => this.drawBubblesInSteps(items, target, { getMaxRows: () => images.rowsPerPart }),
-      { rowCount: this.options.columns.x.length }, MOVING_MARGIN);
-    this.continueImage();
+      { rowCount: this.options.columns.x.length }, margin);
+  }
+
+  private get bubbleCount(): number {
+    return this.bubbleBuffers.reduce((sum, { count }) => sum + count, 0);
+  }
+
+  /** How long the GPU probably needs for the bubbles. */
+  private getBubblesMs(): number {
+    return Math.max(this.bubblesMs, this.isSoftware ? this.bubbleCount * SOFTWARE_BUBBLE_MS : 0);
   }
 
   /** Infinite as long as nothing is known about more rows than a gesture may draw. */
@@ -1207,6 +1224,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
     this.partialFrame = null;
     if (this.imageStart !== null) this.learnRowDuration(performance.now() - this.imageStart.at, this.imageStart.rows);
+    else if (partialFrame !== null) this.bubblesMs = performance.now() - partialFrame.at;
     if (this.gestureActive || this.followsBrush) {
       this.hasNewImage = true;
       this.scheduleDraw();
@@ -1214,7 +1232,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     } else if (partialFrame !== null) {
       this.draw(false, partialFrame);
       const { columns, viewport } = this.options;
-      if (viewport !== partialFrame.viewport || columns !== partialFrame.columns) this.scheduleDraw();
+      if (partialFrame.isOutdated || viewport !== partialFrame.viewport || columns !== partialFrame.columns) this.scheduleDraw();
     }
   }
 
@@ -1243,9 +1261,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const { items } = renderPlan;
     const points = displayMode === 'points';
     const isBubble = displayMode === 'bubble';
-    const durationMs = isBubble ? Math.max(cpuMs, this.bubblesMs) : cpuMs;
+    const durationMs = isBubble ? Math.max(cpuMs, this.getBubblesMs()) : cpuMs;
     const isLive = points ? !this.exceedsFrameBudget : durationMs <= SLOW_FRAME_MS &&
-      (!isBubble || this.bubbleBuffers.reduce((sum, { count }) => sum + count, 0) <= MAX_LIVE_BUBBLES);
+      (!isBubble || this.bubbleCount <= MAX_LIVE_BUBBLES);
     const { heightPx: height, widthPx: width } = this;
     this.imageShown = false;
     this.shownViewport = viewport;
@@ -1318,19 +1336,30 @@ export class FastScatterWebglRenderer implements FastScatterController {
    * complete. False when the frame is fast enough to draw it at once.
    */
   private drawInParts(renderPlan: FastScatterSubplotRenderPlan): boolean {
-    // The rows that a stream added in the meantime come with the next frame.
-    if (this.partialFrame !== null && this.isStreaming) return true;
+    const hasImage = this.images?.matches(renderPlan.items) === true;
+    if (this.partialFrame !== null && this.images?.building === true) {
+      // The rows that a stream added in the meantime come with the next frame.
+      if (this.isStreaming) return true;
+      // A gesture has nothing to move before the first image is there, and a processor must not draw all rows at once.
+      if ((this.gestureActive && !hasImage) || (this.isSoftware && this.canceledFrames >= MAX_CANCELED_FRAMES)) {
+        this.partialFrame.isOutdated = true;
+        return true;
+      }
+    }
     this.cancelPartialFrame();
-    const rows = this.countRowsToDraw(renderPlan);
-    const isSlow = this.exceedsFrameBudget && this.getRowsMs(rows) > SLOW_FRAME_MS;
+    const isBubble = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'bubble';
+    const isSlow = isBubble ? this.getBubblesMs() > SLOW_FRAME_MS
+      : this.exceedsFrameBudget && this.getRowsMs(this.countRowsToDraw(renderPlan)) > SLOW_FRAME_MS;
     // Only images have a layer for the selection of a stream.
     if (
-      !(isSlow || (this.isStreaming && this.selectedPointCount > 0)) || this.canceledFrames >= MAX_CANCELED_FRAMES ||
-      this.gestureActive || this.easterEggPlayback !== null
+      !(isSlow || (!isBubble && this.isStreaming && this.selectedPointCount > 0)) || (this.canceledFrames >= MAX_CANCELED_FRAMES && !this.isSoftware) ||
+      (this.gestureActive && hasImage) || this.easterEggPlayback !== null
     ) return false;
-    this.startImage(renderPlan, 0);
+    const margin = this.gestureActive ? MOVING_MARGIN : 0;
+    if (isBubble) this.withImages((images) => this.startBubbleImage(renderPlan, images, margin));
+    else this.startImage(renderPlan, margin);
     if (this.images?.building !== true) return false;
-    this.partialFrame = { columns: this.options.columns, renderPlan, viewport: this.options.viewport };
+    this.partialFrame = { at: performance.now(), columns: this.options.columns, renderPlan, viewport: this.options.viewport };
     this.continueImage();
     return true;
   }
@@ -1397,9 +1426,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
       visualizationMode === 'points' ? null : visualizationMode;
     // The canvas keeps what it shows until the first result is there.
     if (aggregateMode !== null && !this.prepareAggregate(renderPlan, aggregateMode, complete)) return;
-    if (aggregateMode === null && partialFrame === null) {
-      if (complete) this.styleRun.complete();
-      this.sharpenPositions(complete);
+    if (aggregateMode !== 'heatmap' && partialFrame === null) {
+      if (aggregateMode === null) {
+        if (complete) this.styleRun.complete();
+        this.sharpenPositions(complete);
+      }
       if (complete) this.cancelPartialFrame();
       else if (this.drawInParts(renderPlan)) return;
     }
@@ -1460,7 +1491,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.keepCompleteFrame(renderPlan, viewport, visualizationMode, performance.now() - startedAt, partialFrame !== null ? null : {
       canGrow: aggregateMode === null && densityFullCounts === null && this.selectedPointCount === 0, rowCount: pointCount,
     });
-    if (aggregateMode === 'bubble') {
+    if (aggregateMode === 'bubble' && partialFrame === null) {
       this.startFrameProbe((durationMs) => { this.bubblesMs = durationMs; });
     } else if (aggregateMode === null && partialFrame === null && (this.gestureActive || this.followsBrush || this.exceedsFrameBudget)) {
       const rows = this.countRowsToDraw(renderPlan);

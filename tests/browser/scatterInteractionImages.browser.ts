@@ -621,6 +621,36 @@ export async function drawOwnBubbles(renderer: 'webgl2' | 'webgpu') {
   return { moved, shares };
 }
 
+/** Drags a plot before its first picture is there. The most rows in one draw, and how much the last picture differs from that of a plot at rest. */
+export async function dragBeforeFirstPicture(visualizationMode: 'bubble' | 'points', rows: number) {
+  const columns = createColumns(rows, 0);
+  const view = (step: number) => ({ x: range(step * 0.01, 1), yByPlot: { a: range(0, 0.9) } });
+  const mount = (viewport: ReturnType<typeof view>) => createScatterPlot(host, {
+    axisMode: 'xy', columns, mode: 'pan', pointSizeScale: 0.1, renderer: 'webgl2', spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' },
+    viewport, visualizationMode,
+  } as unknown as Parameters<typeof createScatterPlot>[1]);
+  const settle = async (draws: readonly unknown[]) => {
+    for (let count = -1; count !== draws.length;) {
+      count = draws.length;
+      await wait(1_500);
+    }
+    return readScreen();
+  };
+  const moved = await mount(view(0));
+  const { draws } = watchDraws(host.querySelector('canvas')!);
+  for (let step = 1; step <= 20; step += 1) {
+    moved.commands.setViewport(view(step), 'drag', 'preview');
+    await nextFrame();
+  }
+  moved.commands.setViewport(view(20), 'drag', 'commit');
+  const picture = await settle(draws);
+  moved.dispose();
+  const still = await mount(view(20));
+  const expected = await settle(watchDraws(host.querySelector('canvas')!).draws);
+  still.dispose();
+  return { colorCount: countColors(picture), mostRows: Math.max(...draws.map(({ rows: count }) => count)), share: compare(picture, expected).share };
+}
+
 /** The largest difference between a heatmap of an app, seen through a view that is not its own, and the color that a plain loop finds for each pixel. */
 export async function drawOwnHeatmap(renderer: 'webgl2' | 'webgpu') {
   const rows = 400;

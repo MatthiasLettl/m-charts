@@ -10,6 +10,16 @@ test.beforeEach(async ({ page }) => {
   await page.exposeFunction('capture', async () => (await page.locator('#host').screenshot()).toString('base64'));
 });
 
+for (const [mode, corners] of [['points', 1], ['bubble', 6]] as const) {
+  test(`${mode} never keep a computer without a graphics card busy with all rows at once`, async ({ page }) => {
+    test.skip(hardware, 'Graphics cards draw this many rows in one go.');
+    const result = await page.evaluate(async ({ images, mode }) => (await import(images)).dragBeforeFirstPicture(mode, 400_000), { images, mode });
+    expect(result.colorCount).toBeGreaterThan(2);
+    expect(result.mostRows).toBeLessThanOrEqual(120_000 * corners);
+    expect(result.share).toBeLessThan(0.001);
+  });
+}
+
 for (const [mode, rows] of [['points', 1_200_000], ['density', 5_000_000], ['selection', 1_200_000], ['bubble', 1_200_000], ['heatmap', 1_200_000]] as const) {
   test(`WebGL2 ${mode} moves finished images during a drag and shows every point at rest`, async ({ page }) => {
     test.skip(!hardware, 'Millions of points need a GPU.');
