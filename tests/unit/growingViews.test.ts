@@ -300,4 +300,59 @@ for (const [name, state] of Object.entries(states)) {
   assertSame(last.size as Float32Array, bytes.subarray(0, 50_000).map((byte) => byte + 2), 'sizes of all rows');
 }
 
+// Every column of numbers goes to a chart as numbers, also one that no chart can use as it is.
+for (const values of [
+  [2.5, null, '7', Infinity, -4], Int8Array.of(5, -2, 0, 9, 9), Int32Array.of(5, -2, 0, 9, 9), Uint8ClampedArray.of(5, 2, 0, 9, 9), BigInt64Array.of(5n, -2n, 0n, 9n, 9n),
+]) {
+  const expected = Float64Array.from(values as ArrayLike<unknown> as unknown[], (value) => typeof value === 'bigint' || Number.isFinite(value) ? Number(value) : NaN);
+  const project = (count: number, first?: ClientProjection) =>
+    projectClientField({ kind: 'numeric', values: values.slice(0, count) as unknown as readonly number[] }, [], undefined, first);
+  for (const { encoding, values: numbers } of [project(5), project(5, project(2))]) {
+    assertSame(numbers, expected, values.constructor.name);
+    const finite = expected.filter(Number.isFinite);
+    assert.deepEqual(encoding, { domain: { max: Math.max(...finite), min: Math.min(...finite) }, kind: 'numeric' });
+  }
+}
+{
+  const view = createClientDataView({ dataset: read(40_000), state: { filters: states.texts!.filters.slice(0, 1), transformations: [
+    { expression: { args: [field('time'), { op: 'literal', value: null }], op: 'coalesce' }, id: 'copy', op: 'calculate', output: 'copy' },
+  ] } });
+  const { activeSourceIndices, fields } = view.evaluate();
+  assert.equal(projectClientField(fields.copy!, []).encoding.datetimeOriginNs, times[activeSourceIndices[0]!], 'times count from the first one that is there');
+}
+
+// A formula without any column has the new rows as well.
+{
+  const transformations = [3, 'text'].map((value) => ({ expression: { op: 'literal', value }, id: String(value), op: 'calculate', output: String(value) }) as const);
+  const view = createClientDataView({ dataset: read(40_000), state: { transformations } });
+  view.evaluate();
+  const { fields } = append(view, 40_010);
+  for (const { expression: { value }, output } of transformations) assertSame(fields[output]!.values, list(() => value).slice(0, 40_010), output);
+}
+
+// Whoever keeps an earlier evaluation, as a chart that is late, finds the same rows in it.
+{
+  const text = { id: 'text', predicate: { field: 'name', op: 'contains', value: '1' } } as const;
+  const result = { id: 'result', predicate: { field: 'twice', op: 'gt', value: 0 }, stage: 'transformed' } as const;
+  const transformations = [{ factor: 2, id: 'twice', input: 'double', offset: 0, op: 'affine', output: 'twice' }] as const;
+  const view = createClientDataView({ dataset: read(5), state: { filters: [], transformations } });
+  const kept: { evaluation: ClientDataViewEvaluation; filters: ClientDataViewState['filters']; mask: Uint32Array | null }[] = [];
+  let mask: Uint32Array | null = null;
+  for (const [step, count] of [5, 9, 12, 32, 40, 41, 70, 2_050, 2_060, 2_070, 4_096, 5_000].entries()) {
+    if (count > 5) appendClientViewRows(view, read(count).fields, count);
+    if (step === 3) view.addFilter(text);
+    if (step === 5) view.addFilter(result);
+    if (step === 8) view.setRowMask(mask = new Uint32Array(Math.ceil(count / 32)).fill(0x0f0f_0f0f, 0, -1));
+    // Goes back to the rows of an earlier search.
+    if (step === 10) view.updateFilter('text', { ...text, predicate: { ...text.predicate, value: '2' } });
+    if (step === 11) view.updateFilter('text', text);
+    kept.push({ evaluation: view.evaluate(), filters: view.getFilters(), mask });
+    for (const { evaluation, filters, mask } of kept) {
+      const rowCount = evaluation.metrics.rowCount;
+      const complete = evaluateClientDataView(read(rowCount), { filters, revision: 0, styles: [], transformations, version: 2 });
+      assertSame(evaluation.activeMask, complete.activeMask.map((word, index) => mask === null ? word : word & (mask[index] ?? 0)), `${rowCount} rows in step ${step}`);
+    }
+  }
+}
+
 console.log('growing view tests passed');

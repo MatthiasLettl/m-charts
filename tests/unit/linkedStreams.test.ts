@@ -226,6 +226,25 @@ for (const how of ['disconnect', 'dispose', 'fail', 'receive'] as const) {
 }
 assert.equal(getStreamGate({}), undefined);
 
+// A late chart keeps its rows as they are, and what the application took away stays away.
+{
+  const [a, b, c] = [2, 2, 2].map((received) => createStream(createValues(100), received)) as [Stream, Stream, Stream];
+  const link = createPlotLink();
+  for (const [id, { plot }] of Object.entries({ a, b, c })) link.connect(id, plot);
+  a.brush([0, 101]);
+  for (const stream of [a, b, c]) stream.receive(1);
+  assert.deepEqual([a, b, c].map(({ rows, shown }) => [rows, shown]), [[[0, 1], 2], [[0, 1], 2], [[0, 1, 2], 3]]);
+  await settle([a, b, c], 3);
+  for (const stream of [a, b, c]) stream.receive(1);
+  assert.deepEqual([a, b, c].map(({ rows, shown }) => [rows, shown]), [[[0, 1, 2], 3], [[0, 1, 2], 3], [[0, 1, 2, 3], 4]]);
+  await settle([a, b, c], 4);
+  link.setSelection('a', [1], { kind: 'subtract' });
+  for (const stream of [a, b, c]) stream.receive(1);
+  await settle([a, b, c], 5);
+  assert.deepEqual([a.rows, b.rows, c.rows], [[0, 1, 2, 3, 4], [0, 2, 3, 4], [0, 2, 3, 4]]);
+  link.dispose();
+}
+
 // Any order of gestures, rows and calls gives the rows of a plain look at all selections.
 interface Model { known: number; readonly rows: Set<number>; tests: Range[] }
 for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as readonly PlotLinkResolution[]) {
@@ -295,6 +314,10 @@ for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as readonl
         select(target, rows, null, kind);
         link.setSelection(target, rows, { kind });
         label = `${kind} rows ${target}`;
+      }
+      for (const other of linked) {
+        const { highlight, rows, shown } = streams[other]!;
+        assert.ok([...rows, ...highlight ?? []].every((row) => row < shown), `${resolve}, round ${round}, step ${step} (${label}): no rows of ${other} before their time`);
       }
       grow();
       await settle([...linked].map((other) => streams[other]!), rowCount);

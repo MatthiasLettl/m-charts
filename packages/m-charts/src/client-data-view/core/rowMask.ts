@@ -1,4 +1,4 @@
-import { continues } from '../../plot-engine/core/appendedRows.js';
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
 
@@ -27,11 +27,23 @@ function lastWordBits(rowCount: number): number {
   return rowCount % 32 === 0 ? 0xffff_ffff : 0xffff_ffff >>> (32 - rowCount % 32);
 }
 
-/** `known` is the one of fewer rows. */
-export function createFullRowMask(rowCount: number, known?: RowMask): RowMask {
-  const length = rowMaskLength(rowCount);
-  const from = known === undefined ? 0 : Math.max(0, known.length - 1);
-  const mask = (known === undefined ? new Uint32Array(length) : extendColumn(known, length, from)).fill(0xffff_ffff, from);
+/**
+ * @internal The same rows with room for others up to `nextCount`. The caller writes the words from `from` on. Both share their
+ * memory, unless the mask ends within a word: whoever has it must not find new rows there.
+ */
+export function extendRowMask(mask: RowMask, rowCount: number, nextCount: number, from = rowCount >>> 5): RowMask {
+  const length = rowMaskLength(nextCount);
+  if (rowCount % 32 === 0) return extendColumn(mask, length, from);
+  const longer = new Uint32Array(length);
+  longer.set(mask);
+  markAppended(longer, mask);
+  return longer;
+}
+
+/** `known` is the one of the first `knownCount` rows. */
+export function createFullRowMask(rowCount: number, known?: RowMask, knownCount = 0): RowMask {
+  const from = knownCount >>> 5;
+  const mask = (known === undefined ? new Uint32Array(rowMaskLength(rowCount)) : extendRowMask(known, knownCount, rowCount)).fill(0xffff_ffff, from);
   if (mask.length > 0) mask[mask.length - 1] = lastWordBits(rowCount);
   return setRowMaskCount(mask, rowCount);
 }
@@ -218,7 +230,7 @@ export class GrowingRowMask {
     let mask = added;
     if (isLonger) {
       const count = getRowMaskCount(last.mask) - countRowMask(last.mask.subarray(first)) + countRowMask(added);
-      mask = extendColumn(last.mask, length, first);
+      mask = extendRowMask(last.mask, last.rowCount, rowCount);
       mask.set(added, first);
       setRowMaskCount(mask, count);
     }

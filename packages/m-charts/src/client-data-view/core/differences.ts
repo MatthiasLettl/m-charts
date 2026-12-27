@@ -6,12 +6,15 @@ import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { numberOnWorkers, sortColumn, type SortNumbers } from '../../plot-engine/core/sortThreads.js';
 import { BLOCK_ROWS, isNumberArray, type BlockReader } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
-import { createNumberReader, derive, getColumnCodes, getTimeNumbers, getUsedValues, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
+import { createColumnCache, createNumberReader, derive, getColumnCodes, getTimeNumbers, getUsedValues, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, isFieldDecoded } from './fieldDecoding.js';
 import { getFormula } from './formulaColumn.js';
 import { canonicalValue, compareValues, toBoolean } from './predicates.js';
-import { isRowMarked, type RowMask } from './rowMask.js';
+import { createFullRowMask, getRowMaskCount, getRowMaskIndices, isRowMarked, type RowMask } from './rowMask.js';
 import type { ClientDataField, ClientDataValue } from './types.js';
+
+/** With less than one of so many rows, the others do not take part in the sorting. */
+const FEW_ROWS = 4;
 
 /** The rows that a difference looks at. */
 interface DifferenceFields {
@@ -42,12 +45,13 @@ export function calculateDifferences(
   const appended = known && appendDifferences(fields, activeMask, cache, rowCount, known);
   if (appended) return appended;
   const { direction, input, missingValue, order, parts: partFields } = fields;
+  if ((order !== undefined || partFields.length > 0) && getRowMaskCount(activeMask) * FEW_ROWS < rowCount) return calculateFewDifferences(fields, activeMask, rowCount);
   const parts = derive(cache, 'parts', partFields, () => findParts(partFields, cache, rowCount));
   const { codes, count } = parts;
   // A kernel needs the rows of many parts one part after the other.
   const isGrouped = count > MAX_KERNEL_PARTS;
   const orderFields = order === undefined ? [] : [order];
-  const rows = isGrouped ? derive(cache, 'grouped order', [...partFields, ...orderFields], () => orderRows(order, codes, cache, rowCount))
+  const rows = isGrouped ? derive(cache, `order in ${partFields.length} parts`, [...partFields, ...orderFields], () => orderRows(order, codes, cache, rowCount))
     : derive(cache, 'order', orderFields, () => orderRows(order, undefined, cache, rowCount));
   const isForward = direction === 'forward';
   const missing = missingValue === 'zero' ? 0 : NaN;
@@ -73,6 +77,27 @@ export function calculateDifferences(
     if (!isForward) values[row] = result;
     else if (previous >= 0) values[previous] = result;
   }
+  return values;
+}
+
+/** Looks at nothing but the active rows, as sorting all of them would take longer than everything else. */
+function calculateFewDifferences(fields: DifferenceFields, activeMask: RowMask, rowCount: number): Float64Array {
+  const rows = getRowMaskIndices(activeMask);
+  const pick = (field: ClientDataField): ClientDataField => {
+    const { values } = isFieldDecoded(field) ? { values: undefined } : field;
+    if (isNumberArray(values) || values instanceof BigInt64Array) {
+      const picked = new (values.constructor as new (length: number) => Float64Array)(rows.length);
+      for (let index = 0; index < rows.length; index += 1) picked[index] = (values as Float64Array)[rows[index]!]!;
+      return { kind: field.kind, values: picked };
+    }
+    const read = createFieldReader(field);
+    return { kind: field.kind, values: Array.from(rows, read) };
+  };
+  const { input, order, parts } = fields;
+  const picked = { ...fields, input: pick(input), order: order && pick(order), parts: parts.map(pick) };
+  const differences = calculateDifferences(picked, createFullRowMask(rows.length), createColumnCache(), rows.length);
+  const values = createSharedArray(Float64Array, rowCount).fill(NaN);
+  for (let index = 0; index < rows.length; index += 1) values[rows[index]!] = differences[index]!;
   return values;
 }
 
@@ -146,9 +171,9 @@ function getDifferenceKernel(input: ClientDataField): BigInt64Array | NumberKern
 
 const HIGH = 2 ** 32;
 
-/** The lower and the upper half of every time in a column of 64 bit integers. */
+/** The lower and the upper half of every time in a column of 64 bit integers. As numbers, large ones round first. */
 function getEpochHalves(field: ClientDataField): Int32Array | null {
-  if (isFieldDecoded(field) || !(field.values instanceof BigInt64Array)) return null;
+  if (field.kind !== 'datetime-ns' || isFieldDecoded(field) || !(field.values instanceof BigInt64Array)) return null;
   const { buffer, byteOffset, length } = field.values;
   return new Int32Array(buffer, byteOffset, length * 2);
 }
@@ -322,7 +347,10 @@ function isInOrder(field: ClientDataField, from = 0): boolean {
   const decoding = getFieldDecoding(field);
   if (decoding?.numbers?.isFalling) return false;
   const values = decoding === undefined ? field.kind === 'numeric' ? createNumberReader(field).values : undefined : decoding.numbers?.read.values;
-  return values !== undefined && checkOrder(from === 0 ? values : values.subarray(from)) === true;
+  if (values === undefined || checkOrder(from === 0 ? values : values.subarray(from)) !== true) return false;
+  // Infinite values have another place among the missing ones, see `placeMissing`.
+  const { convert = Number } = decoding?.numbers ?? {};
+  return Number.isFinite(convert(values[from]!)) && Number.isFinite(convert(values[values.length - 1]!));
 }
 
 /** Numbers in the order of the values that all cores can sort. Null when that needs a closer look at the missing ones. */

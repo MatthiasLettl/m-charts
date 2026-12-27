@@ -3,9 +3,9 @@ import { createPlaceCounter, createPlaceCounts, createRowPainter, PLACE_ROWS, wr
 import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { BLOCK_ROWS, createBlockReader, createRowReader, isNumberArray, measureColumn, withNumber } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
-import { getColumnCodes, getKernelTimes, type ColumnCache } from './fieldAccess.js';
+import { createNumberReader, getColumnCodes, getKernelTimes, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
-import { getFormula, getValueFormula } from './formulaColumn.js';
+import { getFormula, getValueFormula, writeNumbers } from './formulaColumn.js';
 import { isRowMarked } from './rowMask.js';
 import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
 
@@ -143,11 +143,13 @@ export function projectClientField(
   if (field.kind === 'numeric') {
     // The values of hidden rows do not matter for the range, but they are there, so that a chart keeps the column after a filter.
     const formula = getFormula(field);
-    const values = formula?.column.getValues() ?? field.values;
-    if (values instanceof Float64Array || values instanceof Float32Array || values instanceof Uint32Array || values instanceof Uint16Array || values instanceof Uint8Array) {
-      const range = measureMore(values, formula?.activeMask, known);
-      return remember({ changed: true, encoding: { domain: range ?? { max: 1, min: 0 }, kind: 'numeric' }, values }, { length: values.length, range });
-    }
+    const source = formula?.column.getValues() ?? (isFieldDecoded(field) ? undefined : field.values);
+    const read = createNumberReader(field);
+    const { activeMask } = formula ?? getValueFormula(field) ?? {};
+    const isColumn = source instanceof Float64Array || source instanceof Float32Array || source instanceof Uint32Array || source instanceof Uint16Array || source instanceof Uint8Array;
+    const values = isColumn ? source : writeNumbers(read, read.number, activeMask ?? null, getFieldLength(field), first?.values as Float64Array | undefined);
+    const range = measureMore(values, activeMask, known);
+    return remember({ changed: true, encoding: { domain: range ?? { max: 1, min: 0 }, kind: 'numeric' }, values }, { length: values.length, range });
   }
   return field.kind === 'categorical' || field.kind === 'boolean' ? projectValues(field, encoding, known) : projectTimes(field, encoding, first, known);
 }
@@ -345,7 +347,7 @@ function projectTimes(
   const { activeMask } = getValueFormula(field) ?? {};
   const readTime = (row: number): bigint | null => activeMask === undefined || isRowMarked(activeMask, row) ? datetimeBigInt(read(row)) : null;
   let origin: bigint | null = known?.origin ?? (encoding?.kind === 'datetime-ns' && encoding.datetimeOriginNs !== undefined ? BigInt(encoding.datetimeOriginNs) : null);
-  for (let row = known?.length ?? 0; origin === null && row < length; row += 1) origin = datetimeBigInt(read(row));
+  for (let row = known?.length ?? 0; origin === null && row < length; row += 1) origin = readTime(row);
   const values = writeTimes(field, origin ?? 0n, readTime, first?.values as Float64Array | undefined);
   const range = measureMore(values, undefined, known);
   return remember({ changed: true, values, encoding: {
