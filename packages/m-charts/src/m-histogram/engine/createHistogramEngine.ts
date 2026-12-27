@@ -957,7 +957,7 @@ export function createHistogramEngine(
       if (given?.isRepeated && state.lastSelection !== null) {
         state = {
           ...state,
-          lastSelection: copyFields(state.lastSelection, describeRows(given.rows, state.options.columns)),
+          lastSelection: copyFields(state.lastSelection, describeRows(given.rows, partialOptions.columns ?? state.options.columns)),
           pendingSelection: undefined,
         };
       }

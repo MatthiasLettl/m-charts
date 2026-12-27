@@ -1,11 +1,12 @@
 import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
 import { GrowingFields, type ClientDataFields, type StreamClientView } from '../../client-data-view/core/growingFields.js';
+import { createUnmaskedBinding, StreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn, PartList, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
 import { pumpStream } from '../../plot-engine/core/streamPump.js';
 import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
-import { createHistogramClientDataSet, type HistogramClientViewBinding } from '../../m-histogram/core/clientView.js';
+import { createHistogramClientDataSet, evaluateHistogramClientView, type HistogramClientViewBinding } from '../../m-histogram/core/clientView.js';
 import { appendToHistogramBinding } from '../../m-histogram/engine/clientBinding.js';
 import { getHistogramLinkAccess } from '../../m-histogram/engine/linkAdapter.js';
 import type { HistogramPlotInstance } from '../../m-histogram/engine/types.js';
@@ -142,7 +143,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
   let storage: HistogramStreamStorage;
   let fields: GrowingFields | undefined;
   let binding: HistogramClientViewBinding | undefined;
-  const readFields = () => createHistogramClientDataSet({ columns, fields: fields!.view() }).fields;
+  const readFields = (next: HistogramColumns) => createHistogramClientDataSet({ columns: next, fields: fields!.view(next.ids.length) }).fields;
   try {
     firstCount = validateBatch(first.columns, dataSource.spec, null);
     storage = new HistogramStreamStorage(first.columns, dataSource, firstCount);
@@ -153,7 +154,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
       fields = new GrowingFields(first.fields, { capacity: storage.capacity, chart: 'histogram', isExpected: dataSource.expectedCount !== undefined });
       fields.check(first.fields, firstCount);
       fields.append(first.fields);
-      binding = { fieldByParameter, view: createClientDataView({ dataset: { fields: readFields(), rowCount: firstCount }, onListenerError, state }) };
+      binding = { fieldByParameter, view: createClientDataView({ dataset: { fields: readFields(columns), rowCount: firstCount }, onListenerError, state }) };
     }
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
@@ -219,27 +220,38 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
   };
   /** The longest time that a view of all rows took lately. */
   let renderMs = 0;
+  const readUnmasked = binding && createUnmaskedBinding(binding);
+  const gate = new StreamGate<HistogramColumns>({
+    flush() {
+      if (disposed) return;
+      const { mask, rowCount } = gate.take();
+      if (rowCount === columns.ids.length) return;
+      const startedAt = performance.now();
+      columns = storage.getColumns(rowCount);
+      if (binding === undefined) originalUpdate({ columns, viewport: currentViewport });
+      else {
+        appendClientViewRows(binding.view, readFields(columns), rowCount, mask);
+        appendToHistogramBinding(binding, columns, { viewport: currentViewport });
+      }
+      if (disposed) return;
+      updateBounds();
+      plot.commands.render();
+      renderMs = performance.now() - startedAt;
+    },
+    getReceivedCount: () => storage.count,
+    getShownCount: () => columns.ids.length,
+    isDisposed: () => disposed,
+    readRows(rowCount) {
+      const received = storage.getColumns(rowCount);
+      return evaluateHistogramClientView(readUnmasked!(readFields(received), rowCount), received).columns;
+    },
+  });
+  if (binding !== undefined) gate.register(plot);
   const done = (async () => {
     try {
       await plot.interactive;
       await pumpStream({
-        flush() {
-          if (disposed) return;
-          const startedAt = performance.now();
-          const next = storage.getColumns();
-          markAppended(next, columns);
-          if (next.color !== undefined) markAppended(next.color, columns.color!);
-          columns = next;
-          if (binding === undefined) originalUpdate({ columns, viewport: currentViewport });
-          else {
-            appendClientViewRows(binding.view, readFields(), columns.ids.length);
-            appendToHistogramBinding(binding, columns, { viewport: currentViewport });
-          }
-          if (disposed) return;
-          updateBounds();
-          plot.commands.render();
-          renderMs = performance.now() - startedAt;
-        },
+        flush: () => gate.flush(),
         // Bins of a new size need all rows again. The page keeps most of the time then.
         getPauseMs: () => renderMs > MAX_RENDER_MS ? renderMs * 3 : 0,
         iterator,
@@ -258,6 +270,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
           return count;
         },
       });
+      await gate.finish();
       await bounds;
       if (dataSource.expectedCount !== undefined && storage.count !== dataSource.expectedCount) {
         throw new Error(
@@ -268,6 +281,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
       onStreamProgress?.(progress);
     } finally {
       signal?.removeEventListener('abort', abortFromCaller);
+      gate.close();
       closeIterator(iterator);
     }
   })();
@@ -279,7 +293,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
       if (!abortController.signal.aborted) abortController.abort(reason);
     },
     done,
-    getColumns: () => storage.getColumns(),
+    getColumns: () => gate.isLinked ? columns : storage.getColumns(),
     getProgress: () => progress,
     ...(binding && { view: binding.view }),
   };
@@ -404,6 +418,8 @@ type HistogramStreamValue = bigint | boolean | number | string | null | undefine
 /** The rows of a stream. A batch costs what it has, never what is already there. */
 class HistogramStreamStorage {
   count = 0;
+  /** The columns of the last call. */
+  private last: HistogramColumns | null = null;
   private readonly color?: GrowingColumn<HistogramColorArray>;
   private readonly ids = new PartList<string>();
   /** Everything that does not belong to single rows. */
@@ -460,17 +476,21 @@ class HistogramStreamStorage {
     this.count += ids.length;
   }
 
-  getColumns(): HistogramColumns {
-    const { color, recordIdentities, sourceIndex, tables } = this;
-    return {
-      ids: this.ids.view(),
-      valuesByParameter: Object.fromEntries([...this.values].map(([key, values]) => [key, values.view() as HistogramValueColumn])),
-      ...(color && { color: color.view() }),
+  /** The first rows, or all rows so far. */
+  getColumns(rowCount = this.count): HistogramColumns {
+    const { color, last, recordIdentities, sourceIndex, tables } = this;
+    if (last?.ids.length === rowCount) return last;
+    const columns: HistogramColumns = {
+      ids: this.ids.view(0, rowCount),
+      valuesByParameter: Object.fromEntries([...this.values].map(([key, values]) => [key, values.view(0, rowCount) as HistogramValueColumn])),
+      ...(color && { color: color.view(0, rowCount) }),
       ...this.rest,
-      ...(recordIdentities && { recordIdentityBySourceIndex: recordIdentities.view() }),
-      ...(sourceIndex && { sourceIndex: sourceIndex.view() }),
-      ...(tables && { tableBySourceIndex: tables.view() }),
+      ...(recordIdentities && { recordIdentityBySourceIndex: recordIdentities.view(0, rowCount) }),
+      ...(sourceIndex && { sourceIndex: sourceIndex.view(0, rowCount) }),
+      ...(tables && { tableBySourceIndex: tables.view(0, rowCount) }),
     };
+    if (last !== null && last.ids.length < rowCount) markAppended(columns, last);
+    return this.last = columns;
   }
 }
 

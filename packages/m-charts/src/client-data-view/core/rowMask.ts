@@ -57,6 +57,17 @@ export function assertRowMask(mask: RowMask, rowCount: number): void {
   }
 }
 
+/** The same rows for a longer or shorter plot. A mask that fits already stays the same. */
+export function resizeRowMask(mask: RowMask, rowCount: number): RowMask {
+  const length = rowMaskLength(rowCount);
+  const last = lastWordBits(rowCount);
+  if (mask.length === length && (length === 0 || (mask[length - 1]! & ~last) === 0)) return mask;
+  const resized = new Uint32Array(length);
+  resized.set(mask.subarray(0, length));
+  if (length > 0) resized[length - 1]! &= last;
+  return resized;
+}
+
 export function countBits(word: number): number {
   word -= (word >>> 1) & 0x5555_5555;
   word = (word & 0x3333_3333) + ((word >>> 2) & 0x3333_3333);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
 import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/aggregation.js';
 import {
-  createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile,
+  createBinSearch, createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile,
 } from '../../packages/m-charts/src/m-histogram/core/linkTile.js';
 import { runNow, type RowWork } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.js';
@@ -168,3 +168,28 @@ for (const colored of [true, false]) {
 }
 
 console.log('histogram link tile tests passed');
+
+// Selected bars keep their edges and categories, also when a stream changes the range or the numbers of the categories.
+{
+  const [first, last] = [1984, rowCount];
+  const unlimited: HistogramParameterSpec = { key: 'value', kind: 'numeric', label: 'Value' };
+  const early: HistogramColumns = { ids: [], valuesByParameter: { kind: kind.subarray(0, 2000), value: value.subarray(0, 2000).map((number) => number > 5 ? 5 : number) } };
+  const spec = { parameters: [unlimited, parameters[1]!], subplots: plotSpec.subplots };
+  const [numbers, kinds] = buildHistogramAggregation(early, { plotSpec: spec, selectedSourceIndices: undefined }).subplots;
+  const { max, min } = { max: numbers!.bins[4]!.descriptor.max, min: numbers!.bins[2]!.descriptor.min };
+  const findNumbers = createBinSearch(early, unlimited, createHistogramBinLayout(numbers!), new Set([2, 3, 4]));
+  const findKinds = createBinSearch(early, parameters[1]!, createHistogramBinLayout(kinds!), new Set([0, 2]));
+  // In these columns, the categories have other numbers and order.
+  const categories = ['c', 'x', 'a', 'b'].map((label, encoded) => ({ encoded, label, value: label }));
+  const texts = Array.from(kind, (code) => 'abc'[code]!);
+  for (const later of [
+    { ids: [], valuesByParameter: { kind: texts, value: Array.from(value) } },
+    { ids: [], parameters: [{ ...parameters[1]!, categories }], valuesByParameter: { kind: Uint32Array.from(texts, (text) => categories.findIndex(({ value: known }) => known === text)), value } },
+  ] satisfies HistogramColumns[]) {
+    for (const from of [0, first]) {
+      const added = rows.slice(from, last);
+      assert.deepEqual(findNumbers(later, from), createRowMask(added.filter((row) => value[row]! >= min && value[row]! < max).map((row) => row - from), last - from));
+      assert.deepEqual(findKinds(later, from), createRowMask(added.filter((row) => kind[row] !== 1).map((row) => row - from), last - from));
+    }
+  }
+}

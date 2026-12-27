@@ -16,8 +16,9 @@ import type {
 } from '../../m-parallel/core/index.js';
 import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
 import { GrowingFields, type ClientDataFields, type StreamClientView } from '../../client-data-view/core/growingFields.js';
+import { createUnmaskedBinding, StreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataView } from '../../client-data-view/index.js';
-import { createParallelClientDataSet, type ParallelClientViewBinding } from '../../m-parallel/core/clientView.js';
+import { createParallelClientDataSet, evaluateParallelClientView, type ParallelClientViewBinding } from '../../m-parallel/core/clientView.js';
 import { appendToParallelBinding } from '../../m-parallel/engine/clientBinding.js';
 import { createParallelWebgpuPlot } from '../engine/createParallelWebgpuPlot.js';
 import type {
@@ -120,7 +121,7 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
   let buffers: ParallelBuffers;
   let fields: GrowingFields | undefined;
   let binding: ParallelClientViewBinding | undefined;
-  const readFields = () => createParallelClientDataSet({ buffers, fields: fields!.view() }).fields;
+  const readFields = (next: ParallelBuffers) => createParallelClientDataSet({ buffers: next, fields: fields!.view(next.recordCount) }).fields;
   let progress: ParallelWebgpuStreamProgress;
   let plot: T;
   const report = (complete: boolean) => {
@@ -144,7 +145,7 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
       fields = new GrowingFields(values, { capacity: storage.capacity, chart: 'parallel', isExpected: dataSource.expectedCount !== undefined });
       fields.check(values, storage.count);
       fields.append(values);
-      binding = { fieldByAxis, view: createClientDataView({ dataset: { fields: readFields(), rowCount: storage.count }, onListenerError, state }) };
+      binding = { fieldByAxis, view: createClientDataView({ dataset: { fields: readFields(buffers), rowCount: storage.count }, onListenerError, state }) };
     }
     report(false);
     const mounting = mount(hostElement, { ...plotOptions, ...(binding && { clientView: binding }), buffers });
@@ -181,19 +182,34 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
   let disposed = false;
   let pauseMs = 0;
 
+  const readUnmasked = binding && createUnmaskedBinding(binding);
+  const gate = new StreamGate<ParallelBuffers>({
+    flush() {
+      if (disposed) return;
+      const { mask, rowCount } = gate.take();
+      if (rowCount === buffers.recordCount) return;
+      const startedAt = performance.now();
+      buffers = storage.getBuffers(rowCount);
+      const packedPages = storage.takePackedPages();
+      if (binding !== undefined) appendClientViewRows(binding.view, readFields(buffers), rowCount, mask);
+      const isAppended = binding === undefined ? target.append(buffers, packedPages) : appendToParallelBinding(binding, buffers);
+      // A renderer that starts over every time leaves the page some time in between.
+      pauseMs = isAppended ? 0 : (performance.now() - startedAt) * 3;
+    },
+    getReceivedCount: () => storage.count,
+    getShownCount: () => buffers.recordCount,
+    isDisposed: () => disposed,
+    readRows(rowCount) {
+      const received = storage.getBuffers(rowCount);
+      return evaluateParallelClientView(readUnmasked!(readFields(received), rowCount), received).buffers;
+    },
+  });
+  if (binding !== undefined) gate.register(plot);
+
   const done = (async () => {
     try {
       await pumpStream({
-        flush() {
-          if (disposed || storage.count === buffers.recordCount) return;
-          const startedAt = performance.now();
-          buffers = storage.getBuffers();
-          const packedPages = storage.takePackedPages();
-          if (binding !== undefined) appendClientViewRows(binding.view, readFields(), storage.count);
-          const isAppended = binding === undefined ? target.append(buffers, packedPages) : appendToParallelBinding(binding, buffers);
-          // A renderer that starts over every time leaves the page some time in between.
-          pauseMs = isAppended ? 0 : (performance.now() - startedAt) * 3;
-        },
+        flush: () => gate.flush(),
         getPauseMs: () => pauseMs,
         iterator,
         onStored: () => report(false),
@@ -207,6 +223,7 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
         },
       });
       throwIfAborted(abortController.signal);
+      await gate.finish();
       await target.settle();
       if (dataSource.expectedCount !== undefined && storage.count !== dataSource.expectedCount) {
         throw new Error(
@@ -216,6 +233,7 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
       report(true);
     } finally {
       signal?.removeEventListener('abort', abortFromCaller);
+      gate.close();
       void closeIterator(iterator);
     }
   })();

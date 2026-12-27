@@ -1,11 +1,12 @@
+import { getStreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { createRowMask, getCombinedRowMask, getRowMaskCount, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, createRowMask, getCombinedRowMask, getRowMaskCount, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
   createLinkHistory, hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind, type LinkSteps,
 } from '../../client-data-view/core/linkAdapter.js';
 import {
-  createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile, findHistogramBinRows, type HistogramBinLayout,
+  createBinSearch, createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile, type HistogramBinLayout,
 } from '../core/linkTile.js';
 import { getReadyBins } from '../core/aggregation.js';
 import type {
@@ -79,7 +80,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
   setHighlight(rows: RowMask | null): void;
 }): void {
   const engine = access.get(plot);
-  const rowCount = options.getColumns().ids.length;
+  const getRowCount = () => options.getColumns().ids.length;
   if (engine === undefined || !hasPositionalRows(options.getColumns().sourceIndex)) return;
 
   const { getParameters } = engine;
@@ -91,7 +92,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
 
   function* createBins(subplot: HistogramBinLayout): RowWork<LinkSteps> {
     const parameter = findParameter(subplot);
-    return parameter === undefined ? new Int16Array(rowCount).fill(-1) : yield* createHistogramRowBins(options.getColumns(), parameter, subplot);
+    return parameter === undefined ? new Int16Array(getRowCount()).fill(-1) : yield* createHistogramRowBins(options.getColumns(), parameter, subplot);
   }
 
   function getRange(subplot: HistogramBinLayout): LinkRange {
@@ -125,23 +126,21 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
   function createGesture(descriptors: readonly HistogramBinDescriptor[], kind: LinkSelectionKind): LinkGesture {
     const found = findBins(descriptors);
     const only = found.length === 1 ? found[0] : undefined;
+    const searches = found.flatMap(({ marks, subplot }) => {
+      const parameter = findParameter(subplot);
+      if (parameter === undefined) return [];
+      return createBinSearch(options.getColumns(), parameter, subplot, new Set([...marks.keys()].filter((bin) => marks[bin] === 1)));
+    });
+    const findRows = (columns: HistogramColumns, first?: number) => searches.map((search) => search(columns, first))
+      .reduce((left, right) => combineRowMasks(left, right, 'union'), new Uint32Array(rowMaskLength(columns.ids.length - (first ?? 0))));
     return {
       keepEmpty: descriptors.length > 0,
       kind,
       range: only && {
         ...getRange(only.subplot), exact: { matches: () => true, partialSteps: [] }, steps: collectRuns(only.marks),
       },
-      rows() {
-        const mask = new Uint32Array(Math.ceil(rowCount / 32));
-        for (const { marks, subplot } of found) {
-          const parameter = findParameter(subplot);
-          if (parameter === undefined) continue;
-          const bins = new Set([...marks.keys()].filter((bin) => marks[bin] === 1));
-          const rows = findHistogramBinRows(options.getColumns(), parameter, subplot, bins);
-          for (let word = 0; word < rows.length; word += 1) mask[word]! |= rows[word]!;
-        }
-        return mask;
-      },
+      rows: () => findRows(options.getColumns()),
+      selectNew: (first, rowCount) => findRows(getStreamGate<HistogramColumns>(plot)!.readRows(rowCount), first),
     };
   }
 
@@ -166,7 +165,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
   }
 
   function readSelection({ kind }: HistogramSelectionEvent, { bins, rows }: HistogramSelectionInput): LinkGesture {
-    return rows === undefined ? createGesture(bins, kind) : { kind, known: true, rows: () => createRowMask(rows, rowCount) };
+    return rows === undefined ? createGesture(bins, kind) : { kind, known: true, rows: () => createRowMask(rows, getRowCount()) };
   }
 
   const history = createLinkHistory();
@@ -208,7 +207,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
       ];
       return toDisposable(() => disposeAll(subscriptions));
     },
-    rowCount,
+    get rowCount() { return getRowCount(); },
     setHighlight(rows) {
       highlight = rows;
       options.setHighlight(rows);
@@ -226,7 +225,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
           columns: options.getColumns(),
           parameters: getParameters(),
           // A preview can also show selected rows that are hidden at the moment.
-          selected: highlight ?? (selected.count === 0 ? null : runNow(selected.findMask()) ?? createRowMask(selected.getList(), rowCount)),
+          selected: highlight ?? (selected.count === 0 ? null : runNow(selected.findMask()) ?? createRowMask(selected.getList(), getRowCount())),
           show: (aggregation) => engine.previewAggregation(aggregation),
         }, request);
       },

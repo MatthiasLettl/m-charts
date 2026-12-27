@@ -76,7 +76,7 @@ export function prepareTableBinding(options: TablePlotOptions): {
         }
       };
       plot.use(() => view.on('change', () => refresh()));
-      registerTableLink(plot, columns, view, getTableRowCount(columns), (rows) => {
+      registerTableLink(plot, columns, view, () => getTableRowCount(columns), (rows) => {
         highlight = rows;
         if (rows !== null) getTableInternals(plot).setLinkedRows(rows);
         setLinkedSelection(plot, rows !== null);
@@ -96,12 +96,12 @@ function validateFields(next: Parameters<Parameters<ClientDataView['validateWith
 
 /** Selected rows filter the other charts of a plot link, and theirs filter the table. */
 function registerTableLink(
-  plot: TablePlotInstance, { sourceIndex }: TableColumns, view: ClientDataView, rowCount: number, setHighlight: (rows: RowMask | null) => void,
+  plot: TablePlotInstance, { sourceIndex }: TableColumns, view: ClientDataView, getRowCount: () => number, setHighlight: (rows: RowMask | null) => void,
 ): void {
   if (!hasPositionalRows(sourceIndex)) return;
   const history = createLinkHistory();
   plot.on('selectionchange', (event) => {
-    const { continues = false, rows = createRowMask(event.sourceIndices, rowCount) } = getSelectionInput(event) ?? {};
+    const { continues = false, rows = createRowMask(event.sourceIndices, getRowCount()) } = getSelectionInput(event) ?? {};
     history.add({ kind: event.kind, known: true, rows: () => rows }, continues);
   });
   registerLinkAdapter(plot, {
@@ -122,10 +122,10 @@ function registerTableLink(
       ];
       return toDisposable(() => disposeAll(subscriptions));
     },
-    rowCount,
+    get rowCount() { return getRowCount(); },
     setHighlight,
     showSelection(rows) {
-      plot.update(defineRows({}, 'selectedSourceIndices', new RowList(combineRowMasks(rows, view.evaluate().activeMask, 'intersect'), rowCount)));
+      plot.update(defineRows({}, 'selectedSourceIndices', new RowList(combineRowMasks(rows, view.evaluate().activeMask, 'intersect'), getRowCount())));
     },
     view,
   });

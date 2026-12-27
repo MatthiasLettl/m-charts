@@ -85,20 +85,26 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
     const length = rows * this.width;
     if (length > this.room.values.length) this.grow(length);
     this.setLength(length, Math.min(this.length, kept * this.width));
-    return this.view();
+    // Whoever remembers something about an array must not find it for other numbers.
+    return kept === rows ? this.view() : this.show(length);
   }
 
   accepts(values: unknown): values is T {
     return (values as T | undefined)?.constructor === this.room.values.constructor;
   }
 
-  /** The rows from `start` on, without a copy. */
-  view(start = 0): T {
-    const { last, length, room: { values } } = this;
-    if (start > 0) return values.subarray(start * this.width, length) as T;
-    if (last?.length === length) return last;
-    const next = values.subarray(0, length) as T;
-    if (last !== null) markAppended(next, last);
+  /** The rows from `start` to `end`, without a copy. */
+  view(start = 0, end = this.rowCount): T {
+    const { last, room: { values }, width } = this;
+    const length = end * width;
+    // Only rows that follow the ones of the last call continue them.
+    if (start > 0 || length < (last?.length ?? 0)) return values.subarray(start * width, length) as T;
+    return last?.length === length ? last : this.show(length);
+  }
+
+  private show(length: number): T {
+    const next = this.room.values.subarray(0, length) as T;
+    if (this.last !== null) markAppended(next, this.last);
     return this.last = next;
   }
 
@@ -228,9 +234,9 @@ export class PartList<T> {
     return (index) => this.parts.read(index, readItem) as T | undefined;
   }
 
-  /** The items from `start` on, as an array that later ones do not change. */
-  view(start = 0): readonly T[] {
-    return createReadonlyArrayView(this.length - start, (index) => this.parts.read(start + index, readItem) as T | undefined);
+  /** The items from `start` to `end`, as an array that later ones do not change. */
+  view(start = 0, end = this.length): readonly T[] {
+    return createReadonlyArrayView(end - start, (index) => this.parts.read(start + index, readItem) as T | undefined);
   }
 }
 

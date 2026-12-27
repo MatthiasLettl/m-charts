@@ -1,4 +1,5 @@
 import { GrowingFields, type ClientDataFields } from '../../client-data-view/core/growingFields.js';
+import { StreamGate, type AdmittedRows } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { pumpStream } from '../../plot-engine/core/streamPump.js';
 import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
@@ -273,10 +274,10 @@ export async function mountXyStream<
   };
   /** Rows whose positions of the view are in `dataDomain`. */
   let measuredViewCount = loadedCount;
-  /** Adds the new rows to the client view. */
-  const appendToView = (current: XyStreamView) => {
-    columns = storage.getColumns();
-    const { evaluation, keepsPositions } = current.append(columns);
+  /** Adds new rows to the client view. */
+  const appendToView = (current: XyStreamView, { mask, rowCount }: AdmittedRows) => {
+    columns = storage.getColumns(0, rowCount);
+    const { evaluation, keepsPositions } = current.append(columns, mask);
     if (!current.hasOwnPositions) shownRange = sourceRange;
     else if (dataSource.domain === undefined) {
       if (shownRange === sourceRange || !keepsPositions) {
@@ -284,33 +285,42 @@ export async function mountXyStream<
         measuredViewCount = 0;
       }
       dataDomain = shownRange.extendDomain(skipRows(evaluation.interactionColumns, measuredViewCount));
-      measuredViewCount = loadedCount;
+      measuredViewCount = rowCount;
     }
     return { clientView: evaluation, columns: evaluation.interactionColumns, sourceColumns: columns };
   };
+  const gate = new StreamGate({
+    async flush() {
+      if (disposed) return;
+      await appendXyEngineData(plot, () => {
+        const rows = gate.take();
+        if (rows.rowCount === shownCount) return null;
+        measure();
+        updateStreamAxisDomains(storage, dataDomain, dataSource.spec, chart);
+        const packedStyles = storage.takePackedStyles();
+        const startPoint = shownCount;
+        shownCount = rows.rowCount;
+        return {
+          capacity: pointCapacity,
+          ...(view === undefined ? { columns: storage.getColumns() } : appendToView(view, rows)),
+          dataDomain,
+          ...(packedStyles && { packedStyles }),
+          ...(dataSource.maxPointSize !== undefined && { maxPointSize: dataSource.maxPointSize }),
+          startPoint,
+        };
+      });
+      if (!disposed) viewportTracking.updateBounds(dataDomain);
+    },
+    getReceivedCount: () => loadedCount,
+    getShownCount: () => shownCount,
+    isDisposed: () => disposed,
+  });
+  if (view !== undefined) gate.register(plot);
   const done = (async () => {
     try {
       await plot.interactive;
       await pumpStream({
-        async flush() {
-          if (disposed) return;
-          await appendXyEngineData(plot, () => {
-            measure();
-            updateStreamAxisDomains(storage, dataDomain, dataSource.spec, chart);
-            const packedStyles = storage.takePackedStyles();
-            const startPoint = shownCount;
-            shownCount = loadedCount;
-            return {
-              capacity: pointCapacity,
-              ...(view === undefined ? { columns: storage.getColumns() } : appendToView(view)),
-              dataDomain,
-              ...(packedStyles && { packedStyles }),
-              ...(dataSource.maxPointSize !== undefined && { maxPointSize: dataSource.maxPointSize }),
-              startPoint,
-            };
-          });
-          if (!disposed) viewportTracking.updateBounds(dataDomain);
-        },
+        flush: () => gate.flush(),
         iterator,
         onStored() {
           if (disposed) return;
@@ -336,6 +346,7 @@ export async function mountXyStream<
           return batchCount;
         },
       });
+      await gate.finish();
       await finishXyEngineData(plot);
       progress = { ...progress, complete: true };
       onStreamProgress?.(progress);
@@ -348,6 +359,7 @@ export async function mountXyStream<
     } finally {
       signal?.removeEventListener('abort', abortFromCaller);
       close();
+      gate.close();
     }
   })();
   void done.catch(() => undefined);
@@ -360,7 +372,7 @@ export async function mountXyStream<
       close();
     },
     done,
-    getColumns: () => storage.getColumns(),
+    getColumns: () => gate.isLinked ? columns : storage.getColumns(),
     getProgress: () => progress,
     ...(view && { view: view.view }),
   };

@@ -697,7 +697,7 @@ assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);
     timing.begin(timestamp);
     look(timing);
   };
-  const timing = new PreviewFrames(1_000_000);
+  const timing = new PreviewFrames(() => 1_000_000);
   const [slow, quick] = [{}, {}];
   try {
     for (let step = 0; step < 8; step += 1) {

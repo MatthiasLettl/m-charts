@@ -25,15 +25,18 @@ const viewAccess = new WeakMap<ClientDataView, {
   getFilterMask(): RowMask;
   releaseRowMask(mask: RowMask | null): void;
   /** Adds the rows of a stream. */
-  append(fields: ClientDataSet['fields'], rowCount: number): ClientDataViewEvaluation;
+  append(fields: ClientDataSet['fields'], rowCount: number, mask?: RowMask | null): ClientDataViewEvaluation;
 }>();
 
 /**
  * @internal The fields have new rows behind the ones that the view has already. Only these are evaluated, unless a
- * transformation needs all of them. Nobody gets an event, as the state stays the same. A row mask hides new rows.
+ * transformation needs all of them. Nobody gets an event, as the state stays the same. A row mask hides new rows, unless
+ * `mask` replaces it with one that only differs in them.
  */
-export function appendClientViewRows(view: ClientDataView, fields: ClientDataSet['fields'], rowCount: number): ClientDataViewEvaluation {
-  return viewAccess.get(view)!.append(fields, rowCount);
+export function appendClientViewRows(
+  view: ClientDataView, fields: ClientDataSet['fields'], rowCount: number, mask?: RowMask | null,
+): ClientDataViewEvaluation {
+  return viewAccess.get(view)!.append(fields, rowCount, mask);
 }
 
 /** @internal Rows that pass the view's own filters, without its row mask. */
@@ -392,11 +395,12 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     },
   };
   viewAccess.set(view, {
-    append(fields, rowCount) {
+    append(fields, rowCount, mask) {
       if (disposed) throw new Error('Client data view is disposed.');
       isStream = true;
       dataset = { ...dataset, fields, rowCount };
-      if (longRowMask !== null) longRowMask = extendColumn(longRowMask, rowMaskLength(rowCount));
+      if (mask !== undefined) rowMask = longRowMask = mask;
+      else if (longRowMask !== null) longRowMask = extendColumn(longRowMask, rowMaskLength(rowCount));
       const previous = cachedEvaluation;
       const evaluation = evaluator.append(dataset, state);
       cachedEvaluation = withRowMask(evaluation);
