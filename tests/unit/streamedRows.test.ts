@@ -40,6 +40,25 @@ for (const isExpected of [false, true]) {
     assert.ok(column.capacity * width >= all.length && column.capacity * width < Math.max(all.length, longest) * 2 + 10 * width);
   }
 }
+// A long column stays where it is, also for views from before.
+{
+  const column = new GrowingColumn(new Float32Array(0), 1000);
+  const part = Float32Array.from({ length: 1_500_000 }, (_, index) => index);
+  let count = 0;
+  let long: Float32Array | null = null;
+  for (let round = 0; round < 40; round += 1) {
+    const size = 1 + Math.floor(random() * part.length);
+    column.append(part.subarray(0, size));
+    const view = column.view();
+    count += size;
+    assert.deepEqual([view.length, view[count - size], view[count - 1]], [count, 0, size - 1]);
+    if (long === null && column.capacity > 2 ** 23) long = view;
+    if (long === null) continue;
+    view[7] = round;
+    assert.equal(long[7], round, 'no copy');
+  }
+  assert.ok(long !== null && count > long.length * 1.5);
+}
 {
   const list = new PartList<string>();
   for (let part = 0; part < 5; part += 1) list.append(Array.from({ length: 30_000 }, (_, index) => `${part}:${index}`));

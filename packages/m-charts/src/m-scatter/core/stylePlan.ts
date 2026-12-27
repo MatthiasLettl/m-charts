@@ -1,0 +1,129 @@
+import {
+  createRowPainter, createRowRunner, type KernelNumbers, type KernelRamp, type NumberKernel, type PaintSteps, type RowKernel, type RowPaint,
+} from '../../plot-engine/core/rowKernels.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
+import { getColorPainting, getFormPainting } from './pointStyles.js';
+import type { FastScatterPointColumns } from './types.js';
+
+/** Rows whose rules are tested at once, in a few milliseconds. */
+const TEST_ROWS = 2 ** 22;
+const BLOCK_ROWS = 2 ** 16;
+
+/** One step of a style. Later ones win. */
+export type StyleLayer = {
+  /** The place in `StylePlan.bases` that it changes. */
+  readonly channel: number;
+  /** Undefined for all rows. */
+  readonly rows?: RowKernel;
+} & (
+  | { readonly op: 'constant'; readonly value: number }
+  | { readonly op: 'codes'; readonly palette: Uint32Array; readonly values: Uint8Array | Uint16Array }
+  /** Rows without a finite value stay as they are. */
+  | { readonly op: 'ramp'; readonly ramp: KernelRamp; readonly values: KernelNumbers | NumberKernel }
+  /** The column has the bits. In colors, red can be the first byte. */
+  | { readonly isRedFirst?: boolean; readonly op: 'bits'; readonly values: Uint32Array }
+);
+
+/** How the words of `createColorPacker` or `createFormPacker` follow from columns and rules, for shaders that work them out. */
+export interface StylePlan {
+  /** What the rows start with: a color as in 0xRRGGBBAA and an opacity, or a shape, a rotation and a size. Numbers are the bits of 32-bit floats. */
+  readonly bases: readonly number[];
+  readonly isColor: boolean;
+  readonly layers: readonly StyleLayer[];
+}
+
+const FULL_OPACITY: PaintSteps = { base: 0x3f80_0000, paints: [] };
+
+/** Null for columns that only the page can read. */
+export function planColors(columns: FastScatterPointColumns): StylePlan | null {
+  const painting = getColorPainting(columns);
+  return painting && createPlan([painting, painting.fade ?? FULL_OPACITY], true, painting.isBaseRedFirst);
+}
+
+/** Null for columns that only the page can read. */
+export function planForms(columns: FastScatterPointColumns): StylePlan | null {
+  const painting = getFormPainting(columns);
+  return painting && createPlan([painting.shape, painting.rotation, painting.size], false);
+}
+
+function createPlan(channels: readonly PaintSteps[], isColor: boolean, isRedFirst = false): StylePlan | null {
+  const layers: StyleLayer[] = [];
+  for (const [channel, { base, paints }] of channels.entries()) {
+    if (typeof base !== 'number') layers.push({ channel, isRedFirst: channel === 0 && isRedFirst, op: 'bits', values: base });
+    for (const paint of paints) {
+      if (paint.op === 'cells') return null;
+      const simple = simplify(paint.rows);
+      const rows = simple.op === 'all' ? undefined : simple;
+      layers.push(paint.op === 'formula' ? { channel, op: 'ramp', ramp: paint.ramp, rows, values: paint.number } : { ...paint, channel, rows });
+    }
+  }
+  return { bases: channels.map(({ base }) => typeof base === 'number' ? base : 0), isColor, layers };
+}
+
+/** Leaves out tests that every row passes. */
+function simplify(rows: RowKernel): RowKernel {
+  if (rows.op === 'codes' && rows.marks.every((mark) => mark === 1)) return { op: 'all' };
+  if (rows.op !== 'and') return rows;
+  const args = rows.args.map(simplify).filter(({ op }) => op !== 'all');
+  return args.length === 0 ? { op: 'all' } : args.length === 1 ? args[0]! : { args, op: 'and' };
+}
+
+/** No row has a larger size, though all of them can have a smaller one. */
+export function* findLargestSize({ bases, layers }: StylePlan, rowCount: number): RowWork<number> {
+  const toNumbers = (bits: ArrayLike<number>) => new Float32Array(Uint32Array.from(bits).buffer);
+  const sizes = [...toNumbers([bases[2]!])];
+  for (const layer of layers) {
+    if (layer.channel !== 2) continue;
+    if (layer.op === 'constant') sizes.push(...toNumbers([layer.value]));
+    else if (layer.op === 'codes') sizes.push(findLargest(toNumbers(layer.palette)));
+    else if (layer.op === 'ramp' && layer.ramp.isClamped && 'numbers' in layer.ramp.to) {
+      const { max, min, numbers } = layer.ramp.to;
+      sizes.push(...numbers.map((size) => Math.min(max, Math.max(min, size))));
+    } else sizes.push(yield* measureSizes(layer, rowCount));
+  }
+  return Math.max(0, findLargest(Float32Array.from(sizes)));
+}
+
+/** Without a clamp, only the rows tell how large they get. */
+function* measureSizes(layer: Extract<StyleLayer, { op: 'bits' | 'ramp' }>, rowCount: number): RowWork<number> {
+  const block = new Float32Array(BLOCK_ROWS);
+  const painter = layer.op === 'bits' ? null : createRowPainter({ base: 0, paints: [toPaint(layer)] });
+  let largest = 0;
+  for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
+    const end = Math.min(rowCount, start + BLOCK_ROWS);
+    if (layer.op === 'bits') largest = Math.max(largest, findLargest(new Float32Array(layer.values.buffer, layer.values.byteOffset + start * 4, end - start)));
+    else {
+      painter!.paint(start, end, new Uint32Array(block.buffer), 0);
+      largest = Math.max(largest, findLargest(block.subarray(0, end - start)));
+    }
+    yield;
+  }
+  return largest;
+}
+
+function toPaint({ ramp, values }: Extract<StyleLayer, { op: 'ramp' }>): RowPaint {
+  const rows = { op: 'all' } as const;
+  return 'op' in values ? { number: values, op: 'formula', ramp, rows } : { op: 'ramp', ramp, rows, values };
+}
+
+function findLargest(sizes: Float32Array): number {
+  let largest = 0;
+  for (let index = 0; index < sizes.length; index += 1) if (sizes[index]! > largest) largest = sizes[index]!;
+  return largest;
+}
+
+/** One bit per row for each layer with a rule, one layer after the other. Null when no kernel can test one. */
+export function* findPlannedRows({ layers }: StylePlan, rowCount: number): RowWork<Uint32Array<ArrayBuffer> | null> {
+  const kernels = layers.flatMap(({ rows }) => rows ?? []);
+  const words = Math.ceil(rowCount / 32);
+  const marks = new Uint32Array(kernels.length * words);
+  for (const [index, kernel] of kernels.entries()) {
+    const runner = createRowRunner(kernel);
+    if (runner === null) return null;
+    for (let start = 0; start < rowCount; start += TEST_ROWS) {
+      runner.run(start, Math.min(rowCount, start + TEST_ROWS), marks, index * words + start / 32);
+      yield;
+    }
+  }
+  return marks;
+}

@@ -52,7 +52,7 @@ function getSamples(column: ArrayLike<number>, rowCount: number): Float64Array {
 
 /** Estimates how many rows a plot shows. The same rows are tested every time. */
 export function estimateVisibleScatterPoints(
-  { activeMask, x, y }: Pick<FastScatterPointColumns, 'activeMask' | 'x' | 'y'>,
+  { activeMask, x, y }: Pick<FastScatterPointColumns, 'activeMask' | 'x'> & { readonly y: Readonly<Record<string, ArrayLike<number>>> },
   yKey: string,
   xRange: FastScatterRange,
   yRange: FastScatterRange,

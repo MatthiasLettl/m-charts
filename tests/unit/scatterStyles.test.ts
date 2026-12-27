@@ -32,7 +32,7 @@ function runStyle(style: RowStyle, isSize: boolean): Uint32Array | Float32Array 
   if (style.op === 'codes') return Uint32Array.from(style.values, (code) => style.palette[code]!);
   const numbers = new RampValues(style.values, style.ramp);
   const values = new Float32Array(count);
-  numbers.write(values, 0, count);
+  numbers.write(new Uint32Array(values.buffer), 0, count);
   const [start, rest, scale, isClamped] = numbers.getPlace(style.ramp);
   const { to } = style.ramp;
   const mix = (from: number, end: number, value: number) => {
@@ -94,6 +94,11 @@ for (const [name, styles, op] of [
     return ((rgba >>> 24) | ((rgba >>> 8) & 0xff00) | ((rgba << 8) & 0xff_0000) | (Math.round((rgba & 255) * (opacity?.[row] ?? 1)) << 24)) >>> 0;
   });
   assert.deepEqual(packed, expected, `${name}: packed`);
+  // Uploads take a part of the rows at a time, and new rows can start anywhere.
+  const pack = createColorPacker(columns);
+  const parts = new Uint32Array(count - 77);
+  for (let start = 0; start < parts.length; start += 9_001) pack(parts.subarray(start, start + 9_001), 77 + start, Math.min(9_001, parts.length - start));
+  assert.deepEqual(parts, expected.subarray(77), `${name}: in parts`);
   if (style === null) continue;
   const actual = runStyle(style, false);
   let worst = 0;
@@ -157,4 +162,23 @@ assert.ok(hasSameStyles(first.interactionColumns, second.renderColumns));
 assert.ok(!hasSameStyles(before.interactionColumns, second.renderColumns));
 assert.equal(first.interactionColumns.color, second.renderColumns.color);
 assert.equal(first.interactionColumns.activeMask, first.activeMask);
+
+// A column stays when its rule does the same, also in a new object and next to a style that changes.
+{
+  const [color, size] = [colorByKind, { ...colorByMass, range: [2, 12] }] as const;
+  const styled = createScatterClientDataView({ columns: source, fields, state: { styles: [rule({ color, size }, isHigh)] } });
+  const bound = { view: styled };
+  const evaluateRule = (channels: ClientStyleRule['channels'], when = isHigh) => {
+    styled.replaceState({ ...styled.getState(), styles: [rule(channels, when)] });
+    const { renderColumns } = evaluateXyClientView(bound, source);
+    return { color: getStyleColumnKey(renderColumns, 'color'), size: getStyleColumnKey(renderColumns, 'size') };
+  };
+  const known = evaluateRule({ color, size });
+  assert.deepEqual(evaluateRule(structuredClone({ color, size }), structuredClone(isHigh)), known);
+  const recolored = evaluateRule({ color: { ...color, values: { ...color.values, b: '#00ff0081' } }, size });
+  assert.notEqual(recolored.color, known.color);
+  assert.equal(recolored.size, known.size);
+  assert.notEqual(evaluateRule({ color, size: { ...size, range: [2, 13] } }).size, known.size);
+  assert.notEqual(evaluateRule({ color, size }, { ...isHigh, min: 101 } as unknown as typeof isHigh).size, known.size);
+}
 assert.equal(second.interactionColumns.color!.length, count);

@@ -1,7 +1,6 @@
 import { getRows } from '../../client-data-view/core/rowList.js';
 import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, type CountedHeatmapRows, type HeatmapColumns, type HeatmapCounter } from './heatmap.js';
-import { BubbleCache } from './bubbleCache.js';
-import type { RepeatedRowFinder } from './bubblePlaces.js';
+import { BubbleCache, type BubbleHelp } from './bubbleCache.js';
 import { setAllBubbles } from './bubbleLayer.js';
 import { BubbleRows, type BubbleColumns } from './bubbles.js';
 import { SelectedRows } from './selectionBits.js';
@@ -82,7 +81,7 @@ export function snapshotAggregation<T extends FastScatterAggregationSet>(aggrega
 /** @internal Like {@link buildFastScatterBubbleAggregation}, with pauses and at most `limit` bubbles per subplot. */
 export function* countBubbleAggregation(
   columns: BubbleColumns, request: FastScatterBubbleAggregationRequest, limit: number, cache = new BubbleCache(false),
-  finder?: RepeatedRowFinder,
+  help?: BubbleHelp,
 ): RowWork<FastScatterBubbleAggregationSet> {
   const clock = new WorkClock();
   const xRange = normalizeRange(request.xRange);
@@ -95,11 +94,11 @@ export function* countBubbleAggregation(
       subplots.push(createEmptyBubbleAggregation(subplot));
       continue;
     }
-    const { all, bubbles: { keys, ...bubbles }, places } = yield* clock.measure(cache.collect(
+    const { all, bubbles: { firstRows, ...bubbles }, shared } = yield* clock.measure(cache.collect(
       columns, yValues, getRows(request, 'selectedSourceIndices'),
-      { hoverRows, limit: Math.max(1, Math.floor(limit)), plotHeightPx, plotId, plotWidthPx, xRange, yKey, yRange }, finder,
+      { hoverRows, limit: Math.max(1, Math.floor(limit)), plotHeightPx, plotId, plotWidthPx, xRange, yKey, yRange }, help,
     ));
-    const rows = new BubbleRows(columns, yValues, places, keys, bubbles.counts);
+    const rows = new BubbleRows(columns, yValues, { ...bubbles, firstRows }, shared);
     const aggregation = withLazyColumns<FastScatterBubbleSubplotAggregation>(
       { ...bubbles, plotId, yKey },
       {

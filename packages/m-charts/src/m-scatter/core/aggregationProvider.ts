@@ -1,8 +1,8 @@
 import { getRows, getRowsCount, type Rows } from '../../client-data-view/core/rowList.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { countBubbleAggregation, countHeatmapAggregation } from './aggregation.js';
-import { BubbleCache } from './bubbleCache.js';
-import type { BubblePlaces, RepeatedRowFinder } from './bubblePlaces.js';
+import { BubbleCache, type BubbleHelp } from './bubbleCache.js';
+import type { BubblePlaces } from './bubblePlaces.js';
 import { getBubbleSource, prepareBubbleInstances } from './bubbleLayer.js';
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT } from './bubbles.js';
 import type { CountedHeatmapRows, HeatmapCounter } from './heatmap.js';
@@ -10,9 +10,8 @@ import { SelectedRows, type SelectionBits } from './selectionBits.js';
 import type { FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns } from './types.js';
 
 /** What the graphics card can do for the counts. */
-export interface ScatterAggregationHelp {
+export interface ScatterAggregationHelp extends BubbleHelp {
   readonly countHeatmap: HeatmapCounter;
-  readonly findRepeatedRows: RepeatedRowFinder;
 }
 
 /**
@@ -58,7 +57,7 @@ export class ScatterAggregationProvider {
     if (getRowsCount(getRows(request, 'selectedSourceIndices')) === 0) this.forgetSelection();
     return request.mode === 'heatmap'
       ? countHeatmapAggregation(columns, request, this.selectedRows, this.heatmaps, help?.countHeatmap)
-      : countBubbles(columns, request, this.bubbles, help?.findRepeatedRows);
+      : countBubbles(columns, request, this.bubbles, help);
   }
 }
 
@@ -67,9 +66,9 @@ export const getStreamPreviewMs = (last: FastScatterAggregationSet | null, short
   Math.max(shortestMs, (last?.metrics.aggregateBuildMs ?? 0) * 4);
 
 function* countBubbles(
-  columns: FastScatterPointColumns, request: Extract<FastScatterAggregationRequest, { mode: 'bubble' }>, cache: BubbleCache, finder?: RepeatedRowFinder,
+  columns: FastScatterPointColumns, request: Extract<FastScatterAggregationRequest, { mode: 'bubble' }>, cache: BubbleCache, help?: BubbleHelp,
 ): RowWork<FastScatterAggregationSet> {
-  const aggregation = yield* countBubbleAggregation(columns, request, MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, cache, finder);
+  const aggregation = yield* countBubbleAggregation(columns, request, MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, cache, help);
   for (const [index, subplot] of aggregation.subplots.entries()) {
     const { yRange } = request.subplots[index] ?? { yRange: request.xRange };
     yield* prepareBubbleInstances(getBubbleSource(subplot, request.xRange, yRange));

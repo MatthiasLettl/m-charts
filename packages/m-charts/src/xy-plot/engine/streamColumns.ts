@@ -27,6 +27,8 @@ interface XyStreamStorageOptions {
 /** @internal The rows of a stream. A batch costs what it has, never what is already there. */
 export class XyStreamStorage {
   axisByColumn?: Readonly<Record<string, XyEncodedAxis>>;
+  /** Rows that the source has announced, or room that doubles as they arrive. */
+  capacity: number;
   count = 0;
   readonly xKey?: string;
   private color?: GrowingColumn<XyColorArray>;
@@ -44,6 +46,7 @@ export class XyStreamStorage {
   /** Reads the columns and their types from the first batch, without its rows. */
   constructor({ columns: first, packedStyles }: XyStreamBatch, options: XyStreamStorageOptions) {
     this.options = options;
+    this.capacity = options.capacity;
     this.x = this.createColumn(first.x);
     this.xKey = first.xKey;
     for (const [key, values] of Object.entries(first.y)) this.y.set(key, this.createColumn(values));
@@ -53,10 +56,6 @@ export class XyStreamStorage {
     if (options.idAt === undefined) this.ids = new PartList();
     if (first.recordIdentityBySourceIndex) this.recordIdentities = new PartList();
     if (first.tableBySourceIndex) this.tables = new PartList();
-  }
-
-  get capacity(): number {
-    return this.x.capacity;
   }
 
   append({ columns: batch, packedStyles }: XyStreamBatch): void {
@@ -88,6 +87,7 @@ export class XyStreamStorage {
       this.packedStyles.append(packedStyles);
     }
     this.count += batch.x.length;
+    while (this.capacity < this.count) this.capacity *= 2;
     // The record encoder can discover more categories or the first timestamp
     // on a later page. Publish that metadata along with the appended values.
     const { axisByColumn } = batch as XyStreamColumns;

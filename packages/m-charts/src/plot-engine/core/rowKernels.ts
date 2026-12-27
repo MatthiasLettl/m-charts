@@ -125,9 +125,9 @@ export interface KernelResult {
 export interface RowRunner {
   /**
    * Marks the rows from `from` to `to` in `out`, which has a bit for every row
-   * from zero on. `from` has to be a multiple of 32.
+   * from zero on. `from` has to be a multiple of 32. The marks start at the word `at` of `out`, if given.
    */
-  run(from: number, to: number, out?: Uint32Array): KernelResult;
+  run(from: number, to: number, out?: Uint32Array, at?: number): KernelResult;
   /** Other threads look at the rows while the page does something else. Null when they cannot do it. */
   runLater(from: number, to: number): Promise<KernelResult | null>;
   /** An empty mask, in shared memory if a tested column is. Then all cores can also use the mask. */
@@ -139,7 +139,7 @@ export function createRowRunner(kernel: RowKernel): RowRunner | null {
   const run = prepare(kernel);
   return run && {
     createMask: (rowCount) => createArrayLike(Uint32Array, Math.ceil(rowCount / 32), run.columns.find(isShared)),
-    run: (from, to, out) => sumBlocks(run(from, to, { output: out && { at: from >>> 5, out, place: 'mask' } })),
+    run: (from, to, out, at = from >>> 5) => sumBlocks(run(from, to, { output: out && { at, out, place: 'mask' } })),
     async runLater(from, to) {
       const blocks = await run.later(from, to);
       return blocks && sumBlocks(blocks);
