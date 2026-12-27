@@ -47,6 +47,8 @@ interface GpuRows {
 }
 
 interface FlagTexture {
+  /** Rows with room in the texture. */
+  readonly capacity: number;
   readonly texture: WebGLTexture;
   readonly uploaded: UploadedRows;
   usedAt: number;
@@ -472,13 +474,15 @@ export class MapWebglRenderer extends MapRenderer {
     const { gl } = this;
     let target = this.flags.get(source);
     gl.activeTexture(gl.TEXTURE0);
-    if (target === undefined) {
+    if (target === undefined || target.capacity < source.length) {
+      if (target !== undefined) gl.deleteTexture(target.texture);
+      const { capacity } = source;
       const texture = gl.createTexture();
       if (texture === null) throw new Error('The map filter could not be allocated.');
-      target = { texture, uploaded: new UploadedRows(source.length), usedAt: 0 };
+      target = { capacity, texture, uploaded: new UploadedRows(capacity), usedAt: 0 };
       this.flags.set(source, target);
       gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, FLAG_WIDTH, Math.max(1, Math.ceil(source.length / PART_ROWS)) * FLAG_LINES);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, FLAG_WIDTH, capacity / PART_ROWS * FLAG_LINES);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     } else {
@@ -492,7 +496,7 @@ export class MapWebglRenderer extends MapRenderer {
   private uploadFlags({ uploaded }: FlagTexture, source: RowFlags, firstRow: number, rowCount: number): void {
     const { gl } = this;
     uploaded.complete(firstRow, rowCount, source.length, (first, count) => {
-      for (let from = first, end; from < first + count; from = end) {
+      for (let from = first - first % 32, end; from < first + count; from = end) {
         const line = Math.floor(from / FLAG_LINE_ROWS);
         end = Math.min(first + count, (line + 1) * FLAG_LINE_ROWS);
         const words = source.readRange(from, end);

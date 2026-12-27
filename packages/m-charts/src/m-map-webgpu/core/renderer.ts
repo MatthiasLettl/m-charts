@@ -40,6 +40,8 @@ interface GpuRows {
 /** The bits of all rows, one part after the other. */
 interface GpuFlags {
   readonly buffer: GPUBuffer;
+  /** Rows with room in the buffer. */
+  readonly capacity: number;
   readonly group: GPUBindGroup;
   readonly uploaded: UploadedRows;
   usedAt: number;
@@ -367,9 +369,10 @@ export class MapWebgpuRenderer extends MapRenderer {
 
   private getFlags(device: GPUDevice, gpu: GpuResources, source: RowFlags): GpuFlags {
     let target = gpu.flags.get(source);
-    if (target === undefined) {
-      const size = Math.max(1, Math.ceil(source.length / PART_ROWS)) * PART_FLAG_BYTES;
-      target = { ...createFlagBuffer(device, gpu.flagLayout, size), uploaded: new UploadedRows(source.length), usedAt: 0 };
+    if (target === undefined || target.capacity < source.length) {
+      target?.buffer.destroy();
+      const { capacity } = source;
+      target = { ...createFlagBuffer(device, gpu.flagLayout, capacity / 8), capacity, uploaded: new UploadedRows(capacity), usedAt: 0 };
       gpu.flags.set(source, target);
     }
     target.usedAt = this.frameNumber;
@@ -378,8 +381,9 @@ export class MapWebgpuRenderer extends MapRenderer {
 
   private uploadFlags(device: GPUDevice, { buffer, uploaded }: GpuFlags, source: RowFlags, firstRow: number, rowCount: number): void {
     uploaded.complete(firstRow, rowCount, source.length, (first, count) => {
-      const words = source.readRange(first, first + count) as Uint32Array<ArrayBuffer>;
-      device.queue.writeBuffer(buffer, first / 8, words);
+      const from = first - first % 32;
+      const words = source.readRange(from, first + count) as Uint32Array<ArrayBuffer>;
+      device.queue.writeBuffer(buffer, from / 8, words);
       this.uploadBytes += words.byteLength;
     });
   }

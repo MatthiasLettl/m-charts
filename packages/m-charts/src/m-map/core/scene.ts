@@ -1,5 +1,6 @@
 import { getRowsCount, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, createRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { boundColumns } from '../../xy-plot/core/columnCache.js';
 import { findRow } from '../../xy-plot/core/sourceSelection.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
@@ -241,6 +242,8 @@ export class MapScene {
   private previewLimit = Infinity;
   private previewPoints = 1_000_000;
   private selectedMask: RowMask | null = null;
+  /** The one before a stream added rows. */
+  private lastSelectedMask: RowMask | null = null;
   private selection: Highlight | null = null;
   private selectionLevels: readonly (PathLevel | null)[] = [];
   private selectionScale = '';
@@ -279,7 +282,7 @@ export class MapScene {
     }
     if (next.selectedRows !== previous.selectedRows) {
       this.selection = null;
-      this.selectedMask = null;
+      this.selectedMask = this.lastSelectedMask = null;
     }
     if (next.hoverSourceIndex !== previous.hoverSourceIndex) this.hover = null;
     if (next.theme !== previous.theme) {
@@ -311,7 +314,9 @@ export class MapScene {
       this.orders.set(key, { order, x, y });
     }
     const layers = this.layers ?? [];
+    const selectedMask = continues(columns.activeMask ?? null, previous.activeMask ?? null) ? this.selectedMask ?? this.lastSelectedMask : null;
     this.resetLayers();
+    this.lastSelectedMask = selectedMask;
     this.lastLayers = [];
     this.layers = this.createLayers(layers, start);
     // The looks of the rows before stay as well.
@@ -468,7 +473,7 @@ export class MapScene {
     this.lastLayers = this.layers ?? this.lastLayers;
     this.layers = null;
     this.selection = null;
-    this.selectedMask = null;
+    this.selectedMask = this.lastSelectedMask = null;
   }
 
   /** The rows of a path, which stay the same as long as only their looks change. */
@@ -1035,7 +1040,10 @@ export class MapScene {
         if (row >= 0 && row < rowCount) mask[row >>> 5]! |= 1 << (row & 31);
       }
     }
-    return this.selectedMask = activeMask === undefined ? mask : combineRowMasks(mask, activeMask, 'intersect');
+    this.selectedMask = activeMask === undefined ? mask : combineRowMasks(mask, activeMask, 'intersect');
+    if (this.lastSelectedMask !== null) markAppended(this.selectedMask, this.lastSelectedMask);
+    this.lastSelectedMask = null;
+    return this.selectedMask;
   }
 
   private getSelectionParts(isPreview: boolean): readonly MapPart[] {
