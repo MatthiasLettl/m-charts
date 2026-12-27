@@ -30,8 +30,12 @@ const create = (columns: LineColumns, onTable?: () => void, options: Partial<Lin
   scene.resize(900, 400, 900);
   return scene;
 };
-const getWords = (scene: LineScene, deadline?: number) => scene.getFrame(deadline).draws.map(({ count, first, kind, points }) =>
-  [kind, ...points.words.subarray(first * 5, (first + count) * 5)]);
+/** The points of each kind, however many draw calls they take. */
+function getWords(scene: LineScene, deadline?: number) {
+  const words: Record<string, number[][]> = {};
+  for (const { count, first, kind, points } of scene.getFrame(deadline).draws) (words[kind] ??= []).push([...points.words.subarray(first * 5, (first + count) * 5)]);
+  return Object.entries(words).map(([kind, parts]) => [kind, parts.flat()]);
+}
 
 // A large table shows some of its rows until all of them are in order. Whatever happens meanwhile, the end is the same as for a new plot.
 for (const [name, x, series] of [['one line in no order', mixed, undefined], ['rows in turn', ascending, inTurn], ['many lines in no order', mixed, inTurn]] as const) {

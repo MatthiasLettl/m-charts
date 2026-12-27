@@ -4,6 +4,7 @@ import { StreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataFieldKind, ClientDataView } from '../../client-data-view/core/types.js';
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
+import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
 import { pumpStream } from '../../plot-engine/core/streamPump.js';
 import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
 import { createStreamingViewportController, type StreamingViewportController } from '../../plot-engine/core/streamingViewport.js';
@@ -321,11 +322,28 @@ class TableStreamStorage {
         next = { ...axis, epochNsValues: times };
       }
       // A later batch can know more categories, and the first exact time.
-      if (before !== undefined && isSameEncoding(before, next)) markAppended(next, before);
+      if (before !== undefined && isSameEncoding(before, next) && !this.relabels(key, before, next)) markAppended(next, before);
       this.axisByColumn = { ...this.axisByColumn, [key]: next };
     }
     this.rowCount += count;
     while (this.capacity < this.rowCount) this.capacity *= 2;
+  }
+
+  /** Whether rows that are there already get another label, which can move them in a sorted table. */
+  private relabels(key: string, before: XyEncodedAxis, next: XyEncodedAxis): boolean {
+    if (before.kind !== 'categorical' || next.kind !== 'categorical') return false;
+    const labels = new Map(before.categories.map(({ encoded, label }) => [encoded, label]));
+    const changed = new Set(next.categories.flatMap(({ encoded, label }) => labels.get(encoded) === label ? [] : [encoded]));
+    if (changed.size === 0) return false;
+    const column = this.columns.get(VALUE + key);
+    const values = column instanceof GrowingColumn ? column.view(0, this.rowCount) : column ?? [];
+    if (values instanceof Uint8Array || values instanceof Uint16Array) {
+      const marks = Uint8Array.from({ length: 256 ** values.BYTES_PER_ELEMENT }, (_, code) => Number(changed.has(code)));
+      const runner = createRowRunner({ marks, op: 'codes', values });
+      if (runner !== null) return runner.run(0, this.rowCount).markedCount > 0;
+    }
+    for (let row = 0; row < this.rowCount; row += 1) if (changed.has(values[row] as number)) return true;
+    return false;
   }
 
   getColumns(rowCount = this.rowCount): TableColumns {

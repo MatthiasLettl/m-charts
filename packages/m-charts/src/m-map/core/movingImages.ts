@@ -85,7 +85,7 @@ export class MovingImages {
   constructor(private readonly backend: MovingImageBackend, private readonly onNeeded: () => void, private readonly onSlow: (share: number) => void) {}
 
   /**
-   * Call it after a frame that has all marks. Without images for this view, `onSlow` hears which share of them there would
+   * Call it after a frame with marks. Without images for this view, `onSlow` hears which share of them there would
    * be time for. Some browsers ask for no other frame before the GPU is done, so it is never behind.
    */
   measure(scene: MapScene, isPreview: boolean): void {
@@ -101,7 +101,7 @@ export class MovingImages {
       const durationMs = at - Math.max(startedAt, this.measuredAt);
       this.measuredAt = at;
       if (!hasImages) {
-        if (isPreview && durationMs > SLOW_FRAME_MS) this.onSlow(SLOW_FRAME_MS / durationMs);
+        if (durationMs > SLOW_FRAME_MS) this.onSlow(SLOW_FRAME_MS / durationMs);
         return;
       }
       if (isPreview) this.slowFrames = durationMs > SLOW_FRAME_MS ? this.slowFrames + 1 : 0;
@@ -111,18 +111,21 @@ export class MovingImages {
     });
   }
 
-  /** A frame with the last image. Null when the GPU keeps up, or when the ground is not flat. */
-  getFrame(scene: MapScene): MapFrame | null {
+  /**
+   * A frame with the last image. Null when the GPU keeps up, or when the ground is not flat. With `parts` the view is
+   * at rest, and the image only stands for these ones until they have an image of their own.
+   */
+  getFrame(scene: MapScene, parts?: readonly MapPart[]): MapFrame | null {
     if (!this.isActive || !canMove(scene)) return null;
-    if (this.front === null) this.drawNow(scene);
+    if (this.front === null && parts === undefined) this.drawNow(scene);
     const { front } = this;
     if (front === null) return null;
     const { camera } = scene;
     const ground = getImageMatrix(front.frame.camera, camera);
     if (ground === null) return null;
-    if (this.work === null && !isSameView(front.camera, camera)) this.start(scene, true);
+    if (parts === undefined && this.work === null && !isSameView(front.camera, camera)) this.start(scene, true);
     const { heightPx, pixelRatio, sizeScale, widthPx } = scene.getSize();
-    const image = { ground, image: front.image, kept: this.work?.frame.parts ?? [], kind: 'image' as const, parts: front.frame.parts };
+    const image = { ground, image: front.image, kept: [...this.work?.frame.parts ?? [], ...parts ?? []], kind: 'image' as const, parts: front.frame.parts };
     return { camera, heightPx, parts: [image, ...scene.getHoverParts()], pixelRatio, sizeScale, widthPx };
   }
 
@@ -157,7 +160,7 @@ export class MovingImages {
     const sides = widthPx + heightPx;
     const maxRoom = (Math.sqrt(sides * sides + 4 * Math.max(0, MAX_ROOM_PIXELS - pixels)) - sides) / 4;
     const room = Math.floor(Math.min(maxRoom, Math.min(widthPx, heightPx) * ROOM));
-    const frame = scene.getFrame(isPreview, room / pixelRatio);
+    const frame = scene.getImageFrame(isPreview, room / pixelRatio);
     return { camera: scene.camera, frame, versions: getVersions(frame.parts) };
   }
 

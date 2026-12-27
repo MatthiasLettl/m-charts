@@ -1,4 +1,4 @@
-import { selectWebgpuFeatures } from './context.js';
+import { selectWebgpuFeatures, selectWebgpuLimits } from './context.js';
 export interface SharedGpuDiagnostics {
   /** Bytes of column data on the shared device. */
   readonly columnBytes: number;
@@ -98,11 +98,7 @@ class SharedGpuDevice implements SharedGpu {
       if (adapter === null) throw new Error('No GPU adapter was returned.');
       const device = await adapter.requestDevice({
         requiredFeatures: selectWebgpuFeatures(adapter, true),
-        // Later plots may hold more rows than the first one.
-        requiredLimits: {
-          maxBufferSize: adapter.limits.maxBufferSize,
-          maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
-        },
+        requiredLimits: selectWebgpuLimits(adapter),
       });
       void device.lost.then(forget);
       return { adapter, device };

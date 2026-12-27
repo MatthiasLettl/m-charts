@@ -3,6 +3,9 @@ import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js
 import { createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelBrushIntervals } from './buffers.js';
 
+/** Fewer marked rows are read one by one from a list. */
+export const LISTED_ROWS = 2 ** 17;
+
 /** Rows that a plot marks. They are only listed once something reads the list, which takes four bytes per row. */
 export class MarkedRows {
   private end: number | undefined;
@@ -60,15 +63,12 @@ export function hasSameBrushes(left: MarkedRows, right: MarkedRows): boolean {
   return left.activeMask === right.activeMask && JSON.stringify(left.brushes) === JSON.stringify(right.brushes);
 }
 
-/** Whether the picture stays the same. Masks are only the same if they are one object. */
+/** Whether the picture stays the same without a look at all rows. An app can have filled its list again. */
 export function hasSameRows(left: MarkedRows | null | undefined, right: MarkedRows): boolean {
   if (left == null || left.count !== right.count) return false;
   if (left === right || left.count === 0) return true;
   if (left.brushes !== undefined || right.brushes !== undefined) return hasSameBrushes(left, right);
-  if (left.mask !== undefined || right.mask !== undefined) return left.mask === right.mask;
-  const [rows, others] = [left.rows, right.rows];
-  for (let index = 0; index < rows.length; index++) if (rows[index] !== others[index]) return false;
-  return true;
+  return left.mask !== undefined && left.mask === right.mask;
 }
 
 /** Rows of both masks. Without the second one, the first one stays as it is. */

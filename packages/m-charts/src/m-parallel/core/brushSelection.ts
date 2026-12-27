@@ -1,5 +1,7 @@
 import { createAllTest, createAnyTest, createBlockReader, createRangeTest, createRowReader, runBlocks, type BlockTest } from '../../client-data-view/core/columnScan.js';
-import { createRowMask, getRowMaskIndices, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { countRowMask, createRowMask, getRowMaskIndices, rowMaskLength, rowMaskToIndices, setRowMaskCount, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import {
   normalizeParallelBrushIntervals,
   type ParallelActiveBrushInterval,
@@ -10,7 +12,7 @@ import {
   type ParallelRawValuesByAxis,
 } from './buffers.js';
 import { boundParallelBuffers } from './keptLineCounts.js';
-import { intersectRows, MarkedRows } from './markedRows.js';
+import { intersectRows, LISTED_ROWS, MarkedRows } from './markedRows.js';
 
 /** Rows checked between two looks at the clock, about a millisecond for each brush. */
 const STEP_ROWS = 2 ** 22;
@@ -45,10 +47,9 @@ function createBrushTest({ rawValuesByAxis }: ParallelBuffers, brushes: readonly
 
 /** The rows inside of the brushes from `first` on, a multiple of 32, also hidden ones. */
 export function findNewBrushedRows(buffers: ParallelBuffers, brushes: readonly ParallelActiveBrushInterval[], first: number): RowMask {
-  const { recordCount } = buffers;
-  const mask = new Uint32Array(rowMaskLength(recordCount));
-  runBlocks(createBrushTest(buffers, brushes), first, recordCount, mask);
-  return mask.subarray(first / 32);
+  const mask = new Uint32Array(rowMaskLength(buffers.recordCount - first));
+  runBlocks(createBrushTest(buffers, brushes), first, buffers.recordCount, mask, undefined, 0);
+  return mask;
 }
 
 /** Finds the rows inside of the brushes on every brushed axis, in steps that keep the page responsive. */
@@ -56,24 +57,17 @@ export class BrushSelection {
   private readonly activeBrushes: ParallelActiveBrushInterval[];
   private readonly key: string;
   private readonly mask: RowMask;
-  /** Whether the mask also has hidden rows. */
-  private readonly hasHidden: boolean;
-  private nextRow: number;
+  private nextRow = 0;
   private spent = 0;
   private readonly test: BlockTest | null;
 
-  /** With `earlier` rows, a stream has only added rows since. */
-  constructor(private readonly buffers: ParallelBuffers, intervals: ParallelBrushIntervals, earlier?: { rowCount: number; rows: MarkedRows }) {
+  constructor(private readonly buffers: ParallelBuffers, intervals: ParallelBrushIntervals) {
     this.activeBrushes = normalizeParallelBrushIntervals(intervals, buffers.axisOrder);
-    // The order of the axes changes no rows.
-    this.key = this.activeBrushes.map((brush) => JSON.stringify(brush)).sort().join();
+    this.key = createKey(this.activeBrushes);
     const known = boundParallelBuffers.has(buffers) ? brushRows.get(buffers.rawValuesByAxis) : undefined;
     const isKnown = known?.key === this.key;
     this.mask = isKnown ? known.mask : new Uint32Array(rowMaskLength(buffers.recordCount));
     this.test = isKnown ? null : createBrushTest(buffers, this.activeBrushes);
-    this.nextRow = earlier === undefined ? 0 : Math.floor(earlier.rowCount / 32) * 32;
-    this.hasHidden = earlier === undefined || buffers.activeMask === undefined;
-    if (earlier !== undefined && !isKnown) this.mask.set(earlier.rows.mask ?? createRowMask(earlier.rows.rows, buffers.recordCount));
   }
 
   /** Works until `deadline`, at least one step. Returns whether all rows are checked. */
@@ -92,10 +86,10 @@ export class BrushSelection {
     return test === null || this.nextRow >= recordCount;
   }
 
-  /** Rows inside of the brushes, also hidden ones unless there were earlier rows. */
+  /** Rows inside of the brushes, also hidden ones. */
   get rows(): RowMask {
-    const { buffers: { rawValuesByAxis }, buffers, hasHidden, key, mask } = this;
-    if (hasHidden && boundParallelBuffers.has(buffers) && brushRows.get(rawValuesByAxis)?.mask !== mask) brushRows.set(rawValuesByAxis, { key, mask });
+    const { buffers: { rawValuesByAxis }, buffers, key, mask } = this;
+    if (boundParallelBuffers.has(buffers) && brushRows.get(rawValuesByAxis)?.mask !== mask) brushRows.set(rawValuesByAxis, { key, mask });
     return mask;
   }
 
@@ -113,31 +107,69 @@ export class BrushSelection {
       marked = new MarkedRows(count, () => getRowMaskIndices(mask), mask, activeMask);
       if (kept?.mask === rows) kept.marked = marked;
     }
-    const { count } = marked;
-    const result: ParallelBrushSelectionResult = {
-      activeBrushes,
-      selectedCount: count,
-      sourceIndexCreationMs: this.spent + performance.now() - started,
-      get sourceIndices() { return marked.rows; },
-    };
-    markedRows.set(result, marked);
+    const result = createResult(activeBrushes, marked, this.spent + performance.now() - started);
     if (boundParallelBuffers.has(buffers)) results.set(buffers, { key, result });
     return result;
   }
 }
 
-/** The result for rows that a graphics card has found. They are only looked for here once something reads them. */
-export function createCountedResult(buffers: ParallelBuffers, intervals: ParallelBrushIntervals, selectedCount: number): ParallelBrushSelectionResult {
-  const find = () => getMarkedRows(selectParallelRecordIdsByBrushes(buffers, intervals));
-  const marked = new MarkedRows(selectedCount, () => find().rows, () => find().mask!, buffers.activeMask, intervals);
+/** The order of the axes changes no rows. */
+const createKey = (brushes: readonly ParallelActiveBrushInterval[]): string => brushes.map((brush) => JSON.stringify(brush)).sort().join();
+
+function createResult(activeBrushes: ParallelActiveBrushInterval[], marked: MarkedRows, sourceIndexCreationMs: number): ParallelBrushSelectionResult {
   const result: ParallelBrushSelectionResult = {
-    activeBrushes: normalizeParallelBrushIntervals(intervals, buffers.axisOrder),
-    selectedCount,
-    sourceIndexCreationMs: 0,
+    activeBrushes, selectedCount: marked.count, sourceIndexCreationMs,
     get sourceIndices() { return marked.rows; },
   };
   markedRows.set(result, marked);
   return result;
+}
+
+/**
+ * The rows of a selection from when there were `rowCount` rows, and those that a stream has added since. Only looks at the
+ * new ones. Null if none of them is inside of the brushes.
+ */
+export function addBrushedRows(
+  buffers: ParallelBuffers, intervals: ParallelBrushIntervals, { rowCount, rows }: { rowCount: number; rows: MarkedRows },
+): ParallelBrushSelectionResult | null {
+  const { activeMask, recordCount } = buffers;
+  if (rows.activeMask !== undefined && !continues(activeMask ?? null, rows.activeMask)) {
+    // Another filter also hides earlier rows.
+    const result = selectParallelRecordIdsByBrushes(buffers, intervals);
+    return result.selectedCount === rows.count ? null : result;
+  }
+  const started = performance.now();
+  const activeBrushes = normalizeParallelBrushIntervals(intervals, buffers.axisOrder);
+  const first = rowCount >>> 5;
+  const added = findNewBrushedRows(buffers, activeBrushes, first * 32);
+  added[0]! &= -1 << (rowCount & 31);
+  if (activeMask !== undefined) for (let word = 0; word < added.length; word++) added[word]! &= activeMask[first + word]!;
+  const newRows = countRowMask(added);
+  if (newRows === 0) return null;
+  const count = rows.count + newRows;
+  let list: Uint32Array | undefined;
+  if (count <= LISTED_ROWS) {
+    // Finding a few rows in the whole mask would take longer than adding them.
+    list = new Uint32Array(count);
+    list.set(rows.rows);
+    list.set(rowMaskToIndices(added, first), rows.count);
+  }
+  const known = rows.mask ?? createRowMask(rows.rows, rowCount);
+  added[0]! |= known[first] ?? 0;
+  const mask = extendColumn(known, rowMaskLength(recordCount), Math.min(known.length, first)).fill(0, known.length, first);
+  mask.set(added, first);
+  setRowMaskCount(mask, count);
+  // The next rows of the stream can share the last word.
+  const result = createResult(activeBrushes, new MarkedRows(count, () => list ?? getRowMaskIndices(mask).subarray(0, count), mask, activeMask), performance.now() - started);
+  if (boundParallelBuffers.has(buffers)) results.set(buffers, { key: createKey(activeBrushes), result });
+  return result;
+}
+
+/** The result for rows that a graphics card has found. They are only looked for here once something reads them. */
+export function createCountedResult(buffers: ParallelBuffers, intervals: ParallelBrushIntervals, selectedCount: number): ParallelBrushSelectionResult {
+  const find = () => getMarkedRows(selectParallelRecordIdsByBrushes(buffers, intervals));
+  return createResult(
+    normalizeParallelBrushIntervals(intervals, buffers.axisOrder), new MarkedRows(selectedCount, () => find().rows, () => find().mask!, buffers.activeMask, intervals), 0);
 }
 
 /** Lists the rows once something reads `sourceIndices`. */

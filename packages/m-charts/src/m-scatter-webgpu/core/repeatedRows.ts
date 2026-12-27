@@ -28,7 +28,6 @@ struct Params {
 @group(1) @binding(1) var<storage, read_write> marks: array<u32>;
 
 fn getBits(word: u32, row: u32, mode: u32) -> u32 {
-  if (mode == 3u) { return row; }
   if (mode == 1u) { return (word >> ((row & 3u) * 8u)) & 0xffu; }
   if (mode == 2u) { return (word >> ((row & 1u) * 16u)) & 0xffffu; }
   // -0 is the same place as 0.
@@ -41,8 +40,14 @@ struct Place {
   word: u32,
 };
 
+fn getX(row: u32) -> u32 {
+  // The buffer is the one of Y then, which can have fewer words.
+  if (params.xMode == 3u) { return row; }
+  return getBits(xValues[row >> select(0u, 3u - params.xMode, params.xMode > 0u)], row, params.xMode);
+}
+
 fn getPlace(row: u32) -> Place {
-  let x = getBits(xValues[row >> select(0u, 3u - params.xMode, params.xMode > 0u)], row, params.xMode);
+  let x = getX(row);
   let y = getBits(yValues[row >> select(0u, 3u - params.yMode, params.yMode > 0u)], row, params.yMode);
   var hash = x * 0x85ebca6bu;
   hash = (hash ^ (hash >> 15u) ^ y) * 0xc2b2ae35u;

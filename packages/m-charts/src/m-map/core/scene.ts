@@ -27,9 +27,12 @@ import { createStrokeEnds, getPieceUnits, StrokeTrace, type StrokeEnds } from '.
 import type { MapColumns, MapLooks, MapRayLayer, MapTheme } from './types.js';
 import { getVisibleUnits, type UnitArea } from './viewport.js';
 
-/** Rows of a point layer in one frame. More of them come from an image, see `PointImages`. */
+/** Rows of a point layer in one frame of a gesture. */
 const MAX_POINTS = 3_000_000;
+/** The same at rest. More of them come from an image, see `PointImages`. A slow GPU needs about 20 ms for so many. */
+const MAX_DIRECT_POINTS = 131_072;
 const MIN_PREVIEW_POINTS = 125_000;
+const START_PREVIEW_POINTS = 1_000_000;
 /** What is left of a preview that was too slow. */
 const REDUCED_SHARE = 0.7;
 /** Points of strokes that a frame takes from a list without a look at what they hide. */
@@ -287,7 +290,7 @@ export class MapScene {
   private pixelRatio = 1;
   /** Points that were too many for the GPU. */
   private previewLimit = Infinity;
-  private previewPoints = 1_000_000;
+  private previewPoints = START_PREVIEW_POINTS;
   /** Previews since the last one that was too slow. */
   private steadyFrames = 0;
   /** Of the strokes that fit into a frame. */
@@ -295,6 +298,7 @@ export class MapScene {
   /** What a point of them took lately. */
   private strokePointMs = STROKE_POINT_MS;
   private maxHighlights = MAX_HIGHLIGHTS;
+  private maxDirectPoints = MAX_DIRECT_POINTS;
   private maxPoints = MAX_POINTS;
   private minPreviewPoints = MIN_PREVIEW_POINTS;
   private selectedMask: RowMask | null = null;
@@ -392,18 +396,19 @@ export class MapScene {
     this.previewPoints = Math.max(this.minPreviewPoints, points);
   }
 
-  /** With `room` the view has more space on every side, in CSS pixels, and no hovered row. */
-  getFrame(isPreview: boolean, room = 0): MapFrame & { readonly parts: readonly MapPart[] } {
-    if (room > 0) {
-      const { camera } = this;
-      this.camera = camera.withRoom(room);
-      try {
-        return this.createFrame(isPreview, false);
-      } finally {
-        this.camera = camera;
-      }
-    }
+  getFrame(isPreview: boolean): MapFrame & { readonly parts: readonly MapPart[] } {
     return this.createFrame(isPreview, true);
+  }
+
+  /** The marks of an image that is drawn in steps, with more space on every side in CSS pixels, and without the hovered row. */
+  getImageFrame(isPreview: boolean, room: number): MapFrame & { readonly parts: readonly MapPart[] } {
+    const { camera } = this;
+    [this.camera, this.maxDirectPoints] = [camera.withRoom(room), this.maxPoints];
+    try {
+      return this.createFrame(isPreview, false);
+    } finally {
+      [this.camera, this.maxDirectPoints] = [camera, MAX_DIRECT_POINTS];
+    }
   }
 
   /** @internal In device pixels. */
@@ -649,7 +654,7 @@ export class MapScene {
   private createPointParts(state: LayerState, isPreview: boolean, mask?: RowMask): MapPointPart[] {
     const { layer, order } = state;
     const copies = this.getCopies();
-    const drawn = this.getDrawn(state, { ...this.getRoom(state), isAtRest: !isPreview, limit: mask === undefined ? this.maxPoints : this.maxPoints / 2, mask });
+    const drawn = this.getDrawn(state, { ...this.getRoom(state), isAtRest: !isPreview, limit: Math.min(this.maxDirectPoints, this.maxPoints), mask });
     const { flags, isDraft, kept, rows, runs, values, weight } = drawn;
     if (values.length === 0) return [];
     const [altitudes, looks] = [this.getAltitudes(state, drawn), this.getLooks(state, drawn)];
@@ -830,7 +835,8 @@ export class MapScene {
   }
 
   private getStrokeRoom({ looks: { pointMs } }: LayerState, visible: UnitArea | null): StrokeRoom {
-    const share = this.strokeShare * this.getCopyShare(visible);
+    // A GPU that is too slow for the points of a preview is so for strokes as well.
+    const share = Math.min(this.strokeShare, this.previewPoints / START_PREVIEW_POINTS) * this.getCopyShare(visible);
     const getMost = (budgetMs: number) => Math.max(MIN_STROKE_POINTS, budgetMs / (this.strokePointMs + pointMs));
     return { front: Math.min(MAX_FRONT_POINTS * share, getMost(FRONT_MS)), most: Math.min(MAX_STROKE_POINTS * share, getMost(STROKE_MS)) };
   }

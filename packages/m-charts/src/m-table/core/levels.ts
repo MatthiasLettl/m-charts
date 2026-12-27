@@ -248,9 +248,9 @@ export function createSelectionMarks(order: TableRowOrder, mask: RowMask, counts
   return shares.map((share) => Math.min(1, share));
 }
 
-/** The same without a list of the rows, and how many of them are selected. Null when only the list can tell. */
+/** The same without a list of the rows, and how many of them are selected. Null when only the list can tell, unless there can be none. */
 export function* searchSelectionMarks(
-  order: SearchedOrder, mask: RowMask, length: number,
+  order: SearchedOrder, mask: RowMask, length: number, canList = true,
 ): RowWork<{ readonly shares: Float32Array; readonly total: number } | null> {
   const { count: rowCount } = order;
   const rowsPerMark = rowCount / length;
@@ -261,7 +261,7 @@ export function* searchSelectionMarks(
   const blockCount = Math.ceil(rowCount / BLOCK_ROWS);
   const starts = Array.from({ length: length + 1 }, (_, mark) =>
     Math.min(rowCount, BLOCK_ROWS * findFirst(0, blockCount, (block) => mark < length && toMark(block * BLOCK_ROWS, rowsPerMark, length) >= mark)));
-  const counts = yield* order.countMarked(starts, mask);
+  const counts = yield* order.countMarked(starts, mask, canList);
   return counts && { shares: Float32Array.from({ length }, (_, mark) => Math.min(1, (counts[mark + 1]! - counts[mark]!) / rowsPerMark)), total: counts[length]! };
 }
 

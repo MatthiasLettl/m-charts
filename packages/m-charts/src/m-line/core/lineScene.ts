@@ -738,12 +738,21 @@ export class LineScene {
           if (right < to) rest.push([right, to]);
           const scissor = { height: area.bottom - area.top, width: right - left, x: left, y: area.top };
           const transform = strip.getTransform(area);
-          for (const [kind, points] of [['area', strip.areas], ['line', strip.lines], ['mark', strip.marks]] as const) {
-            if (points.count < 2) continue;
-            const count = Math.max(2, Math.ceil(points.count * this.drawShare));
-            draws.push({
-              baselinePx, count, first: points.isReversed ? points.count - count : 0, kind, opacity: kind === 'area' ? picture.content.areaOpacity : 1, points, scissor, transform,
-            });
+          for (const [kind, list] of [['area', 'areas'], ['line', 'lines'], ['mark', 'marks']] as const) {
+            const chunks = strip.chunks.map((chunk) => chunk[list]);
+            const own: LineDraw[] = [];
+            let wanted = Math.max(2, Math.ceil(chunks.reduce((sum, { count }) => sum + count, 0) * this.drawShare));
+            for (const points of chunks) {
+              const count = Math.min(wanted, points.count);
+              if (count < 2) continue;
+              wanted -= count;
+              own.push({
+                baselinePx, count, first: points.isReversed ? points.count - count : 0, kind, opacity: kind === 'area' ? picture.content.areaOpacity : 1, points, scissor, transform,
+              });
+            }
+            // Blending needs the lines behind first.
+            if (chunks.some(({ isReversed }) => isReversed)) own.reverse();
+            draws.push(...own);
           }
         }
         missing = rest;

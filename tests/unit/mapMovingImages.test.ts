@@ -166,9 +166,10 @@ try {
   images.measure(high, true);
   await pause(120);
   assert.ok(shares.length === 1 && shares[0]! > 0.1 && shares[0]! <= 0.25, String(shares));
+  // The first frame of a view at rest is a sample as well.
   images.measure(high, false);
   await pause(120);
-  assert.equal(shares.length, 1, 'a view at rest shows all of them');
+  assert.equal(shares.length, 2);
 
   // A fast image ends it, such as after zooming in.
   backend.delayMs = 0;

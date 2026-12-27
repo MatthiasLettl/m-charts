@@ -395,8 +395,8 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
       ? 'The WebGL2 extension EXT_color_buffer_float is unavailable.' : null;
   }
 
-  maxSteps(): number {
-    return this.maxTextureSize - LINE_TABLE_EXTRA;
+  tableLimits(): { cells: number; side: number } {
+    return { cells: Infinity, side: this.maxTextureSize };
   }
 
   countMs(layer: LineRows): number {
