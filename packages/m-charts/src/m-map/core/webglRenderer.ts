@@ -457,15 +457,10 @@ export class MapWebglRenderer extends MapRenderer {
 
   private writeRecords(target: StrokeRecords, source: MapBuffer): void {
     if (target.source.version === source.version && target.source.length === source.length) return;
-    const { gl } = this;
-    // Four values are one record.
-    const end = Math.ceil(source.length / 4) * 4;
-    let words = source.data.subarray(0, end) as Uint32Array;
-    if (words.length < end) (words = new Uint32Array(end)).set(source.data);
-    gl.activeTexture(gl.TEXTURE0 + RECORDS_UNIT);
-    target.records.write(words);
+    this.gl.activeTexture(this.gl.TEXTURE0 + RECORDS_UNIT);
+    target.records.write(source.data.subarray(0, source.length) as Uint32Array);
     target.source = { length: source.length, version: source.version };
-    this.uploadBytes += words.byteLength;
+    this.uploadBytes += source.length * 4;
   }
 
   private upload(source: MapBuffer): WebGLBuffer {

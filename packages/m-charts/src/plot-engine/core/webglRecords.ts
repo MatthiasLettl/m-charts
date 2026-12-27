@@ -37,18 +37,21 @@ export class WebglRecords {
   /** `isWhole` keeps every bit of whole numbers, see `READ_WORDS_GLSL`. */
   constructor(private readonly gl: WebGL2RenderingContext, private readonly label: string, private readonly isWhole = false) {}
 
-  /** The length has to be a multiple of 4. */
   write(values: Float32Array | Uint32Array): void {
     const { gl } = this;
     const [format, type] = this.isWhole ? [gl.RGBA_INTEGER, gl.UNSIGNED_INT] : [gl.RGBA, gl.FLOAT];
-    const count = values.length / 4;
+    const count = Math.ceil(values.length / 4);
     const rowCount = Math.ceil(count / COLUMNS);
     if (this.texture === null || rowCount > this.rowCount) this.resize(Math.max(rowCount, this.rowCount * 2, 1));
     else gl.bindTexture(gl.TEXTURE_2D, this.texture);
     const fullRows = Math.floor(count / COLUMNS);
     if (fullRows > 0) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, COLUMNS, fullRows, format, type, values, 0);
     const rest = count - fullRows * COLUMNS;
-    if (rest > 0) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, fullRows, rest, 1, format, type, values, fullRows * COLUMNS * 4);
+    if (rest > 0) {
+      let last = values.subarray(fullRows * COLUMNS * 4);
+      if (last.length < rest * 4) (last = this.isWhole ? new Uint32Array(rest * 4) : new Float32Array(rest * 4)).set(values.subarray(fullRows * COLUMNS * 4));
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, fullRows, rest, 1, format, type, last);
+    }
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 

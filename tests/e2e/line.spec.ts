@@ -114,6 +114,29 @@ test('another renderer keeps the rows, the zoom, the filter and the selection', 
   }
 });
 
+test('lines without instances, as for a computer without a GPU, look the same', async ({ page }) => {
+  test.skip(!hardware, 'Has no instances to compare with.');
+  await page.setViewportSize({ height: 900, width: 1440 });
+  const looks: [query: string, look: string][] = [];
+  for (const query of ['renderer=webgl2', 'renderer=webgl2&turbines=50']) {
+    await open(page, query);
+    // The image of many lines follows.
+    await page.waitForTimeout(1500);
+    looks.push([query, await look(page)]);
+  }
+  await page.addInitScript(() => {
+    const { getParameter } = WebGL2RenderingContext.prototype;
+    WebGL2RenderingContext.prototype.getParameter = function (name: number): unknown {
+      return name === this.RENDERER ? 'SwiftShader' : getParameter.call(this, name);
+    };
+    WebGL2RenderingContext.prototype.drawArraysInstanced = () => { throw new Error('There are instances.'); };
+  });
+  for (const [query, expected] of looks) {
+    await open(page, query);
+    await expect.poll(async () => await look(page) === expected, query).toBe(true);
+  }
+});
+
 for (const renderer of RENDERERS) {
   test(`${renderer} draws 50 turbines and names their lines`, async ({ page }) => {
     // A browser without a GPU needs seconds for each image.
