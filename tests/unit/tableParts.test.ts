@@ -254,8 +254,12 @@ await assert.rejects(readTableFile(new ReadableStream({
   assert.deepEqual(await read(cut(bytes, random, 9000), LIMITS, options()), whole);
 
   const requests: string[] = [];
-  const server = createServer(({ headers: { range }, url }, response) => {
+  const server = createServer(({ headers: { range }, socket, url }, response) => {
     requests.push(range ?? 'all');
+    if (url === '/refused' && range !== undefined) {
+      socket.destroy();
+      return;
+    }
     const parts = /^bytes=(\d+)-(\d*)$/u.exec(range ?? '');
     if (url === '/missing') response.writeHead(404).end();
     else if (url === '/page') response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html>');
@@ -270,7 +274,7 @@ await assert.rejects(readTableFile(new ReadableStream({
   try {
     assert.deepEqual(await read(new URL(`http://127.0.0.1:${port}/parts`), LIMITS, options()), whole);
     assert.ok(requests.length > 10);
-    assert.deepEqual(await read(new URL(`http://127.0.0.1:${port}/whole`), LIMITS, options()), whole);
+    for (const path of ['whole', 'refused']) assert.deepEqual(await read(new URL(`http://127.0.0.1:${port}/${path}`), LIMITS, options()), whole);
     await assert.rejects(readTableFile(new URL(`http://127.0.0.1:${port}/missing`), LIMITS), /no file at this address/u);
     await assert.rejects(readTableFile(new URL(`http://127.0.0.1:${port}/page`), LIMITS), /not a CSV or Parquet file/u);
     await assert.rejects(readTableFile(new URL('http://127.0.0.1:1/'), LIMITS), /does not answer/u);
@@ -278,6 +282,16 @@ await assert.rejects(readTableFile(new ReadableStream({
     server.closeAllConnections();
     server.close();
   }
+}
+
+// All rows come once, with the result.
+{
+  const previews: number[] = [];
+  const options = { onRows: ({ rowCount }: TableFileData) => previews.push(rowCount) };
+  const rows = Array.from({ length: 5000 }, (_, row) => row);
+  await read(new Blob([writeParquet([{ name: 'id', type: 'int32', values: rows }], { groupRows: 5000 })]), LIMITS, options);
+  await read(new Blob([`id,b\n${rows.map((row) => `${row},1\n`).join('')}`]), LIMITS, options);
+  assert.deepEqual(previews, []);
 }
 
 // A damaged Parquet file with fewer values than rows must not show others in their place.

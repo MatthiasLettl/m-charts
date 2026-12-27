@@ -288,8 +288,10 @@ export function findPlaces(columns: readonly TableColumn[]): PlaceColumns | null
 /** Enough for the look of a chart with many more, and drawn in a moment. */
 const SAMPLE_ROWS = 2_000_000;
 
+export type TableSample = Pick<ExplorerTable, 'columns' | 'rowCount' | 'step'>;
+
 /** Every so many rows of a large table, with the axes of all of them, or null when drawing all of them is quick, too. */
-export function sampleRows<Table extends ExplorerTable>(table: Table): Table | null {
+export function sampleRows(table: TableSample): TableSample | null {
   const step = Math.floor(table.rowCount / SAMPLE_ROWS);
   if (step < 3) return null;
   const rowCount = Math.ceil(table.rowCount / step);
@@ -303,7 +305,7 @@ export function sampleRows<Table extends ExplorerTable>(table: Table): Table | n
     }
     return { ...column, missing, values };
   });
-  return { ...table, columns, rowCount, step };
+  return { columns, rowCount, step };
 }
 
 export function suggestCharts({ columns }: ExplorerTable): ChartColumns {

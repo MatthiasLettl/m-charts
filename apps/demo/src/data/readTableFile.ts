@@ -383,7 +383,8 @@ async function readRows(
       checked += 1;
       source.release(Math.min(start, part.to - 1));
       if (source.expectedSize !== null) onProgress(Math.min(1, start / source.expectedSize));
-      table.showRows(getNotes);
+      // The last rows show with the result.
+      if (!isFull && (source.size === null || start < source.size)) table.showRows(getNotes);
     }
     if (isFull) break;
     const isDone = source.size !== null && next >= source.size;
@@ -500,7 +501,8 @@ async function readParquet(
         column.add({ column: 0, id: doneGroups * names.length + index, reader, rowCount: end - start }, report);
       });
       table.rowCount = end;
-      table.showRows(() => NO_NOTES);
+      // The last rows show with the result.
+      if (doneGroups + 1 < groups.length) table.showRows(() => NO_NOTES);
     }
   };
   await runJobs(readers, [...names.keys()], (column, reader) => read(column, 0, groups.length, reader));
@@ -535,7 +537,9 @@ async function openUrl(url: URL): Promise<{ readonly size: number | null; readon
 
 /** The size of a file whose parts the server sends one by one, or null if it does not. */
 async function findRanges(url: URL, size: number | null): Promise<number | null> {
-  const response = await fetch(url, { headers: { range: 'bytes=0-3' } });
+  // Some servers refuse this question to other websites. The answer with the whole file is already on its way.
+  const response = await fetch(url, { headers: { range: 'bytes=0-3' } }).catch(() => null);
+  if (response === null) return null;
   await response.body?.cancel();
   return response.status !== 206 ? null : Number(/\/(\d+)$/u.exec(response.headers.get('content-range') ?? '')?.[1] ?? size ?? 0) || null;
 }

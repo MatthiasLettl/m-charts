@@ -3,9 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps,
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 
 import { Button } from '../components/ui/button.tsx';
-import { findPlaces, sampleRows, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
+import { findPlaces, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
 import {
-  isSmallDevice, loadSampleTable, loadTableAddress, loadTableFile, nameAddress, parseAddress, TableReadError, type FileTable,
+  isSmallDevice, loadSampleTable, loadTableAddress, loadTableFile, nameAddress, parseAddress, TableReadError,
+  type FileRows, type FileTable,
 } from '../data/loadTable.ts';
 import { createSampleTable, SAMPLE_CHARTS, type SampleId } from '../data/sampleTables.ts';
 import { useDemoRenderer } from '../state/demoRenderer.ts';
@@ -151,7 +152,7 @@ export function ExplorerPage() {
   useEffect(() => () => readerRef.current?.abort(), []);
 
   /** Shows the rows of a file, or more of them. */
-  const show = useCallback((table: FileTable, address: string | null, isFirst: boolean) => {
+  const show = useCallback(({ sample, table }: FileRows, address: string | null, isFirst: boolean) => {
     setOpened((before) => {
       const id = (before?.layers.at(-1)!.id ?? 0) + 1;
       if (!isFirst && before !== null) {
@@ -161,7 +162,6 @@ export function ExplorerPage() {
         const keeper = hasSameUnits(top.table, table) ? top.keeper : new Map();
         return { ...before, layers: [top, { charts, id, isSample: false, keeper, mode, table }], table };
       }
-      const sample = sampleRows(table);
       return { address, layers: [{ ...suggestLook(table), id, isSample: sample !== null, keeper: new Map(), table: sample ?? table }], table };
     });
     if (!isFirst) return;
@@ -201,8 +201,7 @@ export function ExplorerPage() {
   });
   const openFile = (file: File) => {
     read(file.name, async (signal, onProgress) => {
-      const table = await loadTableFile(file, signal, onProgress);
-      show(table, null, true);
+      show(await loadTableFile(file, signal, onProgress), null, true);
       if (address !== null) setAddress(null);
     });
   };
@@ -216,8 +215,8 @@ export function ExplorerPage() {
     if (url === null) return;
     const reader = read(nameAddress(url), async (signal, onProgress) => {
       let isFirst = true;
-      const add = (table: FileTable) => {
-        show(table, address, isFirst);
+      const add = (rows: FileRows) => {
+        show(rows, address, isFirst);
         isFirst = false;
       };
       add(await loadTableAddress(url, signal, onProgress, add));
