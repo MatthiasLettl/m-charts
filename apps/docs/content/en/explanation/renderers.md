@@ -53,11 +53,12 @@ All charts look the same with both. Smoothed edges can differ slightly.
 Independent of the renderer, `aggregationBackend` decides who counts the bars of a histogram:
 
 - `'auto'`, the default, takes [WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly)
-  and otherwise JavaScript.
+  and otherwise JavaScript. With WebGPU, the graphics card counts from about 4 million rows on.
+- `'rust-wasm'` always stays on the processor, with WebAssembly.
 - `'typescript'` always takes JavaScript, for example if your security rules forbid WebAssembly.
 
-Both give the same numbers. `plot.getDiagnostics().aggregationBackend` tells which one worked.
-Bubbles and heatmaps count in JavaScript, which is as fast for them.
+All give the same numbers. `plot.getDiagnostics().aggregationBackend` tells whether WebAssembly works
+in this browser.
 
 ## Lost graphics card
 
