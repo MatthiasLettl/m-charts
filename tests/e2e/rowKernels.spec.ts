@@ -44,6 +44,17 @@ test('texts sort on all cores like the language of the table wants', async ({ pa
   expect(Object.entries(result).filter(([, { hasRanks }]) => hasRanks).map(([name]) => name)).toEqual(['different', 'different descending', 'repeated', 'repeated descending']);
 });
 
+test('texts are found on all cores like row by row', async ({ page }) => {
+  const result: Record<string, { count: number; hasTexts: boolean; isSame: boolean }> = await page.evaluate(
+    async (fixture) => (await import(fixture)).compareTextFilters(1_050_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  const entries = Object.entries(result);
+  expect(entries.filter(([, { isSame }]) => !isSame)).toEqual([]);
+  // Only the page knows the codes of broken characters.
+  expect(entries.filter(([name, { hasTexts }]) => hasTexts === /ud83d|\ufffd/u.test(name))).toEqual([]);
+  expect(entries.filter(([, { count }]) => count > 0).length).toBeGreaterThan(80);
+});
+
 test('differences are the same on all cores as on one', async ({ page }) => {
   const result = await page.evaluate(
     async (fixture) => (await import(fixture)).compareDifferences(1_300_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,

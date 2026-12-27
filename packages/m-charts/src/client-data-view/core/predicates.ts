@@ -8,10 +8,11 @@ import {
   createEpochRangeTest, createNumberReader, createRangeColumn, getColumnCodes, getColumnKey, getTimeNumbers, nextNumber,
   type ColumnCache, type RangeColumn,
 } from './fieldAccess.js';
-import { createFieldReader, getFieldDecoding, getFieldLength } from './fieldDecoding.js';
+import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
 import { compileNumberBlocks, getElapsed, markMissing } from './numberBlocks.js';
 import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH, resolvePolygonGridSize } from './polygonGrid.js';
 import { createSourceSelection } from './sourceSelection.js';
+import { findTexts, type TextPredicate } from './textColumn.js';
 import type { ClientDataField, ClientDataPredicate, ClientDataValue } from './types.js';
 
 type Fields = Readonly<Record<string, ClientDataField>>;
@@ -129,7 +130,15 @@ export function compileBlockTest(
 function compileFieldTest(predicate: ValuePredicate, field: ClientDataField, cache: ColumnCache): BlockTest | null {
   if (field.kind === 'numeric') return compileNumberTest(predicate, field, cache);
   if (field.kind === 'datetime-ns') return compileTimeTest(predicate, field, cache);
-  return createCodeTest(field, compileValueTest(predicate, field), cache);
+  return createCodeTest(field, compileValueTest(predicate, field), cache) ?? createTextTest(predicate, field, cache);
+}
+
+/** For a column with many different texts. */
+function createTextTest(predicate: ValuePredicate, field: ClientDataField, { texts }: ColumnCache): BlockTest | null {
+  const isText = predicate.op === 'contains' || predicate.op === 'startsWith' || predicate.op === 'endsWith' ||
+    ((predicate.op === 'eq' || predicate.op === 'ne') && typeof predicate.value === 'string');
+  const mask = isText && field.kind === 'categorical' && !isFieldDecoded(field) ? findTexts(texts, field.values, predicate as TextPredicate) : null;
+  return mask && withKernel((start, count, out, at) => { out.set(mask.subarray(start >>> 5, (start >>> 5) + Math.ceil(count / 32)), at); }, { mask, op: 'mask' });
 }
 
 const MAX = Number.MAX_VALUE;

@@ -21,6 +21,7 @@ mod peaks;
 mod polygon;
 mod scan;
 mod summary;
+mod texts;
 mod values;
 
 use core::arch::wasm32::*;
@@ -705,4 +706,36 @@ pub unsafe extern "C" fn merge_groups(
     bits: u32,
 ) -> usize {
     unsafe { groups::merge(groups, count, spare, slots, bits) }
+}
+
+/// Marks rows from `first` on, see `texts::find`.
+///
+/// # Safety
+/// The caller gives the texts the room that `texts::find` and `texts::lower` need, and `out` a bit for each row.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn find_texts(
+    bytes: *mut u8,
+    starts: *const u32,
+    first: usize,
+    rows: usize,
+    needle: *const u8,
+    needle_length: usize,
+    ignores_case: u32,
+    out: *mut u32,
+) {
+    unsafe {
+        let texts = texts::Texts {
+            bytes,
+            starts: starts.add(first),
+            rows,
+        };
+        if ignores_case != 0 {
+            texts::lower(bytes, (*texts.starts.add(rows) - *texts.starts) as usize);
+        }
+        let needle = core::slice::from_raw_parts(needle, needle_length);
+        texts::find(&texts, needle, |row| {
+            *out.add((first + row) / 32) |= 1 << ((first + row) % 32);
+        });
+    }
 }

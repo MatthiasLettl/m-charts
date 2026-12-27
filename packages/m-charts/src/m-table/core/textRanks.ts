@@ -1,4 +1,5 @@
-import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
+import { prepareRowKernels } from '../../plot-engine/core/rowKernels.js';
+import { createSharedArray, MIN_THREAD_ROWS } from '../../plot-engine/core/rowKernelThreads.js';
 import { rankKeys, rankTies, type RowRanks } from '../../plot-engine/core/sortTexts.js';
 import { getCollation, MAX_DETAILS, writeDetails, writeLetters, type Collation } from './collation.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
@@ -52,6 +53,8 @@ class KeyWriter {
 
 function* rankWeighted(read: (row: number) => string | null, rowCount: number, collation: Collation, others: number[]): RowWork<RowRanks> {
   const writer = new KeyWriter(rowCount, rowCount * 16);
+  // Texts are often the only long column. Then nobody has started the workers yet.
+  const threads = rowCount >= MIN_THREAD_ROWS ? prepareRowKernels([writer.starts]) : undefined;
   const rows = createSharedArray(Uint32Array, rowCount);
   const cases = createSharedArray(Float64Array, rowCount);
   /** Rows whose accents and cases need more than a number. */
@@ -61,6 +64,7 @@ function* rankWeighted(read: (row: number) => string | null, rowCount: number, c
     writeRows(read, collation, writer, rows, cases, state, start, Math.min(rowCount, start + (ROWS_PER_STEP >> 2)));
     yield;
   }
+  yield threads;
   let ranked = yield* rankKeys(writer, rows.subarray(0, state.count));
   if (detailed.length > 0 && (yield* writeRanks(read, collation, ranked, detailed, cases))) state.hasCases = true;
   if (state.hasCases) ranked = yield* rankTies(ranked, cases);

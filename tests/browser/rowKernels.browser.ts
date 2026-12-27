@@ -1,4 +1,5 @@
 import { decodeClientField } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
+import { createTextColumns, findTexts, type TextPredicate } from '../../packages/m-charts/src/client-data-view/core/textColumn.ts';
 import { createClientDataView, type ClientDataField, type ClientDataTransformation } from '../../packages/m-charts/src/client-data-view/index.ts';
 import { createColumnSource } from '../../packages/m-charts/src/m-table/core/columns.ts';
 import { filterOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
@@ -395,6 +396,52 @@ export async function checkTextSorts(rowCount: number) {
         if (order > 0 || (order === 0 && rows[index - 1]! > row)) isSorted = false;
       }
       result[`${name}${isDescending ? ' descending' : ''}`] = { hasRanks: getOrderedNumbers(source, 'de') !== null, isSorted: isSorted && !seen.includes(0), ms };
+    }
+  }
+  return result;
+}
+
+/** Searches a column with many different texts on all cores, and row by row. */
+export async function compareTextFilters(rowCount: number) {
+  const random = (row: number, seed: number) => Math.imul(row + 1, seed) >>> 0;
+  const words = ['north', 'South', 'river', 'Straße', 'öl', 'ZÜRICH', '😀', 'İ', '', 'a\0b'];
+  const create = (count: number) => Array.from({ length: rowCount }, (_, row) => {
+    const word = (shift: number) => words[(random(row, 0x85ebca6b) >>> shift) % count]!;
+    return row % 97 === 0 ? null : `${word(0)} ${word(8)} ${random(row, 0x9e3779b1).toString(36)}${word(16)}`;
+  });
+  const result: Record<string, { count: number; fastMs: number; hasTexts: boolean; isSame: boolean; slowMs: number }> = {};
+  for (const [name, texts] of Object.entries({ ascii: create(3), mixed: create(words.length) })) {
+    const columns = createTextColumns();
+    findTexts(columns, texts, { op: 'eq', value: '' });
+    findTexts(columns, texts, { caseSensitive: false, op: 'contains', value: '' });
+    for (let round = 0; round < 200 && [columns.own, columns.lowered].some((known) => known.get(texts) === 'pending'); round += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    // The second look asks for texts in lower case.
+    findTexts(columns, texts, { caseSensitive: false, op: 'contains', value: '' });
+    for (let round = 0; round < 200 && columns.lowered.get(texts) === 'pending'; round += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    const lowered = texts.map((text) => text?.toLowerCase());
+    const needles = ['', 'r', 'river', 'North', 'north riv', 'öl', 'zürich', 'ß', '😀', '\ud83d', '\ufffd', 'i̇', 'a\0b', texts[1]!, texts[5]!.slice(-4), texts[7]!.slice(0, 9), 'h s', 'zz9'];
+    const predicates: TextPredicate[] = needles.flatMap((value) => [
+      ...(['contains', 'startsWith', 'endsWith'] as const).flatMap((op) => [{ op, value }, { caseSensitive: false, op, value }] as const), { op: 'eq', value } as const, { op: 'ne', value } as const,
+    ]);
+    for (const predicate of predicates) {
+      const { caseSensitive, op, value } = predicate;
+      const startedAt = performance.now();
+      const mask = findTexts(columns, texts, predicate);
+      const fastMs = performance.now() - startedAt;
+      const needle = caseSensitive === false ? value.toLowerCase() : value;
+      const expected = new Uint32Array(Math.ceil(rowCount / 32));
+      let count = 0;
+      for (let row = 0; row < rowCount; row += 1) {
+        const text = caseSensitive === false ? lowered[row] : texts[row];
+        if (text == null) continue;
+        const passes = op === 'eq' ? text === needle : op === 'ne' ? text !== needle : op === 'contains' ? text.includes(needle) : op === 'startsWith' ? text.startsWith(needle) : text.endsWith(needle);
+        if (!passes) continue;
+        count += 1;
+        expected[row >>> 5]! |= 1 << (row & 31);
+      }
+      result[`${name} ${op} ${JSON.stringify(value)}${caseSensitive === false ? ' any case' : ''}`] = {
+        count, fastMs, hasTexts: mask !== null, isSame: mask === null || mask.every((word, index) => word === expected[index]), slowMs: performance.now() - startedAt - fastMs,
+      };
     }
   }
   return result;

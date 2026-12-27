@@ -2,6 +2,7 @@ import { checkZones, getOutputLength, GROUP_BYTES, KERNEL_ROWS, TABLE_AT, TYPES,
 import type { BlockJob, KernelModule, RowGroups } from './rowKernels.js';
 import type { RowWork } from './rowWork.js';
 import { SORT_SOURCE } from './sortSource.js';
+import { TEXT_SOURCE } from './textSource.js';
 
 /**
  * Runs kernels on all processor cores while the page waits. That needs columns
@@ -196,7 +197,8 @@ function gatherRows(values, shift, start, end, rows, out) {
 function addCounts(table, counts, from, to) {
   for (let cell = from; cell < to; cell += 1) table[cell] = table[cell] + counts[cell] | 0;
 }
-${SORT_SOURCE}`;
+${SORT_SOURCE}
+${TEXT_SOURCE}`;
 
 /** What a worker says when nothing is left of a job. */
 interface Answer {
