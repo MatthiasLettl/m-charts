@@ -108,7 +108,7 @@ const MAX_LARGE_ROWS = 250_000_000;
 const isStreamed = (params: URLSearchParams) => params.get('webgpuData') === 'stream-local';
 
 function readRequest(params: URLSearchParams, largeSizes: readonly number[]): Request {
-  const rows = parseDemoRows(params, undefined, largeSizes);
+  const rows = parseDemoRows(params, largeSizes);
   return { isLarge: isLargeSize(rows), isStream: isStreamed(params), rows };
 }
 

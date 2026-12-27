@@ -43,6 +43,14 @@ function createBrushTest({ rawValuesByAxis }: ParallelBuffers, brushes: readonly
   }));
 }
 
+/** The rows inside of the brushes from `first` on, a multiple of 32, also hidden ones. */
+export function findNewBrushedRows(buffers: ParallelBuffers, brushes: readonly ParallelActiveBrushInterval[], first: number): RowMask {
+  const { recordCount } = buffers;
+  const mask = new Uint32Array(rowMaskLength(recordCount));
+  runBlocks(createBrushTest(buffers, brushes), first, recordCount, mask);
+  return mask.subarray(first / 32);
+}
+
 /** Finds the rows inside of the brushes on every brushed axis, in steps that keep the page responsive. */
 export class BrushSelection {
   private readonly activeBrushes: ParallelActiveBrushInterval[];

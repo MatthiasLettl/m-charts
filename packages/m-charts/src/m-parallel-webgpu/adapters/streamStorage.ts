@@ -46,11 +46,12 @@ class AxisValues {
     }
   }
 
-  view(): Values {
+  /** The values of the first rows. */
+  view(rowCount: number): Values {
     const { parts } = this;
-    if (parts === null) return this.column!.view() as Values;
+    if (parts === null) return this.column!.view(0, rowCount) as Values;
     const getValue = (row: number) => parts.read(row, readValue) ?? Number.NaN;
-    return createCompactView({ __parallelCompactGetValue: getValue, __parallelCompactNumericView: true, length: parts.length }, getValue) as Values;
+    return createCompactView({ __parallelCompactGetValue: getValue, __parallelCompactNumericView: true, length: rowCount }, getValue) as Values;
   }
 }
 
@@ -68,9 +69,10 @@ class RowColors {
     else this.column.append(colors instanceof Uint8Array ? colors : Uint8Array.from(colors));
   }
 
-  view(): Colors {
+  /** The colors of the first rows. */
+  view(rowCount: number): Colors {
     const { column, parts } = this;
-    if (column !== null) return column.view();
+    if (column !== null) return column.view(0, rowCount);
     const readChannel = (channel: number) => (colors: Colors, row: number) => colors[row * 4 + channel] ?? 0;
     const channels = [0, 1, 2, 3].map(readChannel);
     const readColor = (colors: Colors, row: number) => {
@@ -78,7 +80,7 @@ class RowColors {
       return packed?.(row) ?? (channels[0]!(colors, row) | channels[1]!(colors, row) << 8 | channels[2]!(colors, row) << 16 | channels[3]!(colors, row) << 24) >>> 0;
     };
     return createCompactView({
-      __parallelCompactGetPackedRgba: (row: number) => parts.read(row, readColor) ?? 0, __parallelCompactRgbaView: true, length: parts.length * 4,
+      __parallelCompactGetPackedRgba: (row: number) => parts.read(row, readColor) ?? 0, __parallelCompactRgbaView: true, length: rowCount * 4,
     }, (index) => parts.read(index >>> 2, channels[index & 3]!) ?? 0) as Colors;
   }
 }
@@ -135,12 +137,13 @@ export class ParallelStreamStorage {
     return count;
   }
 
-  /** All rows so far, without a copy of their values. */
-  getBuffers(): ParallelBuffers {
-    const { colors, count, first, identities, packedPages, shown, source } = this;
+  /** The first rows, or all rows so far, without a copy of their values. */
+  getBuffers(count = this.count): ParallelBuffers {
+    const { colors, first, identities, packedPages, shown, source } = this;
     if (shown?.recordCount === count) return shown;
-    const preselected = this.preselected.view();
-    const ids = this.ids.view();
+    const all = this.preselected.view();
+    const preselected = count === this.count ? all : all.filter((row) => row < count);
+    const ids = source.idAt === undefined ? this.ids.view(0, count) : createReadonlyArrayView(count, source.idAt);
     const buffers: ParallelBuffers = {
       ...first,
       domainsByAxis: source.domainsByAxis,
@@ -148,7 +151,7 @@ export class ParallelStreamStorage {
       missingValueCountByAxis: source.missingValueCountByAxis ?? first.missingValueCountByAxis,
       preselectedCount: preselected.length,
       preselectedSourceIndices: preselected,
-      rawValuesByAxis: Object.fromEntries([...this.axes].map(([axis, values]) => [axis, values.view()])),
+      rawValuesByAxis: Object.fromEntries([...this.axes].map(([axis, values]) => [axis, values.view(count)])),
       recordCount: count,
       recordIdentityBySourceIndex: !this.hasIdentities ? undefined : createReadonlyArrayView(count, (sourceIndex) =>
         identities.read(sourceIndex, (part, row): ParallelSelectedRecord => ({
@@ -158,7 +161,7 @@ export class ParallelStreamStorage {
           sourceIndex,
         }))),
       styleBuffers: colors === null ? undefined : {
-        color: colors.view(), colorFormat: 'rgba8', opacity: new Float32Array(0), styledRecordCount: count,
+        color: colors.view(count), colorFormat: 'rgba8', opacity: new Float32Array(0), styledRecordCount: count,
       },
       ...(packedPages.length > 0 && {
         webgpuPackedData: {
@@ -170,7 +173,7 @@ export class ParallelStreamStorage {
       }),
     };
     boundParallelBuffers.add(buffers);
-    if (shown !== null) {
+    if (shown !== null && shown.recordCount < count) {
       markAppended(buffers, shown);
       for (const axis of this.axes.keys()) markAppended(buffers.rawValuesByAxis[axis]!, shown.rawValuesByAxis[axis]!);
       if (buffers.styleBuffers && shown.styleBuffers) markAppended(buffers.styleBuffers, shown.styleBuffers);
@@ -195,7 +198,7 @@ export class ParallelStreamStorage {
     // One batch without colors takes them from all rows.
     if (buffers.styleBuffers === undefined) this.colors = null;
     this.colors?.append(buffers.styleBuffers!.color);
-    this.ids.append(columns.ids);
+    if (this.source.idAt === undefined) this.ids.append(columns.ids);
     const { recordIdentityBySourceIndex, tableBySourceIndex } = columns;
     if (recordIdentityBySourceIndex !== undefined) this.hasIdentities = true;
     this.identities.add({ recordIdentityBySourceIndex, tableBySourceIndex }, recordCount);

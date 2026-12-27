@@ -110,7 +110,7 @@ interface Mounted { readonly plot: LinePlotInstance; readonly renderer: Resolved
 
 const readKind = (params: URLSearchParams) => ({ streamKind: parseStreamKind(params), turbines: params.get('turbines') === String(FLEET_SIZE) ? FLEET_SIZE : 1 });
 function readRequest(params: URLSearchParams, largeSizes: readonly number[]): Request {
-  const rows = parseDemoRows(params, undefined, largeSizes);
+  const rows = parseDemoRows(params, largeSizes);
   return { isLarge: isLargeSize(rows), rows, ...readKind(params) };
 }
 

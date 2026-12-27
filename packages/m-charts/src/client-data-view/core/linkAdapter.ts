@@ -26,6 +26,8 @@ export interface LinkGesture {
   readonly kind: LinkSelectionKind;
   /** Every row the gesture selects, also rows that the plot currently hides. */
   rows(): RowMask;
+  /** The same for later rows of a stream from `first` on, a multiple of 32. Without it, the gesture selects none of them. */
+  selectNew?(first: number, rowCount: number): RowMask;
   /** Set when the gesture is a set of steps on one column. */
   readonly range?: LinkRange & {
     /** Selected steps as `[start, end)`. */
@@ -126,7 +128,7 @@ export function createLinkHistory() {
       if (known === undefined) gestures = [...before, gesture];
       else {
         // Lists of rows would pile up.
-        const rows = combineRowMasks(known.rows(), gesture.rows(), 'union');
+        const rows = joinRows([known.rows(), gesture.rows()]);
         gestures = [...before.filter((other) => other !== known), { kind: 'append', known: true, rows: () => rows }];
       }
       for (const listener of listeners) listener.commit(gesture);
@@ -136,8 +138,8 @@ export function createLinkHistory() {
       return all.length === 0 ? null : {
         keepEmpty: all.some((gesture) => gesture.keepEmpty),
         kind: 'replace',
-        rows: () => all.map((gesture) => gesture.rows())
-          .reduce((left, right) => combineRowMasks(left, right, 'union')),
+        rows: () => joinRows(all.map((gesture) => gesture.rows())),
+        selectNew: joinNewRows(all),
       };
     },
     /** A gesture ended without a change. */
@@ -154,6 +156,17 @@ export function createLinkHistory() {
       return toDisposable(() => { listeners.delete(listener); });
     },
   };
+}
+
+/** Selections in a stream can know different numbers of rows. */
+function joinRows(masks: readonly RowMask[]): RowMask {
+  return masks.reduce((left, right) => left.length < right.length ? combineRowMasks(right, left, 'union') : combineRowMasks(left, right, 'union'));
+}
+
+/** @internal What several gestures together select among new rows. */
+export function joinNewRows(gestures: readonly Pick<LinkGesture, 'selectNew'>[]): LinkGesture['selectNew'] {
+  const tests = gestures.flatMap(({ selectNew }) => selectNew ?? []);
+  return tests.length === 0 ? undefined : (first, rowCount) => joinRows(tests.map((selectNew) => selectNew(first, rowCount)));
 }
 
 const visibleRows = new WeakSet<object>();

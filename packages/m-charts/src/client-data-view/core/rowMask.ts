@@ -1,3 +1,4 @@
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
 
@@ -55,6 +56,17 @@ export function assertRowMask(mask: RowMask, rowCount: number): void {
   if (mask.length > 0 && (mask[mask.length - 1]! & ~lastWordBits(rowCount)) !== 0) {
     throw new TypeError(`The row mask marks rows past the last of ${rowCount} rows.`);
   }
+}
+
+/** The same rows for a longer or shorter plot. A mask that fits already stays the same. */
+export function resizeRowMask(mask: RowMask, rowCount: number): RowMask {
+  const length = rowMaskLength(rowCount);
+  const last = lastWordBits(rowCount);
+  if (mask.length === length && (length === 0 || (mask[length - 1]! & ~last) === 0)) return mask;
+  const resized = new Uint32Array(length);
+  resized.set(mask.subarray(0, length));
+  if (length > 0) resized[length - 1]! &= last;
+  return resized;
 }
 
 export function countBits(word: number): number {
@@ -181,6 +193,38 @@ export function combineRowMasks(left: RowMask, right: RowMask, operation: RowMas
   else if (operation === 'subtract') for (let i = 0; i < mask.length; i += 1) mask[i]! &= ~right[i]!;
   else for (let i = 0; i < mask.length; i += 1) mask[i]! &= right[i]!;
   return mask;
+}
+
+/**
+ * @internal Combines the masks of a stream. When all of them go on from the ones of the last call,
+ * only words with new rows cost something, and the result goes on from the last one.
+ */
+export class GrowingRowMask {
+  private last: { readonly mask: RowMask; readonly parts: readonly RowMask[]; readonly rowCount: number } | null = null;
+
+  constructor(private readonly operation: 'intersect' | 'union') {}
+
+  combine(parts: readonly RowMask[], rowCount: number): RowMask {
+    const { last } = this;
+    if (last?.rowCount === rowCount && parts.length === last.parts.length && parts.every((part, index) => part === last.parts[index])) return last.mask;
+    const isLonger = last !== null && last.rowCount <= rowCount && parts.length === last.parts.length &&
+      parts.every((part, index) => continues(part, last.parts[index]!));
+    const first = isLonger ? last.rowCount >>> 5 : 0;
+    const length = rowMaskLength(rowCount);
+    const [left, ...others] = parts.map((part) => part.subarray(first, length));
+    let added = resizeRowMask(left!, rowCount - first * 32);
+    for (const other of others) added = combineRowMasks(added, other, this.operation);
+    if (length > first) added[length - first - 1]! &= lastWordBits(rowCount);
+    let mask = added;
+    if (isLonger) {
+      const count = getRowMaskCount(last.mask) - countRowMask(last.mask.subarray(first)) + countRowMask(added);
+      mask = extendColumn(last.mask, length, first);
+      mask.set(added, first);
+      setRowMaskCount(mask, count);
+    }
+    this.last = { mask, parts, rowCount };
+    return mask;
+  }
 }
 
 type Combinations = WeakMap<RowMask, WeakMap<RowMask, RowMask>>;

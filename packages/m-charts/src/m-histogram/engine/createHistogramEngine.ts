@@ -456,9 +456,10 @@ export function createHistogramEngine(
         : state.aggregationProvider.build(state.options.columns, {
             binSizes: state.binSizes,
             includeMembership: false,
+            needsOnlyCounts: true,
             plotSpec: state.options.spec,
             preparedState: state.preparedAggregationState,
-          });
+          } as HistogramBuildRequest);
       return createDefaultHistogramViewport(aggregation);
     },
     getStateSnapshot() {
@@ -956,7 +957,7 @@ export function createHistogramEngine(
       if (given?.isRepeated && state.lastSelection !== null) {
         state = {
           ...state,
-          lastSelection: copyFields(state.lastSelection, describeRows(given.rows, state.options.columns)),
+          lastSelection: copyFields(state.lastSelection, describeRows(given.rows, partialOptions.columns ?? state.options.columns)),
           pendingSelection: undefined,
         };
       }
@@ -999,6 +1000,7 @@ export function createHistogramEngine(
   }
 
   let previewsAggregation = false;
+  let dataAggregation: HistogramAggregationSet | null = null;
   registerHistogramLinkAccess(instance, {
     dropSelection() {
       state = { ...state, lastSelection: null, pendingSelection: undefined, selectionFilters: [] };
@@ -1012,6 +1014,14 @@ export function createHistogramEngine(
       previewsAggregation = aggregation !== null;
       renderer?.update(aggregation === null ? getDrawn() : { aggregation });
       renderer?.render();
+    },
+    readDataViewport(onRead) {
+      const aggregation = state.options.columns === undefined ? state.aggregation : buildAggregation(state, { includeMembership: false, needsOnlyCounts: true });
+      dataAggregation = aggregation;
+      const pending = getPendingCounts(aggregation);
+      const read = () => { if (!disposed) onRead(createDefaultHistogramViewport(aggregation)); };
+      if (pending === null) return void read();
+      return pending.wait(() => !disposed && dataAggregation === aggregation).then(() => { if (pending.isDone) read(); });
     },
     update: applyUpdate,
   });
@@ -1927,7 +1937,11 @@ function buildAggregation(
   state: Pick<
     HistogramEngineState, 'aggregationProvider' | 'binSizes' | 'options' | 'pendingSelection' | 'preparedAggregationState' | 'selectedRows'
   >,
-  { includeMembership, viewport }: { readonly includeMembership: boolean; readonly viewport?: HistogramViewport },
+  { includeMembership, needsOnlyCounts, viewport }: {
+    readonly includeMembership: boolean;
+    readonly needsOnlyCounts?: boolean;
+    readonly viewport?: HistogramViewport;
+  },
 ): HistogramAggregationSet {
   const { columns, hoverSourceIndex, spec } = state.options;
   if (columns === undefined) {
@@ -1940,6 +1954,7 @@ function buildAggregation(
     canWait: true,
     hoverSourceIndex,
     includeMembership,
+    needsOnlyCounts,
     plotSpec: spec,
     preparedState: state.preparedAggregationState,
     selectedRows,

@@ -475,7 +475,7 @@ export function MParallelPlotRoute() {
   const plotInteractionActiveRef = useRef(plotInteractionActive);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
   const largeSizes = useLargeSizes(tableMode === 'single' && parseStreamKind(searchParams) === null && renderer !== 'webgl2');
-  const webgpuPointCount = useMemo(() => parseDemoRows(searchParams, undefined, largeSizes), [largeSizes, searchParams]);
+  const webgpuPointCount = useMemo(() => parseDemoRows(searchParams, largeSizes), [largeSizes, searchParams]);
   const isLarge = isLargeSize(webgpuPointCount);
   const hasRowsParam = searchParams.has(ROWS_PARAM);
   const webgpuStreamingKind = parseStreamKind(searchParams);

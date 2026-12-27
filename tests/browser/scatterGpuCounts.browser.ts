@@ -1,5 +1,6 @@
 import { defineRows, RowList } from '../../packages/m-charts/src/client-data-view/core/rowList.ts';
 import { countHeatmapAggregation } from '../../packages/m-charts/src/m-scatter/core/aggregation.ts';
+import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.ts';
 import { BubbleCache } from '../../packages/m-charts/src/m-scatter/core/bubbleCache.ts';
 import { findBubblePlaces } from '../../packages/m-charts/src/m-scatter/core/bubblePlaces.ts';
 import { createPixelGrid, type BubbleView } from '../../packages/m-charts/src/m-scatter/core/bubbles.ts';
@@ -288,4 +289,54 @@ export async function compareBubbles(rowCount: number) {
   }
   device.destroy();
   return { errors, passes, wrong };
+}
+
+/** Counts new rows on top of known counts on the graphics card, and all rows on the page. Returns what differs. */
+export async function compareStreamedCounts(rowCount: number) {
+  const { device, errors } = await createDevice();
+  let seed = 11;
+  const random = () => ((seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b_3c6d) + 0x9e37_79b9 | 0) >>> 0) / 2 ** 32;
+  const x = Float32Array.from({ length: rowCount }, (_, row) => row % 997 === 1 ? NaN : Math.floor(random() * 300) / 7);
+  const y = Uint16Array.from(x, () => Math.floor(random() * 200));
+  const [mask, marks] = [0.5, 0.1].map((share) => Uint32Array.from({ length: Math.ceil(rowCount / 32) }, () => random() < share ? random() * 2 ** 32 : 0)) as [Uint32Array, Uint32Array];
+  const [gpuX, gpuY] = [upload(device, x), upload(device, y)];
+  const visible = createBuffer(device, mask);
+  const wrong: string[] = [];
+  const starts: Record<string, number[]> = {};
+  for (const mode of ['heatmap', 'bubble'] as const) {
+    for (const hasSelection of [false, true]) {
+      const asked: number[] = starts[`${mode} ${hasSelection}`] = [];
+      const provider = new ScatterAggregationProvider();
+      const rows = hasSelection ? new RowList(marks.subarray(0, 100), 3_200) : new Uint32Array(0);
+      const request = defineRows({
+        heatBinPx: 10, hoverSourceIndex: null, mode, subplots: [{ plotHeightPx: 300, plotId: 'y', plotWidthPx: 400, yKey: 'y', yRange: { max: 190, min: 0 } }], xRange: { max: 40, min: 1 },
+      }, 'selectedSourceIndices', rows);
+      const bits = createBuffer(device, Uint32Array.from(marks, (word, index) => index < 100 ? word : 0));
+      for (const count of [1_100_003, 1_100_100, 1_500_000, rowCount]) {
+        provider.append();
+        const columns = { activeMask: mask.subarray(0, Math.ceil(count / 32)), ids: [], x: x.subarray(0, count), y: { y: y.subarray(0, count) } };
+        const buffers = { visible, x: gpuX, y: gpuY };
+        const actual = await finish(provider.start(columns, request, {
+          countBubbles: async (query, isCurrent) => {
+            asked.push(query.start ?? 0);
+            return countBubblesWithGpu(device, query, { ...buffers, selected: query.selection === null ? null : bits }, isCurrent);
+          },
+          countHeatmap: async (_, { end, grid, start }) => {
+            asked.push(start);
+            return countHeatmapWithGpu(device, grid, { ...buffers, end, selected: hasSelection ? bits : null, start }, () => true);
+          },
+          findRepeatedRows: () => null,
+        }));
+        const expected = runNow(new ScatterAggregationProvider().start(columns, request));
+        const read = ({ subplots: [subplot] }: typeof actual) => [
+          subplot!.counts, subplot!.selectedCounts, ...'centerX' in subplot! ? [subplot.centerX, subplot.centerY, [subplot.singletonCount]] : [[subplot!.populatedCellCount]],
+        ].map((column) => Array.from(column, (value) => value + 0).join());
+        const [left, right] = [read(actual), read(expected)];
+        left.forEach((column, index) => { if (column !== right[index]) wrong.push(`${mode} ${hasSelection} ${count}: other column ${index}`); });
+      }
+      bits.destroy();
+    }
+  }
+  device.destroy();
+  return { errors, starts, wrong };
 }

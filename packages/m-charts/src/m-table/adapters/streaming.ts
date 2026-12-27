@@ -1,5 +1,6 @@
 import { appendClientViewRows, createClientDataView } from '../../client-data-view/core/controller.js';
 import { GrowingFields, type ClientDataFields, type StreamClientView } from '../../client-data-view/core/growingFields.js';
+import { StreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataFieldKind, ClientDataView } from '../../client-data-view/core/types.js';
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
@@ -100,7 +101,7 @@ export async function mountTableStream<T extends TablePlotInstance>(
   let fields: GrowingFields | undefined;
   let binding: TableClientViewBinding | undefined;
   const kinds = new Map<string, ClientDataFieldKind>();
-  const readFields = (columns: TableColumns) => createStreamedTableFields(columns, kinds, fields!.view());
+  const readFields = (columns: TableColumns) => createStreamedTableFields(columns, kinds, fields!.view(getTableRowCount(columns)));
   const getProgress = (complete = false): TableStreamProgress => ({
     capacity: storage.capacity, complete, ...(expectedCount !== undefined && { expectedCount }), loadedCount: storage.rowCount,
   });
@@ -164,19 +165,29 @@ export async function mountTableStream<T extends TablePlotInstance>(
   ] : [keepNewest];
   if (viewportPolicy === 'expand' && hasNewestEnd()) plot.commands.setViewport({ top: storage.rowCount }, 'stream');
 
+  let shownColumns = storage.getColumns();
+  const gate = new StreamGate({
+    flush() {
+      if (isDisposed) return;
+      const { mask, rowCount } = gate.take();
+      if (rowCount === getTableRowCount(shownColumns)) return;
+      shownColumns = storage.getColumns(rowCount);
+      if (binding === undefined) getTableInternals(plot).append(shownColumns);
+      else {
+        appendClientViewRows(binding.view, readFields(shownColumns), rowCount, mask);
+        appendToTableBinding(binding, shownColumns);
+      }
+      if (!isDisposed) tracking.updateBounds(rowCount);
+    },
+    getReceivedCount: () => storage.rowCount,
+    getShownCount: () => getTableRowCount(shownColumns),
+    isDisposed: () => isDisposed,
+  });
+  if (binding !== undefined) gate.register(plot);
   const done = (async () => {
     try {
       await pumpStream({
-        flush() {
-          if (isDisposed) return;
-          const columns = storage.getColumns();
-          if (binding === undefined) getTableInternals(plot).append(columns);
-          else {
-            appendClientViewRows(binding.view, readFields(columns), storage.rowCount);
-            appendToTableBinding(binding, columns);
-          }
-          if (!isDisposed) tracking.updateBounds(storage.rowCount);
-        },
+        flush: () => gate.flush(),
         iterator,
         onStored() {
           if (isDisposed) return;
@@ -193,10 +204,12 @@ export async function mountTableStream<T extends TablePlotInstance>(
           return count;
         },
       });
+      await gate.finish();
       progress = getProgress(true);
       onStreamProgress?.(progress);
     } finally {
       // A partial table stays useful after a failure or an abort.
+      gate.close();
       if (!isDisposed) getTableInternals(plot).finishAppend();
       close();
     }
@@ -212,7 +225,7 @@ export async function mountTableStream<T extends TablePlotInstance>(
       close();
     },
     done,
-    getColumns: () => storage.getColumns(),
+    getColumns: () => gate.isLinked ? shownColumns : storage.getColumns(),
     getProgress: () => progress,
     ...(binding && { view: binding.view }),
   };
@@ -315,16 +328,16 @@ class TableStreamStorage {
     while (this.capacity < this.rowCount) this.capacity *= 2;
   }
 
-  getColumns(): TableColumns {
+  getColumns(rowCount = this.rowCount): TableColumns {
     const named: Record<string, unknown> = {};
     const values: Record<string, TableColumnValues> = {};
     for (const [name, column] of this.columns) {
-      const shown = column instanceof GrowingColumn ? column.view() : column;
+      const shown = column instanceof GrowingColumn ? column.view(0, rowCount) : column;
       if (name.startsWith(VALUE)) values[name.slice(VALUE.length)] = shown as TableColumnValues;
       else named[name] = shown;
     }
     const { axisByColumn } = this;
-    return { ...named, ...(axisByColumn && { axisByColumn }), colorFormat: this.colorFormat, rowCount: this.rowCount, values } as TableColumns;
+    return { ...named, ...(axisByColumn && { axisByColumn }), colorFormat: this.colorFormat, rowCount, values } as TableColumns;
   }
 }
 

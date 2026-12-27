@@ -10,7 +10,7 @@ import {
   countBinsLater, measureCounts, measureNumbers, measureNumbersLater, type BinCounts, type ColumnExtent, type NumberColumn,
 } from './binCounts.js';
 import { createNumberGrid } from './binGrid.js';
-import { BinRows, createCategoryGrid, createNumberBins, type CountMeans } from './binRows.js';
+import { BinRows, createCategoryGrid, createNumberBins, WideBins, type CountMeans } from './binRows.js';
 import { encodeColors, isMany, reuseClasses, type EncodedColors, type ManyColors, type RowColors } from './colorClasses.js';
 import { SelectedRows } from './selectedRows.js';
 import { getCollectedMask } from './sourceIndices.js';
@@ -86,9 +86,11 @@ export class NumberRows {
 
   /** Every bin of a column of small numbers follows from these. */
   readonly byNumber: BinRows | null;
+  readonly wide: WideBins;
 
   constructor(readonly values: NumberColumn, private readonly means: CountMeans) {
     this.byNumber = createNumberBins(values, means);
+    this.wide = new WideBins(values, means);
     const { counted, extent } = firstLooks.get(values) ?? {};
     if (counted) this.byNumber?.setCounts(counted);
     if (extent) this.extent = { domain: { max: Infinity, min: -Infinity }, result: extent };
@@ -98,6 +100,7 @@ export class NumberRows {
   extend(values: NumberColumn): NumberRows {
     const next = new NumberRows(values, this.means);
     if (this.byNumber !== null) next.byNumber?.extend(this.byNumber);
+    next.wide.extend(this.wide);
     next.earlier = this.extent ? { ...this.extent, rowCount: this.values.length } : this.earlier;
     if (values !== this.values) markAppended(values, this.values);
     return next;

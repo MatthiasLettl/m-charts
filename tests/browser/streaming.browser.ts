@@ -1,7 +1,7 @@
 import {
   createDefaultHistogramBindings, createDefaultLineBindings, createDefaultMapBindings, createDefaultParallelBindings, createDefaultScatterBindings,
-  createDefaultTableBindings, createHistogramStreamingPlot, createLineStreamingPlot, createMapStreamingPlot, createParallelStreamingPlot,
-  createScatterStreamingPlot, createTableStreamingPlot, readColumnBatches, type PlotRenderer, type ScatterStreamingPlotOptions,
+  createDefaultTableBindings, createHistogramStreamingPlot, createLineStreamingPlot, createMapStreamingPlot, createParallelStreamingPlot, createPlotLink,
+  createScatterStreamingPlot, createTableStreamingPlot, readColumnBatches, type HistogramPlotInstance, type LinkablePlot, type ParallelFastPlotInstance, type PlotRenderer, type ScatterStreamingPlotOptions,
 } from '@matthiaslettl/m-charts';
 import { createHost } from './dataCore.browser';
 import { createOperationColumns } from './operations.browser';
@@ -10,12 +10,18 @@ export interface StreamRequest {
   /** Rows in each batch. */
   batch: number;
   chart: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table';
+  /** 16 bits for X and Y and 8 for Z, for as many rows as possible. */
+  compact?: boolean;
   /** Zooms and hovers in every frame while rows arrive. */
   gestures?: boolean;
   /** Rows in the first batch, for new rows behind many old ones. */
   first?: number;
+  /** Other charts of the same rows. Selected histogram bars and a brush on a parallel axis filter all charts. */
+  linked?: readonly StreamRequest['chart'][];
   /** What a scatter plot shows, or whether a table sorts its rows. */
   look?: 'bubble' | 'heatmap' | 'points' | 'sorted';
+  /** Rounds X and Y to so many steps, so that many rows share a place. */
+  places?: number;
   /** Rows per second that the source sends. Without it the next batch is always ready. */
   pace?: number;
   /** Whether the source tells the number of rows at the start. */
@@ -32,7 +38,8 @@ export interface StreamRequest {
   url?: string;
 }
 
-interface Batch { amount: Float32Array; count: number; kind: Uint8Array; ids?: readonly string[]; start: number; x: Float32Array | Float64Array; y: Float32Array; z: Float32Array }
+type Numbers = Float32Array | Float64Array | Uint8Array | Uint16Array;
+interface Batch { amount: Numbers; count: number; kind: Uint8Array; ids?: readonly string[]; start: number; x: Numbers; y: Numbers; z: Numbers }
 
 const field = (name: string) => ({ field: name, op: 'field' as const });
 const ramp = (name: string, domain: [number, number], range: [string, string] | [number, number]) => ({ domain, field: name, op: 'continuous' as const, range });
@@ -56,17 +63,28 @@ const STYLED_STATE = {
   ],
 } satisfies NonNullable<NonNullable<ScatterStreamingPlotOptions['clientView']>['state']>;
 
-const unit = { max: 1, min: 0, span: 1 };
+/** The largest value of X, Y and Z. */
+const getScale = ({ compact = false }: Pick<StreamRequest, 'compact'>) => (compact ? { x: 65_535, y: 65_535, z: 255 } : { x: 1, y: 1, z: 1 });
 const range = (min: number, size: number) => ({ max: min + size, min });
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const round = (value: number) => Math.round(value * 10) / 10;
 
+/** Linked charts have the same values. */
+let pool: { readonly kinds: Uint8Array; readonly x: Numbers; readonly y: Numbers; readonly z: Numbers } | undefined;
+
 /** Batches of the same few million values again and again. X grows with the rows for lines. */
-function createSource({ batch, chart, first = batch, pace, rows }: StreamRequest, isShown?: () => Promise<void>) {
+function createSource({ batch, chart, compact, first = batch, pace, places, rows }: StreamRequest, isShown?: () => Promise<void>) {
   const isGrowing = chart === 'line';
   const poolRows = Math.max(first, Math.ceil(Math.min(rows, 4_000_000) / batch) * batch);
-  const { x, y, z } = createOperationColumns(poolRows);
-  const kinds = Uint8Array.from(x, (value) => value * 8);
+  if (pool?.x.length !== poolRows) {
+    const columns = createOperationColumns(poolRows);
+    if (places !== undefined) for (const values of [columns.x, columns.y]) values.forEach((value, row) => { values[row] = Math.floor(value * places) / places; });
+    const kinds = Uint8Array.from(columns.x, (value) => value * 8);
+    pool = compact
+      ? { kinds, x: Uint16Array.from(columns.x, (value) => value * 65_535), y: Uint16Array.from(columns.y, (value) => value * 65_535), z: Uint8Array.from(columns.z, (value) => value * 255) }
+      : { ...columns, kinds };
+  }
+  const { kinds, x, y, z } = pool;
   const sent = { at: 0, batches: 0, rows: 0 };
   async function* read(): AsyncGenerator<Batch> {
     const startedAt = performance.now();
@@ -74,7 +92,7 @@ function createSource({ batch, chart, first = batch, pace, rows }: StreamRequest
       const start = sent.rows;
       const count = Math.min(rows - start, start === 0 ? first : batch);
       const from = start === 0 ? 0 : (sent.batches * batch) % Math.max(batch, poolRows - batch + 1);
-      const part = (values: Float32Array) => values.subarray(from, from + count);
+      const part = (values: Numbers) => values.subarray(from, from + count);
       if (pace !== undefined && start > 0) {
         const wait = startedAt + (start - first) / pace * 1000 - performance.now();
         if (wait > 1) await sleep(wait);
@@ -132,14 +150,17 @@ function watchDrawing(onDraw: (target: object) => void): void {
 
 /** Creates a chart for the stream. `move` shows a part of the data that depends on a number from 0 to 1. */
 async function mount(
-  { batch, chart, first = batch, isCounted = true, look = 'points', renderer, rows, styled = false }: StreamRequest, batches: AsyncIterable<Batch>, onMetrics: (metric: object) => void,
+  { batch, chart, compact, first = batch, isCounted = true, linked = [], look = 'points', renderer, rows, styled = false }: StreamRequest, batches: AsyncIterable<Batch>, onMetrics: (metric: object) => void,
 ) {
-  const host = createHost(1200, 800);
+  const host = linked.length === 0 ? createHost(1200, 800) : createHost(600, 400);
+  if (linked.length > 0) host.style.display = 'inline-block';
   // Sources that know their rows by number need no texts.
   const idsByCount = new Map<number, readonly string[]>();
   const getIds = (count: number) => idsByCount.get(count) ?? idsByCount.set(count, new Array<string>(count).fill('')).get(count)!;
   const count = isCounted ? { expectedCount: rows } : {};
-  const shared = { onMetrics, renderer, ...(styled && { clientView: { state: STYLED_STATE } }) };
+  const scale = getScale({ compact });
+  const clientView = (styled || linked.length > 0) && { clientView: { state: styled ? STYLED_STATE : {} } };
+  const shared = { onMetrics, renderer, ...clientView };
   const getFields = ({ amount, kind, z }: Batch) => styled && { fields: {
     amount: { kind: 'numeric', values: amount }, kind: { kind: 'categorical', values: kind }, level: { kind: 'numeric', values: z },
   } as const };
@@ -153,10 +174,10 @@ async function mount(
       },
     });
     plot.use(chart === 'line' ? createDefaultLineBindings() as never : createDefaultScatterBindings());
-    const width = chart === 'line' ? rows : 1;
+    const width = chart === 'line' ? rows : scale.x;
     return {
       host, plot,
-      move: (offset: number) => plot.commands.setViewport({ x: range(0.1 * offset * width, (0.6 - 0.3 * offset) * width), yByPlot: { y: range(offset / 4, 0.7) } }, 'drag', 'preview'),
+      move: (offset: number) => plot.commands.setViewport({ x: range(0.1 * offset * width, (0.6 - 0.3 * offset) * width), yByPlot: { y: range(offset / 4 * scale.y, 0.7 * scale.y) } }, 'drag', 'preview'),
     };
   }
   if (chart === 'map') {
@@ -170,36 +191,36 @@ async function mount(
     plot.use(createDefaultMapBindings());
     return {
       host, plot,
-      move: (offset: number) => plot.commands.setViewport({ bearing: 0, center: { x: 0.5 + offset * 0.1, y: 0.5 }, pitch: 0, zoom: 9 + offset }, 'drag', 'preview'),
+      move: (offset: number) => plot.commands.setViewport({ bearing: 0, center: { x: (0.5 + offset * 0.1) * scale.x, y: 0.5 * scale.y }, pitch: 0, zoom: 9 + offset - Math.log2(scale.x) }, 'drag', 'preview'),
     };
   }
   if (chart === 'histogram') {
     const plot = await createHistogramStreamingPlot(host, {
       ...shared,
       dataSource: {
-        ...count, batches: map(batches, (part) => ({ ...getFields(part), columns: { ids: part.ids ?? getIds(part.count), valuesByParameter: { z: part.z } } })),
-        spec: { mode: 'histogram', parameters: [{ domain: unit, key: 'z', kind: 'numeric', label: 'Z' }], subplots: [{ id: 'z', label: 'Z', parameterKey: 'z' }] },
+        ...count, idAt: String, batches: map(batches, (part) => ({ ...getFields(part), columns: { ids: part.ids ?? getIds(part.count), valuesByParameter: { z: part.z } } })),
+        spec: { mode: 'histogram', parameters: [{ domain: range(0, scale.z), key: 'z', kind: 'numeric', label: 'Z' }], subplots: [{ id: 'z', label: 'Z', parameterKey: 'z' }] },
       },
     });
     plot.use(createDefaultHistogramBindings());
     return {
       host, plot,
-      move: (offset: number) => plot.commands.setViewport({ subplotById: { z: { x: range(0.1 + offset / 4, 0.6), y: plot.commands.getDataViewport().subplotById.z!.y } } }, 'drag'),
+      move: (offset: number) => plot.commands.setViewport({ subplotById: { z: { x: range((0.1 + offset / 4) * scale.z, 0.6 * scale.z), y: plot.commands.getDataViewport().subplotById.z!.y } } }, 'drag'),
     };
   }
   if (chart === 'parallel') {
     const plot = await createParallelStreamingPlot(host, {
       ...shared,
       dataSource: {
-        ...count, batches: map(batches, (part) => ({ ...getFields(part), columns: { axisOrder: ['x', 'y', 'z'], ids: part.ids ?? getIds(part.count), valuesByAxis: { x: part.x, y: part.y, z: part.z } } })),
-        domainsByAxis: Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, { ...unit, span: unit.max - unit.min }])),
+        ...count, idAt: String, batches: map(batches, (part) => ({ ...getFields(part), columns: { axisOrder: ['x', 'y', 'z'], ids: part.ids ?? getIds(part.count), valuesByAxis: { x: part.x, y: part.y, z: part.z } } })),
+        domainsByAxis: Object.fromEntries(Object.entries(scale).map(([axis, max]) => [axis, { max, min: 0, span: max }])),
       },
     });
     plot.use(createDefaultParallelBindings());
-    return { host, plot, move: (offset: number) => plot.commands.setAxisViewports({ y: range(0.1 + offset / 4, 0.6) }, { phase: 'preview' }) };
+    return { host, plot, move: (offset: number) => plot.commands.setAxisViewports({ y: range((0.1 + offset / 4) * scale.y, 0.6 * scale.y) }, { phase: 'preview' }) };
   }
   const plot = await createTableStreamingPlot(host, {
-    ...(styled && { clientView: { state: STYLED_STATE } }),
+    ...clientView,
     dataSource: {
       ...count, batches: map(batches, (part) => ({ ...getFields(part), columns: { values: { x: part.x, y: part.y, z: part.z } } })),
       ...(styled && { spec: { columns: ['x', 'y', 'z', 'radius', 'scaled'].map((key) => ({ key })) } }),
@@ -209,6 +230,30 @@ async function mount(
   plot.on('metrics', onMetrics);
   plot.use(createDefaultTableBindings());
   return { host, plot, move: (offset: number) => plot.commands.setViewport({ top: offset * first / 2 }, 'scroll', 'preview') };
+}
+
+/** Links other charts to the one that is measured, each with a stream of its own. */
+async function linkOthers(request: StreamRequest, plot: LinkablePlot) {
+  const link = createPlotLink();
+  link.connect(request.chart, plot);
+  const plots: Awaited<ReturnType<typeof mount>>[] = [];
+  for (const chart of request.linked!) {
+    const other = await mount({ ...request, chart }, createSource({ ...request, chart }).read(), () => {});
+    link.connect(chart, other.plot);
+    plots.push(other);
+    if (chart === 'histogram') (other.plot as HistogramPlotInstance).commands.selectBins({ binIndices: Array.from({ length: 20 }, (_, bin) => bin + 5), subplotId: 'z' });
+    if (chart === 'parallel') (other.plot as ParallelFastPlotInstance).commands.commitBrushIntervals({ x: [{ max: 0.8, min: 0.1 }] });
+  }
+  return {
+    done: Promise.all(plots.map((other) => other.plot.streaming.done)),
+    dispose() {
+      link.dispose();
+      for (const { host, plot: other } of plots) {
+        other.dispose();
+        host.remove();
+      }
+    },
+  };
 }
 
 /** Sends rows to a chart and measures how fast it shows them, and whether the page answers meanwhile. */
@@ -277,6 +322,7 @@ export async function measureStream(request: StreamRequest) {
   }
   const mounted = await mounting;
   const { host, move, plot } = mounted;
+  const others = request.linked && linkOthers(request, plot);
   const frames: number[] = [];
   const onFrame = (at: number) => {
     if (!isArriving) return;
@@ -297,7 +343,7 @@ export async function measureStream(request: StreamRequest) {
     plot.update({ selectedSourceIndices: Uint32Array.from({ length: request.selected }, (_, index) => index * 7) } as never);
   }
   let error: string | undefined;
-  await plot.streaming.done.catch((reason) => { error = String(reason).slice(0, 200); });
+  await Promise.all([plot.streaming.done, others?.then(({ done }) => done)]).catch((reason) => { error = String(reason).slice(0, 200); });
   const arrivedAt = performance.now();
   isArriving = false;
   if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
@@ -310,6 +356,7 @@ export async function measureStream(request: StreamRequest) {
   const seen = frames.filter((at) => at >= firstAt && at <= arrivedAt);
   const gaps = seen.slice(1).map((at, index) => at - seen[index]!);
   const { loadedCount } = plot.streaming.getProgress();
+  (await others)?.dispose();
   plot.dispose();
   host.remove();
   if (request.steps) {

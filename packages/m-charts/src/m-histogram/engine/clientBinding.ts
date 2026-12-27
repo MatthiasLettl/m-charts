@@ -55,7 +55,9 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
         columns = added;
         evaluation = evaluate();
         spec = projectSpec();
-        update({ ...changes, columns: evaluation.columns, spec });
+        // Selected bars go on in new rows.
+        getHistogramLinkAccess(plot).update({ ...changes, columns: evaluation.columns, spec },
+          highlight === null ? undefined : { isRepeated: true, rows: getVisibleRows(highlight, evaluation.activeMask) });
       });
       plot.update = ({ columns: nextColumns, spec: nextSpec, aggregation, ...mutable }) => {
         if (nextColumns !== undefined && nextColumns !== columns) {

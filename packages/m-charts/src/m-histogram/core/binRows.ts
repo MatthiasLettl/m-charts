@@ -1,24 +1,27 @@
 import { getCombinedRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { getNext } from '../../plot-engine/core/numberSteps.js';
-import { createRowGrouper } from '../../plot-engine/core/rowGroups.js';
-import { createRowRunner, MIN_KERNEL_ROWS, type RowGroups, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { createRowGrouper, type GroupedRows, type KnownGroups } from '../../plot-engine/core/rowGroups.js';
+import { createRowRunner, MIN_KERNEL_ROWS, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import {
   addRows, assignBins, countBins, countBinsLater, followCounts, followMarks, hasRow, sumNumbers, toKernel,
   type BinCounts, type CountedRows, type NumberColumn, type RowPart,
 } from './binCounts.js';
-import { classifyValue, createBinCells, createNumberGrid, type BinGrid } from './binGrid.js';
+import { classifyValue, createBinCells, createNumberGrid, type BinCells, type BinGrid } from './binGrid.js';
 import { BinStack, type ColorCount } from './binStack.js';
 import { isMany, type ManyColors, type RowColors } from './colorClasses.js';
 import { SelectedRows } from './selectedRows.js';
+import type { HistogramRange } from './types.js';
 
 /** Rows of one step, a multiple of those of a kernel. */
 const ROWS_PER_MARK = 1 << 20;
 /** A sample takes about a millisecond. Many parts find values that are only in some places. */
 const SAMPLE_PARTS = 64;
 const ROWS_PER_SAMPLE_PART = 1 << 14;
+/** Known colors that take as long as a new row. */
+const COLORS_PER_ROW = 4;
 /** The same with many colors, which take longer. */
 const COLORED_ROWS_PER_SAMPLE_PART = 1 << 12;
 
@@ -43,8 +46,15 @@ export interface CountMeans {
   readonly elsewhere?: CountElsewhere;
   /** Finishes with the last count that somebody waits for. */
   last?: Promise<unknown>;
+  /** When another part of the same rows came into view. */
+  movedAt?: number;
   isDisposed?: boolean;
 }
+
+/** A view that has not moved for so long probably stays. */
+const REST_MS = 40;
+/** The gesture may still go on. */
+const GESTURE_MS = 120;
 
 /** With so many rows, counting them takes a good part of a frame. */
 export const MIN_ROWS_TO_WAIT = 1 << 22;
@@ -73,9 +83,11 @@ export interface CountedBins {
 
 interface KnownStacks {
   readonly colors: ManyColors;
+  /** The bins that `parts` has. Null for all. */
+  readonly edges: ReadonlySet<number> | null;
   readonly mask: RowMask | null;
   /** For more rows. Only a kernel has them. */
-  readonly parts?: readonly RowGroups[];
+  readonly parts?: readonly KnownGroups[];
   readonly rowCount: number;
   readonly stacks: readonly BinStack[];
 }
@@ -96,6 +108,8 @@ export class BinCounting {
   constructor(
     private readonly work: RowWork<CountedBins>, private readonly means: CountMeans,
     private readonly countElsewhere: () => Promise<CountedBins | null>,
+    /** Counts that the next views need as well. The rest is only for this one. */
+    private readonly countShared: (() => RowWork<unknown>) | null = null,
   ) {}
 
   get isDone(): boolean {
@@ -118,18 +132,25 @@ export class BinCounting {
 
   /**
    * One count after the other, without those that nobody needs any more by
-   * then. One that has started is finished in any case: during a long gesture,
-   * the next estimates come from it. False when `isCurrent` is false in the end.
+   * then. During a long gesture, the next estimates come from what has started,
+   * so that is finished in any case. False when `isCurrent` is false in the end.
    */
   async wait(isCurrent: () => boolean): Promise<boolean> {
     this.startedAt ||= performance.now();
     const turn = (async () => {
       await this.means.last;
       if (this.isDone || !isCurrent()) return;
-      this.hasTurn = true;
+      const { countShared, means } = this;
+      this.hasTurn = countShared === null;
       const counted = await this.countElsewhere().catch(() => null);
-      if (counted) this.finish(counted);
-      else await runInSlices(this.count(), () => !this.means.isDisposed);
+      if (counted) return this.finish(counted);
+      const getRestMs = (restMs: number) => (means.movedAt ?? -Infinity) + restMs - performance.now();
+      const isMoving = () => getRestMs(GESTURE_MS) > 0;
+      if (countShared === null) return void await runInSlices(this.count(), () => !means.isDisposed, isMoving);
+      await runInSlices(countShared(), () => !means.isDisposed, isMoving);
+      const restMs = getRestMs(REST_MS);
+      if (restMs > 0 && isCurrent()) await new Promise((resolve) => { setTimeout(resolve, restMs); });
+      if (isCurrent()) await runInSlices(this.count(), () => isCurrent() && !means.isDisposed, isMoving);
     })();
     this.means.last = turn.catch(() => undefined);
     await turn;
@@ -177,7 +198,10 @@ export class BinRows {
   private readonly last: Record<'all' | 'colored' | 'counts', KnownCounts | null> = { all: null, colored: null, counts: null };
   /** The same bins with only the first rows and many colors, until these are stacked. */
   private earlierStacks: BinRows | null = null;
+  private hasGaps: boolean | undefined;
   private hasStacks = false;
+  /** As a list, so that null is an answer as well. */
+  private shared: [SharedBins | null] | undefined;
   /** The last ones of many colors, and those of all rows. They need no new count when only other rows are marked. */
   private readonly lastStacks: Record<'all' | 'shown', KnownStacks | null> = { all: null, shown: null };
 
@@ -185,6 +209,7 @@ export class BinRows {
   constructor(
     readonly values: NumberColumn, readonly grid: BinGrid, private readonly means: CountMeans,
     private readonly measure: () => RowWork<unknown> = function* () {}, private readonly byNumber: BinRows | null = null,
+    private readonly findShared: (grid: BinGrid) => SharedBins | null = () => null,
   ) {}
 
   /** Goes on from the counts of the same bins with the first rows of the same column. */
@@ -206,20 +231,28 @@ export class BinRows {
 
   /** Rows that a count has to look at. */
   countOpenRows(request: BinRequest): number {
+    if (this.followsStacks(request)) return 0;
     const rows = findKnownRows(request);
     return rows !== null && this.isCounted(rows) ? 0
       : this.values.length - ((this.getSource(request) ?? this).findEarlier(request)?.rowCount ?? 0);
   }
 
   /** The same for the stacks of many colors. */
-  countOpenColors({ colors, mask }: BinRequest): number {
-    return !isMany(colors) || this.findStacks(colors, mask) !== null ? 0
-      : this.values.length - (this.findEarlierStacks(colors, mask)?.rowCount ?? 0);
+  countOpenColors({ colors, mask }: Pick<BinRequest, 'colors' | 'mask'>): number {
+    if (!isMany(colors) || this.findStacks(colors, mask) !== null) return 0;
+    const count = this.values.length - (this.findEarlierStacks(colors, mask)?.rowCount ?? 0);
+    const shared = this.getShared(colors, mask);
+    return shared === null ? count : shared.all.countOpenColors({ colors, mask }) + Math.ceil(count / ROWS_PER_EDGE_ROW);
   }
 
   /** Whether a count takes so long that the page should not wait for it. */
   isLongCount(request: BinRequest): boolean {
-    return this.countOpenColors(request) >= MIN_COLORED_ROWS_TO_WAIT || this.countOpenRows(request) >= MIN_ROWS_TO_WAIT;
+    const { colors, mask } = request;
+    const openCount = this.countOpenColors(request);
+    // New rows also move the colors that are there.
+    const known = openCount > 0 && isMany(colors) ? this.findEarlierStacks(colors, mask)?.stacks ?? [] : [];
+    return openCount + known.reduce((sum, { length }) => sum + length, 0) / COLORS_PER_ROW >= MIN_COLORED_ROWS_TO_WAIT ||
+      this.countOpenRows(request) >= MIN_ROWS_TO_WAIT;
   }
 
   count(request: BinRequest): BinCounting {
@@ -231,15 +264,34 @@ export class BinRows {
     const counting = new BinCounting(this.findCounts(request), this.means, async () => {
       if (!this.isLongCount(request)) return null;
       const rows = (await runInSlices(this.prepare(request), () => true))!;
-      if (!this.isCounted(rows) && !(await this.countLater(request, rows))) return null;
-      if (isMany(colors) && !(await this.stackLater(colors, mask))) return null;
+      if (!this.isCounted(rows) && !this.followsStacks(request) && !(await this.countLater(request, rows))) return null;
+      if (isMany(colors) && this.findStacks(colors, mask) === null && !(await this.stackLater(colors, mask))) return null;
       return runNow(this.sumRows(request, rows, runNow(this.findBins(request, rows))));
-    });
+    }, this.planShared(request));
     if (isMany(colors) && this.findStacks(colors, mask) === null) return counting;
     // Then there is nothing to count.
     const rows = this.isWholeAndCounted(request) ? null : findKnownRows(request);
     if (rows === null ? this.isWholeAndCounted(request) : this.isCounted(rows)) counting.read();
     return counting;
+  }
+
+  /** The whole bars of a view with many colors. Null when the bars at its edges take no longer. */
+  private planShared({ colors, mask }: BinRequest): (() => RowWork<unknown>) | null {
+    if (!isMany(colors) || this.findStacks(colors, mask) !== null) return null;
+    const shared = this.getShared(colors, mask);
+    const openCount = this.values.length - (this.findEarlierStacks(colors, mask)?.rowCount ?? 0);
+    if (shared === null || openCount < MIN_COLORED_ROWS_TO_WAIT) return null;
+    const { all } = shared;
+    return function* () { if (all.findStacks(colors, mask) === null) yield* all.stackAllRows(colors, mask); };
+  }
+
+  /** All rows of the bars that a view shows or cuts off, from the counts of other views. The newest rows can be missing. */
+  findWholeBars({ colors, marks, mask }: BinRequest): readonly BinStack[] | null {
+    if (!isMany(colors) || marks !== null) return null;
+    const all = this.getShared(colors, mask)?.all;
+    const stacks = all && (all.findStacks(colors, mask) ?? all.findEarlierStacks(colors, mask)?.stacks);
+    const { binCount, firstBin } = this.grid;
+    return stacks && stacks.length >= firstBin + binCount ? stacks.slice(firstBin, firstBin + binCount) : null;
   }
 
   /** Returns whether something else than the page has counted these rows. */
@@ -317,10 +369,24 @@ export class BinRows {
 
   /** Counts only what has changed since the last time. */
   private *findBins(request: BinRequest, rows: CountedRows): RowWork<BinCounts> {
+    const { colors, mask } = request;
+    if (isMany(colors) && this.followsStacks(request) && !this.isCounted(rows)) {
+      const stacks = this.findStacks(colors, mask) ?? (yield* this.stackAllRows(colors, mask));
+      return this.keep(request, rows, {
+        counts: Uint32Array.from(stacks, ({ rowCount }) => rowCount),
+        dropped: 0, firstRows: new Uint32Array(0), firstValues: new Float64Array(0), marked: null,
+      });
+    }
     const source = this.getSource(request);
     const classCount = rows.colors?.classes ? rows.colors.palette.length : 0;
     return this.keep(request, rows, source !== null && !this.hasCounts(rows, rows.marks)
       ? sumNumbers(yield* source.findBins(request, rows), source.grid, this.grid, classCount) : yield* this.follow(request, rows));
+  }
+
+  /** Whether the stacks of many colors tell the counts as well. They miss values between two bins, which only rounding can leave there. */
+  private followsStacks({ colors, marks }: BinRequest): boolean {
+    if (!isMany(colors) || marks !== null) return false;
+    return !(this.hasGaps ??= createBinCells(this.grid, this.values)?.bins.includes(-1) ?? true);
   }
 
   private *follow(request: BinRequest, rows: CountedRows): RowWork<BinCounts> {
@@ -380,6 +446,15 @@ export class BinRows {
     return [shown, all].find((known) => known && continues(mask, known.mask) && continues(colors, known.colors)) ?? null;
   }
 
+  /** Bins that already have most of the stacks, or will have them for the next views as well. */
+  private getShared(colors: ManyColors, mask: RowMask | null): SharedBins | null {
+    if (!this.means.usesKernels || colors.painting === null || this.values.length < MIN_KERNEL_ROWS) return null;
+    const [shared] = this.shared ??= [this.findShared(this.grid)];
+    // With other colors or rows in the same view, only the bins in view count.
+    const isNewView = this.lastStacks.shown === null && this.earlierStacks === null;
+    return shared && (isNewView || shared.all.findStacks(colors, mask) || shared.all.findEarlierStacks(colors, mask)) ? shared : null;
+  }
+
   private keepStacks(known: Omit<KnownStacks, 'rowCount'>): readonly BinStack[] {
     this.earlierStacks = null;
     this.lastStacks.shown = { ...known, rowCount: this.values.length };
@@ -388,38 +463,59 @@ export class BinRows {
   }
 
   private *stackAllRows(colors: ManyColors, mask: RowMask | null): RowWork<readonly BinStack[]> {
+    this.hasStacks = true;
     const earlier = this.findEarlierStacks(colors, mask);
-    const first = earlier?.rowCount ?? 0;
-    const { grouper, known, start } = this.planStacks(colors, mask, earlier);
-    if (grouper === null) return this.keepStacks({ colors, mask, stacks: yield* this.stackInLoop(colors, mask, [[first, this.values.length]], earlier?.stacks) });
-    const { lists, parts } = yield* grouper.group([[start, this.values.length]], known);
-    return this.keepStacks({ colors, mask, parts, stacks: lists.map((list) => new BinStack(list)) });
+    const plan = this.planStacks(colors, mask, earlier);
+    if (plan === null) {
+      const stacks = yield* this.stackInLoop(colors, mask, [[earlier?.rowCount ?? 0, this.values.length]], earlier?.stacks);
+      return this.keepStacks({ colors, edges: null, mask, stacks });
+    }
+    const { grouper, known, shared, start } = plan;
+    if (shared !== null && shared.all.findStacks(colors, mask) === null) yield* shared.all.stackAllRows(colors, mask);
+    return this.joinStacks(colors, mask, shared, shared?.edges.size === 0 ? NO_GROUPS : yield* grouper.group([[start, this.values.length]], known));
   }
 
   /** Returns whether other threads have stacked all rows. */
   private async stackLater(colors: ManyColors, mask: RowMask | null): Promise<boolean> {
-    const { grouper, known, start } = this.planStacks(colors, mask, this.findEarlierStacks(colors, mask));
-    const grouped = await grouper?.groupLater(start, this.values.length, known);
-    if (grouped) this.keepStacks({ colors, mask, parts: grouped.parts, stacks: grouped.lists.map((list) => new BinStack(list)) });
-    return Boolean(grouped);
+    this.hasStacks = true;
+    const plan = this.planStacks(colors, mask, this.findEarlierStacks(colors, mask));
+    if (plan === null) return false;
+    const { grouper, known, shared, start } = plan;
+    if (shared !== null && shared.all.findStacks(colors, mask) === null && !(await shared.all.stackLater(colors, mask))) return false;
+    const grouped = shared?.edges.size === 0 ? NO_GROUPS : await grouper.groupLater(start, this.values.length, known);
+    if (grouped !== null) this.joinStacks(colors, mask, shared, grouped);
+    return grouped !== null;
   }
 
-  /** Kernels start at a multiple of 32, so a loop stacks the rows between those that are known and the next one. */
+  private joinStacks(colors: ManyColors, mask: RowMask | null, shared: SharedBins | null, { lists, parts }: GroupedRows): readonly BinStack[] {
+    const all = shared?.all.findStacks(colors, mask);
+    const stacks = Array.from({ length: this.grid.binCount }, (_, bin) => all?.[shared!.places[bin]!] ?? new BinStack(lists[bin]!));
+    return this.keepStacks({ colors, edges: shared?.edges ?? null, mask, parts, stacks });
+  }
+
+  /** Kernels start at a multiple of 32, so a loop stacks the rows between those that are known and the next one. Null when only the loop can do it. */
   private planStacks(colors: ManyColors, mask: RowMask | null, earlier: KnownStacks | null) {
-    const grouper = this.createGrouper(colors, mask);
-    if (grouper === null || !earlier?.parts) return { grouper, known: [], start: 0 };
+    const shared = this.getShared(colors, mask);
+    const grouper = this.createGrouper(colors, mask, shared?.edges);
+    if (grouper === null) return null;
+    if (earlier === null) return { grouper, known: [], shared, start: 0 };
     const start = Math.min(this.values.length, Math.ceil(earlier.rowCount / 32) * 32);
     const between = runNow(this.stackInLoop(colors, mask, [[earlier.rowCount, start]]));
-    return { grouper, known: [...earlier.parts, grouper.pack(between.map(({ groups }) => groups))], start };
+    const hasParts = earlier.edges === null || (shared !== null && [...shared.edges].every((bin) => earlier.edges!.has(bin)));
+    const parts = hasParts && earlier.parts ? earlier.parts : [earlier.stacks.map(({ groups }) => groups)];
+    return { grouper, known: [...parts, between.map(({ groups }) => groups)], shared, start };
   }
 
-  private createGrouper({ painting }: ManyColors, mask: RowMask | null) {
+  /** Only for some bins, if given. */
+  private createGrouper({ painting }: ManyColors, mask: RowMask | null, bins?: ReadonlySet<number>) {
     const { grid, means: { usesKernels }, values } = this;
     const cells = usesKernels && painting !== null && values.length >= MIN_KERNEL_ROWS ? createBinCells(grid, values) : null;
     if (painting === null || cells === null) return null;
     const lists = Array.from({ length: grid.binCount }, (): number[] => []);
-    cells.bins.forEach((bin, cell) => { if (bin >= 0) lists[bin]!.push(cell); });
-    return createRowGrouper({ cells, colors: painting, rows: toKernel(mask, values.length) }, lists);
+    cells.bins.forEach((bin, cell) => { if (bin >= 0 && bins?.has(bin) !== false) lists[bin]!.push(cell); });
+    const shown = toKernel(mask, values.length);
+    const rows = bins === undefined ? shown : { args: [shown, { args: findRanges(cells, bins, values), op: 'or' }], op: 'and' } as const;
+    return createRowGrouper({ cells, colors: painting, rows }, lists, bins !== undefined);
   }
 
   private *stackRows(colors: ManyColors, mask: RowMask | null, parts: readonly RowPart[]): RowWork<readonly BinStack[]> {
@@ -463,14 +559,7 @@ export class BinRows {
     const length = Math.ceil(values.length / 32);
     const cells = createBinCells(this.grid, values);
     if (cells === null) return new Uint32Array(length);
-    const ranges: RowKernel[] = [];
-    for (let cell = 1; cell < cells.bins.length; cell += 1) {
-      if (!bins.has(cells.bins[cell]!)) continue;
-      const min = cells.starts[cell - 1]!;
-      while (bins.has(cells.bins[cell + 1] ?? -1)) cell += 1;
-      ranges.push({ max: getPrevious(cells.starts[cell]!), min, op: 'range', values });
-    }
-    const all: RowKernel = { args: [...(mask === null ? [] : [{ mask, op: 'mask' } as const]), { args: ranges, op: 'or' }], op: 'and' };
+    const all: RowKernel = { args: [...(mask === null ? [] : [{ mask, op: 'mask' } as const]), { args: findRanges(cells, bins, values), op: 'or' }], op: 'and' };
     const isWhole = mask === null || mask.length >= length;
     const runner = this.means.usesKernels && isWhole ? createRowRunner(all) : null;
     const rows = runner?.createMask(values.length) ?? new Uint32Array(length);
@@ -511,6 +600,88 @@ export class BinRows {
     const grid = { ...this.grid, binCount: 1, last: value, max: value, min: value };
     return runNow(countBins(this.values, grid, { colors: null, marks: null, mask }, this.means.usesKernels)).counts[0]!;
   }
+}
+
+/** The values of some bins. */
+function findRanges(cells: BinCells, bins: ReadonlySet<number>, values: NumberColumn): RowKernel[] {
+  const ranges: RowKernel[] = [];
+  for (let cell = 1; cell < cells.bins.length; cell += 1) {
+    if (!bins.has(cells.bins[cell]!)) continue;
+    const min = cells.starts[cell - 1]!;
+    while (bins.has(cells.bins[cell + 1] ?? -1)) cell += 1;
+    ranges.push({ max: getPrevious(cells.starts[cell]!), min, op: 'range', values });
+  }
+  return ranges;
+}
+
+/** All bins of one width, for a view that shows only some of them. */
+interface SharedBins {
+  readonly all: BinRows;
+  /** The bin of `all` with the same values, or -1. */
+  readonly places: Int32Array;
+  /** The other ones, which the view cuts off. */
+  readonly edges: ReadonlySet<number>;
+}
+
+/** The bins of views that move. All views with bins of the same width share the stacks of whole bins. */
+export class WideBins {
+  private all: BinRows | null = null;
+  /** The last views, with the newest one at the end. */
+  private views: readonly BinGrid[] = [];
+
+  constructor(private readonly values: NumberColumn, private readonly means: CountMeans) {}
+
+  /** Goes on from the first rows of the same column. */
+  extend({ all, views }: WideBins): void {
+    this.views = views;
+    if (all === null) return;
+    this.all = new BinRows(this.values, all.grid, this.means);
+    this.all.extend(all);
+  }
+
+  /** The width of the last bins that only differ from this one because rounding gives each step of a gesture another width. */
+  keepSize(size: number, { max, min }: HistogramRange): number {
+    const most = size / (max - min) * Math.max(Math.abs(min), Math.abs(max)) * MAX_ROUNDING;
+    return [...this.views].reverse().find((view) => Math.abs(view.size - size) <= most)?.size ?? size;
+  }
+
+  /** Null for the first view with bins of this width, as the next one can have others. */
+  find(grid: BinGrid, { max, min }: HistogramRange): SharedBins | null {
+    const hasMoved = this.views.some((view) => view.size === grid.size && (view.min !== grid.min || view.max !== grid.max));
+    this.views = [...this.views.filter((view) => view.size !== grid.size), grid].slice(-MAX_VIEWS);
+    const known = this.all && matchBins(this.values, grid, this.all);
+    const binCount = Math.max(1, Math.ceil((max - min) / grid.size));
+    if (known || !hasMoved || binCount > MAX_WIDE_BINS) return known;
+    const all = new BinRows(this.values, { ...grid, binCount, firstBin: 0, last: max, max, min }, this.means);
+    const shared = matchBins(this.values, grid, all);
+    if (shared !== null) this.all = all;
+    return shared;
+  }
+}
+
+/** Relative to the ends of a view. */
+const MAX_ROUNDING = 8 * Number.EPSILON;
+const MAX_VIEWS = 4;
+/** All of them together have many more colors than those in view. */
+const MAX_WIDE_BINS = 1 << 10;
+/** A row that belongs to no bin at the edge takes less time by this factor. */
+const ROWS_PER_EDGE_ROW = 8;
+const NO_GROUPS: GroupedRows = { lists: [], parts: [] };
+
+/** Null when too few bins have the same values. */
+function matchBins(values: NumberColumn, grid: BinGrid, all: BinRows): SharedBins | null {
+  const others = describeBins(values, all.grid);
+  const places = Int32Array.from(describeBins(values, grid), (bin, index) => bin === others[grid.firstBin + index] ? grid.firstBin + index : -1);
+  const edges = new Set(Array.from(places.keys()).filter((bin) => places[bin] === -1));
+  return edges.size > Math.max(2, grid.binCount / 8) ? null : { all, edges, places };
+}
+
+/** The first value of each bin and the one after it. */
+function describeBins(values: NumberColumn, grid: BinGrid): string[] {
+  const bins = new Array<string>(grid.binCount).fill('');
+  const cells = createBinCells(grid, values);
+  cells?.bins.forEach((bin, cell) => { if (bin >= 0) bins[bin] += `${cells.starts[cell - 1]!} ${cells.starts[cell]!},`; });
+  return bins;
 }
 
 const getClasses = (colors: BinRequest['colors']): RowColors | null => isMany(colors) ? null : colors;

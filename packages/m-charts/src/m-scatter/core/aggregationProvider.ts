@@ -4,7 +4,7 @@ import { countBubbleAggregation, countHeatmapAggregation } from './aggregation.j
 import { BubbleCache, type BubbleHelp } from './bubbleCache.js';
 import type { BubblePlaces } from './bubblePlaces.js';
 import { getBubbleSource, prepareBubbleInstances } from './bubbleLayer.js';
-import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT } from './bubbles.js';
+import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from './bubbles.js';
 import type { CountedHeatmapRows, HeatmapCounter } from './heatmap.js';
 import { SelectedRows, type SelectionBits } from './selectionBits.js';
 import type { FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns } from './types.js';
@@ -25,13 +25,13 @@ export class ScatterAggregationProvider {
   private bubbles = new BubbleCache(true, this.selectedRows, this.places);
 
   reset(): void {
-    this.heatmaps = new Map();
-    this.append();
+    this.places = new Map();
+    this.forgetFilter();
   }
 
   append(): void {
     this.places = new Map();
-    this.forgetBubbles();
+    this.bubbles = new BubbleCache(true, this.selectedRows, this.places, this.bubbles);
   }
 
   forgetFilter(): void {
@@ -61,9 +61,15 @@ export class ScatterAggregationProvider {
   }
 }
 
-/** How long a stream waits for its next picture, so that counting all rows again takes a small part of the time. */
-export const getStreamPreviewMs = (last: FastScatterAggregationSet | null, shortestMs: number): number =>
-  Math.max(shortestMs, (last?.metrics.aggregateBuildMs ?? 0) * 4);
+/** One frame, for counts that take no time worth mentioning. */
+const FRAME_MS = 16;
+
+/** How long a stream waits for its next picture, so that counting takes a small part of the time. `longMs` is for pictures of many marks. */
+export function getStreamPreviewMs(last: FastScatterAggregationSet | null, longMs: number): number {
+  if (last === null) return longMs;
+  const hasFewMarks = last.kind === 'heatmap' || last.totalAggregateCount <= MAX_LIVE_BUBBLES;
+  return Math.max(hasFewMarks ? FRAME_MS : longMs, last.metrics.aggregateBuildMs * 4);
+}
 
 function* countBubbles(
   columns: FastScatterPointColumns, request: Extract<FastScatterAggregationRequest, { mode: 'bubble' }>, cache: BubbleCache, help?: BubbleHelp,

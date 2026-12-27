@@ -637,6 +637,8 @@ export interface RowGroups {
   readonly bounds: Uint32Array;
   readonly cellCount: number;
   readonly groups: Uint8Array;
+  /** Whether each list of cells has every color once and in order, as `groups::merge` leaves them. */
+  readonly isMerged?: true;
 }
 
 /** What each block returned and found: marked rows, counted rows, and three numbers for each measured column. */
