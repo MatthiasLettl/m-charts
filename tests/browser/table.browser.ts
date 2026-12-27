@@ -139,7 +139,8 @@ export const findJump = (sourceIndex: number) => findChangedLines(() => plot.com
 const createUnsearchable = (count: number, modulus: number) => Array.from({ length: count }, (_, row) => (row * 37) % modulus);
 
 /** Sorts of many numbers show the right rows at once, before and after the whole order is known. */
-export async function sortMany() {
+/** Without memory for a list of all rows, the search has to do. */
+export async function sortMany(hasMemory = true) {
   const count = 1_500_000;
   const value = Float32Array.from({ length: count }, (_, row) => (row * 7919) % 1_000_003 / 7);
   const kind = Uint8Array.from({ length: count }, (_, row) => row % 3);
@@ -151,6 +152,17 @@ export async function sortMany() {
   const readRows = () => places.map((position) => commands.getSourceIndex(position)!);
   let changes = 0;
   plot.on('rowschange', () => { changes += 1; });
+  let refusals = 0;
+  const { Uint32Array: List } = globalThis;
+  if (!hasMemory) {
+    globalThis.Uint32Array = new Proxy(List, {
+      construct(target, args: ConstructorParameters<typeof List>) {
+        if (typeof args[0] !== 'number' || args[0] < count) return new target(...args);
+        refusals += 1;
+        throw new RangeError('Array buffer allocation failed');
+      },
+    });
+  }
   void commands.setSort([{ columnId: 'kind', direction: 'descending' }, { columnId: 'value', direction: 'ascending' }]);
   const isReady = !commands.getStateSnapshot().isOrdering;
   const isRight = () => readRows().every((row, index) => row === plain[places[index]!]);
@@ -170,7 +182,9 @@ export async function sortMany() {
   view.addFilter({ id: 'low', predicate: { field: 'value', max: 1000, min: 0, op: 'between' } });
   const low = plain.filter((row) => value[row]! <= 1000);
   const filtered = { count: commands.getLayout().rowCount === low.length, isRight: [0, 5000, low.length - 1].every((at) => commands.getSourceIndex(at) === low[at]) };
-  return { ...results, changes, filtered, isSelectionRight, later };
+  await settle();
+  globalThis.Uint32Array = List;
+  return { ...results, changes, filtered, isSelectionRight, later, refusals };
 }
 
 /** Rows on the screen before the first sort of many rows is ready, and what a zoom reports while another one runs. */

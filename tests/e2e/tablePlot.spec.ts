@@ -421,10 +421,13 @@ test('a new order keeps the filter, the zoom and new names', async ({ page }) =>
 });
 
 test('many sorted rows are right at once, and stay so in the overview and with a filter', async ({ page }) => {
-  expect(await call(page, 'sortMany')).toEqual({
-    changes: 2, filtered: { count: true, isRight: true }, isReady: true, isRight: true, isSelectionRight: true, later: { isRight: true, text: 2 }, rowPosition: 1234,
-  });
-  await call(page, 'close');
+  for (const hasMemory of [true, false]) {
+    expect(await call(page, 'sortMany', hasMemory)).toEqual({
+      changes: 2, filtered: { count: true, isRight: true }, isReady: true, isRight: true, isSelectionRight: true, later: { isRight: true, text: 2 },
+      refusals: hasMemory ? 0 : 1, rowPosition: 1234,
+    });
+    await call(page, 'close');
+  }
 });
 
 test('a column that somebody unpinned stays so on the next visits', async ({ page }) => {
