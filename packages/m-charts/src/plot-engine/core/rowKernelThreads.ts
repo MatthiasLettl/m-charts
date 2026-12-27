@@ -561,6 +561,15 @@ function describeJob(
   };
 }
 
+/** Memory that all threads see. Null when there is no room for it, so that the page has to do the job. */
+function openShared(byteLength: number): SharedArrayBuffer | null {
+  try {
+    return new SharedArrayBuffer(byteLength);
+  } catch {
+    return null;
+  }
+}
+
 /** Without an `id`, the workers do not answer. */
 function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | null {
   const { from, output, program: { tally }, results, rows, table, tallies, to } = job;
@@ -573,11 +582,14 @@ function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | nu
   const outputLength = output === undefined ? 0 : output.isScattered ? output.out.length : getOutputLength(output, to - from);
   if (output !== undefined && !isShared(output.out)) {
     const byteLength = outputLength * output.out.BYTES_PER_ELEMENT;
-    if (threads.output === null || threads.output.byteLength < byteLength) threads.output = new SharedArrayBuffer(byteLength);
+    if (threads.output === null || threads.output.byteLength < byteLength) threads.output = openShared(byteLength);
+    if (threads.output === null) return null;
     const out = new TYPES[typeOf(output.out)]!(threads.output as unknown as ArrayBuffer, 0, outputLength) as BlockOutput['out'];
     sharedOutput = { ...output, at: 0, out };
   }
-  const sharedTable = table && new Int32Array(new SharedArrayBuffer(table.byteLength));
+  const tableMemory = table && openShared(table.byteLength);
+  if (tableMemory === null) return null;
+  const sharedTable = tableMemory && new Int32Array(tableMemory);
   const message = { ...describeJob(kernels, { ...job, output: sharedOutput }, table?.length), job: id, table: sharedTable };
   const { blockCount, control, groupCount, results: sharedResults } = message;
   const helpers = threads.ready.slice(0, groupCount - 1);
@@ -662,11 +674,9 @@ export function openColorMemory(rowCount: number): Uint32Array | null {
   if (threads == null || threads.ready.length === 0) return null;
   let colors = threads.colors?.deref();
   if (colors === undefined || colors.rows.length < rowCount) {
-    try {
-      threads.colors = new WeakRef(colors = { rows: new Uint32Array(new SharedArrayBuffer(rowCount * 4)) });
-    } catch {
-      return null;
-    }
+    const memory = openShared(rowCount * 4);
+    if (memory === null) return null;
+    threads.colors = new WeakRef(colors = { rows: new Uint32Array(memory) });
   }
   return colors.rows;
 }
@@ -685,7 +695,9 @@ export function countOnThreads(kernels: KernelModule, stages: readonly TableStag
   if (!stages.every(({ paint, tables }) => (paint === undefined || canShare(paint.program)) && tables.every(({ program }) => canShare(program)))) return null;
   const { jobs, ready } = threads;
   const copies = new Map<ArrayBufferView, Uint32Array>();
-  const results = stages[0]!.tables.map(({ tableLength }) => ({ id: lastJob += 1, table: new Int32Array(new SharedArrayBuffer(tableLength * 4)) }));
+  const tables = stages[0]!.tables.map(({ tableLength }) => openShared(tableLength * 4));
+  if (!tables.every((table) => table !== null)) return null;
+  const results = tables.map((table) => ({ id: lastJob += 1, table: new Int32Array(table) }));
   const messages = stages.map(({ paint, tables: tableJobs }) => ({
     paint: paint && describeJob(kernels, paint, undefined, { copies }),
     tables: tableJobs.map((job, index) => ({ ...describeJob(kernels, job, job.tableLength, { colors: paint?.output!.out, copies }), ...results[index]! })),
