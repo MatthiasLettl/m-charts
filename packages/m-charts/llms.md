@@ -4033,8 +4033,8 @@ its old search is dropped.
 ### Little on top
 
 The library has no framework, no layout engine and no animations. It creates a few elements,
-and one chart with gestures and axes adds between 40 and 130 KB, compressed, to your page. Your app draws
-the rest with its own means.
+and one chart with gestures and axes adds between 130 and 250 KB, compressed, to your page. About 50 KB of
+that are the WebAssembly, which all charts share. Your app draws the rest with its own means.
 
 Where the limits are is shown in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), including
