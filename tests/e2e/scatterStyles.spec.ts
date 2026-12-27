@@ -38,9 +38,9 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
 
   for (const [title, run, rows, largestStep] of [
     ['shows points with the styles that changed while it showed something else', 'compareModeChanges', 300_000, 0],
-    // Enough rows that some of them are shown first. How many are drawn at once depends on the time,
+    // Enough rows that some of them are shown first, also instead of others. How many are drawn at once depends on the time,
     // and points that show through by less than half a step are left out.
-    ['shows all rows after changes while they were on their way', 'compareEarlyChanges', 4_200_000, 1],
+    ['shows all rows after changes while they were on their way', 'compareEarlyChanges', 8_400_000, 1],
     ['shows arrays that have other values than before', 'compareRefilledColumns', 100_000, 0],
     ['shows whole numbers with a sign where floats are', 'compareSignedColumns', 3_001, 1],
   ] as const) {
@@ -57,3 +57,14 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     });
   }
 }
+
+test('webgpu tells about rows without memory and shows the next ones', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+  await page.setViewportSize({ height: 400, width: 800 });
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
+  const { colors, largestStep, states } = await page.evaluate(async (fixture) => (await import(fixture)).updateWithoutMemory(10_000), fixture);
+  expect(states).toEqual(['No memory left.', 'ready']);
+  expect(largestStep).toBe(0);
+  expect(colors).toBeGreaterThan(1);
+});

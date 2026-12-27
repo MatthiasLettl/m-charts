@@ -329,6 +329,27 @@ export async function compareRefilledColumns(renderer: 'webgl2' | 'webgpu', rows
   return result;
 }
 
+/** Passes rows that the graphics card has no memory for, and then others. Returns what the chart reports. */
+export async function updateWithoutMemory(rows: number) {
+  const { columns, createChart } = createCharts('webgpu', rows);
+  const chart = await createChart(0, null, 'points');
+  await settle();
+  const states: string[] = [];
+  chart.on('renderstate', ({ message, state }) => { states.push(message ?? state); });
+  const { createBuffer } = GPUDevice.prototype;
+  GPUDevice.prototype.createBuffer = () => { throw new RangeError('No memory left.'); };
+  chart.update({ columns: { ...columns } });
+  await settle();
+  GPUDevice.prototype.createBuffer = createBuffer;
+  chart.update({ columns: { ...columns, x: columns.y.y, y: { y: columns.x } } });
+  const like = await createChart(1, null, 'points', { ...columns, x: columns.y.y, y: { y: columns.x } });
+  await settle();
+  const picture = await comparePictures();
+  removeChart(chart);
+  removeChart(like);
+  return { ...picture, states };
+}
+
 /** Compares charts of whole numbers with a sign with charts of the same numbers as floats. */
 export async function compareSignedColumns(renderer: 'webgl2' | 'webgpu', rows: number) {
   const { createChart } = createCharts(renderer, 1);

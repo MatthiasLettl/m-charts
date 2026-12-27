@@ -291,6 +291,9 @@ const HOVER_OVERLAY_COLOR_DARK: readonly [number, number, number, number] = [
   0.96,
 ];
 
+/** Fewer new rows replace the old ones within about a frame. */
+const MIN_BACKGROUND_ROWS = 2 ** 23;
+
 export class FastScatterWebglRenderer implements FastScatterController {
   private readonly canvas: HTMLCanvasElement;
   private readonly bubbleProgram: FastScatterBubbleProgram;
@@ -888,7 +891,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.stylesMissing = !showsPoints;
     const work = this.points.writeColumns(columns, this.plotColumns, showsPoints);
     const { activeMask, ids, x, y } = columns;
-    const sample = isFirst ? createScatterSample(showsPoints ? columns : { activeMask, ids, x, y }, this.plotColumns.map(({ yKey }) => yKey)) : null;
+    const sample = isFirst || columns.x.length >= MIN_BACKGROUND_ROWS ? createScatterSample(showsPoints ? columns : { activeMask, ids, x, y }, this.plotColumns.map(({ yKey }) => yKey)) : null;
     if (sample === null) {
       this.finishUpload(this.uploadRun.complete(work)!.bytes);
       return;

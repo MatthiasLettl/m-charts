@@ -44,11 +44,7 @@ import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import { createCoveragePhases, createScatteredPhases, createSortedPhases, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
-import {
-  FAST_SCATTER_WEBGPU_AGGREGATE_SHADER,
-  FAST_SCATTER_WEBGPU_COMPOSITE_SHADER,
-  FAST_SCATTER_WEBGPU_SHADER,
-} from './shaders.js';
+import { getScatterPipelines, type ScatterPipelines } from './pipelines.js';
 import {
   encodeFastScatterWebgpuRange,
   encodeFastScatterWebgpuValue,
@@ -130,32 +126,23 @@ interface ColumnUser extends OriginUser<EncodedColumn> {
 
 type ColumnMove = OriginMove<EncodedColumn, ColumnUser>;
 
-interface GpuResources {
-  aggregateBindGroupLayout: GPUBindGroupLayout;
-  aggregatePipeline: GPURenderPipeline;
-  backgroundPipeline: GPURenderPipeline;
-  bindGroupLayout: GPUBindGroupLayout;
+interface GpuResources extends ScatterPipelines {
   cacheHeight: number;
   cacheTexture: GPUTexture;
   cacheView: GPUTextureView;
   cacheWidth: number;
-  compositeBindGroupLayout: GPUBindGroupLayout;
-  compositePipeline: GPURenderPipeline;
-  compositeSampler: GPUSampler;
   /** Created with the first frame that shows counts. */
   densityLayer: ScatterDensityLayer | null;
   /** Created with the first frame that has many rows. */
   pointLayer: ScatterPointLayer | null;
   identitySourceOrder: boolean;
   inverseSourceIndex?: Uint32Array;
-  pointPipeline: GPURenderPipeline;
   plots: PlotResources[];
   pointCapacity: number;
   selectedBuffer: GPUBuffer;
   selectedCapacity: number;
   selectedCount: number;
   selectedDense: boolean;
-  shaderModule: GPUShaderModule;
   /** The styles to draw: of the source, or as a client view computes them. */
   styles: ScatterPointStyles;
   sourceStyles: ScatterPointStyles;
@@ -378,6 +365,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private pendingDraw = false;
   /** The last frame waits to be moved until the GPU has shown an earlier view. */
   private pendingCachedDraw = false;
+  /** Whether the last rows did not get onto the graphics card. */
+  private hasFailed = false;
   private pointCapacity: number;
   private sampleReady = false;
   private rebuildVersion = 0;
@@ -511,7 +500,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (aggregateVisualChanged) this.aggregateVisualDirty = true;
 
     if (rebuild && this.context !== null) {
-      void this.rebuildResources();
+      this.pointCapacity = normalizePointCapacity(this.rendererOptions.pointCapacity, this.options.columns.x.length);
+      void this.replaceRows();
       return;
     }
     // Points cannot wait for a selection that is still looked up.
@@ -1131,6 +1121,19 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         }),
       });
       throw error;
+    }
+  }
+
+  private async replaceRows(): Promise<void> {
+    const { lifecycle } = this.rendererOptions;
+    try {
+      await this.rebuildResources();
+      if (this.gpu === null || !this.hasFailed) return;
+      this.hasFailed = false;
+      lifecycle?.onRecovered?.();
+    } catch (error) {
+      this.hasFailed = true;
+      if (!this.disposed) lifecycle?.onError?.(error);
     }
   }
 
@@ -2958,13 +2961,15 @@ async function createGpuResources(
           await createColumn(values, `m-scatter-webgpu/y/${yKey}`, yDomainByKey.get(yKey)),
         ] as const;
       })),
+      getScatterPipelines(device, context.format),
     ]);
   } catch (error) {
     // A shared device outlives this plot, so a cancelled start must clean up.
     for (const task of columnTasks) void task.then(releaseEncodedColumn, () => undefined);
     throw error;
   }
-  const [x, styles, sourceMapping, , encodedYColumns] = created;
+  const [x, styles, sourceMapping, , encodedYColumns, pipelines] = created;
+  const { bindGroupLayout, compositeBindGroupLayout, compositeSampler } = pipelines;
   const yByKey = new Map<string, EncodedColumn>(encodedYColumns);
   const selectedBuffer = device.createBuffer({
     label: 'm-scatter-webgpu/selected-indices',
@@ -2979,146 +2984,6 @@ async function createGpuResources(
   });
   if (columns.activeMask) writeWords(device.queue, visibleBuffer, columns.activeMask.subarray(0, visibleWordCount));
   else markAll(device.queue, visibleBuffer);
-  const bindGroupLayout = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, buffer: { type: 'uniform' }, visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX },
-      { binding: 1, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 2, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 3, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 4, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 5, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 6, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-      { binding: 7, buffer: { type: 'read-only-storage' }, visibility: GPUShaderStage.VERTEX },
-    ],
-    label: 'm-scatter-webgpu/point-bindings',
-  });
-  const shaderModule = device.createShaderModule({
-    code: FAST_SCATTER_WEBGPU_SHADER,
-    label: 'm-scatter-webgpu/point-shader',
-  });
-  const compilationInfo = await shaderModule.getCompilationInfo();
-  const shaderErrors = compilationInfo.messages.filter(
-    (message) => message.type === 'error',
-  );
-  if (shaderErrors.length > 0) {
-    throw new Error(
-      `m-scatter-webgpu WGSL compilation failed: ${shaderErrors
-        .map((message) => `${message.lineNum}:${message.linePos} ${message.message}`)
-        .join('; ')}`,
-    );
-  }
-  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
-  const pointPipeline = await device.createRenderPipelineAsync({
-      fragment: {
-        entryPoint: 'pointFragment',
-        module: shaderModule,
-        targets: [{
-          blend: {
-            alpha: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'one' },
-            color: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'src-alpha' },
-          },
-          format: context.format,
-        }],
-      },
-      label: 'm-scatter-webgpu/point-pipeline',
-      layout: pipelineLayout,
-      primitive: { topology: 'triangle-strip' },
-      vertex: {
-        entryPoint: 'pointVertex',
-        module: shaderModule,
-      },
-    });
-  const backgroundPipeline = device.createRenderPipeline({
-    fragment: {
-      entryPoint: 'backgroundFragment',
-      module: shaderModule,
-      targets: [{ format: context.format }],
-    },
-    label: 'm-scatter-webgpu/background-pipeline',
-    layout: pipelineLayout,
-    primitive: { topology: 'triangle-list' },
-    vertex: { entryPoint: 'backgroundVertex', module: shaderModule },
-  });
-  const aggregateBindGroupLayout = device.createBindGroupLayout({
-    label: 'm-scatter-webgpu/aggregate-bindings',
-    entries: [
-      {
-        binding: 0,
-        buffer: { type: 'uniform' },
-        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX,
-      },
-      {
-        binding: 1,
-        buffer: { type: 'read-only-storage' },
-        visibility: GPUShaderStage.VERTEX,
-      },
-    ],
-  });
-  const aggregateModule = device.createShaderModule({
-    code: FAST_SCATTER_WEBGPU_AGGREGATE_SHADER,
-    label: 'm-scatter-webgpu/aggregate-shader',
-  });
-  const aggregateCompilationInfo = await aggregateModule.getCompilationInfo();
-  const aggregateShaderErrors = aggregateCompilationInfo.messages.filter(
-    (message) => message.type === 'error',
-  );
-  if (aggregateShaderErrors.length > 0) {
-    throw new Error(
-      `m-scatter-webgpu aggregate WGSL compilation failed: ${aggregateShaderErrors
-        .map((message) => `${message.lineNum}:${message.linePos} ${message.message}`)
-        .join('; ')}`,
-    );
-  }
-  const aggregatePipeline = await device.createRenderPipelineAsync({
-    fragment: {
-      entryPoint: 'aggregateFragment',
-      module: aggregateModule,
-      targets: [{
-        blend: {
-          alpha: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'one' },
-          color: { dstFactor: 'one-minus-src-alpha', operation: 'add', srcFactor: 'src-alpha' },
-        },
-        format: context.format,
-      }],
-    },
-    label: 'm-scatter-webgpu/aggregate-pipeline',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [aggregateBindGroupLayout] }),
-    primitive: { topology: 'triangle-strip' },
-    vertex: { entryPoint: 'aggregateVertex', module: aggregateModule },
-  });
-  const compositeBindGroupLayout = device.createBindGroupLayout({
-    label: 'm-scatter-webgpu/composite-bindings',
-    entries: [
-      { binding: 0, sampler: { type: 'filtering' }, visibility: GPUShaderStage.FRAGMENT },
-      { binding: 1, texture: { sampleType: 'float' }, visibility: GPUShaderStage.FRAGMENT },
-      {
-        binding: 2,
-        buffer: { type: 'uniform' },
-        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX,
-      },
-    ],
-  });
-  const compositeModule = device.createShaderModule({
-    code: FAST_SCATTER_WEBGPU_COMPOSITE_SHADER,
-    label: 'm-scatter-webgpu/composite-shader',
-  });
-  const compositePipeline = device.createRenderPipeline({
-    fragment: {
-      entryPoint: 'compositeFragment',
-      module: compositeModule,
-      targets: [{ format: context.format }],
-    },
-    label: 'm-scatter-webgpu/composite-pipeline',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [compositeBindGroupLayout] }),
-    primitive: { topology: 'triangle-strip' },
-    vertex: { entryPoint: 'compositeVertex', module: compositeModule },
-  });
-  const compositeSampler = device.createSampler({
-    addressModeU: 'clamp-to-edge',
-    addressModeV: 'clamp-to-edge',
-    magFilter: 'linear',
-    minFilter: 'linear',
-  });
   const cacheTexture = createCacheTexture(device, context.format, 1, 1);
   const cacheView = cacheTexture.createView();
   const workTexture = createCacheTexture(device, context.format, 1, 1);
@@ -3165,20 +3030,13 @@ async function createGpuResources(
     .reduce((total, value) => total + (value.reused ? 0 : value.byteLength), 0);
 
   return {
-    aggregateBindGroupLayout,
-    aggregatePipeline,
-    backgroundPipeline,
-    bindGroupLayout,
+    ...pipelines,
     cacheHeight: 1,
     cacheTexture,
     cacheView,
     cacheWidth: 1,
-    compositeBindGroupLayout,
-    compositePipeline,
-    compositeSampler,
     densityLayer: null,
     pointLayer: null,
-    pointPipeline,
     identitySourceOrder: sourceMapping.identity,
     inverseSourceIndex: sourceMapping.inverse,
     plots,
@@ -3187,7 +3045,6 @@ async function createGpuResources(
     selectedCapacity: 1,
     selectedCount: 0,
     selectedDense: false,
-    shaderModule,
     styles,
     sourceStyles: styles,
     uploadBytes: columnUploadBytes + styles.byteLength,

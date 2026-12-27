@@ -6,7 +6,12 @@ import { createSharedGpu } from '../../packages/m-charts/src/plot-engine-webgpu/
 // A shared device outlives its plots and must not hold on to their callbacks.
 const lost = Promise.withResolvers<GPUDeviceLostInfo>();
 const device = { destroy() {}, features: new Set(), limits: {}, lost: lost.promise } as unknown as GPUDevice;
-const adapter = { features: new Set(), limits: {}, requestDevice: async () => device } as unknown as GPUAdapter;
+const limits = { maxBufferSize: 4e9, maxStorageBufferBindingSize: 2e9 };
+const requested: (GPUDeviceDescriptor | undefined)[] = [];
+const adapter = { features: new Set(), limits, requestDevice: async (descriptor?: GPUDeviceDescriptor) => {
+  requested.push(descriptor);
+  return device;
+} } as unknown as GPUAdapter;
 const canvas = {
   getContext: () => ({ configure() {}, unconfigure() {} }),
 } as unknown as HTMLCanvasElement;
@@ -16,6 +21,9 @@ Object.defineProperty(globalThis, 'navigator', {
   value: { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm', requestAdapter: async () => adapter } },
 });
 try {
+  // Later data can have more rows than the first.
+  (await leaseWebgpuContext({ canvas, requiredBufferSize: 1_000, requiredStorageBufferBindingSize: 1_000 })).release();
+  assert.deepEqual(requested.map((descriptor) => descriptor?.requiredLimits), [limits]);
   const sharedGpu = createSharedGpu();
   const calls: string[] = [];
   const open = (name: string) => leaseWebgpuContext({ canvas, onDeviceLost: () => calls.push(name), sharedGpu });
