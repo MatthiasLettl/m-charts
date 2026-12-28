@@ -324,6 +324,16 @@ for (const seriesCount of [1, 40]) {
     }
   }
 }
+// Arrays can get other values on the way. The chart reads them again after that, so this only has to come to an end.
+for (const step of [1, 5, 10, 14, 17, 20]) {
+  const x = Float64Array.from({ length: 300_000 }, random);
+  const work = findLineRows({ ...base, series: Uint8Array.from({ length: x.length }, (_, row) => row % 7), x }, 7);
+  for (let index = 0; index < step; index += 1) assert.equal(work.next().done, false);
+  x.set(Float64Array.from(x, random));
+  let result = work.next();
+  while (result.done !== true) result = work.next();
+  assert.equal(result.value.starts.length, 7);
+}
 assert.throws(
   () => createLineRows({ ...base, series: Uint32Array.of(4_000_000_000), x: Float64Array.of(1) }),
   /Series codes must be below 65536/u,

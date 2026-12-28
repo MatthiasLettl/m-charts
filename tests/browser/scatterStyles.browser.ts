@@ -276,9 +276,9 @@ for (const method of ['drawArrays', 'drawArraysInstanced', 'getSyncParameter'] a
 }
 
 /** Waits until the charts are done with their pictures, which takes some seconds without a graphics card. */
-async function settle(): Promise<void> {
-  await wait(700);
-  while (performance.now() - drawnAt < 400) await wait(50);
+async function settle(pause = 700): Promise<void> {
+  await wait(pause);
+  while (performance.now() - drawnAt < pause / 2) await wait(50);
 }
 
 
@@ -335,6 +335,47 @@ export async function compareModeChanges(renderer: 'webgl2' | 'webgpu', rows: nu
     result[`own columns after a ${mode}`] = await comparePictures();
     charts.forEach(removeChart);
   }
+  return result;
+}
+
+/** Goes from each kind of styles to each other one, and compares the points with those of a new chart. */
+export async function compareStyleChanges(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const { columns, createChart } = createCharts(renderer, rows);
+  const kind = Uint8Array.from({ length: rows }, (_, row) => row % 5);
+  const createView = () => createScatterClientDataView({
+    columns, fields: { kind: { kind: 'categorical', values: kind }, x: { kind: 'numeric', values: columns.x }, y: { kind: 'numeric', values: columns.y.y } },
+  });
+  const some = { field: 'x', op: 'lt', value: 0.5 } as const;
+  const color = byKind(['#ff4020', '#20ff40', '#4020ff', '#ffc000', '#00c0ff']);
+  // Shaders look some up while they draw, and work others out before.
+  const styles: Record<string, readonly ClientStyleRule[]> = {
+    'both looked up': [{ channels: { color, size: byKind([2, 3, 4, 5, 6]) }, id: 'all' }],
+    'both worked out': [createStyle('#ff4020'), { channels: { color: { op: 'constant', value: '#20ff40' }, size: { op: 'constant', value: 3 } }, id: 'some', when: some }],
+    'colors worked out': [{ channels: { color, opacity: ramp('y', [0, 1], [0.2, 1]), size: byKind([6, 5, 4, 3, 2]) }, id: 'all' }],
+    none: [],
+    'sizes worked out': [{ channels: { color: ramp('x', [0, 1], ['#000000', '#4020ff']), shape: byKind([0, 1, 2, 3, 4]), size: ramp('y', [0, 1], [2, 8]) }, id: 'all' }],
+  };
+  const result: Record<string, PictureComparison> = {};
+  const names = Object.keys(styles);
+  const view = createView();
+  const changed = await createChart(0, view, 'points');
+  const show = async (name: string) => {
+    view.replaceState({ ...view.getState(), styles: styles[name]! });
+    await settle(200);
+  };
+  for (const name of names) {
+    const newView = createView();
+    newView.replaceState({ ...newView.getState(), styles: styles[name]! });
+    const like = await createChart(1, newView, 'points');
+    for (const before of names) {
+      if (before === name) continue;
+      await show(before);
+      await show(name);
+      result[`${name} after ${before}`] = await comparePictures();
+    }
+    removeChart(like);
+  }
+  removeChart(changed);
   return result;
 }
 

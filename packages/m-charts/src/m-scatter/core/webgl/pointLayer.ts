@@ -1018,8 +1018,8 @@ export class ScatterWebglPoints {
   /** Columns that are missing have the same value for all rows. It belongs to the context, not to a vertex array. */
   private setConstants(): void {
     const { gl } = this;
-    if (this.colors === null) gl.vertexAttrib4f(COLOR, ...this.color);
-    // Without a buffer, only this tells that the column has integers.
+    // Without a buffer, only this tells whether the column has integers, and painted styles leave some in every column.
+    if (this.colors === null || this.colors.lookup !== undefined) gl.vertexAttrib4f(COLOR, ...this.color);
     if (this.forms === null || this.forms.lookup !== undefined) gl.vertexAttribI4ui(FORM, this.form, 0, 0, 0);
   }
 

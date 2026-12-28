@@ -86,6 +86,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
 
   for (const [title, run, rows, largestStep] of [
     ['shows points with the styles that changed while it showed something else', 'compareModeChanges', 300_000, 0],
+    ['shows styles of each kind after those of each other kind', 'compareStyleChanges', 50_000, 0],
     // Enough rows that some of them are shown first, also instead of others. How many are drawn at once depends on the time,
     // and points that show through by less than half a step are left out.
     ['shows all rows after changes while they were on their way', 'compareEarlyChanges', 8_400_000, 1],

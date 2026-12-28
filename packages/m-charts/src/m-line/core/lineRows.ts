@@ -118,14 +118,17 @@ function* findSeriesParts(series: SeriesCodes, x: ArrayLike<number>, seriesCount
   return { ends, order: null, size: x.length, starts, x };
 }
 
-/** Puts the rows of each series together. Null when `order` does not sort them, or the table without one. */
+/**
+ * Puts the rows of each series together. Null when the table does not sort them and there is no `order`. With one, the values
+ * can only be out of order when the arrays get others meanwhile. The chart then reads them again.
+ */
 function* groupRows(series: SeriesCodes, x: ArrayLike<number>, seriesCount: number, order: Uint32Array | null): RowWork<LineRows | null> {
   const count = order === null ? x.length : countFiniteRows(x, order);
   if (hasThreads([series, x]) && (order !== null || readRange(x, 0, count).isComplete)) {
     const rows = yield* sortColumn(series, { rows: order?.subarray(0, count) });
     // They are together already.
     if (rows === null && order === null) return null;
-    if (rows !== undefined) return yield* findSeriesEnds(series, x, seriesCount, rows ?? order!.subarray(0, count));
+    if (rows !== undefined) return yield* findSeriesEnds(series, x, seriesCount, rows ?? order!.subarray(0, count), order !== null);
   }
   const starts = new Uint32Array(seriesCount);
   const ends = new Uint32Array(seriesCount);
@@ -144,7 +147,7 @@ function* groupRows(series: SeriesCodes, x: ArrayLike<number>, seriesCount: numb
       const value = x[row]!;
       if (!Number.isFinite(value)) continue;
       const code = series[row]!;
-      if (value < last[code]!) return null;
+      if (order === null && value < last[code]!) return null;
       last[code] = value;
       const at = ends[code]!++;
       rows[at] = row;
@@ -155,8 +158,8 @@ function* groupRows(series: SeriesCodes, x: ArrayLike<number>, seriesCount: numb
   return { ends, order: rows, size: count, starts, x: sorted };
 }
 
-/** Finds where each series is among rows in the order of their series. Null when the rows of one are not in the order of X. */
-function* findSeriesEnds(series: SeriesCodes, x: ArrayLike<number>, seriesCount: number, order: Uint32Array): RowWork<LineRows | null> {
+/** Finds where each series is among rows in the order of their series. Null when the rows of one are not in the order of X, unless they are known to be. */
+function* findSeriesEnds(series: SeriesCodes, x: ArrayLike<number>, seriesCount: number, order: Uint32Array, isSorted: boolean): RowWork<LineRows | null> {
   const starts = new Uint32Array(seriesCount);
   const ends = new Uint32Array(seriesCount);
   const sorted = yield* gather(x, order, order.length);
@@ -167,7 +170,7 @@ function* findSeriesEnds(series: SeriesCodes, x: ArrayLike<number>, seriesCount:
       if (series[order[middle]!]! <= code) end = middle + 1;
       else high = middle;
     }
-    if (!isSortedXRange(sorted.subarray(start, end), 0, end - start)) return null;
+    if (!isSorted && !isSortedXRange(sorted.subarray(start, end), 0, end - start)) return null;
     starts[code] = start;
     ends[code] = start = end;
     if (code % 256 === 255) yield;
