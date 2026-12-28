@@ -434,7 +434,7 @@ export function MTablePlotRoute() {
                 )}
                 {isFiltered ? <Button className="h-7 px-2" onClick={clearFilters} size="sm" variant="ghost">{t('Clear all filters')}</Button> : null}
                 <Button
-                  aria-pressed={isOverview} className="ml-auto h-7 px-2.5 aria-pressed:border-primary" disabled={table === null}
+                  aria-pressed={isOverview} className="h-7 px-2.5 aria-pressed:border-primary sm:ml-auto" disabled={table === null}
                   onClick={() => (isOverview ? table?.commands.setViewport({ rowHeight: ROW_HEIGHT }, 'zoom') : table?.commands.showOverview())}
                   size="sm" variant="outline"
                 >
