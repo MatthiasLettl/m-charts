@@ -46,4 +46,23 @@ for (const takesShared of [true, false]) {
   assert.equal(calls.written, 1);
 }
 
+{
+  // A page that may not share memory hides its constructor, but WebAssembly still has some.
+  const Memory = globalThis.SharedArrayBuffer;
+  const { bytes, calls, queue } = createQueue(16, true);
+  const writeBuffer = queue.writeBuffer.bind(queue) as (target: GPUBuffer, at: number, data: Uint8Array) => void;
+  const picky = { writeBuffer: (target: GPUBuffer, at: number, data: Uint8Array) => {
+    if (data.buffer instanceof Memory) throw new TypeError('The provided value is not of type ArrayBufferView.');
+    writeBuffer(target, at, data);
+  } } as unknown as GPUQueue;
+  try {
+    Object.assign(globalThis, { SharedArrayBuffer: undefined });
+    writeData(picky, buffer, 0, words.subarray(4, 8));
+  } finally {
+    Object.assign(globalThis, { SharedArrayBuffer: Memory });
+  }
+  assert.deepEqual([...new Uint32Array(bytes.buffer)], [28, 35, 42, 49]);
+  assert.equal(calls.written, 1);
+}
+
 console.log('GPU uploads: ok');

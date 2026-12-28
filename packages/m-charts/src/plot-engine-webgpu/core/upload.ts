@@ -1,5 +1,4 @@
 import type { KernelNumbers } from '../../plot-engine/core/rowKernels.js';
-import { isShared } from '../../plot-engine/core/rowKernelThreads.js';
 import { waitForGpuWork } from './gpuWork.js';
 
 /** Chromium takes three times as long for all bytes with larger parts. */
@@ -21,9 +20,11 @@ export async function createLargeBuffer(device: GPUDevice, descriptor: GPUBuffer
   throw new GpuMemoryError('The memory of the graphics card is not enough for this chart.');
 }
 
-
 /** Those that only take a copy of shared memory. */
 const copyingQueues = new WeakSet<GPUQueue>();
+
+/** Also in pages that hide `SharedArrayBuffer`, where WebAssembly still has such memory. */
+const isShared = ({ buffer }: KernelNumbers): boolean => Object.prototype.toString.call(buffer) === '[object SharedArrayBuffer]';
 
 /** Writes an array that can be in shared memory. The specification allows that, but not every browser knows it. */
 export function writeData(queue: GPUQueue, buffer: GPUBuffer, at: number, data: KernelNumbers): void {
