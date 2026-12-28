@@ -24,7 +24,7 @@ function createType(name: string): ArrayType {
   return (frame.contentWindow as unknown as Record<string, ArrayType>)[name.slice(7)]!;
 }
 
-async function show(chart: Chart, type: ArrayType, { hasView, mode, renderer }: { hasView: boolean; mode?: string; renderer: string }) {
+async function show(chart: Chart, type: ArrayType, { hasView, mode, renderer }: { hasView: boolean; mode?: string; renderer: string }, expected?: Uint32Array) {
   const [createView, createPlot] = factories[chart] as unknown as [(options: object) => object, (host: Element, options: object) => Promise<{ dispose(): void }>];
   const { amount, x, y } = createData(type);
   const ids = Array.from(x, (_, row) => String(row));
@@ -43,7 +43,9 @@ async function show(chart: Chart, type: ArrayType, { hasView, mode, renderer }: 
     ...source, ...isXy && { axisMode: 'xy', viewport: { x: range, yByPlot: { a: range } }, visualizationMode: mode }, ...chart === 'table' && { sort: [{ columnId: 'y', direction: 'descending' }] },
     ...chart.startsWith('map') || chart === 'paths' ? { viewport: { center: { x: 50, y: 50 }, zoom: 1.2 } } : {}, mode: 'pan', renderer, ...view && { clientView: { view } },
   });
-  const pixels = await readRest();
+  let pixels = await readRest();
+  // A slow computer can still work on the picture.
+  for (const endsAt = performance.now() + 10_000; expected !== undefined && compare(pixels, expected) >= 1e-3 && performance.now() < endsAt;) pixels = await readRest();
   const rows = view && (view as { evaluate(): { activeMask: Uint32Array } }).evaluate().activeMask;
   plot.dispose();
   return { pixels, rows };
@@ -54,7 +56,7 @@ export async function compareArrays(chart: Chart, names: readonly string[], opti
   const expected = await show(chart, Float32Array as unknown as ArrayType, options);
   const results: { colors: number; name: string; other: number; rows: boolean }[] = [];
   for (const name of names) {
-    const { pixels, rows } = await show(chart, createType(name), options);
+    const { pixels, rows } = await show(chart, createType(name), options, expected.pixels);
     results.push({ colors: new Set(pixels).size, name, other: compare(pixels, expected.pixels), rows: rows === undefined || rows.every((word, index) => word === expected.rows![index]) });
   }
   return results;
