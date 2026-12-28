@@ -116,10 +116,10 @@ for (const names of [['load'], ['time', 'load'], ['load', 'time'], ['code', 'tim
   assert.ok(isCancelled && !body.locked);
 }
 // Nobody holds the response afterwards.
-for (const end of ['all rows', 'some rows', 'no rows', 'an abort', 'an error']) {
+for (const end of ['all rows', 'some rows', 'no rows', 'an abort', 'an abort before the start', 'an error', 'an error of the memory']) {
   const { body } = send(end === 'an error' ? write(['load'], 1).subarray(0, 41) : write(['load'], 1), 400);
   const controller = new AbortController();
-  const batches = readColumnBatches(body, { columns: { load: Float32Array }, signal: controller.signal });
+  const batches = readColumnBatches(body, { columns: { load: Float32Array }, rowsPerBlock: end.endsWith('memory') ? 2 ** 50 : 1, signal: controller.signal });
   assert.ok(body.locked);
   const readAll = async () => {
     for await (const { count: rows } of batches) {
@@ -129,6 +129,11 @@ for (const end of ['all rows', 'some rows', 'no rows', 'an abort', 'an error']) 
     }
   };
   if (end === 'no rows') await batches.return();
+  else if (end.endsWith('start')) {
+    controller.abort();
+    assert.equal(body.locked, false, 'nobody has asked for the next rows');
+    await assert.rejects(readAll);
+  }
   else if (end.startsWith('an ')) await assert.rejects(readAll);
   else await readAll();
   assert.equal(body.locked, false, end);

@@ -38,27 +38,30 @@ export function readColumnBatches<Types extends Readonly<Record<string, ColumnTy
   const reader = body.getReader();
   const cancel = () => { void reader.cancel(signal?.reason).catch(() => undefined); };
   const leave = () => {
+    signal?.removeEventListener('abort', stop);
     cancel();
     reader.releaseLock();
   };
   let hasStarted = false;
   let isOver = false;
-  const batches = readBatches();
-  const finish = batches.return.bind(batches);
   // A generator that waits for the network would only stop with its next part, and one that nobody has started does nothing at its end.
-  batches.return = (value) => {
-    isOver = true;
+  const stop = () => {
     if (hasStarted) cancel();
     else leave();
+  };
+  signal?.addEventListener('abort', stop, { once: true });
+  if (signal?.aborted) stop();
+  const batches = readBatches();
+  const finish = batches.return.bind(batches);
+  batches.return = (value) => {
+    isOver = true;
+    stop();
     return finish(value);
   };
   return batches;
 
   async function* readBatches(): AsyncGenerator<ColumnBatch<Types>, void, undefined> {
     hasStarted = true;
-    signal?.addEventListener('abort', cancel, { once: true });
-    /** Bytes that are not a whole block yet, in memory for one. */
-    const rest = new Uint8Array(rowBytes * rowsPerBlock);
     let restBytes = 0;
     let firstRow = 0;
     const read = (blocks: readonly { readonly bytes: Uint8Array; readonly rows: number }[]): ColumnBatch<Types> => {
@@ -83,6 +86,8 @@ export function readColumnBatches<Types extends Readonly<Record<string, ColumnTy
     };
     try {
       signal?.throwIfAborted();
+      /** Bytes that are not a whole block yet, in memory for one. */
+      const rest = new Uint8Array(rowBytes * rowsPerBlock);
       for (;;) {
         const { done, value } = await reader.read();
         signal?.throwIfAborted();
@@ -110,7 +115,6 @@ export function readColumnBatches<Types extends Readonly<Record<string, ColumnTy
       if (restBytes % rowBytes !== 0) throw new Error(`The response ends in the middle of a row of ${rowBytes} bytes.`);
       if (restBytes > 0) yield read([{ bytes: rest, rows: restBytes / rowBytes }]);
     } finally {
-      signal?.removeEventListener('abort', cancel);
       leave();
     }
   }
