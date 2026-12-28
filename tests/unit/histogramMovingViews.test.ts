@@ -113,7 +113,7 @@ for (const Type of [Float32Array, Float64Array, Uint8Array]) {
 {
   const values = Uint8Array.from({ length: 31 }, (_, row) => 3 + row * 5);
   const columns: HistogramColumns = { ids: { length: 31 } as readonly string[], valuesByParameter: { x: values } };
-  const { domain: _, ...parameter } = spec.parameters[0]!;
+  const parameter = { key: 'x', kind: 'numeric', label: 'X' } as const;
   const request = {
     plotSpec: { ...spec, parameters: [parameter] }, viewport: { subplotById: { x: { x: { max: -4.4, min: -4.47 }, y: { max: 1, min: 0 } } } },
   } as const;
