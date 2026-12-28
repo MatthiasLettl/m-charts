@@ -118,10 +118,15 @@ for (const rowCount of [10, 100_000]) {
     return [activeMask, Float64Array.from(fields.b!.values as ArrayLike<number>), Float64Array.from(fields.c!.values as ArrayLike<number>), styles.color!.values, styles.size!.values];
   };
   const expected = evaluate(Float64Array.from(numbers));
-  for (const type of [runInNewContext('Float32Array') as Float64ArrayConstructor, runInNewContext('Float64Array') as Float64ArrayConstructor, Float16Array]) {
-    if (type === undefined) continue;
-    evaluate(type.from(numbers)).forEach((values, index) => {
-      assert.ok(values.length === expected[index]!.length && values.every((value, row) => Object.is(value, expected[index]![row])), `${type.name}, result ${index}`);
+  const others: Record<string, ArrayLike<number> | undefined> = {
+    'Float16Array': Float16Array?.from(numbers), 'Float32Array of another window': (runInNewContext('Float32Array') as Float64ArrayConstructor).from(numbers),
+    'Float64Array of another window': (runInNewContext('Float64Array') as Float64ArrayConstructor).from(numbers),
+    'proxy': new Proxy(Float64Array.from(numbers), { get: (target, key) => Reflect.get(target, key) as unknown }),
+  };
+  for (const [name, other] of Object.entries(others)) {
+    if (other === undefined) continue;
+    evaluate(other).forEach((values, index) => {
+      assert.ok(values.length === expected[index]!.length && values.every((value, row) => Object.is(value, expected[index]![row])), `${name}, result ${index}`);
     });
   }
 }

@@ -539,9 +539,9 @@ const getGroupBits = ({ cells: { length }, numbers, rowCount = Infinity }: RowGr
 
 type ZonedStep = Pick<Extract<RowKernel, { readonly op: 'range' }>, 'max' | 'min'> & { readonly zones: KernelZones };
 
-/** The number of a type, as in `values.rs`. Negative for one that no kernel reads, such as a `Float16Array` or an array of another window. */
+/** The number of a type, as in `values.rs`. Negative for one that no kernel reads, such as a `Float16Array`, an array of another window or a proxy. */
 export const typeOf = (values: unknown): number =>
-  values instanceof Uint8ClampedArray ? 0 : TYPES.findIndex((type) => values instanceof type);
+  !ArrayBuffer.isView(values) ? -1 : values instanceof Uint8ClampedArray ? 0 : TYPES.findIndex((type) => values instanceof type);
 
 const toBytes = (values: ArrayBufferView): Uint8Array => new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
 
