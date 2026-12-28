@@ -1,11 +1,14 @@
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { appendClientViewRows, createStreamedClientView } from '../../client-data-view/core/controller.js';
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
 import type { ClientDataFields, GrowingFields, StreamClientView } from '../../client-data-view/core/growingFields.js';
 import type { AdmittedRows } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataSet, ClientDataView } from '../../client-data-view/core/types.js';
-import { createXyClientDataSet, evaluateXyClientView, streamedViews, type XyClientViewBinding, type XyClientViewEvaluation } from '../core/clientView.js';
+import {
+  createXyClientDataSet, evaluateXyClientView, setXyValueRows, streamedViews, type XyClientViewBinding, type XyClientViewEvaluation,
+} from '../core/clientView.js';
 import type { XyColumns } from '../core/types.js';
-import { appendToClientBinding } from './clientBinding.js';
+import { appendToClientBinding, streamWatchers } from './clientBinding.js';
 
 export interface XyStreamClientView extends StreamClientView {
   /** Field with the horizontal positions, as for a chart without a stream. */
@@ -28,6 +31,7 @@ export class XyStreamView {
     this.binding = { view: createStreamedClientView({ dataset: this.read(columns), onListenerError, state }), xField, yFieldByKey };
     streamedViews.add(this.binding);
     this.evaluation = evaluateXyClientView(this.binding, columns);
+    setXyValueRows(this.binding, columns.xKey, this.evaluation.interactionColumns);
   }
 
   /** Whether the view calculates the place of a row, or takes it from another field. */
@@ -49,6 +53,18 @@ export class XyStreamView {
       Object.keys(y).every((key) => transformedYKeys.has(key) === previous.transformedYKeys.has(key) &&
         (!transformedYKeys.has(key) || continues(y[key]!, previous.renderColumns.y[key]!)));
     return { evaluation: this.evaluation, keepsPositions };
+  }
+
+  /** Calls `onMove` when another state of the view gives the rows so far other places. */
+  watch(onMove: () => void): void {
+    streamWatchers.set(this.binding, (evaluation) => {
+      const [places, before] = [evaluation, this.evaluation].map(({ interactionColumns: columns }) => {
+        const all = [columns.x, ...Object.values(columns.y)];
+        return [...all, getValueRows(columns, all)];
+      }) as [unknown[], unknown[]];
+      this.evaluation = evaluation;
+      if (places.some((values, index) => values !== before[index])) onMove();
+    });
   }
 
   private read(columns: XyColumns): ClientDataSet {

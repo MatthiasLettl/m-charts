@@ -4,7 +4,7 @@ import { createClientDataFingerprint } from '../../client-data-view/core/fingerp
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createRowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
-import { isFormulaField } from '../../client-data-view/core/formulaColumn.js';
+import { isFormulaField, setValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { getStylePaints } from '../../client-data-view/core/styles.js';
 import { decodeClientField, getClientSource, isClientSource, projectClientField, type ClientProjection } from '../../client-data-view/core/encoding.js';
 import { createEvaluation, extendEvaluation } from '../../client-data-view/core/evaluation.js';
@@ -207,6 +207,12 @@ export function evaluateXyClientView(
     markAppended(result, first.result);
   }
   return result;
+}
+
+/** Remembers which rows have a value in the columns that a chart gets from its view. */
+export function setXyValueRows({ view, xField, yFieldByKey }: XyClientViewBinding, xKey: string | undefined, shown: XyColumns): void {
+  const { fields } = view.evaluate();
+  setValueRows(shown, [[shown.x, fields[xField ?? xKey ?? 'x']], ...Object.entries(shown.y).map(([key, y]) => [y, fields[yFieldByKey?.[key] ?? key]] as const)]);
 }
 
 const lastWidths = new WeakMap<XyClientViewBinding, { readonly columns: XyColumns; readonly source: XyColumns }>();

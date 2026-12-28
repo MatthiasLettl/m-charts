@@ -2,6 +2,7 @@ import { FIELD_OF_VIEW, GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewp
 import {
   clampLatitude, EARTH_CIRCUMFERENCE_METERS, isPosition, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude,
 } from './mercator.js';
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { createRowRunner, type KernelNumbers, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { observedRange } from '../../xy-plot/core/transforms.js';
 import { isTyped } from './mapKernels.js';
@@ -118,7 +119,9 @@ class Extent {
 export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapBounds | null {
   const extent = new Extent();
   let altitude = 0;
-  const { activeMask, y: values } = columns;
+  const { y: values } = columns;
+  // Hidden rows have no value of a formula.
+  const getRows = (used: readonly (object | undefined)[]) => columns.activeMask ?? getValueRows(columns, used) ?? undefined;
   const seen = new Set<string>();
   for (const layer of spec.layers) {
     if (layer.visible === false) continue;
@@ -132,13 +135,15 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
     if (x === undefined || y === undefined) continue;
     const heights = [layer.altitudeKey, layer.type === 'segment' ? layer.endAltitudeKey : undefined]
       .flatMap((name) => name === undefined ? [] : values[name] ?? []);
+    const ends = layer.type === 'ray' ? [values[layer.angleKey]] : layer.type === 'segment' ? [values[layer.endXKey], values[layer.endYKey]] : [];
+    const rows = getRows([x, y, ...ends]);
     if (!isStroke && heights.length === 0) {
-      extent.addRows(x, y, activeMask);
+      extent.addRows(x, y, rows);
       continue;
     }
+    const heightRows = heights.map((height) => getRows([height]) ?? null);
     for (let row = 0; row < x.length; row += 1) {
-      if (!isPosition(x[row]!, y[row]!)) continue;
-      if (activeMask !== undefined && (activeMask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
+      if (!isPosition(x[row]!, y[row]!) || !hasPosition(rows ?? null, row)) continue;
       if (isStroke) {
         // Without an end there is no stroke.
         const end = getStrokeEnd(layer, columns, row);
@@ -147,7 +152,9 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
         if (layer.type === 'ray') for (const peak of getRayPeaks(layer, columns, row, { x: x[row]!, y: y[row]! })) extent.add(peak.x, peak.y);
       }
       extent.add(x[row]!, y[row]!);
-      for (const height of heights) if (height[row]! > altitude && height[row]! < Infinity) altitude = height[row]!;
+      heights.forEach((height, index) => {
+        if (height[row]! > altitude && height[row]! < Infinity && hasPosition(heightRows[index]!, row)) altitude = height[row]!;
+      });
     }
   }
   const { highs, lows, maxY, minY } = extent;

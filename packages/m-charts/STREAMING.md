@@ -244,7 +244,8 @@ goes through all rows.
 
 - **Names.** `xField` and `yFieldByKey` name the fields for X and Y, for example a computed one. Histograms have
   `fieldByParameter`, parallel coordinates `fieldByAxis` and tables `fieldByKey`.
-- **Hidden rows count for the range** that the chart follows.
+- **Hidden rows count for the range** that the chart follows. A calculated X or Y leaves out the rows that a filter without
+  `stage: 'transformed'` hides, since they get no value. Another formula or filter changes the range at once.
 - **New rows report no `change`** of the view. `updateFields` does not work here, since the stream brings the values.
 
 ## Link live charts

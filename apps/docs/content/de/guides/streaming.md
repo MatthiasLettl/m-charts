@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: 02fbe67687a0
+source: 644e9626b6e9
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -103,7 +103,9 @@ Kategorien ist, geht jedes Paket durch alle Zeilen.
 
 - **Namen.** `xField` und `yFieldByKey` nennen die Felder für X und Y, zum Beispiel ein berechnetes. Bei
   Histogrammen ist es `fieldByParameter`, bei parallelen Koordinaten `fieldByAxis` und bei Tabellen `fieldByKey`.
-- **Verborgene Zeilen zählen zum Bereich**, dem das Diagramm folgt.
+- **Verborgene Zeilen zählen zum Bereich**, dem das Diagramm folgt. Ein berechnetes X oder Y lässt Zeilen weg, die ein
+  Filter ohne `stage: 'transformed'` ausblendet, denn sie bekommen keinen Wert. Eine andere Formel oder ein anderer
+  Filter ändert den Bereich sofort.
 - **Neue Zeilen melden kein `change`** der Datenansicht. `updateFields` geht hier nicht, denn die Werte bringt die
   Quelle.
 

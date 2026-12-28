@@ -129,7 +129,7 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
       fields.append(first.fields);
       view = new XyStreamView(clientView, columns as XyColumns, fields, getSeriesField);
     }
-    extendBounds(view?.hasOwnPositions === true ? view.evaluation.interactionColumns as MapColumns : columns);
+    extendBounds(view?.hasOwnPositions === true ? skipRows(view.evaluation.interactionColumns, 0) as MapColumns : columns);
     progress = getProgress();
     onStreamProgress?.(progress);
     plot = await mount(hostElement, {
@@ -161,19 +161,18 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
   let shownCount = storage.count;
   let shownColumns = getColumns();
   let hadOwnPositions = view?.hasOwnPositions === true;
+  const measureView = ({ evaluation, hasOwnPositions }: XyStreamView, keepsPositions: boolean, startPoint: number) => {
+    const isKnown = hasOwnPositions === hadOwnPositions && keepsPositions;
+    if (!isKnown) bounds = dataSource.domain ?? null;
+    hadOwnPositions = hasOwnPositions;
+    extendBounds(skipRows(evaluation.interactionColumns, isKnown ? startPoint : 0) as MapColumns);
+  };
   /** Adds the new rows to the client view. */
   const appendToView = (current: XyStreamView, startPoint: number, { mask, rowCount }: AdmittedRows): MapColumns => {
     shownColumns = getColumns(0, rowCount);
-    const { evaluation: { interactionColumns }, keepsPositions } = current.append(shownColumns as XyColumns, mask);
-    const { hasOwnPositions } = current;
-    let from = startPoint;
-    if (hasOwnPositions !== hadOwnPositions || !keepsPositions) {
-      bounds = dataSource.domain ?? null;
-      from = 0;
-    }
-    hadOwnPositions = hasOwnPositions;
-    extendBounds(skipRows(interactionColumns, from) as MapColumns);
-    return interactionColumns as MapColumns;
+    const { evaluation, keepsPositions } = current.append(shownColumns as XyColumns, mask);
+    measureView(current, keepsPositions, startPoint);
+    return evaluation.interactionColumns as MapColumns;
   };
   const gate = new StreamGate({
     flush() {
@@ -190,7 +189,16 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
     getShownCount: () => shownCount,
     isDisposed: () => isDisposed,
   });
-  if (view !== undefined) gate.register(plot);
+  if (view !== undefined) {
+    const watched = view;
+    gate.register(plot);
+    // Without another batch, nothing else would notice.
+    watched.watch(() => {
+      if (isDisposed || dataSource.domain !== undefined) return;
+      measureView(watched, false, 0);
+      tracking.updateBounds(bounds);
+    });
+  }
   const done = (async () => {
     try {
       await plot.interactive;

@@ -157,6 +157,15 @@ export function setValueRows(chart: object, columns: readonly (readonly [values:
   else valueRows.delete(chart);
 }
 
+/** Remembers the same for the rows from `start` on, a multiple of 32. `columns` has every column with these rows of it. */
+export function setValueRowsFrom(start: number, chart: object, part: object, columns: readonly (readonly [values: object, rest: object])[]): void {
+  const masks = columns.flatMap(([values, rest]) => {
+    const mask = getValueRows(chart, [values]);
+    return mask === null ? [] : [[rest, mask.subarray(start >>> 5)] as const];
+  });
+  if (masks.length > 0) valueRows.set(part, new Map(masks));
+}
+
 /** The rows with a value in all of these columns of a chart. Null when no formula limits them. */
 export function getValueRows(chart: object, columns: readonly (object | undefined)[]): RowMask | null {
   const masks = valueRows.get(chart);

@@ -1,12 +1,11 @@
 import { getSourceColumn } from '../../client-data-view/core/fieldDecoding.js';
-import { setValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { getVisibleLinkedRowList } from '../../client-data-view/core/linkAdapter.js';
 import { defineRows, extendWithRows } from '../../client-data-view/core/rowList.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { boundColumns, resetColumnIndexes, retainColumnIndexes } from '../core/columnCache.js';
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
-import { streamedViews, type XyClientViewBinding, type XyClientViewEvaluation } from '../core/clientView.js';
+import { setXyValueRows, streamedViews, type XyClientViewBinding, type XyClientViewEvaluation } from '../core/clientView.js';
 import type { XyColumns } from '../core/index.js';
 import { setLinkedSelection } from './selectionState.js';
 import { registerXyLink, type XyLinkShape } from './linkAdapter.js';
@@ -36,6 +35,9 @@ export function appendToClientBinding(clientView: XyClientViewBinding, columns: 
   return streamedRows.get(clientView)!(columns);
 }
 
+/** @internal Streams that want to know about every other state of their view, after the chart has got its rows. */
+export const streamWatchers = new WeakMap<XyClientViewBinding, (evaluation: XyClientViewEvaluation) => void>();
+
 /** Shows a client view in a plot and connects it to plot links. */
 export function bindClientView<Options extends XyEngineOptions, Plot extends XyPlotInstance>(
   { clientView, evaluate, getDerivedOptions, name, needsEvaluation, options: initial, readAggregates, readSource, source: initialSource }:
@@ -48,8 +50,7 @@ export function bindClientView<Options extends XyEngineOptions, Plot extends XyP
     const next = evaluate(options, source);
     const { interactionColumns: shown } = next;
     boundColumns.add(shown);
-    const values = clientView.view.evaluate().fields;
-    setValueRows(shown, [[shown.x, values[xField]], ...Object.entries(shown.y).map(([key, y]) => [y, values[clientView.yFieldByKey?.[key] ?? key]] as const)]);
+    setXyValueRows(clientView, columns.xKey, shown);
     return next;
   };
   const xField = clientView.xField ?? columns.xKey ?? 'x';
@@ -87,6 +88,7 @@ export function bindClientView<Options extends XyEngineOptions, Plot extends XyP
           columns: evaluation.interactionColumns, ...getDerivedOptions?.(evaluation, options),
         }));
         apply?.(evaluation);
+        streamWatchers.get(clientView)?.(evaluation);
       };
       plot.update = (changes: Partial<XyEngineOptions>) => {
         const { columns: next } = changes;

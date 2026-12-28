@@ -1,5 +1,7 @@
+import { getValueRows, setValueRowsFrom } from '../../client-data-view/core/formulaColumn.js';
 import { GrowingFields, type ClientDataFields } from '../../client-data-view/core/growingFields.js';
 import { StreamGate, type AdmittedRows } from '../../client-data-view/core/streamGate.js';
+import { isRowMarked, type RowMask } from '../../client-data-view/core/rowMask.js';
 import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { pumpStream } from '../../plot-engine/core/streamPump.js';
 import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
@@ -158,10 +160,28 @@ export async function mountXyStream<
   let pointCapacity: number;
   let storage: XyStreamStorage;
   const { name } = chart;
-  let dataDomain: XyDataDomain;
+  let sourceDomain: XyDataDomain;
   const sourceRange = createStreamDomainTracker(dataSource.spec, chart);
   /** The range of what the chart shows, which differs when a client view calculates positions. */
+  let dataDomain: XyDataDomain;
   let shownRange = sourceRange;
+  /** Rows whose positions of the view are in it. */
+  let measuredViewCount = 0;
+  const measureView = ({ evaluation, hasOwnPositions }: XyStreamView, keepsPositions: boolean) => {
+    if (dataSource.domain !== undefined) return;
+    if (!hasOwnPositions) {
+      shownRange = sourceRange;
+      dataDomain = sourceDomain;
+      return;
+    }
+    if (shownRange === sourceRange || !keepsPositions) {
+      shownRange = createStreamDomainTracker(dataSource.spec, chart);
+      measuredViewCount = 0;
+    }
+    const { interactionColumns } = evaluation;
+    dataDomain = shownRange.extendDomain(skipRows(interactionColumns, measuredViewCount));
+    measuredViewCount = interactionColumns.x.length;
+  };
   let columns: XyStreamColumns;
   let fields: GrowingFields | undefined;
   let view: XyStreamView | undefined;
@@ -179,8 +199,8 @@ export async function mountXyStream<
       capacity: storageCapacity, chart, idAt: dataSource.idAt, isExpected: dataSource.expectedCount !== undefined,
     });
     storage.append(first);
-    dataDomain = dataSource.domain ?? sourceRange.extendDomain(storage.getColumns());
-    updateStreamAxisDomains(storage, dataDomain, dataSource.spec, chart);
+    dataDomain = sourceDomain = dataSource.domain ?? sourceRange.extendDomain(storage.getColumns());
+    updateStreamAxisDomains(storage, sourceDomain, dataSource.spec, chart);
     if (clientView !== undefined) {
       storage.unpackStyles();
       fields = new GrowingFields(first.fields, { capacity: storageCapacity, chart: chart.name, isExpected: dataSource.expectedCount !== undefined });
@@ -189,10 +209,7 @@ export async function mountXyStream<
     }
     columns = storage.getColumns();
     view = clientView && new XyStreamView(clientView, columns, fields!, chart.getFields);
-    if (view?.hasOwnPositions === true) {
-      shownRange = createStreamDomainTracker(dataSource.spec, chart);
-      dataDomain = dataSource.domain ?? shownRange.extendDomain(view.evaluation.interactionColumns);
-    }
+    if (view !== undefined) measureView(view, false);
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
     close();
@@ -269,53 +286,60 @@ export async function mountXyStream<
   let shownCount = loadedCount;
   let measuredCount = loadedCount;
   const measure = () => {
-    if (dataSource.domain === undefined && measuredCount < loadedCount) dataDomain = sourceRange.extendDomain(storage.getColumns(measuredCount));
+    if (dataSource.domain === undefined && measuredCount < loadedCount) sourceDomain = sourceRange.extendDomain(storage.getColumns(measuredCount));
     measuredCount = loadedCount;
   };
-  /** Rows whose positions of the view are in `dataDomain`. */
-  let measuredViewCount = loadedCount;
   /** Adds new rows to the client view. */
   const appendToView = (current: XyStreamView, { mask, rowCount }: AdmittedRows) => {
     columns = storage.getColumns(0, rowCount);
     const { evaluation, keepsPositions } = current.append(columns, mask);
-    if (!current.hasOwnPositions) shownRange = sourceRange;
-    else if (dataSource.domain === undefined) {
-      if (shownRange === sourceRange || !keepsPositions) {
-        shownRange = createStreamDomainTracker(dataSource.spec, chart);
-        measuredViewCount = 0;
-      }
-      dataDomain = shownRange.extendDomain(skipRows(evaluation.interactionColumns, measuredViewCount));
-      measuredViewCount = rowCount;
-    }
+    measureView(current, keepsPositions);
     return { clientView: evaluation, columns: evaluation.interactionColumns, sourceColumns: columns };
   };
   const gate = new StreamGate({
     async flush() {
       if (disposed) return;
+      let sentDomain = dataDomain;
       await appendXyEngineData(plot, () => {
         const rows = gate.take();
         if (rows.rowCount === shownCount) return null;
         measure();
-        updateStreamAxisDomains(storage, dataDomain, dataSource.spec, chart);
+        if (view === undefined) dataDomain = sourceDomain;
+        updateStreamAxisDomains(storage, sourceDomain, dataSource.spec, chart);
         const packedStyles = storage.takePackedStyles();
         const startPoint = shownCount;
         shownCount = rows.rowCount;
+        const appended = view === undefined ? { columns: storage.getColumns() } : appendToView(view, rows);
+        sentDomain = dataDomain;
         return {
           capacity: pointCapacity,
-          ...(view === undefined ? { columns: storage.getColumns() } : appendToView(view, rows)),
+          ...appended,
           dataDomain,
           ...(packedStyles && { packedStyles }),
           ...(dataSource.maxPointSize !== undefined && { maxPointSize: dataSource.maxPointSize }),
           startPoint,
         };
       });
-      if (!disposed) viewportTracking.updateBounds(dataDomain);
+      if (disposed) return;
+      // The view changed while the chart took the rows.
+      if (sentDomain !== dataDomain) originalUpdate({ dataDomain });
+      viewportTracking.updateBounds(dataDomain);
     },
     getReceivedCount: () => loadedCount,
     getShownCount: () => shownCount,
     isDisposed: () => disposed,
   });
-  if (view !== undefined) gate.register(plot);
+  if (view !== undefined) {
+    const watched = view;
+    gate.register(plot);
+    // Without another batch, nothing else would notice.
+    watched.watch(() => {
+      if (disposed || dataSource.domain !== undefined) return;
+      measureView(watched, false);
+      originalUpdate({ dataDomain });
+      viewportTracking.updateBounds(dataDomain);
+    });
+  }
   const done = (async () => {
     try {
       await plot.interactive;
@@ -339,7 +363,7 @@ export async function mountXyStream<
           if (hasOwnRange) measure();
           loadedCount += batchCount;
           if (hasOwnRange) {
-            if (dataSource.domain === undefined) dataDomain = sourceRange.extendDomain(batch.columns);
+            if (dataSource.domain === undefined) sourceDomain = sourceRange.extendDomain(batch.columns);
             measuredCount = loadedCount;
           }
           pointCapacity = growStreamPointCapacity(pointCapacity, loadedCount, dataSource.expectedCount);
@@ -435,10 +459,14 @@ export function validateStreamBatch(
 
 type StreamPositions = Pick<XyStreamColumns, 'axisByColumn' | 'x' | 'xKey' | 'y'>;
 
-/** The positions of the rows from `start` on. */
-/** @internal The rows from `start` on. */
-export function skipRows({ axisByColumn, x, xKey, y }: StreamPositions, start: number): StreamPositions {
-  return { axisByColumn, x: x.subarray(start), xKey, y: Object.fromEntries(Object.entries(y).map(([key, values]) => [key, values.subarray(start)])) };
+/** @internal The positions of the rows from about `start` on, also of the ones that a filter hides. */
+export function skipRows(columns: StreamPositions, start: number): StreamPositions {
+  const { axisByColumn, x, xKey, y } = columns;
+  // A row mask starts at a multiple of 32. The range has the rows before `start` already.
+  const from = start - start % 32;
+  const rest = { axisByColumn, x: x.subarray(from), xKey, y: Object.fromEntries(Object.entries(y).map(([key, values]) => [key, values.subarray(from)])) };
+  setValueRowsFrom(from, columns, rest, [[x, rest.x], ...Object.entries(y).map(([key, values]) => [values, rest.y[key]!] as const)]);
+  return rest;
 }
 
 function updateStreamAxisDomains(
@@ -510,15 +538,18 @@ function growStreamPointCapacity(
 // temporary display range, which must not become part of the observed data.
 function createStreamDomainTracker(spec: XyPlotSpec, { getYKeys, needsX = false }: XyStreamChart) {
   const ranges = new Map<string | null, XyRange>();
-  function extend(id: string | null, columns: readonly (readonly [XyTypedNumericArray, XyEncodedAxis | undefined])[], x?: XyTypedNumericArray) {
+  /** `rows` are the ones that a formula has a value for. */
+  function extend(id: string | null, columns: readonly (readonly [XyTypedNumericArray, XyEncodedAxis | undefined, rows: RowMask | null])[], x?: XyTypedNumericArray) {
     const axis = columns[0]?.[1];
     // The encoded range also counts rows without a finite X.
     const readRange = (own: XyEncodedAxis | undefined) =>
       x !== undefined && own?.kind !== 'categorical' && own?.kind !== 'boolean' ? undefined : encodedRange(own);
     const encoded = readRange(axis);
-    const found = columns.map(([values, own]) => {
+    const found = columns.map(([values, own, rows]) => {
       const ownRange = readRange(own);
-      return ownRange === undefined ? observedRange(values, undefined, x) : values.some(Number.isFinite) ? ownRange : undefined;
+      if (ownRange === undefined) return observedRange(values, rows ?? undefined, x);
+      const hasNumber = rows === null ? values.some(Number.isFinite) : values.some((value, row) => Number.isFinite(value) && isRowMarked(rows, row));
+      return hasNumber ? ownRange : undefined;
     }).filter((range) => range !== undefined);
     const next = found.length === 0 ? undefined : found.reduce(mergeStreamRange);
     let extent = ranges.get(id);
@@ -537,9 +568,10 @@ function createStreamDomainTracker(spec: XyPlotSpec, { getYKeys, needsX = false 
   function extendDomain(columns: StreamPositions): XyDataDomain {
     const { axisByColumn: axes, x, xKey, y } = columns;
     return {
-      x: extend(null, [[x, xKey === undefined ? undefined : axes?.[xKey]]]),
+      x: extend(null, [[x, xKey === undefined ? undefined : axes?.[xKey], getValueRows(columns, [x])]]),
       yByPlot: Object.fromEntries(spec.plots.map((plot) => [
-        plot.id, extend(plot.id, getYKeys(plot).map((yKey) => [y[yKey]!, axes?.[yKey]] as const), needsX ? x : undefined),
+        plot.id,
+        extend(plot.id, getYKeys(plot).map((yKey) => [y[yKey]!, axes?.[yKey], getValueRows(columns, needsX ? [x, y[yKey]] : [y[yKey]])] as const), needsX ? x : undefined),
       ])),
     };
   }
