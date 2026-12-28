@@ -269,13 +269,11 @@ function projectCodes(field: ClientDataField, categories: CategoryNumbers, known
   if (codes === null) return null;
   const last = projectedCodes.get(codes);
   const first = known?.projected?.table && known.projected;
-  let table = first && last === undefined ? continueTable(first.table!, codes, known!.length, categories, formula?.activeMask) : null;
-  if (table === null) {
-    table = findTable(codes, categories, first && { length: known!.length, table: first.table! }, formula?.activeMask);
-    if (table === null) return null;
-    // A chart keeps its numbers after a filter that changes none of them. Codes without a row can have another number.
-    if (last !== undefined && table.every((number, code) => Number.isNaN(number) || Object.is(last.table![code], number))) return last;
-  }
+  const table = (first ? continueTable(first.table!, codes, known!.length, categories, formula?.activeMask) : null)
+    ?? findTable(codes, categories, first && { length: known!.length, table: first.table! }, formula?.activeMask);
+  if (table === null) return null;
+  // A chart keeps its numbers after a filter that changes none of them. Codes without a row can have another number.
+  if (last !== undefined && table.every((number, code) => Number.isNaN(number) || Object.is(last.table![code], number))) return last;
   const isWhole = first === undefined || (first.isWhole! && (first.table === table || first.table!.every((number, code) => Object.is(number, table[code]))));
   const projected = writeWhenRead(codes.codes, table, isWhole, first);
   if (isWhole) projectedCodes.set(codes, projected);
