@@ -20,7 +20,7 @@ const alphabets = {
   sv: 'aåäöéwvAÅ1', tr: 'iıİIgğ 1', zh: '中文字漢一丁七万丈三上下不与ab1Ä',
 };
 
-for (const [locale, alphabet] of [...Object.entries(alphabets), ['ar', 'أآ'], ['ar', 'اأآإٱبab1'], ['fa', 'اأآإabß'], ['en-US-posix', 'ſßsSæa']] as const) {
+for (const [locale, alphabet] of [...Object.entries(alphabets), ['ar', 'أآ'], ['ar', 'اأآإٱبab1'], ['fa', 'اأآإabß'], ['en-US-posix', 'ſßsSæa'], ['zh', 'ŉʼnNrR']] as const) {
   const characters = [...alphabet];
   const { compare } = new Intl.Collator(locale, { numeric: true });
   for (const [count, length] of [[1, 3], [700, 3], [9000, 2], [9000, 7], [3000, 40]] as const) {

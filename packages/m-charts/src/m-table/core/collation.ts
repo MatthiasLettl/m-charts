@@ -192,8 +192,9 @@ function findPairs(groups: readonly (readonly string[])[], weights: Uint16Array,
 function isExactDouble(collation: Collation, code: number, letters: readonly (readonly string[])[], compare: (left: string, right: string) => number): boolean {
   const double = String.fromCharCode(code);
   const [firsts, seconds] = collation.doubles.get(code)!.map((weight) => letters.find(([letter]) => collation.letters[letter!.charCodeAt(0)] === weight)!);
-  const texts = [double + double, ...firsts!.flatMap((first) => [first + double, double + first, ...seconds!.map((second) => first + second)]),
-    ...seconds!.flatMap((second) => [second + double, double + second])];
+  const pairs = [double, ...firsts!.flatMap((first) => seconds!.map((second) => first + second))];
+  // After letters of another case, only an accent still counts first.
+  const texts = [double + double, ...[...firsts!, ...seconds!].flatMap((letter) => [letter + double, double + letter]), ...pairs, ...pairs.flatMap((pair) => [`x${pair}`, `X${pair}`])];
   const keyed = texts.flatMap((text) => {
     const key = createFullKey(text, collation);
     return key === null ? [] : [{ key, text }];
