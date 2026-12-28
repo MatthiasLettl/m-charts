@@ -379,6 +379,13 @@ test('marks show selected rows and jumps in every zoom', async ({ page }) => {
   await call(page, 'open', { count: 100 });
   await call(page, 'run', 'selectRows', { sourceIndices: [99] });
   expect((await call(page, 'readMarks'))![0]).toBeGreaterThan(355);
+  // They stay sharp when a scrollbar for the columns takes some of the height.
+  const { widths } = await read(page);
+  const [columnId] = Object.keys(widths);
+  const before = await call(page, 'readMarks');
+  await call(page, 'run', 'setColumnWidth', { columnId: columnId!, width: 5000 });
+  expect(await call(page, 'readMarkHeight')).toBe(1);
+  expect((await call(page, 'readMarks'))![0]).toBeLessThan(before![0]);
   await call(page, 'close');
 
   // The marks also go when the selection and the rows change at once.

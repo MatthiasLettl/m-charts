@@ -122,6 +122,13 @@ export function readMarks(): readonly [number, number] | null {
   return marked.length === 0 ? null : [marked[0]!, marked.at(-1)!];
 }
 
+/** Pixels of the scrollbar for each line of its marks. They are blurred unless it is 1. */
+export async function readMarkHeight(): Promise<number> {
+  await settle();
+  const marks = host.querySelector<HTMLCanvasElement>('.table-plot-scrollbar-y canvas')!;
+  return marks.getBoundingClientRect().height / marks.height;
+}
+
 /** Lines of the canvas whose color changes with `change`, as a share of the height. */
 export async function findChangedLines(change: () => unknown): Promise<readonly number[]> {
   const { canvas } = plot;

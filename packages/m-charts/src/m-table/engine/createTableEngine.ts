@@ -194,7 +194,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   let selectedCounts: {
     readonly counts: Uint8Array | null; readonly mask: RowMask; readonly order: TableRowOrder; readonly shares?: Float32Array; readonly total: number;
   } | null = null;
-  let hasScrollbarMarks = false;
+  /** Pixels of the scrollbar that the marks were made for, 0 without any. */
+  let markedPixels = 0;
   /** Also the selected rows that a client view hides. */
   let committedMask: RowMask | null = null;
   let hover: TableHoverEvent | null = null;
@@ -799,14 +800,18 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   /** Counts the selected rows for the overview and the marks at the scrollbar. */
   function refreshSelectedCounts(): void {
     if (selectedMask === null) {
-      if (hasScrollbarMarks) scrollbars?.y.drawMarks(null, theme.selectionColor);
-      hasScrollbarMarks = false;
+      if (markedPixels > 0) scrollbars?.y.drawMarks(null, theme.selectionColor);
+      markedPixels = 0;
       selectedCounts = null;
       return;
     }
     const hasTotal = () => selectedCounts?.mask === selectedMask && selectedCounts.order === order;
     const isCounted = () => hasTotal() && (selectedCounts!.counts !== null || selectedCounts!.shares?.length === getMarkCount());
-    if (isCounted()) return;
+    if (isCounted()) {
+      // A horizontal scrollbar or a higher header takes some of the height.
+      if (markedPixels !== getMarkCount()) drawScrollbarMarks();
+      return;
+    }
     const apply = (counts: Uint8Array, mask: RowMask, rows: TableRowOrder) => {
       selectedCounts = { counts, mask, order: rows, total: sum(counts) };
       drawScrollbarMarks();
@@ -857,7 +862,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const { counts, mask, order: rows, shares = null } = selectedCounts;
     if (counts === null && shares === null) return;
     scrollbars.y.drawMarks(counts === null ? shares : createSelectionMarks(rows, mask, counts, getMarkCount()), theme.selectionColor);
-    hasScrollbarMarks = true;
+    markedPixels = getMarkCount();
   }
 
   // Drawing
@@ -1486,7 +1491,6 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     layout();
     setView(viewport, wasHidden && !isOverview);
     clampViewport('resize');
-    drawScrollbarMarks();
     renderScheduler.cancel();
     draw();
     emitLayoutChange('resize');
