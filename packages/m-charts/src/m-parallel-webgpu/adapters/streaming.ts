@@ -246,7 +246,7 @@ export async function mountParallelStream<T extends ParallelFastPlotInstance & {
       if (!abortController.signal.aborted) abortController.abort(reason);
     },
     done,
-    getBuffers: () => storage.getBuffers(),
+    getBuffers: () => gate.isLinked ? buffers : storage.getBuffers(),
     getProgress: () => progress,
     ...(binding && { view: binding.view }),
   };

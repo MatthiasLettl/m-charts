@@ -174,9 +174,12 @@ export async function streamLinked({ batch, renderer, rows }: { batch: number; r
   await next(0.45);
   selectKinds(histogram);
   await next(0.55);
+  let aheadCount = 0;
   for (let step = 0; step < 20; step += 1) {
     parallel.commands.previewBrushIntervals({ x: [{ max: 60 + step, min: 10 }], z: [{ max: 180, min: 40 }] });
     await wait(10);
+    // An application gets the rows that the chart shows, and not those that wait for the other charts.
+    aheadCount += Number(parallel.streaming.getBuffers().recordCount !== parallel.streaming.view!.dataset.rowCount);
   }
   parallel.commands.commitBrushIntervals({ x: [{ max: 80, min: 10 }], z: [{ max: 180, min: 40 }] });
   // Without new rows for a moment, all charts have the same.
@@ -217,5 +220,5 @@ export async function streamLinked({ batch, renderer, rows }: { batch: number; r
   const shown = NAMES.map((name) => again.getCount(name));
   again.dispose();
   for (const plot of complete) plot.dispose();
-  return { different, isLevel, listed: listed.length, shown, visible, wrong };
+  return { aheadCount, different, isLevel, listed: listed.length, shown, visible, wrong };
 }

@@ -18,7 +18,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
       const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).streamLinked(options), { fixture, options: { ...options, renderer } });
       expect(errors).toEqual([]);
-      expect(result).toMatchObject({ isLevel: true, wrong: { histogram: 0, parallel: 0, scatter: 0 } });
+      expect(result).toMatchObject({ aheadCount: 0, isLevel: true, wrong: { histogram: 0, parallel: 0, scatter: 0 } });
       expect(result.listed).toBeGreaterThan(0);
       // The line and the map show all rows, the others have filters of their own.
       expect([result.visible[1], result.visible[2]]).toEqual([result.shown[1], result.shown[2]]);
