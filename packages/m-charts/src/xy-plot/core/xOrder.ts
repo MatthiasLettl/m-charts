@@ -91,7 +91,14 @@ export function withXOrder<T extends XColumns>(columns: T, sorted?: boolean): T 
     order = (sorted ?? isXSorted(values)) ? null : runNow(createXOrder(values));
     projections.set(values, order);
   }
-  return order ? { ...columns, xOrder: order } : columns;
+  return order ? addXOrder(columns, order) : columns;
+}
+
+/** `{ ...columns, xOrder }` that leaves out calculating the styles of all rows, which only have a getter until somebody needs them. */
+function addXOrder<T extends XColumns>(columns: T, xOrder: Uint32Array): T {
+  return Object.create(Object.prototype, {
+    ...Object.getOwnPropertyDescriptors(columns), xOrder: { configurable: true, enumerable: true, value: xOrder, writable: true },
+  }) as T;
 }
 
 /** The order of `withXOrder` with pauses. Null for rows that are in order already. */
@@ -114,7 +121,7 @@ export function* findXOrder({ x, xOrder }: XColumns): RowWork<Uint32Array | null
 export function getKnownXOrder<T extends XColumns>(columns: T, check = true): T | null {
   if (columns.xOrder !== undefined) return columns;
   const order = projections.get(columns.x);
-  if (order) return { ...columns, xOrder: order };
+  if (order) return addXOrder(columns, order);
   const isSorted = order === null || (columns.x as { generatedOverlapIndex?: boolean }).generatedOverlapIndex ||
     (check && isXSorted(columns.x));
   return isSorted ? columns : null;
