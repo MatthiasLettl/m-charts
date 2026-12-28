@@ -108,3 +108,16 @@ for (const Type of [Float32Array, Float64Array, Uint8Array]) {
   assert.ok(slowViews <= 4, `${slowViews} views of a gesture counted all rows`);
   moving.dispose();
 }
+
+// A view beside all values shows none of them, as before.
+{
+  const values = Uint8Array.from({ length: 31 }, (_, row) => 3 + row * 5);
+  const columns: HistogramColumns = { ids: { length: 31 } as readonly string[], valuesByParameter: { x: values } };
+  const { domain: _, ...parameter } = spec.parameters[0]!;
+  const request = {
+    plotSpec: { ...spec, parameters: [parameter] }, viewport: { subplotById: { x: { x: { max: -4.4, min: -4.47 }, y: { max: 1, min: 0 } } } },
+  } as const;
+  const [bins, expected] = (['auto', 'typescript'] as const).map((backend) => new AutoHistogramAggregationProvider(backend).build(columns, request));
+  assert.equal(describe(bins!), describe(expected!));
+  assert.equal(bins!.subplots[0]!.bins.reduce((sum, { totalCount }) => sum + totalCount, 0), 0);
+}

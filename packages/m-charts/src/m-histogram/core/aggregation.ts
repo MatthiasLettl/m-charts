@@ -508,8 +508,8 @@ function planNumbers(
   // With a given domain, the first bars do not have to wait for a look at all values.
   const range = given ? normalizeRange(given) : getDomain().range;
   const view = viewport?.subplotById[subplot.id]?.x;
-  // The Rust backend always gave an empty view one unit of width, TypeScript nothing to count.
-  const visible = clipToDomain(range, view) ?? (isWasm && view !== undefined ? normalizeRange({
+  // The Rust backend, which needed a domain, always gave an empty view one unit of width, TypeScript nothing to count.
+  const visible = clipToDomain(range, view) ?? (isWasm && given && view !== undefined ? normalizeRange({
     max: Math.min(range.max, view.max), min: Math.max(range.min, view.min),
   }) : null);
   const resolution = resolveHistogramContinuousBinSize({
