@@ -89,6 +89,8 @@ export interface MapPointPart extends MapPartBase {
   /** Objects that change with anything but the order of the rows. */
   readonly contents: readonly unknown[];
   readonly flags: RowFlags | null;
+  /** Whether rows of a stream are in front of the others, until they get their places between them. */
+  readonly hasTail: boolean;
   /** Of selected or hovered rows, which change more often than layers. */
   readonly isHighlight: boolean;
   /** Values of more rows that the GPU should keep, since a later frame needs them again. */
@@ -703,13 +705,15 @@ export class MapScene {
     // Styles would change places when the order is ready.
     const isKnown = drawn.source !== null && altitudes === null && (table === null || state.looks.isUniform);
     if (isPreview ? isDraft || weight > 1 : isDraft && !isKnown) this.isCoarse = true;
+    // An image can still need these rows when others have their positions already.
+    const cache = this.getLookCache(state, values);
     const source = !isKnown ? null : {
       ...drawn.source,
       looksKey: 'data' in looks ? `${looks.data[0]! >>> 24} ${looks.data[1]!}` : looks,
       readLooks: (positions: Uint32Array, out: Uint32Array) => {
         if ('data' in looks) for (let index = 0; index < positions.length * 2; index += 1) out[index] = looks.data[index & 1]!;
         else if (table !== null) state.looks.writePoints(positions, out);
-        else this.getLookCache(state, values).read(rows, positions, out, state.looks.writePoints);
+        else cache.read(rows, positions, out, state.looks.writePoints);
       },
       shape: state.looks.commonShape,
     };
@@ -722,6 +726,7 @@ export class MapScene {
       flags,
       haloColor: null,
       haloPx: 0,
+      hasTail: drawn.hasTail,
       isHighlight: mask !== undefined,
       kept: kept === null ? [] : [kept, ...[state.lookValues, state.altitudes].flatMap((known) => known.get(kept)?.values ?? [])],
       kind: 'point',
@@ -1406,6 +1411,7 @@ export class MapScene {
         flags: null,
         haloColor: null,
         haloPx: 0,
+        hasTail: false,
         isHighlight: true,
         kept: [],
         kind: 'point',

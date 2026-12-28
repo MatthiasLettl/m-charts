@@ -70,6 +70,8 @@ export interface DrawnRows {
   readonly allRuns: readonly Runs[] | null;
   /** One bit per position for visible rows. Null when all of them are visible. */
   readonly flags: RowFlags | null;
+  /** Whether rows of a stream are in front of the others, until they get their places between them. */
+  readonly hasTail: boolean;
   /** An even sample that shows until the order is ready. */
   readonly isDraft: boolean;
   /** Values of all rows when `values` only has the ones of a sparse mask. A later mask needs them again. */
@@ -336,6 +338,7 @@ export class PointOrder {
     return {
       allRuns: isAtRest && !(isComplete && steps === 0) ? visible.map(({ blocks }) => this.getRuns(blocks, 0, first)) : null,
       flags: this.getFlags(mask),
+      hasTail: this.tail.length > 0,
       isDraft: false,
       kept: null,
       rows: this.rows,
@@ -729,7 +732,7 @@ export class PointOrder {
     }
     this.version += 1;
     return {
-      allRuns: null, flags: null, isDraft: true, kept: null, rows: picked, runs: [length === 0 ? [] : [0, length]], weight,
+      allRuns: null, flags: null, hasTail: false, isDraft: true, kept: null, rows: picked, runs: [length === 0 ? [] : [0, length]], weight,
       source: columns === null || weight === 1 ? null : { blocks: this.blocks, places: this.places, table: this.table },
       values: createRowValues(2, length, (start, size, out) => out.set(words32.subarray(start * 2, (start + size) * 2))),
     };

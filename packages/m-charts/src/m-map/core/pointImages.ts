@@ -139,20 +139,22 @@ export class PointImages {
     for (const group of (isPreview ? [] : findGroups(frame)).reverse()) {
       const { from, to } = group;
       // A stream adds rows in front of the ones that an image has.
-      let image = this.images.find((known) => getNewRuns(known.group, group) !== null) ??
-        // The same rows in another order look the same.
+      const same = this.images.find((known) => getNewRuns(known.group, group) !== null);
+      // The same rows in another order look the same, unless some of them were in front of the others.
+      let image = same ??
         this.images.find(({ group: { contents } }) => contents.length === group.contents.length && contents.every((values, index) => equalValues(values, group.contents[index]!)));
       const newRuns = (image && getNewRuns(image.group, group)) ?? [];
       let newParts = group.parts.flatMap((part, index) => (newRuns[index]?.length ? [{ ...part, runs: newRuns[index] }] : []));
+      const isOld = same === undefined && image !== undefined && image.group.parts.some(({ hasTail }) => hasTail);
       // Rows of the parts before the last one would be in front of the wrong ones.
       const isExact = image !== undefined && newRuns.slice(0, -1).every(({ length }) => length === 0);
-      if (isComplete && !isExact) {
+      if (isComplete && (isOld || !isExact)) {
         image = { group, image: this.drawNow(frame, group) };
         newParts = [];
       } else {
         // A fast GPU can have all rows in its frame already.
         hasSamples ||= !isExact && (frame.parts as readonly MapPart[]).slice(from, to).some(({ weight }) => weight > 1);
-        if (!isExact || countRows(newParts) > MAX_NEW_ROWS) missing = group;
+        if (isOld || !isExact || countRows(newParts) > MAX_NEW_ROWS) missing = group;
       }
       if (image === undefined) continue;
       images.push(image);

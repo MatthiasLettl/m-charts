@@ -211,24 +211,57 @@ for (const isPreview of [true, false]) {
   assert.ok(countDrawn(false) < reduced * 2);
 }
 
-// An image stays when its rows are only sorted again, and goes as soon as there are other ones.
-{
+// New rows of a stream are in front of the others until they get their places. The image with them stays until one with the right order is ready.
+for (const isComplete of [true, false]) {
   const scene = new MapScene({ columns: slice(400_000), spec: resolveMapSpec({ layers: [{ altitudeKey: 'ground', id: 'all', type: 'point', yKey: 'lat' }] }) }, { viewport: { center: { x: 0, y: 0 }, zoom: 3 } });
   scene.resize(800, 600, 1);
   scene.finishOrders();
   scene.append(slice(total));
-  const { backend, images } = start();
-  const apply = (isComplete: boolean) => images.apply(scene.getFrame(false), { isComplete, isPreview: false });
-  apply(true);
+  const { backend, images, ready } = start();
+  const apply = (options = atRest) => images.apply(scene.getFrame(false), options);
+  apply({ isComplete: true, isPreview: false });
   const { order } = scene.getLayers()[0]!;
   const { version } = order;
   scene.finishOrders();
   assert.ok(order.version > version);
-  const { frame, hasSamples } = apply(false);
-  assert.deepEqual([hasSamples, frame.parts.length, backend.images.length, backend.images[0]!.isDisposed], [false, 1, 1, false]);
+  if (!isComplete) {
+    const done = ready();
+    const { frame, hasSamples } = apply();
+    assert.deepEqual([hasSamples, frame.parts.length, backend.images.length, backend.images[0]!.isDisposed], [false, 1, 1, false]);
+    await done;
+  }
+  const { frame, hasSamples } = apply({ isComplete, isPreview: false });
+  assert.deepEqual([hasSamples, frame.parts.length, backend.images.length, backend.images[0]!.isDisposed], [false, 1, 2, true]);
+  assert.deepEqual(readImage(frame.parts[0]), read(scene.getFrame(false).parts[0] as MapPointPart));
+  // The image stays now, and goes as soon as there are other rows.
+  assert.ok(!apply().hasSamples && !images.isWorking);
   scene.append(slice(total + 1));
-  assert.ok(apply(false).hasSamples && backend.images[0]!.isDisposed);
+  assert.ok(!apply().hasSamples && !backend.images[1]!.isDisposed);
+  scene.finishOrders();
   images.dispose();
+}
+
+// Work that began with another order says nothing about the looks in the one that follows.
+{
+  const color = Uint32Array.from({ length: total }, (_, row) => row);
+  const take = (count: number): MapColumns => ({ ...slice(count), color: color.subarray(0, count) });
+  const scene = new MapScene({ columns: take(300_000), spec: resolveMapSpec({ layers: [{ id: 'all', type: 'point', yKey: 'lat' }] }) }, { viewport: { center: { x: 0, y: 0 }, zoom: 3 } });
+  scene.resize(800, 600, 1);
+  scene.finishOrders();
+  const readPart = () => scene.getFrame(false).parts[0] as MapPointPart;
+  const { source } = readPart();
+  scene.append(take(320_000));
+  assert.ok(scene.joinRows());
+  scene.finishOrders();
+  const [first, second, expected] = [new Uint32Array(4096), new Uint32Array(4096), new Uint32Array(4096)];
+  source!.readLooks(Uint32Array.from({ length: 2048 }, (_, position) => position), first);
+  const { looks } = readPart();
+  assert.ok('write' in looks);
+  looks.write(0, 2048, second);
+  const state = scene.getLayers()[0]!;
+  state.looks.writePoints(state.order.order.subarray(0, 2048), expected);
+  assert.deepEqual(second, expected);
+  assert.notDeepEqual(first, expected);
 }
 
 // A filtered table gets its image before it has an order, and keeps it afterwards.
