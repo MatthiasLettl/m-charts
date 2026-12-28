@@ -33,6 +33,8 @@ const SIGN = 0x8000_0000;
 const MANY_ROWS = 1 << 20;
 /** With more different texts, finding out which ones are the same takes longer than sorting all of them. */
 const MANY_TEXTS = 1 << 16;
+/** After each of so many rows it may turn out that a column has only a few different texts. */
+const FEW_ROWS = 1024;
 
 /** The places of the texts of a column with many different ones. */
 interface TextRanks {
@@ -486,11 +488,24 @@ function readNumbers(read: (row: number) => number, low: Uint32Array, high: Uint
 function* rankManyTexts(source: TableColumnSource, locale?: string): RowWork<void> {
   const { axis, length, values } = source;
   // Categories have a number for each text.
-  if (ArrayBuffer.isView(values) || getTextRanks(source, locale) !== undefined) return;
-  const texts = new Set(sampleRows(length, MANY_TEXTS).map((row) => values[row]));
-  if (texts.size < MANY_TEXTS / 4) return;
+  if (ArrayBuffer.isView(values) || getTextRanks(source, locale) !== undefined || !hasManyTexts(values, length)) return;
   const readText = createTextReader(axis);
   textRanks.set(source, { locale, ranks: yield* rankTexts((row) => readText(values[row]), length, locale) });
+}
+
+/** Whether a fourth of `MANY_TEXTS` rows all over the column have a text of their own. */
+function hasManyTexts(values: ArrayLike<ClientDataValue>, length: number): boolean {
+  if (length < MANY_TEXTS / 4) return false;
+  const texts = new Set<ClientDataValue>();
+  for (let index = 0; index < MANY_TEXTS; index += 1) {
+    // Steps of the golden ratio, so that the first rows are from everywhere as well.
+    const place = index * 40_503 % MANY_TEXTS;
+    texts.add(values[Math.floor((place + 0.5) * length / MANY_TEXTS)]!);
+    if (texts.size >= MANY_TEXTS / 4) return true;
+    // The share of new texts only falls with more rows.
+    if (index % FEW_ROWS === 0 && index > 0 && texts.size < index * 3 / 16) return false;
+  }
+  return false;
 }
 
 function createTextReader(axis: TableColumnSource['axis']): (value: ClientDataValue) => string | null {
