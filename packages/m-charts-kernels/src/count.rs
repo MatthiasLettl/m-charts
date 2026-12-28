@@ -192,6 +192,27 @@ pub unsafe fn keep_marked(marks: *const u32, rows: usize, mask: &mut Mask, paint
     }
 }
 
+/// Goes from the last row to the first, and clears those whose number has `limit` rows already. Counts all others.
+pub unsafe fn keep_latest(
+    counts: *mut u8,
+    limit: u8,
+    rows: usize,
+    mask: &mut Mask,
+    painted: &Painted,
+) {
+    for (word, bits) in mask[..rows.div_ceil(32)].iter_mut().enumerate().rev() {
+        let mut rest = *bits;
+        while rest != 0 {
+            let bit = rest.ilog2();
+            rest ^= 1 << bit;
+            let count = unsafe { &mut *counts.add(painted[word * 32 + bit as usize] as usize) };
+            let is_open = *count < limit;
+            *count += u8::from(is_open);
+            *bits &= !(u32::from(!is_open) << bit);
+        }
+    }
+}
+
 #[inline(always)]
 unsafe fn gather(from: *const u32, at: v128) -> v128 {
     unsafe {

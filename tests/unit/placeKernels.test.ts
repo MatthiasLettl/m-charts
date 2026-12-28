@@ -57,5 +57,20 @@ for (const Type of [Float32Array, Float64Array, Uint8Array, Int16Array] as const
     const out = new Uint32Array(shown.length);
     createRowRunner({ arg: rows, marks, op: 'places', places })!.run(0, count, out);
     assert.deepEqual(out, kept);
+
+    // Without threads, exactly the last rows of each place stay, until it has as many as it may.
+    const counts = Uint8Array.from({ length: placeCount }, () => random() * 5);
+    const left = Array.from(counts, (known) => 4 - known);
+    const latest = new Uint32Array(shown.length);
+    for (let row = count - 1; row >= 0; row -= 1) {
+      if ((shown[row >>> 5]! >>> (row & 31) & 1) === 0 || left[find(y[row]!) * 5 + find(x[row]!)]!-- <= 0) continue;
+      latest[row >>> 5]! |= 1 << (row & 31);
+    }
+    const runner = createRowRunner({ arg: rows, counts, limit: 4, op: 'latest', places })!;
+    for (const name of ['first run', 'second run']) {
+      const { markedCount } = runner.run(0, count, out);
+      assert.ok(out.every((word, index) => word === latest[index]), name);
+      assert.equal(markedCount, latest.reduce((sum, word) => sum + word.toString(2).replaceAll('0', '').length, 0), name);
+    }
   }
 }

@@ -12,6 +12,8 @@ import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogr
 import type { HistogramColumns } from '../../packages/m-charts/src/m-histogram/core/index.ts';
 import { createHistogramRowBins } from '../../packages/m-charts/src/m-histogram/core/linkTile.ts';
 import { createAxisSteps, cutAxis } from '../../packages/m-charts/src/m-parallel/engine/linkAdapter.ts';
+import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.ts';
+import { buildFastScatterWebgpuBubbleAggregation } from '../../packages/m-charts/src/m-scatter-webgpu/core/aggregation.ts';
 import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
 import {
   countLinesAside, createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, encodeRows, KERNEL_ROWS, prepareRowKernels, writeRows, type LineCounter, type LineCounting,
@@ -471,6 +473,37 @@ export async function compareSelectionMarks(rowCount: number) {
           isSame: found !== null && marks.every((share, pixel) => share > 0 === found.shares[pixel]! > 0 && Math.abs(share - found.shares[pixel]!) < 1e-4),
         };
       }
+    }
+  }
+  return result;
+}
+
+/** The bubbles of rows that hide each other, from all cores and from one. */
+export async function compareBubbles(rowCount: number) {
+  const create = (Memory: typeof ArrayBuffer, isSorted: boolean) => {
+    const [x, y] = [new Float32Array(new Memory(rowCount * 4)), new Float32Array(new Memory(rowCount * 4))];
+    for (let row = 0; row < rowCount; row += 1) {
+      x[row] = isSorted ? row / rowCount : (Math.imul(row + 1, 0x9e3779b1) >>> 0) / 2 ** 32;
+      y[row] = (Math.imul(row + 1, 0x85ebca6b) >>> 0) / 2 ** 32;
+    }
+    return { ids: [], x, y: { y } } as unknown as FastScatterPointColumns;
+  };
+  const view = { max: 1, min: 0.01 };
+  const count = (columns: FastScatterPointColumns, selectedSourceIndices: Uint32Array) => buildFastScatterWebgpuBubbleAggregation(columns, {
+    mode: 'bubble', selectedSourceIndices, subplots: [{ plotHeightPx: 200, plotId: 'y', plotWidthPx: 300, yKey: 'y', yRange: view }], xRange: view,
+  }, 100_000).subplots[0]!;
+  const result: Record<string, { count: number; hasThreads: boolean; isSame: boolean }> = {};
+  for (const isSorted of [true, false]) {
+    const [plain, shared] = [create(ArrayBuffer, isSorted), create(SharedArrayBuffer as unknown as typeof ArrayBuffer, isSorted)];
+    count(shared, new Uint32Array(0));
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    for (const selected of [new Uint32Array(0), Uint32Array.from({ length: 5_000 }, (_, index) => index * 200)]) {
+      const [one, all] = [count(plain, selected), count(shared, selected)];
+      result[`${isSorted ? 'sorted' : 'mixed'} ${selected.length}`] = {
+        count: one.aggregateCount, hasThreads: hasThreads([shared.x, shared.y.y]),
+        isSame: one.totalAggregateCount === all.totalAggregateCount && (['centerX', 'centerY', 'counts', 'selectedCounts'] as const).every((name) =>
+          one[name].length === all[name].length && one[name].every((value, index) => value === all[name][index])),
+      };
     }
   }
   return result;

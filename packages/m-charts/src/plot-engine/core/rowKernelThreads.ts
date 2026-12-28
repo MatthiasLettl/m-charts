@@ -146,7 +146,7 @@ function* countTables({ first, stages }, kernels) {
   }
 }
 function* runJob(data, kernels) {
-  const { blocksAtOnce, bytes, columns, control, end: memoryEnd, foundCount, from, groupCount, groups, isColored, job, opCount, output, parts, results, rows, starts, stride, table, tableAt, tally, to, zoned } = data;
+  const { blocksAtOnce, bytes, columns, control, end: memoryEnd, foundCount, from, groupCount, groups, isBackward, isColored, job, opCount, output, parts, results, rows, starts, stride, table, tableAt, tally, to, zoned } = data;
   const { base, exports: { finish_lines, run, split_groups } } = kernels;
   const own = reserve(kernels, memoryEnd);
   const { buffer } = own;
@@ -196,7 +196,8 @@ function* runJob(data, kernels) {
       Atomics.add(control, ${DONE_GROUPS}, 1);
       continue;
     }
-    for (let block = group * blocksAtOnce; block < Math.min(blockCount, (group + 1) * blocksAtOnce); block += 1) {
+    for (let index = group * blocksAtOnce; index < Math.min(blockCount, (group + 1) * blocksAtOnce); index += 1) {
+      const block = isBackward ? blockCount - 1 - index : index;
       start = from + block * ${KERNEL_ROWS};
       end = Math.min(to, start + ${KERNEL_ROWS});
       for (const { at, verdicts } of zoned) own[at] = verdicts[block];
@@ -210,7 +211,7 @@ function* runJob(data, kernels) {
         starts.set(partStarts.map((place) => start - from + place), block * ${PART_COUNT + 1});
         streams.forEach((values, index) => { parts.outputs[index].set(values.subarray(0, partStarts[${PART_COUNT}]), start - from); });
       }
-      if (output && output.isScattered) for (let index = start; index < end; index += 1) output.out[output.at + rows[index]] = written[index - start];
+      if (output && output.isScattered) for (let row = start; row < end; row += 1) output.out[output.at + rows[row]] = written[row - start];
       else if (output) output.out.set(written.subarray(0, lengthOf(end - start)), output.at + lengthOf(block * ${KERNEL_ROWS}));
     }
     if (!table && !tally) Atomics.add(control, ${DONE_GROUPS}, 1);
@@ -528,7 +529,7 @@ export function keepTallies(tallies: readonly Uint8Array[]): void {
  * `colors` start with the first row of the job.
  */
 function describeJob(
-  { base }: KernelModule, { from, output, program: { bytes, columns, foundCount, groups, isColored, opCount, parts, zoned }, results, rows, stride, to }: BackgroundJob,
+  { base }: KernelModule, { from, output, program: { bytes, columns, foundCount, groups, isBackward, isColored, opCount, parts, zoned }, results, rows, stride, to }: BackgroundJob,
   tableLength?: number, { colors, copies }: { readonly colors?: ArrayBufferView; readonly copies?: Map<ArrayBufferView, Uint32Array> } = {},
 ) {
   const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
@@ -549,7 +550,7 @@ function describeJob(
     }),
     control: new Int32Array(new SharedArrayBuffer((LOCKS + TABLE_PARTS) * 4)),
     end: base + (tableLength === undefined ? (groups ?? parts)?.end ?? bytes.byteLength : TABLE_AT + getTableBytes(tableLength, isColored)),
-    foundCount, from, groupCount: Math.ceil(blockCount / blocksAtOnce), groups, isColored, opCount, output: output && { ...output, type: typeOf(output.out) },
+    foundCount, from, groupCount: Math.ceil(blockCount / blocksAtOnce), groups, isBackward, isColored, opCount, output: output && { ...output, type: typeOf(output.out) },
     results: new Float64Array(new SharedArrayBuffer(results.byteLength)), rows, stride, tableAt: base + TABLE_AT, to,
     zoned: zoned.map(({ at, step }) => ({
       at,

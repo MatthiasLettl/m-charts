@@ -1,7 +1,7 @@
 import { summarizeRows, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { getNumberKernel, type TableColumnSource } from './columns.js';
 import type { TableColumnLook } from './renderer.js';
-import { KernelSteps, ROWS_PER_STEP, type RowWork } from './work.js';
+import { QuickSteps, ROWS_PER_STEP, type RowWork } from './work.js';
 
 /** The smallest and the largest finite value of a column. */
 export type Domain = NonNullable<TableColumnLook['domain']>;
@@ -19,7 +19,7 @@ export function findDomain(values: readonly number[], { max, min }: Domain): Dom
 /** Adds the rows from `from` on to the domain of those before them. */
 export function* readDomain(source: TableColumnSource, from: number, to: number, known: Domain): RowWork<Domain> {
   const kernel = to - from > ROWS_PER_STEP ? getNumberKernel(source) : null;
-  const steps = new KernelSteps();
+  const steps = new QuickSteps();
   let domain = known;
   for (let start = from, end = from; start < to; start = end) {
     // The kernel starts at a multiple of 32, and knows the rows before it already.

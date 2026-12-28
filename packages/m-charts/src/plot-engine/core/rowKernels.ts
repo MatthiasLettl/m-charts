@@ -739,7 +739,7 @@ function createBlockLoop(
   const bytes = new Uint8Array(buffer);
   const isNew = engine.program?.bytes !== program.bytes;
   // Counts have to start from zero again.
-  if (isNew || program.tally !== undefined) bytes.set(program.bytes, base);
+  if (isNew || program.isBackward || program.tally !== undefined) bytes.set(program.bytes, base);
   // Those of the last blocks are still in the table.
   if (isNew && program.groups !== undefined) bytes.fill(0, base + TABLE_AT, base + program.groups.list);
   engine.program = { bytes: program.bytes, groups: program.groups };
@@ -758,9 +758,11 @@ function createBlockLoop(
     } else if (rows !== undefined) gatherRows(values as Float64Array, shift, rows.subarray(start, end), slots[slot]!);
     else slots[slot]!.set((values as Float64Array).subarray(start >>> shift, Math.ceil(end / 2 ** shift)));
   };
+  const blockCount = results.length / stride;
   return (firstBlock, endBlock) => {
     engine.load = load;
-    for (let block = firstBlock; block < endBlock; block += 1) {
+    for (let index = firstBlock; index < endBlock; index += 1) {
+      const block = program.isBackward ? blockCount - 1 - index : index;
       start = from + block * KERNEL_ROWS;
       end = Math.min(to, start + KERNEL_ROWS);
       for (const { at, step } of program.zoned) bytes[at] = rows === undefined ? checkZones(step, start, end) : 1;
@@ -771,7 +773,7 @@ function createBlockLoop(
       if (program.groups !== undefined && found[0]! > program.groups.limit) groups.push(splitGroups(engine, program.groups));
       if (output === undefined) continue;
       if (output.isScattered && rows !== undefined) {
-        for (let index = start; index < end; index += 1) output.out[output.at + rows[index]!] = written![index - start]!;
+        for (let row = start; row < end; row += 1) output.out[output.at + rows[row]!] = written![row - start]!;
         continue;
       }
       output.out.set(written!.subarray(0, getOutputLength(output, end - start)), output.at + getOutputLength(output, block * KERNEL_ROWS));

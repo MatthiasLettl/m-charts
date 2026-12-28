@@ -156,6 +156,7 @@ const KEEP_NEAR: u32 = 50;
 const SAVE: u32 = 51;
 const RECALL: u32 = 52;
 const ENCODE: u32 = 53;
+const KEEP_LATEST: u32 = 54;
 const SPLIT_ROWS: u32 = 90;
 const MOVE_VALUES: u32 = 91;
 
@@ -525,6 +526,10 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 ),
                 KEEP_PLACES => {
                     count::keep_marked(op.c as _, rows, &mut masks[depth - 1], &PAINTED.0);
+                }
+                KEEP_LATEST => {
+                    let (counts, limit) = (op.c as *mut u8, op.a as u8);
+                    count::keep_latest(counts, limit, rows, &mut masks[depth - 1], &PAINTED.0);
                 }
                 FIND_PEAKS => {
                     let out = &mut *(&raw mut PAINTED.0).cast();

@@ -65,6 +65,11 @@ export type RowKernel =
   | { readonly op: 'count'; readonly arg: RowKernel }
   /** The rows of `arg` whose place has a bit in `marks`. Does not work for the rows of a painting. */
   | { readonly op: 'places'; readonly arg: RowKernel; readonly marks: Uint32Array; readonly places: RowPainting }
+  /**
+   * The rows of `arg` without those whose place has `limit` others already: in `counts`, or among the rows after them. Threads do not
+   * know what the others have seen, so that some of these rows stay. Does not work for the rows of a painting.
+   */
+  | { readonly op: 'latest'; readonly arg: RowKernel; readonly counts: Uint8Array; readonly limit: number; readonly places: RowPainting }
   /** Also finds the smallest and largest finite value in the rows of `arg`. */
   | { readonly op: 'measure'; readonly arg: RowKernel; readonly values: KernelNumbers };
 
@@ -405,6 +410,7 @@ const KEEP_NEAR = 50;
 const SAVE = 51;
 const RECALL = 52;
 const ENCODE = 53;
+const KEEP_LATEST = 54;
 const SPLIT_ROWS = 90;
 const MOVE_VALUES = 91;
 /** Where a table of counts is, from the start of its program. */
@@ -466,6 +472,8 @@ export interface KernelProgram {
   /** The steps and their tables. */
   readonly bytes: Uint8Array;
   readonly columns: readonly ProgramColumn[];
+  /** Whether blocks go from the last to the first, and change the tables on their way. */
+  readonly isBackward: boolean;
   readonly opCount: number;
   /** Numbers next to the marked rows of each block: the counted rows, and three for each measured column. */
   readonly foundCount: number;
@@ -646,9 +654,11 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
         measureCount += 1;
         return steps;
       }
+      case 'latest':
       case 'places': {
         const steps = write(node.arg);
-        const last = shared.skip(() => [...paintAll(node.places), { code: KEEP_PLACES, table: toBytes(node.marks) }]);
+        const last = shared.skip(() => [...paintAll(node.places), node.op === 'latest'
+          ? { a: node.limit, code: KEEP_LATEST, table: node.counts } : { code: KEEP_PLACES, table: toBytes(node.marks) }]);
         return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
       }
       case 'polygon': return [
@@ -864,7 +874,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
   const tallyAt = tables.at(-1)!;
   return {
     bytes, columns, foundCount: 1 + measureCount * 3,
-    groups: isGrouping ? planGroups(tables.at(-1)!, kernel) : undefined,
+    groups: isGrouping ? planGroups(tables.at(-1)!, kernel) : undefined, isBackward: steps.some(({ code }) => code === KEEP_LATEST),
     isColored: 'width' in kernel && 'colors' in kernel && kernel.colors !== undefined, opCount: steps.length,
     parts: 'moved' in kernel ? planParts(kernel) : undefined,
     tally: 'cells' in kernel && !isGrouping

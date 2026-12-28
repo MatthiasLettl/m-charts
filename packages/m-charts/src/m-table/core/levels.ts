@@ -4,7 +4,7 @@ import { countKinds, gatherMarks, summarizeRows, SUMMARY_ROWS, type NumberKernel
 import type { TableColumnSource } from './columns.js';
 import { createListedOrder, hasRow, type TableRowOrder } from './rows.js';
 import { findFirst, type SearchedOrder } from './search.js';
-import { KernelSteps, ROWS_PER_STEP, type RowWork } from './work.js';
+import { QuickSteps, ROWS_PER_STEP, type RowWork } from './work.js';
 
 export const BLOCK_ROWS = SUMMARY_ROWS;
 /** Blocks that share a coarse block. */
@@ -58,7 +58,7 @@ export function* createNumberLevels(
   const [knownFine, knownCoarse] = first === 0 ? [] : known!.levels!.levels as readonly NumberLevel[];
   const fine = createNumberLevel(Math.ceil(rowCount / BLOCK_ROWS), BLOCK_ROWS, knownFine, first * COARSE_BLOCKS);
   const coarse = createNumberLevel(Math.ceil(fine.count.length / COARSE_BLOCKS), BLOCK_ROWS * COARSE_BLOCKS, knownCoarse, first);
-  const steps = new KernelSteps();
+  const steps = new QuickSteps();
   for (let start = first * COARSE_BLOCKS * BLOCK_ROWS, end = start; summary !== null && start < rowCount; start = end) {
     end = Math.min(rowCount, start + steps.rows);
     const numbers = steps.run(() => (order.isPlain ? summarizeRows(summary, start, end) : summarizeRows(summary, 0, end - start, order.read(start, end))));
@@ -153,7 +153,7 @@ export function* createCategoryLevels(
   const extend = <T extends Uint8Array | Uint16Array>(values: T, length: number, kept: number) => extendColumn(values, length * size, kept * size).fill(0, kept * size) as T;
   const fine = knownFine === undefined ? new Uint8Array(blockCount * size) : extend(knownFine.counts as Uint8Array, blockCount, first * COARSE_BLOCKS);
   let from = first * COARSE_BLOCKS * BLOCK_ROWS;
-  const steps = new KernelSteps();
+  const steps = new QuickSteps();
   while (codes !== null && from < rowCount) {
     const [start, end] = [from, Math.min(rowCount, from + steps.rows)];
     const counting = { ...codes, kindCount: size };
@@ -197,7 +197,7 @@ export function* countSelectedRows(order: TableRowOrder, mask: RowMask): RowWork
     countBlockBits(counts, mask);
     return counts;
   }
-  const steps = new KernelSteps();
+  const steps = new QuickSteps();
   let from = 0;
   while (from < rowCount) {
     const [start, end] = [from, Math.min(rowCount, from + steps.rows)];
