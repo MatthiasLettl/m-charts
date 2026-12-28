@@ -1,4 +1,6 @@
 import { isNumberArray } from '../../client-data-view/core/columnScan.js';
+import { isRowMarked } from '../../client-data-view/core/rowMask.js';
+import type { RowKernel } from '../../plot-engine/core/rowKernelProgram.js';
 import { createRowRunner, type RowRunner } from '../../plot-engine/core/rowKernels.js';
 import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
@@ -21,6 +23,7 @@ const STEP_ROWS = 2 ** 21;
 /** Once a box only has a few rows, a step can be this long. All cores then share it. */
 const MAX_STEP_ROWS = 8 * STEP_ROWS;
 const FEW_ROWS = 2 ** 12;
+const FIRST_STEP_ROWS = 2 ** 17;
 /** Up to here it finds the rows near the pointer again for every hover. */
 const MAX_DIRECT_ROWS = 4 * STEP_ROWS;
 /** With all cores, this is faster than to wait for a grid and needs no memory. */
@@ -132,16 +135,21 @@ export function canSearchDirectly(x: ArrayLike<number>, yValues: ArrayLike<numbe
 }
 
 /** Null when no kernel can do it. */
-function createBoxRunner(x: ArrayLike<number>, yValues: ArrayLike<number>, box: HoverBox): RowRunner | null {
-  return !isNumberArray(x) || !isNumberArray(yValues) ? null
-    : createRowRunner({ args: [{ ...box.x, op: 'range', values: x }, { ...box.y, op: 'range', values: yValues }], op: 'and' });
+function createBoxRunner(x: ArrayLike<number>, yValues: ArrayLike<number>, box: HoverBox, knownRow?: number): RowRunner | null {
+  if (!isNumberArray(x) || !isNumberArray(yValues)) return null;
+  const isIn = (range: HoverBox): RowKernel => ({ args: [{ ...range.x, op: 'range', values: x }, { ...range.y, op: 'range', values: yValues }], op: 'and' });
+  if (knownRow === undefined) return createRowRunner(isIn(box));
+  const [xValue, yValue] = [x[knownRow]!, yValues[knownRow]!];
+  return createRowRunner({ args: [isIn(box), { arg: isIn({ x: { max: xValue, min: xValue }, y: { max: yValue, min: yValue } }), op: 'not' }], op: 'and' });
 }
 
+/** Without the hidden rows of a mask. A kernel also leaves out the ones at the place of `knownRow`. */
 function* findRowsInBox(
   x: FastScatterPointColumns['x'], yValues: ArrayLike<number>, box: HoverBox, from: number, to: number, stepRows = STEP_ROWS,
+  activeMask?: NearColumns['activeMask'], knownRow?: number,
 ): RowWork<number[]> {
   const rows: number[] = [];
-  const runner = createBoxRunner(x, yValues, box);
+  const runner = createBoxRunner(x, yValues, box, knownRow);
   if (runner === null) {
     const block = createRowBlock({ x }, yValues);
     for (let start = from; start < to; start += BLOCK_ROWS) {
@@ -151,7 +159,7 @@ function* findRowsInBox(
         const xValue = block.x[index]!;
         if (!(xValue >= box.x.min && xValue <= box.x.max)) continue;
         const yValue = block.y[index]!;
-        if (yValue >= box.y.min && yValue <= box.y.max) rows.push(start + index);
+        if (yValue >= box.y.min && yValue <= box.y.max && (activeMask === undefined || isRowMarked(activeMask, start + index))) rows.push(start + index);
       }
       yield;
     }
@@ -162,7 +170,7 @@ function* findRowsInBox(
     const end = Math.min(to, start + stepRows);
     if (runner.run(start, end, marks, 0).markedCount > 0) {
       for (let index = 0; start + index * 32 < end; index += 1) {
-        for (let word = marks[index]!; word !== 0; word &= word - 1) {
+        for (let word = activeMask === undefined ? marks[index]! : marks[index]! & activeMask[(start >>> 5) + index]!; word !== 0; word &= word - 1) {
           const row = start + index * 32 + 31 - Math.clz32(word & -word);
           if (row >= from) rows.push(row);
         }
@@ -185,19 +193,20 @@ function* findNearestRows(
   const [xReach, yReach] = [(box.x.max - box.x.min) / 2, (box.y.max - box.y.min) / 2];
   // Rows this close to the best one stay, because the lookup rounds in another way.
   const slack = 1e-6 + 2 ** -48 * Math.max(Math.abs(xCenter) / xReach, Math.abs(yCenter) / yReach);
-  if (!Number.isFinite(slack)) return yield* findRowsInBox(x, yValues, box, from, to);
+  if (!Number.isFinite(slack)) return yield* findRowsInBox(x, yValues, box, from, to, STEP_ROWS, activeMask);
   let near: NearRow[] = [];
   let maxCount = MAX_COMPARED_ROWS;
   let best = 1;
-  for (let start = from - from % 32, step = STEP_ROWS, end; start < to; start = end) {
+  let knownRow: number | undefined;
+  // A place that very many rows share is known after a few of them.
+  for (let start = from - from % 32, step = FIRST_STEP_ROWS, end; start < to; start = end) {
     end = start + step;
     const reach = Math.min(1, best + slack);
     const rows = yield* findRowsInBox(x, yValues, reach === 1 ? box : {
       x: { max: xCenter + reach * xReach, min: xCenter - reach * xReach }, y: { max: yCenter + reach * yReach, min: yCenter - reach * yReach },
-    }, Math.max(from, start), Math.min(to, end), step);
-    step = rows.length < FEW_ROWS ? Math.min(MAX_STEP_ROWS, step * 2) : STEP_ROWS;
+    }, Math.max(from, start), Math.min(to, end), step, activeMask, knownRow);
+    step = rows.length < FEW_ROWS ? Math.min(MAX_STEP_ROWS, step * 4) : Math.min(STEP_ROWS, step * 4);
     for (const row of rows) {
-      if (activeMask !== undefined && (activeMask[row >>> 5]! & (1 << (row & 31))) === 0) continue;
       // Of rows at the same place, the one with the lowest source index is shown, and the first one of those.
       const same = near.length > MAX_COMPARED_ROWS ? undefined : near.find((other) => x[other.row] === x[row] && yValues[other.row] === yValues[row]);
       if (same !== undefined) {
@@ -213,6 +222,8 @@ function* findNearestRows(
       }
       near.push({ distance, row });
     }
+    // The first row of a place is the one that is shown, unless source indices tell another one.
+    if (sourceIndex === undefined && rows.length >= FEW_ROWS) knownRow = near.find(({ distance }) => distance === best)?.row;
   }
   return keepClosest(near, best + slack, sourceIndex, x, yValues).map(({ row }) => row);
 }

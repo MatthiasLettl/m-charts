@@ -112,12 +112,15 @@ const many = createValues(MANY);
 const coarse = {
   x: Uint16Array.from(many.x, (value) => 100 + value * 40), y: Uint8Array.from(many.y, (value) => 100 + value * 40),
 };
+const few = { x: Uint8Array.from(many.x, () => random() * 3), y: Int8Array.from(many.y, () => random() * 3 - 1) };
 const third = new Uint32Array(Math.ceil(MANY / 32)).fill(0x92492492);
 const cases: [name: string, columns: FastScatterPointColumns, size: number][] = [
   ['many', createColumns(many), 1],
   ['many filtered', createColumns(many, third), 1],
   ['coarse', { ids: [], x: coarse.x, y: { y: coarse.y } }, 40],
   ['coarse with source rows', { ids: [], sourceIndex: Uint32Array.from(coarse.x, (_, row) => MANY - row), x: coarse.x, y: { y: coarse.y } }, 40],
+  ['few places', { ids: [], x: few.x, y: { y: few.y } }, 1],
+  ['few places filtered', { activeMask: third, ids: [], x: few.x, y: { y: few.y } }, 1],
   ['sorted', createColumns({ x: many.x.slice().sort(), y: many.y }, third), 1],
   ['plain numbers', { ids: [], x: Array.from(many.x.subarray(0, ROWS)), y: { y: Array.from(many.y.subarray(0, ROWS)) } }, 1],
 ];
