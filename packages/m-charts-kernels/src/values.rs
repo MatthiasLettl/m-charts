@@ -18,6 +18,17 @@ pub const I64: u32 = 8;
 struct Wide([[f64; BLOCK]; 2]);
 static mut WIDE: Wide = Wide([[0.0; BLOCK]; 2]);
 
+/// Where the values start from a row on.
+pub fn at(values: *const u8, kind: u32, row: usize) -> *const u8 {
+    let size = match kind {
+        U8 | I8 => 1,
+        U16 | I16 => 2,
+        U32 | I32 | F32 => 4,
+        _ => 8,
+    };
+    values.wrapping_add(row * size)
+}
+
 /// The value of one row.
 pub unsafe fn read(values: *const u8, kind: u32, row: usize) -> f64 {
     macro_rules! at {
@@ -48,9 +59,8 @@ pub fn narrow(values: *const u8, kind: u32, rows: usize, room: usize) -> *const 
         // Never past the 64-bit floats that are still to be read.
         let out = out.add(room).cast::<f32>();
         for four in 0..rows.div_ceil(4) {
-            let read =
-                |two: usize| f32x4_demote_f64x2_zero(v128_load(wide.cast::<v128>().add(two)));
-            let value = i64x2_shuffle::<0, 2>(read(four * 2), read(four * 2 + 1));
+            let read = |two: usize| v128_load(wide.cast::<v128>().add(two));
+            let value = demote(read(four * 2), read(four * 2 + 1));
             v128_store(out.cast::<v128>().add(four), value);
         }
         out
@@ -74,7 +84,18 @@ pub fn copy(values: *const u8, kind: u32, out: &mut [f64]) {
         I16 => fill!(i16),
         U32 => fill!(u32),
         I32 => fill!(i32),
-        F32 => fill!(f32),
+        F32 => {
+            let (values, to) = (values.cast::<u64>(), out.as_mut_ptr().cast::<v128>());
+            for two in 0..out.len() / 2 {
+                unsafe {
+                    let value = f64x2_promote_low_f32x4(v128_load64_zero(values.add(two)));
+                    v128_store(to.add(two), value);
+                }
+            }
+            if let Some(row) = out.len().checked_sub(1) {
+                out[row] = f64::from(unsafe { *values.cast::<f32>().add(row) });
+            }
+        }
         I64 => {
             let values = unsafe { core::slice::from_raw_parts(values.cast::<i64>(), out.len()) };
             for (out, value) in out.iter_mut().zip(values) {
@@ -108,6 +129,22 @@ pub fn pack(a: v128, b: v128, c: v128, d: v128) -> u32 {
 #[inline(always)]
 pub fn join(low: v128, high: v128) -> v128 {
     i32x4_shuffle::<0, 2, 4, 6>(low, high)
+}
+
+/// Keeps a constant of a loop in a register. The compiler would make it again at each use, which is several steps on
+/// processors from Intel and AMD.
+#[inline(always)]
+pub fn once(constant: v128) -> v128 {
+    unsafe { core::ptr::read_volatile(&constant) }
+}
+
+/// Four 32-bit floats from two times two 64-bit ones.
+#[inline(always)]
+pub fn demote(low: v128, high: v128) -> v128 {
+    let (low, high) = (f32x4_demote_f64x2_zero(low), f32x4_demote_f64x2_zero(high));
+    // The compiler would do two conversions that are only put side by side one number at a time. So this adds the bits,
+    // which are all zero in the other half.
+    i64x2_add(low, i64x2_shuffle::<1, 0>(high, high))
 }
 
 /// Whole numbers from zero to 2^32 in the lower half of each lane.

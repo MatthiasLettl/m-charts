@@ -25,6 +25,9 @@ struct Places {
     low: v128,
     high: v128,
     above: v128,
+    below: v128,
+    missing: v128,
+    whole: v128,
 }
 
 impl Places {
@@ -35,7 +38,10 @@ impl Places {
             offset: f64x2_splat(steps.offset),
             low: f64x2_splat(steps.low),
             high: f64x2_splat(steps.high),
-            above: f64x2_splat(f64::from(steps.above)),
+            above: u32x4_splat(steps.above),
+            below: once(u32x4_splat(2)),
+            missing: once(f64x2_splat(1.0)),
+            whole: once(f64x2_splat(4_503_599_627_370_496.0)),
         }
     }
 
@@ -52,16 +58,17 @@ impl Places {
     unsafe fn entries(&self, values: *const u8, kind: u32, four: usize) -> v128 {
         let place = |two: usize| {
             let position = self.place(unsafe { read2(values, kind, two) });
-            let is_below = f64x2_lt(position, self.low);
-            let is_above = f64x2_gt(position, self.high);
-            let position = v128_bitselect(f64x2_splat(2.0), position, is_below);
             // NaN is not larger than one.
-            f64x2_pmax(
-                f64x2_splat(1.0),
-                v128_bitselect(self.above, position, is_above),
+            let entry = f64x2_floor(f64x2_pmax(self.missing, position));
+            (
+                f64x2_add(entry, self.whole),
+                f64x2_lt(position, self.low),
+                f64x2_gt(position, self.high),
             )
         };
-        truncate(place(four * 2), place(four * 2 + 1))
+        let ((a, below_a, above_a), (b, below_b, above_b)) = (place(four * 2), place(four * 2 + 1));
+        let entry = v128_bitselect(self.below, join(a, b), join(below_a, below_b));
+        v128_bitselect(self.above, entry, join(above_a, above_b))
     }
 }
 
@@ -363,6 +370,7 @@ pub unsafe fn count(
         (true, false) => (small.cast(), 3),
     };
 
+    let weights = Weights::new(16 + lines.color_shift, numbers);
     let mut cells = [table; 32];
     let mut entries = [[0u32; 32]; 2];
     for (at, &bits) in mask[..rows.div_ceil(32)].iter().enumerate() {
@@ -407,40 +415,40 @@ pub unsafe fn count(
             for_each(bits, |row| unsafe { *cells[row] += 1 });
             continue;
         }
-        let shift = 16 + lines.color_shift;
-        for_each(bits, |row| {
-            let color = unsafe { *colors.add(at * 32 + row) };
-            let alpha = color >> 24;
-            if alpha == 0 {
-                return;
-            }
-            // As in `countColoredLines`: every row rounds at another place.
-            let number = numbers.get(at * 32 + row);
-            let place = number.wrapping_mul(0x9e37_79b1) >> (40 - shift) << 8;
-            let parts = u32x4(color & 255, color >> 8 & 255, color >> 16 & 255, 255);
-            let sum = u32x4_add(
-                u32x4_mul(parts, u32x4_splat(alpha * 257 + 1)),
-                u32x4_splat(place),
-            );
-            let sum = u32x4_shr(sum, shift);
-            if is_shared {
-                unsafe {
-                    let cell = cells[row].cast::<v128>();
-                    v128_store(cell, i32x4_add(v128_load(cell), sum));
-                }
-                return;
-            }
+        let mut sums = [0u64; 32];
+        for four in 0..8 {
+            let row = at * 32 + four * 4;
+            let (low, high) = weights.weigh(unsafe { v128_load(colors.add(row).cast()) }, row);
+            let out = sums[four * 4..four * 4 + 4].as_mut_ptr().cast::<v128>();
             unsafe {
-                let cell = cells[row].cast::<u64>();
-                let sums = i16x8_add(v128_load64_zero(cell), u16x8_narrow_i32x4(sum, sum));
-                v128_store64_lane::<0>(sums, cell);
-                // Alpha is the largest of the four.
-                if i16x8_extract_lane::<3>(sums) < 0 {
-                    let index = (cell as usize - small as usize) / 8;
-                    widen_cell(table, small, index);
-                }
+                v128_store(out, low);
+                v128_store(out.add(1), high);
             }
+        }
+        if is_shared {
+            for_each(bits, |row| unsafe {
+                let cell = cells[row].cast::<v128>();
+                let sum = i32x4_load_extend_u16x4((&raw const sums[row]).cast());
+                v128_store(cell, i32x4_add(v128_load(cell), sum));
+            });
+            continue;
+        }
+        let mut seen = 0;
+        for_each(bits, |row| unsafe {
+            // None of the four parts gets larger than its 16 bits, so one sum is enough.
+            let cell = cells[row].cast::<u64>();
+            *cell += sums[row];
+            seen |= *cell;
         });
+        // Alpha is the largest of the four. All rows of a word add less to it than what is left with its first bit.
+        if seen >> 63 == 1 {
+            for_each(bits, |row| unsafe {
+                let cell = cells[row].cast::<u64>();
+                if *cell >> 63 == 1 {
+                    widen_cell(table, small, (cell as usize - small as usize) / 8);
+                }
+            });
+        }
     }
     if !is_shared {
         return;
@@ -458,6 +466,52 @@ pub unsafe fn count(
         }
     }
     shared.forget(counts);
+}
+
+/// What the color of a row adds to the four sums of a cell, in 16 bits each: its parts times its alpha, and that.
+struct Weights {
+    shift: u32,
+    numbers: RowNumbers,
+    byte: v128,
+    one: v128,
+    spread: v128,
+}
+
+impl Weights {
+    fn new(shift: u32, numbers: RowNumbers) -> Self {
+        Self {
+            shift,
+            numbers,
+            byte: once(u32x4_splat(255)),
+            one: once(u32x4_splat(1)),
+            spread: once(u32x4_splat(0x9e37_79b1)),
+        }
+    }
+
+    /// Two times two of the four rows from `row` on.
+    #[inline(always)]
+    fn weigh(&self, color: v128, row: usize) -> (v128, v128) {
+        let alpha = u32x4_shr(color, 24);
+        let weight = i32x4_add(i32x4_add(u32x4_shl(alpha, 8), alpha), self.one);
+        // As in `countColoredLines`: every row rounds at another place.
+        let place = i32x4_mul(self.numbers.get4(row), self.spread);
+        let place = u32x4_shl(u32x4_shr(place, 40 - self.shift), 8);
+        let add = |part: v128| {
+            let sum = i32x4_add(i32x4_mul(part, weight), place);
+            u32x4_shr(sum, self.shift)
+        };
+        let part = |shift: u32| add(v128_and(u32x4_shr(color, shift), self.byte));
+        let pair = |first: v128, second: v128| {
+            let pair = v128_or(first, u32x4_shl(second, 16));
+            // A row without a color adds nothing.
+            v128_andnot(pair, i32x4_eq(alpha, i32x4_splat(0)))
+        };
+        let (first, second) = (pair(part(0), part(8)), pair(part(16), add(self.byte)));
+        (
+            i32x4_shuffle::<0, 4, 1, 5>(first, second),
+            i32x4_shuffle::<2, 6, 3, 7>(first, second),
+        )
+    }
 }
 
 /// Calls `run` for each of the marked rows of a word.

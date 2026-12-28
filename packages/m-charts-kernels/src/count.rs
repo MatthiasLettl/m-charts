@@ -1,5 +1,5 @@
 //! Sorts values into cells and counts them.
-use crate::paint::{Painted, write4};
+use crate::paint::{Painted, change4, for_marked};
 use crate::values::*;
 use crate::{BLOCK, Mask, RowNumbers, spread4};
 use core::arch::wasm32::*;
@@ -326,20 +326,15 @@ pub unsafe fn paint(
     let found = unsafe { find(values, kind, cells, rows, mask) }
         .as_ptr()
         .cast::<v128>();
-    let out = out.as_mut_ptr().cast::<v128>();
     let (factor, first) = (u32x4_splat(factor), u32x4_splat(first));
     let kept = u32x4_splat(if is_added { u32::MAX } else { 0 });
-    for (at, &bits) in mask[..rows.div_ceil(32)].iter().enumerate() {
-        for four in 0..8 {
-            unsafe {
-                let out = out.add(at * 8 + four);
-                let cell = i32x4_mul(v128_load(found.add(at * 8 + four)), factor);
-                let change = i32x4_add(cell, first);
-                let value = i32x4_add(change, v128_and(v128_load(out), kept));
-                write4(out, bits >> (four * 4), value);
-            }
-        }
-    }
+    for_marked(rows, mask, |row, bits| {
+        change4(bits, &mut out[row..row + 32], |four, old| {
+            let cell = unsafe { v128_load(found.add(row / 4 + four)) };
+            let change = i32x4_add(i32x4_mul(cell, factor), first);
+            i32x4_add(change, v128_and(old, kept))
+        });
+    });
 }
 
 /// Counts how often each number of 8 or 16 bits occurs.

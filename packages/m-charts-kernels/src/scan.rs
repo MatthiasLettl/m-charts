@@ -17,7 +17,7 @@ pub fn narrow(min: f64, max: f64) -> (f32, f32) {
 
 /// Marks 32 rows at a time from tests of four lanes.
 #[inline(always)]
-pub fn write4(rows: usize, out: &mut Mask, test: impl Fn(usize) -> v128) {
+pub fn write4(rows: usize, out: &mut [u32], test: impl Fn(usize) -> v128) {
     for (at, word) in out[..rows.div_ceil(32)].iter_mut().enumerate() {
         let i = at * 8;
         *word = pack(test(i), test(i + 1), test(i + 2), test(i + 3))
@@ -45,7 +45,14 @@ macro_rules! limits {
 }
 
 /// Rows from `min` to `max`, both included. A column of 64-bit integers has them in the bits of the numbers.
-pub unsafe fn range(values: *const u8, kind: u32, min: f64, max: f64, rows: usize, out: &mut Mask) {
+pub unsafe fn range(
+    values: *const u8,
+    kind: u32,
+    min: f64,
+    max: f64,
+    rows: usize,
+    out: &mut [u32],
+) {
     let at = values.cast::<v128>();
     let read = |index: usize| unsafe { v128_load(at.add(index)) };
     macro_rules! bytes {

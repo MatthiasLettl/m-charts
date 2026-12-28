@@ -712,7 +712,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     }
     const values = { a: slot(node.values), b: typeOf(node.values) };
     return [...rows, node.op === 'codes'
-      ? { ...values, code: PAINT_CODES, table: toBytes(node.palette) } : { ...values, code: PAINT_RAMP, table: createRampTable(node.ramp) }];
+      ? { ...values, code: PAINT_CODES, table: createPaletteTable(node.palette) } : { ...values, code: PAINT_RAMP, table: createRampTable(node.ramp) }];
   };
   const paintSteps = ({ base: first, paints }: PaintSteps, isRedFirst = false): Step[] => [
     typeof first === 'number' ? { a: first, code: FILL_PAINT } : { a: slot(first), code: COPY_PAINT },
@@ -932,6 +932,14 @@ function createCodesTable(palette: Uint32Array): Uint8Array {
 function writeSteps(table: Uint8Array, at: number, { above, high, low, offset, origin, scale, values }: KernelEntries): void {
   new Float64Array(table.buffer, at, 5).set([origin, scale, offset, low, high]);
   new Uint32Array(table.buffer, at + 40, 2).set([above, typeOf(values)]);
+}
+
+/** The kernel reads the first 16 results at once. */
+function createPaletteTable(palette: Uint32Array): Uint8Array {
+  if (palette.length >= 16) return toBytes(palette);
+  const table = new Uint32Array(16);
+  table.set(palette);
+  return toBytes(table);
 }
 
 function createRampTable({ isClamped, span, start, to }: KernelRamp): Uint8Array {

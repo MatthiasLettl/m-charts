@@ -31,6 +31,7 @@ mod touch;
 mod values;
 
 use core::arch::wasm32::*;
+use core::ops::Range;
 
 /// Rows in the largest block.
 const BLOCK: usize = 32768;
@@ -89,6 +90,15 @@ impl RowNumbers {
             return self.first + row as u32;
         }
         unsafe { *self.list.add(row) }
+    }
+
+    /// The numbers of four rows.
+    #[inline(always)]
+    pub fn get4(self, row: usize) -> v128 {
+        if self.list.is_null() {
+            return i32x4_add(u32x4_splat(self.first + row as u32), u32x4(0, 1, 2, 3));
+        }
+        unsafe { v128_load(self.list.add(row).cast()) }
     }
 }
 
@@ -300,7 +310,7 @@ fn keep_rows(masks: &mut [Mask], rows: usize) -> usize {
 }
 
 /// Clears the bits past the last row.
-fn trim(mask: &mut Mask, rows: usize) {
+fn trim(mask: &mut [u32], rows: usize) {
     if !rows.is_multiple_of(32) {
         mask[rows / 32] &= u32::MAX >> (32 - rows % 32);
     }
@@ -311,6 +321,15 @@ fn count_rows(mask: &Mask, rows: usize) -> u32 {
         .iter()
         .map(|word| word.count_ones())
         .sum()
+}
+
+/// Changes all values, four at a time.
+#[inline(always)]
+fn change_all(values: &mut paint::Painted, rows: usize, change: impl Fn(v128) -> v128) {
+    let values = values.as_mut_ptr().cast::<v128>();
+    for four in 0..rows.div_ceil(4) {
+        unsafe { v128_store(values.add(four), change(v128_load(values.add(four)))) };
+    }
 }
 
 /// Turns four bits into four lanes.
@@ -413,6 +432,141 @@ pub unsafe extern "C" fn finish_line(cover: *mut cover::Cover) {
     unsafe { (*cover).finish_line() }
 }
 
+/// Rows that calculations take at a time, a multiple of 32. All that they work on then stays in the fastest caches.
+const PART: usize = 1024;
+
+/// Whether a step calculates each row on its own from the stacks of numbers and masks.
+fn is_calculation(code: u32) -> bool {
+    matches!(
+        code,
+        NUMBERS_OF
+            | BITS_OF
+            | LOOK_UP
+            | TO_EPOCHS
+            | ELAPSE
+            | NUMBER
+            | SAVE
+            | RECALL
+            | STEP
+            | PICK
+            | COMPARE
+            | BETWEEN
+            | PAINT_NUMBERS
+    )
+}
+
+/// Does steps that calculate for a part of a block. Takes and returns the heights of the stacks of masks and numbers.
+unsafe fn calculate(
+    ops: &[Op],
+    part: Range<usize>,
+    (mut depth, mut number_depth): (usize, usize),
+) -> (usize, usize) {
+    let rows = part.len();
+    let words = part.start / 32..part.end.div_ceil(32);
+    unsafe {
+        let masks = &mut MASKS.0;
+        let numbers = &mut NUMBERS.0;
+        for op in ops {
+            match op.code {
+                NUMBERS_OF => {
+                    let values = values::at(column(op.a), op.b, part.start);
+                    values::copy(values, op.b, &mut numbers[number_depth][part.clone()]);
+                    number_depth += 1;
+                }
+                BITS_OF => {
+                    let bits = column(op.a).cast::<f64>().add(part.start);
+                    let bits = core::slice::from_raw_parts(bits, rows);
+                    numbers[number_depth][part.clone()].copy_from_slice(bits);
+                    number_depth += 1;
+                }
+                LOOK_UP => {
+                    let table = core::slice::from_raw_parts(op.c as *const f64, op.a as usize);
+                    numbers::look_up(&mut numbers[number_depth - 1][part.clone()], table);
+                }
+                TO_EPOCHS => {
+                    let origin = op.min.to_bits() as i64;
+                    numbers::to_epochs(&mut numbers[number_depth - 1][part.clone()], origin);
+                }
+                ELAPSE => {
+                    number_depth -= 1;
+                    let (first, rest) = numbers.split_at_mut(number_depth);
+                    let (is_whole, shift) = ([op.a == 1, op.b == 1], op.min.to_bits() as i64);
+                    let to = &mut first[number_depth - 1][part.clone()];
+                    numbers::elapse(to, &rest[0][part.clone()], is_whole, shift);
+                }
+                NUMBER => {
+                    let out = numbers[number_depth][part.start..]
+                        .as_mut_ptr()
+                        .cast::<v128>();
+                    (0..rows.div_ceil(2))
+                        .for_each(|two| v128_store(out.add(two), f64x2_splat(op.min)));
+                    number_depth += 1;
+                }
+                // Numbers that a program needs again wait in places that its stack does not reach.
+                SAVE => {
+                    let (stack, saved) = numbers.split_at_mut(op.a as usize);
+                    saved[0][part.clone()].copy_from_slice(&stack[number_depth - 1][part.clone()]);
+                }
+                RECALL => {
+                    let (stack, saved) = numbers.split_at_mut(op.a as usize);
+                    stack[number_depth][part.clone()].copy_from_slice(&saved[0][part.clone()]);
+                    number_depth += 1;
+                }
+                STEP => {
+                    // The second operand is a number of its own, one for each row, or not there.
+                    let is_same = op.b == 0;
+                    number_depth -= usize::from(!is_same);
+                    let (first, rest) = numbers.split_at_mut(number_depth);
+                    let numbers = &mut first[number_depth - 1][part.start..];
+                    if is_same {
+                        numbers::step(op.a, numbers, &[op.min; 2], true, rows);
+                    } else {
+                        numbers::step(op.a, numbers, &rest[0][part.start..], false, rows);
+                    }
+                }
+                PICK => {
+                    depth -= 1;
+                    number_depth -= 1;
+                    let (first, rest) = numbers.split_at_mut(number_depth);
+                    let numbers = &mut first[number_depth - 1][part.start..];
+                    let mask = &masks[depth][words.clone()];
+                    numbers::pick(numbers, &rest[0][part.start..], mask, rows);
+                }
+                COMPARE => {
+                    number_depth -= 2;
+                    let [first, second] =
+                        [0, 1].map(|at| &numbers[number_depth + at][part.start..]);
+                    let mask = &mut masks[depth][words.clone()];
+                    numbers::compare(op.a, first, second, rows, mask);
+                    trim(mask, rows);
+                    depth += 1;
+                }
+                BETWEEN => {
+                    number_depth -= 1;
+                    let values = (&raw const numbers[number_depth][part.start]).cast();
+                    let mask = &mut masks[depth][words.clone()];
+                    scan::range(values, values::F64, op.min, op.max, rows, mask);
+                    trim(mask, rows);
+                    depth += 1;
+                }
+                // Takes the rows and a number from their stacks.
+                PAINT_NUMBERS => {
+                    depth -= 1;
+                    number_depth -= 1;
+                    let values = &numbers[number_depth][part.start..];
+                    let mask = &mut masks[depth][words.clone()];
+                    numbers::keep_finite(values, mask);
+                    let ramp = &*(op.c as *const paint::Ramp);
+                    let (values, out) = (values.as_ptr().cast(), &mut PAINTED.0[part.start..]);
+                    paint::ramp(values, values::F64, ramp, rows, mask, out);
+                }
+                _ => unreachable(),
+            }
+        }
+    }
+    (depth, number_depth)
+}
+
 /// Runs a program over the rows of one block. Returns how many rows the last mask marks.
 ///
 /// # Safety
@@ -430,6 +584,19 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, mut rows: usize) -
         let mut depth = 0;
         let mut at = 0;
         while at < op_count {
+            let count = ops[at..]
+                .iter()
+                .take_while(|op| is_calculation(op.code))
+                .count();
+            if count > 0 {
+                let before = (depth, number_depth);
+                for start in (0..rows).step_by(PART) {
+                    let part = start..rows.min(start + PART);
+                    (depth, number_depth) = calculate(&ops[at..at + count], part, before);
+                }
+                at += count;
+                continue;
+            }
             let op = &ops[at];
             at += 1;
             match op.code {
@@ -526,16 +693,16 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, mut rows: usize) -
                     FOUND[first + 1] = max;
                     FOUND[first + 2] = f64::from(finite);
                 }
-                FILL_PAINT => PAINTED.0[..rows].fill(op.a),
+                FILL_PAINT => change_all(&mut PAINTED.0, rows, |_| u32x4_splat(op.a)),
                 COPY_PAINT => {
                     let source = core::slice::from_raw_parts(column(op.a).cast(), rows);
                     PAINTED.0[..rows].copy_from_slice(source);
                 }
-                SWAP_PAINT => {
-                    for value in PAINTED.0[..rows].iter_mut() {
-                        *value = value.swap_bytes();
-                    }
-                }
+                SWAP_PAINT => change_all(&mut PAINTED.0, rows, |value| {
+                    i8x16_shuffle::<3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12>(
+                        value, value,
+                    )
+                }),
                 HOLD => {
                     HELD[op.a as usize].0[..rows].copy_from_slice(&PAINTED.0[..rows]);
                 }
@@ -545,16 +712,6 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, mut rows: usize) -
                 }
                 PACK_FORMS => {
                     paint::pack_forms(&mut PAINTED.0, &HELD[0].0, &HELD[1].0, rows);
-                }
-                // Takes the rows and a number from their stacks.
-                PAINT_NUMBERS => {
-                    depth -= 1;
-                    number_depth -= 1;
-                    let (values, mask) = (&numbers[number_depth], &mut masks[depth]);
-                    numbers::keep_finite(values, mask, rows);
-                    let ramp = &*(op.c as *const paint::Ramp);
-                    let values = values.as_ptr().cast();
-                    paint::ramp(values, values::F64, ramp, rows, mask, &mut PAINTED.0);
                 }
                 // These take the rows from the stack.
                 PAINT | PAINT_CODES | PAINT_RAMP | PAINT_CELLS | ADD_CELLS => {
@@ -567,14 +724,13 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, mut rows: usize) -
                         if op.code == PAINT_CODES {
                             paint::codes(values, op.b, op.c as _, rows, mask, &mut PAINTED.0);
                         } else if op.code == PAINT_RAMP {
-                            paint::ramp(
-                                values,
-                                op.b,
-                                &*(op.c as *const paint::Ramp),
-                                rows,
-                                mask,
-                                &mut PAINTED.0,
-                            );
+                            let ramp = &*(op.c as *const paint::Ramp);
+                            for start in (0..rows).step_by(PART) {
+                                let values = values::at(values, op.b, start);
+                                let (mask, out) = (&mask[start / 32..], &mut PAINTED.0[start..]);
+                                let rows = PART.min(rows - start);
+                                paint::ramp(values, op.b, ramp, rows, mask, out);
+                            }
                         } else {
                             let cells = &*(op.c as *const count::Cells);
                             let is_added = op.code == ADD_CELLS;
@@ -676,35 +832,6 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, mut rows: usize) -
                     FOUND[2] = f64::from(FIRST_ROW + nearest.row);
                     FOUND[3] = f64::from(nearest.pair);
                 }
-                NUMBERS_OF => {
-                    values::copy(column(op.a), op.b, &mut numbers[number_depth][..rows]);
-                    number_depth += 1;
-                }
-                BITS_OF => {
-                    let bits = core::slice::from_raw_parts(column(op.a).cast(), rows);
-                    numbers[number_depth][..rows].copy_from_slice(bits);
-                    number_depth += 1;
-                }
-                LOOK_UP => {
-                    let table = core::slice::from_raw_parts(op.c as *const f64, op.a as usize);
-                    numbers::look_up(&mut numbers[number_depth - 1], table, rows);
-                }
-                TO_EPOCHS => {
-                    let origin = op.min.to_bits() as i64;
-                    numbers::to_epochs(&mut numbers[number_depth - 1], origin, rows);
-                }
-                ELAPSE => {
-                    number_depth -= 1;
-                    let (first, rest) = numbers.split_at_mut(number_depth);
-                    let (is_whole, shift) = ([op.a == 1, op.b == 1], op.min.to_bits() as i64);
-                    numbers::elapse(
-                        &mut first[number_depth - 1],
-                        &rest[0],
-                        is_whole,
-                        shift,
-                        rows,
-                    );
-                }
                 // Both work on the only number and the rows of the last mask.
                 FIND_ENDS | SUBTRACT_ROWS => {
                     let steps = &*(op.c as *const Differences);
@@ -739,48 +866,6 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, mut rows: usize) -
                 COUNT_KINDS => {
                     let out = (&raw mut PAINTED.0).cast();
                     summary::count_kinds(column(op.a), op.b, op.c as _, op.max as usize, rows, out);
-                }
-                NUMBER => {
-                    numbers[number_depth][..rows].fill(op.min);
-                    number_depth += 1;
-                }
-                // Numbers that a program needs again wait in places that its stack does not reach.
-                SAVE => {
-                    let (stack, saved) = numbers.split_at_mut(op.a as usize);
-                    saved[0][..rows].copy_from_slice(&stack[number_depth - 1][..rows]);
-                }
-                RECALL => {
-                    let (stack, saved) = numbers.split_at_mut(op.a as usize);
-                    stack[number_depth][..rows].copy_from_slice(&saved[0][..rows]);
-                    number_depth += 1;
-                }
-                STEP => {
-                    // The second operand is a number of its own, one for each row, or not there.
-                    let (is_same, value) = (op.b == 0, [op.min; 2]);
-                    number_depth -= usize::from(!is_same);
-                    let (first, rest) = numbers.split_at_mut(number_depth);
-                    let other: &[f64] = if is_same { &value } else { &rest[0] };
-                    numbers::step(op.a, &mut first[number_depth - 1], other, is_same, rows);
-                }
-                PICK => {
-                    depth -= 1;
-                    number_depth -= 1;
-                    let (first, rest) = numbers.split_at_mut(number_depth);
-                    numbers::pick(&mut first[number_depth - 1], &rest[0], &masks[depth], rows);
-                }
-                COMPARE => {
-                    number_depth -= 2;
-                    let (first, second) = (&numbers[number_depth], &numbers[number_depth + 1]);
-                    numbers::compare(op.a, first, second, rows, &mut masks[depth]);
-                    trim(&mut masks[depth], rows);
-                    depth += 1;
-                }
-                BETWEEN => {
-                    number_depth -= 1;
-                    let values = numbers[number_depth].as_ptr().cast();
-                    scan::range(values, values::F64, op.min, op.max, rows, &mut masks[depth]);
-                    trim(&mut masks[depth], rows);
-                    depth += 1;
                 }
                 ENCODE => {
                     let codes = &*(op.c as *const paint::Codes);

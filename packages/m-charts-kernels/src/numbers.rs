@@ -43,29 +43,31 @@ fn finite(value: v128) -> v128 {
 
 #[inline(always)]
 fn is_finite(value: v128) -> v128 {
-    f64x2_lt(f64x2_abs(value), f64x2_splat(f64::INFINITY))
+    // Everything else times zero is not a number.
+    let none = f64x2_splat(0.0);
+    f64x2_eq(f64x2_mul(value, none), none)
 }
 
-fn lanes(numbers: &Numbers) -> *const v128 {
+fn lanes(numbers: &[f64]) -> *const v128 {
     numbers.as_ptr().cast()
 }
 
 /// Every bit of a mask as one lane, for the two rows from `two * 2` on.
 #[inline(always)]
-fn is_marked(mask: &Mask, two: usize) -> v128 {
+fn is_marked(mask: &[u32], two: usize) -> v128 {
     let bits = u64::from(mask[two / 16] >> (two % 16 * 2));
     let lanes = u64x2(1, 2);
     i64x2_eq(v128_and(u64x2_splat(bits), lanes), lanes)
 }
 
 /// One operation with the numbers and, from `ADD` on, the ones of `other`. That has only two numbers when `is_same`.
-pub fn step(code: u32, numbers: &mut Numbers, other: &[f64], is_same: bool, rows: usize) {
+pub fn step(code: u32, numbers: &mut [f64], other: &[f64], is_same: bool, rows: usize) {
     let out = numbers.as_mut_ptr().cast::<v128>();
     let count = rows.div_ceil(2);
     macro_rules! one {
         ($apply:expr) => {
             for two in 0..count {
-                unsafe { v128_store(out.add(two), $apply(finite(v128_load(out.add(two))))) }
+                unsafe { v128_store(out.add(two), $apply(v128_load(out.add(two)))) }
             }
         };
     }
@@ -120,7 +122,7 @@ pub fn step(code: u32, numbers: &mut Numbers, other: &[f64], is_same: bool, rows
 }
 
 /// Puts the numbers of the marked rows in place of the first ones.
-pub fn pick(numbers: &mut Numbers, other: &Numbers, mask: &Mask, rows: usize) {
+pub fn pick(numbers: &mut [f64], other: &[f64], mask: &[u32], rows: usize) {
     let (out, other) = (numbers.as_mut_ptr().cast::<v128>(), lanes(other));
     for two in 0..rows.div_ceil(2) {
         unsafe {
@@ -134,9 +136,9 @@ pub fn pick(numbers: &mut Numbers, other: &Numbers, mask: &Mask, rows: usize) {
 }
 
 /// Leaves only the marks of rows with a finite number.
-pub fn keep_finite(numbers: &Numbers, mask: &mut Mask, rows: usize) {
+pub fn keep_finite(numbers: &[f64], mask: &mut [u32]) {
     let numbers = lanes(numbers);
-    for (at, word) in mask[..rows.div_ceil(32)].iter_mut().enumerate() {
+    for (at, word) in mask.iter_mut().enumerate() {
         if *word != 0 {
             let two = |place: usize| unsafe { is_finite(v128_load(numbers.add(at * 16 + place))) };
             let half = |place: usize| {
@@ -169,8 +171,8 @@ pub fn keep(numbers: &mut Numbers, mask: &Mask, rows: usize) {
 }
 
 /// Takes each number as a place in a table. All that is no place of it gets no value.
-pub fn look_up(numbers: &mut Numbers, table: &[f64], rows: usize) {
-    for number in numbers[..rows].iter_mut() {
+pub fn look_up(numbers: &mut [f64], table: &[f64]) {
+    for number in numbers.iter_mut() {
         let place = *number as u32;
         *number = match table.get(place as usize) {
             Some(value) if f64::from(place) == *number => *value,
@@ -180,7 +182,7 @@ pub fn look_up(numbers: &mut Numbers, table: &[f64], rows: usize) {
 }
 
 /// Marks the rows where the first number is less (1), equal (2) or greater (4) than the second one, or several of these.
-pub fn compare(code: u32, first: &Numbers, second: &Numbers, rows: usize, out: &mut Mask) {
+pub fn compare(code: u32, first: &[f64], second: &[f64], rows: usize, out: &mut [u32]) {
     let (first, second) = (lanes(first), lanes(second));
     let [less, equal, greater] =
         [1, 2, 4].map(|bit| i32x4_splat(if code & bit == 0 { 0 } else { -1 }));
@@ -223,8 +225,8 @@ pub fn to_codes(numbers: &Numbers, kind: u32, rows: usize, out: &mut Painted) ->
 }
 
 /// Nanoseconds since 1970 from whole numbers that count from `origin`.
-pub fn to_epochs(numbers: &mut Numbers, origin: i64, rows: usize) {
-    for number in numbers[..rows].iter_mut() {
+pub fn to_epochs(numbers: &mut [f64], origin: i64) {
+    for number in numbers.iter_mut() {
         *number = if number.is_finite() {
             // Rounds once, as a conversion of the exact time does.
             match origin.checked_add(*number as i64) {
@@ -238,7 +240,7 @@ pub fn to_epochs(numbers: &mut Numbers, origin: i64, rows: usize) {
 }
 
 /// The time from one number to another one plus `shift`. Either of them can have the bits of a 64-bit integer.
-pub fn elapse(to: &mut Numbers, from: &Numbers, is_whole: [bool; 2], shift: i64, rows: usize) {
+pub fn elapse(to: &mut [f64], from: &[f64], is_whole: [bool; 2], shift: i64) {
     let read = |value: f64, is_whole: bool| {
         if is_whole {
             i128::from(value.to_bits() as i64)
@@ -246,7 +248,7 @@ pub fn elapse(to: &mut Numbers, from: &Numbers, is_whole: [bool; 2], shift: i64,
             value as i128
         }
     };
-    for (to, from) in to[..rows].iter_mut().zip(from) {
+    for (to, from) in to.iter_mut().zip(from) {
         *to = match is_whole {
             [true, true] if shift == 0 => {
                 let (a, b) = (to.to_bits() as i64, from.to_bits() as i64);
