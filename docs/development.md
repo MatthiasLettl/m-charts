@@ -460,6 +460,13 @@ with enough memory.
 M_CHARTS_ENABLE_PARALLEL_10M_E2E=1 M_CHARTS_STREAM_E2E_POINTS=10000000 M_CHARTS_STREAM_E2E_FULL=1 pnpm test:e2e:gpu --workers=1
 ```
 
+`tests/e2e/randomChanges.spec.ts` changes every chart at random, and compares it with a new chart that gets the last state at once. The full
+suite runs a few of these sequences. After a change of what a chart keeps between two frames, run more of them:
+
+```sh
+SEEDS=50 pnpm test:e2e:gpu tests/e2e/randomChanges.spec.ts
+```
+
 For interactive testing, run `pnpm test:e2e:gpu:ui` and open
 [Playwright UI](http://127.0.0.1:5187/). Playwright's Chromium renders the
 charts even if the browser displaying the controls lacks WebGPU.

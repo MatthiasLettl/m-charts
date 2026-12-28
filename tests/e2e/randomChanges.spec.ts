@@ -1,0 +1,47 @@
+import { resolve } from 'node:path';
+import { expect, test } from '@playwright/test';
+import type { Chart, Source } from '../browser/randomChanges.browser.js';
+
+const fixture = `/@fs${resolve('tests/browser/randomChanges.browser.ts')}`;
+const hasGpu = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+/** Sequences of changes per chart and source. More of them find more. */
+const seeds = Number(process.env.SEEDS ?? 2);
+const CHARTS: readonly Chart[] = ['histogram', 'line', 'map', 'parallel', 'scatter', 'table'];
+const SOURCES: readonly Source[] = ['columns', 'stream', 'view'];
+const ROWS = [40, 3_000, 60_000];
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  for (const chart of CHARTS) {
+    if (chart === 'table' && renderer === 'webgpu') continue;
+    test(`${chart === 'table' ? 'canvas2d' : renderer} ${chart} looks like a new one after random changes`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hasGpu, 'Requires an actual WebGPU adapter.');
+      test.setTimeout((hasGpu ? 30_000 : 90_000) * seeds);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(String(error.stack)));
+      page.on('console', (message) => { if (message.type() === 'error' || message.text().includes('GL_INVALID')) errors.push(message.text()); });
+      await page.setViewportSize({ height: 600, width: 800 });
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      await page.exposeFunction('capture', async () => (await page.locator('#host').screenshot({ scale: 'css' })).toString('base64'));
+      await page.exposeFunction('moveMouse', async (kind: string, x: number, y: number, dx = 0, dy = 0) => {
+        await page.mouse.move(x, y);
+        if (kind === 'wheel') await page.mouse.wheel(dx, dy);
+        if (kind !== 'drag') return;
+        await page.mouse.down();
+        await page.mouse.move(x + dx, y + dy, { steps: 4 });
+        await page.mouse.up();
+      });
+      let largestColorCount = 0;
+      for (let seed = 1; seed <= seeds; seed += 1) {
+        for (const [index, source] of SOURCES.entries()) {
+          const options = { chart, renderer, rows: ROWS[(seed + index) % ROWS.length]!, seed: seed * 1_000 + index, source };
+          const { colorCount, errors: listenerErrors, share, steps } = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareAfterChanges(options), { fixture, options });
+          const name = `${source}, ${options.rows} rows, seed ${options.seed}: ${steps}`;
+          expect.soft([...listenerErrors, ...errors.splice(0)], name).toEqual([]);
+          expect.soft(share, name).toBeLessThan(1e-3);
+          largestColorCount = Math.max(largestColorCount, colorCount);
+        }
+      }
+      expect(largestColorCount).toBeGreaterThan(chart === 'table' ? 10 : 20);
+    });
+  }
+}
