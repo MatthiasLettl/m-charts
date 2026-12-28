@@ -86,9 +86,9 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 
 ### Changed
 
-- **Size.** The kernels, shaders and thread code make charts larger. Compressed, a scatter plot adds 262 KiB to your page instead of
+- **Size.** The kernels, shaders and thread code make charts larger. Compressed, a scatter plot adds 263 KiB to your page instead of
   124, a line chart 169 instead of 71, a map 218 instead of 94, a table 137 instead of 40, a histogram 159 instead of 108, and parallel
-  coordinates 184 instead of 128. All charts share 54 KiB of it, and take 615 together instead of 422.
+  coordinates 184 instead of 128. All charts share 54 KiB of it, and take 616 together instead of 422.
   There are still no dependencies apart from types.
 - **Threads** start only if your columns are in shared memory, which needs a cross-origin isolated page. If such a page sets a
   content security policy, allow `blob:` in `worker-src`, or the charts stay on one core.
