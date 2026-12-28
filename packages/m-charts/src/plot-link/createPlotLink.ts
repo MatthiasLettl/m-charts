@@ -692,7 +692,7 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
     }
     const gate = fixedCount === undefined ? getStreamGate(plot) : undefined;
     if (fixedCount === undefined && connections.size === 0 && selections.size === 0) rowCount = 0;
-    const isFixed = fixedCount !== undefined || (rowCount > 0 && ![{ gate }, ...connections.values()].some((other) => other.gate?.isOpen));
+    const isFixed = fixedCount !== undefined || ((connections.size > 0 || rowCount > 0) && ![{ gate }, ...connections.values()].some((other) => other.gate?.isOpen));
     if (isFixed && adapter.rowCount !== rowCount) {
       throw new TypeError(`The plot has ${adapter.rowCount} rows, but the link has ${rowCount}.`);
     }
@@ -701,12 +701,12 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
         throw new TypeError(`"${other.id}" already uses this client view. Create one view per linked plot.`);
       }
     }
+    const before = { rowCount, selections: [...selections] };
     if (adapter.rowCount > rowCount) {
-      const before = rowCount;
       rowCount = adapter.rowCount;
       revision += 1;
       tiles.clear();
-      growSelections(before);
+      growSelections(before.rowCount);
     }
     const existing = !filters || selections.has(id) ? null : adapter.getSelection();
     const rows = existing && resizeRowMask(existing.rows(), rowCount);
@@ -717,8 +717,15 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
       const mask = resolveMask(target, next);
       checkClientViewRowMask(view, mask && resizeRowMask(mask, plotRows));
     };
-    check(id, adapter);
-    if (selects) for (const other of connections.values()) check(other.id, other.adapter);
+    try {
+      check(id, adapter);
+      if (selects) for (const other of connections.values()) check(other.id, other.adapter);
+    } catch (error) {
+      rowCount = before.rowCount;
+      for (const [key, selection] of before.selections) selections.set(key, selection);
+      combined.clear();
+      throw error;
+    }
     const events = adapter.observe({
       cancel() {
         // A search that ends late must not stop the drag in another plot.
@@ -804,11 +811,14 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
   }
 
   function release({ adapter, applied, gate, subscription }: Connection): void {
-    subscription.dispose();
-    adapter.setHighlight(null);
-    adapter.tiles?.clearPreview();
-    releaseClientViewRowMask(adapter.view, applied);
-    gate?.setHost(null);
+    disposeAll([
+      () => { subscription.dispose(); },
+      () => { adapter.setHighlight(null); },
+      () => { adapter.tiles?.clearPreview(); },
+      // Views can refuse this. The rows of a stream must not wait for the link then.
+      () => { releaseClientViewRowMask(adapter.view, applied); },
+      () => { gate?.setHost(null); },
+    ]);
   }
 
   function prepare(id: string, name?: string): void {

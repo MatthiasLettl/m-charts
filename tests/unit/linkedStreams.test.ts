@@ -349,3 +349,42 @@ for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as readonl
     link.dispose();
   }
 }
+
+// A chart whose rows a view refuses leaves the link as it was, also the number of its rows.
+{
+  const [a, b] = [createStream(createValues(100), 3), createStream(createValues(100), 5)];
+  const link = createPlotLink();
+  link.connect('a', a.plot);
+  link.setSelection('table', [0, 1]);
+  a.view.validateWith(({ activeSourceIndices }) => { if (activeSourceIndices.length < 2) throw new Error('too few rows'); });
+  b.brush([200, 300]);
+  assert.throws(() => link.connect('b', b.plot), /too few rows/u);
+  assert.deepEqual([link.getCount('b'), [...link.getSelection('table')!], link.getRowMask()], [2, [0, 1], Uint32Array.of(3)]);
+  link.clear();
+  assert.equal(link.getCount(), 3);
+}
+
+// A view that refuses to lose its row mask does not keep the stream of its chart waiting for a link that is gone.
+{
+  const stream = createStream(createValues(7), 3);
+  const other = createStream(createValues(7), 3);
+  const link = createPlotLink();
+  const connection = link.connect('a', stream.plot);
+  link.connect('b', other.plot);
+  link.setSelection('table', [0]);
+  stream.received = 7;
+  stream.view.validateWith(({ activeSourceIndices }) => { if (activeSourceIndices.length > 1) throw new Error('too many rows'); });
+  assert.throws(() => { connection.dispose(); }, /too many rows/u);
+  assert.equal(getStreamGate(stream.plot)!.isLinked, false);
+  await stream.end();
+  assert.equal(stream.shown, 7);
+}
+
+// Charts without rows can be linked with each other, but not with others, whichever comes first.
+for (const counts of [[0, 3], [3, 0]] as const) {
+  const [a, b] = counts.map((count) => createStream(createValues(3), count, false)) as [Stream, Stream];
+  const link = createPlotLink();
+  link.connect('a', a.plot);
+  assert.throws(() => link.connect('b', b.plot), /rows, but the link has/u);
+  link.connect('c', createStream(createValues(3), counts[0], false).plot);
+}
