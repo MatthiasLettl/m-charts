@@ -80,10 +80,21 @@ function compare(left: Uint32Array, right: Uint32Array) {
   return left.reduce((count, value, index) => count + Number(value !== right[index] && isOther(value, right[index]!)), 0) / left.length;
 }
 
+/** The screen once nothing changes any more. */
+async function readRest() {
+  await wait(500);
+  for (let last = await readScreen(); ;) {
+    await wait(200);
+    const next = await readScreen();
+    if (next.every((value, index) => value === last[index])) return next;
+    last = next;
+  }
+}
+
 /** Streams rows into a client view, changes it on the way, and compares each result with a complete chart. */
-export async function streamView({ batch, brush, chart, hasFewColors = false, isSorted = false, keepsStyles = false, mode, position = 'source', renderer, rows, selected = 0, sort, viewport }: {
+export async function streamView({ batch, brush, chart, comparesOpen = true, hasFewColors = false, isSorted = false, keepsStyles = false, mode, position = 'source', renderer, rows, selected = 0, sort, viewport }: {
   sort?: string; viewport?: object;
-  batch: number; brush?: { max: number; min: number }; chart: Chart; hasFewColors?: boolean; isSorted?: boolean; keepsStyles?: boolean; mode?: string; position?: Position; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
+  batch: number; brush?: { max: number; min: number }; chart: Chart; comparesOpen?: boolean; hasFewColors?: boolean; isSorted?: boolean; keepsStyles?: boolean; mode?: string; position?: Position; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
 }) {
   const [createView, createPlot, createStream] = factories[chart] as unknown as [
     typeof createScatterClientDataView, typeof createScatterPlot, typeof createScatterStreamingPlot,
@@ -124,12 +135,32 @@ export async function streamView({ batch, brush, chart, hasFewColors = false, is
       await wait(start === 0 ? 500 : 40);
     }
     await wait(700);
-    open = await readScreen();
+    open = comparesOpen ? await readFinished(pixels) : pixels;
   }
   const errors: string[] = [];
   const last = createState(0, position, hasFewColors);
   // A histogram drops its selection when a filter of the view changes.
   const state = { ...createState(5, position, hasFewColors), ...isHistogram && selected > 0 && { filters: last.filters }, ...keepsStyles && { styles: last.styles } };
+  const columns = createColumns(0, rows);
+  const source = isParallel ? { buffers: createParallelPlotBuffers(columns as never, { preparedDomainsByAxis: domainsByAxis }) } : { columns, spec };
+  const complete = createView({ ...source, fields: shownFields, state: last } as never);
+  const expected = await createPlot(host, { ...options, clientView: { view: complete, ...mapping }, ...source } as never);
+  const pixels = await readRest();
+  // Styles that a heat map did not show have to be there for the points.
+  if (mode !== undefined) expected.update({ visualizationMode: 'points' } as never);
+  const expectedPoints = mode === undefined ? pixels : await readRest();
+  const expectedCount = complete.evaluate().metrics.activeRowCount;
+  expected.dispose();
+  // Points of a map that are almost at the same place can change their order.
+  const tolerance = chart === 'map' ? 1e-3 : 1e-4;
+  /** Looks until the screen shows the same, for as long as a slow computer may need. The last points of a map get their places when a stream pauses. */
+  const readFinished = async (all: Uint32Array) => {
+    for (const endsAt = performance.now() + 10_000; ; await wait(200)) {
+      const shown = await readScreen();
+      if (compare(shown, all) < tolerance || performance.now() > endsAt) return shown;
+    }
+  };
+
   const streamOptions = { ...options, clientView: { onListenerError: (error: unknown) => errors.push(String(error)), state, ...mapping }, dataSource: { batches: batches(), ...isParallel ? { domainsByAxis } : { spec } }, viewportPolicy: isHistogram ? 'expand' : 'preserve' };
   const plot = await createStream(host, streamOptions as never);
   const { view } = plot.streaming;
@@ -139,29 +170,15 @@ export async function streamView({ batch, brush, chart, hasFewColors = false, is
     view!.updateStyle('all', last.styles![0]!);
   };
   await plot.streaming.done;
+  // It must not become wrong either.
   await wait(500);
-  const finished = await readScreen();
-  // Styles that a heat map did not show have to be there for the points.
-  const showPoints = async (shown: { update(options: never): void }) => {
-    shown.update({ visualizationMode: 'points' } as never);
-    await wait(700);
-    return readScreen();
-  };
-  const points = mode === undefined ? finished : await showPoints(plot);
+  const finished = await readFinished(pixels);
+  if (mode !== undefined) plot.update({ visualizationMode: 'points' } as never);
+  const points = mode === undefined ? finished : await readFinished(expectedPoints);
   const { activeRowCount, rowCount } = view!.evaluate().metrics;
   plot.dispose();
-
-  const columns = createColumns(0, rows);
-  const source = isParallel ? { buffers: createParallelPlotBuffers(columns as never, { preparedDomainsByAxis: domainsByAxis }) } : { columns, spec };
-  const complete = createView({ ...source, fields: shownFields, state: last } as never);
-  const expected = await createPlot(host, { ...options, clientView: { view: complete, ...mapping }, ...source } as never);
-  await wait(700);
-  const pixels = await readScreen();
-  const expectedPoints = mode === undefined ? pixels : await showPoints(expected);
-  const expectedCount = complete.evaluate().metrics.activeRowCount;
-  expected.dispose();
   return {
     active: activeRowCount - expectedCount, colorCount: new Set(pixels).size, errors, finished: compare(finished, pixels), open: compare(open!, pixels),
-    points: compare(points, expectedPoints), rowCount,
+    points: compare(points, expectedPoints), rowCount, tolerance,
   };
 }

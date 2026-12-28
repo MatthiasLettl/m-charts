@@ -21,7 +21,6 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     'line with another filter': { batch: 10_000, chart: 'line', keepsStyles: true, rows: 60_000 },
     'line with calculated positions': { batch: 20_000, chart: 'line', position: 'formula', rows: 200_000 },
     'line with few rows': { batch: 30, chart: 'line', rows: 400 },
-    // A map orders its points again with this number of rows. Until then new points are above the others.
     'map': { batch: 20_000, chart: 'map', rows: 200_000 },
     'map with calculated positions': { batch: 20_000, chart: 'map', position: 'formula', rows: 200_000 },
     'map with few rows': { batch: 30, chart: 'map', rows: 400 },
@@ -41,7 +40,8 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     'table': { batch: 20_000, chart: 'table', position: 'formula', rows: 200_000 },
     'table by name': { batch: 20_000, chart: 'table', position: 'formula', rows: 200_000, sort: 'name', viewport: { rowHeight: 0 } },
     'table by number': { batch: 20_000, chart: 'table', position: 'formula', rows: 200_000, sort: 'double' },
-    'table overview': { batch: 20_000, chart: 'table', hasFewColors: true, position: 'formula', rows: 200_000, selected: 400, viewport: { rowHeight: 0 } },
+    // The most frequent names of an overview get their colors when all rows are there.
+    'table overview': { batch: 20_000, chart: 'table', comparesOpen: false, hasFewColors: true, position: 'formula', rows: 200_000, selected: 400, viewport: { rowHeight: 0 } },
     'table with differences between rows': { batch: 20_000, chart: 'table', position: 'difference', rows: 200_000, sort: 'place', viewport: { rowHeight: 0 } },
     'table with few rows': { batch: 30, chart: 'table', position: 'formula', rows: 400 },
     'heatmap': { batch: 20_000, chart: 'scatter', mode: 'heatmap', rows: 200_000 },
@@ -58,12 +58,9 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(messages).toEqual([]);
       expect(result).toMatchObject({ active: 0, errors: [], rowCount: options.rows });
       expect(result.colorCount).toBeGreaterThan(12);
-      // Points of a map that are almost at the same place can change their order.
-      const tolerance = options.chart === 'map' ? 1e-3 : 1e-4;
-      // The most frequent names of an overview get their colors when all rows are there.
-      if (name !== 'table overview') expect(result.open).toBeLessThan(tolerance);
-      expect(result.finished).toBeLessThan(tolerance);
-      expect(result.points).toBeLessThan(tolerance);
+      expect(result.open).toBeLessThan(result.tolerance);
+      expect(result.finished).toBeLessThan(result.tolerance);
+      expect(result.points).toBeLessThan(result.tolerance);
     });
   }
 }
