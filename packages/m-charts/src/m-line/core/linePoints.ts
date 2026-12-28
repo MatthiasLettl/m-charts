@@ -126,11 +126,9 @@ export class LinePoints {
   isReleased = false;
   /** The points stay as they are, so the GPU can keep the only copy. */
   isFinal = false;
-  /** Whether every line hides what is behind. */
-  isOpaque = true;
-  /** Whether the draw call makes them transparent. */
-  isFaded = false;
-  /** Whether the first lines are in front. Blending needs them the other way round. */
+  /** Whether all lines go to the GPU from back to front, as blending needs it. */
+  isBlended = false;
+  /** Whether the first lines are in front. */
   isFrontFirst = false;
   /** Changes with the points. */
   version = 0;
@@ -154,6 +152,8 @@ export class LinePoints {
   private period = 0;
   private position = 0;
   private run!: LineRun;
+  /** Points before the first line that lets others shine through. */
+  private solidEnd = Infinity;
   /** Points that wait for the cover. */
   private stagedCount = 0;
   private styleWord = 0;
@@ -169,8 +169,8 @@ export class LinePoints {
   reset(): void {
     this.count = this.writtenCount = 0;
     this.hasDashes = false;
-    this.isOpaque = true;
     this.maxWidthPx = 0;
+    this.solidEnd = Infinity;
     this.version += 1;
   }
 
@@ -185,31 +185,44 @@ export class LinePoints {
     this.isReleased = true;
   }
 
-  /** The points for the GPU. Lines that let others shine through come from back to front. */
+  /** The points for the GPU. From the first line that lets others shine through on, they come from back to front. The ones before follow as they are. */
   getUpload(): Float32Array {
-    return this.isReversed ? this.toReversed() : this.floats;
+    return this.solidCount === this.count ? this.floats : this.toBlendable();
   }
 
-  /** Whether the first lines are the last ones on the GPU. */
-  get isReversed(): boolean {
-    return this.isFrontFirst && (this.isFaded || !this.isOpaque);
+  /** Whether no line lets others shine through. */
+  get isSolid(): boolean {
+    return !this.isBlended && this.solidEnd === Infinity;
   }
 
-  private toReversed(): Float32Array {
-    const { count, floats, words } = this;
-    const reversed = new Float32Array(count * LINE_POINT_WORDS);
+  /** Points of the lines in front of the first one that lets others shine through. The order of these does not depend on what follows. */
+  get solidCount(): number {
+    return !this.isFrontFirst ? this.count : this.isBlended ? 0 : Math.min(this.count, this.solidEnd);
+  }
+
+  private toBlendable(): Float32Array {
+    const { count, floats, solidCount, words } = this;
+    const sorted = new Float32Array(count * LINE_POINT_WORDS);
     const getStyle = (point: number) => words[point * LINE_POINT_WORDS + 3]!;
     let target = 0;
-    for (let end = count; end > 0;) {
+    const add = (start: number, end: number) => {
+      sorted.set(floats.subarray(start * LINE_POINT_WORDS, end * LINE_POINT_WORDS), target);
+      target += (end - start) * LINE_POINT_WORDS;
+    };
+    for (let end = count; end > solidCount;) {
       // The parts of one line stay in their order, since the first ones are in front there. The last point of a part has no style.
       const line = getStyle(end - 2) >>> 16;
       let start = end - 2;
-      while (start > 0 && (getStyle(start - 1) || getStyle(start - 2)) >>> 16 === line) start -= 1;
-      reversed.set(floats.subarray(start * LINE_POINT_WORDS, end * LINE_POINT_WORDS), target);
-      target += (end - start) * LINE_POINT_WORDS;
+      while (start > solidCount && (getStyle(start - 1) || getStyle(start - 2)) >>> 16 === line) start -= 1;
+      add(start, end);
       end = start;
     }
-    return reversed;
+    add(0, solidCount);
+    return sorted;
+  }
+
+  private setBlended(): void {
+    if (this.solidEnd === Infinity) this.solidEnd = this.count;
   }
 
   /** Adds the visible part of one line. */
@@ -382,7 +395,7 @@ export class LinePoints {
     this.period = run.dash === 'solid' ? 0 : getDashPeriodPx(run.dash, width);
     if (run.dash !== 'solid') {
       this.hasDashes = true;
-      this.isOpaque = false;
+      this.setBlended();
       // A pattern along X starts at 0 on the axis, so that it moves with the data.
       if (run.dashAlongX) this.distance = x - area.left + positiveModulo(area.xMin * area.xScale, this.period);
       else if (getDashBlock(run, position) !== getDashBlock(run, this.position)) this.distance = 0;
@@ -470,7 +483,7 @@ export class LinePoints {
     places[at + 3] = this.period;
     looks[at / 2] = color;
     looks[at / 2 + 1] = style;
-    if (color >>> 24 !== 255) this.isOpaque = false;
+    if (color >>> 24 !== 255) this.setBlended();
     this.stagedCount += 1;
   }
 
@@ -536,7 +549,7 @@ export class LinePoints {
     floats[at + 1] = y;
     words[at + 2] = color;
     words[at + 3] = style;
-    if (color >>> 24 !== 255) this.isOpaque = false;
+    if (color >>> 24 !== 255) this.setBlended();
     // Close to the start of the pattern, since the GPU has few digits.
     floats[at + 4] = this.period === 0 ? 0 : distance % this.period;
     this.writtenCount += 1;

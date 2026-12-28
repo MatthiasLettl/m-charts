@@ -487,4 +487,27 @@ for (const looks of ['same', 'own'] as const) {
   assert.ok(inSteps!.length > 1_000 && inSteps!.equals(atOnce!), `Long lines with ${looks} looks are the same in steps.`);
 }
 
+// Time decides how many draw calls the lines take, but not their order, which shows at the smooth edges.
+for (const [name, isTransparent] of [
+  ['solid', () => false], ['transparent in front', (series: number) => series > 280], ['transparent behind', (series: number) => series < 40],
+  ['one of them transparent', (series: number) => series === 150], ['transparent', () => true],
+] as const) for (const visualizationMode of ['line', 'area'] as const) {
+  const { ids, series, x, y } = createColumns(300, 400, (row) => row % 11 < 2 ? Number.NaN : row % 300 / 30 + random());
+  const color = Uint32Array.from(series!, (own) => (own * 7_919 << 8 | (isTransparent(own) ? 100 : 255)) >>> 0);
+  const [inSteps, atOnce] = [true, false].map((hasSteps) => {
+    const scene = createScene({ color, ids, series: series!, x, y }, { areaOpacity: 1, visualizationMode });
+    scene.resize(1_600, 900, 1_600);
+    for (let frame = 0; hasSteps && (frame === 0 || scene.isCoarse); frame += 1) scene.getFrame(performance.now(), true);
+    const draws = scene.getFrame().draws.slice(1);
+    const kinds = ['area', 'line', 'mark'].map((kind) => Buffer.concat(draws.filter((draw) => draw.kind === kind).map(({ count, first, points }) => {
+      const { buffer, byteOffset } = points.getUpload();
+      return Buffer.from(buffer as ArrayBuffer, byteOffset + first * 20, count * 20);
+    })));
+    return { drawCount: draws.length, kinds };
+  });
+  const message = `${visualizationMode}s, ${name}`;
+  assert.ok(inSteps!.drawCount > atOnce!.drawCount, `${message}: ${inSteps!.drawCount} and ${atOnce!.drawCount} draw calls`);
+  assert.ok(inSteps!.kinds.every((own, kind) => own.equals(atOnce!.kinds[kind]!)), `${message}: the order is the same`);
+}
+
 console.log('line picture tests passed');

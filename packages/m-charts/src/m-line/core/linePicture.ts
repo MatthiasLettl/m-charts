@@ -352,12 +352,10 @@ export class LineStrip {
   build(deadline: number): boolean {
     const { cover } = this;
     if (this.isComplete || cover === null) return true;
-    if (this.chunks.at(-1)?.lines.isFinal !== false) this.chunks.push(this.createChunk(cover));
+    if (this.chunks.at(-1)?.lines.isFinal !== false) this.chunks.push(this.createChunk(cover, this.chunks.at(-1)));
     const { areas, lines, marks } = this.chunks.at(-1)!;
     const lists = [areas, lines, marks];
-    // The first transparent line turns the order of all points around.
-    const getState = ({ count, isReversed }: LinePoints) => isReversed ? -count : count;
-    const states = lists.map(getState);
+    const counts = lists.map(({ count }) => count);
     const steps = this.steps ??= this.addLayers(cover);
     let step = steps.next();
     while (step.done !== true && performance.now() < deadline) step = steps.next();
@@ -365,17 +363,20 @@ export class LineStrip {
     lines.addDots(marks);
     const isFinal = this.isComplete || (step.value === true && areas.count + lines.count + marks.count >= MIN_CHUNK_POINTS);
     lists.forEach((points, index) => {
-      if (isFinal || getState(points) !== states[index]) points.version += 1;
+      if (isFinal || points.count !== counts[index]) points.version += 1;
       points.isFinal = isFinal;
     });
     if (this.isComplete) this.releaseCover();
     return this.isComplete;
   }
 
-  private createChunk(cover: LineCover): LineChunk {
+  /** Time decides where a chunk ends, so the order in which its lines are drawn does not depend on that. */
+  private createChunk(cover: LineCover, previous: LineChunk | undefined): LineChunk {
     const chunk = { areas: new LinePoints(), lines: new LinePoints(cover), marks: new LinePoints() };
-    for (const points of Object.values(chunk)) points.isFrontFirst = true;
-    chunk.areas.isFaded = this.content.areaOpacity < 1;
+    for (const list of ['areas', 'lines', 'marks'] as const) {
+      chunk[list].isFrontFirst = true;
+      chunk[list].isBlended = (list === 'areas' && this.content.areaOpacity < 1) || previous?.[list].isSolid === false;
+    }
     return chunk;
   }
 

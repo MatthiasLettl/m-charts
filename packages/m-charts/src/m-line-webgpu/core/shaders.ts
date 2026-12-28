@@ -1,3 +1,5 @@
+import { LINE_END_STEPS, THIN_LINE_PX } from '../../m-line/core/shaders.js';
+
 /** The same drawing as the WebGL2 shaders in `m-line/core/shaders.ts`. */
 export const LINE_WEBGPU_SHADER = `
 struct Uniforms {
@@ -56,7 +58,7 @@ fn toClip(pixel: vec2f, style: u32, layer: f32) -> vec4f {
   let station = i32(vertex / 2u);
   let isEnd = station > uniforms.steps;
   var corner = vec2f(-1.0, 1.0);
-  if (uniforms.steps > 0) {
+  if (width > ${THIN_LINE_PX}.0 || uniforms.steps > ${LINE_END_STEPS}) {
     let angle = f32(select(station, 2 * uniforms.steps + 1 - station, isEnd)) / f32(uniforms.steps) * 1.57079633;
     corner = vec2f(-cos(angle), sin(angle));
   }

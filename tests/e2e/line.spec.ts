@@ -202,8 +202,7 @@ test('lines without instances, as for a computer without a GPU, look the same', 
   });
   for (const [index, query] of queries.entries()) {
     for (const [step, own] of (await takeLooks(query)).entries()) {
-      // The edges of see-through lines depend a little on the views before.
-      expect(await countDifferent(page, own, expected[index]![step]!), `${query}, step ${step}`).toBeLessThanOrEqual(step < 2 ? 0 : 10_000);
+      expect(await countDifferent(page, own, expected[index]![step]!), `${query}, step ${step}`).toBe(0);
     }
   }
 });

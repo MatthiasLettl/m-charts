@@ -64,7 +64,7 @@ vec4 toClip(vec2 pixel, float layer) {
 }
 `;
 
-/** A strip around the segment. Ends are square, or round with u_steps corners per quarter. */
+/** A strip around the segment. Ends are square, or round with u_steps corners per quarter. A thin line looks the same next to a wide one as without it. */
 export const LINE_VERTEX_SHADER = `${HEADER}${POINT_INPUTS}
 uniform int u_steps;
 out vec4 v_color;
@@ -91,7 +91,7 @@ void main() {
   int station = vertex / 2;
   bool isEnd = station > u_steps;
   vec2 corner = vec2(-1.0, 1.0);
-  if (u_steps > 0) {
+  if (width > ${THIN_LINE_PX}.0 || u_steps > ${LINE_END_STEPS}) {
     float angle = float(isEnd ? 2 * u_steps + 1 - station : station) / float(u_steps) * 1.57079633;
     corner = vec2(-cos(angle), sin(angle));
   }
