@@ -9,7 +9,7 @@ const GROUP_ITEMS = 16;
 const WORKGROUP = 256;
 /** Rows that go to the GPU at once, so that it can show frames in between. Those of a view come from the last to the first, and small steps soon have the last ones of each cell. */
 const HASHED_ROWS = 2 ** 24;
-const PICKED_ROWS = 2 ** 22;
+const PICKED_ROWS = 2 ** 20;
 const PARAMS_BYTES = 80;
 const PARAMS_STRIDE = 256;
 /** The words of a place, and of a slot of the table: the first row as its complement, and the number of rows. */

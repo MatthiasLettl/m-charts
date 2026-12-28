@@ -214,7 +214,7 @@ export async function jumpScatter(mode: Mode, rows: number) {
 }
 
 /** Sets another view for every picture of the screen, as an animation does. Compares the end with a plot that never moved. */
-export async function flyScatter(renderer: 'webgl2' | 'webgpu', rows: number, reason: 'commit' | 'preview') {
+export async function flyScatter(renderer: 'webgl2' | 'webgpu', rows: number, reason: 'commit' | 'preview', visualizationMode: 'bubble' | 'points' = 'points') {
   const columns = createColumns(rows, 0);
   let pictures = { moved: 0, new: 0 };
   let shownAt = 0;
@@ -229,7 +229,7 @@ export async function flyScatter(renderer: 'webgl2' | 'webgpu', rows: number, re
         else pictures.new += 1;
         shownAt = performance.now();
       },
-      preserveDrawingBuffer: true, renderer, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport,
+      preserveDrawingBuffer: true, renderer, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport, visualizationMode,
     } as Parameters<typeof createScatterPlot>[1]);
     await (plot as { ready?: Promise<void> }).ready;
     return plot;
@@ -272,6 +272,28 @@ export async function flyScatter(renderer: 'webgl2' | 'webgpu', rows: number, re
   still.dispose();
   host.style.width = '';
   return { ...shown, colorCount: countColors(expected), lastPictureMs, steps, settled: compare(settled, expected) };
+}
+
+/** Drags a plot of bubbles to a place that was not in view, and compares it before and after the end of the gesture. */
+export async function holdBubbles(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const viewAt = (step: number) => ({ x: range(0.1 + step * 0.01, 0.4), yByPlot: { a: range(0.1, 0.4) } });
+  const plot = await createScatterPlot(host, {
+    axisMode: 'xy', columns: createColumns(rows, 0), mode: 'pan', preserveDrawingBuffer: true, renderer,
+    spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport: viewAt(0), visualizationMode: 'bubble',
+  } as Parameters<typeof createScatterPlot>[1]);
+  await (plot as { ready?: Promise<void> }).ready;
+  await wait(1000);
+  for (let step = 1; step <= 40; step += 1) {
+    plot.commands.setViewport(viewAt(step), 'programmatic', 'preview');
+    await nextFrame();
+  }
+  await wait(1000);
+  const held = await readScreen();
+  plot.commands.setViewport(viewAt(40), 'programmatic', 'commit');
+  await wait(1000);
+  const settled = await readScreen();
+  plot.dispose();
+  return compare(held, settled);
 }
 
 /** A stream on a slow GPU that stays open and pauses while a frame is in work. How many pixels of a line are drawn where the first rows are, and where the last ones are. */

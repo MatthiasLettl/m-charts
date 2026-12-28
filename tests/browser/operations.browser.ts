@@ -8,7 +8,7 @@ import { createHost, createIds, frame } from './dataCore.browser';
 /** `axes` is a parallel plot with twelve axes. */
 export type OperationsChart = 'axes' | 'histogram' | 'line' | 'linked' | 'map' | 'parallel' | 'scatter' | 'table';
 /** Looks of a scatter plot, points or paths of a map, or how the rows of a line are ordered. */
-export type OperationsMode = 'bubble' | 'heatmap' | 'path' | 'points' | 'series' | 'tracks' | 'unsorted';
+export type OperationsMode = 'bubble' | 'density' | 'heatmap' | 'path' | 'points' | 'series' | 'tracks' | 'unsorted';
 
 /** Without a new picture for so long, the last one was final. */
 const QUIET_MS = 1500;
@@ -240,7 +240,8 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     const columns = { ids, x, y: { y } };
     const view = createScatterClientDataView({ columns, fields: { ...looks, z: { kind: 'numeric', values: z } }, state });
     const plot = await createScatterPlot(createHost(...size), {
-      axisMode: 'xy', clientView: { view }, columns, mode: 'select', onMetrics, renderer, sharedGpu, visualizationMode: mode as 'points',
+      axisMode: 'xy', clientView: { view }, columns, mode: 'select', onMetrics, renderer, sharedGpu,
+      ...(mode === 'density' ? { overviewMode: mode, visualizationMode: 'points' } : { visualizationMode: mode as 'points' }),
       spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' }, viewport: { x: unit, yByPlot: { y: unit } },
     });
     plots.push(plot);

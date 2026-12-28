@@ -244,6 +244,8 @@ const MAX_PARTS_IN_WORK = 2;
 const MAX_GESTURE_FRAME_MS = 250;
 /** Images that only drawing needs are freed after this time without a new frame. */
 const RELEASE_DELAY_MS = 2_000;
+/** Bubbles that take longer than this leave the time above it to everything else while the view moves. */
+const QUICK_BUBBLES_MS = 100;
 /** After this many canceled frames in a row, the next one ends before anything changes. */
 const MAX_CANCELED_FRAMES = 1;
 /** A size that keeps changing cancels every frame. After this many of them, the GPU gets the next one at once. */
@@ -344,6 +346,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private aggregatedMode: 'bubble' | 'heatmap' | null = null;
   /** The layout that the shown counts belong to, or null before the first ones. */
   private shownRects: readonly FastScatterPlotRect[] | null = null;
+  private bubbleTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The view that was counted last. */
+  private countedViewport: FastScatterViewport | null = null;
+  /** When the last bubbles of a moving view were wanted, and when they were on the screen. */
+  private lastBubbles = { doneAt: 0, startedAt: 0 };
   /** Whether the bubbles are those of a sample, until all rows are counted. */
   private showsPreview = false;
   private aggregatePlots: AggregatePlotResources[] = [];
@@ -859,13 +866,40 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   /** Renews the cached frame during a gesture that has moved too far away from it. */
   private drawGestureFrame({ overscan, viewport }: CachedFrameSnapshot): void {
-    const isPoints = this.showsPoints;
+    if (!this.showsPoints) {
+      this.renewBubbles();
+      return;
+    }
     if (
       this.exactFrame !== null || this.inFlightExactFrameCount > 0 || this.streamingAppendPending ||
-      (isPoints && Math.max(this.getExpectedFrameMs(), usualSpeed.getMs({ row: this.countRowsInView() * this.options.spec.plots.length })) > MAX_GESTURE_FRAME_MS) ||
+      Math.max(this.getExpectedFrameMs(), usualSpeed.getMs({ row: this.countRowsInView() * this.options.spec.plots.length })) > MAX_GESTURE_FRAME_MS ||
       !isCachedViewOutdated(this.options.viewport, viewport, overscan)
     ) return;
     this.drawExactFrame(GESTURE_SLICE_MS);
+  }
+
+  /**
+   * Counts the bubbles of a view that moves, then draws them, and so on until they fit. The last picture moves meanwhile.
+   * A slow GPU gets time for everything else between two of them.
+   */
+  private renewBubbles(): void {
+    globalThis.clearTimeout(this.bubbleTimer);
+    const { context, gpu } = this;
+    if (
+      this.disposed || context === null || gpu === null || this.aggregatedMode !== 'bubble' || this.streamingAppendPending ||
+      this.aggregationRun.busy || this.exactFrame !== null || this.inFlightExactFrameCount > 0 ||
+      this.countedViewport === null || areViewportsEqual(this.countedViewport, this.options.viewport)
+    ) return;
+    const { doneAt, startedAt } = this.lastBubbles;
+    const pauseMs = 2 * doneAt - startedAt - QUICK_BUBBLES_MS - performance.now();
+    if (pauseMs > 0) {
+      this.bubbleTimer = globalThis.setTimeout(() => this.renewBubbles(), pauseMs);
+      return;
+    }
+    this.aggregateDirty = true;
+    this.lastBubbles.startedAt = performance.now();
+    this.prepareAggregate(context.device, gpu);
+    if (!this.aggregationRun.busy) this.drawExactFrame(GESTURE_SLICE_MS);
   }
 
   resize(widthCssPx: number, heightCssPx: number, devicePixelRatio: number): void {
@@ -1157,6 +1191,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       globalThis.clearTimeout(this.streamingPreviewTimer);
       this.streamingPreviewTimer = null;
     }
+    globalThis.clearTimeout(this.bubbleTimer);
     globalThis.clearTimeout(this.releaseTimer);
     globalThis.clearTimeout(this.restTimer);
     this.destroyResources();
@@ -2395,6 +2430,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (this.aggregateDirty && (complete || !isBusy)) {
       this.aggregateDirty = false;
       this.aggregatedMode = mode;
+      this.countedViewport = this.options.viewport;
       const plotRects = getPlotRects();
       const external = this.options.aggregation;
       if (external !== undefined) {
@@ -2820,6 +2856,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       if (exactFrame !== null) {
         this.inFlightExactFrameCount = Math.max(0, this.inFlightExactFrameCount - 1);
         this.settledFrameCount += 1;
+        if (this.lastBubbles.doneAt < this.lastBubbles.startedAt) this.lastBubbles.doneAt = performance.now();
+        this.renewBubbles();
       } else {
         this.inFlightCachedFrameCount = Math.max(0, this.inFlightCachedFrameCount - 1);
       }

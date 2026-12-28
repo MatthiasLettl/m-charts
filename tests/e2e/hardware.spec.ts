@@ -65,6 +65,23 @@ test('webgpu shows new points of many rows during a gesture', async ({ page }) =
 });
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} counts bubbles again all the time while the view gets closer`, async ({ page }) => {
+    test.skip(!hardware);
+    const result = await page.evaluate(async ({ images, renderer }) => (await import(images)).flyScatter(renderer, 1_000_000, 'preview', 'bubble'), { images, renderer });
+    // Bubbles keep their size, so the last picture of them never fits a closer view.
+    if (result.lastPictureMs < 150) expect(result.new).toBeGreaterThan(10);
+    expect(result.settled.share).toBeLessThan(2e-5);
+  });
+
+  test(`${renderer} shows the bubbles of new places before a drag ends`, async ({ page }) => {
+    test.skip(!hardware);
+    const { share } = await page.evaluate(async ({ images, renderer }) => (await import(images)).holdBubbles(renderer, 1_500_000), { images, renderer });
+    // The image of WebGL2 may lie half a pixel off.
+    expect(share).toBeLessThan(renderer === 'webgpu' ? 2e-5 : 0.05);
+  });
+}
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
   for (const reason of ['commit', 'preview'] as const) {
     test(`${renderer} shows new points while the view moves all the time (${reason})`, async ({ page }) => {
       test.skip(!hardware);
