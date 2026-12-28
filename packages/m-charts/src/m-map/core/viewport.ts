@@ -5,9 +5,10 @@ import {
 import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { createRowRunner, MIN_KERNEL_ROWS, type KernelNumbers, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { observedRange } from '../../xy-plot/core/transforms.js';
-import { isTyped } from './mapKernels.js';
+import { canUseKernels, isTyped } from './mapKernels.js';
+import { readRows } from './positions.js';
 import { hasPosition, pickInGroup } from './spatialOrder.js';
-import { getRayPeaks, getStrokeEnd } from './strokeTrace.js';
+import { findRayEnds, getRayPeaks, hasCurvedRays, RAY_ROWS } from './strokeTrace.js';
 import type { MapBounds, MapColumns, MapPlotSpec, MapProjection, MapViewport, ResolvedMapViewport } from './types.js';
 
 export const DEFAULT_MIN_ZOOM = 0;
@@ -51,36 +52,38 @@ function createPlaceKernel({ mask, places }: PlacedRows): RowKernel | null {
   return { args, op: 'and' };
 }
 
-/** The smallest and largest places, which is much faster than placing each row. Null when that needs the slower way. */
-function measurePlaces(rows: PlacedRows): PlacedRanges | null {
+/** The smallest and largest places, which is much faster than placing each row. */
+function measurePlaces(rows: PlacedRows): PlacedRanges {
   const { heights, mask, places } = rows;
   const count = places[0]!.x.length;
-  const drawn = count < MIN_KERNEL_ROWS ? null : createPlaceKernel(rows);
-  if (drawn === null || !heights.every(({ values }) => isTyped(values))) return null;
+  const drawn = count < MIN_KERNEL_ROWS || !heights.every(({ values }) => isTyped(values)) ? null : createPlaceKernel(rows);
   const measure = (columns: readonly ArrayLike<number>[], start: RowKernel) =>
     createRowRunner(columns.reduce<RowKernel>((arg, values) => ({ arg, op: 'measure', values: values as KernelNumbers }), start))?.run(0, count).ranges;
-  const [same, other] = [true, false].map((isSame) => heights.filter((height) => (height.mask === mask) === isSame));
-  const ranges = measure([...places.flatMap(({ x, y }) => [x, y]), ...same!.map(({ values }) => values)], drawn);
-  if (ranges === undefined) return null;
-  const altitudes = ranges.slice(places.length * 2);
-  for (const height of other!) {
-    const range = measure([height.values], height.mask === undefined ? drawn : { args: [drawn, { mask: height.mask, op: 'mask' }], op: 'and' });
-    if (range === undefined) return null;
-    altitudes.push(...range);
-  }
+  const same = heights.filter((height) => height.mask === mask);
+  const other = heights.filter((height) => height.mask !== mask);
+  const ranges = drawn && measure([...places.flatMap(({ x, y }) => [x, y]), ...same.map(({ values }) => values)], drawn);
+  if (drawn === null || ranges == null) return measureEachPlace(rows);
+  const altitudes = [...ranges.slice(places.length * 2), ...other.flatMap(({ mask: own, values }) =>
+    measure([values], own === undefined ? drawn : { args: [drawn, { mask: own, op: 'mask' }], op: 'and' }) ?? [])];
   return { altitude: Math.max(0, ...altitudes.map(({ max }) => max)), places: places.map((_, index) => ({ x: ranges[index * 2]!, y: ranges[index * 2 + 1]! })) };
 }
 
-function getHighest(rows: PlacedRows): number {
-  let highest = 0;
-  const drawn = rows.heights.length === 0 ? null : findDrawn(rows);
-  for (const { mask, values } of rows.heights) {
-    for (let row = 0; row < values.length; row += 1) {
-      const value = values[row]!;
-      if (value > highest && value < Infinity && hasPosition(drawn, row) && hasPosition(mask ?? null, row)) highest = value;
+/** The same for a few rows, and in a browser that needs the slower way. */
+function measureEachPlace({ heights, mask, places }: PlacedRows): PlacedRanges {
+  const ranges = places.flatMap(({ x, y }) => [x, y]).map((values) => ({ max: -Infinity, min: Infinity, values }));
+  let altitude = 0;
+  for (let row = 0; row < places[0]!.x.length; row += 1) {
+    if (!hasPosition(mask ?? null, row) || !places.every(({ x, y }) => isPosition(x[row]!, y[row]!))) continue;
+    for (const range of ranges) {
+      const value = range.values[row]!;
+      if (value < range.min) range.min = value;
+      if (value > range.max) range.max = value;
+    }
+    for (const { mask: own, values } of heights) {
+      if (values[row]! > altitude && values[row]! < Infinity && hasPosition(own ?? null, row)) altitude = values[row]!;
     }
   }
-  return highest;
+  return { altitude, places: places.map((_, index) => ({ x: ranges[index * 2]!, y: ranges[index * 2 + 1]! })) };
 }
 
 /** A mask of the rows with every place. */
@@ -118,11 +121,12 @@ class Extent {
   }
 
   /** The same for whole columns. After a sample few rows of a large table can still change the area. */
-  addRows(rows: PlacedRows, ranges: PlacedRanges | null): void {
+  addRows(rows: PlacedRows, ranges?: PlacedRanges): void {
     const mask = rows.places.length === 1 ? rows.mask : findDrawn(rows);
+    const size = Math.floor(rows.places[0]!.x.length / SAMPLE_ROWS);
+    const { places } = size >= 2 && rows.places.every(canUseKernels) ? ranges ?? measurePlaces(rows) : { places: [] };
     rows.places.forEach((place, index) => {
-      const size = Math.floor(place.x.length / SAMPLE_ROWS);
-      if (size < 2 || ranges === null || !this.addSampled({ heights: [], mask, places: [place] }, ranges.places[index]!, size)) this.addAll(place.x, place.y, mask);
+      if (places[index] === undefined || !this.addSampled({ heights: [], mask, places: [place] }, places[index], size)) this.addAll(place.x, place.y, mask);
     });
   }
 
@@ -190,11 +194,11 @@ class Extent {
 /** Smallest area with every mark that the visible layers draw. Null without any. */
 export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapBounds | null {
   const extent = new Extent();
-  let altitude = 0;
   const { y: values } = columns;
   // Hidden rows have no value of a formula.
   const getRows = (used: readonly (object | undefined)[]) => columns.activeMask ?? getValueRows(columns, used) ?? undefined;
-  const placed = new Map<string, PlacedRows>();
+  // A path and its points often have the same positions.
+  const parts = new Map<string, () => PlacedRows>();
   for (const layer of spec.layers) {
     if (layer.visible === false) continue;
     const x = layer.xKey === undefined ? columns.x : values[layer.xKey];
@@ -202,51 +206,59 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
     if (x === undefined || y === undefined) continue;
     const heights = [layer.altitudeKey, layer.type === 'segment' ? layer.endAltitudeKey : undefined]
       .flatMap((name) => name === undefined || values[name] === undefined ? [] : { mask: getRows([values[name]]), values: values[name] });
+    const ends = layer.type === 'segment' ? [layer.endXKey, layer.endYKey] : [];
+    const key = JSON.stringify([layer.xKey, layer.yKey, layer.altitudeKey, ...ends, layer.type === 'segment' && layer.endAltitudeKey]);
     if (layer.type !== 'ray') {
-      const ends = layer.type === 'segment' ? [layer.endXKey, layer.endYKey] : [];
-      const [endX, endY] = ends.map((key) => values[key]);
+      const [endX, endY] = ends.map((name) => values[name]);
       if (ends.length > 0 && (endX === undefined || endY === undefined)) continue;
-      // A path and its points often have the same positions.
-      placed.set(JSON.stringify([layer.xKey, layer.yKey, layer.altitudeKey, ...ends, layer.type === 'segment' && layer.endAltitudeKey]), {
-        heights, mask: getRows([x, y, endX, endY]), places: [{ x, y }, ...(ends.length === 0 ? [] : [{ x: endX!, y: endY! }])],
-      });
+      const rows = { heights, mask: getRows([x, y, endX, endY]), places: [{ x, y }, ...(ends.length === 0 ? [] : [{ x: endX!, y: endY! }])] };
+      parts.set(key, () => rows);
       continue;
     }
-    const rows = getRows([x, y, values[layer.angleKey]]) ?? null;
-    const lengthRows = layer.lengthKey === undefined ? null : getValueRows(columns, [values[layer.lengthKey]]);
+    const mask = getRows([x, y, values[layer.angleKey]]);
+    const own = layer.lengthKey === undefined ? null : getValueRows(columns, [values[layer.lengthKey]]);
+    for (let from = 0; from < x.length; from += RAY_ROWS) {
+      const to = Math.min(x.length, from + RAY_ROWS);
+      const cut = (rows: Uint32Array | undefined) => rows?.subarray(from / 32, Math.ceil(to / 32));
+      parts.set(`${from} ${JSON.stringify(layer)}`, () => ({
+        heights: heights.map((height) => ({ mask: cut(height.mask), values: readRows(height.values, from, to) })), mask: cut(mask),
+        places: [{ x: readRows(x, from, to), y: readRows(y, from, to) }, findRayEnds(layer, columns, from, to, own)],
+      }));
+    }
+    if (!hasCurvedRays(layer, columns)) continue;
     const plain = { ...layer, lengthKey: undefined };
     for (let row = 0; row < x.length; row += 1) {
-      if (!isPosition(x[row]!, y[row]!) || !hasPosition(rows, row)) continue;
-      const ray = hasPosition(lengthRows, row) ? layer : plain;
-      // Without an end there is no stroke.
-      const end = getStrokeEnd(ray, columns, row);
-      if (end === null || !isPosition(end.x, end.y)) continue;
-      extent.add(end.x, end.y);
-      for (const peak of getRayPeaks(ray, columns, row, { x: x[row]!, y: y[row]! })) extent.add(peak.x, peak.y);
-      extent.add(x[row]!, y[row]!);
-      for (const { mask, values: height } of heights) {
-        if (height[row]! > altitude && height[row]! < Infinity && hasPosition(mask ?? null, row)) altitude = height[row]!;
-      }
+      const start = { x: x[row]!, y: y[row]! };
+      if (!isPosition(start.x, start.y) || !hasPosition(mask ?? null, row)) continue;
+      for (const peak of getRayPeaks(hasPosition(own, row) ? layer : plain, columns, row, start)) extent.add(peak.x, peak.y);
     }
   }
-  const parts = [...placed.values()].map((rows) => ({ ranges: measurePlaces(rows), rows }));
-  const corners = parts.flatMap(({ ranges }) => ranges?.places ?? []);
-  const west = Math.min(...extent.lows, ...corners.map(({ x }) => x.min));
-  const east = Math.max(...extent.highs, ...corners.map(({ x }) => x.max));
+  const { highs, lows } = extent;
+  let west = lows.reduce((least, low) => Math.min(least, low));
+  let east = highs.reduce((most, high) => Math.max(most, high));
   // Without a row on the other half of the world, no gap between rows can be wider than the one around them.
-  const isNear = west >= -180 && east <= 180 && east - west <= 180 && parts.every(({ ranges }) => ranges !== null);
-  for (const { ranges, rows } of parts) {
-    altitude = Math.max(altitude, ranges?.altitude ?? getHighest(rows));
-    if (!isNear) extent.addRows(rows, ranges);
+  let isNear = !(east - west > 180);
+  const known: PlacedRanges[] = [];
+  for (const read of parts.values()) {
+    if (!isNear) break;
+    const ranges = measurePlaces(read());
+    known.push(ranges);
+    for (const { x } of ranges.places) [west, east] = [Math.min(west, x.min), Math.max(east, x.max)];
+    isNear = !(east - west > 180) && !(west < -180) && !(east > 180);
   }
-  if (isNear) {
-    for (const { x, y } of corners) {
+  let altitude = 0;
+  [...parts.values()].forEach((read, index) => {
+    const rows = isNear ? null : read();
+    const ranges = known[index] ?? (rows!.heights.length > 0 ? measurePlaces(rows!) : undefined);
+    altitude = Math.max(altitude, ranges?.altitude ?? 0);
+    if (rows !== null) extent.addRows(rows, ranges);
+    else for (const { x, y } of ranges!.places) {
       if (x.min > x.max) continue;
       extent.add(x.min, y.min);
       extent.add(x.max, y.max);
     }
-  }
-  const { highs, lows, maxY, minY } = extent;
+  });
+  const { maxY, minY } = extent;
   if (minY > maxY) return null;
   const filled = [...lows.keys()].filter((slot) => lows[slot]! < Infinity);
   let start = filled[0]!;

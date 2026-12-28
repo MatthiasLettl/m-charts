@@ -8,11 +8,11 @@ import { createKernelOrder } from './kernelOrder.js';
 import { canUseKernels, type PositionSource } from './mapKernels.js';
 import type { MapPositions } from './mercator.js';
 import type { PointSource } from './pointCulling.js';
-import { encodePositions } from './positions.js';
+import { encodePositions, readRows } from './positions.js';
 import { RowFlags, type RowArea } from './rowFlags.js';
 import { createRowScan, createTableGround, measureLongitudes, visitScan, type PointTable } from './rowScan.js';
 import {
-  BLOCK_ROWS, createBlocks, createPlaceBlocks, createSampledOrder, fillBlocks, fillPlaceBlocks, findBlocks, getSampleSteps, hasPosition, pickInGroup,
+  BLOCK_ROWS, createPlaceBlocks, createSampledOrder, fillEndBlocks, fillPlaceBlocks, findBlocks, getSampleSteps, hasPosition, pickInGroup,
   type Blocks, type SampledOrder,
 } from './spatialOrder.js';
 import type { UnitArea } from './viewport.js';
@@ -428,8 +428,10 @@ export class PointOrder {
     const known = this.findEndBlocks(ends);
     if (known?.length === this.count) return known.blocks;
     // New rows only change the last block and the ones after it.
-    const previous = known?.blocks.subarray(0, Math.floor(known.length / BLOCK_ROWS) * 4);
-    const blocks = createBlocks(this.positions, this.rows, this.count, ends, previous);
+    const from = known === undefined ? 0 : known.length - known.length % BLOCK_ROWS;
+    const blocks = new Uint32Array(Math.ceil(this.count / BLOCK_ROWS) * 4);
+    if (known !== undefined) blocks.set(known.blocks.subarray(0, from / BLOCK_ROWS * 4));
+    fillEndBlocks(blocks, { blocks: this.blocks, order: this.rows, places: this.places }, ends, from, this.count);
     this.endBlocks.set(ends, { blocks, length: this.count, version: this.version });
     return blocks;
   }
@@ -493,9 +495,7 @@ export class PointOrder {
       const { valid, x, y } = known;
       return { count: end - from, valid: valid && valid.subarray(from / 32, Math.ceil(end / 32)), x: x.subarray(from, end), y: y.subarray(from, end) };
     }
-    const read = (values: ArrayLike<number>) => (ArrayBuffer.isView(values) ? (values as Float64Array).subarray(from, end)
-      : Float64Array.from({ length: end - from }, (_, index) => values[from + index]!));
-    return encodePositions(read(columns!.x), read(columns!.y));
+    return encodePositions(readRows(columns!.x, from, end), readRows(columns!.y, from, end));
   }
 
   private* run(): Generator<undefined, void> {
@@ -518,7 +518,7 @@ export class PointOrder {
       for (const ends of count > MAX_DIRECT_ROWS ? this.ends : []) {
         const blocks = new Uint32Array(sorted.blocks.length);
         for (let from = 0; from < sorted.length; from += STEP_ROWS) {
-          fillBlocks(blocks, this.positions, sorted.order, from, Math.min(sorted.length, from + STEP_ROWS), ends);
+          fillEndBlocks(blocks, sorted, ends, from, Math.min(sorted.length, from + STEP_ROWS));
           yield;
         }
         endBlocks.set(ends, blocks);

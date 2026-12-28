@@ -1,6 +1,6 @@
 import { mixBits } from '../../plot-engine/core/mixBits.js';
 import { BLOCK_ROWS } from './buffers.js';
-import type { MapPositions } from './mercator.js';
+import { EARTH_RADIUS_METERS, WORLD_UNITS, type MapPositions } from './mercator.js';
 
 export { BLOCK_ROWS };
 
@@ -352,41 +352,38 @@ export function fillPlaceBlocks(blocks: Blocks, places: Uint32Array, from: numbe
   }
 }
 
-/** Bounds of the rows of `order`, and with `ends` of lines from every row to its end. `previous` are blocks that are full already. */
-export function createBlocks(
-  positions: MapPositions, order: Uint32Array, count: number, ends?: BlockEnds, previous?: Blocks,
-): Blocks {
-  const blocks = new Uint32Array(Math.ceil(count / BLOCK_ROWS) * 4);
-  if (previous !== undefined) blocks.set(previous);
-  fillBlocks(blocks, positions, order, (previous?.length ?? 0) / 4 * BLOCK_ROWS, count, ends);
-  return blocks;
+/** The ends of strokes. */
+export interface BlockEnds extends MapPositions {
+  readonly isCurved?: boolean;
+  /** The length of all strokes in meters, if they are straight and have the same. */
+  readonly reach?: number;
 }
 
-type BlockEnds = MapPositions & { readonly isCurved?: boolean };
+/** What an order has of the starts of strokes. */
+export interface BlockStarts {
+  readonly blocks: Blocks;
+  readonly order: Uint32Array;
+  readonly places: Uint32Array;
+}
 
-/** The same for the blocks between two positions of the order. Both are the start of a block or the end of all rows. */
-export function fillBlocks(
-  blocks: Blocks, { x, y }: MapPositions, order: Uint32Array, from: number, to: number, ends?: BlockEnds,
-): void {
+/** Bounds of strokes, from the blocks of their starts between two positions of the order. Both are the start of a block or the end of all rows. */
+export function fillEndBlocks(blocks: Blocks, starts: BlockStarts, ends: BlockEnds, from: number, to: number): void {
+  if (ends.reach !== undefined) return widenBlocks(blocks, starts.blocks, ends.reach, from / BLOCK_ROWS * 4, Math.ceil(to / BLOCK_ROWS) * 4);
+  const { order, places } = starts;
   for (let start = from; start < to; start += BLOCK_ROWS) {
-    let [minX, minY, maxX, maxY] = [0xffff_ffff, 0xffff_ffff, 0, 0];
+    const at = start / BLOCK_ROWS * 4;
+    let [minX, maxX, minY, maxY] = [starts.blocks[at]!, starts.blocks[at + 1]!, starts.blocks[at + 2]!, starts.blocks[at + 3]!];
     const end = Math.min(to, start + BLOCK_ROWS);
     for (let position = start; position < end; position += 1) {
       const row = order[position]!;
-      const px = x[row]!;
-      const py = y[row]!;
-      if (px < minX) minX = px;
-      if (px > maxX) maxX = px;
-      if (py < minY) minY = py;
-      if (py > maxY) maxY = py;
-      if (ends === undefined || !hasPosition(ends.valid, row)) continue;
-      const endX = ends.x[row]!;
-      const endY = ends.y[row]!;
-      if (endX < minX) minX = endX;
-      if (endX > maxX) maxX = endX;
-      if (endY < minY) minY = endY;
-      if (endY > maxY) maxY = endY;
-      const width = Math.abs(px - endX);
+      if (!hasPosition(ends.valid, row)) continue;
+      const x = ends.x[row]!;
+      const y = ends.y[row]!;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      const width = Math.abs(places[position * 2]! - x);
       if (width > 0x8000_0000) {
         // The shorter way crosses the antimeridian.
         minX = 0;
@@ -399,11 +396,31 @@ export function fillBlocks(
         maxY = Math.min(0xffff_ffff, maxY + room);
       }
     }
-    const at = start / BLOCK_ROWS * 4;
     blocks[at] = minX;
     blocks[at + 1] = maxX;
     blocks[at + 2] = minY;
     blocks[at + 3] = maxY;
+  }
+}
+
+/** The latitude in Mercator radians, about 84 degrees, from which on a stroke can reach a pole or its surroundings. */
+const POLAR_RADIANS = 2.9;
+
+/** Strokes with a short length go no further than that, so nobody has to look at their ends. */
+function widenBlocks(blocks: Blocks, starts: Blocks, meters: number, from: number, to: number): void {
+  const angle = Math.max(0, meters) / EARTH_RADIUS_METERS;
+  const radians = 2 * Math.PI / WORLD_UNITS;
+  for (let at = from; at < to; at += 4) {
+    const [minX, maxX, minY, maxY] = [starts[at]!, starts[at + 1]!, starts[at + 2]!, starts[at + 3]!];
+    const latitude = Math.max(Math.abs(minY - WORLD_UNITS / 2), Math.abs(maxY - WORLD_UNITS / 2)) * radians;
+    // The scale of the map grows towards the poles, also on the way of the stroke.
+    const scale = Math.cosh(latitude + 1.5 * angle * Math.cosh(latitude));
+    const room = latitude > POLAR_RADIANS ? WORLD_UNITS : 1.01 * angle * scale / radians + 2;
+    const isAround = minX < room || maxX + room >= WORLD_UNITS;
+    blocks[at] = isAround ? 0 : minX - room;
+    blocks[at + 1] = isAround ? 0xffff_ffff : maxX + room;
+    blocks[at + 2] = Math.max(0, minY - room);
+    blocks[at + 3] = Math.min(0xffff_ffff, maxY + room);
   }
 }
 

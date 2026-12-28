@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+
+import { DEFAULT_MAP_RAY_LENGTH_METERS } from '../../packages/m-charts/src/m-map/core/spec.ts';
+import { latToRowUnits, movePosition, WORLD_UNITS } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
+import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
+import { BLOCK_ROWS } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
+import { createStrokeEnds, findRayEnds } from '../../packages/m-charts/src/m-map/core/strokeTrace.ts';
+import type { MapColumns, MapRayLayer } from '../../packages/m-charts/src/m-map/core/types.ts';
+
+let state = 9;
+const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const count = 150_001;
+const pick = (create: () => number, special: readonly number[]) =>
+  Float64Array.from({ length: count }, () => (random() < 0.1 ? special[Math.floor(random() * special.length)]! : create()));
+const columns = {
+  ids: [], x: pick(() => random() * 1080 - 540, [0, 180, -180, 540, -540, Number.NaN]), y: {
+    angle: pick(() => random() * 360, [0, 90, 180, 270, 360, -90, 3600, Number.NaN, Infinity]), lat: pick(() => random() * 180 - 90, [0, 90, -90, 89.999_99, 95, Number.NaN]),
+    length: pick(() => random() ** 6 * 3e7, [0, -5, 1e-6, 2.001_511_8e7, Number.NaN, Infinity]),
+  },
+};
+const layer = { angleKey: 'angle', type: 'ray', yKey: 'lat' } as const;
+const isMarked = (mask: Uint32Array | null, row: number) => mask === null || (mask[row >>> 5]! >>> (row & 31) & 1) === 1;
+
+// The kernels do the same as the formula for one ray, with a difference of about a millimeter at most.
+{
+  const own = Uint32Array.from({ length: Math.ceil(count / 32) }, () => random() * 2 ** 32);
+  const narrow = { ...columns, x: Float32Array.from(columns.x), y: { ...columns.y, angle: Float32Array.from(columns.y.angle), length: Float32Array.from(columns.y.length) } };
+  const cases: readonly (readonly [MapColumns, MapRayLayer, Uint32Array | null])[] = [
+    [columns, layer, null], [columns, { ...layer, length: 3e6 }, null], [columns, { ...layer, length: 0 }, null], [narrow, { ...layer, length: 50, lengthKey: 'length' }, null],
+    [columns, { ...layer, lengthKey: 'length' }, own], [columns, { ...layer, xKey: 'angle' }, null],
+  ];
+  for (const [table, ray, rows] of cases) {
+    const ends = findRayEnds(ray, table, 32, count, rows);
+    const text = JSON.stringify(ray);
+    let drawn = 0;
+    for (let row = 32; row < count; row += 1) {
+      const length = ray.lengthKey === undefined || !isMarked(rows, row) || Number.isNaN(table.y.length![row]) ? ray.length ?? DEFAULT_MAP_RAY_LENGTH_METERS : table.y.length![row]!;
+      const from = { x: (ray.xKey === undefined ? table.x : table.y[ray.xKey]!)[row]!, y: table.y.lat![row]! };
+      const expected = length > 0 ? movePosition(from, table.y.angle![row]!, length) : { x: Number.NaN, y: Number.NaN };
+      const [x, y] = [ends.x[row - 32]!, ends.y[row - 32]!];
+      if (Number.isNaN(expected.x + expected.y)) {
+        if (!Number.isNaN(x + y)) assert.fail(`${text}: row ${row} has no end`);
+        continue;
+      }
+      drawn += 1;
+      const turns = (x - expected.x) / 360;
+      const distance = Math.hypot((turns - Math.round(turns)) * 360 * Math.cos(y * Math.PI / 180), y - expected.y);
+      if (!(distance < 2e-8 && Math.abs(x) <= 540 && Math.abs(y) <= 90)) assert.fail(`${text}: row ${row} ends at ${x}, ${y} instead of ${expected.x}, ${expected.y}`);
+    }
+    assert.equal(drawn > count / 2, ray.length !== 0, text);
+  }
+}
+
+// Rows that follow get the same ends.
+{
+  const cut = (end: number): MapColumns => ({ ids: [], x: columns.x.subarray(0, end), y: Object.fromEntries(Object.entries(columns.y).map(([key, values]) => [key, values.subarray(0, end)])) });
+  const ray = { ...layer, lengthKey: 'length' };
+  const whole = createStrokeEnds(ray, columns);
+  let grown = createStrokeEnds(ray, cut(5_001));
+  for (const end of [5_001, 70_123, 70_130, count]) grown = createStrokeEnds(ray, cut(end), grown);
+  assert.equal(grown.count, count);
+  assert.equal(grown.isCurved, true);
+  let missing = 0;
+  for (let row = 0; row < count; row += 1) {
+    const isValid = isMarked(whole.valid, row);
+    if (!isValid) missing += 1;
+    // The kernels do not take a few rows, whose ends can be in the step next to it.
+    const near = (left: number, right: number) => Math.min(Math.abs(left - right), WORLD_UNITS - Math.abs(left - right)) <= 1;
+    if (isMarked(grown.valid, row) !== isValid || isValid && !(near(grown.x[row]!, whole.x[row]!) && near(grown.y[row]!, whole.y[row]!))) assert.fail(`row ${row}`);
+  }
+  assert.ok(missing > 1000);
+}
+
+// Blocks of rays with the same length are around all of them, and not much larger than that.
+for (const length of [40, 3000, 50_000, 50_001]) {
+  const order = new PointOrder(encodePositions(columns.x, columns.y.lat));
+  const ends = createStrokeEnds({ ...layer, length }, columns);
+  assert.equal(ends.reach, length <= 50_000 ? length : undefined);
+  order.setEnds([ends]);
+  const blocks = order.getBlocks(ends);
+  const { places } = order;
+  let [wide, exact] = [0, 0];
+  for (let start = 0; start < order.length; start += BLOCK_ROWS) {
+    const [minX, maxX, minY, maxY] = blocks.subarray(start / BLOCK_ROWS * 4, start / BLOCK_ROWS * 4 + 4) as unknown as [number, number, number, number];
+    let [low, high] = [Infinity, -Infinity];
+    for (let position = start; position < Math.min(order.length, start + BLOCK_ROWS); position += 1) {
+      const row = order.order[position]!;
+      const rowPlaces = [[places[position * 2]!, places[position * 2 + 1]!], ...isMarked(ends.valid, row) ? [[ends.x[row]!, ends.y[row]!]] : []] as [number, number][];
+      for (const [x, y] of rowPlaces) {
+        if (x < minX || x > maxX || y < minY || y > maxY) assert.fail(`${length} m: row ${row} at ${x}, ${y} is outside of ${minX} to ${maxX}, ${minY} to ${maxY}`);
+        [low, high] = [Math.min(low, y), Math.max(high, y)];
+      }
+    }
+    if (minY < latToRowUnits(80) || maxY > latToRowUnits(-80)) continue;
+    [wide, exact] = [wide + maxY - minY, exact + high - low];
+  }
+  // Curves get more room.
+  assert.ok(ends.isCurved === true || wide < exact * 1.3, `${length} m: ${wide / exact}`);
+}

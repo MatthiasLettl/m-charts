@@ -42,6 +42,7 @@ interface Arena {
 }
 
 interface MapKernels {
+  find_ends(kinds: number, length: number, rows: number): void;
   pack(rows: number, first: number, out: number): number;
   project(kindX: number, kindY: number, curves: number, rows: number): number;
   sort(
@@ -105,6 +106,32 @@ export function projectBlock(
   const inexact = new Uint32Array(buffer, painted, count);
   const y = new Uint32Array(buffer, numbers + KERNEL_ROWS * 8, KERNEL_ROWS);
   for (const row of inexact) y[row] = latToRowUnits(latitudes[from + row]!);
+}
+
+/** Rays from some rows. A length that is missing in the column is the one of all. */
+export interface RayColumns {
+  readonly angle: ArrayLike<number>;
+  readonly length: number;
+  readonly lengths?: ArrayLike<number>;
+  readonly x: ArrayLike<number>;
+  readonly y: ArrayLike<number>;
+}
+
+/** Writes where the rays end, in degrees, and NaN for the ones without an end. False when the kernels cannot do it. */
+export function findEndsWithKernels({ angle, length, lengths, x, y }: RayColumns, out: { readonly x: Float64Array; readonly y: Float64Array }): boolean {
+  const columns = lengths === undefined ? [x, y, angle] : [x, y, angle, lengths];
+  const memory = columns.every(isTyped) ? openMapKernels() : null;
+  if (memory === null) return false;
+  const { base, buffer, columns: slots, kernels } = memory;
+  for (let from = 0; from < x.length; from += KERNEL_ROWS) {
+    const to = Math.min(x.length, from + KERNEL_ROWS);
+    // -1 is no column.
+    new Int32Array(buffer, base, 4).fill(-1).set(columns.map((values, slot) => load(memory, slot, values, from, to)));
+    kernels.find_ends(base, length, to - from);
+    out.x.set(new Float64Array(buffer, slots, to - from), from);
+    out.y.set(new Float64Array(buffer, slots + KERNEL_ROWS * 8, to - from), from);
+  }
+  return true;
 }
 
 export function writeCurves({ base, buffer }: KernelMemory): void {

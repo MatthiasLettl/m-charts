@@ -58,6 +58,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   Globes with millions of points keep moving, also in Firefox and Safari. All cores put the points of a map in order.
   At rest, a map shows every visible way and every direction, where 1.5.0 drew an even sample of more than 4 million rows of
   paths or 500,000 directions.
+- **Rays on a map** find their ends in WebAssembly. 4 million of them appear in 0.1 seconds instead of 0.4, and the view that shows
+  all rows is known several times faster.
 - **Tables** show sorted and filtered rows at once, since they only look for the rows in view. The rest is sorted on all cores.
   Millions of different texts are sorted 20 times faster. A selection in a sorted table shows its
   marks without a list of all rows, which also takes less memory.

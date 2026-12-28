@@ -11,12 +11,14 @@ import { PathLevels, STROKE_START } from '../../packages/m-charts/src/m-map/core
 import { PathTable } from '../../packages/m-charts/src/m-map/core/pathTable.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
 import type { RowFlags } from '../../packages/m-charts/src/m-map/core/rowFlags.ts';
-import { BLOCK_ROWS, createBlocks, createBlockTest, createSampledOrder, findBlocks, getSampleSteps, pickInGroup } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
+import { BLOCK_ROWS, createBlockTest, createPlaceBlocks, createSampledOrder, findBlocks, getSampleSteps, pickInGroup } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
 import { calculateMapDomain } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
 
 let state = 5;
 const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const createBlocks = ({ x, y }: MapPositions, order: Uint32Array, count: number) =>
+  createPlaceBlocks(Uint32Array.from({ length: count * 2 }, (_, index) => (index % 2 === 0 ? x : y)[order[index >>> 1]!]!), count);
 const isValid = ({ valid }: MapPositions, row: number) => valid === null || (valid[row >>> 5]! >>> (row & 31) & 1) === 1;
 // To compare the arrays would describe every difference.
 const same = (left: ArrayLike<unknown>, right: ArrayLike<unknown>, message: string) => {

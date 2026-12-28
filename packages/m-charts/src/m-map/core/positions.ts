@@ -72,6 +72,10 @@ export function encodePositions(
   return { count, valid, x, y };
 }
 
+/** Some rows of a column, which can also be a list. */
+export const readRows = (values: ArrayLike<number>, from: number, to: number): Float64Array => ArrayBuffer.isView(values)
+  ? (values as Float64Array).subarray(from, to) : Float64Array.from({ length: to - from }, (_, index) => values[from + index]!);
+
 /** With a bit for each of the first rows. */
 export function createFullMask(capacity: number, count: number): Uint32Array {
   const mask = new Uint32Array(Math.ceil(capacity / 32));

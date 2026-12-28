@@ -23,6 +23,7 @@ mod path;
 mod peaks;
 mod picture;
 mod polygon;
+mod rays;
 mod scan;
 mod strokes;
 mod summary;
@@ -909,6 +910,35 @@ pub unsafe extern "C" fn project(
             inexact: &mut PAINTED.0,
         };
         order::project(longitudes, latitudes, curves, rows, out)
+    }
+}
+
+/// Where the rays of one block end. Longitude, latitude, bearing and length are in the first four slots, the last one unless
+/// its type is `u32::MAX`. The ends replace longitude and latitude as 64-bit floats, and a ray without an end gets no numbers.
+///
+/// # Safety
+/// The slots have to be filled.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn find_ends(kinds: &[u32; 4], length: f64, rows: usize) {
+    unsafe {
+        let read = |slot: usize| {
+            let values = (&raw const COLUMNS.0[slot]).cast::<u8>();
+            if kinds[slot] == values::F64 {
+                return values.cast::<f64>();
+            }
+            let wide = &mut NUMBERS.0[slot];
+            values::copy(values, kinds[slot], &mut wide[..rows]);
+            wide.as_ptr()
+        };
+        let rays = rays::Rays {
+            longitudes: read(0),
+            latitudes: read(1),
+            bearings: read(2),
+            meters: (kinds[3] != u32::MAX).then(|| read(3)),
+            length,
+        };
+        let out = |slot: usize| (&raw mut COLUMNS.0[slot]).cast();
+        rays::find_ends(&rays, rows, out(0), out(1));
     }
 }
 
