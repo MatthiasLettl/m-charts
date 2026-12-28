@@ -382,6 +382,27 @@ for (const mode of ['bubble', 'heatmap'] as const) {
   }
 }
 
+// With more bubbles than a chart shows, a pointer only moves the mark of those before.
+{
+  const values = () => Float64Array.from({ length: 6000 }, () => Math.floor(random() * 60) / 10);
+  const y = values();
+  const columns = { ids: [], x: values(), y: { y } } as FastScatterPointColumns;
+  const cache = new BubbleCache();
+  let last: Float32Array | Float64Array | undefined;
+  const [none, some] = [new Uint32Array(0), Uint32Array.of(1, 2, 3)];
+  for (const [max, selected, hoverRows, isKept] of [
+    [6, none, [], false], [6, none, [17], true], [6, none, [18, 40], true], [3, none, [18], false], [3, none, [], true],
+    [3, some, [], false], [3, some, [40], true], [6, some, [40], false], [6, none, [40], false],
+  ] as [number, Uint32Array, number[], boolean][]) {
+    const view = { hoverRows, limit: 300, plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, xRange: { max, min: 0 }, yKey: 'y', yRange: { max, min: 0 } };
+    const { all, bubbles } = finish(cache.collect(columns, y, selected, view));
+    assert.equal(all, null);
+    assert.deepEqual(bubbles, finish(new BubbleCache().collect(columns, y, selected, view)).bubbles, `${max} ${selected} ${hoverRows}`);
+    assert.equal(bubbles.centerX === last, isKept, `${max} ${selected} ${hoverRows}`);
+    last = bubbles.centerX;
+  }
+}
+
 // An app can freeze a result, or transfer it to a worker while the chart goes on with the same data.
 {
   const columns = { ids: [], x: Float64Array.of(0, 1, 1, 2), y: { y: Float64Array.of(0, 1, 1, 2) } } as FastScatterPointColumns;

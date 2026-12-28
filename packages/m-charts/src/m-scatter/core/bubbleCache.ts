@@ -87,8 +87,10 @@ export class BubbleCache {
     }
     entry.isLarge = places.count + places.singleCount > view.limit;
     if (!this.keepsAll || entry.isLarge) {
-      const bubbles = yield* collectBubbles(columns, yValues, places, entry.selected?.counts ?? null, view);
-      return { all: null, bubbles, shared: places.isShared };
+      // Other colors change nothing about them, and a hovered row only their marks.
+      const bubbles = findLast(entry, view)
+        ?? keepLast(entry, view, yield* collectBubbles(columns, yValues, places, entry.selected?.counts ?? null, { ...view, hoverRows: [] }));
+      return { all: null, bubbles: moveHover(bubbles, columns, yValues, view.hoverRows), shared: places.isShared };
     }
     // The bubbles of a whole view share their memory with these, and an app can transfer them to a worker.
     if (entry.all === undefined || isTransferred(entry.all)) {
@@ -121,11 +123,8 @@ export class BubbleCache {
     });
     const known = entry.selected ?? entry;
     let all = known.all && !isTransferred(known.all) ? known.all : undefined;
-    let inView: BubbleCounts | null = null;
-    const viewKey = JSON.stringify({ ...view, hoverRows: [] });
-    if (all === undefined && entry.last?.view === viewKey && entry.last.bits === entry.selected?.bits && !isTransferred(entry.last.bubbles)) {
-      inView = entry.last.bubbles;
-    } else if (all === undefined) {
+    let inView = all === undefined ? findLast(entry, view) : null;
+    if (all === undefined && inView === null) {
       // With few bubbles, those of another selection are already known. Then the next views need all of them, too.
       let found = entry.all === undefined ? yield* ask(view, createPixelGrid(view, selection !== null)) : null;
       if (found === null && entry.all === undefined) return null;
@@ -140,7 +139,7 @@ export class BubbleCache {
         if (!entry.isLarge) all = toAll(yield* arrangeBubbles(columns, yValues, found));
       } else if (!entry.isLarge) all = toAll(inView!);
       known.all = all;
-      if (inView !== null) entry.last = { bits: entry.selected?.bits, bubbles: inView, view: viewKey };
+      if (inView !== null) keepLast(entry, view, inView);
     }
     if (all !== undefined) return yield* showSome(all, columns, yValues, view);
     return inView && { all: null, bubbles: moveHover(inView, columns, yValues, view.hoverRows) };
@@ -200,6 +199,18 @@ function* extendAll(entry: Entry, columns: BubbleColumns, yValues: ArrayLike<num
   }
   known.all = toAll(all);
   if (selected !== undefined) entry.all = { ...known.all, selectedCounts: new Uint32Array(all.aggregateCount) };
+}
+
+const getViewKey = (view: BubbleView) => JSON.stringify({ ...view, hoverRows: [] });
+
+/** The bubbles of the view before, if only the hovered rows are others now. */
+function findLast({ last, selected }: Entry, view: BubbleView): BubbleCounts | null {
+  return last !== undefined && last.bits === selected?.bits && last.view === getViewKey(view) && !isTransferred(last.bubbles) ? last.bubbles : null;
+}
+
+function keepLast(entry: Entry, view: BubbleView, bubbles: BubbleCounts): BubbleCounts {
+  entry.last = { bits: entry.selected?.bits, bubbles, view: getViewKey(view) };
+  return bubbles;
 }
 
 const toAll = (bubbles: BubbleCounts): AllCounts => ({ ...bubbles, ...measureBubbles(bubbles) });
