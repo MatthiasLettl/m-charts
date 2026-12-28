@@ -48,7 +48,7 @@ export function* rankKeys(keys: TextKeys, rows: Uint32Array): RowWork<RowRanks> 
     if (ranked !== undefined) return ranked;
   }
   const order = rows.slice();
-  yield* sortByKeys(keys, order, 0, values);
+  yield* sortByKeys(keys, order, values);
   const ranks = new Float64Array(rowCount).fill(NaN);
   let place = 0;
   for (let index = 0; index < order.length; index += 1) {
@@ -137,33 +137,39 @@ function* sortFew(codes: Uint32Array, rows: Uint32Array, values: Float64Array): 
   return sorted;
 }
 
-/** Sorts rows whose first `level` numbers are equal. */
-function* sortByKeys(keys: TextKeys, rows: Uint32Array, level: number, values: Float64Array): RowWork<void> {
-  if (rows.length <= FEW) {
-    // Few rows are compared directly.
-    for (let index = 1; index < rows.length; index += 1) {
-      const row = rows[index]!;
-      let at = index;
-      for (; at > 0 && compareKeys(keys, rows[at - 1]!, row) > 0; at -= 1) rows[at] = rows[at - 1]!;
-      rows[at] = row;
-    }
-    return;
-  }
-  for (let start = 0; start < rows.length; start += ROWS_PER_STEP) {
-    readPrefixes(keys, rows, level, values, start, Math.min(rows.length, start + ROWS_PER_STEP));
-    yield;
-  }
-  yield* sortRowsInSteps(rows, values);
-  for (let start = 0, end = 1; end <= rows.length; end += 1) {
-    const value = values[rows[start]!]!;
-    if (end < rows.length && values[rows[end]!] === value) continue;
-    // Keys with a zero in their number have ended.
-    if (end - start > 1 && value % 256 !== 0) {
-      // The numbers of these rows change now, but nobody needs the ones before.
-      yield* sortByKeys(keys, rows.subarray(start, end), level + 1, values);
+function* sortByKeys(keys: TextKeys, order: Uint32Array, values: Float64Array): RowWork<void> {
+  if (order.length <= FEW) return sortFewKeys(keys, order);
+  /** Rows whose first `level` numbers are equal. Long texts can share thousands of them. */
+  const open = [{ level: 0, rows: order }];
+  for (let next = open.pop(); next !== undefined; next = open.pop()) {
+    const { level, rows } = next;
+    for (let start = 0; start < rows.length; start += ROWS_PER_STEP) {
+      readPrefixes(keys, rows, level, values, start, Math.min(rows.length, start + ROWS_PER_STEP));
       yield;
     }
-    start = end;
+    yield* sortRowsInSteps(rows, values);
+    for (let start = 0, end = 1; end <= rows.length; end += 1) {
+      const value = values[rows[start]!]!;
+      if (end < rows.length && values[rows[end]!] === value) continue;
+      // Keys with a zero in their number have ended.
+      if (end - start > 1 && value % 256 !== 0) {
+        const tied = rows.subarray(start, end);
+        if (tied.length > FEW) open.push({ level: level + 1, rows: tied });
+        else sortFewKeys(keys, tied);
+        yield;
+      }
+      start = end;
+    }
+  }
+}
+
+/** Compares the rows directly. */
+function sortFewKeys(keys: TextKeys, rows: Uint32Array): void {
+  for (let index = 1; index < rows.length; index += 1) {
+    const row = rows[index]!;
+    let at = index;
+    for (; at > 0 && compareKeys(keys, rows[at - 1]!, row) > 0; at -= 1) rows[at] = rows[at - 1]!;
+    rows[at] = row;
   }
 }
 

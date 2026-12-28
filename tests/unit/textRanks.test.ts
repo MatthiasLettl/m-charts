@@ -14,13 +14,13 @@ const pick = (count: number) => {
 
 /** Characters with something special in the order of a language, such as letters that count as two or two that count as one. */
 const alphabets = {
-  ar: 'ابتثab1', cs: 'cčhCHaá 12', da: 'aåAÅøæz 3', de: 'ẞæaäsßAÄoöz 1', 'de-u-co-phonebk': 'aäeAÄoöuüß', en: 'abcABC 019-_.é😀', es: 'nñllchNÑ 1',
-  bn: 'কগেো াৌ', ha: "y'aYkƙz -1", fr: 'œæOoeEaéè 1', 'fr-CA': 'eéèêcçôoE', hu: 'cszgydCSáö1', ja: 'あいアイカガキーゝゞヽ漢字ab1', ko: '가나다라각힣漢ab1é', lt: 'iyIYķkz1', ru: 'абвАБВёе 1',
+  ar: 'ابتثab1', 'ar-u-co-compat': 'آأا', br: "c'hCHaA’1", cs: 'cčhCHaá 12', da: 'aåAÅøæz 3', de: 'ẞæaäsßAÄoöz 1', 'de-u-co-phonebk': 'aäeAÄoöuüß', en: 'abcABC 019-_.é😀', es: 'nñllchNÑ 1',
+  bn: 'কগেো াৌ', ha: "y'aYkƙz -1", fr: 'œæOoeEaéè 1', 'fr-CA': 'eéèêcçôoE', hu: 'cszgydCSáö1', kl: "kKqQ'ĸa1", ja: 'あいアイカガキーゝゞヽ漢字ab1', ko: '가나다라각힣漢ab1é', lt: 'iyIYķkz1', ru: 'абвАБВёе 1',
   lo: 'ກຂໂແໃ,ວ', nl: 'iIjJĳĲĵñş 1',
   sv: 'aåäöéwvAÅ1', tr: 'iıİIgğ 1', zh: '中文字漢一丁七万丈三上下不与ab1Ä',
 };
 
-for (const [locale, alphabet] of Object.entries(alphabets)) {
+for (const [locale, alphabet] of [...Object.entries(alphabets), ['ar', 'أآ'], ['ar', 'اأآإٱبab1'], ['fa', 'اأآإabß'], ['en-US-posix', 'ſßsSæa']] as const) {
   const characters = [...alphabet];
   const { compare } = new Intl.Collator(locale, { numeric: true });
   for (const [count, length] of [[1, 3], [700, 3], [9000, 2], [9000, 7], [3000, 40]] as const) {
@@ -39,6 +39,15 @@ for (const [locale, alphabet] of Object.entries(alphabets)) {
     // Whole numbers below the number of texts.
     assert.ok(ranks.every((rank, row) => texts[row] === null ? Number.isNaN(rank) : Number.isInteger(rank) && rank >= 0 && rank < count));
   }
+}
+
+// Long texts can share their start.
+{
+  const start = 'x'.repeat(30_000);
+  const texts = Array.from({ length: 501 }, (_, row) => row % 20 === 0 ? start + (500 - row) : `${row}`);
+  const { compare } = new Intl.Collator('en', { numeric: true });
+  const ranks = runNow(rankTexts((row) => texts[row]!, texts.length, 'en'))!;
+  assert.deepEqual([...ranks.keys()].sort((left, right) => ranks[left]! - ranks[right]!), [...texts.keys()].sort((left, right) => compare(texts[left]!, texts[right]!)));
 }
 
 // A column with many different texts keeps their places. Equal texts keep the order of their rows, and missing ones come last.

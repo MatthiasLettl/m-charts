@@ -16,6 +16,7 @@ import {
 } from '../../packages/m-charts/src/m-table/core/rows.ts';
 import { canInsertRows, insertRows } from '../../packages/m-charts/src/m-table/core/insertRows.ts';
 import { sortRows, type TableSortKey } from '../../packages/m-charts/src/m-table/core/sort.ts';
+import { createReadonlyArrayView } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
 import type { TableColumns, TablePlotSpec } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { runInSlices, runNow } from '../../packages/m-charts/src/m-table/core/work.ts';
 
@@ -101,7 +102,10 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   });
   const exact = [origin + 3n, origin + 1n, origin + 2n].map(String);
   for (const values of [Uint32Array.of(5, 5, 5), Float64Array.of(5, 5, 5)]) {
-    assert.deepEqual(runNow(sortRows([{ isDescending: false, source: createTimes(values, exact) }], 3)), Uint32Array.of(1, 2, 0));
+    // The columns of a client view make a text when somebody reads it.
+    for (const list of [exact, createReadonlyArrayView(3, (row) => exact[row])]) {
+      assert.deepEqual(runNow(sortRows([{ isDescending: false, source: createTimes(values, list) }], 3)), Uint32Array.of(1, 2, 0));
+    }
     assert.equal(runNow(sortRows([{ isDescending: false, source: createTimes(values, []) }], 3)), null);
   }
 }

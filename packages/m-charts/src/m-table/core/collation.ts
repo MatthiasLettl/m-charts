@@ -130,10 +130,12 @@ function createCollation(locale: string | undefined, others: readonly number[]):
     });
   }
   const result = { ...collation, pairs: findPairs(letters.filter(([first]) => first! < FIRST_WIDE), collation.letters, compareLetters) };
-  if (isExact(result, characters, compare)) return result;
+  // The weights of a character that counts as two letters can be in another place, as those of an Arabic "\u0622" are.
+  for (const code of [...result.doubles.keys()]) if (!isExactDouble(result, code, letters, compare)) result.doubles.delete(code);
+  if (isExact(result, characters, others, compare)) return result;
   if (result.doubles.size === 0) return null;
   result.doubles.clear();
-  return isExact(result, characters, compare) ? result : null;
+  return isExact(result, characters, others, compare) ? result : null;
 }
 
 const getLead = (weight: number) => weight > DIGIT ? weight >>> 8 : weight;
@@ -158,6 +160,13 @@ function addDetails(
 function findPairs(groups: readonly (readonly string[])[], weights: Uint16Array, compare: (left: string, right: string) => number): Uint8Array | null {
   const characters = groups.map(([first]) => first!);
   const last = characters.at(-1) ?? '';
+  // Breton has a "c'h", and Greenlandic a "K'", but no "k'".
+  const latin = characters.filter((character) => /[a-z]/i.test(character));
+  const quoted = ["'", '\u2019'].filter((quote) => weights[quote.charCodeAt(0)]! > 0).flatMap((quote) => latin.filter((letter) =>
+    [letter.toLowerCase(), letter.toUpperCase()].some((form) => {
+      const texts = [`${form} `, form + quote, ...latin.map((next) => form + quote + next)];
+      return compare(form + quote, `${form}0`) >= 0 || texts.some((text, at) => at > 0 && compare(texts[at - 1]!, text) >= 0);
+    })).map((letter) => weights[letter.charCodeAt(0)]! << 8 | weights[quote.charCodeAt(0)]!));
   // In Hausa, an apostrophe can be the first one.
   const found = characters.flatMap((first) => {
     // Most of them come after all others with the same first letter.
@@ -173,22 +182,39 @@ function findPairs(groups: readonly (readonly string[])[], weights: Uint16Array,
     return [...seconds, ...accented]
       .map((second) => weights[first.charCodeAt(0)]! << 8 | weights[second.charCodeAt(0)]!);
   });
-  if (found.length === 0) return null;
+  if (found.length + quoted.length === 0) return null;
   const pairs = new Uint8Array(1 << 16);
-  for (const pair of found) pairs[pair] = 1;
+  for (const pair of [...found, ...quoted]) pairs[pair] = 1;
   return pairs;
 }
 
+/** Whether a character that counts as two letters is in its place next to all others with these letters. */
+function isExactDouble(collation: Collation, code: number, letters: readonly (readonly string[])[], compare: (left: string, right: string) => number): boolean {
+  const double = String.fromCharCode(code);
+  const [firsts, seconds] = collation.doubles.get(code)!.map((weight) => letters.find(([letter]) => collation.letters[letter!.charCodeAt(0)] === weight)!);
+  const texts = [double + double, ...firsts!.flatMap((first) => [first + double, double + first, ...seconds!.map((second) => first + second)]),
+    ...seconds!.flatMap((second) => [second + double, double + second])];
+  const keyed = texts.flatMap((text) => {
+    const key = createFullKey(text, collation);
+    return key === null ? [] : [{ key, text }];
+  }).sort((left, right) => left.key < right.key ? -1 : Number(left.key > right.key));
+  return keyed.every(({ key, text }, at) => at === 0 || Math.sign(compare(keyed[at - 1]!.text, text)) === (keyed[at - 1]!.key === key ? 0 : -1));
+}
+
 /** Compares many short texts to be sure that the collator has no rule that weights miss. */
-function isExact(collation: Collation, characters: readonly string[], compare: (left: string, right: string) => number): boolean {
+function isExact(collation: Collation, characters: readonly string[], others: readonly number[], compare: (left: string, right: string) => number): boolean {
+  // Those that only a few languages have are the ones with rules of their own.
+  const special = [...others.map((code) => String.fromCharCode(code)), "'"].filter((character) => characters.includes(character));
   const common = characters.filter((character) => character < '\u007f');
   let seed = 7;
   const pick = (count: number) => {
     seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0;
     return (seed >>> 0) % count;
   };
-  const create = () => Array.from({ length: 1 + pick(4) }, () => [String(pick(120)), '0', common[pick(common.length)]!, characters[pick(characters.length)]!][pick(4)]!).join('');
-  for (let round = 0; round < 1500; round += 1) {
+  const create = () => Array.from({ length: 1 + pick(4) }, () => [
+    String(pick(120)), '0', common[pick(common.length)]!, characters[pick(characters.length)]!, special[pick(special.length)] ?? 'x',
+  ][pick(5)]!).join('');
+  for (let round = 0; round < 1800; round += 1) {
     const left = create();
     // Texts that are nearly the same tell the most.
     const at = pick(left.length);
