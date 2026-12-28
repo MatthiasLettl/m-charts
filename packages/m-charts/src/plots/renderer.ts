@@ -135,7 +135,8 @@ export async function mountPlot<T extends Plot>(
   validateRenderer(renderer);
   signal?.throwIfAborted();
   const isPrepared = prepareColumns(columns, minRowsToWait);
-  if (renderer !== 'auto') await untilAborted(isPrepared, signal);
+  // Looking for a graphics card takes as long as the kernels do.
+  if (renderer !== 'auto' || !globalThis.navigator?.gpu) await untilAborted(isPrepared, signal);
   let failure: unknown;
   if (renderer !== 'webgl2') {
     if (!globalThis.navigator?.gpu) {
