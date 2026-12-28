@@ -6,7 +6,7 @@ import { compileDataExpression, datetimeBigInt } from './expressions.js';
 import { createColumnCache, followColumn, type ColumnCache } from './fieldAccess.js';
 import { getFieldLength } from './fieldDecoding.js';
 import { createMaskTest, findFilteredRows, type FilterPart, type KnownRows } from './filterRows.js';
-import { getFieldIdentity, isFormulaField } from './formulaColumn.js';
+import { getFieldIdentity, hasFormulaRow, isFormulaField } from './formulaColumn.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
 import { countRowMask, createFullRowMask, extendRowMask, getRowMaskCount, setRowMaskCount, type RowMask } from './rowMask.js';
 import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
@@ -199,8 +199,14 @@ export function evaluateClientDataPredicate(
   fields: Readonly<Record<string, ClientDataField>>,
   rowIndex: number,
 ): boolean {
-  return validatedPredicate(predicate, fields)(rowIndex);
+  // Formulas calculate hidden rows as well, but their fields have no values there.
+  const hidden = findFields(predicate).filter((name) => fields[name] && !hasFormulaRow(fields[name], rowIndex));
+  const own = hidden.length === 0 ? fields : { ...fields, ...Object.fromEntries(hidden.map((name) => [name, createEmptyField(fields[name]!, rowIndex)])) };
+  return validatedPredicate(predicate, own)(rowIndex);
 }
+
+const createEmptyField = (field: ClientDataField, row: number): ClientDataField =>
+  ({ kind: field.kind, values: { length: getFieldLength(field), [row]: field.kind === 'numeric' ? NaN : null } });
 
 function validateClientDataSet(dataset: ClientDataSet): void {
   if (!Number.isSafeInteger(dataset.rowCount) || dataset.rowCount < 0 || dataset.rowCount > 0xffff_ffff) {

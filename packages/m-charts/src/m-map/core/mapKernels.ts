@@ -1,3 +1,4 @@
+import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { KERNEL_ROWS, TYPES, typeOf, type KernelNumbers } from '../../plot-engine/core/rowKernelProgram.js';
 import { hasRowKernels, openKernelMemory, type KernelMemory } from '../../plot-engine/core/rowKernels.js';
 import { BLOCK_ROWS } from './buffers.js';
@@ -82,8 +83,7 @@ export function openMapKernels(): KernelMemory & { readonly kernels: MapKernels 
   return { ...memory, kernels: memory.exports as unknown as MapKernels };
 }
 
-export const isTyped = (values: ArrayLike<number>): values is KernelNumbers =>
-  ArrayBuffer.isView(values) && !(values instanceof DataView) && typeOf(values as KernelNumbers) < TYPES.length - 1;
+export const isTyped: (values: ArrayLike<number>) => values is KernelNumbers = isNumberArray;
 
 /** Whether kernels can read the rows. */
 export const canUseKernels = ({ x, y }: Pick<PositionSource, 'x' | 'y'>): boolean => isTyped(x) && isTyped(y) && hasRowKernels();

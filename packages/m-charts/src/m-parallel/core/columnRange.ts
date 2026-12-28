@@ -1,13 +1,11 @@
+import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { createRowRunner, MIN_KERNEL_ROWS, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 
 const CHUNK = 65_536;
 
 export type NumericColumn = Float32Array | Float64Array | Int8Array | Int16Array | Int32Array | Uint8Array | Uint8ClampedArray | Uint16Array | Uint32Array;
 
-export function isNumericColumn(values: unknown): values is NumericColumn {
-  return ArrayBuffer.isView(values) && !(values instanceof DataView) &&
-    !(values instanceof BigInt64Array) && !(values instanceof BigUint64Array);
-}
+export const isNumericColumn: (values: unknown) => values is NumericColumn = isNumberArray;
 
 /** The smallest and largest value of types that columns often use up, because their values were scaled to them. */
 const TYPE_ENDS = new Map<unknown, readonly [min: number, max: number]>([

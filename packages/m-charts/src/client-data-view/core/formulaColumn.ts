@@ -3,7 +3,7 @@ import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
 import { writeRows, type NumberKernel, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { BLOCK_ROWS, isBlockEmpty, withNumber, type BlockReader } from './columnScan.js';
 import { setFieldDecoding } from './fieldDecoding.js';
-import { getRowMaskCount, type RowMask } from './rowMask.js';
+import { getRowMaskCount, isRowMarked, type RowMask } from './rowMask.js';
 import type { ColumnCodes } from './fieldAccess.js';
 import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
 
@@ -137,6 +137,12 @@ export function getValueFormula(field: ClientDataField): Formula<ValueColumn> | 
 /** Whether nothing but a formula has the values of a field. */
 export function isFormulaField(field: ClientDataField): boolean {
   return formulas.has(field) || valueFormulas.has(field);
+}
+
+/** Whether the field has the value that its formula calculates for a row. */
+export function hasFormulaRow(field: ClientDataField, row: number): boolean {
+  const formula = formulas.get(field) ?? valueFormulas.get(field);
+  return formula === undefined || isRowMarked(formula.activeMask, row);
 }
 
 /** Stays the same as long as the values of a row do. */

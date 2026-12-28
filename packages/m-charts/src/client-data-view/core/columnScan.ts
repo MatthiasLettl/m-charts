@@ -1,6 +1,7 @@
 import {
   createKernelZones, createRowRunner, MIN_KERNEL_ROWS, type KernelZones, type NumberKernel, type RowKernel, type RowRunner,
 } from '../../plot-engine/core/rowKernels.js';
+import { typeOf } from '../../plot-engine/core/rowKernelProgram.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
 import { countBits, countRowMask, setRowMaskCount, type RowMask } from './rowMask.js';
@@ -35,10 +36,8 @@ export type NumberArray =
   | Float32Array | Float64Array | Int8Array | Int16Array | Int32Array
   | Uint8Array | Uint8ClampedArray | Uint16Array | Uint32Array;
 
-export function isNumberArray(values: unknown): values is NumberArray {
-  return ArrayBuffer.isView(values) && !(values instanceof DataView) &&
-    !(values instanceof BigInt64Array) && !(values instanceof BigUint64Array);
-}
+/** Other arrays, such as a `Float16Array` or one of another window, are read like a list. */
+export const isNumberArray = (values: unknown): values is NumberArray => typeOf(values) >= 0 && !(values instanceof BigInt64Array);
 
 /** Reads any column. The copy gives every loop the same kind of array, whatever the column has. */
 export function createBlockReader(values: ArrayLike<ClientDataValue>): BlockReader {

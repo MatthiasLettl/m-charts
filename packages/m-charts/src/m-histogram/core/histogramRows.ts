@@ -1,3 +1,4 @@
+import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import { combineRowMasks, countMaskedRows, showsAllRows, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
@@ -381,8 +382,7 @@ export function createPreparedNumbers(rowIndices: Uint32Array, sortedValues: Flo
   return { missingCount: 0, rows: new NumberRows(values, { usesKernels: true }) };
 }
 
-const isNumberColumn = (column: HistogramValueColumn | undefined): column is Extract<HistogramValueColumn, NumberColumn> =>
-  ArrayBuffer.isView(column) && typeof column[0] !== 'bigint';
+const isNumberColumn = (column: HistogramValueColumn | undefined): column is Extract<HistogramValueColumn, NumberColumn> => isNumberArray(column);
 
 /** Values that are no numbers become NaN. With `from`, the result starts with that row. */
 function toNumbers(column: HistogramValueColumn, from = 0): { missingCount: number; values: NumberColumn } {

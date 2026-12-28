@@ -4,7 +4,7 @@ import {
   createTableClientDataView, createTablePlot, createTableStreamingPlot,
 } from '@matthiaslettl/m-charts/plots';
 
-const factories = {
+export const factories = {
   histogram: [createHistogramClientDataView, createHistogramPlot, createHistogramStreamingPlot],
   line: [createLineClientDataView, createLinePlot, createLineStreamingPlot],
   map: [createMapClientDataView, createMapPlot, createMapStreamingPlot],
@@ -44,7 +44,7 @@ const TABLE_SPEC = { columns: ['x', 'y', 'name', 'kind', 'double', 'place'].map(
 const between = (field: string, min: number, max: number) => ({ field, max, min, op: 'between' as const });
 type Position = 'difference' | 'formula' | 'source';
 /** Three filters, formulas, and a look for every single row. Few colors are the same for many rows. */
-const createState = (shift: number, position: Position, hasFewColors: boolean): State => ({
+export const createState = (shift: number, position: Position, hasFewColors: boolean): State => ({
   filters: [
     { id: 'range', predicate: between('amount', 10 + shift, 90) },
     { id: 'names', predicate: { field: 'name', op: 'in', values: ['n0', 'n2'] } },
@@ -75,13 +75,13 @@ async function readScreen() {
 }
 
 /** Share of the pixels that differ. Points that are drawn on top of others in two steps can be rounded twice. */
-function compare(left: Uint32Array, right: Uint32Array) {
+export function compare(left: Uint32Array, right: Uint32Array) {
   const isOther = (one: number, other: number) => [0, 8, 16].some((shift) => Math.abs((one >>> shift & 255) - (other >>> shift & 255)) > 4);
   return left.reduce((count, value, index) => count + Number(value !== right[index] && isOther(value, right[index]!)), 0) / left.length;
 }
 
 /** The screen once nothing changes any more. */
-async function readRest() {
+export async function readRest() {
   await wait(500);
   for (let last = await readScreen(); ;) {
     await wait(200);

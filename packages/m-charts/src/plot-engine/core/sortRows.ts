@@ -1,4 +1,4 @@
-import type { KernelNumbers } from './rowKernelProgram.js';
+import { typeOf, type KernelNumbers } from './rowKernelProgram.js';
 import { ROWS_PER_STEP, runNow, type RowWork } from './rowWork.js';
 import { sortColumn } from './sortThreads.js';
 
@@ -26,7 +26,7 @@ export function sortRows(rows: Uint32Array, values: ArrayLike<number>): Uint32Ar
 /** The same with pauses in between. */
 export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): RowWork<void> {
   const { length } = rows;
-  if (length >= MANY && ArrayBuffer.isView(values)) {
+  if (length >= MANY && typeOf(values) >= 0) {
     const sorted = yield* sortColumn(values as KernelNumbers, { rows });
     if (sorted !== undefined) {
       for (let start = 0; sorted !== null && start < length; start += COPIED_ROWS) {

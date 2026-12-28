@@ -1,3 +1,5 @@
+import { typeOf } from './rowKernelProgram.js';
+
 /** Steps from one floating-point number to the next one, to find where a calculation changes its result. */
 
 /** The first number that `isBefore` is false for, close to a guess. Its error comes from numbers up to `scale`. */
@@ -41,7 +43,7 @@ const bits32 = new Int32Array(float32.buffer);
 export function roundUp(values: ArrayLike<number>, value: number): number {
   if (values instanceof Float32Array) return roundUpToFloat(value);
   // Adding zero turns -0 into 0.
-  return ArrayBuffer.isView(values) && !(values instanceof Float64Array) ? Math.ceil(value) + 0 : value;
+  return typeOf(values) >= 0 && !(values instanceof Float64Array) ? Math.ceil(value) + 0 : value;
 }
 
 /** The smallest 32-bit float from `value` on. */

@@ -539,16 +539,17 @@ const getGroupBits = ({ cells: { length }, numbers, rowCount = Infinity }: RowGr
 
 type ZonedStep = Pick<Extract<RowKernel, { readonly op: 'range' }>, 'max' | 'min'> & { readonly zones: KernelZones };
 
-/** The number of a type, as in `values.rs`. */
-export const typeOf = (values: KernelColumn): number =>
+/** The number of a type, as in `values.rs`. Negative for one that no kernel reads, such as a `Float16Array` or an array of another window. */
+export const typeOf = (values: unknown): number =>
   values instanceof Uint8ClampedArray ? 0 : TYPES.findIndex((type) => values instanceof type);
 
 const toBytes = (values: ArrayBufferView): Uint8Array => new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
 
 const isIn = <T extends string>(names: readonly T[], op: string): op is T => (names as readonly string[]).includes(op);
 
-/** Null for more columns or levels than a program can have, or for cells that are too close to each other. */
+/** Null for more columns or levels than a program can have, for cells that are too close to each other, or for an array that no kernel reads. */
 export function compile(kernel: BlockKernel, base: number): KernelProgram | null {
+  if ('moved' in kernel && kernel.moved.some((values) => typeOf(values) < 0)) return null;
   const shared = new SharedNumbers();
   const program = translate(kernel, base, shared);
   // Only the whole program tells what it calculates several times, and how many places its stack leaves for that.
@@ -563,6 +564,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
   let numberDepth = 0;
   let isPossible = true;
   const slot = (values: KernelColumn, shift = 0): number => {
+    isPossible &&= typeOf(values) >= 0;
     const known = columns.findIndex((column) => column.values === values && column.shift === shift);
     return known >= 0 ? known : columns.push({ shift, values }) - 1;
   };
@@ -987,6 +989,7 @@ const FIRST_VALUES = [0, -128, 0, -32_768];
  */
 function createCellsTable({ starts, values }: KernelCells, size = CELLS_BYTES): Uint8Array | null {
   const type = typeOf(values);
+  if (type < 0) return null;
   const guideAt = Math.ceil(size / 16) * 16;
   const last = starts.at(-1)!;
   const first = starts[0]!;
