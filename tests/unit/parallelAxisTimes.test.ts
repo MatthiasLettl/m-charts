@@ -160,6 +160,22 @@ for (const Type of [Uint8Array, Int8Array, Int16Array, Int32Array, Float32Array,
   }
 }
 
+// Without a list, numbers are the names in every batch, not only in the first one.
+for (const Type of [Uint8Array, Int8Array, Uint16Array, Int32Array, Float32Array, Float64Array]) {
+  const read = (names: readonly number[]) => ({ columns: {
+    axes: [{ key: 'kind', kind: 'categorical' as const }], axisOrder: ['kind'], ids: names.map(String), valuesByAxis: { kind: Type.from(names) },
+  } }) as unknown as ConstructorParameters<typeof ParallelStreamStorage>[0];
+  const readNumbers = (batches: readonly (readonly number[])[]) => {
+    const storage = new ParallelStreamStorage(read(batches[0]!), { batches: [] as never, domainsByAxis: { kind: { max: 2.5, min: -0.5, span: 3 } } });
+    for (const batch of batches.slice(1)) storage.append(read(batch));
+    const { axisMetadataByAxis, rawValuesByAxis } = storage.getBuffers();
+    return Array.from({ length: storage.count }, (_, row) => [rawValuesByAxis.kind![row], formatParallelFastAxisValue(axisMetadataByAxis!.kind!, rawValuesByAxis.kind![row]!, row)]);
+  };
+  const expected = [[0, '1'], [1, '0'], [0, '1'], [1, '0'], [2, '2'], [0, '1']];
+  assert.deepEqual(readNumbers([[1, 0, 1, 0, 2, 1]]), expected, Type.name);
+  assert.deepEqual(readNumbers([[1, 0], [1, 0], [2, 1]]), expected, Type.name);
+}
+
 // Batches with the same list of names do not go through it again, unless it got longer.
 {
   let reads = 0;

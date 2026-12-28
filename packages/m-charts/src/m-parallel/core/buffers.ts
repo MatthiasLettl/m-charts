@@ -236,8 +236,8 @@ export type ParallelAxisEncoder =
   | {
       dictionary: Map<string, number>;
       categories: { encoded: number; label: string; value: string }[];
-      /** Whether the first batch of a stream said that the names come later, so that numbers are places in their list. */
-      isCoded: boolean;
+      /** Whether numbers are places in the list of names. Without a list at the start they never are, and null leaves it to the names. */
+      isCoded: boolean | null;
       /** Whether the metadata of a batch has this list, so that new categories need another one. */
       isShared: boolean;
       /** Whether one of the names is not a number. */
@@ -1541,7 +1541,7 @@ function createParallelAxisEncoder(
       categories,
       dictionary: new Map(categories.map((category) => [category.value, category.encoded])),
       hasTexts: categories.some(({ value }) => isText(value)),
-      isCoded: isStream && spec?.categories?.length === 0,
+      isCoded: categories.length > 0 ? null : isStream && spec?.categories !== undefined,
       isShared: false,
       kind,
       metadata: {
@@ -1656,7 +1656,7 @@ function hasNamedCodes({ categories, kind }: Extract<ParallelAxisEncoder, { kind
 
 /** Whether numbers are places in the list of categories. In arrays that charts can't read as they are, they can also be the names. */
 function hasTrustedCodes(encoder: ParallelAxisEncoder, values: ParallelFastValueArray): boolean {
-  return encoder.kind === 'categorical' && (encoder.isCoded || encoder.hasTexts || encoder.categories.length > 0 && isReusableColumn(values));
+  return encoder.kind === 'categorical' && (encoder.isCoded ?? (encoder.hasTexts || isReusableColumn(values)));
 }
 
 const isText = (name: string): boolean => String(Number(name)) !== name;
