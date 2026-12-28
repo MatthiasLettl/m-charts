@@ -16,7 +16,7 @@ import { findOriginMoves, type OriginMove, type OriginUser } from '../nearOrigin
 import { scatterColumnOrigin } from '../transforms.js';
 import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterPointColumns, FastScatterRange, FastScatterViewport } from '../types.js';
-import { WebglStylePainter } from './stylePainter.js';
+import { WebglStylePainter, type PassingColumn } from './stylePainter.js';
 
 type Color = readonly [number, number, number, number];
 
@@ -436,6 +436,7 @@ export class ScatterWebglPoints {
   private colors: StyleRows | null = null;
   /** For the next change of a style. */
   private columns: readonly PaintColumn<WebGLBuffer>[] = [];
+  private readonly maxKeptBytes: number = MAX_KEPT_BYTES;
   private corners: WebGLBuffer | null = null;
   /** The form of all rows without `forms`. */
   private form = DEFAULT_FORM;
@@ -611,7 +612,7 @@ export class ScatterWebglPoints {
       this[name] = next[name];
     }
     let keptBytes = 0;
-    const kept = next.columns.filter((column) => (keptBytes += getValueBytes(column) * columns.x.length) <= MAX_KEPT_BYTES);
+    const kept = next.columns.filter((column) => (keptBytes += getValueBytes(column) * columns.x.length) <= this.maxKeptBytes);
     this.deleteColumns(new Set([...this.columns, ...next.columns]), kept);
     this.columns = kept;
     const { bytes, color, form, maxPointSize } = next;
@@ -727,8 +728,17 @@ export class ScatterWebglPoints {
     if (shared) return { buffer: shared.buffer, values };
     const { numbers, wordCount, write } = describeColumn(layer, rowCount);
     const column = { buffer: this.gl.createBuffer(), numbers, values };
+    const words = new Uint32Array(Math.min(CHUNK_ROWS, wordCount));
+    const writeWords = (first: number, count: number) =>
+      this.writeChunks(column.buffer, words, 0, count, (target, word, length) => { write(target, first + word, length); }, count);
+    // It would not stay anyway, see `writeStyles`.
+    if ([...next.columns, column].reduce((bytes, kept) => bytes + getValueBytes(kept) * rowCount, 0) > this.maxKeptBytes) {
+      const perWord = 4 / getValueBytes(column);
+      const passing: PassingColumn = { ...column, write: (start, count) => writeWords(start / perWord, Math.ceil(count / perWord)) };
+      return passing;
+    }
     next.columns.push(column);
-    next.bytes += yield* this.writeChunks(column.buffer, new Uint32Array(Math.min(CHUNK_ROWS, wordCount)), 0, wordCount, write, wordCount);
+    next.bytes += yield* writeWords(0, wordCount);
     return column;
   }
 

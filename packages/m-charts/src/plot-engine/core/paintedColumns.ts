@@ -49,6 +49,7 @@ export function replaceColumns(
       case 'lte':
       case 'ne': return { ...kernel, numbers: [swapNumber(kernel.numbers[0]), swapNumber(kernel.numbers[1])] };
       case 'mask': return { mask: replaceMask(kernel.mask), op: 'mask' };
+      case 'latest':
       case 'places': return { ...kernel, arg: swapRows(kernel.arg), places: replaceColumns(kernel.places, replace, replaceMask) };
       case 'not':
       case 'count': return { ...kernel, arg: swapRows(kernel.arg) };

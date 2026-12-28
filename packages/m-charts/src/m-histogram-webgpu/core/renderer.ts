@@ -15,6 +15,7 @@ import {
 } from '../../plot-engine-webgpu/index.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
+import { createDeviceRestart } from '../../plot-engine-webgpu/core/deviceRestart.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { HISTOGRAM_WEBGPU_SHADER } from './shaders.js';
 import type {
@@ -88,7 +89,9 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     });
     this.ready = this.interactive;
     this.emitAggregationMetrics(options.aggregation);
-    void this.initialize(requestTimestampQuery === true, lifecycle, sharedGpu).catch((error: unknown) => {
+    const start = () => this.initialize(requestTimestampQuery === true, sharedGpu);
+    this.restart = createDeviceRestart(start, lifecycle);
+    void start().catch((error: unknown) => {
       if (this.disposed) return;
       this.rejectInteractive(error);
       lifecycle?.onError?.(error);
@@ -96,6 +99,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
   }
 
   private readonly canvas: HTMLCanvasElement;
+  private readonly restart: ReturnType<typeof createDeviceRestart>;
 
   getDiagnostics(): HistogramWebgpuDiagnostics {
     return { ...this.diagnostics, ...readWebgpuGpuInfo(this.context?.adapter) };
@@ -223,13 +227,12 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
 
   private async initialize(
     requestTimestampQuery: boolean,
-    lifecycle: HistogramWebgpuRendererOptions['lifecycle'],
     sharedGpu: HistogramWebgpuRendererOptions['sharedGpu'],
   ): Promise<void> {
     const startedAt = performance.now();
     const context = await leaseWebgpuContext({
       canvas: this.canvas,
-      onDeviceLost: (info) => this.handleDeviceLost(info, requestTimestampQuery, lifecycle, sharedGpu),
+      onDeviceLost: (info) => this.handleDeviceLost(info),
       requestTimestampQuery,
       sharedGpu,
     });
@@ -270,12 +273,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     this.onDevice?.(context);
   }
 
-  private handleDeviceLost(
-    info: GPUDeviceLostInfo,
-    requestTimestampQuery: boolean,
-    lifecycle: HistogramWebgpuRendererOptions['lifecycle'],
-    sharedGpu: HistogramWebgpuRendererOptions['sharedGpu'],
-  ): void {
+  private handleDeviceLost(info: GPUDeviceLostInfo): void {
     if (this.disposed) return;
     this.onDevice?.(null);
     this.destroyGpuResources();
@@ -283,12 +281,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     this.gpuTimer = null;
     this.context = null;
     this.buffersDirty = true;
-    lifecycle?.onContextLost?.(info);
-    if (info.reason === 'destroyed') return;
-    void this.initialize(requestTimestampQuery, lifecycle, sharedGpu).then(
-      () => lifecycle?.onContextRestored?.(),
-      (error: unknown) => lifecycle?.onError?.(error),
-    );
+    void this.restart(info);
   }
 
   private createGpuResources(context: LeasedWebgpuContext, instanceCapacity: number): GpuResources {

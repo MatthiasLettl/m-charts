@@ -6,7 +6,7 @@ import {
   type KernelNumbers, type PlaceCounting, type PlaceCounts, type RowKernel,
 } from '../../plot-engine/core/rowKernels.js';
 import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
-import type { RowWork } from '../../plot-engine/core/rowWork.js';
+import { QuickSteps, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { BLOCK_ROWS, createRowBlock } from './rowBlocks.js';
 import type { FastScatterPointColumns, FastScatterRange } from './types.js';
 
@@ -123,9 +123,11 @@ function* countWithKernel(
   const counter = createPlaceCounter({ places, rows: { args, op: 'and' } });
   if (counter === null) return false;
   const sums = createPlaceCounts(places.count);
-  const step = hasThreads([x, yValues]) ? THREAD_STEP_ROWS : KERNEL_STEP_ROWS;
-  for (let row = start; row < end; row += step) {
-    counter.add(sums, row, Math.min(end, row + step));
+  const steps = hasThreads([x, yValues]) ? new QuickSteps(THREAD_STEP_ROWS, THREAD_STEP_ROWS) : new QuickSteps(KERNEL_STEP_ROWS);
+  for (let row = start; row < end;) {
+    const next = Math.min(end, row + steps.rows);
+    steps.run(() => { counter.add(sums, row, next); });
+    row = next;
     yield;
   }
   const cellCount = grid.xBinCount * grid.yBinCount;

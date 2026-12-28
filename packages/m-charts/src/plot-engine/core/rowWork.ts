@@ -13,6 +13,21 @@ const QUIET_SHARE = 1 / 3;
 /** Hidden pages have no frames. */
 const MAX_FRAME_MS = 100;
 
+const FIRST_QUICK_ROWS = ROWS_PER_STEP * 4;
+const QUICK_STEP_MS = 1;
+
+/** Rows of a kernel at once. They get more as long as it is quick, so that a slow browser or processor keeps its frames. */
+export class QuickSteps {
+  constructor(private readonly maxRows = 2 ** 21, public rows = FIRST_QUICK_ROWS) {}
+
+  run<T>(step: () => T): T {
+    const startedAt = performance.now();
+    const result = step();
+    if (performance.now() - startedAt < QUICK_STEP_MS) this.rows = Math.min(this.maxRows, this.rows * 2);
+    return result;
+  }
+}
+
 /** Null without an answer, also for those who do not wait. */
 export function* waitFor<T extends object>(answer: Promise<T | null> | null): RowWork<T | null> {
   let result: T | null = null;

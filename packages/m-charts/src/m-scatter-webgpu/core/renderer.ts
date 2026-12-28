@@ -37,11 +37,12 @@ import type {
   FastScatterRendererViewportUpdateContext,
 } from '../../m-scatter/engine/index.js';
 import type { FastScatterRendererAppendOptions } from '../../m-scatter/engine/types.js';
+import { createDeviceRestart } from '../../plot-engine-webgpu/core/deviceRestart.js';
 import { WebgpuTimestampProfiler, type WebgpuTimestampFrame } from '../../plot-engine-webgpu/core/timestampProfiler.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
-import { markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
+import { createLargeBuffer, markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import { createCoveragePhases, createScatteredPhases, createSortedPhases, getSortedStep, splitCoveragePhase, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
 import { getCutUnits, getMarkUnits, getMixingDelayMs, planMarks, SAMPLED_ROW_UNITS } from '../../m-scatter/core/markPlan.js';
@@ -77,6 +78,7 @@ import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-sca
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
 import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } from './pointLayer.js';
 import { countBubblesWithGpu } from './bubbleCounter.js';
+import { CountSpeed } from './countSpeed.js';
 import { countHeatmapWithGpu, findCellRowsWithGpu } from './heatmapCounter.js';
 import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
@@ -342,6 +344,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private readonly aggregationBackendPreference: FastScatterWebgpuAggregationBackend;
   private readonly aggregationProvider = new ScatterAggregationProvider();
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
+  private readonly heatmapSpeed = new CountSpeed();
+  /** Rows of the current count that the processor took over from the graphics card. */
+  private processorRows = 0;
   private readonly previewRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<ReadonlyMap<ColumnMove, EncodedColumn>>();
   private readonly selectionRun = new WorkRun<SelectionBits>();
@@ -387,7 +392,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private pendingDraw = false;
   /** The last frame waits to be moved until the GPU has shown an earlier view. */
   private pendingCachedDraw = false;
-  /** Whether the last rows did not get onto the graphics card. */
+  /** Whether the last rows or styles did not get onto the graphics card. */
   private hasFailed = false;
   private pointCapacity: number;
   private sampleReady = false;
@@ -413,6 +418,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private clientViewResourceTask: Promise<void> | null = null;
   /** Set while a new device takes the place of a lost one. */
   private restoreTask: Promise<void> | null = null;
+  private readonly restart: ReturnType<typeof createDeviceRestart>;
   /** Adds the rows of a stream that still wait for the GPU. */
   private publishWaiting: (() => void) | null = null;
   private readonly rendererOptions: Pick<
@@ -429,6 +435,17 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }: FastScatterWebgpuRendererOptions) {
     // All of them would keep the first rows after others have replaced them.
     this.rendererOptions = { canvas, dataDomain, indexedStyle, lifecycle, packedStyles, pointCapacity, requestTimestampQuery, sharedGpu };
+    this.restart = createDeviceRestart(() => this.initialize(), lifecycle ?? {
+      onContextLost: ({ message, reason }) => {
+        this.emitMetrics({ detail: JSON.stringify({ backend: 'webgpu', message, reason }), phase: 'context-lost' });
+      },
+      onContextRestored: () => { this.emitMetrics({ phase: 'context-restored' }); },
+    }, async () => {
+      // A hidden page draws nothing.
+      if (document.hidden) return;
+      await new Promise(requestAnimationFrame);
+      await this.waitForGpuIdle();
+    });
     scatterGpuSelections.set(this, (request) => this.#selectRows(request));
     heatmapRowFinders.set(this, (yKey, { columns: { x: { length: rowCount }, x: xValues }, end, grid, start, yValues }, isMarked) => {
       const known = this.#getCountColumns(yKey, xValues, yValues);
@@ -532,7 +549,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       if (this.isFinishing) this.hasNewSelection = true;
       else this.updateSelectedRows();
     }
-    if (options.visualizationMode !== undefined && this.isViewOutdated) void this.applyClientViewResources().catch((error: unknown) => this.rendererOptions.lifecycle?.onError?.(error));
+    if (options.visualizationMode !== undefined && this.isViewOutdated) void this.showClientView();
     if (drawChanged || selectionChanged) {
       this.exactRequested = true;
       this.scheduleDraw();
@@ -544,9 +561,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.clientViewEvaluation = evaluation;
     this.options = extendWithRows(this.options, { columns: evaluation.interactionColumns });
     if (this.context === null || this.gpu === null) return;
+    await this.showClientView();
+  }
+
+  private async showClientView(): Promise<void> {
     try {
       await this.applyClientViewResources();
+      this.reportRecovery();
     } catch (error) {
+      this.hasFailed = true;
       this.rendererOptions.lifecycle?.onError?.(error);
     }
   }
@@ -955,13 +978,22 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     countHeatmap: (yKey, { columns, end, grid, start, yValues }) => {
       const known = this.#getCountColumns(yKey, columns.x, yValues);
       if (known === null || known.gpu.clientViewAppliedEvaluation !== this.clientViewEvaluation) return null;
+      const rowCount = end - start;
+      if (this.heatmapSpeed.prefersProcessor(rowCount)) {
+        this.processorRows += rowCount;
+        return null;
+      }
       const { device, gpu, isCurrent, x, y } = known;
       const { selectedBuffer, visibleBuffer: visible } = gpu;
       const isSelectionKnown = !this.selectionRun.busy;
+      const startedAt = performance.now();
       return countHeatmapWithGpu(
         device, grid, { end, selected: isSelectionKnown && gpu.selectedCount > 0 ? selectedBuffer : null, start, visible, x, y },
         () => isCurrent() && gpu.selectedBuffer === selectedBuffer && gpu.visibleBuffer === visible,
-      ).then((found) => found && (isSelectionKnown ? found : { ...found, selectedCounts: undefined }))
+      ).then((found) => {
+        if (found !== null) this.heatmapSpeed.addGpuCount(rowCount, performance.now() - startedAt);
+        return found && (isSelectionKnown ? found : { ...found, selectedCounts: undefined });
+      })
         // Without the device, for example after it was lost, the processor counts.
         .catch(() => null);
     },
@@ -1162,6 +1194,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       });
       await this.rebuildResources();
     } catch (error) {
+      this.hasFailed = true;
       this.emitMetrics({
         durationMs: performance.now() - startedAt,
         phase: 'init',
@@ -1177,16 +1210,19 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 
   private async replaceRows(): Promise<void> {
-    const { lifecycle } = this.rendererOptions;
     try {
       await this.rebuildResources();
-      if (this.gpu === null || !this.hasFailed) return;
-      this.hasFailed = false;
-      lifecycle?.onRecovered?.();
+      this.reportRecovery();
     } catch (error) {
       this.hasFailed = true;
-      if (!this.disposed) lifecycle?.onError?.(error);
+      if (!this.disposed) this.rendererOptions.lifecycle?.onError?.(error);
     }
+  }
+
+  private reportRecovery(): void {
+    if (this.gpu === null || !this.hasFailed) return;
+    this.hasFailed = false;
+    this.rendererOptions.lifecycle?.onRecovered?.();
   }
 
   private async rebuildResources(): Promise<void> {
@@ -2377,13 +2413,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       const request = defineRows(mode === 'bubble' ? { ...common, mode } : {
         ...common, mode, heatBinPx: normalizeHeatmapBinSize(this.options.heatmapBinSizePx),
       }, 'selectedSourceIndices', getRows(this.options, 'selectedSourceIndices') ?? new Uint32Array(0));
+      this.processorRows = 0;
       const work = this.aggregationProvider.start(this.options.columns, request, complete ? undefined : this.#aggregationHelp);
       const aggregation = complete ? this.aggregationRun.complete(work) : this.aggregationRun.start(work, (result) => {
         if (this.disposed || this.gpu !== gpu) return;
         this.showAggregation(device, gpu, mode, plotRects, result);
         this.exactRequested = true;
         this.scheduleDraw();
-      });
+      }, this.aggregationRun.isSlow ? 0 : undefined);
       if (aggregation !== null) this.showAggregation(device, gpu, mode, plotRects, aggregation);
       else if (this.shownRects === null) {
         const preview = createBubblePreview(this.options.columns, request);
@@ -2413,6 +2450,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   ): void {
     const rebuildStartedAt = performance.now();
     this.previewRun.cancel();
+    if (this.processorRows > 0 && !this.aggregationRun.busy) {
+      this.heatmapSpeed.addProcessorCount(this.processorRows, this.aggregationRun.workMs);
+      this.processorRows = 0;
+    }
     // A frame in work still needs the buffers that go now.
     this.cancelExactFrame();
     const previous = this.aggregatePlots;
@@ -2823,13 +2864,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   private handleDeviceLost(info: GPUDeviceLostInfo): void {
     if (this.disposed) return;
-    const lifecycle = this.rendererOptions.lifecycle;
-    if (lifecycle === undefined) {
-      this.emitMetrics({
-        phase: 'context-lost',
-        detail: JSON.stringify({ backend: 'webgpu', message: info.message, reason: info.reason }),
-      });
-    }
     this.gpuTimer?.dispose();
     this.gpuTimer = null;
     this.deleteEasterEggResources();
@@ -2838,17 +2872,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.context = null;
     this.gpu = null;
     this.publishWaiting?.();
-    lifecycle?.onContextLost?.(info);
-    if (info.reason !== 'destroyed') {
-      const task = this.initialize().then(
-        () => {
-          if (lifecycle === undefined) this.emitMetrics({ phase: 'context-restored' });
-          lifecycle?.onContextRestored?.();
-        },
-        (error: unknown) => lifecycle?.onError?.(error),
-      ).finally(() => { if (this.restoreTask === task) this.restoreTask = null; });
-      this.restoreTask = task;
-    }
+    const task = this.restart(info).finally(() => { if (this.restoreTask === task) this.restoreTask = null; });
+    this.restoreTask = task;
   }
 
   private destroyResources(): void {
@@ -3337,7 +3362,7 @@ async function createEncodedColumn(
       ? requestedMax! - offset
       : Number.isFinite(max) && max > offset ? max - offset : 1;
   const encoding = compactInteger ? getCompactEncoding(values) : { offset, scale };
-  const buffer = device.createBuffer({
+  const buffer = await createLargeBuffer(device, {
     label,
     size: byteLength,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE,

@@ -152,6 +152,26 @@ for (const length of [0, 1, 40, 20_000]) {
   assert.equal(subplot!.counts.filter((count) => count === 100).length, 30);
 }
 
+// Kernels drop rows that others hide, which changes nothing about the bubbles of a loop.
+for (const [isSorted, limit] of [[true, 5_000], [false, 5_000], [true, 45_000], [true, 80_000]] as const) {
+  const length = 90_001;
+  const x = Float32Array.from({ length }, (_, row) => isSorted ? Math.floor(row / 3) / 30_001 : random());
+  const y = Float64Array.from({ length }, (_, row) => row % 500 === 0 ? Number.NaN : random() ** 2);
+  for (let row = 0; row < 900; row += 3) y[row] = y[row + 1]!;
+  const activeMask = createRowMask(Array.from({ length }, (_, row) => row).filter((row) => row % 7 !== 0), length);
+  for (const selectedSourceIndices of [new Uint32Array(0), Uint32Array.from({ length: 700 }, (_, index) => index * 120 + 5)]) {
+    const [left, right] = [[x, y], [Array.from(x), Array.from(y)]].map(([x, y]) => buildFastScatterWebgpuBubbleAggregation(
+      { activeMask, ids: [], x, y: { y } } as unknown as FastScatterPointColumns, {
+        mode: 'bubble', selectedSourceIndices, xRange: { max: 0.95, min: 0.05 },
+        subplots: [{ plotHeightPx: 90, plotId: 'y', plotWidthPx: 120, yKey: 'y', yRange: { max: 0.9, min: 0 } }],
+      }, limit).subplots[0]!) as [Record<string, unknown>, Record<string, unknown>];
+    assert.ok(left.aggregateCount as number > 1_000 && left.aggregateCount as number <= limit);
+    for (const name of ['aggregateCount', 'centerX', 'centerY', 'counts', 'selectedCounts', 'singletonCount', 'totalAggregateCount']) {
+      assert.deepEqual(left[name], right[name], `${name} ${isSorted} ${limit}`);
+    }
+  }
+}
+
 // Every bubble of a view is there up to the limit, also when most of them have several rows.
 {
   const pairs = 70_000;

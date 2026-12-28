@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { runInSlices, runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
-import { checkXOrder, invalidateXOrder, isSortedXRange, isXSorted, withXOrder } from '../../packages/m-charts/src/xy-plot/core/xOrder.ts';
+import { checkXOrder, getKnownXOrder, invalidateXOrder, isSortedXRange, isXSorted, withXOrder } from '../../packages/m-charts/src/xy-plot/core/xOrder.ts';
 
 function sortSlowly(values: Float64Array): number[] {
   return Array.from(values, (_, row) => row).sort((left, right) => {
@@ -25,6 +25,18 @@ for (const values of cases) {
   const x = Float64Array.from(values);
   const { xOrder } = withXOrder({ x });
   assert.deepEqual(Array.from(xOrder ?? x.keys()), sortSlowly(x));
+}
+
+// The order does not calculate the styles of all rows, which only have a getter until somebody needs them.
+{
+  let readCount = 0;
+  const columns = { x: Float64Array.of(3, 1, 2), get colors() { readCount += 1; return Uint32Array.of(7, 8, 9); } };
+  for (const ordered of [withXOrder(columns), getKnownXOrder(columns)!]) {
+    assert.deepEqual(Object.keys(ordered), ['x', 'colors', 'xOrder']);
+    assert.deepEqual(Array.from((ordered as { xOrder?: Uint32Array }).xOrder!), [1, 2, 0]);
+    assert.equal(readCount, 0);
+  }
+  assert.deepEqual(Array.from(withXOrder(columns).colors), [7, 8, 9]);
 }
 
 // Many rows are checked in steps, with the same answer.

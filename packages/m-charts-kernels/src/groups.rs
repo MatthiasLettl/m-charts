@@ -6,7 +6,7 @@
 use crate::count::{Cells, find, for_bits};
 use crate::paint::Painted;
 use crate::values::widen;
-use crate::{BLOCK, Mask};
+use crate::{BLOCK, Mask, RowNumbers};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -77,15 +77,14 @@ impl Group {
 /// Rows whose places are looked up at once.
 const BATCH_ROWS: usize = 512;
 
-/// Adds the rows of a block, which follow each other or have `numbers`. Returns the number of groups, whose list has room for all of them.
+/// Adds the rows of a block. Returns the number of groups, whose list has room for all of them.
 pub unsafe fn add(
     values: *const u8,
     kind: u32,
     groups: &Groups,
-    (first_row, rows): (u32, usize),
+    (numbers, rows): (RowNumbers, usize),
     mask: &Mask,
     colors: &Painted,
-    numbers: Option<*const u32>,
 ) -> u32 {
     let found = unsafe { find(values, kind, &groups.cells, rows, mask) };
     let wide = widen(values, kind, rows, 0);
@@ -121,7 +120,7 @@ pub unsafe fn add(
                 }
                 let key = key_of(row);
                 let value = *wide.add(row);
-                let first_row = numbers.map_or(first_row + row as u32, |numbers| *numbers.add(row));
+                let first_row = numbers.get(row);
                 let mut at = *places.get_unchecked(row - start) as usize;
                 loop {
                     let slot = &mut *groups.slots.add(at);
@@ -196,7 +195,7 @@ static mut MOVES: Moves = Moves {
 /// Sorts the rows of a block by the part of their color. `starts` tells where each part starts, and then where the last one ends.
 /// The colors of all rows and their numbers follow, with room for a whole block each.
 pub unsafe fn split_rows(
-    (first_row, rows): (u32, usize),
+    (numbers, rows): (RowNumbers, usize),
     mask: &Mask,
     colors: &Painted,
     starts: *mut u32,
@@ -228,7 +227,7 @@ pub unsafe fn split_rows(
             *place = *next;
             *next += 1;
             *colors_out.add(*place as usize) = *colors.get_unchecked(row as usize);
-            *rows_out.add(*place as usize) = first_row + row;
+            *rows_out.add(*place as usize) = numbers.get(row as usize);
         }
     }
     moves.count = count;

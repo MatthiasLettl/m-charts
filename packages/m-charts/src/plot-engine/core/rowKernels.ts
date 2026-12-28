@@ -33,6 +33,8 @@ export interface KernelModule {
   /** Where the number of the first row of a block goes. */
   readonly first: number;
   readonly found: number;
+  /** How many rows a block still needs, or zero for all of them, and then these rows. */
+  readonly kept: number;
   readonly mask: number;
   readonly numbers: number;
   readonly painted: number;
@@ -68,10 +70,10 @@ function getKernels(): Kernels | null {
 
 function createKernels(module: WebAssembly.Module): Kernels {
   const instance = new WebAssembly.Instance(module, { host: { ...KERNEL_FUNCTIONS, load: (slot: number) => { engine.load(slot); } } });
-  const { columns, first, found, mask, memory, numbers, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
-    Record<'columns' | 'first' | 'found' | 'mask' | 'numbers' | 'painted' | 'program', () => number>;
+  const { columns, first, found, kept, mask, memory, numbers, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
+    Record<'columns' | 'first' | 'found' | 'kept' | 'mask' | 'numbers' | 'painted' | 'program', () => number>;
   const engine: Kernels = {
-    base: Math.ceil(program() / 16) * 16, columns: columns(), exports: instance.exports, first: first(), found: found(), load: loadNothing, mask: mask(), memory, module,
+    base: Math.ceil(program() / 16) * 16, columns: columns(), exports: instance.exports, first: first(), found: found(), kept: kept(), load: loadNothing, mask: mask(), memory, module,
     numbers: numbers(), painted: painted(), run,
   };
   return engine;
@@ -256,6 +258,8 @@ export interface RowPainter {
 }
 
 const PAINTED_ROWS = KERNEL_ROWS * 128;
+/** Rows of a list can be anywhere in the table, so a block with fewer of them is worth a thread. */
+const LISTED_ROWS = KERNEL_ROWS / 4;
 
 /** Null when this browser or this painting needs the slower way. */
 export function createRowPainter(painting: FormPainting | RowPainting): RowPainter | null {
@@ -268,7 +272,7 @@ export function createRowPainter(painting: FormPainting | RowPainting): RowPaint
         run(start, end, { output: { at: at + start - from, out, place: 'painted' } });
       }
     },
-    paintRows: (rows, out) => { run(0, rows.length, { output: { at: 0, out, place: 'painted' }, rows }); },
+    paintRows: (rows, out) => { run(0, rows.length, { blockRows: LISTED_ROWS, output: { at: 0, out, place: 'painted' }, rows }); },
   };
 }
 
@@ -672,6 +676,8 @@ interface BlockResults {
 
 /** A program with the rows it runs over. */
 export interface BlockJob extends BlockResults {
+  /** Rows of each block, or `KERNEL_ROWS`. Fewer of them need rows from a list and one value for each of them. */
+  readonly blockRows?: number;
   readonly from: number;
   readonly output?: BlockOutput;
   readonly program: KernelProgram;
@@ -682,7 +688,7 @@ export interface BlockJob extends BlockResults {
   readonly to: number;
 }
 
-type JobPlaces = Pick<BlockJob, 'output' | 'rows' | 'table'>;
+type JobPlaces = Pick<BlockJob, 'blockRows' | 'output' | 'rows' | 'table'>;
 
 export interface BlockRunner {
   (from: number, to: number, places?: JobPlaces): BlockResults;
@@ -698,8 +704,9 @@ export function prepare(kernel: BlockKernel, engine = getKernels()): BlockRunner
   const program = engine && compile(kernel, engine.base);
   if (engine === null || program === null || !reserve(engine, engine.base + (program.groups?.end ?? program.bytes.byteLength))) return null;
   const stride = 1 + program.foundCount;
-  const createJob = (from: number, to: number, places?: JobPlaces): BlockJob =>
-    ({ ...places, from, groups: [], program, results: new Float64Array(Math.ceil((to - from) / KERNEL_ROWS) * stride), stride, tallies: [], to });
+  const createJob = (from: number, to: number, places?: JobPlaces): BlockJob => (
+    { ...places, from, groups: [], program, results: new Float64Array(Math.ceil((to - from) / (places?.blockRows ?? KERNEL_ROWS)) * stride), stride, tallies: [], to }
+  );
   const run = (from: number, to: number, places?: JobPlaces) => {
     const job = createJob(from, to, places);
     if (runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) === null) {
@@ -733,18 +740,19 @@ export function reserve({ memory }: Kernels, end: number): boolean {
 
 /** Runs blocks of a job on this thread. Workers have the same loop, see `rowKernelThreads.ts`. */
 function createBlockLoop(
-  engine: Kernels, { from, groups, output, program, results, rows, stride, to }: BlockJob,
+  engine: Kernels, { blockRows = KERNEL_ROWS, from, groups, output, program, results, rows, stride, to }: BlockJob,
 ): (firstBlock: number, endBlock: number) => void {
   const { base, memory: { buffer } } = engine;
   const bytes = new Uint8Array(buffer);
   const isNew = engine.program?.bytes !== program.bytes;
   // Counts have to start from zero again.
-  if (isNew || program.tally !== undefined) bytes.set(program.bytes, base);
+  if (isNew || program.isBackward || program.tally !== undefined) bytes.set(program.bytes, base);
   // Those of the last blocks are still in the table.
   if (isNew && program.groups !== undefined) bytes.fill(0, base + TABLE_AT, base + program.groups.list);
   engine.program = { bytes: program.bytes, groups: program.groups };
   const found = new Float64Array(buffer, engine.found, program.foundCount);
   const first = new Uint32Array(buffer, engine.first, 1);
+  const kept = new Uint32Array(buffer, engine.kept, 1 + KERNEL_ROWS);
   const written = output && new TYPES[typeOf(output.out)]!(buffer, engine[output.place], KERNEL_ROWS) as Uint32Array;
   const slots = program.columns.map(({ values }, slot) =>
     new TYPES[typeOf(values)]!(buffer, engine.columns + slot * SLOT_BYTES, KERNEL_ROWS) as Float64Array);
@@ -755,14 +763,19 @@ function createBlockLoop(
     if (blockLength !== undefined) {
       const first = (start - from) / KERNEL_ROWS * blockLength;
       slots[slot]!.set((values as Float64Array).subarray(first, first + blockLength));
+    } else if (kept[0]! > 0) {
+      const list = kept.subarray(1, kept[0]! + 1);
+      gatherRows(values as Float64Array, shift, rows === undefined ? list : list.map((place) => rows[place]!), slots[slot]!);
     } else if (rows !== undefined) gatherRows(values as Float64Array, shift, rows.subarray(start, end), slots[slot]!);
     else slots[slot]!.set((values as Float64Array).subarray(start >>> shift, Math.ceil(end / 2 ** shift)));
   };
+  const blockCount = results.length / stride;
   return (firstBlock, endBlock) => {
     engine.load = load;
-    for (let block = firstBlock; block < endBlock; block += 1) {
-      start = from + block * KERNEL_ROWS;
-      end = Math.min(to, start + KERNEL_ROWS);
+    for (let index = firstBlock; index < endBlock; index += 1) {
+      const block = program.isBackward ? blockCount - 1 - index : index;
+      start = from + block * blockRows;
+      end = Math.min(to, start + blockRows);
       for (const { at, step } of program.zoned) bytes[at] = rows === undefined ? checkZones(step, start, end) : 1;
       first[0] = start;
       found.fill(0);
@@ -771,10 +784,10 @@ function createBlockLoop(
       if (program.groups !== undefined && found[0]! > program.groups.limit) groups.push(splitGroups(engine, program.groups));
       if (output === undefined) continue;
       if (output.isScattered && rows !== undefined) {
-        for (let index = start; index < end; index += 1) output.out[output.at + rows[index]!] = written![index - start]!;
+        for (let row = start; row < end; row += 1) output.out[output.at + rows[row]!] = written![row - start]!;
         continue;
       }
-      output.out.set(written!.subarray(0, getOutputLength(output, end - start)), output.at + getOutputLength(output, block * KERNEL_ROWS));
+      output.out.set(written!.subarray(0, getOutputLength(output, end - start)), output.at + getOutputLength(output, block * blockRows));
     }
     // Nothing keeps the columns until the next job.
     engine.load = loadNothing;

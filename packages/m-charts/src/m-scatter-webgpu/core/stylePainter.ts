@@ -1,5 +1,5 @@
 import {
-  BYTES, canPaint, CODES, CONSTANT, createPaintJob, getValueBytes, MAX_PAINT_COLUMNS, MAX_PAINT_LAYERS, NUMBER_RAMP,
+  BYTES, canPaint, CODES, CONSTANT, createPaintJob, findPaintColumn, getValueBytes, MAX_PAINT_COLUMNS, MAX_PAINT_LAYERS, NUMBER_RAMP,
   type ColumnLayer, type PaintColumn,
 } from '../../m-scatter/core/paintJob.js';
 import { ROTATION_STEPS } from '../../m-scatter/core/pointStyles.js';
@@ -9,7 +9,7 @@ import { writeWords } from '../../plot-engine-webgpu/core/upload.js';
 
 const WORKGROUP_ROWS = 256;
 /** A part of any column starts at a multiple of 256 bytes, and needs no more than 32 MB of a binding. */
-const PART_ROWS = 2 ** 23;
+export const PART_ROWS = 2 ** 23;
 const HEADER_WORDS = 8;
 /** Does the same as `RowPainting`, `createColorPacker` and `createFormPacker` on the page. */
 const PAINT_WGSL = /* wgsl */ `
@@ -131,56 +131,84 @@ function getPipeline(device: GPUDevice): Promise<GPUComputePipeline> {
   return pipeline;
 }
 
+/** A column whose buffer has room for one part of the rows. */
+export interface PassingColumn extends PaintColumn<GPUBuffer> {
+  /** Puts the values of these rows at the start of the buffer. */
+  readonly write: (start: number, count: number) => Promise<void>;
+}
+
+const isPassing = (column: PaintColumn<GPUBuffer>): column is PassingColumn => 'write' in column;
+
 /**
- * Writes the words of all rows on the GPU. `getColumn` uploads a column that is not there yet.
- * Null when only the page can work them out.
+ * Writes the words of all rows on the GPU. `getColumn` uploads a column that is not there yet,
+ * or gives one that passes by. Null when only the page can work them out.
  */
 export async function paintStyles(
-  device: GPUDevice, plan: StylePlan, rowCount: number, createTarget: () => GPUBuffer,
+  device: GPUDevice, plan: StylePlan, rowCount: number, createTarget: () => Promise<GPUBuffer>,
   getColumn: (layer: ColumnLayer) => Promise<PaintColumn<GPUBuffer>>,
 ): Promise<{ readonly buffer: GPUBuffer; readonly uploadBytes: number } | null> {
   if (!canPaint(plan)) return null;
   const [marks, pipeline] = await Promise.all([runInSlices(findPlannedRows(plan, rowCount), () => true), getPipeline(device)]);
   if (marks === null || marks.byteLength > device.limits.maxStorageBufferBindingSize) return null;
-  const columnsByLayer = new Map<StyleLayer, PaintColumn<GPUBuffer>>();
-  for (const layer of plan.layers) if (layer.op !== 'constant') columnsByLayer.set(layer, await getColumn(layer));
-  const job = createPaintJob(plan, columnsByLayer, Math.ceil(rowCount / 32));
-  if (job === null) return null;
-  const { columns, layers, palettes } = job;
-  const uniforms = new Uint32Array(HEADER_WORDS + layers.length);
-  uniforms.set([0, 0, plan.layers.length, Number(plan.isColor), ...plan.bases]);
-  uniforms.set(layers, HEADER_WORDS);
-
-  const { queue } = device;
   const temporary: GPUBuffer[] = [];
-  const createBuffer = (words: Uint32Array, usage = GPUBufferUsage.STORAGE) => {
-    const buffer = device.createBuffer({ label: 'm-scatter-webgpu/style-rules', size: Math.max(4, words.byteLength), usage: usage | GPUBufferUsage.COPY_DST });
-    temporary.push(buffer);
-    writeWords(queue, buffer, words);
-    return buffer;
-  };
-  const [paletteBuffer, markBuffer, empty] = [palettes, marks, new Uint32Array(1)].map((words) => createBuffer(words)) as [GPUBuffer, GPUBuffer, GPUBuffer];
-  const buffer = createTarget();
-  const encoder = device.createCommandEncoder({ label: 'm-scatter-webgpu/style-painter' });
-  const pass = encoder.beginComputePass({ label: 'm-scatter-webgpu/style-painter' });
-  pass.setPipeline(pipeline);
-  for (let start = 0; start < rowCount; start += PART_ROWS) {
-    const rows = Math.min(PART_ROWS, rowCount - start);
-    uniforms.set([start, rows]);
-    const part = (source: GPUBuffer, bytes: number) => ({ buffer: source, offset: start * bytes, size: Math.ceil(rows * bytes / 4) * 4 });
-    const resources = [
-      { buffer: createBuffer(uniforms, GPUBufferUsage.UNIFORM) }, part(buffer, 4), { buffer: paletteBuffer }, { buffer: markBuffer },
-      ...Array.from({ length: MAX_PAINT_COLUMNS }, (_, index) => {
-        const column = columns[index];
-        return column === undefined ? { buffer: empty } : part(column.buffer, getValueBytes(column));
-      }),
-    ];
-    pass.setBindGroup(0, device.createBindGroup({ entries: resources.map((resource, binding) => ({ binding, resource })), layout: pipeline.getBindGroupLayout(0) }));
-    pass.dispatchWorkgroups(Math.ceil(rows / WORKGROUP_ROWS));
+  let buffer: GPUBuffer | undefined;
+  let isDone = false;
+  try {
+    const columnsByLayer = new Map<StyleLayer, PaintColumn<GPUBuffer>>();
+    const passing: PassingColumn[] = [];
+    for (const layer of plan.layers) {
+      if (layer.op === 'constant') continue;
+      const column = findPaintColumn(passing, layer) ?? await getColumn(layer);
+      columnsByLayer.set(layer, column);
+      if (!isPassing(column) || passing.includes(column)) continue;
+      passing.push(column);
+      temporary.push(column.buffer);
+    }
+    const job = createPaintJob(plan, columnsByLayer, Math.ceil(rowCount / 32));
+    if (job === null) return null;
+    const { columns, layers, palettes } = job;
+    const uniforms = new Uint32Array(HEADER_WORDS + layers.length);
+    uniforms.set([0, 0, plan.layers.length, Number(plan.isColor), ...plan.bases]);
+    uniforms.set(layers, HEADER_WORDS);
+
+    const { queue } = device;
+    let uploadBytes = 0;
+    const createBuffer = (words: Uint32Array, usage = GPUBufferUsage.STORAGE) => {
+      const created = device.createBuffer({ label: 'm-scatter-webgpu/style-rules', size: Math.max(4, words.byteLength), usage: usage | GPUBufferUsage.COPY_DST });
+      temporary.push(created);
+      writeWords(queue, created, words);
+      uploadBytes += created.size;
+      return created;
+    };
+    const [paletteBuffer, markBuffer, empty] = [palettes, marks, new Uint32Array(1)].map((words) => createBuffer(words)) as [GPUBuffer, GPUBuffer, GPUBuffer];
+    buffer = await createTarget();
+    for (let start = 0; start < rowCount; start += PART_ROWS) {
+      const rows = Math.min(PART_ROWS, rowCount - start);
+      for (const column of passing) {
+        await column.write(start, rows);
+        uploadBytes += rows * getValueBytes(column);
+      }
+      uniforms.set([start, rows]);
+      const part = (source: GPUBuffer, bytes: number, first = start) => ({ buffer: source, offset: first * bytes, size: Math.ceil(rows * bytes / 4) * 4 });
+      const resources = [
+        { buffer: createBuffer(uniforms, GPUBufferUsage.UNIFORM) }, part(buffer, 4), { buffer: paletteBuffer }, { buffer: markBuffer },
+        ...Array.from({ length: MAX_PAINT_COLUMNS }, (_, index) => {
+          const column = columns[index];
+          return column === undefined ? { buffer: empty } : part(column.buffer, getValueBytes(column), isPassing(column) ? 0 : start);
+        }),
+      ];
+      const encoder = device.createCommandEncoder({ label: 'm-scatter-webgpu/style-painter' });
+      const pass = encoder.beginComputePass({ label: 'm-scatter-webgpu/style-painter' });
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, device.createBindGroup({ entries: resources.map((resource, binding) => ({ binding, resource })), layout: pipeline.getBindGroupLayout(0) }));
+      pass.dispatchWorkgroups(Math.ceil(rows / WORKGROUP_ROWS));
+      pass.end();
+      queue.submit([encoder.finish()]);
+    }
+    isDone = true;
+    return { buffer, uploadBytes };
+  } finally {
+    for (const used of temporary) used.destroy();
+    if (!isDone) buffer?.destroy();
   }
-  pass.end();
-  queue.submit([encoder.finish()]);
-  const uploadBytes = temporary.reduce((bytes, { size }) => bytes + size, 0);
-  for (const used of temporary) used.destroy();
-  return { buffer, uploadBytes };
 }

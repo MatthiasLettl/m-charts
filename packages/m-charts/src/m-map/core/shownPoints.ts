@@ -8,14 +8,23 @@ export class PointPairs {
   count = 0;
   private readonly chunks: Uint32Array[] = [];
 
-  add(pairs: Uint32Array): void {
-    for (let from = 0, at = this.count * 2; from < pairs.length;) {
-      const place = (at + from) % CHUNK_SIZE;
-      const part = pairs.subarray(from, from + CHUNK_SIZE - place);
-      (this.chunks[(at + from - place) / CHUNK_SIZE] ??= new Uint32Array(CHUNK_SIZE)).set(part, place);
-      from += part.length;
+  /** The pairs with a bit in `found` from groups with so many of them. The last one of each group comes first. */
+  add(pairs: Uint32Array, found: Uint32Array, counts: Uint8Array): void {
+    let at = this.count * 2;
+    let chunk!: Uint32Array;
+    for (let group = 0, start = 0; group < counts.length; group += 1) {
+      const end = start + counts[group]!;
+      for (let pair = end - 1; pair >= start; pair -= 1) {
+        if ((found[pair >>> 5]! >>> (pair & 31) & 1) === 0) continue;
+        const place = at % CHUNK_SIZE;
+        if (chunk === undefined || place === 0) chunk = this.chunks[Math.floor(at / CHUNK_SIZE)] ??= new Uint32Array(CHUNK_SIZE);
+        chunk[place] = pairs[pair * 2]!;
+        chunk[place + 1] = pairs[pair * 2 + 1]!;
+        at += 2;
+      }
+      start = end;
     }
-    this.count += pairs.length / 2;
+    this.count = at / 2;
   }
 
   /** Some of them in the order of the GPU, from the back to the front. */
@@ -43,8 +52,10 @@ export class FoundPoints implements ShownPoints {
     return this.places.count;
   }
 
-  add({ foundCount, foundLooks, foundPlaces }: HiddenPoints): void {
-    this.places.add(foundPlaces.subarray(0, foundCount * 2));
-    this.looks.add(foundLooks.subarray(0, foundCount * 2));
+  /** The marks that `HiddenPoints.hide` has found in some boxes. */
+  add({ counts, looks, places }: HiddenPoints, found: Uint32Array, boxCount: number): void {
+    const own = counts.subarray(0, boxCount);
+    this.places.add(places, found, own);
+    this.looks.add(looks, found, own);
   }
 }

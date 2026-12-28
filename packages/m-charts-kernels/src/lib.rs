@@ -62,6 +62,38 @@ static mut FOUND: [f64; RESULTS] = [0.0; RESULTS];
 static mut LOADED: u32 = 0;
 /// The number of the first row of the current block.
 static mut FIRST_ROW: u32 = 0;
+/// The rows of the current block that the next steps still need, when these are only a few.
+static mut KEPT: Kept = Kept {
+    count: 0,
+    rows: [0; BLOCK],
+};
+
+/// Numbers of rows. The host reads the values of these ones, unless there are none.
+#[repr(C)]
+struct Kept {
+    count: u32,
+    rows: [u32; BLOCK],
+}
+
+/// The numbers of the rows of a block, which follow each other or are in a list.
+#[derive(Clone, Copy)]
+pub struct RowNumbers {
+    first: u32,
+    list: *const u32,
+}
+
+impl RowNumbers {
+    #[inline(always)]
+    pub fn get(self, row: usize) -> u32 {
+        if self.list.is_null() {
+            return self.first + row as u32;
+        }
+        unsafe { *self.list.add(row) }
+    }
+}
+
+/// With a smaller share of the rows, looking up their values takes less time than going through all of them.
+const KEPT_SHARE: usize = 3;
 
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
@@ -156,6 +188,8 @@ const KEEP_NEAR: u32 = 50;
 const SAVE: u32 = 51;
 const RECALL: u32 = 52;
 const ENCODE: u32 = 53;
+const KEEP_LATEST: u32 = 54;
+const KEEP_ROWS: u32 = 55;
 const SPLIT_ROWS: u32 = 90;
 const MOVE_VALUES: u32 = 91;
 
@@ -185,6 +219,11 @@ pub extern "C" fn first() -> *mut u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn kept() -> *const u32 {
+    &raw const KEPT as _
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn numbers() -> *const f64 {
     &raw const NUMBERS as _
 }
@@ -202,6 +241,62 @@ fn column(slot: u32) -> *const u8 {
         }
         (&raw const COLUMNS.0[slot as usize]).cast()
     }
+}
+
+/// The numbers of the rows that the current step sees.
+fn row_numbers() -> RowNumbers {
+    let kept = &raw const KEPT;
+    unsafe {
+        RowNumbers {
+            first: FIRST_ROW,
+            list: if (*kept).count == 0 {
+                core::ptr::null()
+            } else {
+                (&raw const (*kept).rows).cast()
+            },
+        }
+    }
+}
+
+/// Leaves out the rows that the last mask does not have, when these are most of them. The next steps then see a shorter block. Returns its length.
+fn keep_rows(masks: &mut [Mask], rows: usize) -> usize {
+    let (last, others) = masks.split_last_mut().unwrap();
+    let count = count_rows(last, rows) as usize;
+    if count == 0 || count * KEPT_SHARE > rows {
+        return rows;
+    }
+    let kept = &raw mut KEPT;
+    let kept = unsafe { &mut *kept };
+    let mut at = 0;
+    for (word, &bits) in last[..rows.div_ceil(32)].iter().enumerate() {
+        count::for_bits(bits, |bit| {
+            kept.rows[at % BLOCK] = (word * 32 + bit) as u32;
+            at += 1;
+        });
+    }
+    for mask in others {
+        // No row is before its new place.
+        for (words, place) in kept.rows[..count].chunks(32).zip(0..) {
+            let read =
+                |(bit, &row): (usize, &u32)| (mask[row as usize / 32] >> (row % 32) & 1) << bit;
+            mask[place] = words
+                .iter()
+                .enumerate()
+                .map(read)
+                .fold(0, |bits, bit| bits | bit);
+        }
+    }
+    last[..count.div_ceil(32)].fill(u32::MAX);
+    trim(last, count);
+    unsafe {
+        for row in &mut kept.rows[..count] {
+            *row += FIRST_ROW;
+        }
+        // The columns only have the values of all rows.
+        LOADED = 0;
+    }
+    kept.count = count as u32;
+    count
 }
 
 /// Clears the bits past the last row.
@@ -323,9 +418,10 @@ pub unsafe extern "C" fn finish_line(cover: *mut cover::Cover) {
 /// # Safety
 /// `ops` has to point to `op_count` steps that keep to the slots and the depth of this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u32 {
+pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, mut rows: usize) -> u32 {
     unsafe {
         LOADED = 0;
+        KEPT.count = 0;
         let ops = core::slice::from_raw_parts(ops, op_count);
         let masks = &mut MASKS.0;
         let numbers = &mut NUMBERS.0;
@@ -417,6 +513,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         at += op.a as usize;
                     }
                 }
+                KEEP_ROWS => rows = keep_rows(&mut masks[..depth], rows),
                 COUNT => FOUND[0] = count_rows(&masks[depth - 1], rows) as f64,
                 MEASURE => {
                     let (min, max, finite) = if is_empty(&masks[depth - 1], rows) {
@@ -493,21 +590,26 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         0 => (&raw const PAINTED.0).cast(),
                         slot => column(slot - 1),
                     };
-                    let rows = (FIRST_ROW, rows);
+                    let rows = (row_numbers(), rows);
                     let shown = &masks[depth - 1];
                     count::tally(column(op.a), op.b, tally, rows, shown, marked, classes);
                 }
                 GROUP => {
                     let groups = &*(op.c as *const groups::Groups);
-                    let (rows, shown) = ((FIRST_ROW, rows), &masks[depth - 1]);
-                    let numbers = (op.max > 0.0).then(|| column(op.max as u32 - 1).cast());
-                    let used =
-                        groups::add(column(op.a), op.b, groups, rows, shown, &PAINTED.0, numbers);
+                    let mut numbers = row_numbers();
+                    if op.max > 0.0 {
+                        numbers.list = column(op.max as u32 - 1).cast();
+                    }
+                    let (rows, shown) = ((numbers, rows), &masks[depth - 1]);
+                    let used = groups::add(column(op.a), op.b, groups, rows, shown, &PAINTED.0);
                     FOUND[0] = f64::from(used);
                 }
-                SPLIT_ROWS => {
-                    groups::split_rows((FIRST_ROW, rows), &masks[depth - 1], &PAINTED.0, op.c as _)
-                }
+                SPLIT_ROWS => groups::split_rows(
+                    (row_numbers(), rows),
+                    &masks[depth - 1],
+                    &PAINTED.0,
+                    op.c as _,
+                ),
                 MOVE_VALUES => groups::move_values(column(op.a), op.b, op.c as _),
                 COUNT_NUMBERS => {
                     depth -= 1;
@@ -518,13 +620,17 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 }
                 COUNT_PLACES => count::places(
                     &*(op.c as *const count::Places),
-                    FIRST_ROW,
+                    row_numbers(),
                     rows,
                     &masks[depth - 1],
                     &PAINTED.0,
                 ),
                 KEEP_PLACES => {
                     count::keep_marked(op.c as _, rows, &mut masks[depth - 1], &PAINTED.0);
+                }
+                KEEP_LATEST => {
+                    let (counts, limit) = (op.c as *mut u8, op.a as u8);
+                    count::keep_latest(counts, limit, rows, &mut masks[depth - 1], &PAINTED.0);
                 }
                 FIND_PEAKS => {
                     let out = &mut *(&raw mut PAINTED.0).cast();
@@ -549,7 +655,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                             _ => (&raw const PAINTED.0).cast(),
                         };
                         let mask = &masks[depth];
-                        lines::count(a, b, colors.cast(), lines, FIRST_ROW, rows, mask);
+                        lines::count(a, b, colors.cast(), lines, row_numbers(), rows, mask);
                     }
                 }
                 KEEP_NEAR => {
@@ -841,19 +947,31 @@ pub unsafe extern "C" fn merge_groups(
     unsafe { groups::merge(groups, known, count, spare, slots, bits) }
 }
 
+/// See `hide::find_open`.
+///
+/// # Safety
+/// `view` has to point to a whole `hide::View`, `left` to one byte for each pixel of the lines in there and 16 more, and
+/// `bounds` to `count` boxes with room for a bit of each of them in `open`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn find_open(
+    view: *const hide::View,
+    left: *const u8,
+    bounds: *const [u32; 4],
+    count: usize,
+    open: *mut u64,
+) {
+    let bounds = unsafe { core::slice::from_raw_parts(bounds, count) };
+    let open = unsafe { core::slice::from_raw_parts_mut(open, count.div_ceil(64)) };
+    unsafe { hide::find_open(&*view, left, bounds, open) }
+}
+
 /// See `hide::hide`.
 ///
 /// # Safety
-/// `view` and `boxes` have to point to a whole `hide::View` and `hide::Boxes`, and `left` to one byte for each pixel of the
-/// view and 16 more.
+/// The same as for `find_open`, and `boxes` has to point to a whole `hide::Boxes`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hide(
-    view: *const hide::View,
-    left: *mut u8,
-    boxes: *mut hide::Boxes,
-    ready: usize,
-) -> usize {
-    unsafe { hide::hide(&*view, left, &mut *boxes, ready) }
+pub unsafe extern "C" fn hide(view: *const hide::View, left: *mut u8, boxes: *const hide::Boxes) {
+    unsafe { hide::hide(&*view, left, &*boxes) }
 }
 
 /// See `strokes::cull`.

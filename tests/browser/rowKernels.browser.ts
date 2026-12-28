@@ -10,14 +10,20 @@ import { countSeries, findLineRows, type LineRows } from '../../packages/m-chart
 import type { TableColumnKind } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/aggregation.ts';
 import type { HistogramColumns } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { cullPoints } from '../../packages/m-charts/src/m-map/core/pointCulling.ts';
+import { createPointView } from '../../packages/m-charts/src/m-map/core/pointImages.ts';
+import { MapScene, type MapPointPart } from '../../packages/m-charts/src/m-map/core/scene.ts';
+import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import { createHistogramRowBins } from '../../packages/m-charts/src/m-histogram/core/linkTile.ts';
 import { createAxisSteps, cutAxis } from '../../packages/m-charts/src/m-parallel/engine/linkAdapter.ts';
+import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.ts';
+import { buildFastScatterWebgpuBubbleAggregation } from '../../packages/m-charts/src/m-scatter-webgpu/core/aggregation.ts';
 import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
 import {
   countLinesAside, createLineCounter, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, encodeRows, KERNEL_ROWS, prepareRowKernels, writeRows, type LineCounter, type LineCounting,
   type KernelNumbers, type RowCounting, type RowKernel, type RowPacker, type RowPaint, type RowWriting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
-import { hasThreads, isShared } from '../../packages/m-charts/src/plot-engine/core/rowKernelThreads.ts';
+import { countWorkers, hasThreads, isShared } from '../../packages/m-charts/src/plot-engine/core/rowKernelThreads.ts';
 import { createRowGrouper, type GroupedRows } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 import { sortColumn, type SortNumbers } from '../../packages/m-charts/src/plot-engine/core/sortThreads.ts';
@@ -471,6 +477,144 @@ export async function compareSelectionMarks(rowCount: number) {
           isSame: found !== null && marks.every((share, pixel) => share > 0 === found.shares[pixel]! > 0 && Math.abs(share - found.shares[pixel]!) < 1e-4),
         };
       }
+    }
+  }
+  return result;
+}
+
+/** The bubbles of rows that hide each other, from all cores and from one. */
+export async function compareBubbles(rowCount: number) {
+  const create = (Memory: typeof ArrayBuffer, isSorted: boolean) => {
+    const [x, y] = [new Float32Array(new Memory(rowCount * 4)), new Float32Array(new Memory(rowCount * 4))];
+    for (let row = 0; row < rowCount; row += 1) {
+      x[row] = isSorted ? row / rowCount : (Math.imul(row + 1, 0x9e3779b1) >>> 0) / 2 ** 32;
+      y[row] = (Math.imul(row + 1, 0x85ebca6b) >>> 0) / 2 ** 32;
+    }
+    return { ids: [], x, y: { y } } as unknown as FastScatterPointColumns;
+  };
+  const view = { max: 1, min: 0.01 };
+  const count = (columns: FastScatterPointColumns, selectedSourceIndices: Uint32Array) => buildFastScatterWebgpuBubbleAggregation(columns, {
+    mode: 'bubble', selectedSourceIndices, subplots: [{ plotHeightPx: 200, plotId: 'y', plotWidthPx: 300, yKey: 'y', yRange: view }], xRange: view,
+  }, 100_000).subplots[0]!;
+  const result: Record<string, { count: number; hasThreads: boolean; isSame: boolean }> = {};
+  for (const isSorted of [true, false]) {
+    const [plain, shared] = [create(ArrayBuffer, isSorted), create(SharedArrayBuffer as unknown as typeof ArrayBuffer, isSorted)];
+    count(shared, new Uint32Array(0));
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    for (const selected of [new Uint32Array(0), Uint32Array.from({ length: 5_000 }, (_, index) => index * 200)]) {
+      const [one, all] = [count(plain, selected), count(shared, selected)];
+      result[`${isSorted ? 'sorted' : 'mixed'} ${selected.length}`] = {
+        count: one.aggregateCount, hasThreads: hasThreads([shared.x, shared.y.y]),
+        isSame: one.totalAggregateCount === all.totalAggregateCount && (['centerX', 'centerY', 'counts', 'selectedCounts'] as const).every((name) =>
+          one[name].length === all[name].length && one[name].every((value, index) => value === all[name][index])),
+      };
+    }
+  }
+  return result;
+}
+
+/** Counts of a few rows, from all cores and from one. */
+export async function compareFewRows(rowCount: number) {
+  const create = (Memory: typeof ArrayBuffer) => {
+    const [x, y] = [new Float32Array(new Memory(rowCount * 4)), new Float64Array(new Memory(rowCount * 8))];
+    const [codes, colors] = [new Uint8Array(new Memory(rowCount)), new Uint32Array(new Memory(rowCount * 4))];
+    for (let row = 0; row < rowCount; row += 1) {
+      x[row] = (Math.imul(row + 1, 0x9e3779b1) >>> 0) / 2 ** 32;
+      y[row] = (Math.imul(row + 1, 0x85ebca6b) >>> 0) / 2 ** 32;
+      codes[row] = Math.imul(row + 1, 0x27d4eb2f) >>> 29;
+      colors[row] = Math.imul(row + 1, 0xc2b2ae35) >>> 12;
+    }
+    return { codes, colors, x, y };
+  };
+  const [plain, shared] = [create(ArrayBuffer), create(SharedArrayBuffer as unknown as typeof ArrayBuffer)];
+  await prepareRowKernels([shared.x]);
+  // The mask is in the memory of this thread alone, so that the others get a copy of their part.
+  const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, (_, word) => word % 5 === 0 ? Math.imul(word + 1, 0x9e3779b1) : 0);
+  if (rowCount % 32 > 0) mask[mask.length - 1]! &= 2 ** (rowCount % 32) - 1;
+  const cells = (values: KernelNumbers) => ({ starts: Float64Array.of(0.1, 0.2, 0.5, 0.9), values });
+  const paints = ({ codes, x }: typeof plain): RowPaint[] => [
+    { op: 'ramp', ramp: { isClamped: true, span: 1, start: 0, to: { colors: [0x102030ff, 0xffee00ff] } }, rows: { max: 0.1, min: 0, op: 'range', values: x }, values: x },
+    { op: 'codes', palette: Uint32Array.from({ length: 256 }, (_, code) => code * 0x01010101), rows: { max: 0.8, min: 0.7, op: 'range', values: x }, values: codes },
+  ];
+  const rows: RowKernel = { mask, op: 'mask' };
+  const from = KERNEL_ROWS * 3 + 64;
+  const side = 300;
+  const steps = { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: side };
+  const counts: Record<string, (columns: typeof plain) => Promise<unknown> | unknown> = {
+    cells: (columns) => createRowCounter({
+      cells: cells(columns.y), classes: { base: 0, count: 8, paints: [{ op: 'codes', palette: Uint32Array.from({ length: 256 }, (_, code) => code), rows: { op: 'all' }, values: columns.codes }] }, rows,
+    })!.count(from, rowCount),
+    colors: async (columns) => {
+      const grouper = createRowGrouper({ colors: { base: columns.colors, paints: paints(columns) }, rows }, [{ cells: cells(columns.y), lists: [[1], [2, 3]] }])!;
+      const groups = columns === plain ? runNow(grouper.group([[from, rowCount]])) : await grouper.groupLater(from, rowCount);
+      return groups?.flatMap(({ lists }) => lists.map((list) => list.join()));
+    },
+    lines: (columns) => {
+      const counter = createLineCounter()!;
+      const table = counter.clear(side * side, 4);
+      counter.prepare({ a: { ...steps, values: columns.x }, b: { ...steps, values: columns.y }, colors: { shift: 0, values: { base: 7, paints: paints(columns) } }, rows, width: side })!(from, rowCount);
+      counter.finish();
+      return table.join();
+    },
+  };
+  const result: Record<string, { hasThreads: boolean; isSame: boolean; length: number }> = {};
+  for (const [name, count] of Object.entries(counts)) {
+    const [one, all] = [JSON.stringify(await count(plain)), JSON.stringify(await count(shared))];
+    result[name] = { hasThreads: hasThreads([shared.x, shared.y, shared.codes, shared.colors]), isSame: one === all, length: one.length };
+  }
+  return result;
+}
+
+/** Places and looks of all points that show. */
+async function cull(views: Parameters<typeof cullPoints>[0], hasKernels: boolean): Promise<Uint32Array> {
+  const work = cullPoints(views, 4, hasKernels);
+  for (;;) {
+    const { done, value } = work.next();
+    if (!done) {
+      await new Promise((resolve) => setTimeout(resolve));
+      continue;
+    }
+    const lists = value.flatMap((points) => (points === null ? [] : [points.places, points.looks]));
+    const words = new Uint32Array(lists.reduce((sum, { count }) => sum + count * 2, 0));
+    let at = 0;
+    for (const { count, writeFromBack } of lists) {
+      writeFromBack(0, count, words.subarray(at, at + count * 2));
+      at += count * 2;
+    }
+    return words;
+  }
+}
+
+/** The marks of a map that others do not hide, from all cores and from one without WebAssembly. */
+export async function compareHiddenPoints(rowCount: number) {
+  const random = (row: number, seed: number) => (Math.imul(row + 1, seed) >>> 0) / 2 ** 32;
+  const create = (Values: typeof Float32Array | typeof Uint8Array, value: (row: number) => number) => {
+    const values = new Values(new SharedArrayBuffer(rowCount * Values.BYTES_PER_ELEMENT) as unknown as ArrayBuffer);
+    for (let row = 0; row < rowCount; row += 1) values[row] = value(row);
+    return values;
+  };
+  const x = create(Float32Array, (row) => (random(row, 0x9e3779b1) - 0.5) * 60);
+  const lat = create(Float32Array, (row) => (random(row, 0x85ebca6b) ** 2 - 0.4) * 40);
+  const colors = new Uint32Array(new SharedArrayBuffer(rowCount * 4));
+  for (let row = 0; row < rowCount; row += 1) colors[row] = Math.imul(row + 1, 0x27d4eb2f) | (row % 3 === 0 ? 0 : 255);
+  const styles = {
+    color: colors, colorFormat: 'rgba32', rotation: create(Float32Array, (row) => row % 7), shape: create(Uint8Array, (row) => row % 5), size: create(Float32Array, (row) => 0.5 + row % 11 / 2),
+  } as const;
+  const activeMask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, (_, word) => Math.imul(word + 1, 0x9e3779b1));
+  await prepareRowKernels([x]);
+  const result: Record<string, { count: number; isSame: boolean; workers: number }> = {};
+  const cameras = { above: { zoom: 4 }, 'from the side': { bearing: 35, pitch: 55, zoom: 5 } };
+  for (const [name, camera] of Object.entries(cameras)) {
+    for (const [kind, columns] of Object.entries({ filtered: { ...styles, activeMask }, plain: {}, styled: styles })) {
+      const scene = new MapScene({
+        columns: { ids: [], x, y: { lat }, ...columns }, spec: resolveMapSpec({ layers: [{ id: 'a', opacity: 0.9, size: 2, type: 'point', yKey: 'lat' }] }),
+      }, { viewport: { center: { x: 0, y: 0 }, ...camera } });
+      scene.resize(640, 400, 2);
+      scene.finishOrders();
+      const frame = scene.getFrame(false);
+      const views = (frame.parts as readonly MapPointPart[]).map((part) => createPointView(frame, { ...part, runs: part.allRuns ?? part.runs }));
+      const [all, one] = [await cull(views, true), await cull(views, false)];
+      result[`${kind} ${name}`] = { count: all.length / 4, isSame: all.length === one.length && all.every((value, index) => value === one[index]), workers: countWorkers() };
     }
   }
   return result;

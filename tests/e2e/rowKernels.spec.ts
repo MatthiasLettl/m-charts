@@ -74,6 +74,32 @@ test('texts are found on all cores like row by row', async ({ page }) => {
   expect(entries.filter(([, { count }]) => count > 0).length).toBeGreaterThan(80);
 });
 
+test('bubbles are the same on all cores as on one', async ({ page }) => {
+  const result: Record<string, { count: number; hasThreads: boolean; isSame: boolean }> = await page.evaluate(
+    async (fixture) => (await import(fixture)).compareBubbles(5_000_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  const entries = Object.entries(result);
+  expect(entries.filter(([, { count, hasThreads, isSame }]) => !hasThreads || !isSame || count < 50_000)).toEqual([]);
+  expect(entries).toHaveLength(4);
+});
+
+test('the points of a map that show are the same on all cores as without WebAssembly', async ({ page }) => {
+  const result: Record<string, { count: number; isSame: boolean; workers: number }> = await page.evaluate(
+    async (fixture) => (await import(fixture)).compareHiddenPoints(2_000_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  const entries = Object.entries(result);
+  expect(entries.filter(([, { count, isSame, workers }]) => !isSame || workers === 0 || count < 10_000)).toEqual([]);
+  expect(entries).toHaveLength(6);
+});
+
+test('a few of many rows count the same on all cores as on one', async ({ page }) => {
+  const result: Record<string, { hasThreads: boolean; isSame: boolean; length: number }> = await page.evaluate(
+    async (fixture) => (await import(fixture)).compareFewRows(3_000_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  expect(Object.entries(result).filter(([, { hasThreads, isSame, length }]) => !hasThreads || !isSame || length < 400)).toEqual([]);
+  expect(Object.keys(result)).toEqual(['cells', 'colors', 'lines']);
+});
+
 test('differences are the same on all cores as on one', async ({ page }) => {
   const result = await page.evaluate(
     async (fixture) => (await import(fixture)).compareDifferences(1_300_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,

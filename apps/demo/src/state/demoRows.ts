@@ -88,18 +88,27 @@ export async function checkRows(rows: number, renderer: ResolvedDemoRenderer): P
   }
 }
 
-/** Asks the graphics card for the memory of so many rows in compact columns, and gives it back. */
-async function checkGpuMemory(rows: number, rowBytes: readonly number[]): Promise<void> {
+/** Asks the graphics card for the memory of so many rows, and gives it back. */
+async function hasGpuMemory(rows: number, rowBytes: readonly number[]): Promise<boolean> {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   const size = rows * Math.max(...rowBytes);
-  if (adapter === null || Math.min(adapter.limits.maxBufferSize, adapter.limits.maxStorageBufferBindingSize) < size) throw new RangeError(TOO_LARGE);
+  if (adapter === null || Math.min(adapter.limits.maxBufferSize, adapter.limits.maxStorageBufferBindingSize) < size) return false;
   const device = await adapter.requestDevice({ requiredLimits: { maxBufferSize: size, maxStorageBufferBindingSize: size } });
   device.pushErrorScope('out-of-memory');
   for (const bytes of rowBytes) device.createBuffer({ size: Math.ceil(rows * bytes / 4) * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE });
   const error = await device.popErrorScope();
   // Its buffers go with it.
   device.destroy();
-  if (error !== null) throw new RangeError(TOO_LARGE);
+  return error === null;
+}
+
+/**
+ * With how many rows a chart can give each one its own look, next to columns with `rowBytes`. That takes 8 bytes per row on the
+ * graphics card, and as many again while the look changes.
+ */
+export async function getStyledRows(rowBytes: readonly number[]): Promise<number> {
+  const rows = LARGE_SIZES[0]!;
+  return getLargeSizes().length === LARGE_SIZES.length && await hasGpuMemory(rows, [...rowBytes, 4, 4, 4, 4]) ? rows : SIZES.at(-1)!;
 }
 
 /**
@@ -108,7 +117,7 @@ async function checkGpuMemory(rows: number, rowBytes: readonly number[]): Promis
  */
 export async function loadLargeRows<Rows>(rows: number, rowBytes: readonly number[], load: () => Promise<Rows>): Promise<Rows> {
   try {
-    if (rowBytes.length > 0) await checkGpuMemory(rows, rowBytes);
+    if (rowBytes.length > 0 && !await hasGpuMemory(rows, rowBytes)) throw new RangeError(TOO_LARGE);
     return await load();
   } catch (error) {
     // The browser has words of its own when it cannot allocate an array.

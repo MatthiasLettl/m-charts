@@ -1,8 +1,9 @@
-import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { QuickSteps, ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { createFullRowMask } from '../../client-data-view/core/rowMask.js';
 import { findStart, roundUp } from '../../plot-engine/core/numberSteps.js';
-import { createRowRunner, type RowKernel, type RowRunner } from '../../plot-engine/core/rowKernels.js';
+import { createRowRunner, type RowPainting, type RowRunner } from '../../plot-engine/core/rowKernels.js';
+import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { sortRows, sortRowsInSteps } from '../../plot-engine/core/sortRows.js';
 import { createPlaceFinder, type BubblePlaces } from './bubblePlaces.js';
 import { BLOCK_ROWS, createRowBlock, isAscending, type RowBlock } from './rowBlocks.js';
@@ -22,7 +23,7 @@ export const MAX_PER_CELL = 4;
 const SCAN_WORDS = BLOCK_ROWS / 32;
 /** Rows that a kernel looks through at once. */
 const STEP_ROWS = 2 ** 20;
-const FILTER_STEPS = 4;
+const THREAD_STEP_ROWS = 2 ** 22;
 /** A loop is done with fewer rows before a kernel is ready. */
 const MIN_KERNEL_ROWS = 2 ** 14;
 
@@ -107,8 +108,24 @@ export function* collectBubbles(
   const { x: xValues, xOrder } = columns;
   // An order from the app tells nothing about the rows themselves.
   const rows = getVisibleRows(xValues, view.xRange, xOrder === undefined && isScatterXSorted(xValues));
-  const isLimited = placeCount + rows.end - rows.start > view.limit;
-  const picker = new PixelPicker(view.limit, isLimited, createPixelGrid(view, selection !== null), bounds);
+  const firstRow = rows.start - rows.start % 32;
+  // The mask of the places already tells which rows are hidden.
+  let marks = places.isSingle;
+  let total: number | null = null;
+  const findSingles = createSingleFinder(xValues, yValues, marks, bounds);
+  if (findSingles !== null) {
+    marks = new Uint32Array(marks.length);
+    total = placeCount;
+    const steps = createSteps(xValues, yValues);
+    for (let start = firstRow; start < rows.end;) {
+      const end = Math.min(rows.end, start + steps.rows);
+      total += steps.run(() => findSingles.run(start, end, marks).markedCount);
+      start = end;
+      yield;
+    }
+  }
+  const isLimited = (total ?? placeCount + rows.end - rows.start) > view.limit;
+  const picker = new PixelPicker(view.limit, isLimited, isLimited && total !== null, createPixelGrid(view, selection !== null), bounds);
   const visiblePlaces = visible.subarray(0, placeCount);
   if (isLimited) {
     // Places are in the order of their first rows, and stay in it with equal counts.
@@ -116,17 +133,13 @@ export function* collectBubbles(
     visiblePlaces.reverse();
   }
   yield* picker.addPlaces(visiblePlaces, places, selection);
-  // The mask of the places already tells which rows are hidden.
   const block = createRowBlock({ x: xValues }, yValues);
-  const findSingles = createSingleFinder(xValues, yValues, places.isSingle, bounds);
-  const dropHidden = picker.createFilter(xValues, yValues, selection?.bits);
+  const dropHidden = total === null ? null : picker.createFilter(xValues, yValues, selection?.bits);
+  const steps = createSteps(xValues, yValues);
   for (let end = rows.end; end > rows.start;) {
-    const start = Math.max(rows.start - rows.start % 32, Math.ceil(end / STEP_ROWS - 1) * STEP_ROWS);
-    const { count, marks } = findSingles(start, end);
-    yield;
-    const leftCount = count === null ? null : dropHidden?.(marks, start, end) ?? null;
-    if (leftCount !== null) {
-      picker.total += count! - leftCount;
+    const start = Math.max(firstRow, Math.ceil(end / steps.rows - 1) * steps.rows);
+    if (dropHidden !== null) {
+      steps.run(() => { dropHidden(marks, start, end); });
       yield;
     }
     for (let first = start + Math.floor((end - 1 - start) / BLOCK_ROWS) * BLOCK_ROWS; first >= start; first -= BLOCK_ROWS) {
@@ -139,25 +152,31 @@ export function* collectBubbles(
     end = start;
   }
   const { items, placeCount: shownPlaces } = yield* picker.finish();
+  // Rows with a sorted X need no sorting then.
+  items.reverse();
   const counts = new Uint32Array(items.length).fill(1);
   const selectedCounts = selection && new Uint32Array(items.length);
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]!;
-    if (index < shownPlaces) {
+    if (index >= items.length - shownPlaces) {
       items[index] = places.firstRows[item]!;
       counts[index] = places.counts[item]!;
       if (selection !== null) selectedCounts![index] = selection.counts[item]!;
     } else if (selection !== null) selectedCounts![index] = (selection.bits[item >>> 5]! >>> (item & 31)) & 1;
     if (index % ROWS_PER_STEP === 0) yield;
   }
-  const bubbles = yield* arrangeBubbles(columns, yValues, { counts, firstRows: items, selectedCounts, total: picker.total });
+  const bubbles = yield* arrangeBubbles(columns, yValues, { counts, firstRows: items, selectedCounts, total: total ?? picker.total });
   markHovered(bubbles, columns, yValues, view.hoverRows);
   return bubbles;
 }
 
+function createSteps(x: ArrayLike<number>, y: ArrayLike<number>): QuickSteps {
+  return hasThreads([x, y]) ? new QuickSteps(THREAD_STEP_ROWS, THREAD_STEP_ROWS) : new QuickSteps(STEP_ROWS);
+}
+
 /** Sorts the numbers of some places by X, then Y. */
-export function* sortPlaces(order: Uint32Array, x: Float64Array, y: Float64Array): RowWork<void> {
-  yield* sortRowsInSteps(order, x);
+export function* sortPlaces(order: Uint32Array, x: Float64Array, y: Float64Array, isSortedByX = false): RowWork<void> {
+  if (!isSortedByX) yield* sortRowsInSteps(order, x);
   for (let start = 0, next = ROWS_PER_STEP; start < order.length;) {
     let end = start + 1;
     while (end < order.length && x[order[end]!] === x[order[start]!]) end += 1;
@@ -179,36 +198,58 @@ export function* arrangeBubbles(
   const y = new Float64Array(count);
   const order = new Uint32Array(count);
   let singletonCount = 0;
-  for (let index = 0; index < count; index += 1) {
-    const row = firstRows[index]!;
-    order[index] = index;
-    x[index] = xValues[row]!;
-    y[index] = yValues[row]!;
-    if (counts[index] === 1) singletonCount += 1;
-    if (index % ROWS_PER_STEP === 0) yield;
+  let [descentCount, tieCount] = [0, 0];
+  // Browsers compile a loop much better outside of a generator.
+  const readPlaces = (from: number, to: number) => {
+    let singles = 0;
+    let [descents, ties] = [0, 0];
+    let last = from === 0 ? -Infinity : x[from - 1]!;
+    for (let index = from; index < to; index += 1) {
+      const row = firstRows[index]!;
+      const xValue = xValues[row]!;
+      order[index] = index;
+      x[index] = xValue;
+      y[index] = yValues[row]!;
+      if (xValue < last) descents += 1;
+      if (xValue === last) ties += 1;
+      last = xValue;
+      if (counts[index] === 1) singles += 1;
+    }
+    descentCount += descents;
+    tieCount += ties;
+    singletonCount += singles;
+  };
+  for (let from = 0; from < count; from += ROWS_PER_STEP) {
+    readPlaces(from, Math.min(count, from + ROWS_PER_STEP));
+    yield;
   }
-  yield* sortPlaces(order, x, y);
+  const others = { aggregateCount: count, hovered: new Uint8Array(count), singletonCount, totalAggregateCount: total };
+  if (descentCount + tieCount === 0) {
+    return { ...others, centerX: x, centerY: y, counts, firstRows, selectedCounts: selectedCounts ?? new Uint32Array(count) };
+  }
+  yield* sortPlaces(order, x, y, descentCount === 0);
   const result = {
-    aggregateCount: count,
+    ...others,
     centerX: new Float64Array(count),
     centerY: new Float64Array(count),
     counts: new Uint32Array(count),
     firstRows: new Uint32Array(count),
-    hovered: new Uint8Array(count),
     selectedCounts: new Uint32Array(count),
-    singletonCount,
-    totalAggregateCount: total,
   };
-  for (let index = 0; index < count; index += 1) {
-    const from = order[index]!;
-    result.centerX[index] = x[from]!;
-    result.centerY[index] = y[from]!;
-    result.counts[index] = counts[from]!;
-    result.firstRows[index] = firstRows[from]!;
-    if (selectedCounts !== null) result.selectedCounts[index] = selectedCounts[from]!;
-    if (index % ROWS_PER_STEP === 0) yield;
+  const arranged: readonly [ArrayLike<number>, Float64Array | Uint32Array][] = [
+    [x, result.centerX], [y, result.centerY], [counts, result.counts], [firstRows, result.firstRows],
+    ...(selectedCounts === null ? [] : [[selectedCounts, result.selectedCounts] as const]),
+  ] as never;
+  for (let from = 0; from < count; from += ROWS_PER_STEP) {
+    const part = order.subarray(from, from + ROWS_PER_STEP);
+    for (const [values, target] of arranged) gather(values, part, target, from);
+    yield;
   }
   return result;
+}
+
+function gather(values: ArrayLike<number>, order: Uint32Array, target: Float64Array | Uint32Array, start: number): void {
+  for (let index = 0; index < order.length; index += 1) target[start + index] = values[order[index]!]!;
 }
 
 function markHovered(
@@ -241,18 +282,15 @@ export interface BubbleQuery {
 /** `isCut` tells whether rows are left out that are not in view. Null when that processor cannot tell. */
 export type BubbleCounter = (query: BubbleQuery, isCurrent: () => boolean) => Promise<(FoundBubbles & { readonly isCut: boolean }) | null> | null;
 
-/** Gives the marks of the rows from a multiple of 32 on. A kernel counts them, and leaves out those outside of the bounds. */
+/** Marks the rows of `isSingle` between the bounds. Null when only a loop can do it. */
 function createSingleFinder(
   x: ArrayLike<number>, y: ArrayLike<number>, isSingle: Uint32Array, { xMax, xMin, yMax, yMin }: Bounds,
-): (start: number, end: number) => { readonly count: number | null; readonly marks: Uint32Array } {
-  const runner = x.length >= MIN_KERNEL_ROWS && isNumberArray(x) && isNumberArray(y) ? createRowRunner({
+): RowRunner | null {
+  return x.length >= MIN_KERNEL_ROWS && isNumberArray(x) && isNumberArray(y) ? createRowRunner({
     args: [
       { mask: isSingle, op: 'mask' }, { max: xMax, min: xMin, op: 'range', values: x }, { max: yMax, min: yMin, op: 'range', values: y },
     ], op: 'and',
   }) : null;
-  if (runner === null) return () => ({ count: null, marks: isSingle });
-  const marks = new Uint32Array(isSingle.length);
-  return (start, end) => ({ count: runner.run(start, end, marks).markedCount, marks });
 }
 
 /** The same bubbles with another selection. */
@@ -382,7 +420,6 @@ export function getPickDepth(itemsByRank: ArrayLike<number>, limit: number): num
 class PixelPicker {
   /** All that were in view, whether they are kept or not. */
   total = 0;
-  private isThinned = false;
   private items: Uint32Array = new Uint32Array(BLOCK_ROWS);
   private length = 0;
   private placeCount = 0;
@@ -391,7 +428,9 @@ class PixelPicker {
   private readonly used: Uint8Array | null;
 
   constructor(
-    private readonly limit: number, isLimited: boolean, private readonly grid: PixelGrid, private readonly bounds: Bounds,
+    private readonly limit: number, isLimited: boolean,
+    /** Whether items are left out that do not add to the image, which starts by itself once there are too many. */
+    private isThinned: boolean, private readonly grid: PixelGrid, private readonly bounds: Bounds,
   ) {
     this.used = isLimited ? new Uint8Array(grid.columnCount * grid.lineCount * 2) : null;
     this.ranks = new Uint8Array(isLimited ? this.items.length : 0);
@@ -409,7 +448,7 @@ class PixelPicker {
       this.ranks[index] = this.rank(places.x[place]!, places.y[place]!, selection !== null && selection.counts[place]! > 0);
       if (index % ROWS_PER_STEP === 0) yield;
     }
-    if (length > this.limit) yield* this.thin(MAX_PER_CELL);
+    if (this.isThinned || length > this.limit) yield* this.thin(MAX_PER_CELL);
   }
 
   /** The marked rows of a block from the last to the first. */
@@ -446,12 +485,12 @@ class PixelPicker {
   }
 
   /**
-   * Clears the marks of rows whose cell takes no more items, which is most of them when there are many. Tells how
-   * many are left, or null before anything is thinned out. Null when only the loop over the rows can tell.
+   * Clears the marks of most rows whose cell takes no more items after the rows behind them. Null when only the loop over the
+   * rows can tell, or when all of them stay.
    */
   createFilter(
     x: ArrayLike<number>, y: ArrayLike<number>, selected: Uint32Array | undefined,
-  ): ((marks: Uint32Array, start: number, end: number) => number | null) | null {
+  ): ((marks: Uint32Array, start: number, end: number) => void) | null {
     const { grid, used } = this;
     const starts = used === null || !isNumberArray(x) || !isNumberArray(y) ? null : findCellStarts(grid, x, y);
     if (starts === null || used === null || !isNumberArray(x) || !isNumberArray(y)) return null;
@@ -459,30 +498,22 @@ class PixelPicker {
     // Everything past the last cell belongs to it.
     const [xStarts, yStarts] = [Float64Array.of(...starts.x, roundUp(x, Number.MAX_VALUE)), Float64Array.of(...starts.y, roundUp(y, Number.MAX_VALUE))];
     const rows = { op: 'all' } as const;
-    const places = {
+    const xCells = { starts: xStarts, values: x };
+    const cellCount = columnCount * lineCount;
+    const places: RowPainting = {
       base: 0,
       paints: [
-        { cells: { starts: yStarts, values: y }, factor: columnCount, first: 0, op: 'cells' as const, rows },
-        { cells: { starts: xStarts, values: x }, first: 0, isAdded: true, op: 'cells' as const, rows },
+        { cells: { starts: yStarts, values: y }, factor: columnCount, first: 0, op: 'cells', rows },
+        { cells: xCells, first: 0, isAdded: true, op: 'cells', rows },
+        // Selected items have cells of their own.
+        ...(selected === undefined ? [] : [{ cells: xCells, factor: 0, first: cellCount, isAdded: true, op: 'cells', rows: { mask: selected, op: 'mask' } } as const]),
       ],
     };
-    const cellCount = columnCount * lineCount;
-    let runner: RowRunner | null = null;
-    let steps = 0;
+    // A kernel numbers columns and lines from one on.
+    const counts = new Uint8Array((selected === undefined ? 1 : 2) * cellCount + columnCount + 1);
     return (marks, start, end) => {
-      if (!this.isThinned) return null;
-      // Between two looks at the cells, some more get full.
-      if (steps++ % FILTER_STEPS === 0) {
-        const isOpen = new Uint32Array(Math.ceil((cellCount + columnCount + 1) / 32));
-        for (let cell = 0, place = columnCount + 1; cell < cellCount; cell += 1, place += 1) {
-          if (used[cell]! < MAX_PER_CELL) isOpen[place >>> 5]! |= 1 << (place & 31);
-        }
-        const open: RowKernel = { arg: { mask: marks, op: 'mask' }, marks: isOpen, op: 'places', places };
-        // Selected items have cells of their own.
-        runner = createRowRunner(selected === undefined ? open
-          : { args: [{ args: [{ mask: marks, op: 'mask' }, { mask: selected, op: 'mask' }], op: 'and' }, open], op: 'or' });
-      }
-      return runner && runner.run(start, end, marks).markedCount;
+      counts.set(used.subarray(0, counts.length - columnCount - 1), columnCount + 1);
+      createRowRunner({ arg: { mask: marks, op: 'mask' }, counts, limit: MAX_PER_CELL, op: 'latest', places })?.run(start, end, marks);
     };
   }
 

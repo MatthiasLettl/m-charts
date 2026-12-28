@@ -51,6 +51,8 @@ export interface CountMeans {
   /** How long a chart had to wait for the last count that took a while. */
   waitedMs?: number;
   /** When another part of the same rows came into view. */
+  changedAt?: number;
+  /** The same, but only if that came soon after another one. */
   movedAt?: number;
   /** When other rows or colors came before the last ones were counted. */
   overtakenAt?: number;
@@ -61,8 +63,8 @@ export interface CountMeans {
 
 /** A view that has not moved for so long probably stays. */
 const REST_MS = 40;
-/** The gesture may still go on. */
-const GESTURE_MS = 120;
+/** Steps of a gesture follow each other faster than this. */
+export const GESTURE_MS = 120;
 /** When steps come faster than their counts, the next one comes sooner than this. Counts that nobody waits for would only slow down the estimates. */
 const STEP_MS = 32;
 
@@ -107,7 +109,8 @@ interface StackPlan {
   readonly bins: BinRows;
   readonly column: GroupedColumn;
   readonly known: readonly KnownGroups[];
-  readonly rows: RowKernel;
+  /** The values that belong to its bins. */
+  readonly ranges: readonly RowKernel[];
   readonly shared: SharedBins | null;
   readonly start: number;
 }
@@ -190,11 +193,11 @@ export class BinCounting {
       if (counted) return this.finish(counted);
       const isNeeded = () => !means.isDisposed && !this.isCancelled;
       if (!isNeeded()) return;
-      const getRestMs = (restMs: number) => (means.movedAt ?? -Infinity) + restMs - performance.now();
-      const isMoving = () => getRestMs(GESTURE_MS) > 0;
+      const getRestMs = () => (means.movedAt ?? -Infinity) + REST_MS - performance.now();
+      const isMoving = () => getRestMs() > 0;
       if (countShared === null) return void await runInSlices(this.count(), isNeeded, isMoving);
       await runInSlices(countShared(), isNeeded, isMoving);
-      const restMs = getRestMs(REST_MS);
+      const restMs = getRestMs();
       if (restMs > 0 && isCurrent()) await new Promise((resolve) => { setTimeout(resolve, restMs); });
       if (isCurrent()) await runInSlices(this.count(), () => isCurrent() && isNeeded(), isMoving);
     })();
@@ -570,7 +573,7 @@ export class BinRows {
       return known?.shared === null && known.start === plan.start ? [known] : [];
     });
     for (const plans of [[plan, ...others], [plan]] as const) {
-      const grouper = createRowGrouper({ colors: colors.painting!, rows: plan.rows }, plans.map(({ column }) => column), plan.shared !== null);
+      const grouper = createRowGrouper({ colors: colors.painting!, rows: this.findShown(mask, plans) }, plans.map(({ column }) => column), plan.shared !== null);
       if (grouper !== null) return { grouper, plans };
     }
     return null;
@@ -585,7 +588,7 @@ export class BinRows {
   /** Kernels start at a multiple of 32, so a loop stacks the rows between those that are known and the next one. */
   private planOwnStacks(colors: ManyColors, mask: RowMask | null): StackPlan | null {
     const shared = this.getShared(colors, mask);
-    const cells = this.planCells(colors, mask, shared?.edges);
+    const cells = this.planCells(colors, shared?.edges);
     if (cells === null) return null;
     const earlier = this.findEarlierStacks(colors, mask);
     if (earlier === null) return { ...cells, bins: this, known: [], shared, start: 0 };
@@ -596,16 +599,21 @@ export class BinRows {
     return { ...cells, bins: this, known: [...parts, between.map(({ groups }) => groups)], shared, start };
   }
 
-  /** Only for some bins, if given. */
-  private planCells({ painting }: ManyColors, mask: RowMask | null, bins?: ReadonlySet<number>): Pick<StackPlan, 'column' | 'rows'> | null {
+  /** The rows in all bins, or only in some of them. */
+  private planCells(
+    { painting }: ManyColors, bins: ReadonlySet<number> = new Set(Array.from({ length: this.grid.binCount }, (_, bin) => bin)),
+  ): Pick<StackPlan, 'column' | 'ranges'> | null {
     const { grid, means: { usesKernels }, values } = this;
     const cells = usesKernels && painting !== null && values.length >= MIN_KERNEL_ROWS ? createBinCells(grid, values) : null;
     if (cells === null) return null;
     const lists = Array.from({ length: grid.binCount }, (): number[] => []);
-    cells.bins.forEach((bin, cell) => { if (bin >= 0 && bins?.has(bin) !== false) lists[bin]!.push(cell); });
-    const shown = toKernel(mask, values.length);
-    const rows = bins === undefined ? shown : { args: [shown, { args: findRanges(cells, bins, values), op: 'or' }], op: 'and' } as const;
-    return { column: { cells, lists }, rows };
+    cells.bins.forEach((bin, cell) => { if (bin >= 0 && bins.has(bin)) lists[bin]!.push(cell); });
+    return { column: { cells, lists }, ranges: findRanges(cells, bins, values) };
+  }
+
+  /** The rows that the mask shows in a bin of these columns. */
+  private findShown(mask: RowMask | null, plans: readonly Pick<StackPlan, 'ranges'>[]): RowKernel {
+    return { args: [toKernel(mask, this.values.length), { args: plans.flatMap(({ ranges }) => ranges), op: 'or' }], op: 'and' };
   }
 
   /** Stacks a few rows, and the same ones for the other bins of the chart, which need them next. */
@@ -613,11 +621,11 @@ export class BinRows {
     const known = this.samples.find((sample) => sample.colors === colors && sample.mask === mask);
     if (known !== undefined) return known.stacks;
     const plans = [this, ...this.findOthers()].flatMap((bins) => {
-      const plan = bins.planCells(colors, mask);
+      const plan = bins.planCells(colors);
       return plan === null ? [] : [{ bins, ...plan }];
     });
     const rowCount = parts.reduce((sum, [first, end]) => sum + end - first, 0);
-    const grouper = plans.length === 0 ? null : createRowGrouper({ colors: colors.painting!, rowCount, rows: plans[0]!.rows }, plans.map(({ column }) => column));
+    const grouper = plans.length === 0 ? null : createRowGrouper({ colors: colors.painting!, rowCount, rows: this.findShown(mask, plans) }, plans.map(({ column }) => column));
     if (grouper === null) return runNow(this.stackInLoop(colors, mask, parts));
     const [own] = runNow(grouper.group(parts)).map(({ lists }, index) => {
       const { bins } = plans[index]!;

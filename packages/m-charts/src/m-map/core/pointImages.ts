@@ -214,7 +214,10 @@ export class PointImages {
     let next = culling.next();
     for (; next.done !== true; next = culling.next()) {
       await yieldToFrame();
-      if (this.work !== work) return;
+      if (this.work === work) continue;
+      // The next image can have its memory.
+      culling.return([]);
+      return;
     }
     const parts = next.value;
     // Others hide so little of a table that the sample has to stay until there is an order.
