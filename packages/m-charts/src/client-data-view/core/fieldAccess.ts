@@ -8,7 +8,7 @@ import { nextNumber } from '../../plot-engine/core/nextNumber.js';
 import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { createRowRunner, writeRows, type KernelTimes } from '../../plot-engine/core/rowKernels.js';
 import { datetimeBigInt } from './expressions.js';
-import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
+import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, type CategoryList, type FieldDecoding } from './fieldDecoding.js';
 import { getFieldIdentity, getFormula, getValueFormula } from './formulaColumn.js';
 import { createTextColumns, type TextColumns } from './textColumn.js';
 import type { ClientDataField, ClientDataValue } from './types.js';
@@ -22,10 +22,18 @@ export interface ColumnCache {
   /** What else follows from some of them, see `derive`. */
   readonly derived: { readonly inputs: readonly object[]; readonly name: string; readonly value: unknown }[];
   readonly epochs: WeakMap<object, BigInt64Array | null>;
+  /** What a predicate says about each different value of a column. */
+  readonly tests: WeakMap<object, KnownTest>;
   readonly texts: TextColumns;
   /** The same array can be numbers in one field and times in another. */
   readonly timeZones: ZoneMap;
   readonly zones: ZoneMap;
+}
+
+interface KnownTest {
+  readonly kind: ClientDataField['kind'];
+  readonly marks: Uint8Array;
+  readonly values: readonly ClientDataValue[];
 }
 
 /** One pass over a column does not pay for its zones, and no number of them does for values without any order. */
@@ -38,7 +46,7 @@ interface KnownZones {
 }
 
 export function createColumnCache(): ColumnCache {
-  return { codes: new WeakMap(), derived: [], epochs: new WeakMap(), texts: createTextColumns(), timeZones: new WeakMap(), zones: new WeakMap() };
+  return { codes: new WeakMap(), derived: [], epochs: new WeakMap(), tests: new WeakMap(), texts: createTextColumns(), timeZones: new WeakMap(), zones: new WeakMap() };
 }
 
 /** Each of them can take some bytes per row. */
@@ -75,28 +83,55 @@ export function followColumn(next: ClientDataField, previous: ClientDataField, {
 }
 
 /** Whether the rows of `previous` mean something else by now, as a later batch can tell what a number stands for, or the first time. */
-export function isRelabeled(next: ClientDataField, previous: ClientDataField): boolean {
+export function isRelabeled(next: ClientDataField, previous: ClientDataField, largest: LargestCode): boolean {
   const [decoding, known] = [getFieldDecoding(next), getFieldDecoding(previous)];
   if (next.kind !== previous.kind || (decoding === undefined) !== (known === undefined) || decoding?.origin !== known?.origin) return true;
-  if (decoding?.categories === known?.categories) return false;
-  if (decoding?.categories === undefined || known?.categories === undefined) return true;
-  const [values, before] = [decoding, known].map(({ categories }) => new Map(categories!.map(({ encoded, value }) => [encoded, value]))) as [Map<number, ClientDataValue>, Map<number, ClientDataValue>];
-  const changed = new Set([...values.keys(), ...before.keys()].filter((code) => values.get(code) !== before.get(code)));
-  return hasSomeCode(known.source, known.length, changed);
+  if (!decoding?.categories || !known?.categories) return decoding?.categories !== known?.categories;
+  return hasSomeCode(known.source, known.length, findChangedCodes(decoding.categories, known.categories, ({ value }) => value), largest);
+}
+
+/** The numbers that stand for something else in one of two lists. */
+export function findChangedCodes<Category extends { readonly encoded: number }>(
+  next: CategoryList<Category>, known: CategoryList<Category>, read: (category: Category) => unknown,
+): ReadonlySet<number> {
+  const most = Math.min(next.count, known.count);
+  let same = next.list === known.list ? most : 0;
+  // New ones usually come behind all others.
+  for (; same < most; same += 1) {
+    const [category, other] = [next.list[same]!, known.list[same]!];
+    if (category !== other && (category.encoded !== other.encoded || read(category) !== read(other))) break;
+  }
+  if (same === next.count && same === known.count) return new Set();
+  const [values, others] = [next, known].map(({ count, list }) => new Map(list.slice(same, count).map((category) => [category.encoded, read(category)]))) as [Map<number, unknown>, Map<number, unknown>];
+  return new Set([...values.keys(), ...others.keys()].filter((code) => values.get(code) !== others.get(code)));
+}
+
+/** The largest number of a column that only grows. Rows that it has read stay as they are. */
+export class LargestCode {
+  private largest = -Infinity;
+  private length = 0;
+
+  get(values: ArrayLike<unknown>, rowCount: number): number {
+    const from = this.length;
+    if (rowCount <= from) return this.largest;
+    const measured = isNumberArray(values) ? createRowRunner({ arg: { op: 'all' }, op: 'measure', values })?.run(from - from % 32, rowCount).ranges[0]?.max : undefined;
+    if (measured !== undefined) this.largest = Math.max(this.largest, measured);
+    else for (let row = from; row < rowCount; row += 1) if ((values[row] as number) > this.largest) this.largest = values[row] as number;
+    this.length = rowCount;
+    return this.largest;
+  }
 }
 
 /** Whether one of the first rows has one of these numbers. */
-export function hasSomeCode(values: ArrayLike<unknown>, rowCount: number, codes: ReadonlySet<number>): boolean {
+export function hasSomeCode(values: ArrayLike<unknown>, rowCount: number, codes: ReadonlySet<number>, largest: LargestCode): boolean {
   if (codes.size === 0 || rowCount === 0) return false;
+  // New categories usually have larger numbers than all before.
+  const most = largest.get(values, rowCount);
+  if ([...codes].every((code) => code > most)) return false;
   if (values instanceof Uint8Array || values instanceof Uint16Array) {
     const marks = Uint8Array.from({ length: 256 ** values.BYTES_PER_ELEMENT }, (_, code) => Number(codes.has(code)));
     const runner = createRowRunner({ marks, op: 'codes', values });
     if (runner !== null) return runner.run(0, rowCount).markedCount > 0;
-  }
-  if (isNumberArray(values)) {
-    // New categories usually have larger numbers than all before.
-    const [min, max] = [...codes].reduce(([low, high], code) => [Math.min(low, code), Math.max(high, code)], [Infinity, -Infinity]) as [number, number];
-    if (createRowRunner({ max, min, op: 'range', values })?.run(0, rowCount).markedCount === 0) return false;
   }
   for (let row = 0; row < rowCount; row += 1) if (codes.has(values[row] as number)) return true;
   return false;
@@ -202,6 +237,8 @@ export interface ColumnCodes {
   largest?: number;
   /** The number of every value of the source, where they had to be looked up. */
   readonly codeByValue?: Map<ClientDataValue, number>;
+  /** How a field decodes `encodedValues`. */
+  readonly decoding?: FieldDecoding;
   /** What the source has for each code, where a field decodes it. */
   readonly encodedValues?: readonly ClientDataValue[];
   readonly values: readonly ClientDataValue[];
@@ -232,16 +269,32 @@ export function getColumnCodes(field: ClientDataField, { codes }: ColumnCache): 
     const source = numbers ?? decoding?.source ?? field.values;
     const readSource = numbers === undefined ? decoding?.readSource : undefined;
     const { codes: first, largest } = known ?? {};
+    const before = known;
     if (known?.encodedValues) known = { ...known, values: known.encodedValues };
     known = decoding?.hasOwnTimes ? null : createColumnCodes(source, readSource ?? ((row) => source[row]), known);
     // The rows before have the same codes.
     if (known !== null && largest !== undefined) known.largest = Math.max(largest, measureLargest(known.codes, first!.length - first!.length % 32));
     if (known !== null && decoding !== undefined) {
-      known = { ...known, encodedValues: known.values, values: known.values.map((value) => decoding.decode(value, -1)) };
+      known = { ...known, decoding, encodedValues: known.values, values: decodeValues(known.values, decoding, before) };
     }
     codes.set(key, known);
   }
   return known;
+}
+
+/** Only decodes what `known` does not have, as a stream with many categories does this for each batch. */
+function decodeValues(encoded: readonly ClientDataValue[], decoding: FieldDecoding, known: ColumnCodes | undefined): readonly ClientDataValue[] {
+  const decode = (value: ClientDataValue) => decoding.decode(value, -1);
+  const { decoding: before, encodedValues, values } = known ?? {};
+  if (!decoding.categories || !before?.categories || encodedValues === undefined) return encoded.map(decode);
+  const changed = findChangedCodes(decoding.categories, before.categories, ({ value }) => value);
+  if (changed.size === 0 && encoded === encodedValues) return values!;
+  const decoded = values!.slice(0, encoded.length);
+  for (let code = 0; code < encoded.length; code += 1) {
+    const value = encoded[code];
+    if (code >= encodedValues.length || value !== encodedValues[code] || changed.size > 0 && changed.has(value as number)) decoded[code] = decode(value);
+  }
+  return decoded;
 }
 
 /** `known` has the codes of the first rows. */
@@ -281,6 +334,7 @@ function createMappedCodes(
   // Codes stay the same when more rows come. Those of a column of integers were the numbers themselves.
   const codeByValue = known?.codeByValue ?? new Map<ClientDataValue, number>(known?.values.map((_, code) => [code, code]));
   let codes = known === undefined ? createSharedArray<Uint8Array | Uint16Array>(Uint8Array, source.length) : extendColumn(known.codes, source.length);
+  const added: ClientDataValue[] = [];
   let last: ClientDataValue;
   let code = -1;
   for (let row = known?.codes.length ?? 0; row < source.length; row += 1) {
@@ -291,6 +345,7 @@ function createMappedCodes(
         if (codeByValue.size === MAX_CODES) return null;
         code = codeByValue.size;
         codeByValue.set(value, code);
+        added.push(value);
         if (code === 256) {
           const first = codes.subarray(0, row);
           codes = createSharedArray(Uint16Array, source.length);
@@ -301,7 +356,7 @@ function createMappedCodes(
     }
     codes[row] = code;
   }
-  return { codeByValue, codes, values: [...codeByValue.keys()] };
+  return { codeByValue, codes, values: added.length === 0 && known ? known.values : [...known?.values ?? [], ...added] };
 }
 
 /** What a value counts as a time and as none. */

@@ -1,5 +1,6 @@
 import { appendClientViewRows, createStreamedClientView } from '../../client-data-view/core/controller.js';
-import { hasSomeCode } from '../../client-data-view/core/fieldAccess.js';
+import { findChangedCodes, hasSomeCode, LargestCode } from '../../client-data-view/core/fieldAccess.js';
+import type { CategoryList } from '../../client-data-view/core/fieldDecoding.js';
 import { GrowingFields, type ClientDataFields, type StreamClientView } from '../../client-data-view/core/growingFields.js';
 import { StreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataFieldKind, ClientDataView } from '../../client-data-view/core/types.js';
@@ -261,6 +262,8 @@ class TableStreamStorage {
   capacity: number;
   rowCount = 0;
   private axisByColumn: TableColumns['axisByColumn'];
+  /** By the name of the column. An application can add categories to the same list. */
+  private readonly categories = new Map<string, { readonly known: CategoryList<{ readonly encoded: number; readonly label: string }>; readonly largest: LargestCode }>();
   /** Values that every row has, by the name of the column. */
   private readonly columns = new Map<string, GrowingColumn | unknown[]>();
   /** Exact times by the name of the column, with empty texts for batches that only have encoded ones. */
@@ -322,7 +325,9 @@ class TableStreamStorage {
         next = { ...axis, epochNsValues: times };
       }
       // A later batch can know more categories, and the first exact time.
-      if (before !== undefined && isSameEncoding(before, next) && !this.relabels(key, before, next)) markAppended(next, before);
+      const isRelabeled = this.relabels(key, next);
+      if (before !== undefined && isSameEncoding(before, next) && !isRelabeled) markAppended(next, before);
+      else if (next === before) next = { ...axis };
       this.axisByColumn = { ...this.axisByColumn, [key]: next };
     }
     this.rowCount += count;
@@ -330,12 +335,15 @@ class TableStreamStorage {
   }
 
   /** Whether rows that are there already get another label, which can move them in a sorted table. */
-  private relabels(key: string, before: XyEncodedAxis, next: XyEncodedAxis): boolean {
-    if (before.kind !== 'categorical' || next.kind !== 'categorical') return false;
-    const labels = new Map(before.categories.map(({ encoded, label }) => [encoded, label]));
-    const changed = new Set(next.categories.flatMap(({ encoded, label }) => labels.get(encoded) === label ? [] : [encoded]));
+  private relabels(key: string, axis: XyEncodedAxis): boolean {
+    if (axis.kind !== 'categorical') return false;
+    const before = this.categories.get(key);
+    const known = { count: axis.categories.length, list: axis.categories };
+    const largest = before?.largest ?? new LargestCode();
+    this.categories.set(key, { known, largest });
+    if (before === undefined) return false;
     const column = this.columns.get(VALUE + key);
-    return hasSomeCode(column instanceof GrowingColumn ? column.view(0, this.rowCount) : column ?? [], this.rowCount, changed);
+    return hasSomeCode(column instanceof GrowingColumn ? column.view(0, this.rowCount) : column ?? [], this.rowCount, findChangedCodes(known, before.known, ({ label }) => label), largest);
   }
 
   getColumns(rowCount = this.rowCount): TableColumns {

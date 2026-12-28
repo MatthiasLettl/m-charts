@@ -1,4 +1,5 @@
 import { isNumberArray, type NumberArray } from '../../client-data-view/core/columnScan.js';
+import { createCategoryFinder } from '../../client-data-view/core/fieldDecoding.js';
 import type { ClientDataValue } from '../../client-data-view/core/types.js';
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { writeRows } from '../../plot-engine/core/rowKernels.js';
@@ -464,29 +465,28 @@ function* rankManyTexts(source: TableColumnSource, locale?: string): RowWork<voi
   if (ArrayBuffer.isView(values) || getTextRanks(source, locale) !== undefined) return;
   const texts = new Set(sampleRows(length, MANY_TEXTS).map((row) => values[row]));
   if (texts.size < MANY_TEXTS / 4) return;
-  const labels = createLabels(axis);
-  textRanks.set(source, { locale, ranks: yield* rankTexts((row) => readText(values[row], labels), length, locale) });
+  const readText = createTextReader(axis);
+  textRanks.set(source, { locale, ranks: yield* rankTexts((row) => readText(values[row]), length, locale) });
 }
 
-function createLabels(axis: TableColumnSource['axis']): ReadonlyMap<unknown, string> | null {
-  return axis?.kind === 'categorical' ? new Map(axis.categories.map(({ encoded, label }) => [encoded, label])) : null;
-}
-
-function readText(value: ClientDataValue, labels: ReadonlyMap<unknown, string> | null): string | null {
-  if (typeof value === 'string') return value;
-  const text = labels !== null && typeof value === 'number' ? labels.get(value) : value;
-  return text == null || Number.isNaN(text) ? null : String(text);
+function createTextReader(axis: TableColumnSource['axis']): (value: ClientDataValue) => string | null {
+  const findCategory = axis?.kind === 'categorical' ? createCategoryFinder({ count: axis.categories.length, list: axis.categories }) : null;
+  return (value) => {
+    if (typeof value === 'string') return value;
+    const text = findCategory !== null && typeof value === 'number' ? findCategory(value)?.label : value;
+    return text == null || Number.isNaN(text) ? null : String(text);
+  };
 }
 
 /** The place of each text among the different texts of a column. */
 function* createTextKeys({ axis, values }: TableColumnSource, rowCount: number, locale?: string): RowWork<SortKeys> {
-  const labels = createLabels(axis);
+  const readText = createTextReader(axis);
   const texts: string[] = [];
   const low = new Uint32Array(rowCount);
   const missing = new Uint8Array(rowCount);
   /** The number of a text, or -1 without one. */
   const addText = (value: ClientDataValue): number => {
-    const text = readText(value, labels);
+    const text = readText(value);
     return text === null ? -1 : texts.push(text) - 1;
   };
   const find = createTextLookup(values, addText);

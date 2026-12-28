@@ -1,5 +1,6 @@
 import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { datetimeBigInt } from '../../client-data-view/core/expressions.js';
+import { createCategoryFinder } from '../../client-data-view/core/fieldDecoding.js';
 import type { ClientDataValue } from '../../client-data-view/core/types.js';
 import type { NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import type { XyDatetimeNsAxis, XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
@@ -83,12 +84,11 @@ export function createColumnSource(
   const data = values as ArrayLike<ClientDataValue>;
   const base = { axis, kind, length, values: data };
   if (kind === 'categorical') {
-    const categories = axis?.kind === 'categorical' || axis?.kind === 'boolean'
-      ? new Map(axis.categories.map(({ encoded, value }) => [encoded, value])) : null;
+    const findCategory = axis?.kind === 'categorical' || axis?.kind === 'boolean' ? createCategoryFinder({ count: axis.categories.length, list: axis.categories }) : null;
     return { ...base, read: (row) => {
       const value = data[row];
       if (isMissing(value)) return null;
-      return categories !== null && typeof value === 'number' ? categories.get(value) ?? null : value;
+      return findCategory !== null && typeof value === 'number' ? findCategory(value)?.value ?? null : value;
     }, readNumber: null };
   }
   if (kind === 'boolean') {
@@ -247,11 +247,8 @@ function createFormat(source: TableColumnSource, { format }: TableColumnSpec, lo
     };
   }
   const { axis } = source;
-  const labels = axis?.kind === 'categorical' ? new Map(axis.categories.map(({ encoded, label }) => [encoded, label])) : null;
-  return (row) => {
-    const label = labels?.get(source.values[row] as number);
-    return label ?? String(source.read(row) ?? '');
-  };
+  const findCategory = axis?.kind === 'categorical' ? createCategoryFinder({ count: axis.categories.length, list: axis.categories }) : null;
+  return (row) => findCategory?.(source.values[row])?.label ?? String(source.read(row) ?? '');
 }
 
 /** Checks the columns of a table and finds out how to show them. */

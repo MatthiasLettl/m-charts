@@ -1,13 +1,13 @@
 import { createReadonlyArrayView, extendColumn } from '../../plot-engine/core/growingColumn.js';
-import { createPlaceCounter, createPlaceCounts, createRowPainter, PLACE_ROWS, writeRows, type NumberKernel, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { createPlaceCounter, createPlaceCounts, createRowPainter, PLACE_ROWS, writeRows, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { BLOCK_ROWS, createBlockReader, createRowReader, isNumberArray, measureColumn, withNumber } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
-import { createNumberReader, getColumnCodes, getKernelTimes, type ColumnCache } from './fieldAccess.js';
-import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
+import { createNumberReader, getColumnCodes, getKernelTimes, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
+import { createCategoryFinder, createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
 import { getFormula, getValueFormula, writeNumbers } from './formulaColumn.js';
 import { getGivenValues } from './renewedValues.js';
-import { isRowMarked } from './rowMask.js';
+import { isRowMarked, type RowMask } from './rowMask.js';
 import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
 
 export interface ClientAxisEncoding {
@@ -51,7 +51,8 @@ export function decodeClientField(values: ArrayLike<ClientDataValue>, encoding?:
 }
 
 function createDecoding(values: ArrayLike<ClientDataValue>, kind: ClientDataFieldKind, encoding: ClientAxisEncoding | undefined): FieldDecoding {
-  const categories = new Map(encoding?.categories?.map((c) => [c.encoded, c.value]));
+  const categories = encoding?.categories && { count: encoding.categories.length, list: encoding.categories };
+  const findCategory = categories && createCategoryFinder(categories);
   const origin = encoding?.datetimeOriginNs === undefined ? null : BigInt(encoding.datetimeOriginNs);
   const compactRead = (values as { __parallelCompactGetValue?: (index: number) => number }).__parallelCompactGetValue;
   const readSource = compactRead ?? ((row: number) => values[row]);
@@ -67,7 +68,7 @@ function createDecoding(values: ArrayLike<ClientDataValue>, kind: ClientDataFiel
   const number = read.number && (kind === 'numeric' ? apply('add', apply('multiply', read.number, encodedScale), encodedOffset)
     : { number: apply('multiply', apply('multiply', read.number, encodedScaleMs), 1_000_000), op: 'round' } as const);
   return {
-    ...(kind === 'categorical' && { categories: encoding?.categories }),
+    ...(kind === 'categorical' && { categories }),
     hasOwnTimes,
     length: values.length,
     numbers: convert && {
@@ -86,7 +87,7 @@ function createDecoding(values: ArrayLike<ClientDataValue>, kind: ClientDataFiel
       if (value == null || typeof value === 'number' && !Number.isFinite(value)) return null;
       if (kind === 'boolean') return value === true || value === 1 ? true : value === false || value === 0 ? false : null;
       if (kind === 'categorical') {
-        return typeof value === 'number' && encoding?.categories !== undefined ? categories.get(value) ?? null : value;
+        return typeof value === 'number' && findCategory !== undefined ? findCategory(value)?.value ?? null : value;
       }
       if (kind === 'datetime-ns') {
         // The encoded values are all there is without an exact one.
@@ -183,8 +184,11 @@ class CategoryNumbers {
   list: NonNullable<ClientAxisEncoding['categories']>;
   range: NumberRange | undefined;
   private next: number;
+  /** Other projections can share it. Those of later rows add to it, with numbers from `next` on. */
   private numbers: Map<string, number>;
-  /** Another projection has the same list and numbers. */
+  /** How many of `numbers` are its own. */
+  private size: number;
+  /** Another projection has the same list. */
   private isShared: boolean;
 
   constructor(private readonly isBoolean: boolean, encoding: ClientAxisEncoding | undefined, known: CategoryNumbers | undefined) {
@@ -192,6 +196,7 @@ class CategoryNumbers {
     this.list = known?.list ?? (isBoolean ? [{ encoded: 0, label: 'False', value: false }, { encoded: 1, label: 'True', value: true }]
       : [...(encoding?.kind === 'categorical' ? encoding.categories ?? [] : [])]);
     this.numbers = known?.numbers ?? new Map(this.list.map(({ encoded, value }) => [`${typeof value}:${value}`, encoded]));
+    this.size = known?.size ?? this.numbers.size;
     this.next = known?.next ?? this.list.reduce((max, { encoded }) => Math.max(max, encoded + 1), 0);
     this.range = known?.range;
   }
@@ -199,15 +204,23 @@ class CategoryNumbers {
   encode(value: ClientDataValue): number {
     const number = this.isBoolean
       ? value === true || value === 1 ? 1 : value === false || value === 0 ? 0 : NaN
-      : value == null ? NaN : this.numbers.get(`${typeof value}:${value}`) ?? this.add(value);
+      : value == null ? NaN : this.find(value) ?? this.add(value);
     if (Number.isFinite(number)) this.range = joinRanges(this.range, { max: number, min: number });
     return number;
   }
 
+  private find(value: NonNullable<ClientDataValue>): number | undefined {
+    const number = this.numbers.get(`${typeof value}:${value}`);
+    return number !== undefined && number < this.next ? number : undefined;
+  }
+
   private add(value: NonNullable<ClientDataValue>): number {
-    if (this.isShared) [this.list, this.numbers, this.isShared] = [[...this.list], new Map(this.numbers), false];
+    if (this.isShared) [this.list, this.isShared] = [[...this.list], false];
+    // Another projection has added to them already.
+    if (this.numbers.size > this.size) this.numbers = new Map([...this.numbers].slice(0, this.size));
     const encoded = this.next++;
     this.numbers.set(`${typeof value}:${value}`, encoded);
+    this.size += 1;
     (this.list as NonNullable<ClientAxisEncoding['categories']>[number][]).push({ encoded, label: String(value), value: value as string | number | boolean });
     return encoded;
   }
@@ -254,45 +267,89 @@ function projectCodes(field: ClientDataField, categories: CategoryNumbers, known
   const cache = cacheByField.get(field);
   const codes = formula?.column.codes ?? (cache && formula === undefined ? getColumnCodes(field, cache) : null);
   if (codes === null) return null;
-  const { codes: column, values } = codes;
-  const { length } = column;
+  const last = projectedCodes.get(codes);
+  const first = known?.projected?.table && known.projected;
+  let table = first && last === undefined ? continueTable(first.table!, codes, known!.length, categories, formula?.activeMask) : null;
+  if (table === null) {
+    table = findTable(codes, categories, first && { length: known!.length, table: first.table! }, formula?.activeMask);
+    if (table === null) return null;
+    // A chart keeps its numbers after a filter that changes none of them. Codes without a row can have another number.
+    if (last !== undefined && table.every((number, code) => Number.isNaN(number) || Object.is(last.table![code], number))) return last;
+  }
+  const isWhole = first === undefined || (first.isWhole! && (first.table === table || first.table!.every((number, code) => Object.is(number, table[code]))));
+  const projected = writeWhenRead(codes.codes, table, isWhole, first);
+  if (isWhole) projectedCodes.set(codes, projected);
+  return projected;
+}
+
+/** The number of each code, in the order of their first rows. Null when no kernel counts them. */
+function findTable(
+  { codes: column, values }: ColumnCodes, categories: CategoryNumbers, known: { readonly length: number; readonly table: Float64Array } | undefined, activeMask: RowMask | undefined,
+): Float64Array | null {
   const count = values.length;
-  const all: RowKernel = { op: 'all' };
   const palette = Uint32Array.from({ length: count }, (_, code) => code);
   const sums = createPlaceCounts(count);
   const counter = createPlaceCounter({
-    places: { base: 0, count, paints: [{ op: 'codes', palette, rows: all, values: column }] },
-    rows: formula === undefined ? all : { mask: formula.activeMask, op: 'mask' },
+    places: { base: 0, count, paints: [{ op: 'codes', palette, rows: { op: 'all' }, values: column }] },
+    rows: activeMask === undefined ? { op: 'all' } : { mask: activeMask, op: 'mask' },
   });
   if (counter === null) return null;
   const table = new Float64Array(count).fill(NaN);
-  const first = known?.projected?.table && known.projected;
-  if (first) table.set(first.table!);
-  counter.add(sums, first ? toWholeWord(known!.length) : 0, length);
+  if (known) table.set(known.table);
+  counter.add(sums, known ? toWholeWord(known.length) : 0, column.length);
   const getFirstRow = (code: number) => sums.firstRows[code * PLACE_ROWS]!;
   const used = [...palette].filter((code) => sums.counts[code]! > 0).sort((left, right) => getFirstRow(left) - getFirstRow(right));
   for (const code of used) table[code] = categories.encode(values[code]);
-  const isWhole = first === undefined || (first.isWhole! && first.table!.every((number, code) => Object.is(number, table[code])));
-  // A chart keeps its numbers after a filter that changes none of them.
-  const last = projectedCodes.get(codes);
-  if (last !== undefined && used.every((code) => Object.is(last.table![code], table[code]))) return last;
-  let numbers = first?.numbers;
-  let words = first?.words;
+  return table;
+}
+
+/** The same with a look at each new row, which takes less time than one at all codes. Null for many new rows. */
+function continueTable(
+  known: Float64Array, { codes: column, values }: ColumnCodes, from: number, categories: CategoryNumbers, activeMask: RowMask | undefined,
+): Float64Array | null {
+  if (column.length - from > values.length) return null;
+  let table = known;
+  if (known.length < values.length) (table = new Float64Array(values.length).fill(NaN)).set(known);
+  for (let row = from; row < column.length; row += 1) {
+    const code = column[row]!;
+    if (!Number.isNaN(table[code]) || activeMask !== undefined && !isRowMarked(activeMask, row)) continue;
+    const number = categories.encode(values[code]);
+    if (Number.isNaN(number)) continue;
+    if (table === known) table = known.slice();
+    table[code] = number;
+  }
+  return table;
+}
+
+function writeWhenRead(column: ColumnCodes['codes'], table: Float64Array, isWhole: boolean, first: ProjectedValues | undefined): ProjectedValues {
+  const { length } = column;
+  let { numbers, words } = first ?? {};
+  /** Null for many rows. A kernel writes those, but needs some time for a table with many codes. */
+  const writeFew = <Values extends Float64Array | Uint32Array>(known: Values, convert: (value: number) => number): Values | null => {
+    if (length - known.length > table.length) return null;
+    const values = extendColumn(known, length);
+    for (let row = known.length; row < length; row += 1) values[row] = convert(table[column[row]!]!);
+    return values;
+  };
   const projected: ProjectedValues = {
     getCodes() {
       if (words?.length === length) return words;
+      const few = words && writeFew(words, toCategory);
+      if (few) return words = few;
       const from = toWholeWord(words?.length ?? 0);
       words = words === undefined ? createArrayLike(Uint32Array, length, column) : extendColumn(words, length, from);
-      const painter = createRowPainter({ base: NO_CATEGORY, paints: [{ op: 'codes', palette: Uint32Array.from(table, toCategory), rows: all, values: column }] });
+      const painter = createRowPainter({ base: NO_CATEGORY, paints: [{ op: 'codes', palette: Uint32Array.from(table, toCategory), rows: { op: 'all' }, values: column }] });
       if (painter === null) writeCategories(projected.getValues(), words, from);
       else painter.paint(from, length, words);
       return words;
     },
     getValues() {
       if (numbers?.length === length) return numbers;
+      const few = numbers && writeFew(numbers, Number);
+      if (few) return numbers = few;
       const from = toWholeWord(numbers?.length ?? 0);
       numbers = numbers === undefined ? createArrayLike(Float64Array, length, column) : extendColumn(numbers, length, from);
-      if (writeRows({ number: { number: { op: 'column', values: column }, op: 'lookup', table }, rows: all }, length, numbers, from) === null) {
+      if (writeRows({ number: { number: { op: 'column', values: column }, op: 'lookup', table }, rows: { op: 'all' } }, length, numbers, from) === null) {
         for (let row = from; row < length; row += 1) numbers[row] = table[column[row]!]!;
       }
       return numbers;
@@ -302,7 +359,6 @@ function projectCodes(field: ClientDataField, categories: CategoryNumbers, known
     table,
     get words() { return words; },
   };
-  if (isWhole) projectedCodes.set(codes, projected);
   return projected;
 }
 

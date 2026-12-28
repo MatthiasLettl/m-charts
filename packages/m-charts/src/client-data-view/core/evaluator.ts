@@ -3,7 +3,7 @@ import { BLOCK_ROWS, createAllTest, runBlocks } from './columnScan.js';
 import { shareColumnCache } from './encoding.js';
 import { createEvaluation } from './evaluation.js';
 import { compileDataExpression, datetimeBigInt } from './expressions.js';
-import { createColumnCache, followColumn, forgetColumns, isRelabeled, type ColumnCache } from './fieldAccess.js';
+import { createColumnCache, followColumn, forgetColumns, isRelabeled, LargestCode, type ColumnCache } from './fieldAccess.js';
 import { getFieldLength } from './fieldDecoding.js';
 import { createMaskTest, findFilteredRows, type FilterPart, type KnownRows } from './filterRows.js';
 import { getFieldIdentity, hasFormulaRow, isFormulaField } from './formulaColumn.js';
@@ -54,6 +54,7 @@ interface TransformationStep {
 /** Internal controller evaluator: retain only the last successfully evaluated stages. */
 export function createCachedClientDataViewEvaluator(source: ClientDataSet, knownColumns = createColumnCache(), last?: EvaluationCache) {
   let columnCache = knownColumns;
+  const largestCodes = new Map<string, LargestCode>();
   shareColumnCache(Object.values(source.fields), columnCache);
   let dataset = source;
   let previous = last;
@@ -66,7 +67,12 @@ export function createCachedClientDataViewEvaluator(source: ClientDataSet, known
     append(next: ClientDataSet, state: ClientDataViewState): ClientDataViewEvaluation {
       const { fields } = dataset;
       dataset = next;
-      if (Object.entries(next.fields).some(([key, field]) => fields[key] && isRelabeled(field, fields[key]))) [columnCache, previous] = [createColumnCache(), undefined];
+      const hasOtherLabels = Object.entries(next.fields).some(([key, field]) => {
+        if (!fields[key]) return false;
+        if (!largestCodes.has(key)) largestCodes.set(key, new LargestCode());
+        return isRelabeled(field, fields[key], largestCodes.get(key)!);
+      });
+      if (hasOtherLabels) [columnCache, previous] = [createColumnCache(), undefined];
       shareColumnCache(Object.values(next.fields), columnCache);
       columnCache.derived.length = 0;
       if (previous !== undefined) for (const [key, field] of Object.entries(next.fields)) if (fields[key]) followColumn(field, fields[key], columnCache);
