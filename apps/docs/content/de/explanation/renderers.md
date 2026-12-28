@@ -1,7 +1,7 @@
 ---
 title: WebGPU und WebGL2
 description: Auf welchem Weg ein Diagramm zeichnet, wie es sich entscheidet, und wann du selbst entscheiden solltest.
-source: 767fe762d17a
+source: f82b617ccffa
 ---
 
 Browser bieten zwei Wege zur Grafikkarte.
@@ -106,6 +106,9 @@ Grafikkarte wegnehmen. Die Diagramme melden das mit `contextlost` und zeichnen n
 `contextrestored` wieder:
 
 ::code{name="lost"}
+
+Ist die Grafikkarte wieder weg, bevor das Diagramm ein Bild hat, versucht es das dreimal hintereinander. Danach
+meldet `renderstatechange` den Zustand `error`.
 
 ## Was es braucht
 

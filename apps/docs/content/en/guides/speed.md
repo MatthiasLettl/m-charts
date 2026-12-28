@@ -104,8 +104,9 @@ fraction of one. That needs a few things:
 - **Columns of one or two bytes** in shared memory. Two `Uint16Array` for the position and one `Uint8Array` for the
   color are 5 GB for a billion rows.
 - **Simple styles in a scatter plot**, such as a color by one value. Several rules for the same rows, or sizes and
-  shapes from formulas, take up to 8 more bytes per point on the graphics card. In parallel coordinates, mixed
-  colors take 4. Lines and histograms need no memory per row for them.
+  shapes from formulas, take up to 8 more bytes per point on the graphics card. The values that they read stay there
+  too, up to 1 GB altogether if there is room, so that the next change is fast. In parallel coordinates, mixed colors
+  take 4 bytes. Lines and histograms need no memory per row for them.
 - **WebGPU**, and a graphics card with room for the same columns. WebGL2 needs 4 bytes for each value.
 - **No list of all rows.** Do not read `sourceIndices` of a large selection, which takes 4 bytes per row.
   `selectedCount` has the number, and a mask of a [link](/guides/linked-plots/) takes one bit per row.

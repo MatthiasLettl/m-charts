@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: b441dbe13bdd
+source: 407bad245f93
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
@@ -94,8 +94,9 @@ da. Einen neuen Filter zeigt es dann in einem Bruchteil davon. Dafür braucht es
 - **Spalten mit einem oder zwei Bytes** in gemeinsamem Speicher. Zwei `Uint16Array` für den Ort und ein `Uint8Array`
   für die Farbe sind bei einer Milliarde Zeilen 5 GB.
 - **Einfache Styles im Streudiagramm**, etwa eine Farbe nach einem Wert. Mehrere Regeln für dieselben Zeilen oder
-  Größen und Formen aus Formeln brauchen bis zu 8 Byte mehr pro Punkt auf der Grafikkarte. In Parallelkoordinaten
-  brauchen gemischte Farben 4 Byte. Linien und Histogramme brauchen dafür keinen Speicher pro Zeile.
+  Größen und Formen aus Formeln brauchen bis zu 8 Byte mehr pro Punkt auf der Grafikkarte. Auch die Werte, die sie
+  lesen, bleiben dort, zusammen höchstens 1 GB und nur, wenn Platz ist. So geht die nächste Änderung schnell. In
+  Parallelkoordinaten brauchen gemischte Farben 4 Byte. Linien und Histogramme brauchen dafür keinen Speicher pro Zeile.
 - **WebGPU** und eine Grafikkarte, auf der dieselben Spalten noch einmal Platz haben. WebGL2 braucht 4 Byte pro Wert.
 - **Keine Liste aller Zeilen.** Lies bei einer großen Auswahl nicht `sourceIndices`, denn das kostet 4 Byte pro Zeile.
   Die Zahl steht in `selectedCount`, und die Maske einer [Verknüpfung](/guides/linked-plots/) braucht ein Bit pro Zeile.

@@ -1,7 +1,7 @@
 ---
 title: Streudiagramme
 description: Zeichne Millionen Punkte, gestalte jeden einzeln, und wechsle zu Blasen, einer Heatmap oder einem Dichtebild.
-source: 6e4fceaf94ba
+source: fda3ce38795c
 ---
 
 `createScatterPlot` zeichnet einen Punkt pro Zeile, in einem oder mehreren Teildiagrammen mit
@@ -106,8 +106,9 @@ Soll das Mausrad stattdessen zoomen, [ändere die Geste](/guides/gestures/).
 
 - Jeder Punkt im sichtbaren Bereich ist zu sehen, mit WebGPU und WebGL2 und bei jeder Zahl von Zeilen.
 - Spätere Zeilen liegen über früheren. Es gibt eine Ausnahme: Sind mehr als eine Million
-  Zeilen nach X sortiert und haben eigene Farben, gilt eine feste gemischte Reihenfolge. Sonst würden
-  die Punkte rechts die links davon verdecken.
+  Zeilen nach X sortiert und haben eigene Farben, behält nur eine gleichmäßige Stichprobe diese Reihenfolge und
+  liegt oben. Die übrigen liegen darunter in einer festen gemischten Reihenfolge. Sonst würden die Punkte rechts
+  die links davon verdecken.
 - Solange viele neue Zeilen auf dem Weg zur Grafikkarte sind, siehst du eine gleichmäßige Stichprobe. Das genaue Bild
   folgt einen Moment später.
 - Ändert ein Regler die Größe, die Deckkraft oder einen Filter schneller, als das Diagramm zeichnen kann, siehst du einige

@@ -2,7 +2,7 @@
 
 # m-charts: the complete documentation
 
-m-charts 1.5.0, last changed 2026-12-27
+m-charts 1.5.0, last changed 2026-12-28
 
 All pages of the documentation in one file, for agents and for reading offline. Import everything from
 `@matthiaslettl/m-charts`. The examples with HTML are complete. Shorter blocks leave out imports and
@@ -636,8 +636,9 @@ To zoom with the wheel instead, [change the gesture](https://m-charts.matthiasle
 
 - Every point in view shows, in both renderers and however many rows there are.
 - Later rows lie on top of earlier ones. There is one exception: if more than a million
-  rows are sorted by X and have their own colors, a fixed mixed order takes
-  its place. Otherwise the points on the right would cover those on the left.
+  rows are sorted by X and have their own colors, only an even sample of them keeps this
+  order and lies on top. The others lie below in a fixed mixed order. Otherwise the points on the right would
+  cover those on the left.
 - While many new rows are on their way to the graphics card, you see an even sample of them. The exact picture
   follows a moment later.
 - While a slider changes the size, the opacity or a filter faster than the plot can draw, you see some of the pictures on
@@ -3838,8 +3839,9 @@ fraction of one. That needs a few things:
 - **Columns of one or two bytes** in shared memory. Two `Uint16Array` for the position and one `Uint8Array` for the
   color are 5 GB for a billion rows.
 - **Simple styles in a scatter plot**, such as a color by one value. Several rules for the same rows, or sizes and
-  shapes from formulas, take up to 8 more bytes per point on the graphics card. In parallel coordinates, mixed
-  colors take 4. Lines and histograms need no memory per row for them.
+  shapes from formulas, take up to 8 more bytes per point on the graphics card. The values that they read stay there
+  too, up to 1 GB altogether if there is room, so that the next change is fast. In parallel coordinates, mixed colors
+  take 4 bytes. Lines and histograms need no memory per row for them.
 - **WebGPU**, and a graphics card with room for the same columns. WebGL2 needs 4 bytes for each value.
 - **No list of all rows.** Do not read `sourceIndices` of a large selection, which takes 4 bytes per row.
   `selectedCount` has the number, and a mask of a [link](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md) takes one bit per row.
@@ -4154,6 +4156,9 @@ charts report that with `contextlost`, and draw again after `contextrestored`:
 plot.on('contextlost', () => { element.textContent = 'The graphics card is busy. One moment, please.'; });
 plot.on('contextrestored', () => { element.textContent = ''; });
 ```
+
+If the graphics card goes away again before the chart has a picture, the chart tries it three times in a row. Then
+`renderstatechange` reports `error`.
 
 ### What it needs
 

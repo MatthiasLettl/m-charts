@@ -109,6 +109,9 @@ plot.on('contextlost', () => { element.textContent = 'The graphics card is busy.
 plot.on('contextrestored', () => { element.textContent = ''; });
 ```
 
+If the graphics card goes away again before the chart has a picture, the chart tries it three times in a row. Then
+`renderstatechange` reports `error`.
+
 ## What it needs
 
 - WebGL2 or WebGPU, except for tables. Browsers without both, from before about 2021, are not
