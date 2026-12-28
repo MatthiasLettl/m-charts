@@ -145,6 +145,19 @@ export async function comparePaintedStyles(renderer: 'webgl2' | 'webgpu', rows: 
       id: 'time', when: { field: 'share', op: 'lt', value: 30_000 },
     },
   ];
+  /** Scales of three colors, sizes or opacities. The rows of the later parts come from the place on the ramp. */
+  const getJoined = (middle: string): readonly ClientStyleRule[] => [
+    {
+      channels: {
+        color: ramp('radius', [20, 120], ['#3b82f6', middle]), opacity: ramp('level', [0, 100], [0.9, 0.2]), rotation: ramp('turn', [0, 90], [0, 1]), size: ramp('time', [1.7e12, 1.7e12 + 4e8], [2, 9]),
+      }, id: 'first',
+    },
+    { channels: { color: ramp('radius', [120, 200], [middle, '#f97316']) }, id: 'color', when: { field: 'radius', op: 'gt', value: 120 } },
+    { channels: { color: ramp('radius', [200, 340], ['#f97316', '#111827']) }, id: 'last', when: { field: 'radius', op: 'gte', value: 200 } },
+    { channels: { opacity: ramp('level', [100, 255], [0.2, 1]) }, id: 'opacity', when: { field: 'level', op: 'gt', value: 100 } },
+    { channels: { rotation: ramp('turn', [90, 360], [1, 6]) }, id: 'rotation', when: { field: 'turn', op: 'gte', value: 90 } },
+    { channels: { size: ramp('time', [1.7e12 + 4e8, 1.7e12 + 1e9], [9, 1]) }, id: 'size', when: { field: 'time', op: 'gt', value: 1.7e12 + 4e8 } },
+  ];
   const source = {
     ...columns, color: fill(new Uint8Array(rows * 4) as Uint8Array, () => 0), opacity: fill(new Float32Array(rows), () => random() * 1.5 - 0.2),
     shape: fill(new Uint8Array(rows), () => random() * 5), size: fill(new Float32Array(rows), () => random() * 12),
@@ -162,6 +175,7 @@ export async function comparePaintedStyles(renderer: 'webgl2' | 'webgpu', rows: 
   const results: Record<string, { bytesPerRow: number; different: number; far: number; hasLargestSize: boolean }> = {};
   for (const [name, own, steps] of [
     ['rules', columns, [[everything, kinds], [{ ...everything, channels: { ...everything.channels, color: ramp('radius', [30, 200], ['#111111', '#f97316']) } }, kinds]]],
+    ['joined', columns, [getJoined('#e11d48'), getJoined('#a855f7')]],
     ['source', source, [some, [some[1]!]]],
   ] as const) {
     const view = createScatterClientDataView({ columns: own, fields, state: { transformations } });

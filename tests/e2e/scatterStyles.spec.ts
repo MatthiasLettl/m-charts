@@ -28,6 +28,8 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     }
     // Another ramp needs the rows of its rules at most, and no column again.
     expect(results['rules 1'].bytesPerRow).toBeLessThan(0.5);
+    // A scale of several colors does not even need these.
+    expect(results['joined 1'].bytesPerRow).toBeLessThan(0.01);
   });
 
   test(`${renderer} works out the same styles when the graphics card cannot keep the columns of the rules`, async ({ page }) => {

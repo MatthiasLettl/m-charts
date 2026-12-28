@@ -57,7 +57,7 @@ for (const own of ['nothing', 'colors', 'opacities'] as const) {
     const { errors, results } = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).comparePaintings(options), { fixture, options: { own, rows } });
     expect(errors).toEqual([]);
     // Stored steps can only move a value over the edge between two steps of a color.
-    const all = ['places', 'waves', 'twoColumns', 'again', 'soon'];
+    const all = ['places', 'waves', 'joined', 'twoColumns', 'again', 'soon'];
     const some = ['formula', 'open'];
     for (const name of own === 'opacities' ? all : [...some, ...all]) {
       expect(results[name].most, name).toBeLessThanOrEqual(1);
@@ -68,6 +68,8 @@ for (const own of ['nothing', 'colors', 'opacities'] as const) {
       if (isFirst) expect(results[name].bytes, name).toBeGreaterThan(rows * 4.1);
       else expect(results[name].bytes, name).not.toBe(rows * 4);
     }
+    // A scale of several colors needs no rows of a rule.
+    expect(results.joined.bytes).toBeLessThan(2_000);
     // Some rows have their final colors before all others.
     for (const [name, { early }] of Object.entries(results as Record<string, { early: number | null }>)) expect(early ?? 0, name).toBe(0);
     expect(results.soon.early).toBe(0);

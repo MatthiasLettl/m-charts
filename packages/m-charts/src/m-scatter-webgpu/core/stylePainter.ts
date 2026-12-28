@@ -1,5 +1,6 @@
 import {
-  BYTES, canPaint, CODES, CONSTANT, createPaintJob, findPaintColumn, getValueBytes, MAX_PAINT_COLUMNS, MAX_PAINT_LAYERS, NUMBER_RAMP,
+  BYTES, canPaint, CODES, CONSTANT, createPaintJob, findPaintColumn, getValueBytes, JOINED, MARKED, MAX_PAINT_COLUMNS, MAX_PAINT_LAYERS,
+  NUMBER_RAMP,
   type ColumnLayer, type PaintColumn,
 } from '../../m-scatter/core/paintJob.js';
 import { ROTATION_STEPS } from '../../m-scatter/core/pointStyles.js';
@@ -85,7 +86,7 @@ fn paintRows(@builtin(global_invocation_id) id: vec3u) {
   var style = array<u32, 3>(job.bases.x, job.bases.y, job.bases.z);
   for (var index = 0u; index < job.layerCount; index += 1u) {
     let layer = job.layers[index];
-    if (layer.what.x != 0u) {
+    if (layer.what.x == ${MARKED}u) {
       let bit = job.firstRow + row;
       if (((marks[layer.what.y + (bit >> 5u)] >> (bit & 31u)) & 1u) == 0u) { continue; }
     }
@@ -98,6 +99,7 @@ fn paintRows(@builtin(global_invocation_id) id: vec3u) {
         if (layer.how.w == 0u && !isFinite(value)) { continue; }
         let number = select(bitcast<f32>(value), f32(value), layer.how.w != 0u);
         var position = (number - layer.place.x - layer.place.y) * layer.place.z;
+        if (layer.what.x == ${JOINED}u && position <= 0.0) { continue; }
         if (layer.place.w != 0.0) { position = clamp(position, 0.0, 1.0); }
         if (layer.how.x == ${NUMBER_RAMP}u) {
           let ends = bitcast<vec4f>(layer.ends);

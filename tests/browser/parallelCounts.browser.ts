@@ -217,6 +217,11 @@ export async function comparePaintings({ own, rows }: { own: 'colors' | 'nothing
       { channels: { color: color('mixed', 0, 1), opacity: opacity('pulse', 0, 1) }, id: 'a' },
       { channels: { color: color('mixed', 0.5, 1, { range: ['#ffffff', '#102030'] }) }, id: 'b', when: { field: 'mixed', op: 'gt', value: 0.5 } },
     ],
+    joined: [
+      { channels: { color: color('mixed', 0, 0.4, { range: ['#10f030', '#ffffff'] }), opacity: opacity('pulse', 0, 1) }, id: 'a' },
+      { channels: { color: color('mixed', 0.4, 0.7, { range: ['#ffffff', '#f01080'] }) }, id: 'b', when: { field: 'mixed', op: 'gt', value: 0.4 } },
+      { channels: { color: color('mixed', 0.7, 1, { range: ['#f01080', '#102030'] }) }, id: 'c', when: { field: 'mixed', op: 'gte', value: 0.7 } },
+    ],
     twoColumns: [{ channels: { color: color('other', 360, 0), opacity: opacity('whole', 0, 65_535) }, id: 'a' }],
     late: [
       { channels: { color: color('mixed', 0, 1), opacity: opacity('pulse', 0, 1) }, id: 'a' },

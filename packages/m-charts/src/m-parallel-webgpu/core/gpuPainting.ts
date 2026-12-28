@@ -1,3 +1,4 @@
+import { findJoinedRamps } from '../../plot-engine/core/joinedRamps.js';
 import type { KernelRamp, NumberKernel, PaintSteps, RowKernel, RowPainting } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelGpuPage, StoredColumn } from './gpuPages.js';
 
@@ -235,25 +236,27 @@ export function planPainting(
     return result(found, [left, right], kernel.op, (a, b) => sign === '' ? `${kernel.op}(${a}, ${b})` : `${a} ${sign} ${b}`);
   };
   /** Writes a color or the bits of a number for the rows of a rule that have all values. */
-  const write = (rows: RowKernel, needs: Iterable<string>, value: string) => {
-    const conditions = [...needs].map((name) => `${name} != 65535u`);
+  const write = (rows: RowKernel, needs: Iterable<string>, value: string, isIn: readonly string[] = []) => {
+    const conditions = [...needs].map((name) => `${name} != 65535u`).concat(isIn);
     if (rows.op !== 'all') conditions.unshift(`hasMark(row, ${masks.includes(rows) ? masks.indexOf(rows) : masks.push(rows) - 1}u)`);
     lines.push(conditions.length === 0 ? `painted = ${value};` : `if (${conditions.join(' && ')}) { painted = ${value}; }`);
   };
-  const paintRamp = (number: NumberKernel, { isClamped, span, start, to }: KernelRamp, rows: RowKernel) => {
+  const paintRamp = (number: NumberKernel, { isClamped, span, start, to }: KernelRamp, rows: RowKernel, isJoined: boolean) => {
     const input = calculate(number, isClamped && span > 0 && span < Infinity ? start : undefined);
     if (input.error + (Math.abs(start) + sizeOf(input)) * ROUNDING > Math.abs(span) * RAMP_ERROR) isPossible = false;
     const position = `(${input.name()} - ${float(start)}) * ${float(1 / span)}`;
+    if (isJoined) rows = { op: 'all' };
+    const isIn = isJoined ? [`${position} > 0.0`] : [];
     const place = isClamped ? `clamp(${position}, 0.0, 1.0)` : position;
     if ('colors' in to) {
       const [first, last] = to.colors.map((color) => [24, 16, 8, 0].map((shift) => color >>> shift & 255)) as [number[], number[]];
-      write(rows, input.needs, `mixed(${four(first)}, ${four(last.map((part, index) => part - first[index]!))}, ${place})`);
+      write(rows, input.needs, `mixed(${four(first)}, ${four(last.map((part, index) => part - first[index]!))}, ${place})`, isIn);
       return;
     }
     // The only numbers of these paintings are opacities.
     const [first, last] = to.numbers;
     if (to.min !== 0 || to.max !== 1 || Math.abs(last - first) > 1) isPossible = false;
-    write(rows, input.needs, `bitcast<u32>(clamp(${float(first)} + ${float(last - first)} * ${place}, 0.0, 1.0))`);
+    write(rows, input.needs, `bitcast<u32>(clamp(${float(first)} + ${float(last - first)} * ${place}, 0.0, 1.0))`, isIn);
   };
   const formulas = new Set([...paints, ...fade?.paints ?? []].map((paint) => paint.op === 'formula' ? paint.number : null));
   /** Calculations have no missing results of their own here. */
@@ -277,15 +280,18 @@ export function planPainting(
   const paintsAll = (paint: PaintSteps['paints'][number]): boolean => paint.op !== 'cells' && paint.op !== 'codes' && hasAll(paint.rows) === true &&
     (paint.op === 'constant' || (paint.op === 'ramp' ? !hasGaps(paint.values) : isWhole(paint.number)));
   const paintSteps = (steps: PaintSteps) => {
+    const paints = steps.paints.map((paint) => paint.op !== 'cells' && hasAll(paint.rows) === true ? { ...paint, rows: { op: 'all' } as const } : paint);
+    const joined = findJoinedRamps(paints);
     // Nothing is left of what comes before a paint of all rows.
-    let from = steps.paints.length - 1;
-    while (from >= 0 && !paintsAll(steps.paints[from]!)) from -= 1;
+    let from = paints.length - 1;
+    while (from >= 0 && !paintsAll(paints[from]!)) from -= 1;
     if (from < 0 && typeof steps.base === 'number') lines.push(`painted = ${word(steps.base)};`);
     else if (from < 0) {
       bases = steps.base as Uint32Array;
       lines.push(`painted = ${isBaseRedFirst ? 'turn(bases[row])' : 'bases[row]'};`);
     }
-    for (const paint of steps.paints.slice(Math.max(0, from))) {
+    for (const [index, paint] of paints.entries()) {
+      if (index < from) continue;
       if (paint.op === 'cells') isPossible = false;
       else if (paint.op === 'constant') write(paint.rows, [], word(paint.value));
       else if (paint.op === 'codes') {
@@ -293,7 +299,7 @@ export function planPainting(
         if (column?.stored.exact !== true) isPossible = false;
         else write(paint.rows, [], `palettes[${word(palettes.length)} + ${load(column)}]`);
         for (const color of paint.palette) palettes.push(color);
-      } else paintRamp(paint.op === 'ramp' ? { op: 'column', values: paint.values } : paint.number, paint.ramp, paint.rows);
+      } else paintRamp(paint.op === 'ramp' ? { op: 'column', values: paint.values } : paint.number, paint.ramp, paint.rows, joined[index]!);
     }
   };
   if (fade !== undefined) {

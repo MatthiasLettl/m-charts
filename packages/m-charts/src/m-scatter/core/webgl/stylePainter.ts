@@ -1,8 +1,8 @@
 import type { RowWork } from '../../../plot-engine/core/rowWork.js';
 import { createWebglProgram } from '../../../plot-engine/core/webglProgram.js';
 import {
-  BYTES, canPaint, CODES, COLOR_RAMP, CONSTANT, createPaintJob, findPaintColumn, getValueBytes, LAYER_WORDS, MAX_PAINT_COLUMNS, MAX_PAINT_LAYERS,
-  NUMBER_RAMP,
+  BYTES, canPaint, CODES, COLOR_RAMP, CONSTANT, createPaintJob, findPaintColumn, getValueBytes, JOINED, LAYER_WORDS, MARKED, MAX_PAINT_COLUMNS,
+  MAX_PAINT_LAYERS, NUMBER_RAMP,
   type ColumnLayer, type PaintColumn,
 } from '../paintJob.js';
 import { ROTATION_STEPS } from '../pointStyles.js';
@@ -76,7 +76,7 @@ void main() {
   for (int index = 0; index < u_layerCount; index += 1) {
     uvec4 how = u_layers[index * 4];
     uvec4 what = u_layers[index * 4 + 1];
-    if (what.x != 0u && ((readWord(u_markStart + int(what.y) + (row >> 5)) >> uint(row & 31)) & 1u) == 0u) continue;
+    if (what.x == ${MARKED}u && ((readWord(u_markStart + int(what.y) + (row >> 5)) >> uint(row & 31)) & 1u) == 0u) continue;
     uint value = what.z;
     if (how.x != ${CONSTANT}u) {
       value = readColumn(how.z);
@@ -88,6 +88,7 @@ void main() {
         uvec4 ends = u_layers[index * 4 + 3];
         float number = how.w == 0u ? uintBitsToFloat(value) : float(value);
         float position = (number - place.x - place.y) * place.z;
+        if (what.x == ${JOINED}u && position <= 0.0) continue;
         if (place.w != 0.0) position = clamp(position, 0.0, 1.0);
         if (how.x == ${COLOR_RAMP}u) {
           vec4 first = toParts(ends.x);

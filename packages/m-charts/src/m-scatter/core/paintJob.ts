@@ -17,6 +17,10 @@ export const CODES = 3;
 export const NUMBER_RAMP = 4;
 export const COLOR_RAMP = 5;
 
+/** Which rows have a layer, unless all of them do. A rule has marked the ones, and the others come after the start of a ramp. */
+export const MARKED = 1;
+export const JOINED = 2;
+
 /** A column on the GPU, as it is or as floats for its ramps. */
 export interface PaintColumn<Buffer> {
   readonly buffer: Buffer;
@@ -32,7 +36,7 @@ export interface PaintJob<Buffer> {
   /**
    * Four times four numbers for each layer:
    * 1. What to do, the channel, the column, and how often its values fit into 32 bits, as a shift.
-   * 2. Whether a rule has marked the rows and where its bits start, a value or the start of a palette, and whether numbers are whole.
+   * 2. `MARKED` or `JOINED`, where the bits of the marks start, a value or the start of a palette, and whether numbers are whole.
    * 3. Floats: where a ramp starts in two parts, a factor, and whether positions end at 0 and 1.
    * 4. The first and the last color, or as floats the first, last, smallest and largest number.
    */
@@ -106,13 +110,14 @@ export function createPaintJob<Buffer>(
     const op = layer.op === 'constant' ? CONSTANT : layer.op === 'codes' ? CODES : layer.op === 'bits' ? layer.isRedFirst ? BYTES : BITS
       : 'colors' in layer.ramp.to ? COLOR_RAMP : NUMBER_RAMP;
     words.set([op, layer.channel, column === undefined ? 0 : columns.indexOf(column), width === 1 ? 2 : width === 2 ? 1 : 0], at);
-    if (layer.rows !== undefined) words.set([1, markedLayers++ * markWords], at + 4);
+    if (layer.rows !== undefined) words.set([MARKED, markedLayers++ * markWords], at + 4);
     if (layer.op === 'constant') words[at + 6] = layer.value;
     else if (layer.op === 'codes') {
       words[at + 6] = palettes.length;
       for (const value of layer.palette) palettes.push(value);
     } else if (layer.op === 'ramp') {
       const { ramp, ramp: { to } } = layer;
+      if (layer.isJoined === true) words[at + 4] = JOINED;
       floats.set((column!.numbers ?? new RampValues(layer.values, ramp)).getPlace(ramp), at + 8);
       if ('colors' in to) words.set(to.colors, at + 12);
       else {

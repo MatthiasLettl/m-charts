@@ -1,6 +1,7 @@
 import {
   createRowPainter, createRowRunner, type KernelNumbers, type KernelRamp, type NumberKernel, type PaintSteps, type RowKernel, type RowPaint,
 } from '../../plot-engine/core/rowKernels.js';
+import { findJoinedRamps } from '../../plot-engine/core/joinedRamps.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { getColorPainting, getFormPainting } from './pointStyles.js';
 import type { FastScatterPointColumns } from './types.js';
@@ -19,7 +20,11 @@ export type StyleLayer = {
   | { readonly op: 'constant'; readonly value: number }
   | { readonly op: 'codes'; readonly palette: Uint32Array; readonly values: Uint8Array | Uint16Array }
   /** Rows without a finite value stay as they are. */
-  | { readonly op: 'ramp'; readonly ramp: KernelRamp; readonly values: KernelNumbers | NumberKernel }
+  | {
+    /** Only rows after its start have it, see `findJoinedRamps`. */
+    readonly isJoined?: boolean;
+    readonly op: 'ramp'; readonly ramp: KernelRamp; readonly values: KernelNumbers | NumberKernel;
+  }
   /** The column has the bits. In colors, red can be the first byte. */
   | { readonly isRedFirst?: boolean; readonly op: 'bits'; readonly values: Uint32Array }
 );
@@ -50,11 +55,14 @@ function createPlan(channels: readonly PaintSteps[], isColor: boolean, isRedFirs
   const layers: StyleLayer[] = [];
   for (const [channel, { base, paints }] of channels.entries()) {
     if (typeof base !== 'number') layers.push({ channel, isRedFirst: channel === 0 && isRedFirst, op: 'bits', values: base });
-    for (const paint of paints) {
+    const simple = paints.map((paint) => paint.op === 'cells' ? paint : { ...paint, rows: simplify(paint.rows) });
+    const joined = findJoinedRamps(simple);
+    for (const [index, paint] of simple.entries()) {
       if (paint.op === 'cells') return null;
-      const simple = simplify(paint.rows);
-      const rows = simple.op === 'all' ? undefined : simple;
-      layers.push(paint.op === 'formula' ? { channel, op: 'ramp', ramp: paint.ramp, rows, values: paint.number } : { ...paint, channel, rows });
+      const isJoined = joined[index]!;
+      const rows = isJoined || paint.rows.op === 'all' ? undefined : paint.rows;
+      layers.push(paint.op === 'formula' ? { channel, isJoined, op: 'ramp', ramp: paint.ramp, rows, values: paint.number }
+        : paint.op === 'ramp' ? { ...paint, channel, isJoined, rows } : { ...paint, channel, rows });
     }
   }
   return { bases: channels.map(({ base }) => typeof base === 'number' ? base : 0), isColor, layers };
