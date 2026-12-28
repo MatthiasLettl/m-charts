@@ -26,8 +26,9 @@ function createData(rows: number, seed: number) {
   const x = make(() => random() * 100);
   const kind = Uint8Array.from(x, () => random() * 6);
   return {
-    amount: make(() => random() * 100), kind, name: Array.from(kind, (_, row) => row === 0 ? 'n0' : `n${Math.floor(random() * 3)}`),
-    otherX: make((row) => x[row]! * 0.6 + random() * 40), otherY: make(() => 100 * random() ** 2), x, y: make((row) => 50 + 30 * Math.sin(x[row]! / 9 + bend) + random() * 15),
+    amount: make(() => random() * 100), color: Uint32Array.from(x, () => Math.floor(random() * 2 ** 24) * 256 + 255), kind, name: Array.from(kind, (_, row) => row === 0 ? 'n0' : `n${Math.floor(random() * 3)}`),
+    otherX: make((row) => x[row]! * 0.6 + random() * 40), otherY: make(() => 100 * random() ** 2), shape: Uint8Array.from(x, () => random() * 5),
+    size: Float32Array.from(x, () => 2 + random() * 6), x, y: make((row) => 50 + 30 * Math.sin(x[row]! / 9 + bend) + random() * 15),
   };
 }
 type Data = ReturnType<typeof createData>;
@@ -53,15 +54,16 @@ const createFields = ({ amount, kind, name, otherX, otherY }: Data): Record<stri
 /** Which columns of the view a chart shows. */
 type Mapping = 'other' | 'own';
 
-function createSource(chart: Chart, { x, y }: Data) {
+function createSource(chart: Chart, { color, shape, size, x, y }: Data) {
+  const colors = { color, colorFormat: 'rgba32' };
   const ids = { length: x.length } as unknown as string[];
-  if (chart === 'parallel') return { buffers: createParallelPlotBuffers({ axisOrder: ['x', 'y'], ids, valuesByAxis: { x, y } }) };
-  if (chart === 'table') return { columns: { ids, values: { x, y } }, spec: { columns: ['x', 'y'].map((key) => ({ key })) } };
+  if (chart === 'parallel') return { buffers: createParallelPlotBuffers({ axisOrder: ['x', 'y'], color: new Uint8Array(color.buffer), colorFormat: 'rgba8', ids, valuesByAxis: { x, y } }) };
+  if (chart === 'table') return { columns: { ...colors, ids, values: { x, y } }, spec: { columns: ['x', 'y'].map((key) => ({ key })) } };
   if (chart === 'histogram') {
-    return { columns: { ids, valuesByParameter: { x, y } }, spec: { mode: 'histogram', parameters: ['x', 'y'].map((key) => ({ key, label: key })), subplots: ['x', 'y'].map((key) => ({ id: key, label: key, parameterKey: key })) } };
+    return { columns: { ...colors, ids, valuesByParameter: { x, y } }, spec: { mode: 'histogram', parameters: ['x', 'y'].map((key) => ({ key, label: key })), subplots: ['x', 'y'].map((key) => ({ id: key, label: key, parameterKey: key })) } };
   }
   const isXy = chart === 'line' || chart === 'scatter';
-  return { columns: { ids, x, y: { y } }, spec: isXy ? { plots: [{ id: 'a', label: 'A', ...chart === 'line' ? { lines: [{ yKey: 'y' }] } : { yKey: 'y' } }], xLabel: 'X' }
+  return { columns: { ...colors, ids, shape, size, width: size, x, y: { y } }, spec: isXy ? { plots: [{ id: 'a', label: 'A', ...chart === 'line' ? { lines: [{ yKey: 'y' }] } : { yKey: 'y' } }], xLabel: 'X' }
     : { layers: [{ id: 'a', label: 'A', type: chart === 'map' ? 'point' : 'line', yKey: 'y' }] } };
 }
 
@@ -103,11 +105,13 @@ function compare(left: Uint32Array, right: Uint32Array) {
 async function readRest(expected?: Uint32Array) {
   await wait(250);
   const endsAt = performance.now() + (expected === undefined ? 0 : 3_000);
+  // A slow computer shows an empty page for a while.
+  const isEmpty = (pixels: Uint32Array) => new Set(pixels).size < 20;
   for (let last = await readScreen(); ;) {
     if (expected !== undefined && compare(last, expected) < 1e-3) return last;
     await wait(150);
     const next = await readScreen();
-    if (performance.now() > endsAt && next.every((value, index) => value === last[index])) return next;
+    if (performance.now() > endsAt && !isEmpty(next) && next.every((value, index) => value === last[index])) return next;
     last = next;
   }
 }
@@ -119,6 +123,7 @@ const fill = (target: Data, from: Data, keys: readonly (keyof Data)[]) => {
 const looks = ['amount', 'kind', 'name'] as const;
 const others = ['otherX', 'otherY'] as const;
 const axes = ['x', 'y'] as const;
+const ownLooks = ['color', 'shape', 'size'] as const;
 
 /**
  * An app writes other values into the arrays of a chart and says so. Returns the share of pixels that differ from a new chart after each step.
@@ -150,17 +155,18 @@ export async function compareRefills(options: RefillOptions) {
     plot.dispose();
   }
   for (const [name, hasView] of [['columns of the chart', false], ['columns of the chart with a view', true]] as const) {
-    if (options.chart === 'parallel' || options.isShort && !hasView) continue;
-    const [before, after] = [await picture(first, 'own', hasView), await picture({ ...first, x: second.x, y: second.y }, 'own', hasView)];
+    // The rules of the view paint over the looks of the chart.
+    const keys = hasView ? axes : [...axes, ...ownLooks];
+    const [before, after] = [await picture(first, 'own', hasView), await picture({ ...first, ...Object.fromEntries(keys.map((key) => [key, second[key]])) }, 'own', hasView)];
     results[`${name}, for control`] = compare(before, after);
     const data = copy(first);
     const { plot, source, view } = await show(options, data, 'own', hasView);
     await readRest(before);
     for (const [step, values, expected] of [['', second, after], [' and back', first, before]] as const) {
-      fill(data, values, axes);
+      fill(data, values, keys);
       const { fields } = view?.dataset ?? {};
       view?.updateFields({ x: fields!.x!, y: fields!.y! });
-      if (view === undefined) plot.update({ columns: { ...source.columns } });
+      if (view === undefined) plot.update(options.chart === 'parallel' ? createSource(options.chart, data) : { columns: { ...source.columns } });
       results[`${name}${step}`] = compare(await readRest(expected), expected);
     }
     plot.dispose();
@@ -169,7 +175,7 @@ export async function compareRefills(options: RefillOptions) {
   const [before, after] = [await picture(first, 'other'), await picture(second, 'other')];
   const data = copy(first);
   for (const [step, values, expected] of [['first chart', first, before], ['next chart', second, after]] as const) {
-    fill(data, values, [...looks, ...others, ...axes]);
+    fill(data, values, [...looks, ...others, ...axes, ...ownLooks]);
     const { plot } = await show(options, data, 'other');
     results[step] = compare(await readRest(expected), expected);
     plot.dispose();
