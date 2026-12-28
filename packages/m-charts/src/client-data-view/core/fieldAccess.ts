@@ -57,6 +57,12 @@ export function derive<Value>({ derived }: ColumnCache, name: string, fields: re
   return entry.value as Value;
 }
 
+/** Keeps nothing that follows from other columns than the ones of these fields. */
+export function forgetColumns({ derived }: ColumnCache, fields: readonly ClientDataField[]): void {
+  const columns = new Set<object>(fields.map(getColumnKey));
+  derived.splice(0, derived.length, ...derived.filter(({ inputs }) => inputs.every((input) => columns.has(input))));
+}
+
 /** The rows of `previous` are the first ones of `next`, so that only the others have to be read. */
 export function followColumn(next: ClientDataField, previous: ClientDataField, { codes, epochs, timeZones, zones }: ColumnCache): void {
   markAppended(getFieldIdentity(next), getFieldIdentity(previous));

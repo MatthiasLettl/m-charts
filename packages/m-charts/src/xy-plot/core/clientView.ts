@@ -90,6 +90,8 @@ interface XyViewCache {
   source: XyColumns;
   evaluation: ClientDataViewEvaluation;
   projections: ReadonlyMap<string, ClientProjection>;
+  /** What the projections were made of. */
+  projected: ReadonlyMap<string, readonly [field: ClientDataField, source: XyColumns['x']]>;
   fields: ClientDataViewEvaluation['fields'];
   mapping: string;
   coordinates: XyColumns;
@@ -118,8 +120,8 @@ export function evaluateXyClientView(
   }
   const mapping = JSON.stringify([binding.xField, binding.yFieldByKey]);
   const previous = xyViewCaches.get(binding);
-  const reuseCoordinates = previous?.source === sourceColumns &&
-    previous.fields === evaluation.fields && previous.mapping === mapping;
+  const hasSameSource = previous?.source === sourceColumns && previous.mapping === mapping;
+  const reuseCoordinates = hasSameSource && previous.fields === evaluation.fields;
   /** The last result is right for the first rows. */
   const first = previous !== undefined && previous.source !== sourceColumns && previous.mapping === mapping &&
     continues(sourceColumns, previous.source) && continues(evaluation, previous.evaluation) ? previous : undefined;
@@ -128,6 +130,7 @@ export function evaluateXyClientView(
   const transformedX = !isClientSource(xField, sourceColumns.x);
   const transformedYKeys = reuseCoordinates ? previous.result.transformedYKeys : new Set<string>();
   const projections = new Map<string, ClientProjection>();
+  const projected = new Map<string, readonly [ClientDataField, XyColumns['x']]>();
   let coordinates: XyColumns;
   if (reuseCoordinates) {
     coordinates = previous.coordinates;
@@ -135,8 +138,11 @@ export function evaluateXyClientView(
     const sourceAxes = (sourceColumns as XyColumns & { axisByColumn?: Record<string, XyEncodedAxis> }).axisByColumn;
     const axisByColumn = { ...sourceAxes };
     const project = (key: string, field: ClientDataField, source: XyColumns['x']) => {
-      const projection = projectClientField(field, source, sourceAxes?.[key], first?.projections.get(key), true);
+      const [knownField, knownSource] = hasSameSource ? previous.projected.get(key) ?? [] : [];
+      const known = knownField === field && knownSource === source ? previous!.projections.get(key) : undefined;
+      const projection = known ?? projectClientField(field, source, sourceAxes?.[key], first?.projections.get(key), true);
       projections.set(key, projection);
+      projected.set(key, [field, source]);
       if (projection.changed) {
         const old = sourceAxes?.[key];
         axisByColumn[key] = { columnKey: key, title: old?.title ?? key, parameterName: old?.parameterName ?? key, source: old?.source, ...projection.encoding, ...(projection.encoding.datetimeOriginNs === undefined ? {} : { datetimeOriginNsBigInt: BigInt(projection.encoding.datetimeOriginNs) }) } as XyEncodedAxis;
@@ -190,6 +196,7 @@ export function evaluateXyClientView(
   });
   xyViewCaches.set(binding, {
     source: sourceColumns, evaluation, projections: reuseCoordinates ? previous.projections : projections,
+    projected: reuseCoordinates ? previous.projected : projected,
     fields: evaluation.fields, mapping, coordinates, result, fallbackColor,
   });
   // Few rows get no number where a filter hides them, so that a kernel can add some of those before.

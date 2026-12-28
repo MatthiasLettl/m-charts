@@ -260,7 +260,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
         dataset = { ...dataset, datasetVersion: `${originalIdentity}:fields-${createClientDataFingerprint(dataset)}` };
       }
       givenDataset = { ...dataset, fields: { ...givenDataset.fields, ...fields } };
-      evaluator = createCachedClientDataViewEvaluator(dataset);
+      evaluator = renewal.canTell(fields) ? evaluator.replace(dataset) : createCachedClientDataViewEvaluator(dataset);
       // A listener may call this again.
       renewal.remember(fields);
       try { commit({ ...state, datasetVersion: dataset.datasetVersion }, 'state', 'replace'); }

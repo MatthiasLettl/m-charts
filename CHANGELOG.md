@@ -35,7 +35,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   instruction. If your columns are in shared memory, all processor cores take part from a million rows on. Without it,
   one core does the same work.
 - **A change only costs what depends on it.** Another filter works out no colors again. While you drag one of several
-  filters, the rows of the others are known. Filters on text compare each text once, however many rows have it.
+  filters, the rows of the others are known. When you pass a new column to `updateFields`, only what follows from it is worked out.
+  Filters on text compare each text once, however many rows have it.
 - **Colors, sizes and shapes by rules** take no memory per row in the page any more. The graphics card works them out, or the
   chart for the rows that it draws.
 - **Scatter plots** with WebGPU draw 120 new pictures per second of 100 million points while you drag and zoom. Points that
@@ -94,8 +95,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   content security policy, allow `blob:` in `worker-src`, or the charts stay on one core.
 - With many rows, the first picture after a start, new data, a filter or a color can come from an even sample. The exact one
   replaces it a moment later.
-- A client view remembers which rows a filter shows. If you write other values into the arrays of its fields, call `updateFields`, or it
-  can show the rows of before when you change a filter and change it back. Inside the view, such an array of numbers then has another
+- A client view remembers which rows a filter shows and what formulas and styles read. If you write other values into the arrays of its
+  fields, pass all of them to `updateFields`, or it can show the rows of before. `updateFields({})` works everything out again. Inside the view, such an array of numbers then has another
   object for the same memory, and a list a copy. The selected bars of a histogram look for their rows when
   somebody asks, so they are the ones with the new values then.
 - The selected bars of a histogram stay when a formula changes that the histogram does not use. Before, the selection was cleared.
@@ -137,6 +138,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - After you wrote other values into the arrays of a client view and called `updateFields`, charts still showed the old positions, bars
   or order of columns that the view maps to them, or of columns with an encoding. A new chart for such arrays could connect the points of a
   line in the old order.
+- Tables put times without a value last, also those in a `Float32Array`. They stood between the others.
 - Differences take `true` and `1` in a boolean column for the same part, as filters do.
 - Charts let go of the rows they started with when others replace them. They kept them in memory before.
 - In Safari with WebGL2, a chart could go blank after some 15 others had come and gone.

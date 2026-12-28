@@ -73,6 +73,68 @@ const createView = () => createClientDataView({
   assert.ok(values !== before.values && other === time && view.dataset.fields.s === before.s);
 }
 
+// What does not follow from the replaced columns stays as it is, and everything else changes.
+for (const rowCount of [6, 70_000]) {
+  const create = (read: (row: number) => number) => Float64Array.from({ length: rowCount }, (_, row) => read(row));
+  const memory = new Float64Array(rowCount);
+  const [amount, day, part] = [create((row) => row % 5), create((row) => rowCount - row), create((row) => row % 2)];
+  /** An object with values is no array, so nothing can stand for it. */
+  const list = { ...Array.from({ length: rowCount }, () => 'a'), length: rowCount } as unknown as string[];
+  const dataset = {
+    fields: {
+      amount: numeric(amount), day: numeric(day), list: { kind: 'categorical', values: list }, left: numeric(memory), other: numeric(create(() => 1)),
+      part: numeric(part), right: numeric(new Float64Array(memory.buffer)),
+    } as Record<string, ClientDataField>,
+    rowCount,
+  };
+  const state = {
+    filters: [
+      { id: 'amount', predicate: { field: 'amount', op: 'lt', value: 4 } }, { id: 'left', predicate: { field: 'left', op: 'eq', value: 0 } },
+      { id: 'list', predicate: { field: 'list', op: 'eq', value: 'a' } },
+    ],
+    styles: [{ channels: { size: { field: 'step', op: 'field' } }, id: 'size' }],
+    transformations: [
+      { expression: { left: { field: 'amount', op: 'field' }, op: 'multiply', right: { op: 'literal', value: 2 } }, id: 'double', op: 'calculate', output: 'double' },
+      { direction: 'backward', id: 'step', input: 'double', op: 'difference', orderBy: 'day', output: 'step', partitionBy: ['part'] },
+      { factor: 3, id: 'triple', input: 'other', offset: 0, op: 'affine', output: 'triple' },
+    ],
+  } as const;
+  const view = createClientDataView({ dataset, state });
+  const read = () => {
+    const evaluation = view.evaluate();
+    const { fields, activeMask, styles } = createClientDataView({ dataset: { ...view.dataset, fields: Object.fromEntries(Object.entries(view.dataset.fields).map(([name, { kind, values }]) =>
+      [name, { kind, values: ArrayBuffer.isView(values) ? (values as Float64Array).slice() : Array.from(values) }])) }, state }).evaluate();
+    assert.ok(evaluation.activeMask.every((word, index) => word === activeMask[index]), 'rows');
+    for (const name of ['double', 'step', 'triple']) assert.ok(Array.from(evaluation.fields[name]!.values).every((value, row) => Object.is(value, fields[name]!.values[row])), name);
+    assert.ok(evaluation.styles.size!.values.every((value, row) => value === styles.size!.values[row]), 'styles');
+    return evaluation;
+  };
+  const replace = (name: string, write: (row: number) => number) => {
+    const values = view.dataset.fields[name]!.values as Float64Array;
+    for (let row = 0; row < rowCount; row += 1) values[row] = write(row);
+    view.updateFields({ [name]: view.dataset.fields[name]! });
+    return read();
+  };
+  const first = read();
+  const other = replace('other', (row) => row);
+  assert.ok(other.activeMask === first.activeMask && other.styles === first.styles && other.fields.step === first.fields.step && other.fields.double === first.fields.double);
+  assert.equal(other.fields.triple!.values[2], 6);
+  const later = replace('part', (row) => row % 3);
+  assert.ok(later.activeMask === first.activeMask && later.fields.double === first.fields.double && later.fields.triple === other.fields.triple);
+  assert.ok(later.fields.step !== first.fields.step && later.styles !== first.styles);
+  replace('day', (row) => row);
+  replace('amount', (row) => row % 7);
+  // Two arrays for the same memory.
+  assert.notEqual(replace('right', (row) => Number(row % 2 === 0)).activeMask, first.activeMask);
+  (list as unknown as Record<number, string>)[1] = 'b';
+  view.updateFields({ list: view.dataset.fields.list! });
+  read();
+  // Without any field, everything is looked at again.
+  list[3] = 'c';
+  view.updateFields({});
+  read();
+}
+
 // Charts keep the unit and the range that the application gave a column. They look at its rows again, also while another chart still shows them.
 {
   const count = 8;

@@ -35,6 +35,11 @@ function getOwnValues(field: ClientDataField): Values | undefined {
 
 const replaceValues = (field: ClientDataField, values: Values): ClientDataField => getFieldDecoding(field)?.renew?.(values) ?? { ...field, values };
 
+function overlaps(left: Values, right: Values): boolean {
+  return ArrayBuffer.isView(left) && ArrayBuffer.isView(right) && left.buffer === right.buffer &&
+    left.byteOffset < right.byteOffset + right.byteLength && right.byteOffset < left.byteOffset + left.byteLength;
+}
+
 /**
  * Applications may fill an array again and pass it once more. A view, its charts and the graphics card know what they
  * have by the object, so they get another one for such an array, as if it was new.
@@ -52,7 +57,12 @@ export function createFieldRenewal(fields: Fields) {
   };
   remember(fields);
   return {
-    /** `added` replaces fields. Others with the same array get its new values too. */
+    /** Whether everything that follows from other fields than these stays the same. An object that is no array has nothing that tells. */
+    canTell(added: Fields): boolean {
+      const values = Object.values(added).map(getOwnValues);
+      return values.length > 0 && values.every((own) => ArrayBuffer.isView(own) || Array.isArray(own));
+    },
+    /** `added` replaces fields. Others with the same array or memory get its new values too. */
     merge(previous: Fields, added: Fields): Fields {
       const renewed = new Map<Values, Values>();
       for (const field of Object.values(added)) {
@@ -64,8 +74,11 @@ export function createFieldRenewal(fields: Fields) {
       if (renewed.size > 0) {
         for (const [name, field] of Object.entries(fields)) {
           const values = getOwnValues(field);
-          const next = values && renewed.get(getGivenValues(values));
-          if (next) fields[name] = replaceValues(field, next);
+          if (values === undefined) continue;
+          const given = getGivenValues(values);
+          if (!renewed.has(given) && [...renewed.keys()].some((other) => overlaps(given, other))) renewed.set(given, renew(values));
+          const next = renewed.get(given);
+          if (next !== undefined) fields[name] = replaceValues(field, next);
         }
       }
       return fields;

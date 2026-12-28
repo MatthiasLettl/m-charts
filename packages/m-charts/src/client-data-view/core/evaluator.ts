@@ -3,13 +3,13 @@ import { BLOCK_ROWS, createAllTest, runBlocks } from './columnScan.js';
 import { shareColumnCache } from './encoding.js';
 import { createEvaluation } from './evaluation.js';
 import { compileDataExpression, datetimeBigInt } from './expressions.js';
-import { createColumnCache, followColumn, type ColumnCache } from './fieldAccess.js';
+import { createColumnCache, followColumn, forgetColumns, type ColumnCache } from './fieldAccess.js';
 import { getFieldLength } from './fieldDecoding.js';
 import { createMaskTest, findFilteredRows, type FilterPart, type KnownRows } from './filterRows.js';
 import { getFieldIdentity, hasFormulaRow, isFormulaField } from './formulaColumn.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
 import { countRowMask, createFullRowMask, extendRowMask, getRowMaskCount, setRowMaskCount, type RowMask } from './rowMask.js';
-import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
+import { evaluateStyles, hasSameFields, parseColor, STYLE_CHANNELS } from './styles.js';
 import { evaluateTransformation, findFields, type KnownFormulas } from './transformations.js';
 import type {
   ClientDataField,
@@ -38,14 +38,24 @@ interface EvaluationCache {
   evaluation: ClientDataViewEvaluation;
   /** What each transformation returned, also when a later one replaced it. */
   outputs: readonly (ClientDataField | undefined)[];
+  /** The fields that it read. An application can have replaced some of them since. */
+  sourceFields: ClientDataSet['fields'];
+  /** The same by the definitions of the transformations. */
+  steps: ReadonlyMap<string, TransformationStep>;
+}
+
+interface TransformationStep {
+  readonly field: ClientDataField;
+  /** The columns that it follows from, and the rows. */
+  readonly inputs: readonly object[];
+  readonly mask: RowMask;
 }
 
 /** Internal controller evaluator: retain only the last successfully evaluated stages. */
-export function createCachedClientDataViewEvaluator(source: ClientDataSet) {
-  const columnCache = createColumnCache();
+export function createCachedClientDataViewEvaluator(source: ClientDataSet, columnCache = createColumnCache(), last?: EvaluationCache) {
   shareColumnCache(Object.values(source.fields), columnCache);
   let dataset = source;
-  let previous: EvaluationCache | undefined;
+  let previous = last;
   return {
     evaluate(state: ClientDataViewState): ClientDataViewEvaluation {
       previous = evaluateStages(dataset, state, columnCache, previous);
@@ -61,6 +71,8 @@ export function createCachedClientDataViewEvaluator(source: ClientDataSet) {
       previous = evaluateStages(dataset, state, columnCache, previous, true);
       return previous.evaluation;
     },
+    /** An evaluator for a dataset with other columns in some fields. What does not follow from them stays as it is. */
+    replace: (next: ClientDataSet) => createCachedClientDataViewEvaluator(next, columnCache, previous),
   };
 }
 
@@ -97,8 +109,9 @@ function evaluateStages(
   const postFiltersKey = getFiltersKey(transformedFilters);
   const hasSamePostFilters = hasSameFilters && hasSameTransformations && previous.postFilters === postFiltersKey;
   const hasSameStyles = hasSamePostFilters && previous.styles === stylesKey;
+  const isReplaced = !isLonger && previous !== undefined && previous.sourceFields !== dataset.fields;
   const [reuseFilters, reuseTransformations, reusePostFilters, reuseStyles] =
-    [hasSameFilters, hasSameTransformations, hasSamePostFilters, hasSameStyles].map((isSame) => isSame && !isLonger);
+    [hasSameFilters, hasSameTransformations, hasSamePostFilters, hasSameStyles].map((isSame) => isSame && !isLonger && !isReplaced);
   const firstRows = isLonger && previous !== undefined ? previous.evaluation.metrics.rowCount : 0;
   const knownRows = { ...previous?.knownRows ?? { all: [], source: [] } };
   /** The rows that match, or null without a filter. `known` has the first ones. `within` limits them. */
@@ -136,12 +149,23 @@ function evaluateStages(
     ? previous!.evaluation.fields
     : hasTransforms ? { ...dataset.fields } : dataset.fields;
   const formulas: KnownFormulas = reuseTransformations ? previous!.formulas : new Map();
+  const steps = new Map(reuseTransformations ? previous!.steps : []);
   /** Whether nothing changed in the fields of the rows that were there before. */
   let keepsFirstRows = isLonger && hasSameTransformations;
   if (!reuseTransformations) {
     for (const [index, transformation] of state.transformations.entries()) {
       if (transformation.enabled === false) continue;
       const known = keepsFirstRows ? previous!.outputs[index] : undefined;
+      const key = JSON.stringify(transformation);
+      const inputs = findFields(transformation).map((name) => getFieldIdentity(requireField(fields, name)));
+      const step = isLonger ? undefined : previous?.steps.get(key);
+      if (step?.mask === sourceMask && step.inputs.length === inputs.length && step.inputs.every((input, at) => input === inputs[at])) {
+        const formula = previous!.formulas.get(key);
+        if (formula !== undefined) formulas.set(key, formula);
+        steps.set(key, step);
+        outputs[index] = fields[transformation.output] = step.field;
+        continue;
+      }
       const field = evaluateTransformation(
         transformation, {
           activeMask: sourceMask, cache: columnCache, compileNested: validatedPredicate, fields,
@@ -149,6 +173,7 @@ function evaluateStages(
         }, known,
       );
       outputs[index] = fields[transformation.output] = field;
+      steps.set(key, { field, inputs, mask: sourceMask });
       if (known === undefined) continue;
       // A new row can change the difference of an earlier one, and with it all that follows from it.
       if (transformation.op === 'difference' && !continues(field.values, known.values)) keepsFirstRows = false;
@@ -165,13 +190,15 @@ function evaluateStages(
   if (!reusePostFilters) filterMs += performance.now() - postStartedAt;
 
   const styleStartedAt = performance.now();
-  const styles = reuseStyles
+  const keepsStyles = reuseStyles || !isLonger && previous?.styles === stylesKey && previous.evaluation.activeMask === activeMask &&
+    hasSameFields(findFields(state.styles), previous.evaluation.fields, fields);
+  const styles = keepsStyles
     ? previous!.evaluation.styles
     : evaluateStyles(
       state.styles, fields, activeMask, rowCount, validatedPredicate, columnCache,
       previous?.styles === stylesKey ? previous.evaluation : undefined, isAppended ? previous!.evaluation.styles : undefined,
     );
-  const styleMs = reuseStyles ? 0 : performance.now() - styleStartedAt;
+  const styleMs = keepsStyles ? 0 : performance.now() - styleStartedAt;
   const evaluation = createEvaluation({
     activeMask,
     fields,
@@ -188,9 +215,10 @@ function evaluateStages(
     styles,
   });
   if (isAppended) markAppended(evaluation, previous!.evaluation);
+  if (isReplaced) forgetColumns(columnCache, [...Object.values(fields), ...outputs.flatMap((field) => field ?? [])]);
   return {
-    allRows, evaluation, filters: filtersKey, formulas, knownRows, outputs, postFilters: postFiltersKey, sourceMask, styles: stylesKey,
-    transformations: transformationsKey,
+    allRows, evaluation, filters: filtersKey, formulas, knownRows, outputs, postFilters: postFiltersKey, sourceFields: dataset.fields, sourceMask,
+    steps, styles: stylesKey, transformations: transformationsKey,
   };
 }
 

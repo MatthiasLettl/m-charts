@@ -124,10 +124,10 @@ export function findFields(definition: unknown): string[] {
   if (Array.isArray(definition)) return definition.flatMap(findFields);
   if (definition === null || typeof definition !== 'object') return [];
   return Object.entries(definition).flatMap(([key, value]: [string, unknown]) =>
-    typeof value !== 'string' ? findFields(value) : FIELD_KEYS.has(key) ? [value] : []);
+    key === 'partitionBy' ? value as string[] | undefined ?? [] : typeof value !== 'string' ? findFields(value) : FIELD_KEYS.has(key) ? [value] : []);
 }
 
-const FIELD_KEYS: ReadonlySet<string> = new Set(['field', 'input', 'xField', 'yField']);
+const FIELD_KEYS: ReadonlySet<string> = new Set(['field', 'input', 'orderBy', 'xField', 'yField']);
 
 /** Nanoseconds since 1970, rounded once to the closest number as a conversion of the exact time is. */
 function createEpochReader(field: ClientDataField): BlockReader {

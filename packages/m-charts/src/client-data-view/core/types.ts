@@ -264,7 +264,8 @@ export interface ClientDataView {
   batchAsync(action: () => void): Promise<boolean>;
   /**
    * Replace same-row metadata columns; attached plots validate their mappings first. Pass the same arrays again after you wrote
-   * other values into them.
+   * other values into them. Only what follows from these columns is worked out again. An empty object
+   * works everything out again.
    */
   updateFields(fields: Readonly<Record<string, ClientDataField>>, datasetVersion?: string): void;
   /** Releases the optional evaluator and all subscriptions. Dispose plots first. */
