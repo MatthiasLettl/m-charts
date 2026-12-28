@@ -1,5 +1,5 @@
 import { getFilterWordCount } from '../../m-scatter/core/bubblePlaces.js';
-import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { GpuCalculation } from '../../plot-engine-webgpu/core/gpuWork.js';
 import type { ScatterGpuSelectionColumn } from './gpuSelection.js';
 
 /** Rows of a workgroup, and of what goes to the GPU at once, so that it can show frames in between. */
@@ -122,6 +122,7 @@ export async function findRepeatedRowsWithGpu(
     [params.byteLength, UNIFORM | COPY_DST], [filterWords * 4, STORAGE], [filterWords * 4, STORAGE], [markBytes, STORAGE | COPY_SRC],
     [markBytes, MAP_READ | COPY_DST],
   ] as const).map(([size, usage]) => device.createBuffer({ label: 'm-scatter-webgpu/repeated-rows', size, usage }));
+  const calculation = new GpuCalculation(device);
   const [paramsBuffer, seen, repeated, marks, readback] = buffers as [GPUBuffer, GPUBuffer, GPUBuffer, GPUBuffer, GPUBuffer];
   try {
     device.queue.writeBuffer(paramsBuffer, 0, params);
@@ -141,11 +142,10 @@ export async function findRepeatedRowsWithGpu(
         pass.dispatchWorkgroups(Math.ceil((Math.min(rowCount, (step + 1) * STEP_ROWS) - step * STEP_ROWS) / GROUP_ROWS));
         pass.end();
         if (pipeline === markRows && step === stepCount - 1) encoder.copyBufferToBuffer(marks, 0, readback, 0, markBytes);
-        device.queue.submit([encoder.finish()]);
+        calculation.submit(encoder);
       }
     }
-    await promptGpuSignal(device.queue, readback.mapAsync(GPUMapMode.READ));
-    return new Uint32Array(readback.getMappedRange()).slice();
+    return new Uint32Array(await calculation.read(readback)).slice();
   } finally {
     for (const buffer of buffers) buffer.destroy();
   }

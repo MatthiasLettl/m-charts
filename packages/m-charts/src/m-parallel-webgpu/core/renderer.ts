@@ -396,9 +396,10 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     // reaching across empty space.
     const near = { ...query, maxDistancePx: Math.min(3, Math.max(0, query.maxDistancePx)) };
     const isCurrent = () => this.version === version && !this.disposed;
+    const inspectOnProcessor = () => inspectParallelColumns(this.buffers, near, this.viewports, isCurrent);
     const result = await (this.inspectsOnGpu(near)
-      ? this.inspectOnGpu(this.gpu!, near, version)
-      : inspectParallelColumns(this.buffers, near, this.viewports, isCurrent));
+      ? this.inspectOnGpu(this.gpu!, near, version).catch(inspectOnProcessor)
+      : inspectOnProcessor());
     this.diagnostics = {
       ...this.diagnostics, hoverSearchRecordCount: this.buffers.recordCount,
       lastHoverResolveMs: performance.now() - startedAt, lastHoverUsedFullPopulation: true,

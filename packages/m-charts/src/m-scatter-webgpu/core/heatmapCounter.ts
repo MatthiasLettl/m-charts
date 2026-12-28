@@ -2,7 +2,7 @@ import type { FoundHeatmapRows } from '../../m-scatter/core/heatmap.js';
 import { findBinStarts, FIRST_ROWS, type HeatmapGrid } from '../../m-scatter/core/heatmapCells.js';
 import { roundUpToFloat } from '../../plot-engine/core/numberSteps.js';
 import { createPlaceCounts } from '../../plot-engine/core/rowKernels.js';
-import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { GpuCalculation } from '../../plot-engine-webgpu/core/gpuWork.js';
 import type { CellRows } from '../../m-scatter/core/heatmap.js';
 import type { ScatterGpuSelectionColumn } from './gpuSelection.js';
 
@@ -224,6 +224,7 @@ async function runOnCells(
     params.set([firstRow, Math.min(end, firstRow + STEP_ROWS), Number(hasSelection), closeStart], at + 8);
   }
 
+  const calculation = new GpuCalculation(device);
   const buffers: GPUBuffer[] = [];
   const createBuffer = (label: string, size: number, usage: number, data?: ArrayBufferView<ArrayBuffer>) => {
     const buffer = device.createBuffer({ label: `m-scatter-webgpu/heatmap-${label}`, size, usage: usage | GPUBufferUsage.COPY_DST });
@@ -251,15 +252,14 @@ async function runOnCells(
       }));
       pass.dispatchWorkgroups(Math.ceil((Math.min(end, start + (step + 1) * STEP_ROWS) - start - step * STEP_ROWS) / GROUP_ROWS));
       pass.end();
-      device.queue.submit([encoder.finish()]);
+      calculation.submit(encoder);
     }
     const readBack = async (from: number, words: number): Promise<Uint32Array> => {
       const target = createBuffer('readback', words * 4, MAP_READ);
       const encoder = device.createCommandEncoder({ label: 'm-scatter-webgpu/heatmap-readback' });
       encoder.copyBufferToBuffer(found, from * 4, target, 0, words * 4);
-      device.queue.submit([encoder.finish()]);
-      await promptGpuSignal(device.queue, target.mapAsync(GPUMapMode.READ));
-      return new Uint32Array(target.getMappedRange()).slice();
+      calculation.submit(encoder);
+      return new Uint32Array(await calculation.read(target)).slice();
     };
     const words = await readBack(0, closeStart);
     const closeCount = words[foundWords]!;

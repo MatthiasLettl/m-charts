@@ -15,7 +15,7 @@ import {
 } from '../../m-parallel/core/lineTables.js';
 import { intersectRows } from '../../m-parallel/core/markedRows.js';
 import { normalizeParallelBrushIntervals, type ParallelBrushIntervals, type ParallelBuffers } from '../../m-parallel/core/buffers.js';
-import { promptGpuSignal, waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { GpuCalculation, waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { storageLimit, type PageRows, type ParallelGpuPage, type ParallelGpuPages } from './gpuPages.js';
 import { GpuLinePipelines } from './gpuLinePipelines.js';
 import { LINE_BRUSH_LIMIT, LINE_COUNT_LINES, LINE_VALUE_STEPS } from './lineShaders.js';
@@ -648,10 +648,10 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       pass.end();
     }
     this.commands().copyBufferToBuffer(sums, 0, read, 0, 1024);
-    this.flush();
+    const calculation = new GpuCalculation(device);
+    calculation.run(() => { this.flush(); });
     try {
-      await promptGpuSignal(device.queue, read.mapAsync(GPUMapMode.READ));
-      return new Uint32Array(read.getMappedRange()).reduce((sum, count) => sum + count, 0);
+      return new Uint32Array(await calculation.read(read)).reduce((sum, count) => sum + count, 0);
     } finally {
       sums.destroy();
       read.destroy();

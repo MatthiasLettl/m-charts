@@ -6,7 +6,7 @@ import { createBinCells, isCompact, type BinCells, type BinGrid } from '../../m-
 import { MIN_ROWS_TO_WAIT, type CountElsewhere } from '../../m-histogram/core/binRows.js';
 import type { RowClasses } from '../../m-histogram/core/colorClasses.js';
 import type { LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
-import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { GpuCalculation, promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { mayHaveThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { runInSlices, type RowWork } from '../../plot-engine/core/rowWork.js';
@@ -183,9 +183,9 @@ export class GpuCounter implements CountElsewhere {
       }
       pass.end();
       encoder.copyBufferToBuffer(result, 0, read, 0, readable * 4);
-      device.queue.submit([encoder.finish()]);
-      await promptGpuSignal(device.queue, read.mapAsync(GPUMapMode.READ));
-      const numbers = new Uint32Array(read.getMappedRange()).slice();
+      const calculation = new GpuCalculation(device);
+      calculation.submit(encoder);
+      const numbers = new Uint32Array(await calculation.read(read)).slice();
       const counts = numbers.subarray(0, found.marked);
       const firstRows = numbers.subarray(found.rows).map((row) => ~row);
       return collectCells({

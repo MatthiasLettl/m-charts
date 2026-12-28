@@ -50,3 +50,38 @@ export async function promptGpuSignal<T>(queue: GPUQueue, signal: Promise<T>): P
 export function waitForGpuWork(queue: GPUQueue): Promise<void> {
   return promptGpuSignal(queue, queue.onSubmittedWorkDone());
 }
+
+/**
+ * Commands with a result for the page. WebGPU does not throw when one of their buffers got no memory or belongs to a lost device: they do
+ * nothing then, and the result would be zero.
+ */
+export class GpuCalculation {
+  private readonly errors: Promise<GPUError | null>[] = [];
+
+  constructor(private readonly device: GPUDevice) {}
+
+  /** `submit` hands commands to the GPU. */
+  run(submit: () => void): void {
+    const { device, errors } = this;
+    device.pushErrorScope('validation');
+    try {
+      submit();
+    } finally {
+      const error = device.popErrorScope();
+      // `read` reports it.
+      error.catch(() => undefined);
+      errors.push(error);
+    }
+  }
+
+  submit(encoder: GPUCommandEncoder): void {
+    this.run(() => { this.device.queue.submit([encoder.finish()]); });
+  }
+
+  /** The first bytes of a buffer after all commands. Rejects when one of them did nothing. */
+  async read(buffer: GPUBuffer, size = buffer.size): Promise<ArrayBuffer> {
+    const [errors] = await Promise.all([Promise.all(this.errors), promptGpuSignal(this.device.queue, buffer.mapAsync(GPUMapMode.READ, 0, size))]);
+    for (const error of errors) if (error !== null) throw new Error(error.message);
+    return buffer.getMappedRange(0, size);
+  }
+}

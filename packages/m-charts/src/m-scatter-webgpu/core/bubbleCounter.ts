@@ -1,6 +1,6 @@
 import { findCellStarts, getPickDepth, MAX_PER_CELL, type Bounds, type BubbleQuery, type FoundBubbles } from '../../m-scatter/core/bubbles.js';
 import { getNext, roundUpToFloat } from '../../plot-engine/core/numberSteps.js';
-import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { GpuCalculation } from '../../plot-engine-webgpu/core/gpuWork.js';
 import type { ScatterGpuSelectionColumn } from './gpuSelection.js';
 
 /** Rows of an invocation, and the slots, places or cells of one. */
@@ -627,6 +627,7 @@ class BubbleWork {
   readonly stats: GPUBuffer;
   private readonly axes: readonly { readonly codes: Uint32Array; readonly density: number; readonly origin: number }[];
   private readonly buffers: GPUBuffer[] = [];
+  private readonly calculation: GpuCalculation;
   private params: GPUBuffer | null = null;
   private readonly starts: GPUBuffer;
 
@@ -635,6 +636,7 @@ class BubbleWork {
   ) {
     const { COPY_DST, COPY_SRC, STORAGE } = GPUBufferUsage;
     this.axes = axes;
+    this.calculation = new GpuCalculation(device);
     this.stats = this.create('stats', STATS_WORDS * 4, STORAGE | COPY_DST | COPY_SRC);
     this.starts = this.create('starts', axes.reduce((sum, { codes }) => sum + codes.byteLength, 0), STORAGE | COPY_DST);
     device.queue.writeBuffer(this.starts, 0, axes[0]!.codes as Uint32Array<ArrayBuffer>);
@@ -661,7 +663,7 @@ class BubbleWork {
   }
 
   submit(encoder: GPUCommandEncoder): void {
-    this.device.queue.submit([encoder.finish()]);
+    this.calculation.submit(encoder);
   }
 
   writeSteps(steps: readonly Step[]): void {
@@ -705,13 +707,12 @@ class BubbleWork {
     pass.end();
   }
 
-  /** Submits the commands and returns some words of a buffer after them. */
+  /** Submits the commands and returns some words of a buffer after them. Rejects when some commands so far did nothing. */
   async read(encoder: GPUCommandEncoder, buffer: GPUBuffer, words: number): Promise<Uint32Array> {
     const target = this.create('readback', words * 4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
     encoder.copyBufferToBuffer(buffer, 0, target, 0, words * 4);
     this.submit(encoder);
-    await promptGpuSignal(this.device.queue, target.mapAsync(GPUMapMode.READ));
-    return new Uint32Array(target.getMappedRange());
+    return new Uint32Array(await this.calculation.read(target));
   }
 }
 
@@ -852,6 +853,7 @@ export async function countBubblesWithGpu(
   const work = new BubbleWork(device, pipelinesByName, rows, axes);
   const selection = query.selection?.bitset;
   let places: FoundPlaces | null = null;
+  let keep: (() => void) | undefined;
   try {
     const known = start === 0 && memory !== undefined ? memory.find(device, query) : null;
     const alone = known && (known.current ?? known.all);
@@ -866,7 +868,7 @@ export async function countBubblesWithGpu(
         stopAt: grid === null ? limit : Infinity, visible,
       }).finally(() => alone?.release());
       if (places === null || !isCurrent()) return null;
-      if (isWhole) memory!.keep(known, places, query);
+      if (isWhole) keep = () => { memory!.keep(known, places!, query); };
     }
     const { crowded, crowdedCount, selectedCounts, singles } = places;
     if (grid === null && places.total > limit) return { counts: new Uint32Array(0), firstRows: new Uint32Array(0), isCut: places.isCut, selectedCounts: null, total: places.total };
@@ -901,6 +903,8 @@ export async function countBubblesWithGpu(
     };
     const isLarge = grid !== null && Math.min(places.total, rowEstimate) > limit;
     let stats = await count(isLarge ? MAX_PER_CELL : 0);
+    // Only now is it certain that the graphics card had room for the places.
+    keep?.();
     if (!isCurrent()) return null;
     const total = stats[0]!;
     const isCut = places.isCut || stats[1]! > 0;

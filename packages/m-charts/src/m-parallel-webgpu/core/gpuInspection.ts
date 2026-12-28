@@ -1,7 +1,7 @@
 import { getRowMaskIndices, setRowMaskCount } from '../../client-data-view/core/rowMask.js';
 import type { ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
 import { MarkedRows } from '../../m-parallel/core/markedRows.js';
-import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { GpuCalculation } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { ParallelGpuHoverOverlay } from './gpuHoverOverlay.js';
 import type { ParallelGpuPage } from './gpuPages.js';
 import { PARALLEL_WEBGPU_HOVER_SHADER } from './shaders.js';
@@ -71,6 +71,7 @@ export class ParallelGpuInspection {
     const uniformBytes = pages.length * uniformStride;
     const scratch = this.takeScratch(groupCount * 16, resultBytes, uniformBytes);
     const { bindings, groups, read, result, uniformData, uniforms } = scratch;
+    let isUsable = false;
     try {
       const encoder = device.createCommandEncoder({ label: 'parallel hover lookup and projection' });
       const overlay = recordCount >= OVERLAY_ROWS ? this.overlay ??= new ParallelGpuHoverOverlay(device, this.format) : null;
@@ -122,12 +123,13 @@ export class ParallelGpuInspection {
       pass.dispatchWorkgroups(1);
       pass.end();
       encoder.copyBufferToBuffer(result, 0, read, 0, resultBytes);
-      device.queue.submit([encoder.finish()]);
-      await promptGpuSignal(device.queue, read.mapAsync(GPUMapMode.READ, 0, resultBytes));
+      const calculation = new GpuCalculation(device);
+      calculation.submit(encoder);
+      const mapped = await calculation.read(read, resultBytes);
+      isUsable = true;
       // Submitted work cannot be revoked. Skip reading the rows when the
       // pointer or the view has moved on.
       if (this.disposed || query.isCurrent?.() === false) return null;
-      const mapped = read.getMappedRange(0, resultBytes);
       const words = new Uint32Array(mapped);
       const distancePx = Math.sqrt(new Float32Array(mapped, 0, 1)[0]!);
       const sourceIndex = words[1]!;
@@ -136,7 +138,7 @@ export class ParallelGpuInspection {
       return { distancePx, preparedVersion: prepared?.version, rows: new MarkedRows(words[2]!, () => getRowMaskIndices(matches), matches), sourceIndex };
     } finally {
       read.unmap();
-      if (this.disposed || this.scratch !== undefined) destroyScratch(scratch);
+      if (!isUsable || this.disposed || this.scratch !== undefined) destroyScratch(scratch);
       else this.scratch = scratch;
     }
   }
