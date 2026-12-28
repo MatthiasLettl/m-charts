@@ -27,23 +27,60 @@ const HUGE = 2 ** 900;
 const SHRINK = 2 ** -128;
 
 /**
- * A sum with the rounding errors of each step, so that the order of the rows does not matter, after Ogita, Rump and Oishi,
- * "Accurate Sum and Dot Product", SIAM Journal on Scientific Computing 26(6), 2005, https://doi.org/10.1137/030601818.
+ * Adds numbers without any rounding error, so that the order of the rows does not matter. What one step rounds away is added on its own,
+ * and what that rounds away is kept as a few numbers whose digits do not overlap, after Shewchuk, "Adaptive Precision Floating-Point
+ * Arithmetic and Fast Robust Geometric Predicates", Discrete & Computational Geometry 18, 1997, https://doi.org/10.1007/PL00009321.
  */
 class ExactSum {
   private error = 0;
+  /** Mostly empty. The smallest one comes first. */
+  private readonly parts: number[] = [];
   private sum = 0;
 
   add(value: number): void {
-    const next = this.sum + value;
-    const added = next - this.sum;
-    this.error += this.sum - (next - added) + (value - added);
-    this.sum = next;
+    const sum = this.sum + value;
+    const added = sum - this.sum;
+    const lost = this.sum - (sum - added) + (value - added);
+    this.sum = sum;
+    const error = this.error + lost;
+    const addedError = error - this.error;
+    const rest = this.error - (error - addedError) + (lost - addedError);
+    this.error = error;
+    if (rest !== 0) addPart(this.parts, rest);
   }
 
+  /** The nearest number. */
   get value(): number {
-    return this.sum + this.error;
+    const parts = [...this.parts];
+    addPart(parts, this.error);
+    addPart(parts, this.sum);
+    let sum = parts.pop()!;
+    let error = 0;
+    while (parts.length > 0 && error === 0) {
+      const part = parts.pop()!;
+      const next = sum + part;
+      error = part - (next - sum);
+      sum = next;
+    }
+    // Halfway between two numbers, the others decide.
+    const isAbove = parts.length > 0 && Math.sign(parts.at(-1)!) === Math.sign(error);
+    const other = sum + error * 2;
+    return isAbove && other - sum === error * 2 ? other : sum;
   }
+}
+
+function addPart(parts: number[], value: number): void {
+  let sum = value;
+  let count = 0;
+  for (const part of parts) {
+    const next = sum + part;
+    const added = next - sum;
+    const error = sum - (next - added) + (part - added);
+    if (error !== 0) parts[count++] = error;
+    sum = next;
+  }
+  parts.length = count;
+  parts.push(sum);
 }
 
 class MetricAccumulator {

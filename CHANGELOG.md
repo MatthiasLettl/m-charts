@@ -104,7 +104,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   somebody asks, so they are the ones with the new values then.
 - The selected bars of a histogram stay when a formula changes that the histogram does not use. Before, the selection was cleared.
 - Colors by rules can differ by one of 256 steps in 0.1 to 3 % of the rows. Which rule colors a row stays exact.
-- Means in the summaries of a scatter plot can differ in their last digits, since they are now calculated with the rounding errors of the sum.
+- Means in the summaries of a scatter plot can differ in their last digits, since the sum is now exact until its end.
 - `previewRowLimit` of linked plots has no limit by default, before 10 million rows. Setting it works as before.
 - `selectedVisualUpdateDelayMs` of parallel coordinates is 0 by default instead of 100, so a new selection shows at once.
 - `isOrdering` of a table is false sooner after a sort.
@@ -144,7 +144,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   or order of columns that the view maps to them, or of columns with an encoding. A new chart for such arrays could connect the points of a
   line in the old order.
 - Tables put times without a value last, also those in a `Float32Array`. They stood between the others.
-- Tables show an infinite number in a column of encoded times as empty. It ended in an error before.
+- Tables show an infinite number in a column of encoded times as empty and put it last. It ended in an error before.
 - Differences take `true` and `1` in a boolean column for the same part, as filters do.
 - Charts let go of the rows they started with when others replace them. They kept them in memory before.
 - In Safari with WebGL2, a chart could go blank after some 15 others had come and gone.
@@ -165,6 +165,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - A map with a million flights could freeze the page for up to 30 seconds without a graphics card.
 - A selection on a map up to the horizon could miss a few paths in the outermost copies of the world. When a filter changed while a
   map was still looking for the selected rows of paths, some could be missing as well.
+- A drag that selects on a map did nothing while the map was linked with other charts.
 - Rays on a map that start at a pole pointed in a wrong direction, and rays that end beyond 540 degrees of longitude did not show.
 - Colors of a scatter plot with many points could change by one of 256 steps, depending on how busy the graphics card was.
 - With many transparent points, the colors of a map could change by one or two of 256 steps each time it was drawn.
