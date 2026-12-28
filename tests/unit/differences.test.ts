@@ -11,6 +11,7 @@ import type { ClientDataField, ClientDataTransformation } from '../../packages/m
 import { createClientDataView } from '../../packages/m-charts/src/client-data-view/index.ts';
 import { createReadonlyArrayView } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
 import { KERNEL_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+import { MIN_THREAD_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernelThreads.ts';
 
 let seed = 11;
 const random = () => {
@@ -167,6 +168,16 @@ for (const values of [[3, 1, null, 2, 4], [3n, 1n, null, 2n, 4n]]) {
   });
   assert.deepEqual(orders, [false, true], 'only the second time orders all rows');
   assert.deepEqual(values, calculate({ direction: 'backward', id: '', input: 'input', op: 'difference', orderBy: 'order', output: '', partitionBy: ['part'] }, fields, [...active], rowCount));
+}
+
+// Numbers behind a field are enough to order its rows, as a list of its values takes long.
+{
+  const rowCount = MIN_THREAD_ROWS;
+  const order = decodeClientField(Float32Array.from({ length: rowCount }, (_, row) => row * 7_919 % 65_537), { encodedScale: 0.5, kind: 'numeric' });
+  Object.defineProperty(order, 'values', { get() { throw new Error('Nobody needs the list.'); } });
+  const input: ClientDataField = { kind: 'numeric', values: Float64Array.from({ length: rowCount }, (_, row) => row * 7_919 % 65_537) };
+  const values = calculateDifferences({ direction: 'backward', input, order, parts: [] }, createFullRowMask(rowCount), createColumnCache(), rowCount);
+  assert.ok(Float64Array.from({ length: 5_000 }, (_, row) => values[row + 1] as number).every((change) => change === 0 || change === 1));
 }
 
 console.log('Differences passed.');

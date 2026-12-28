@@ -29,7 +29,7 @@ const MAX_BYTES = 2 ** 31;
 /** Stands for characters that UTF-8 does not have. */
 const REPLACEMENT = '\ufffd';
 
-/** Null when a column has values of other kinds, or too many characters. */
+/** Null when a column has values of other kinds, halves of characters next to each other, or too many characters. */
 export function* encodeTexts(values: ArrayLike<ClientDataValue>, isLowered = false): RowWork<TextColumn | null> {
   const { length } = values;
   const encoder = new TextEncoder();
@@ -58,6 +58,8 @@ export function* encodeTexts(values: ArrayLike<ClientDataValue>, isLowered = fal
       starts[start + index] = end;
       end += isSimple ? texts[index]!.length : countBytes(texts[index]!);
     }
+    // Two halves of a character in different rows have become a whole one.
+    if (end !== written + starts[start]!) return null;
     yield;
   }
   starts[length] = end;

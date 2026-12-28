@@ -1,6 +1,6 @@
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createRowRunner, KERNEL_ROWS, MAX_KERNEL_PARTS, writeDifferences, writeRows, isAscending as checkOrder, type KernelNumbers, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
-import { createSharedArray, MIN_THREAD_ROWS } from '../../plot-engine/core/rowKernelThreads.js';
+import { countWorkers, createSharedArray, MIN_THREAD_ROWS } from '../../plot-engine/core/rowKernelThreads.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { numberOnWorkers, sortColumn, type SortNumbers } from '../../plot-engine/core/sortThreads.js';
@@ -333,7 +333,7 @@ function sortByFields(
   // Every sort keeps the order of equal rows, so the last field comes first.
   const lastFirst = [...fields].reverse();
   const orderCount = fields.length - partCount;
-  const quickKeys = rowCount < MIN_THREAD_ROWS || list !== undefined ? [] : lastFirst.flatMap((field) => getQuickKey(field, cache, rowCount) ?? []);
+  const quickKeys = rowCount < MIN_THREAD_ROWS || list !== undefined || countWorkers() === 0 ? [] : lastFirst.flatMap((field) => getQuickKey(field, cache, rowCount) ?? []);
   if (quickKeys.length === fields.length) {
     let order: Uint32Array | null | undefined = null;
     for (const key of quickKeys) {
@@ -410,12 +410,15 @@ function getQuickKey(field: ClientDataField, cache: ColumnCache, rowCount: numbe
   if (getEpochHalves(field) !== null) return field.values as BigInt64Array;
   const read = field.kind === 'numeric' ? createNumberReader(field) : getTimeNumbers(field)?.read;
   if (read === undefined) return null;
-  const isPlain = field.kind === 'numeric' && !isFieldDecoded(field) && getFormula(field) === undefined && isNumberArray(field.values);
-  let key = field.values as Float64Array;
-  if (!isPlain) {
+  let key: KernelNumbers | null = null;
+  // Reading the values of other fields would make a list of them.
+  if (field.kind === 'numeric' && !isFieldDecoded(field) && getFormula(field) === undefined && isNumberArray(field.values)) key = field.values;
+  const isPlain = key !== null;
+  if (key === null) {
     if (read.number === undefined) return null;
-    key = createSharedArray(Float64Array, rowCount);
-    if (writeRows({ number: read.number, rows: { op: 'all' } }, rowCount, key) === null) return null;
+    const written = createSharedArray(Float64Array, rowCount);
+    if (writeRows({ number: read.number, rows: { op: 'all' } }, rowCount, written) === null) return null;
+    key = written;
   }
   const count = (min: number, max: number) => createRowRunner({ max, min, op: 'range', values: key })?.run(0, rowCount).markedCount;
   // Numbers that are not there come last. `compareValues` puts others somewhere else.
