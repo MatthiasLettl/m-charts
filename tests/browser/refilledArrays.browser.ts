@@ -69,6 +69,9 @@ function createSource(chart: Chart, { color, shape, size, x, y }: Data) {
 
 interface Shown { readonly plot: { dispose(): void; update(options: object): void }; readonly source: ReturnType<typeof createSource>; readonly view: ClientDataView | undefined }
 
+/** Whether the last frame was a preview that a complete one follows, as with paths on a slow computer. */
+let isCoarse = false;
+
 async function show({ chart, mode, renderer }: RefillOptions, data: Data, mapping: Mapping, hasView = true): Promise<Shown> {
   const [createView, createPlot] = factories[chart] as unknown as [(options: object) => ClientDataView, (host: Element, options: object) => Promise<Shown['plot']>];
   const source = createSource(chart, data);
@@ -79,8 +82,11 @@ async function show({ chart, mode, renderer }: RefillOptions, data: Data, mappin
   const binding = mapping === 'own' ? { view } : { fieldByAxis: others, fieldByKey: others, fieldByParameter: others, view, xField: 'otherX', yFieldByKey: { y: 'otherY' } };
   const range = { max: 100, min: 0 };
   const counts = { max: data.x.length / 20, min: 0 };
+  isCoarse = false;
   const plot = await createPlot(document.querySelector('#host')!, {
-    ...source, mode: 'pan', renderer, ...hasView && { clientView: binding }, ...isMap && { viewport: { center: { x: 50, y: 40 }, zoom: 1.2 } },
+    ...source, mode: 'pan', onMetrics: ({ detail = '{}', phase }: { readonly detail?: string; readonly phase: string }) => {
+      if (phase === 'render') isCoarse = (JSON.parse(detail) as { readonly coarse?: boolean }).coarse === true;
+    }, renderer, ...hasView && { clientView: binding }, ...isMap && { viewport: { center: { x: 50, y: 40 }, zoom: 1.2 } },
     ...chart === 'histogram' && { viewport: { subplotById: { x: { x: range, y: counts }, y: { x: range, y: counts } } } },
     ...isXy && { axisMode: 'xy', viewport: { x: range, yByPlot: { a: range } }, visualizationMode: mode }, ...chart === 'table' && { sort: [{ columnId: 'y', direction: 'ascending' }] },
   });
@@ -107,12 +113,14 @@ async function readRest(expected?: Uint32Array) {
   const endsAt = performance.now() + (expected === undefined ? 0 : 3_000);
   // A slow computer shows an empty page for a while. A heatmap has only a few shades of gray.
   const isEmpty = (pixels: Uint32Array) => new Set(pixels).size < 8;
-  for (let last = await readScreen(); ;) {
+  // The screen can be behind the last frame, so that both pictures have to be from after it.
+  for (let wasWhole = !isCoarse, last = await readScreen(); ;) {
     if (expected !== undefined && compare(last, expected) < 1e-3) return last;
     await wait(150);
+    const isWhole = !isCoarse;
     const next = await readScreen();
-    if (performance.now() > endsAt && !isEmpty(next) && next.every((value, index) => value === last[index])) return next;
-    last = next;
+    if (performance.now() > endsAt && wasWhole && isWhole && !isEmpty(next) && next.every((value, index) => value === last[index])) return next;
+    [last, wasWhole] = [next, isWhole];
   }
 }
 
