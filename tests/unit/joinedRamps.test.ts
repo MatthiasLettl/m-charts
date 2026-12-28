@@ -27,6 +27,7 @@ assert.deepEqual(findJoinedRamps([calculated(0, [1, 2], all), calculated(1, [2, 
 for (const [name, paints] of Object.entries<readonly RowPaint[]>({
   'another color': [first, ramp(0.5, 1, 9, 3, after(0.5))],
   'another column': [first, ramp(0.5, 1, 2, 3, after(0.5), { values: values.slice() })],
+  'a row between': [ramp(0, 1.75, 1, 2, all), ramp(1.75, 3, 2, 3, after(1.75 + 2 ** -51))],
   'another end': [first, ramp(0.6, 1, 2, 3, after(0.6))],
   'another rule': [first, ramp(0.5, 1, 2, 3, after(0.4))],
   'another start': [first, ramp(0.5, 1, 2, 3, after(0.51))],

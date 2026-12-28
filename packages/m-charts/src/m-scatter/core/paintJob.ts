@@ -1,4 +1,6 @@
-import type { KernelNumbers, KernelRamp, NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import { isSamePlace } from '../../client-data-view/core/renewedValues.js';
+import { fitsInFloats } from '../../client-data-view/core/rowStyles.js';
+import type { KernelNumbers, NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { RampValues, writeInBlocks } from './rampValues.js';
 import type { StyleLayer, StylePlan } from './stylePlan.js';
 
@@ -50,14 +52,9 @@ const isRawColumn = ({ op, values }: ColumnLayer): boolean =>
 
 export const getValueBytes = ({ numbers, values }: Omit<PaintColumn<unknown>, 'buffer'>): number => numbers || 'op' in values ? 4 : values.BYTES_PER_ELEMENT;
 
-const isInFloat = (value: number): boolean => value !== 0 && Number.isFinite(Math.fround(value));
-
-/** Whether 32-bit floats can tell where a ramp ends. */
-const isPlainRamp = ({ span }: KernelRamp): boolean => !Number.isFinite(span) || isInFloat(1 / span);
-
 /** Whether a shader can work a plan out. */
 export function canPaint({ layers }: StylePlan): boolean {
-  return layers.length <= MAX_PAINT_LAYERS && layers.every((layer) => layer.op !== 'ramp' || isPlainRamp(layer.ramp)) &&
+  return layers.length <= MAX_PAINT_LAYERS && layers.every((layer) => layer.op !== 'ramp' || fitsInFloats(layer.ramp)) &&
     new Set(layers.flatMap((layer) => layer.op === 'constant' ? [] : [layer.values])).size <= MAX_PAINT_COLUMNS;
 }
 
@@ -69,8 +66,7 @@ export function findPaintColumn<Buffer>(columns: readonly PaintColumn<Buffer>[],
 }
 
 function isSameColumn(left: KernelNumbers | NumberKernel, right: KernelNumbers | NumberKernel): boolean {
-  return left === right || (!('op' in left) && !('op' in right) && left.constructor === right.constructor &&
-    left.buffer === right.buffer && left.byteOffset === right.byteOffset && left.length === right.length);
+  return left === right || !('op' in left) && !('op' in right) && isSamePlace(left, right);
 }
 
 /** What the buffer of a new column gets. */

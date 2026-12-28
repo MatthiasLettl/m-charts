@@ -9,7 +9,16 @@ export type RowStyle =
   /** Rows without a finite value have the bits of `base`. */
   | { readonly op: 'ramp'; readonly base: number; readonly ramp: KernelRamp; readonly values: KernelNumbers };
 
-/** Null when a row needs more than one value, or a style of its own. */
+/** The smallest 32-bit float that every graphics card tells from zero. */
+const MIN_FLOAT = 2 ** -126;
+
+/** Whether 32-bit floats can tell where a ramp ends, as a shader needs it. */
+export function fitsInFloats({ span }: KernelRamp): boolean {
+  const scale = Math.fround(Math.abs(1 / span));
+  return !Number.isFinite(span) || (Number.isFinite(scale) && scale >= MIN_FLOAT);
+}
+
+/** Null when a row needs more than one value, or a style of its own, and for a ramp that a shader cannot tell. */
 export function getRowStyle({ base, paints }: Pick<RowPainting, 'base' | 'paints'>): RowStyle | null {
   const codes = findCodes(paints);
   if (codes !== undefined) {
@@ -40,7 +49,7 @@ export function getRowStyle({ base, paints }: Pick<RowPainting, 'base' | 'paints
     else if (paint.op === 'ramp' && style?.op === 'constant') style = { base: style.value, op: 'ramp', ramp: paint.ramp, values: paint.values };
     else return null;
   }
-  return style;
+  return style?.op === 'ramp' && !fitsInFloats(style.ramp) ? null : style;
 }
 
 /** Numbers with so few different values are codes as well. */

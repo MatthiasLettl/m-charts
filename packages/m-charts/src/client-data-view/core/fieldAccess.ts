@@ -4,6 +4,7 @@ import {
 } from './columnScan.js';
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
+import { nextNumber } from '../../plot-engine/core/nextNumber.js';
 import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { createRowRunner, writeRows, type KernelTimes } from '../../plot-engine/core/rowKernels.js';
 import { datetimeBigInt } from './expressions.js';
@@ -126,14 +127,6 @@ export function createRangeColumn(field: ClientDataField, read: BlockReader, cac
 
 const number = new Float64Array(1);
 const numberBits = new BigInt64Array(number.buffer);
-
-/** The next larger (1) or smaller (-1) 64-bit float. */
-export function nextNumber(value: number, direction: -1 | 1): number {
-  if (value === 0) return direction * Number.MIN_VALUE;
-  number[0] = value;
-  numberBits[0]! += value > 0 === direction > 0 ? 1n : -1n;
-  return number[0]!;
-}
 
 /** The smallest finite number that passes, or Infinity. All larger ones have to pass as well. */
 function findNumber(passes: (value: number) => boolean): number {

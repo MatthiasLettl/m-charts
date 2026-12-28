@@ -1,3 +1,4 @@
+import { nextNumber } from './nextNumber.js';
 import type { KernelRamp, PaintSteps } from './rowKernelProgram.js';
 
 type Paint = PaintSteps['paints'][number];
@@ -26,7 +27,7 @@ function isNext(paint: Paint, before: Paint): boolean {
   const { rows, ramp } = paint as Paint & { ramp: KernelRamp };
   const { start } = ramp;
   const isAfterStart = (rows.op === 'range' && rows.values === number || rows.op === 'between' && rows.number === number) &&
-    rows.max === Number.MAX_VALUE && rows.min >= start && rows.min <= start + Math.max(Math.abs(start) * 2 ** -52, Number.MIN_VALUE);
+    rows.max === Number.MAX_VALUE && (rows.min === start || rows.min === nextNumber(start, 1));
   return isAfterStart && ramp.span > 0 && ramp.span < Infinity && meets((before as { ramp: KernelRamp }).ramp, ramp);
 }
 

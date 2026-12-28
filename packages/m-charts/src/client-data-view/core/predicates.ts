@@ -1,3 +1,4 @@
+import { nextNumber } from '../../plot-engine/core/nextNumber.js';
 import {
   BLOCK_ROWS, createAllTest, createAnyTest, createNotTest, createRangeTest, createRowwiseTest, createShapeTest, withKernel, writeCodes,
   writeLess, writeMembers, type BlockReader, type BlockTest,
@@ -5,7 +6,7 @@ import {
 import { compileCodeTest, type CodeContext } from './codeFormula.js';
 import { compileDataExpression, datetimeBigInt, finiteNumeric, validFieldValue } from './expressions.js';
 import {
-  createEpochRangeTest, createNumberReader, createRangeColumn, getColumnCodes, getColumnKey, getTimeNumbers, nextNumber,
+  createEpochRangeTest, createNumberReader, createRangeColumn, getColumnCodes, getColumnKey, getTimeNumbers,
   type ColumnCache, type RangeColumn,
 } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';

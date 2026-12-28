@@ -1,3 +1,4 @@
+import { fitsInFloats } from '../../client-data-view/core/rowStyles.js';
 import { findJoinedRamps } from '../../plot-engine/core/joinedRamps.js';
 import type { KernelRamp, NumberKernel, PaintSteps, RowKernel, RowPainting } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelGpuPage, StoredColumn } from './gpuPages.js';
@@ -241,9 +242,10 @@ export function planPainting(
     if (rows.op !== 'all') conditions.unshift(`hasMark(row, ${masks.includes(rows) ? masks.indexOf(rows) : masks.push(rows) - 1}u)`);
     lines.push(conditions.length === 0 ? `painted = ${value};` : `if (${conditions.join(' && ')}) { painted = ${value}; }`);
   };
-  const paintRamp = (number: NumberKernel, { isClamped, span, start, to }: KernelRamp, rows: RowKernel, isJoined: boolean) => {
+  const paintRamp = (number: NumberKernel, ramp: KernelRamp, rows: RowKernel, isJoined: boolean) => {
+    const { isClamped, span, start, to } = ramp;
     const input = calculate(number, isClamped && span > 0 && span < Infinity ? start : undefined);
-    if (input.error + (Math.abs(start) + sizeOf(input)) * ROUNDING > Math.abs(span) * RAMP_ERROR) isPossible = false;
+    if (input.error + (Math.abs(start) + sizeOf(input)) * ROUNDING > Math.abs(span) * RAMP_ERROR || !fitsInFloats(ramp)) isPossible = false;
     const position = `(${input.name()} - ${float(start)}) * ${float(1 / span)}`;
     if (isJoined) rows = { op: 'all' };
     const isIn = isJoined ? [`${position} > 0.0`] : [];
