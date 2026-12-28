@@ -142,14 +142,17 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
       continue;
     }
     const heightRows = heights.map((height) => getRows([height]) ?? null);
+    const lengthRows = layer.type === 'ray' && layer.lengthKey !== undefined ? getValueRows(columns, [values[layer.lengthKey]]) : null;
+    const plain = layer.type === 'ray' ? { ...layer, lengthKey: undefined } : null;
     for (let row = 0; row < x.length; row += 1) {
       if (!isPosition(x[row]!, y[row]!) || !hasPosition(rows ?? null, row)) continue;
       if (isStroke) {
+        const stroke = plain !== null && !hasPosition(lengthRows, row) ? plain : layer;
         // Without an end there is no stroke.
-        const end = getStrokeEnd(layer, columns, row);
+        const end = getStrokeEnd(stroke, columns, row);
         if (end === null || !isPosition(end.x, end.y)) continue;
         extent.add(end.x, end.y);
-        if (layer.type === 'ray') for (const peak of getRayPeaks(layer, columns, row, { x: x[row]!, y: y[row]! })) extent.add(peak.x, peak.y);
+        if (stroke.type === 'ray') for (const peak of getRayPeaks(stroke, columns, row, { x: x[row]!, y: y[row]! })) extent.add(peak.x, peak.y);
       }
       extent.add(x[row]!, y[row]!);
       heights.forEach((height, index) => {

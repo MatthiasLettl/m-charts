@@ -113,19 +113,26 @@ function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionSha
   const rows = new Uint32Array(Math.ceil(scene.rowCount / 32));
   if (shape.points.length < 3) return rows;
   const layers = scene.getLayers();
-  for (const state of layers) {
+  // `limit` has the rows that count, or with -1 as `others` the ones that do not.
+  const visitLayer = function* (state: LayerData, limit: RowMask | null, others = 0): Generator<undefined, void> {
     const isFlat = camera.globeness === 0 && state.altitudeRange[0] === 0 && state.altitudeRange[1] === 0;
     const test = shape.kind === 'ground' ? createGroundTest(shape.points, columns)
       : (isFlat ? createFlatTest(shape.points, camera, columns) : null) ?? createScreenTest(shape.points, camera, columns, state.altitudeRange);
     yield;
+    const found = limit === null ? rows : new Uint32Array(rows.length);
+    if (state.path === undefined) yield* visitMarks(state, columns, test, found, layers.length === 1 && limit === null);
+    else for (const part of yield* state.path.complete()) yield* visitPath(state, part, test, found);
+    if (limit !== null) for (let word = 0; word < rows.length; word += 1) rows[word]! |= found[word]! & ((limit[word] ?? 0) ^ others);
+  };
+  for (const state of layers) {
     const { layer } = state;
-    // The columns of formulas also have numbers for the rows that a filter hides. Marks need all of these values, but no altitude or length.
+    // The columns of formulas also have numbers for the rows that a filter hides. Marks need all of these values.
     const keys = [layer.xKey, layer.yKey, ...layer.type === 'segment' ? [layer.endXKey, layer.endYKey] : layer.type === 'ray' ? [layer.angleKey] : []];
     const shown = getValueRows(columns, keys.map((key) => key === undefined ? columns.x : columns.y[key]));
-    const found = shown === null ? rows : new Uint32Array(rows.length);
-    if (state.path === undefined) yield* visitMarks(state, columns, test, found, layers.length === 1);
-    else for (const part of yield* state.path.complete()) yield* visitPath(state, part, test, found);
-    if (shown !== null) for (let word = 0; word < rows.length; word += 1) rows[word]! |= found[word]! & (shown[word] ?? 0);
+    // Without an altitude or a length, a mark is on the ground or has the length of its layer.
+    const plain = shown === null ? scene.getPlainLayer(state) : null;
+    yield* visitLayer(state, shown ?? plain?.valueRows ?? null);
+    if (plain !== null) yield* visitLayer(plain.state, plain.valueRows, -1);
   }
   return rows;
 }

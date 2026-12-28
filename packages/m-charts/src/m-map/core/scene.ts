@@ -1,3 +1,4 @@
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { getRowsCount, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, createRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
@@ -670,6 +671,24 @@ export class MapScene {
     for (const { ends, order } of layers) if (ends !== undefined) orders.set(order, [...orders.get(order) ?? [], ends]);
     for (const [order, ends] of orders) order.setEnds(ends);
     return layers;
+  }
+
+  /** A layer as the rows have it that a filter hides, when a formula calculates their altitude or length. The rows with a value need the other one. */
+  getPlainLayer(state: LayerData): { readonly state: LayerData; readonly valueRows: RowMask } | null {
+    const { columns } = this.options;
+    const { altitude, endAltitude, layer } = state;
+    const length = layer.type === 'ray' && layer.lengthKey !== undefined ? columns.y[layer.lengthKey] : undefined;
+    const valueRows = getValueRows(columns, [altitude, endAltitude, length]);
+    if (valueRows === null) return null;
+    const [low, high] = [altitude, endAltitude].map((values) => getValueRows(columns, [values]) === null ? values : undefined);
+    const plain = {
+      ...state, altitude: low, altitudeRange: low === undefined && high === undefined ? [0, 0] as const : state.altitudeRange, endAltitude: high,
+    };
+    if (layer.type !== 'ray' || getValueRows(columns, [length]) === null) return { state: plain, valueRows };
+    const plainLayer = { ...layer, lengthKey: undefined };
+    const starts = this.getOrder(layer.xKey, layer.yKey);
+    const ends = this.getEnds(plainLayer, starts.positions);
+    return { state: { ...plain, ends, layer: plainLayer, order: this.getEndOrder(starts, ends) }, valueRows };
   }
 
   /** With the range of the rows before `start`, and with zero. */

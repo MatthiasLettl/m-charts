@@ -1,3 +1,4 @@
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import { defineRows, getRows, getRowsCount, hasSameRows, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
@@ -558,6 +559,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       if (optionsState.spec !== spec || (current !== columns && !(
         boundColumns.has(columns as XyColumns) && boundColumns.has(current as XyColumns) &&
         current.x === columns.x && Object.keys(columns.y).every((key) => current.y[key] === columns.y[key]) &&
+        getValueRows(current, [current.x, ...Object.values(current.y)]) === getValueRows(columns, [columns.x, ...Object.values(columns.y)]) &&
         (current.activeMask === columns.activeMask || spec.layers.every(({ type }) => type !== 'line'))
       ))) continue;
       const visibleRows = await runInSlices(findVisibleRows(rows, current as XyColumns), isCurrent);

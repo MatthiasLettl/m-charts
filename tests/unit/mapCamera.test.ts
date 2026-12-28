@@ -11,7 +11,6 @@ import {
   calculateMapDomain, extendMapDomain, fitMapBounds, getVisibleMapBounds, interpolateMapViewport, moveMapViewport, zoomMapToRectangle,
 } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 import type { MapBounds, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
-import type { MapBounds, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 
 const near = (actual: number, expected: number, tolerance: number, message?: string) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `${message ?? 'value'}: ${actual} is not close to ${expected}`);
