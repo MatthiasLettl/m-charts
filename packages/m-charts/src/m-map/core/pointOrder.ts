@@ -1,6 +1,7 @@
 import { countBits, countRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
+import { keepArrays } from '../../plot-engine/core/sortThreads.js';
 import { createRowValues, touchMapBuffer, type MapRowValues } from './buffers.js';
 import { ColumnHash } from './columnHash.js';
 import { createKernelOrder } from './kernelOrder.js';
@@ -42,6 +43,8 @@ const MAX_PENDING_MASKS = 2;
 /** Rows of one step, about half a millisecond. */
 const STEP_ROWS = 65_536;
 const HASH_ROWS = STEP_ROWS * 8;
+/** Numbers of one step of a copy. */
+const COPIED_WORDS = 2 ** 20;
 
 /** First position and number of rows, one after the other, from back to front. */
 type Runs = readonly number[];
@@ -158,10 +161,17 @@ export class PointOrder {
   private sparseOrders = new WeakMap<RowMask, PointOrder | null>();
   /** The ones that are not ready. */
   private pending: readonly PointOrder[] = [];
+  private readonly isBrief: boolean;
   private readonly values: MapRowValues;
 
-  /** With `columns` the order reads the positions on its own. `isHashed` when `matches` has to tell whether they changed. */
-  constructor(positions: MapPositions | null, private columns: PositionColumns | null = null, isHashed = false) {
+  /**
+   * With `columns` the order reads the positions on its own. `isHashed` when `matches` has to tell whether they changed.
+   * An order that `isBrief` does not keep shared memory, since browsers would give that back later than the next orders need theirs.
+   */
+  constructor(
+    positions: MapPositions | null, private columns: PositionColumns | null = null, { isBrief = false, isHashed = false }: { readonly isBrief?: boolean; readonly isHashed?: boolean } = {},
+  ) {
+    this.isBrief = isBrief;
     this.known = positions;
     this.hash = isHashed ? new ColumnHash() : null;
     this.values = createRowValues(2, 0, (start, count, out) => out.set(this.places.subarray(start * 2, (start + count) * 2)));
@@ -217,6 +227,12 @@ export class PointOrder {
       this.steps = null;
     }
     return this.isSettled;
+  }
+
+  /** Nobody needs this order any more. */
+  cancel(): void {
+    this.steps?.return();
+    this.steps = null;
   }
 
   /** Does all of the work. */
@@ -492,11 +508,12 @@ export class PointOrder {
     do {
       // Rows that follow meanwhile are not part of it.
       const count = this.rowCount;
-      const sorted = yield* this.sort(count);
+      let sorted = yield* this.sort(count);
       if (this.origin !== null) {
         const { rows } = this.origin;
         for (let index = 0; index < sorted.length; index += 1) sorted.order[index] = rows[sorted.order[index]!]!;
       }
+      if (this.isBrief && !this.isSorted) sorted = yield* copyOrder(sorted);
       const endBlocks = new Map<MapPositions, Blocks>();
       for (const ends of count > MAX_DIRECT_ROWS ? this.ends : []) {
         const blocks = new Uint32Array(sorted.blocks.length);
@@ -526,12 +543,13 @@ export class PointOrder {
   }
 
   /** The rows behind the sorted ones keep their positions, since a new order has as many rows as the old one had until then. */
-  private replaceRows({ blocks, length, order, places }: SampledOrder): void {
+  private replaceRows({ blocks, length, memory, order, places }: SampledOrder): void {
     // Nothing of these columns is kept.
     [this.blocks, this.places, this.rows] = [this.blocks, this.places, this.rows].map((values) => extendColumn(values, values.length, 0)) as [Blocks, Uint32Array, Uint32Array];
     this.rows.set(order.subarray(0, length));
     this.places.set(places.subarray(0, length * 2));
     this.blocks.set(blocks);
+    if (memory !== undefined) keepArrays([memory]);
     this.tail = this.tail.flatMap((part) => (part.end <= length ? [] : [{ ...part, start: Math.max(part.start, length) }]));
     // This block can also have rows from behind.
     const start = length - length % BLOCK_ROWS;
@@ -810,6 +828,26 @@ function addToHash(hash: ColumnHash, x: ArrayLike<number>, y: ArrayLike<number>,
   const end = Math.min(x.length, start + STEP_ROWS);
   hash.add(x, start, end);
   hash.add(y, start, end);
+}
+
+/** Puts an order into arrays of its own, so that the next one can have its shared memory. */
+function* copyOrder(sorted: SampledOrder): Generator<undefined, SampledOrder> {
+  const { memory } = sorted;
+  if (memory === undefined) return sorted;
+  try {
+    const copies: Uint32Array[] = [];
+    for (const values of [sorted.order, sorted.places]) {
+      const copy = new Uint32Array(values.length);
+      for (let from = 0; from < values.length; from += COPIED_WORDS) {
+        copy.set(values.subarray(from, from + COPIED_WORDS), from);
+        yield;
+      }
+      copies.push(copy);
+    }
+    return { blocks: sorted.blocks, length: sorted.length, order: copies[0]!, places: copies[1]!, starts: sorted.starts };
+  } finally {
+    keepArrays([memory]);
+  }
 }
 
 /** The rows with a position as they follow in the table. */

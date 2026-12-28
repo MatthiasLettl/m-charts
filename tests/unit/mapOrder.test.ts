@@ -154,7 +154,7 @@ for (const [name, place] of Object.entries({
   const isActive = (row: number) => (mask[row >>> 5]! >>> (row & 31) & 1) === 1;
   const positions = encodePositions(x, y);
   const whole = new PointOrder(positions);
-  const parts = new PointOrder(null, { x, y }, true);
+  const parts = new PointOrder(null, { x, y }, { isHashed: true });
   const area = { maxX: 2e7, maxY: 3e7, minX: -5e7, minY: -2e7 };
   const find = (order: PointOrder, originX: number) => {
     const found: number[] = [];

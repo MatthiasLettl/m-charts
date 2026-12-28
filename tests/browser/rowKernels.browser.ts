@@ -10,6 +10,10 @@ import { countSeries, findLineRows, type LineRows } from '../../packages/m-chart
 import type { TableColumnKind } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/aggregation.ts';
 import type { HistogramColumns } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { createKernelOrder } from '../../packages/m-charts/src/m-map/core/kernelOrder.ts';
+import type { PositionSource } from '../../packages/m-charts/src/m-map/core/mapKernels.ts';
+import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
+import type { SampledOrder } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
 import { cullPoints } from '../../packages/m-charts/src/m-map/core/pointCulling.ts';
 import { createPointView } from '../../packages/m-charts/src/m-map/core/pointImages.ts';
 import { MapScene, type MapPointPart } from '../../packages/m-charts/src/m-map/core/scene.ts';
@@ -26,8 +30,8 @@ import {
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { countWorkers, hasThreads, isShared } from '../../packages/m-charts/src/plot-engine/core/rowKernelThreads.ts';
 import { createRowGrouper, type GroupedRows } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
-import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
-import { sortColumn, type SortNumbers } from '../../packages/m-charts/src/plot-engine/core/sortThreads.ts';
+import { runNow, yieldToPage } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
+import { keepArrays, sortColumn, type SortNumbers } from '../../packages/m-charts/src/plot-engine/core/sortThreads.ts';
 
 /** Other threads look through long columns before the chart starts, and see later changes of them. */
 export async function startLongHistogram(renderer: 'webgl2' | 'webgpu') {
@@ -660,6 +664,89 @@ export async function compareHiddenPoints(rowCount: number) {
     }
   }
   return result;
+}
+
+/** The rows of a map in the order in which it draws them, from all cores and from one. */
+export async function compareMapOrders(rowCount: number) {
+  const random = (row: number, seed: number) => (Math.imul(row + 1, seed) >>> 0) / 2 ** 32;
+  const create = (Values: typeof Float32Array | typeof Float64Array | typeof Int16Array, value: (row: number) => number) => {
+    const values = new Values(new SharedArrayBuffer(rowCount * Values.BYTES_PER_ELEMENT) as unknown as ArrayBuffer);
+    for (let row = 0; row < rowCount; row += 1) values[row] = value(row);
+    return values;
+  };
+  const share = (values: Uint32Array) => {
+    const shared = new Uint32Array(new SharedArrayBuffer(values.byteLength) as unknown as ArrayBuffer);
+    shared.set(values);
+    return shared;
+  };
+  const [x, y] = [create(Float64Array, (row) => (random(row, 0x9e3779b1) - 0.5) * 360), create(Float64Array, (row) => (random(row, 0x85ebca6b) - 0.5) * 180)];
+  const places = encodePositions(x, y);
+  const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, (_, word) => word % 1100 < 1030 ? 0 : Math.imul(word + 1, 0x9e3779b1));
+  const [city, village] = [(row: number, seed: number) => (random(row, seed) - 0.5) * 0.01, (row: number, seed: number) => (random(row, seed) - 0.5) * 1e-5];
+  const sources: Record<string, Omit<PositionSource, 'count'>> = {
+    world: { isEncoded: false, x, y },
+    filtered: { isEncoded: false, mask, x, y },
+    encoded: { isEncoded: true, mask, x: share(places.x), y: share(places.y) },
+    // Nearly all rows in a few squares, which have to be split again.
+    cities: { isEncoded: false, x: create(Float64Array, (row) => row % 1000 === 0 ? x[row]! : row % 3 * 40 + city(row, 0x9e3779b1)), y: create(Float64Array, (row) => row % 1000 === 0 ? y[row]! : city(row, 0x85ebca6b)) },
+    // And then once more.
+    villages: { isEncoded: false, x: create(Float64Array, (row) => row % 1000 === 0 ? x[row]! : village(row, 0x9e3779b1)), y: create(Float64Array, (row) => row % 1000 === 0 ? y[row]! : 48 + village(row, 0x85ebca6b)) },
+    'one place': { isEncoded: false, x: create(Float32Array, (row) => row === 0 ? -170 : 8), y: create(Float32Array, (row) => row === 0 ? -80 : 48) },
+    'whole degrees': { isEncoded: false, x: create(Int16Array, (row) => row % 541), y: create(Int16Array, (row) => row % 190 - 95) },
+    'no place': { isEncoded: false, x: create(Float32Array, () => Number.NaN), y: create(Float32Array, () => 0) },
+  };
+  await prepareRowKernels([x]);
+  const result: Record<string, { isSame: boolean; isShared: boolean; length: number; ms: readonly number[] }> = {};
+  const order = (source: PositionSource) => {
+    const startedAt = performance.now();
+    return { ...runNow(createKernelOrder(source)), ms: Math.round(performance.now() - startedAt) };
+  };
+  const isSame = (all: SampledOrder, one: SampledOrder) => all.length === one.length && String(all.starts) === String(one.starts) &&
+    // Behind the rows with a position, there is room for more.
+    ([['blocks', Infinity], ['order', one.length], ['places', Infinity]] as const).every(([key, end]) =>
+      all[key].length === one[key].length && all[key].subarray(0, end).every((value, index) => value === one[key][index]));
+  for (const [name, source] of Object.entries(sources)) {
+    const all = order({ count: rowCount, ...source });
+    const one = order({ count: rowCount, ...source, x: (source.x as Float64Array).slice(), y: (source.y as Float64Array).slice() });
+    result[name] = {
+      isSame: isSame(all, one),
+      isShared: isShared(all.order) && !isShared(one.order), length: all.length, ms: [one.ms, all.ms],
+    };
+  }
+  // The next order gets the memory of one that is given up, once no worker writes there any more.
+  const { cities, world } = sources as Record<'cities' | 'world', Omit<PositionSource, 'count'>>;
+  const one = order({ count: rowCount, ...world, x: (world.x as Float64Array).slice(), y: (world.y as Float64Array).slice() });
+  const memories = new Set<ArrayBufferLike>();
+  let sameCount = 0;
+  for (let steps = 1; steps <= 40; steps += 1) {
+    const work = createKernelOrder({ count: rowCount, ...cities });
+    for (let step = 0; step < steps * 5; step += 1) {
+      if (work.next().done === true) break;
+      if (step % 5 === 4) await yieldToPage();
+    }
+    work.return(undefined as never);
+    if (steps % 2 === 0) await new Promise((resolve) => { setTimeout(resolve, steps % 4 * 5); });
+    const next = order({ count: rowCount, ...world });
+    memories.add(next.order.buffer);
+    if (isSame(next, one)) sameCount += 1;
+    keepArrays([next.memory!]);
+  }
+  // Data that replace others so soon get an order in memory of its own, and still the same one.
+  const spec = resolveMapSpec({ layers: [{ id: 'a', type: 'point', yKey: 'lat' }] });
+  const getColumns = ({ x, y }: Omit<PositionSource, 'count'>) => ({ ids: [], x: x as Float64Array, y: { lat: y as Float64Array } });
+  const scene = new MapScene({ columns: getColumns(world), spec }, { viewport: { center: { x: 0, y: 0 }, zoom: 1 } });
+  const replaced = [world, cities, world].map((source, index) => {
+    if (index > 0) scene.update({ columns: getColumns({ ...source, x: (source.x as Float64Array).subarray(0) }) });
+    scene.finishOrders();
+    const [{ order }] = scene.getLayers() as [ReturnType<MapScene['getLayers']>[number]];
+    const [expected, count] = [createKernelOrder({ count: rowCount, ...source }), order.length];
+    const { order: rows, places } = runNow(expected);
+    return {
+      isSame: count === rowCount && rows.subarray(0, count).every((row, position) => row === order.order[position]) && places.every((place, index) => place === order.places[index]),
+      isShared: isShared(order.order),
+    };
+  });
+  return { givenUp: { memoryCount: memories.size, sameCount }, orders: result, replaced };
 }
 
 /** Sorts the columns of a table on all cores and on one. */

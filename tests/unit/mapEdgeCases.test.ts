@@ -82,7 +82,7 @@ const create = (count: number, value: (row: number) => number) => Float64Array.f
 {
   const count = 262_145;
   const [x, lat] = [create(count + 1, (row) => row % 100), create(count + 1, (row) => row % 80)];
-  const order = new PointOrder(null, { x: x.subarray(0, count), y: lat.subarray(0, count) }, true);
+  const order = new PointOrder(null, { x: x.subarray(0, count), y: lat.subarray(0, count) }, { isHashed: true });
   order.start();
   order.advance();
   order.append({ x, y: lat }, undefined);

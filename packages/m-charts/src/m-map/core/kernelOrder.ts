@@ -1,9 +1,12 @@
 import { getNext } from '../../plot-engine/core/numberSteps.js';
 import { KERNEL_ROWS, type KernelNumbers } from '../../plot-engine/core/rowKernelProgram.js';
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { createRowRunner, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { takeArray } from '../../plot-engine/core/sortThreads.js';
 import { BLOCK_ROWS } from './buffers.js';
 import { arena, DIGIT, DIGIT_BITS, MAX_STEPS, movedAt, SORT_ROWS, projectBlock, RECORD_WORDS, openMapKernels, writeCurves, type PositionSource } from './mapKernels.js';
 import { latToRowUnits, lonToUnits, WORLD_UNITS } from './mercator.js';
+import { canOrderOnWorkers, orderOnWorkers } from './orderThreads.js';
 import { getSampleSteps, type SampledOrder } from './spatialOrder.js';
 
 /** Records in parts, one after the other. */
@@ -55,16 +58,31 @@ function* measureSource(source: PositionSource): Generator<undefined, { readonly
   return { bounds: [west, east, Math.floor(latToRowUnits(maxY)), Math.floor(latToRowUnits(minY))], total };
 }
 
+/** Null when the browser has no room for it in one piece. */
+function openMemory(words: number, rowCount: number): Uint32Array | null {
+  try {
+    return takeArray(words, rowCount);
+  } catch {
+    return null;
+  }
+}
+
 /** The same order as `createSampledOrder` in WebAssembly. Every step keeps to memory that fits into the caches of a processor. */
 export function* createKernelOrder(source: PositionSource): Generator<undefined, SampledOrder> {
   const { bounds: [minX, maxX, minY, maxY], total } = yield* measureSource(source);
   const grid = Uint32Array.of(minX, minY, Math.max(0, 16 - Math.clz32(maxX - minX)), Math.max(0, 16 - Math.clz32(maxY - minY)));
   const steps = getSampleSteps(total);
   const sizes = Array.from({ length: steps + 1 }, (_, step) => Math.ceil(total / 2 ** step));
-  const order = new Uint32Array(source.count);
-  const places = new Uint32Array(total * 2);
-  const blocks = new Uint32Array(Math.ceil(total / BLOCK_ROWS) * 4);
-  for (let at = 0; at < blocks.length; at += 2) blocks[at] = 0xffff_ffff;
+  const blocks = createSharedArray(Uint32Array, Math.ceil(total / BLOCK_ROWS) * 4, source.count);
+  const clear = () => { for (let at = 0; at < blocks.length; at += 2) [blocks[at], blocks[at + 1]] = [0xffff_ffff, 0]; };
+  clear();
+  const memory = canOrderOnWorkers(source) ? openMemory(source.count + total * 2, source.count) : null;
+  const order = memory?.subarray(0, source.count) ?? new Uint32Array(source.count);
+  const places = memory?.subarray(source.count) ?? new Uint32Array(total * 2);
+  if (memory !== null) {
+    if (yield* orderOnWorkers(source, { grid, sizes }, { blocks, memory, order, places })) return { blocks, length: total, memory, order, places, starts: sizes.reverse() };
+    clear();
+  }
   let done = 0;
 
   const open = () => {

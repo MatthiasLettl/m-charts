@@ -27,6 +27,8 @@ const STEP_ROWS = 131_072;
 export interface SampledOrder {
   readonly blocks: Blocks;
   readonly length: number;
+  /** The shared memory that `order` and `places` are in. `keepArrays` gives it to the next order when nobody needs this one any more. */
+  readonly memory?: Uint32Array;
   /** Rows by position in the order. Has room for as many rows as the positions. */
   readonly order: Uint32Array;
   /** X and Y by position in the order. */

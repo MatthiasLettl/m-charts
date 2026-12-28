@@ -3,6 +3,7 @@ import {
 } from './rowKernelProgram.js';
 import type { BlockJob, KernelModule, RowGroups } from './rowKernels.js';
 import { HIDE_SOURCE } from './hideSource.js';
+import { MAP_ORDER_SOURCE } from './mapOrderSource.js';
 import { REPEAT_SOURCE } from './repeatSource.js';
 import { SORT_SOURCE } from './sortSource.js';
 import { TEXT_SOURCE } from './textSource.js';
@@ -96,7 +97,12 @@ onmessage = ({ data }) => {
   if (data.job) return runQuietly((own) => runJob(data, own));
   seenCount += 1;
   if (data.phase) {
-    const { chunkCount, chunkRows, control, count, phase } = data;
+    const { chunkCount, chunkRows, control, count, isForAll, phase } = data;
+    if (isForAll) {
+      sortPhases[phase](data);
+      Atomics.add(control, ${DONE_GROUPS}, 1);
+      return;
+    }
     for (let chunk = Atomics.add(control, ${NEXT_GROUP}, 1); chunk < chunkCount; chunk = Atomics.add(control, ${NEXT_GROUP}, 1)) {
       sortPhases[phase](data, chunk * chunkRows, Math.min(count, (chunk + 1) * chunkRows), chunk);
       Atomics.add(control, ${DONE_GROUPS}, 1);
@@ -354,6 +360,7 @@ function addCounts(table, counts, from, to) {
 ${SORT_SOURCE}
 ${TEXT_SOURCE}
 ${HIDE_SOURCE}
+${MAP_ORDER_SOURCE}
 ${REPEAT_SOURCE}`;
 
 /** What a worker says when nothing is left of a job. */
@@ -751,6 +758,10 @@ function stopJob({ control, groupCount }: { readonly control: Int32Array; readon
   Atomics.store(control, CANCELLED, 1);
   Atomics.store(control, NEXT_GROUP, groupCount);
 }
+
+/** Lets every worker do a step once, with what it has kept from other ones. False like `runOnWorkers`. */
+export const runOnAllWorkers = (step: { readonly phase: string } & Readonly<Record<string, unknown>>): Generator<undefined, boolean, void> =>
+  runOnWorkers({ ...step, isForAll: true }, countWorkers());
 
 /**
  * Lets the workers share the chunks of a step, while the page can go on. False without workers, or when one of them died.

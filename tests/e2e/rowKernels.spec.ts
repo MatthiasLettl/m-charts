@@ -102,6 +102,19 @@ test('the points of a map that show are the same on all cores as without WebAsse
   expect(entries).toHaveLength(6);
 });
 
+test('the points of a map get the same order from all cores as from one, also after others that were given up', async ({ page }) => {
+  const { givenUp, orders, replaced }: {
+    givenUp: { memoryCount: number; sameCount: number }; orders: Record<string, { isSame: boolean; isShared: boolean; length: number }>;
+    replaced: { isSame: boolean; isShared: boolean }[];
+  } = await page.evaluate(async (fixture) => (await import(fixture)).compareMapOrders(3_000_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`);
+  expect(Object.entries(orders).filter(([, { isSame, isShared }]) => !isSame || !isShared)).toEqual([]);
+  expect(Object.values(orders).map(({ length }) => length > 1000)).toEqual([true, true, true, true, true, true, true, false]);
+  expect(givenUp.sameCount).toBe(40);
+  // Without that, every order would need memory of its own.
+  expect(givenUp.memoryCount).toBeLessThan(10);
+  expect(replaced).toEqual([{ isSame: true, isShared: true }, { isSame: true, isShared: false }, { isSame: true, isShared: false }]);
+});
+
 test('a few of many rows count the same on all cores as on one', async ({ page }) => {
   const result: Record<string, { hasThreads: boolean; isSame: boolean; length: number }> = await page.evaluate(
     async (fixture) => (await import(fixture)).compareFewRows(3_000_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,

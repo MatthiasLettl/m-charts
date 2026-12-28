@@ -257,10 +257,14 @@ interface LayerState extends LayerData {
 }
 
 interface CachedOrder {
+  readonly createdAt: number;
   readonly order: PointOrder;
   readonly x: ArrayLike<number>;
   readonly y: ArrayLike<number>;
 }
+
+/** Browsers take up to about so long to give shared memory back. */
+const MEMORY_MS = 20_000;
 
 /** Rows that get an outline in front of all layers. */
 interface Highlight {
@@ -339,6 +343,8 @@ export class MapScene {
   private layers: LayerState[] | null = null;
   /** The layers before the last change, whose paths can still be useful. */
   private lastLayers: readonly LayerState[] = [];
+  /** The last time that data went that had only been there for a moment. */
+  private hurriedAt = -Infinity;
   private readonly orders = new Map<string, CachedOrder>();
   private pixelRatio = 1;
   /** Of the last frame. */
@@ -412,10 +418,10 @@ export class MapScene {
     const start = previous.x.length;
     const layers = this.getLayers();
     this.options = { ...this.options, columns };
-    for (const [key, { order }] of this.orders) {
+    for (const [key, { createdAt, order }] of this.orders) {
       const { x, y } = getPositionColumns(columns, key);
       order.append({ x, y }, columns.activeMask);
-      this.orders.set(key, { order, x, y });
+      this.orders.set(key, { createdAt, order, x, y });
     }
     const selectedMask = continues(columns.activeMask ?? null, previous.activeMask ?? null) ? this.selectedMask ?? this.lastSelectedMask : null;
     this.resetLayers();
@@ -569,12 +575,12 @@ export class MapScene {
     for (const [key, cached] of this.orders) {
       const { x, y } = getPositionColumns(columns, key, true);
       if (x === undefined || y === undefined || x.length !== cached.order.rowCount) {
-        this.orders.delete(key);
+        this.dropOrder(key, cached);
         continue;
       }
       if (isBound && x === cached.x && y === cached.y) continue;
       if (cached.order.matches({ x, y })) this.orders.set(key, { ...cached, x, y });
-      else this.orders.delete(key);
+      else this.dropOrder(key, cached);
     }
     const old = this.layers;
     this.resetLayers();
@@ -593,6 +599,17 @@ export class MapScene {
       const isTurned = layer.type === 'point' && layer.angleKey !== undefined && columns.y[layer.angleKey] !== previous.y[layer.angleKey];
       if (!isTurned) [state.lookBuffer, state.lookCaches, state.lookValues] = [last.lookBuffer, last.lookCaches, last.lookValues];
     });
+  }
+
+  private dropOrder(key: string, { createdAt, order }: CachedOrder): void {
+    this.orders.delete(key);
+    order.cancel();
+    if (performance.now() - createdAt < MEMORY_MS) this.hurriedAt = performance.now();
+  }
+
+  /** Whether other data come and go so quickly that the ones of now will not stay long either. */
+  private get isHurried(): boolean {
+    return performance.now() - this.hurriedAt < MEMORY_MS;
   }
 
   private resetLayers(): void {
@@ -689,7 +706,7 @@ export class MapScene {
     }
     const valid = ends.valid.slice();
     if (positions.valid !== null) for (let word = 0; word < valid.length; word += 1) valid[word]! &= positions.valid[word] ?? 0;
-    const order = known ?? new PointOrder({ ...positions, valid });
+    const order = known ?? new PointOrder({ ...positions, valid }, null, { isBrief: this.isHurried });
     if (known === undefined) order.setMask(activeMask);
     else order.extend({ ...positions, valid }, activeMask);
     this.endOrders.set(ends, order);
@@ -702,9 +719,9 @@ export class MapScene {
     let cached = this.orders.get(key);
     if (cached === undefined) {
       const { x, y } = getPositionColumns(columns, key);
-      const order = new PointOrder(null, { x, y }, !boundColumns.has(columns as unknown as XyColumns));
+      const order = new PointOrder(null, { x, y }, { isBrief: this.isHurried, isHashed: !boundColumns.has(columns as unknown as XyColumns) });
       order.setMask(columns.activeMask);
-      cached = { order, x, y };
+      cached = { createdAt: performance.now(), order, x, y };
       this.orders.set(key, cached);
     }
     return cached.order;

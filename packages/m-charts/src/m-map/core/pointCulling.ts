@@ -16,6 +16,8 @@ const MAX_REACH_PX = 128;
 /** Rows of the first step. Later ones have as many as `STEP_MS` is enough for, or as all threads can take. */
 const START_ROWS = 2 ** 14;
 const STEP_MS = 4;
+/** Blocks of one step. Most of them can have no rows that a mask lets through. */
+const MAX_PICKED = 2 ** 16;
 /** See `HiddenView`. Circle, square, triangle, pin, whose place is at its end, and arrow, which has two parts. */
 const COVERS = [1, 1, 0.447, 0, 0.28];
 const DEPTHS = [1, 1, 1, 0, 0.1];
@@ -122,6 +124,9 @@ class PointCuller {
   private readonly found = new FoundPoints();
   private readonly maxFound: number;
   private looksAtOnce = START_ROWS;
+  /** The next blocks and their bounds. */
+  private readonly picked = new Uint32Array(TESTED_BOXES);
+  private readonly pickedBounds = new Uint32Array(TESTED_BOXES * 4);
   private readonly positions: Uint32Array;
   private rowCount = 0;
   private rowsAtOnce = START_ROWS;
@@ -133,20 +138,22 @@ class PointCuller {
 
   /** Null when it gave up. */
   * run(): Generator<undefined, ShownPoints | null> {
-    const { found, hidden, maxFound, view: { blocks, runs } } = this;
+    const { found, hidden, maxFound, picked, view: { flags, runs } } = this;
+    if (flags !== null) yield* flags.prepare(runs);
     for (let run = runs.length - 2; run >= 0; run -= 2) {
       const start = runs[run]!;
       const end = start + runs[run + 1]!;
       const first = Math.floor(start / BLOCK_ROWS);
-      for (let to = Math.ceil(end / BLOCK_ROWS), from; to > first; to = from) {
-        from = Math.max(first, to - TESTED_BOXES);
-        const open = hidden.findOpen(blocks.subarray(from * 4, to * 4));
-        for (let word = Math.ceil((to - from) / 32) - 1; word >= 0; word -= 1) {
+      for (let to = Math.ceil(end / BLOCK_ROWS); to > first;) {
+        const { bounds, next } = this.pick(first, to);
+        const open = hidden.findOpen(bounds);
+        to = next;
+        for (let word = Math.ceil(bounds.length / 128) - 1; word >= 0; word -= 1) {
           for (let bits = open[word]!; bits !== 0;) {
             const bit = 31 - Math.clz32(bits);
             bits ^= 1 << bit;
             if (this.rowCount + BLOCK_ROWS > this.rowsAtOnce || this.boxCount === hidden.maxBoxes) yield* this.test();
-            this.add(from + word * 32 + bit, start, end);
+            this.add(picked[word * 32 + bit]!, start, end);
           }
         }
         if (found.count > maxFound) return null;
@@ -155,6 +162,24 @@ class PointCuller {
     }
     yield* this.test();
     return found.count > maxFound ? null : found;
+  }
+
+  /** Finds the last blocks before `to` that can have rows. Returns their bounds and where the next ones end. */
+  private pick(first: number, to: number): { readonly bounds: Uint32Array; readonly next: number } {
+    const { picked, pickedBounds, view: { blocks, flags } } = this;
+    const last = Math.max(first, to - (flags === null ? TESTED_BOXES : MAX_PICKED));
+    let [at, next] = [TESTED_BOXES, to];
+    while (next > last && at > 0) {
+      next -= 1;
+      if (flags?.mayHaveRows(next) === false) continue;
+      at -= 1;
+      picked[at] = next;
+    }
+    const count = TESTED_BOXES - at;
+    picked.copyWithin(0, at);
+    if (count === to - next) return { bounds: blocks.subarray(next * 4, to * 4), next };
+    for (let index = 0; index < count * 4; index += 1) pickedBounds[index] = blocks[picked[index >>> 2]! * 4 + (index & 3)]!;
+    return { bounds: pickedBounds.subarray(0, count * 4), next };
   }
 
   /** Adds the rows of a block between two positions. */
@@ -167,13 +192,15 @@ class PointCuller {
       places.set(view.places.subarray(from * 2, to * 2), count * 2);
       for (let position = from; position < to; position += 1) positions[count++] = position;
     } else {
-      const flags = view.flags.readBlock(block);
-      for (let position = from; position < to; position += 1) {
-        if ((flags[position >>> 5 & 1]! >>> (position & 31) & 1) === 0) continue;
-        positions[count] = position;
-        places[count * 2] = view.places[position * 2]!;
-        places[count * 2 + 1] = view.places[position * 2 + 1]!;
-        count += 1;
+      for (const [half, flags] of view.flags.readBlock(block).entries()) {
+        for (let bits = flags; bits !== 0; bits &= bits - 1) {
+          const position = block * BLOCK_ROWS + half * 32 + 31 - Math.clz32(bits & -bits);
+          if (position < from || position >= to) continue;
+          positions[count] = position;
+          places[count * 2] = view.places[position * 2]!;
+          places[count * 2 + 1] = view.places[position * 2 + 1]!;
+          count += 1;
+        }
       }
     }
     if (count === rowCount) return;

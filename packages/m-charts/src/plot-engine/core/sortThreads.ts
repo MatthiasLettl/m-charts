@@ -148,11 +148,12 @@ function* sortNumbers(
   return finish();
 }
 
-/** Arrays of the last sorts. Browsers give shared memory back late, so the next sort of about as many rows uses it again. */
+/** Arrays of the last sorts and orders. Browsers give shared memory back late, so the next one of about as many rows uses it again. */
 let kept: WeakRef<SharedArrayBuffer>[] = [];
 const MAX_KEPT = 4;
 
-function takeArray(length: number, rowCount: number): Uint32Array {
+/** For numbers that workers write, which can still have others. */
+export function takeArray(length: number, rowCount: number): Uint32Array {
   const bytes = length * 4;
   for (const own of kept) {
     const buffer = own.deref();
