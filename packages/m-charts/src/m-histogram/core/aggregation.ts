@@ -103,6 +103,8 @@ interface SubplotExtent {
 /** Which rows count, and how. */
 interface SubplotFilter extends BinRequest {
   readonly hovered: readonly number[];
+  /** Whether the rows are their own source. Finding out can take a look at all of them. */
+  readonly isPlain: () => boolean;
   readonly sourceIndex: Uint32Array | undefined;
 }
 
@@ -230,6 +232,7 @@ export function buildHistogramBins(
   const filter: SubplotFilter = {
     colors: needsOnlyCounts ? null : rows.getColors(columns),
     hovered: needsOnlyCounts ? [] : rows.getHoveredRows(normalizeOptionalSourceIndex(request.hoverSourceIndex), columns.sourceIndex),
+    isPlain: () => rows.isPlain(columns.sourceIndex),
     mask: rows.getActiveMask(columns),
     marks: needsOnlyCounts ? null : rows.getSelectedRows(request.selectedRows ?? request.selectedSourceIndices, columns),
     sourceIndex: columns.sourceIndex,
@@ -491,7 +494,7 @@ function createSubplotResult(
   if (isAvailable) {
     binReaders.set(subplot, {
       read: (bin, options) => toSourceIndices(plan.bins.read(bin, filter.mask, options)),
-      select: filter.sourceIndex === undefined ? (bins, count) => plan.bins.select(bins, filter.mask, count) : null,
+      select: (bins, count) => filter.isPlain() ? plan.bins.select(bins, filter.mask, count) : null,
     });
   }
   return { get metrics() { return readResult().metrics; }, subplot };
@@ -592,7 +595,7 @@ export function calculateHistogramDomain(
 interface BinReader {
   read(bin: number, options: ReadOptions): Uint32Array;
   /** Null when the rows of the chart are not the source rows. */
-  readonly select: ((bins: ReadonlySet<number>, count: number) => SelectedRows) | null;
+  readonly select: (bins: ReadonlySet<number>, count: number) => SelectedRows | null;
 }
 
 const binReaders = new WeakMap<HistogramSubplotBins, BinReader>();
@@ -631,7 +634,7 @@ export function readHistogramBinRows(
 /** @internal The rows of some bins, without looking for them. Null when only lists of them are known. */
 export function selectHistogramBins(subplot: HistogramSubplotBins, bins: ReadonlySet<number>): SelectedRows | null {
   const count = [...bins].reduce((sum, bin) => sum + (subplot.bins[bin]?.totalCount ?? 0), 0);
-  return binReaders.get(subplot)?.select?.(bins, count) ?? null;
+  return binReaders.get(subplot)?.select(bins, count) ?? null;
 }
 
 export function createContinuousBinPlan(

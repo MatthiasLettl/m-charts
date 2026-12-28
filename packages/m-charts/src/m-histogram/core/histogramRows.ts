@@ -195,10 +195,11 @@ export class HistogramRows {
   private colors: KnownColors | null = null;
   /** What was known about the first `rowCount` rows. */
   private earlier: {
-    readonly classified: HistogramRows['classified']; readonly colors: KnownColors | null; readonly hovered: KnownHover | null; readonly rowCount: number; readonly selection: KnownSelection | null;
-    readonly visibleSelection: VisibleSelection | null;
+    readonly classified: HistogramRows['classified']; readonly colors: KnownColors | null; readonly hovered: KnownHover | null; readonly plain: HistogramRows['plain'];
+    readonly rowCount: number; readonly selection: KnownSelection | null; readonly visibleSelection: VisibleSelection | null;
   } | null = null;
   private hovered: KnownHover | null = null;
+  private plain: { readonly result: boolean; readonly sourceIndex: Uint32Array } | null = null;
   private selection: KnownSelection | null = null;
   private visibleSelection: VisibleSelection | null = null;
   readonly rowCount: number;
@@ -215,8 +216,8 @@ export class HistogramRows {
   /** The same data with new rows at its end. Only costs what the new ones do. */
   extend(columns: HistogramColumns): HistogramRows {
     const next = new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.means);
-    const { classified, colors, hovered, rowCount, selection, visibleSelection } = this;
-    next.earlier = { classified, colors, hovered, rowCount, selection, visibleSelection };
+    const { classified, colors, hovered, plain, rowCount, selection, visibleSelection } = this;
+    next.earlier = { classified, colors, hovered, plain, rowCount, selection, visibleSelection };
     for (const [key, column] of Object.entries(columns.valuesByParameter)) markAppended(column!, this.valuesByParameter[key]!);
     for (const [key, { converted, missingCount, rows }] of this.numbers) {
       const column = columns.valuesByParameter[key]!;
@@ -318,14 +319,26 @@ export class HistogramRows {
     return this.activeMask.result;
   }
 
+  /** Whether a source index only has the numbers of the rows, so that they are their own source as without one. */
+  isPlain(sourceIndex: Uint32Array | undefined): boolean {
+    if (sourceIndex === undefined) return true;
+    if (this.plain?.sourceIndex === sourceIndex) return this.plain.result;
+    const known = this.earlier?.plain;
+    const count = Math.min(sourceIndex.length, this.rowCount);
+    let result = known?.result ?? true;
+    for (let row = known ? Math.min(known.sourceIndex.length, this.earlier!.rowCount) : 0; result && row < count; row += 1) result = sourceIndex[row] === row;
+    this.plain = { result, sourceIndex };
+    return result;
+  }
+
   /** The visible rows of the selection, or null without a selection. */
   getSelectedRows(ids: SelectedIds | SelectedRows | undefined, { activeMask, sourceIndex }: HistogramColumns): RowMask | SelectedRows | null {
     if (ids instanceof SelectedRows) {
       // The rows themselves are only the source rows without another order.
-      if (ids.count > 0 && ids.isMask && sourceIndex === undefined) return ids;
+      if (ids.count > 0 && ids.isMask && this.isPlain(sourceIndex)) return ids;
       ids = ids.getList();
     }
-    const selected = this.findSelectedRows(ids, sourceIndex);
+    const selected = this.findSelectedRows(ids, this.isPlain(sourceIndex) ? undefined : sourceIndex);
     if (selected === null || activeMask === undefined) return selected;
     const known = this.visibleSelection;
     if (known?.mask === activeMask && known.selected === selected) return known.rows;

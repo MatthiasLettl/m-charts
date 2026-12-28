@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 
-import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
+import { createRowMask, rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
 import { materializeHistogramBinSourceIndices } from '../../packages/m-charts/src/m-histogram/core/aggregation.js';
 import { assignBins, countBins, measureNumbers, type NumberColumn } from '../../packages/m-charts/src/m-histogram/core/binCounts.js';
 import { classifyValue } from '../../packages/m-charts/src/m-histogram/core/binGrid.js';
 import { BinRows } from '../../packages/m-charts/src/m-histogram/core/binRows.js';
 import { encodeColors } from '../../packages/m-charts/src/m-histogram/core/colorClasses.js';
+import { HistogramRows } from '../../packages/m-charts/src/m-histogram/core/histogramRows.js';
 import { collectSourceIndices, getCollectedMask } from '../../packages/m-charts/src/m-histogram/core/sourceIndices.js';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.js';
@@ -172,6 +173,29 @@ for (const size of [100, 60_000]) {
   assert.deepEqual(rows, expected);
   assert.equal(getCollectedMask(rows) !== undefined, size > 100);
   assert.deepEqual(collectSourceIndices([rows]), expected);
+  // Empty bins between them change nothing.
+  const none = new Uint32Array(0);
+  assert.deepEqual(collectSourceIndices([none, parts[0]!, none, parts[1]!, none]), expected);
+  assert.deepEqual(collectSourceIndices([rows.slice(20), none, rows.slice(0, 20)]), expected);
+}
+
+// Row numbers as the source index do not change which rows are selected, also in a stream whose later rows come from elsewhere.
+{
+  const count = 5000;
+  const ids = (length: number) => ({ length }) as unknown as string[];
+  const values = Float64Array.from({ length: count }, () => random());
+  const plain = Uint32Array.from(values, (_, row) => row);
+  const mixed = plain.map((row) => row < 3000 ? row : 9000 - row);
+  for (const [first, whole, isPlain] of [[plain, plain, true], [plain, mixed, false], [mixed, mixed, false], [plain.slice(0, 100), plain, true]] as const) {
+    const rows = new HistogramRows({ a: values.slice(0, 2000) }, 2000);
+    assert.equal(rows.isPlain(first.slice(0, 2000)), true);
+    assert.equal(rows.extend({ ids: ids(count), valuesByParameter: { a: values } }).isPlain(whole), isPlain);
+    assert.equal(new HistogramRows({ a: values }, count).isPlain(whole), isPlain);
+    const selected = Uint32Array.of(5, 70, 2999, 4001);
+    const mask = new HistogramRows({ a: values }, count).getSelectedRows(selected, { ids: ids(count), sourceIndex: whole, valuesByParameter: { a: values } });
+    assert.deepEqual(rowMaskToIndices(mask as Uint32Array), Uint32Array.of(5, 70, 2999, isPlain ? 4001 : 4999));
+  }
+  assert.equal(new HistogramRows({ a: values }, count).isPlain(plain.slice(0, 10)), true);
 }
 
 // The first rows of a bin, whichever way the numbers go. Equal ones need no look at all rows.
