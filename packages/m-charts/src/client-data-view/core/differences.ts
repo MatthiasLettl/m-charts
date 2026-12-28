@@ -7,7 +7,7 @@ import { numberOnWorkers, sortColumn, type SortNumbers } from '../../plot-engine
 import { BLOCK_ROWS, isNumberArray, type BlockReader } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
 import { createColumnCache, createNumberReader, derive, getColumnCodes, getExactTimes, getTimeNumbers, getTimeOrder, getUsedValues, type ColumnCache } from './fieldAccess.js';
-import { createFieldReader, getFieldDecoding, isFieldDecoded } from './fieldDecoding.js';
+import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
 import { getFormula } from './formulaColumn.js';
 import { canonicalValue, compareValues, toBoolean } from './predicates.js';
 import { getRowMaskCount, getRowMaskIndices, isRowMarked, type RowMask } from './rowMask.js';
@@ -425,7 +425,7 @@ function createRowNumbers(rowCount: number): Uint32Array {
   return rows;
 }
 
-/** Whether a quick look at the column behind a field tells that its values ascend, from a row on. */
+/** Whether the values of a field ascend, from a row on. Only looks at the column behind it where that is enough. */
 function isInOrder(field: ClientDataField, from = 0): boolean {
   if (field.kind !== 'numeric' && field.kind !== 'datetime-ns') return false;
   const halves = getEpochHalves(field);
@@ -439,7 +439,18 @@ function isInOrder(field: ClientDataField, from = 0): boolean {
   const decoding = getFieldDecoding(field);
   if (decoding?.numbers?.isFalling) return false;
   const values = decoding === undefined ? field.kind === 'numeric' ? createNumberReader(field).values : undefined : decoding.numbers?.read.values;
-  if (values === undefined || checkOrder(from === 0 ? values : values.subarray(from)) !== true) return false;
+  if (values === undefined) {
+    const read = createFieldReader(field);
+    const length = getFieldLength(field);
+    let last = from < length ? read(from) : null;
+    for (let row = from + 1; row < length; row += 1) {
+      const value = read(row);
+      if (compareValues(last, value, field.kind) > 0) return false;
+      last = value;
+    }
+    return true;
+  }
+  if (checkOrder(from === 0 ? values : values.subarray(from)) !== true) return false;
   // Infinite values have another place among the missing ones, see `placeMissing`.
   const { convert = Number } = decoding?.numbers ?? {};
   return Number.isFinite(convert(values[from]!)) && Number.isFinite(convert(values[values.length - 1]!));

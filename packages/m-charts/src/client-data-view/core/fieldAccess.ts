@@ -196,25 +196,34 @@ export function getExactTimes(field: ClientDataField, cache: ColumnCache): Exact
   return { epochs, ...(!wholeEpochs.has(epochs) && { rows: { max: MAX_EPOCH, min: NO_EPOCH + 1n, op: 'epochs', values: epochs } }) };
 }
 
-/** The same times with a number for rows without one, too. Null where only a comparison of the values tells their place. */
-const timeOrders = new WeakMap<BigInt64Array, BigInt64Array | null>();
+/** The same times with a number for rows without one, too. */
+interface TimeOrder {
+  readonly hasBigints: boolean;
+  readonly hasNull: boolean;
+  readonly hasOthers: boolean;
+  readonly order: BigInt64Array;
+}
+
+/** Null where only a comparison of the values tells their place. When rows came since then, the order still has to go on with them. */
+const timeOrders = new WeakMap<BigInt64Array, TimeOrder | null>();
 
 /** Numbers in the order that `compareValues` gives the times of a field. Also for few rows, as sorting would read each of them many times. */
 export function getTimeOrder(field: ClientDataField, cache: ColumnCache): BigInt64Array | undefined {
   if (field.kind !== 'datetime-ns' || getValueFormula(field) !== undefined || !isFieldDecoded(field) && field.values instanceof BigInt64Array) return undefined;
   const epochs = getEpochs(field, cache);
   if (epochs === null || wholeEpochs.has(epochs)) return epochs ?? undefined;
-  let order = timeOrders.get(epochs);
-  if (order === undefined) timeOrders.set(epochs, order = placeMissingTimes(field, epochs));
-  return order ?? undefined;
+  let known = timeOrders.get(epochs);
+  if (known === undefined || known !== null && known.order.length < epochs.length) timeOrders.set(epochs, known = placeMissingTimes(field, epochs, known));
+  return known?.order;
 }
 
 /** The texts of `canonicalValue` decide between a time and anything else: bigints come before null, then numbers and texts, and undefined comes last. */
-function placeMissingTimes(field: ClientDataField, epochs: BigInt64Array): BigInt64Array | null {
+function placeMissingTimes(field: ClientDataField, epochs: BigInt64Array, known?: TimeOrder): TimeOrder | null {
   const read = createFieldReader(field);
-  const order = createSharedArray(BigInt64Array, epochs.length);
-  let [hasBigints, hasNull, hasOthers] = [false, false, false];
-  for (let row = 0; row < epochs.length; row += 1) {
+  const from = known?.order.length ?? 0;
+  const order = known === undefined ? createSharedArray(BigInt64Array, epochs.length) : extendColumn(known.order, epochs.length);
+  let { hasBigints, hasNull, hasOthers } = known ?? { hasBigints: false, hasNull: false, hasOthers: false };
+  for (let row = from; row < epochs.length; row += 1) {
     const [epoch, value] = [epochs[row]!, read(row)];
     if (value === null) hasNull = true;
     else if (value === undefined) order[row] = MAX_EPOCH;
@@ -225,8 +234,10 @@ function placeMissingTimes(field: ClientDataField, epochs: BigInt64Array): BigIn
     if (value != null) order[row] = epoch;
   }
   if (hasNull && hasBigints && hasOthers) return null;
-  if (hasNull) for (let row = 0; row < epochs.length; row += 1) if (read(row) === null) order[row] = hasBigints ? MAX_EPOCH - 1n : NO_EPOCH;
-  return order;
+  // The first bigint moves every null.
+  if (known?.hasNull && hasBigints !== known.hasBigints) return placeMissingTimes(field, epochs);
+  if (hasNull) for (let row = from; row < epochs.length; row += 1) if (read(row) === null) order[row] = hasBigints ? MAX_EPOCH - 1n : NO_EPOCH;
+  return { hasBigints, hasNull, hasOthers, order };
 }
 
 /** A number for each row that has a time. */
@@ -513,6 +524,8 @@ function createEpochs(field: ClientDataField, known: BigInt64Array | undefined):
     if (value === null) isWhole = false;
   }
   if (isWhole) wholeEpochs.add(epochs);
+  const order = known && timeOrders.get(known);
+  if (order !== undefined) timeOrders.set(epochs, order);
   return epochs;
 }
 

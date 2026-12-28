@@ -7,8 +7,9 @@ import { projectClientField, type ClientProjection } from '../../packages/m-char
 import { evaluateClientDataView } from '../../packages/m-charts/src/client-data-view/core/evaluator.ts';
 import { createColumnCache, type ColumnCodes } from '../../packages/m-charts/src/client-data-view/core/fieldAccess.ts';
 import { createFieldReader } from '../../packages/m-charts/src/client-data-view/core/fieldDecoding.ts';
+import { createListField } from '../../packages/m-charts/src/client-data-view/core/growingFields.ts';
 import { isRowMarked } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
-import type { ClientDataExpression, ClientDataFieldKind, ClientDataPredicate, ClientDataSet, ClientDataViewState } from '../../packages/m-charts/src/client-data-view/core/types.ts';
+import type { ClientDataExpression, ClientDataFieldKind, ClientDataPredicate, ClientDataSet, ClientDataValue, ClientDataViewState } from '../../packages/m-charts/src/client-data-view/core/types.ts';
 import { createStreamedTableFields } from '../../packages/m-charts/src/m-table/core/clientView.ts';
 import type { TableColumns } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { continues } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
@@ -190,6 +191,48 @@ for (const Type of [Uint8Array, Uint16Array]) {
       }
       last = evaluation;
     }
+  }
+}
+
+// Differences to the row before only read the new rows of any column that is in order, also with gaps.
+{
+  const start = 1_700_000_000_000_000_000n;
+  const gapAt = (at: number, gap: null | undefined, read: (row: number) => ClientDataValue) => (row: number) => row === at ? gap : read(row);
+  const orders: Record<string, readonly [kind: ClientDataFieldKind, read: (row: number) => ClientDataValue, isInOrder: boolean]> = {
+    bigints: ['datetime-ns', (row) => start + BigInt(row), true],
+    'bigints after null': ['datetime-ns', gapAt(0, null, (row) => start + BigInt(row)), false],
+    numbers: ['numeric', (row) => row / 2, true],
+    'numbers after null': ['numeric', gapAt(0, null, (row) => row), true],
+    'numbers around null': ['numeric', gapAt(9, null, (row) => row), false],
+    'numbers before the last ones': ['numeric', (row) => row < KERNEL_ROWS + 60 ? row : row - 50, false],
+    texts: ['datetime-ns', (row) => String(start + BigInt(row)), true],
+    'texts after null': ['datetime-ns', gapAt(0, null, (row) => String(start + BigInt(row))), true],
+    'texts after undefined': ['datetime-ns', gapAt(0, undefined, (row) => String(start + BigInt(row))), false],
+    'texts and later bigints after null': ['datetime-ns', gapAt(0, null, (row) => row < KERNEL_ROWS + 60 ? String(start + BigInt(row)) : start + BigInt(row)), false],
+    'null and later bigints': ['datetime-ns', (row) => row < KERNEL_ROWS + 60 ? null : start + BigInt(row), false],
+    'numbers and later null': ['datetime-ns', gapAt(KERNEL_ROWS + 60, null, (row) => row), false],
+  };
+  for (const [name, [kind, read, isInOrder]] of Object.entries(orders)) {
+    let known = 0;
+    let oldReads = 0;
+    const createFields = (rowCount: number) => ({
+      order: createListField(kind, rowCount, (row) => { if (row < known - 1) oldReads += 1; return read(row); }), value: { kind: 'numeric', values: Float64Array.from({ length: rowCount }, (_, row) => row * row % 1_009) },
+    }) as const;
+    const state = { transformations: [{ direction: 'backward', id: 'change', input: 'value', op: 'difference', orderBy: 'order', output: 'change' }] } as const;
+    const steps = [KERNEL_ROWS, KERNEL_ROWS + 1, KERNEL_ROWS + 2, KERNEL_ROWS + 50, KERNEL_ROWS + 70, KERNEL_ROWS + 71];
+    const view = createClientDataView({ dataset: { fields: createFields(steps[0]!), rowCount: steps[0]! }, state });
+    view.evaluate();
+    for (const [step, rowCount] of steps.entries()) {
+      if (step === 0) continue;
+      known = steps[step - 1]!;
+      const { values } = appendClientViewRows(view, createFields(rowCount), rowCount).fields.change!;
+      const complete = createClientDataView({ dataset: { fields: createFields(rowCount), rowCount }, state }).evaluate().fields.change!.values;
+      for (let row = 0; row < rowCount; row += 1) if (!Object.is(values[row], complete[row])) assert.fail(`${name}, row ${row} of ${rowCount}: ${String(values[row])} instead of ${String(complete[row])}`);
+    }
+    known = steps.at(-1)!;
+    oldReads = 0;
+    appendClientViewRows(view, createFields(known + 1), known + 1);
+    if (isInOrder) assert.ok(oldReads < 10, `${name}: ${oldReads} rows were read again`);
   }
 }
 
