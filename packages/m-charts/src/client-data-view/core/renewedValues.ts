@@ -59,8 +59,7 @@ export function createFieldRenewal(fields: Fields) {
   return {
     /** Whether everything that follows from other fields than these stays the same. An object that is no array has nothing that tells. */
     canTell(added: Fields): boolean {
-      const values = Object.values(added).map(getOwnValues);
-      return values.length > 0 && values.every((own) => ArrayBuffer.isView(own) || Array.isArray(own));
+      return Object.values(added).map(getOwnValues).every((own) => ArrayBuffer.isView(own) || Array.isArray(own));
     },
     /** `added` replaces fields. Others with the same array or memory get its new values too. */
     merge(previous: Fields, added: Fields): Fields {

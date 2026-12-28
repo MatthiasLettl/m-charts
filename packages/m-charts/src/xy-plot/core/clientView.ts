@@ -4,8 +4,9 @@ import { createClientDataFingerprint } from '../../client-data-view/core/fingerp
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createRowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
+import { isFormulaField } from '../../client-data-view/core/formulaColumn.js';
 import { getStylePaints } from '../../client-data-view/core/styles.js';
-import { decodeClientField, isClientSource, projectClientField, type ClientProjection } from '../../client-data-view/core/encoding.js';
+import { decodeClientField, getClientSource, isClientSource, projectClientField, type ClientProjection } from '../../client-data-view/core/encoding.js';
 import { createEvaluation, extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import type { XyEncodedAxis } from './encodedAxis.js';
 import {
@@ -13,6 +14,7 @@ import {
   type ClientComputedStyleChannel,
   type ClientDataField,
   type ClientDataSet,
+  type ClientDataValue,
   type ClientDataView,
   type ClientDataViewEvaluation,
   type ClientDataViewState,
@@ -159,7 +161,7 @@ export function evaluateXyClientView(
       if (!isClientSource(field, sourceValues)) (transformedYKeys as Set<string>).add(yKey);
     }
     const x = project(sourceColumns.xKey ?? 'x', xField, sourceColumns.x);
-    coordinates = Object.assign({ ...sourceColumns, x, y }, { axisByColumn });
+    coordinates = Object.assign({ ...sourceColumns, ...getRenewedSeries(sourceColumns, evaluation.fields), x, y }, { axisByColumn });
     // Few rows get a sorted display order, also for an unchanged unsorted
     // source. Source indices/IDs and source buffers keep their original order.
     // With many rows, one pass over all of them and the grid of a hover are
@@ -175,7 +177,7 @@ export function evaluateXyClientView(
   const renderColumns: XyColumns = reuseStyles
     ? extendEvaluation(previous.result.renderColumns, {
       axisByColumn: (coordinates as XyColumns & { axisByColumn?: Record<string, XyEncodedAxis> }).axisByColumn,
-      x: coordinates.x, xOrder: coordinates.xOrder, y: coordinates.y,
+      ...getRenewedSeries(sourceColumns, evaluation.fields), x: coordinates.x, xOrder: coordinates.xOrder, y: coordinates.y,
     })
     : applyComputedStyles(
       coordinates, evaluation, sourceStyleMode, fallbackColor, defaultSize,
@@ -220,6 +222,13 @@ export function evaluateXyLineView(binding: XyClientViewBinding, source: XyColum
   if (previous !== undefined && continues(evaluation.interactionColumns, previous.source)) markAppended(interactionColumns, previous.columns);
   lastWidths.set(binding, { columns: interactionColumns, source: evaluation.interactionColumns });
   return extendEvaluation(evaluation, { interactionColumns });
+}
+
+/** The series of lines and maps when an application filled them again. */
+function getRenewedSeries(columns: object, { series: field }: ClientDataViewEvaluation['fields']): object {
+  const { series } = columns as { readonly series?: ArrayLike<ClientDataValue> };
+  const shown = series === undefined || field === undefined || isFormulaField(field) ? undefined : getClientSource(field, series);
+  return shown === undefined ? {} : { series: shown };
 }
 
 /** Fields that only the columns of lines and maps have. */

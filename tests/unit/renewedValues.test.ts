@@ -9,9 +9,11 @@ import { countSeries } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import type { MapColumns, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 import { prepareMapBinding } from '../../packages/m-charts/src/m-map/engine/clientBinding.ts';
 import type { MapPlotOptions } from '../../packages/m-charts/src/m-map/engine/types.ts';
+import { createParallelFastBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
+import { createParallelClientDataView, evaluateParallelClientView } from '../../packages/m-charts/src/m-parallel/core/clientView.ts';
 import { createTableClientDataView, createTableViewReader, viewSources } from '../../packages/m-charts/src/m-table/core/clientView.ts';
 import type { TableColumns } from '../../packages/m-charts/src/m-table/core/types.ts';
-import { createXyClientDataView, evaluateXyClientView } from '../../packages/m-charts/src/xy-plot/core/clientView.ts';
+import { createXyClientDataView, evaluateXyClientView, evaluateXyLineView } from '../../packages/m-charts/src/xy-plot/core/clientView.ts';
 import type { XyColumns } from '../../packages/m-charts/src/xy-plot/core/types.ts';
 import { bindClientView } from '../../packages/m-charts/src/xy-plot/engine/clientBinding.ts';
 import type { XyEngineOptions, XyPlotInstance } from '../../packages/m-charts/src/xy-plot/engine/types.ts';
@@ -190,6 +192,85 @@ for (const rowCount of [6, 70_000]) {
   const { values } = getSource();
   assert.ok(values !== load && (values as Float64Array).buffer === load.buffer, 'a table does not decode a column to show it');
   assert.equal(getSource().read(0), 10);
+}
+
+// Without any field, every array can have other values, also one that was filled again before.
+{
+  const kind = ['a', 'b'];
+  const place = Float64Array.of(1, 2);
+  const code = Uint8Array.of(0, 1);
+  const columns = { ids: { length: 2 }, x: place, y: { y: Float64Array.of(1, 2) } } as unknown as XyColumns;
+  const view = createXyClientDataView({
+    columns, state: { filters: [{ id: 'kind', predicate: { field: 'kind', op: 'eq', value: 'a' } }] },
+    fields: { code: decodeClientField(code, { categories: [{ encoded: 0, label: 'A', value: 'a' }, { encoded: 1, label: 'B', value: 'b' }], kind: 'categorical' }), kind: { kind: 'categorical', values: kind } },
+  });
+  const read = () => {
+    const { activeMask, interactionColumns: { x, xOrder } } = evaluateXyClientView(binding, columns);
+    return [activeMask[0], Array.from(x, (_, at) => x[xOrder?.[at] ?? at]!)];
+  };
+  const binding = { view };
+  assert.deepEqual(read(), [0b01, [1, 2]]);
+  [kind[0], kind[1]] = ['b', 'a'];
+  place.set([2, 1]);
+  view.updateFields(view.dataset.fields);
+  assert.deepEqual(read(), [0b10, [1, 2]]);
+  [kind[0], kind[1]] = ['a', 'b'];
+  place.set([3, 4]);
+  code.set([1, 0]);
+  view.updateFields({});
+  assert.deepEqual(read(), [0b01, [3, 4]]);
+  view.updateFilter('kind', { id: 'kind', predicate: { field: 'code', op: 'eq', value: 'a' } });
+  assert.equal(read()[0], 0b10);
+}
+
+// Charts get other paths, also when nothing else changes.
+{
+  const series = Uint8Array.of(0, 0, 1, 1);
+  const values = Float64Array.of(1, 2, 3, 4);
+  const columns = { ids: { length: 4 }, series, x: values, y: { y: values } } as unknown as XyColumns;
+  const view = createMapClientDataView({ columns: columns as unknown as MapColumns, state: { styles: [{ channels: { size: { op: 'constant', value: 3 } }, id: 'size' }] } });
+  for (const evaluate of [evaluateXyClientView, evaluateXyLineView]) {
+    const binding = { view };
+    const read = () => (evaluate(binding, columns).interactionColumns as { readonly series?: Uint8Array }).series!;
+    const before = read();
+    series.set([0, 1, 2, 3]);
+    view.updateFields({ series: view.dataset.fields.series! });
+    const next = read();
+    assert.ok(next !== before && next.buffer === series.buffer);
+    assert.equal(read(), next);
+  }
+}
+
+// The axes of parallel coordinates keep their categories and units, and show all of the new values.
+{
+  const [kind, flag, load] = [Uint8Array.of(0, 1, 2), Uint8Array.of(0, 1, 1), Float32Array.of(1, 2, 3)];
+  const categories = ['a', 'b', 'c'].map((value, encoded) => ({ encoded, label: `Kind ${value}`, value }));
+  const buffers = createParallelFastBuffers({
+    axes: [
+      { categories, key: 'kind', kind: 'categorical' }, { categories: [false, true].map((value, encoded) => ({ encoded, label: `Group ${value}`, value })), key: 'flag', kind: 'boolean' },
+      { key: 'load', unit: 'kW' },
+    ] as never,
+    axisOrder: ['kind', 'flag', 'load'], ids: ['1', '2', '3'], valuesByAxis: { flag, kind, load },
+  }, {
+    compactTypedColumns: true, preparedDomainsByAxis: { flag: { max: 1, min: 0, span: 1 }, kind: { max: 2, min: 0, span: 2 }, load: { max: 3, min: 1, span: 2 } }, trustedEncodedTypedColumns: true,
+  });
+  const view = createParallelClientDataView({ buffers });
+  const binding = { view };
+  const before = evaluateParallelClientView(binding, buffers).buffers;
+  assert.equal(before.rawValuesByAxis.kind, kind);
+  flag.set([1, 0, 0]);
+  kind.set([2, 2, 1]);
+  load.set([5, 9, 7]);
+  view.updateFields(view.dataset.fields);
+  const next = evaluateParallelClientView(binding, buffers).buffers;
+  for (const key of ['kind', 'flag']) {
+    assert.deepEqual((next.axisMetadataByAxis![key] as { categories?: unknown }).categories, (buffers.axisMetadataByAxis![key] as { categories?: unknown }).categories);
+    assert.deepEqual(next.domainsByAxis[key], buffers.domainsByAxis[key]);
+  }
+  assert.deepEqual([...next.rawValuesByAxis.kind as Uint8Array], [2, 2, 1]);
+  assert.ok(next.rawValuesByAxis.kind !== kind);
+  assert.equal((next.axisMetadataByAxis!.load as { unit?: string }).unit, 'kW');
+  assert.deepEqual(next.domainsByAxis.load, { max: 9, min: 5, span: 4 });
 }
 
 // A new map counts the paths of a column that was filled again.

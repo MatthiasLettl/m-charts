@@ -254,13 +254,15 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       if (staging) throw new Error('updateFields cannot run inside batchAsync.');
       if (isStream) throw new Error('The fields of a stream come with its batches.');
       const oldDataset = dataset; const oldGivenDataset = givenDataset; const oldEvaluator = evaluator;
-      dataset = { ...dataset, fields: renewal.merge(dataset.fields, fields), datasetVersion: datasetVersion ?? dataset.datasetVersion };
+      // Without a field, any array can have other values.
+      const isAnything = Object.keys(fields).length === 0;
+      dataset = { ...dataset, fields: renewal.merge(dataset.fields, isAnything ? givenDataset.fields : fields), datasetVersion: datasetVersion ?? dataset.datasetVersion };
       if (datasetVersion === undefined && dataset.datasetVersion?.startsWith('content-v1-')) {
         const originalIdentity = dataset.datasetVersion.split(':fields-')[0]!;
         dataset = { ...dataset, datasetVersion: `${originalIdentity}:fields-${createClientDataFingerprint(dataset)}` };
       }
       givenDataset = { ...dataset, fields: { ...givenDataset.fields, ...fields } };
-      evaluator = renewal.canTell(fields) ? evaluator.replace(dataset) : createCachedClientDataViewEvaluator(dataset);
+      evaluator = !isAnything && renewal.canTell(fields) ? evaluator.replace(dataset) : createCachedClientDataViewEvaluator(dataset);
       // A listener may call this again.
       renewal.remember(fields);
       try { commit({ ...state, datasetVersion: dataset.datasetVersion }, 'state', 'replace'); }

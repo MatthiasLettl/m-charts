@@ -1,6 +1,7 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
+import { createBlockReader, measureColumn } from '../../client-data-view/core/columnScan.js';
 import { decodeClientField, projectClientField, type ClientProjection } from '../../client-data-view/core/encoding.js';
 import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import { getFormula, isFormulaField } from '../../client-data-view/core/formulaColumn.js';
@@ -132,10 +133,13 @@ function projectAxis(
 ): ProjectedAxis {
   if (previous?.field === field) return previous;
   const sourceMetadata = source.axisMetadataByAxis?.[key];
-  const projection = projectClientField(field, source.rawValuesByAxis[key]!, sourceMetadata, first);
+  const raw = source.rawValuesByAxis[key]!;
+  const projection = projectClientField(field, raw, sourceMetadata, first, true);
   const { encoding } = projection;
   const values = projection.values as ParallelRawValuesByAxis[string];
-  const { max, min } = encoding.domain ?? { max: 1, min: 0 };
+  // An axis that was filled again keeps its categories, and shows all of its new numbers.
+  const isMeasured = !projection.changed && values !== raw && field.kind !== 'boolean' && field.kind !== 'categorical';
+  const { max, min } = (isMeasured ? measureColumn(values.length, createBlockReader(values)) : projection.changed ? encoding.domain : source.domainsByAxis[key]) ?? { max: 1, min: 0 };
   if (isFormulaField(field) && previous?.values === values && previous.domain.max === max && previous.domain.min === min) return previous;
   if (getFormula(field) !== undefined) partlyShownColumns.add(values);
   const domain = { max, min, span: max - min };
