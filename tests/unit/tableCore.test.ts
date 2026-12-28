@@ -41,13 +41,14 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
     float: Float32Array.from(numbers, (value, row) => (row % 41 === 0 ? -Infinity : row % 43 === 0 ? 0 : row % 47 === 0 ? -0 : value)),
     int: Int32Array.from({ length: count }, () => (random() - 0.5) * 4e9),
     numbers: pick<number | null | undefined>((value) => Math.round(value * 50) - 25, undefined),
+    moment: Float32Array.from(numbers, (value, row) => (row % 3 === 0 ? value : Math.round(value))),
     short: Int16Array.from({ length: count }, () => (random() - 0.5) * 6e4),
     text: pick<string | null>((value) => ['Öl', 'Zebra', 'apfel', 'Apfel', 'item 10', 'item 9'][Math.floor(value * 6)]!, null),
     // Only whole numbers are times.
     time: Float64Array.from(numbers, (value, row) => (row % 3 === 0 ? value : Math.round(value * 1e9))),
     uint: Uint32Array.from({ length: count }, () => random() * 4e9),
   } as never;
-  const kinds: Record<string, 'datetime-ns' | 'numeric' | undefined> = { bigids: 'numeric', bigints: 'numeric', date: 'datetime-ns', time: 'datetime-ns' };
+  const kinds: Record<string, 'datetime-ns' | 'numeric' | undefined> = { bigids: 'numeric', bigints: 'numeric', date: 'datetime-ns', moment: 'datetime-ns', time: 'datetime-ns' };
   const sources = Object.fromEntries(Object.entries(columns).map(([key, values]) => [key, createColumnSource(values, count, undefined, kinds[key])]));
   const collator = new Intl.Collator('en', { numeric: true });
   const compare = ({ isDescending, source }: TableSortKey) => (left: number, right: number) => {

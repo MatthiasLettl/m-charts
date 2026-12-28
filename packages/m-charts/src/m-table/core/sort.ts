@@ -267,7 +267,7 @@ export function getOrderedNumbers(source: TableColumnSource, locale?: string): O
   const isInteger = values instanceof BigInt64Array || values instanceof BigUint64Array;
   if ((kind !== 'numeric' && kind !== 'datetime-ns') || !(isInteger || isNumberArray(values))) return null;
   // Without an encoding, only whole numbers are times.
-  if (kind === 'datetime-ns' && axis?.kind !== 'datetime-ns') return values instanceof Float64Array ? null : { isReversed: false, values };
+  if (kind === 'datetime-ns' && axis?.kind !== 'datetime-ns') return values instanceof Float32Array || values instanceof Float64Array ? null : { isReversed: false, values };
   if (axis?.kind === 'numeric') {
     const { encodedOffset = 0, encodedScale = 1 } = axis;
     // Without a finite scale, the values are not the ones of the array.

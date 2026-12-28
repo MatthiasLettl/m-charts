@@ -80,7 +80,7 @@ export function evaluateStyles(
 
 type Fields = Readonly<Record<string, ClientDataField>>;
 
-const hasSameFields = (names: readonly string[], left: Fields, right: Fields): boolean => names.every((name) =>
+export const hasSameFields = (names: readonly string[], left: Fields, right: Fields): boolean => names.every((name) =>
   left[name] === right[name] || left[name] !== undefined && right[name] !== undefined && getFieldIdentity(left[name]) === getFieldIdentity(right[name]));
 
 /** With fewer rows, writing all of them at once costs nothing. */
@@ -189,7 +189,7 @@ function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: 
     const { clamp, domain: [start, end], range: [first, last] } = expression;
     // Without a span, all values are at the start.
     const span = end - start === 0 ? Infinity : end - start;
-    if (!Number.isFinite(start) || Number.isNaN(span)) return null;
+    if (!Number.isFinite(start) || !Number.isFinite(end - start)) return null;
     const ramp = { isClamped: clamp !== false, span, start };
     if (typeof first !== 'number' || typeof last !== 'number') {
       return paintRamp(read, { ...ramp, to: { colors: [parseColor(String(first)), parseColor(String(last))] } }, rows);

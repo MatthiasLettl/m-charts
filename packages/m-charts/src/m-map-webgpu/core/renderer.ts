@@ -70,7 +70,7 @@ interface GpuResources {
   readonly layout: GPUPipelineLayout;
   readonly module: GPUShaderModule;
   /** Stands for no filter. */
-  readonly noFlags: GPUBindGroup;
+  readonly noFlags: Pick<GpuFlags, 'buffer' | 'group'>;
   readonly pipelines: Map<string, GPURenderPipeline>;
   readonly rowValues: Map<MapRowValues, GpuRows>;
   readonly uniformLayout: GPUBindGroupLayout;
@@ -324,7 +324,7 @@ export class MapWebgpuRenderer extends MapRenderer {
       if (part.count < 2) return 0;
       const buffer = this.upload(device, gpu, part.points);
       pass.setPipeline(getPipeline(device, gpu, format, part.isPath ? 'path' : 'stroke', samples, true, true));
-      pass.setBindGroup(1, gpu.noFlags, [0]);
+      pass.setBindGroup(1, gpu.noFlags.group, [0]);
       pass.setVertexBuffer(0, buffer);
       // The next point is the end of the stroke.
       pass.setVertexBuffer(1, buffer, STROKE_BYTES);
@@ -373,7 +373,7 @@ export class MapWebgpuRenderer extends MapRenderer {
       if (index !== bound) {
         bound = index;
         // The shader counts the rows from the start of the part.
-        pass.setBindGroup(1, own?.group ?? gpu.noFlags, [own === null ? 0 : index * PART_FLAG_BYTES]);
+        pass.setBindGroup(1, own?.group ?? gpu.noFlags.group, [own === null ? 0 : index * PART_FLAG_BYTES]);
         buffers.forEach((buffer, slot) => { if (buffer !== null) pass.setVertexBuffer(slot, buffer); });
       }
       pass.draw(4, count, 0, first);
@@ -514,7 +514,7 @@ export class MapWebgpuRenderer extends MapRenderer {
       target.destroy();
       uniforms?.buffer.destroy();
     }
-    for (const { buffer } of [...gpu.buffers.values(), ...gpu.flags.values()]) buffer.destroy();
+    for (const { buffer } of [...gpu.buffers.values(), ...gpu.flags.values(), gpu.noFlags]) buffer.destroy();
     for (const rows of gpu.rowValues.values()) destroyParts(rows);
   }
 
@@ -586,7 +586,7 @@ function createResources(device: GPUDevice): GpuResources {
     layout: device.createPipelineLayout({ bindGroupLayouts: [uniformLayout, flagLayout] }),
     module: device.createShaderModule({ code: MAP_WEBGPU_SHADER, label: 'map shader' }),
     moving: new Map(),
-    noFlags: createFlagBuffer(device, flagLayout, PART_FLAG_BYTES).group,
+    noFlags: createFlagBuffer(device, flagLayout, PART_FLAG_BYTES),
     pendingFrames: 0,
     pipelines: new Map(),
     rowValues: new Map(),

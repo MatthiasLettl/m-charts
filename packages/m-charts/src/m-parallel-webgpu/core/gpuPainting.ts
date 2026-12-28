@@ -257,7 +257,7 @@ export function planPainting(
     }
     // The only numbers of these paintings are opacities.
     const [first, last] = to.numbers;
-    if (to.min !== 0 || to.max !== 1 || Math.abs(last - first) > 1) isPossible = false;
+    if (to.min !== 0 || to.max !== 1 || !(Math.abs(first) <= 1 && Math.abs(last - first) <= 1)) isPossible = false;
     write(rows, input.needs, `bitcast<u32>(clamp(${float(first)} + ${float(last - first)} * ${place}, 0.0, 1.0))`, isIn);
   };
   const formulas = new Set([...paints, ...fade?.paints ?? []].map((paint) => paint.op === 'formula' ? paint.number : null));

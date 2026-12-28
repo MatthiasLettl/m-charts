@@ -12,10 +12,10 @@ export type RowStyle =
 /** The smallest 32-bit float that every graphics card tells from zero. */
 const MIN_FLOAT = 2 ** -126;
 
-/** Whether 32-bit floats can tell where a ramp ends, as a shader needs it. */
-export function fitsInFloats({ span }: KernelRamp): boolean {
+/** Whether 32-bit floats can tell where a ramp starts and ends, as a shader needs it. */
+export function fitsInFloats({ span, start }: KernelRamp): boolean {
   const scale = Math.fround(Math.abs(1 / span));
-  return !Number.isFinite(span) || (Number.isFinite(scale) && scale >= MIN_FLOAT);
+  return Number.isFinite(Math.fround(start)) && (!Number.isFinite(span) || (Number.isFinite(scale) && scale >= MIN_FLOAT));
 }
 
 /** Null when a row needs more than one value, or a style of its own, and for a ramp that a shader cannot tell. */

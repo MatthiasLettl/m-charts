@@ -1,3 +1,4 @@
+import { isSamePlace } from '../../client-data-view/core/renewedValues.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
 import { findStart, roundUp } from '../../plot-engine/core/numberSteps.js';
@@ -227,15 +228,15 @@ export function reuseClasses(known: RowColors | null, next: RowColors): RowColor
     isEqual(known.classes.painting, next.classes.painting) ? { classes: known.classes, palette: next.palette } : next;
 }
 
-/** Large arrays are only equal when they are the same. */
+/** Large arrays are only equal when they are the same. So are two objects for one that was filled again in between. */
 const MAX_COMPARED_BYTES = 1 << 20;
 
 function isEqual(left: unknown, right: unknown): boolean {
   if (left === right || typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) return left === right;
   if (ArrayBuffer.isView(left) && ArrayBuffer.isView(right)) {
     const [first, second] = [left, right].map((array) => new Uint8Array(array.buffer, array.byteOffset, array.byteLength)) as [Uint8Array, Uint8Array];
-    return left.constructor === right.constructor && first.length === second.length && first.length <= MAX_COMPARED_BYTES &&
-      first.every((byte, index) => byte === second[index]);
+    return isSamePlace(left as Uint8Array, right as Uint8Array) || first.buffer !== second.buffer && left.constructor === right.constructor &&
+      first.length === second.length && first.length <= MAX_COMPARED_BYTES && first.every((byte, index) => byte === second[index]);
   }
   const keys = Object.keys(left);
   return keys.length === Object.keys(right).length &&

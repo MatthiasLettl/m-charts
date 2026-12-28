@@ -111,4 +111,20 @@ for (const [name, styles] of Object.entries(rules)) {
   assert.equal(classes.size, 1);
 }
 
+// A column of the rules that was filled again gives other classes, also when it is small enough to compare its bytes.
+for (const Type of [Uint8Array, Float32Array]) {
+  const values = Type.from({ length: rowCount }, (_, row) => row % 200);
+  const columns: HistogramColumns = { ids: { length: rowCount } as string[], parameters: [parameters[0]!], valuesByParameter: { value: valuesByParameter.value! } };
+  const binding = { view: createHistogramClientDataView({ columns, fields: { colored: { kind: 'numeric', values } }, state: { styles: [{ channels: ramp('colored', [0, 199], ['#0000ff', '#ff8000']), id: 'colored' }] } }) };
+  const plotSpec = { ...spec, parameters: [parameters[0]!], subplots: [spec.subplots[0]!] };
+  const provider = new AutoHistogramAggregationProvider();
+  for (const step of [1, 7]) {
+    for (let row = 0; row < rowCount; row += 1) values[row] = row * step % 200;
+    if (step > 1) binding.view.updateFields({ colored: binding.view.dataset.fields.colored! });
+    const { columns: projected } = evaluateHistogramClientView(binding, columns);
+    const expected = summarize(buildHistogramAggregation({ ...projected }, { plotSpec }));
+    assert.deepEqual(summarize(provider.build(projected, { plotSpec })), expected, `${Type.name} ${step}`);
+  }
+}
+
 console.log('Histogram color class tests passed');

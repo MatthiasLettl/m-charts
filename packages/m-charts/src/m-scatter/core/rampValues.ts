@@ -57,7 +57,7 @@ export class RampValues {
     if (this.isDirect) return true;
     const first = start - this.offset;
     const reach = Math.max(Math.abs(first), Number.isFinite(span) ? Math.abs(first + span) : 0);
-    return reach * 2 ** -24 <= Math.abs(span) * PRECISION;
+    return reach <= MAX_FLOAT && reach * 2 ** -24 <= Math.abs(span) * PRECISION;
   }
 
   /** Writes the bits of the floats. */
