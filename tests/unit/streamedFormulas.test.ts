@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+
+import { appendClientViewRows, createClientDataView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
+import { calculateCodes } from '../../packages/m-charts/src/client-data-view/core/codeFormula.ts';
+import { evaluateClientDataView } from '../../packages/m-charts/src/client-data-view/core/evaluator.ts';
+import { createColumnCache, type ColumnCodes } from '../../packages/m-charts/src/client-data-view/core/fieldAccess.ts';
+import { createFieldReader } from '../../packages/m-charts/src/client-data-view/core/fieldDecoding.ts';
+import { isRowMarked } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import type { ClientDataExpression, ClientDataFieldKind, ClientDataPredicate, ClientDataSet, ClientDataViewState } from '../../packages/m-charts/src/client-data-view/core/types.ts';
+import { createStreamedTableFields } from '../../packages/m-charts/src/m-table/core/clientView.ts';
+import type { TableColumns } from '../../packages/m-charts/src/m-table/core/types.ts';
+import { KERNEL_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+import type { XyEncodedAxis } from '../../packages/m-charts/src/xy-plot/core/encodedAxis.ts';
+
+// A batch only calculates a formula for new combinations of categories. It has to be the same as calculating all of them.
+
+let seed = 7;
+const random = () => {
+  seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
+  return (seed >>> 0) / 2 ** 32;
+};
+const pick = <T>(values: readonly T[]): T => values[Math.floor(random() * values.length)]!;
+
+type Category = { readonly encoded: number; readonly label: string; readonly value: string };
+const createCategory = (encoded: number, name = `kind ${encoded}`): Category => ({ encoded, label: name, value: name });
+const createAxis = (categories: readonly Category[]): XyEncodedAxis =>
+  ({ categories, columnKey: 'kind', domain: { max: 1, min: 0 }, kind: 'categorical', parameterName: 'kind', title: 'Kind' });
+
+const kind = { field: 'kind', op: 'field' } as const;
+const place = { field: 'place', op: 'field' } as const;
+const literal = (value: string) => ({ op: 'literal', value }) as const;
+const isHigh: ClientDataPredicate = { field: 'number', op: 'gt', value: 0.5 };
+const expressions: Record<string, ClientDataExpression> = {
+  // The result of a condition on the field itself.
+  answer: { branches: [{ value: literal('few'), when: { field: 'kind', op: 'in', values: ['kind 1', 'other'] } }], fallback: literal('many'), op: 'case' },
+  loud: { args: [kind, literal('!')], op: 'concat' },
+  // Both fields can have more values later.
+  placed: { args: [place, literal(' of '), kind], op: 'concat' },
+  placedLast: { args: [kind, literal(' in '), place], op: 'concat' },
+  // Different categories with one result.
+  same: { input: { input: kind, op: 'upper' }, op: 'trim' },
+  sometimes: { branches: [{ value: { input: kind, op: 'upper' }, when: isHigh }], fallback: kind, op: 'case' },
+  unchanged: kind,
+};
+const compare = (left: ClientDataExpression, right: string): ClientDataPredicate => ({ comparison: 'ne', left, op: 'compare', right: literal(right) });
+const start: Pick<ClientDataViewState, 'filters' | 'styles' | 'transformations'> = {
+  filters: [
+    { id: 'compared', predicate: compare(expressions.loud!, 'kind 2!') },
+    { id: 'compared high ones', predicate: compare(expressions.sometimes!, 'KIND 3') },
+    { id: 'result', predicate: { field: 'same', op: 'ne', value: 'KIND 4' }, stage: 'transformed' },
+  ],
+  styles: [],
+  transformations: Object.entries(expressions).map(([id, expression]) => ({ expression, id, op: 'calculate', output: id })),
+};
+
+const ROWS = KERNEL_ROWS + 6_000;
+const number = Float64Array.from({ length: ROWS }, random);
+const place8 = Uint8Array.from({ length: ROWS }, (_, row) => random() * (3 + Math.floor(row / 12_000)));
+const readFields = (values: Uint8Array | Uint16Array, categories: readonly Category[], count: number, kinds: Map<string, ClientDataFieldKind>): ClientDataSet => {
+  const columns: TableColumns = { axisByColumn: { kind: createAxis(categories) }, rowCount: count, values: { kind: values.subarray(0, count) } };
+  const places = Array.from(place8.subarray(0, count), (value) => `place ${value}`);
+  return { fields: { ...createStreamedTableFields(columns, kinds, {}), number: { kind: 'numeric', values: number.subarray(0, count) }, place: { kind: 'categorical', values: places } }, rowCount: count };
+};
+
+for (const Type of [Uint8Array, Uint16Array]) {
+  for (const isInPlace of [true, false]) {
+    const encode = (index: number) => isInPlace ? index : index * 3 + 2;
+    const values = new Type(ROWS);
+    const kinds = new Map<string, ClientDataFieldKind>();
+    let state = start;
+    let categories = Array.from({ length: Type === Uint8Array ? 5 : 90 }, (_, index) => createCategory(encode(index), `kind ${index}`));
+    let count = 0;
+    const fill = (next: number) => {
+      for (; count < next; count += 1) values[count] = random() < 0.01 ? encode(80) : encode(Math.floor(random() * (categories.length + (random() < 0.01 ? 1 : 0))));
+    };
+    fill(KERNEL_ROWS - 40);
+    const view = createClientDataView({ dataset: readFields(values, categories, count, kinds), state });
+    view.evaluate();
+    while (count < ROWS) {
+      if (random() < 0.15) {
+        state = { ...state, filters: state.filters.map((filter) => ({ ...filter, enabled: filter.enabled === false })) };
+        view.replaceState({ ...view.exportState(), filters: state.filters });
+        view.evaluate();
+      }
+      const before = categories.length;
+      const change = pick(['add', 'add in place', 'none', 'none', 'none', 'rename', 'reorder']);
+      const added = Array.from({ length: 1 + Math.floor(random() * 3) }, (_, index) => createCategory(encode(before + index), `kind ${before + index}`)).filter(({ encoded }) => encoded < (Type === Uint8Array ? 240 : 900));
+      if (change === 'add') categories = [...categories, ...added];
+      if (change === 'add in place') categories.push(...added);
+      if (change === 'rename') categories = categories.map((category, index) => index === Math.floor(before / 2) ? createCategory(category.encoded, pick(['other', 'kind 3', category.value])) : category);
+      if (change === 'reorder') categories = [...categories].reverse();
+      fill(Math.min(ROWS, count + pick([1, 7, 40, 700])));
+      const evaluation = appendClientViewRows(view, readFields(values, categories, count, kinds).fields, count);
+      const complete = evaluateClientDataView(readFields(values, categories, count, kinds), { ...state, revision: 0, version: 2 });
+      const step = `${Type.name}, ${isInPlace ? 'numbers in place' : 'other numbers'}: ${change} with ${count} rows`;
+      assert.equal(evaluation.metrics.activeRowCount, complete.metrics.activeRowCount, step);
+      for (const key of Object.keys(expressions)) {
+        const [read, readExpected] = [evaluation, complete].map(({ fields }) => createFieldReader(fields[key]!)) as [(row: number) => unknown, (row: number) => unknown];
+        for (let row = random() < 0.2 ? 0 : count - 900; row < count; row += 1) {
+          const isShown = isRowMarked(complete.activeMask, row);
+          if (isRowMarked(evaluation.activeMask, row) !== isShown) assert.fail(`${step}: row ${row}`);
+          if (isShown && read(row) !== readExpected(row)) assert.fail(`${step}: ${key} is ${String(read(row))} instead of ${String(readExpected(row))} in row ${row}`);
+        }
+      }
+    }
+  }
+}
+
+// Two views can go on from the same results, each with its own new categories.
+{
+  const calculate = (names: readonly string[], known?: ColumnCodes | null) => {
+    const codes = new Uint8Array(KERNEL_ROWS + names.length);
+    names.forEach((_, code) => { codes[KERNEL_ROWS + code] = code; });
+    const axis = createAxis(names.map((name, code) => createCategory(code, name)));
+    const fields = createStreamedTableFields({ axisByColumn: { kind: axis }, rowCount: codes.length, values: { kind: codes } }, new Map(), {});
+    const unused = () => assert.fail();
+    const result = calculateCodes(expressions.same!, { cache: createColumnCache(), compileBlocks: unused, compileRows: unused, fields, rowCount: codes.length }, known)!;
+    return { result, texts: names.map((_, code) => result.values[result.codes[KERNEL_ROWS + code]!]) };
+  };
+  const first = calculate(['a', 'b', 'A ']);
+  assert.deepEqual(first.texts, ['A', 'B', 'A']);
+  assert.deepEqual(calculate(['a', 'b', 'A ', 'c', 'B'], first.result).texts, ['A', 'B', 'A', 'C', 'B']);
+  const other = calculate(['a', 'b', 'A ', 'd', 'e'], first.result);
+  assert.deepEqual(other.texts, ['A', 'B', 'A', 'D', 'E']);
+  assert.deepEqual(other.result.values, ['A', 'B', 'D', 'E']);
+  assert.deepEqual(first.result.values, ['A', 'B']);
+}
+
+console.log('streamed formulas: ok');

@@ -61,7 +61,11 @@ async function sendRows(query: URLSearchParams, response: ServerResponse) {
     if (waitMs > 1) await new Promise((resolve) => setTimeout(resolve, waitMs));
     const count = Math.min(batch, rows - sent);
     const bytes = count === batch ? block : Buffer.concat([0, 1, 2].map((column) => block.subarray(column * batch * 4, (column * batch + count) * 4)));
-    if (!response.write(bytes)) await Promise.race([once(response, 'drain'), once(response, 'close')]);
+    if (!response.write(bytes)) {
+      // Lets go of the event that does not come.
+      const waiting = new AbortController();
+      await Promise.race([once(response, 'drain', waiting), once(response, 'close', waiting)]).finally(() => waiting.abort());
+    }
   }
   response.end();
 }
@@ -107,11 +111,14 @@ try {
                   batch: Number(batch), chart, compact: isSet('compact'), gestures: isSet('gestures'), isCounted: !isSet('uncounted'), look, renderer, rows: Number(rows), ...number('first'), ...number('pace'), ...number('places'), ...number('selected'), steps: isSet('steps'), styled: isSet('styled'),
                   ...(isSet('linked') && { linked: list('linked', '') }), ...(isSet('server') && { url: `${url}rows` }),
                 } as StreamRequest;
+                let timer: NodeJS.Timeout | undefined;
                 const result = await Promise.race([
                   page.evaluate((options) =>
                     (globalThis as unknown as { benchmark: typeof import('../tests/browser/streaming.browser.js') }).benchmark.measureStream(options), request),
-                  new Promise<never>((_, reject) => setTimeout(reject, Number(list('limit', '60')[0]) * 1000, new Error('Takes too long.'))),
-                ]).catch((error: Error) => ({ error: error.message.split('\n')[0] }));
+                  new Promise<never>((_, reject) => {
+                    timer = setTimeout(reject, Number(list('limit', '60')[0]) * 1000, new Error('Takes too long.'));
+                  }),
+                ]).catch((error: Error) => ({ error: error.message.split('\n')[0] })).finally(() => clearTimeout(timer));
                 if (session) console.table(summarize((await session.send('Profiler.stop')).profile));
                 results[[name, chart, ...(look === 'points' ? [] : [look]), renderer, rows, batch].join(' ')] = result;
                 if (!isSet('table')) console.log(JSON.stringify({ browser: name, ...request, ...result }));

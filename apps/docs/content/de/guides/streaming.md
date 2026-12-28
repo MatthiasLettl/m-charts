@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: bb3e0ace1bdb
+source: d2c539533c50
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -97,8 +97,9 @@ Zeilen durchlaufen dieselben Filter, Formeln und Stile wie die davor:
 Spalten, die das Diagramm nicht zeichnet, kommen als `fields` mit den Paketen, jedes Mal dieselben:
 `{ columns, fields: { speed: { kind: 'numeric', values: speeds } } }`. `plot.streaming.view` ändert die
 Regeln jederzeit, und nur das geht durch alle Zeilen. Ein neues Paket kostet nur, was es mitbringt. Bei
-Differenzen zwischen Zeilen gilt das mit `direction: 'backward'`, solange die Zeilen in ihrer Reihenfolge ankommen. Mit
-`'forward'` geht jedes Paket durch alle Zeilen.
+Differenzen zwischen Zeilen gilt das mit `direction: 'backward'`, solange die Zeilen in der Reihenfolge von `orderBy`
+ankommen und `partitionBy` höchstens 2.097.152 Gruppen ergibt. Mit `'forward'` oder wenn `orderBy` eine Spalte mit
+Kategorien ist, geht jedes Paket durch alle Zeilen.
 
 - **Namen.** `xField` und `yFieldByKey` nennen die Felder für X und Y, zum Beispiel ein berechnetes. Bei
   Histogrammen ist es `fieldByParameter`, bei parallelen Koordinaten `fieldByAxis` und bei Tabellen `fieldByKey`.

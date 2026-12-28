@@ -296,11 +296,13 @@ class TableStreamStorage {
     for (let row = 0; row < (sourceIndex?.length ?? 0); row += 1) {
       if (sourceIndex![row] !== this.rowCount + row) throw new Error('Streamed table sourceIndex values must be contiguous source order.');
     }
+    const sameEncodings = new Set<string>();
     for (const [key, axis] of Object.entries(columns.axisByColumn ?? {})) {
+      if (isSameEncoding(this.axisByColumn?.[key], axis)) sameEncodings.add(key);
       // Its values belong to the rows of one batch.
       if (axis.kind === 'numeric' && axis.indexDisplay !== undefined) throw new Error(`Streamed table column "${key}" cannot use indexDisplay.`);
       const column = this.columns.get(VALUE + key);
-      if (column === undefined || isSameEncoding(this.axisByColumn?.[key], axis)) continue;
+      if (column === undefined || sameEncodings.has(key)) continue;
       const values = column instanceof GrowingColumn ? column.view() : column;
       // The first time of a column can come late. Only numbers use an encoding.
       for (let row = 0; row < this.rowCount; row += 1) {
@@ -326,7 +328,7 @@ class TableStreamStorage {
       }
       // A later batch can know more categories, and the first exact time.
       const isRelabeled = this.relabels(key, next);
-      if (before !== undefined && isSameEncoding(before, next) && !isRelabeled) markAppended(next, before);
+      if (before !== undefined && sameEncodings.has(key) && !isRelabeled) markAppended(next, before);
       else if (next === before) next = { ...axis };
       this.axisByColumn = { ...this.axisByColumn, [key]: next };
     }
@@ -369,7 +371,16 @@ function isSameEncoding(before: XyEncodedAxis | undefined, next: XyEncodedAxis):
     return before.datetimeOriginNsBigInt === next.datetimeOriginNsBigInt && (before.encodedScaleMs ?? 1) === (next.encodedScaleMs ?? 1);
   }
   if (before.kind !== next.kind || !('categories' in before && 'categories' in next)) return false;
-  const values = new Map(next.categories.map(({ encoded, value }) => [encoded, value]));
+  const { categories } = next;
+  if (before.categories === categories) return true;
+  let largest = -Infinity;
+  const isContinued = before.categories.every((category, place) => {
+    largest = Math.max(largest, category.encoded);
+    return category === categories[place] || category.encoded === categories[place]?.encoded && category.value === categories[place]!.value;
+  });
+  // New ones usually come behind all others.
+  if (isContinued && categories.slice(before.categories.length).every(({ encoded }) => encoded > largest)) return true;
+  const values = new Map(categories.map(({ encoded, value }) => [encoded, value]));
   return before.categories.every(({ encoded, value }) => values.get(encoded) === value);
 }
 

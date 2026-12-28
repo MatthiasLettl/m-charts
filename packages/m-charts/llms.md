@@ -3057,8 +3057,9 @@ plot.streaming.view?.updateFilter('fast', { id: 'fast', predicate: { op: 'gte', 
 Columns that the chart does not draw come with the batches as `fields`, each time the same ones:
 `{ columns, fields: { speed: { kind: 'numeric', values: speeds } } }`. `plot.streaming.view` changes the
 rules at any time, and only that goes through all rows. A new batch only costs what it brings. For
-differences between rows this holds with `direction: 'backward'`, as long as the rows arrive in their order. With
-`'forward'`, every batch goes through all rows.
+differences between rows this holds with `direction: 'backward'`, as long as the rows arrive in the order of `orderBy` and
+`partitionBy` gives at most 2,097,152 groups. With `'forward'`, or when `orderBy` is a column with categories, every batch
+goes through all rows.
 
 - **Names.** `xField` and `yFieldByKey` name the fields for X and Y, for example a computed one. Histograms have
   `fieldByParameter`, parallel coordinates `fieldByAxis` and tables `fieldByKey`.
