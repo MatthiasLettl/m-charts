@@ -702,11 +702,12 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
       }
     }
     const before = { rowCount, selections: [...selections] };
+    let isLate = false;
     if (adapter.rowCount > rowCount) {
       rowCount = adapter.rowCount;
       revision += 1;
       tiles.clear();
-      growSelections(before.rowCount);
+      isLate = growSelections(before.rowCount);
     }
     const existing = !filters || selections.has(id) ? null : adapter.getSelection();
     const rows = existing && resizeRowMask(existing.rows(), rowCount);
@@ -719,7 +720,7 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
     };
     try {
       check(id, adapter);
-      if (selects) for (const other of connections.values()) check(other.id, other.adapter);
+      if (selects || isLate) for (const other of connections.values()) check(other.id, other.adapter);
     } catch (error) {
       rowCount = before.rowCount;
       for (const [key, selection] of before.selections) selections.set(key, selection);
@@ -763,6 +764,10 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
       } else if (selections.has(id)) withoutEcho(() => adapter.showSelection(resizeRowMask(selections.get(id)!.rows, adapter.rowCount)));
       setHighlight(connection, selections.get(id));
       applyMask(connection, resolveMask(id));
+      if (isLate) {
+        endPreview();
+        applyMasks();
+      }
       grow();
     } catch (error) {
       // Take back what this call did. A selection of the application stays.
@@ -857,6 +862,7 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
       revision += 1;
       tiles.clear();
       selections.clear();
+      combined.clear();
       try { applyMasks(); } finally { emitter.emit('change', { id: null }); }
     },
     connect,
@@ -868,6 +874,7 @@ export function createPlotLink(options: CreatePlotLinkOptions = {}): PlotLink {
       const open = [...connections.values()];
       connections.clear();
       selections.clear();
+      combined.clear();
       tiles.clear();
       emitter.clear();
       visibility?.disconnect();

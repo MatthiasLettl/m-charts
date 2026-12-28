@@ -380,6 +380,20 @@ for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as readonl
   assert.equal(stream.shown, 7);
 }
 
+// Rows that a brush finds when another chart joins appear in all charts, also in those that show them already.
+{
+  const values = createValues(90);
+  const [a, b, c] = [createStream(values, 40), createStream(createValues(90), 60), createStream(createValues(90), 80)];
+  const link = createPlotLink();
+  link.connect('a', a.plot);
+  link.connect('b', b.plot);
+  a.brush([20, 60]);
+  a.received = 70;
+  link.connect('c', c.plot);
+  const inA = (row: number) => row < 70 && values[row]! >= 20 && values[row]! < 60;
+  assert.deepEqual([b.rows, c.rows], [list(60, inA), list(80, inA)]);
+}
+
 // Charts without rows can be linked with each other, but not with others, whichever comes first.
 for (const counts of [[0, 3], [3, 0]] as const) {
   const [a, b] = counts.map((count) => createStream(createValues(3), count, false)) as [Stream, Stream];
