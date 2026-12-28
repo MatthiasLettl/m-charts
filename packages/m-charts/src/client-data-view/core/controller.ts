@@ -127,10 +127,12 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     if (staging) { state = nextState; return; }
     // A row mask reuses the rows, transformations and styles of the state, also those of a worker.
     const current = stateChanged ? null : cachedEvaluation;
+    const goBack = evaluator.remember();
     const nextEvaluation = current === null
       ? evaluate(nextState)
       : withRowMask(extendEvaluation(unmasked.get(current) ?? current, { revision: nextState.revision }));
-    for (const validator of validators) validator(nextEvaluation, nextState);
+    try { for (const validator of validators) validator(nextEvaluation, nextState); }
+    catch (error) { goBack(); throw error; }
     // A row mask leaves the state as it is, so a running replaceStateAsync stays valid.
     if (stateChanged) mutationSequence += 1;
     state = nextState;

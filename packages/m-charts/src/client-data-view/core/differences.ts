@@ -146,8 +146,8 @@ const isSameNumber = (value: bigint | number, other: bigint | number): boolean =
 /** The last active row of each part, for the rows that come after it. */
 interface LastRows {
   readonly last: Map<number, number>;
-  /** By field, the part of each value and of each code. */
-  readonly partsByCode: readonly number[][];
+  /** By field, the part of each value and of each code, and what the codes stood for. */
+  readonly partsByCode: { readonly parts: number[]; readonly values: readonly ClientDataValue[] }[];
   readonly partsByKey: readonly Map<ClientDataValue, number>[];
   /** The part of each pair of parts, where several fields tell it. */
   readonly partsByPair: Map<number, number>;
@@ -169,7 +169,7 @@ function appendDifferences(
   // Without codes, each row tells its value.
   const columns = parts.map((field) => getColumnCodes(field, cache) ?? createFieldReader(field));
   const isNew = state === undefined;
-  state ??= { last: new Map(), partsByCode: parts.map(() => []), partsByKey: parts.map(() => new Map()), partsByPair: new Map() };
+  state ??= { last: new Map(), partsByCode: [], partsByKey: parts.map(() => new Map()), partsByPair: new Map() };
   // An error behind this step brings back `known`, whose last rows are others then.
   lastRows.delete(known);
   const giveUp = () => {
@@ -177,13 +177,20 @@ function appendDifferences(
     return null;
   };
   const { last, partsByCode, partsByKey, partsByPair } = state;
+  for (const [index, column] of columns.entries()) {
+    if (typeof column === 'function') continue;
+    const before = partsByCode[index];
+    // A formula gets its own codes from some number of rows on.
+    const isSame = before?.values === column.values || before?.values.every((value, code) => Object.is(value, column.values[code]));
+    partsByCode[index] = { parts: isSame ? before!.parts : [], values: column.values };
+  }
   const findOwn = (index: number, value: ClientDataValue) => getNumber(partsByKey[index]!, getPartKey(value, parts[index]!.kind));
   const findPart = (row: number): number => {
     let part = 0;
     for (let index = 0; index < columns.length; index += 1) {
       const column = columns[index]!;
       const own = typeof column === 'function' ? findOwn(index, column(row))
-        : partsByCode[index]![column.codes[row]!] ??= findOwn(index, column.values[column.codes[row]!]);
+        : partsByCode[index]!.parts[column.codes[row]!] ??= findOwn(index, column.values[column.codes[row]!]);
       part = index === 0 ? own : getNumber(partsByPair, part * MAX_LAST_ROWS * 2 + own);
     }
     return part;

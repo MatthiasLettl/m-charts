@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { appendClientViewRows, createClientDataView, createStreamedClientView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
 import { projectClientField, type ClientProjection } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
 import { evaluateClientDataView } from '../../packages/m-charts/src/client-data-view/core/evaluator.ts';
-import { isRowMarked } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { createFullRowMask, isRowMarked } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { createListField } from '../../packages/m-charts/src/client-data-view/core/growingFields.ts';
 import type {
   ClientDataSet, ClientDataTransformation, ClientDataView, ClientDataViewEvaluation, ClientDataViewState,
@@ -379,6 +379,62 @@ for (const values of [
       assertSame(evaluation.activeMask, complete.activeMask.map((word, index) => mask === null ? word : word & (mask[index] ?? 0)), `${rowCount} rows in step ${step}`);
     }
   }
+}
+
+// A formula with texts gets its own codes from 32,768 rows on, where hidden rows have some as well.
+{
+  const kinds = list((row) => ['hidden', 'only hidden', 'a', 'b', 'a', 'c'][row < 6 ? row : row % 2 + 2]!);
+  const rows = Float64Array.from({ length: ROWS }, (_, row) => row);
+  const readKinds = (rowCount: number): ClientDataSet => ({ fields: { kind: { kind: 'categorical', values: kinds.slice(0, rowCount) }, row: { kind: 'numeric', values: rows.subarray(0, rowCount) } }, rowCount });
+  const state: State = {
+    filters: [{ id: 'shown', predicate: { field: 'row', op: 'gte', value: 2 } }], styles: [],
+    transformations: [
+      { expression: { args: [field('kind'), { op: 'literal', value: '!' }], op: 'concat' }, id: 'group', op: 'calculate', output: 'group' },
+      { direction: 'backward', id: 'step', input: 'row', op: 'difference', output: 'step', partitionBy: ['group'] },
+      { direction: 'backward', id: 'pair', input: 'row', op: 'difference', output: 'pair', partitionBy: ['kind', 'group'] },
+    ],
+  };
+  const view = createClientDataView({ dataset: readKinds(32_000), state });
+  view.evaluate();
+  for (const count of [32_500, 32_768, 32_770, 33_000]) {
+    const evaluation = appendClientViewRows(view, readKinds(count).fields, count);
+    const complete = evaluateClientDataView(readKinds(count), { ...state, revision: 0, version: 2 });
+    for (const name of ['step', 'pair']) assertSame(evaluation.fields[name]!.values, complete.fields[name]!.values, `${name} of ${count} rows`);
+  }
+}
+
+// A category that a filter hides gives its number to the next one, also when it comes back.
+{
+  const ROWS = 32_768;
+  const kinds = [...Array.from({ length: ROWS }, (_, row) => row % 2 === 0 ? 'a' : 'b'), 'c', 'b'];
+  const isShown = Uint8Array.from(kinds, (_, row) => Number(row >= ROWS || row % 2 === 0));
+  const readKinds = (rowCount: number): ClientDataSet => ({ fields: { isShown: { kind: 'numeric', values: isShown.subarray(0, rowCount) }, kind: { kind: 'categorical', values: kinds.slice(0, rowCount) } }, rowCount });
+  const view = createClientDataView({ dataset: readKinds(ROWS), state: {
+    transformations: [{ expression: { args: [field('kind'), { op: 'literal', value: '!' }], op: 'concat' }, id: 'loud', op: 'calculate', output: 'loud' }],
+  } });
+  const project = (known?: ClientProjection) => projectClientField(view.evaluate().fields.loud!, [], undefined, known);
+  const all = project();
+  view.addFilter({ id: 'shown', predicate: { field: 'isShown', op: 'eq', value: 1 } });
+  const shown = project();
+  assert.equal(shown.values, all.values, 'the same numbers behind the filter');
+  assert.deepEqual(shown.encoding.categories!.map(({ value }) => value), ['a!']);
+  appendClientViewRows(view, readKinds(ROWS + 2).fields, ROWS + 2);
+  const next = project(shown);
+  assert.deepEqual(next.encoding.categories!.map(({ value }) => value), ['a!', 'c!', 'b!']);
+  assert.deepEqual([...next.values.slice(ROWS)], [1, 2]);
+}
+
+// A state that a chart refuses leaves nothing behind for the next rows.
+{
+  const readRows = (rowCount: number): ClientDataSet => ({ fields: { row: { kind: 'numeric', values: Float64Array.from({ length: rowCount }, (_, row) => row) } }, rowCount });
+  const view = createClientDataView({ dataset: readRows(64), state: {} });
+  const before = view.evaluate();
+  view.validateWith((_, { filters }) => { if (filters.length > 0) throw new Error('No filters here.'); });
+  assert.throws(() => view.addFilter({ id: 'late', predicate: { field: 'row', op: 'gt', value: 5 } }), /No filters here/u);
+  const next = appendClientViewRows(view, readRows(70).fields, 70);
+  assert.deepEqual([...next.activeMask], [0xffff_ffff, 0xffff_ffff, 0b11_1111]);
+  assert.ok(continues(next, before));
+  assert.deepEqual([...createFullRowMask(70, undefined, 64)], [0xffff_ffff, 0xffff_ffff, 0b11_1111]);
 }
 
 // Texts of times are the same with and without a stream.

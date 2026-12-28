@@ -63,6 +63,11 @@ export function createCachedClientDataViewEvaluator(source: ClientDataSet, known
       previous = evaluateStages(dataset, state, columnCache, previous);
       return previous.evaluation;
     },
+    /** Takes back what is evaluated from here on, for a state that nobody shows. */
+    remember() {
+      const known = previous;
+      return () => { previous = known; };
+    },
     /** The rows so far are the first ones of `next`. Only the others are evaluated, unless a step needs all of them. */
     append(next: ClientDataSet, state: ClientDataViewState): ClientDataViewEvaluation {
       const { fields } = dataset;

@@ -273,11 +273,22 @@ function projectCodes(field: ClientDataField, categories: CategoryNumbers, known
     ?? findTable(codes, categories, first && { length: known!.length, table: first.table! }, formula?.activeMask);
   if (table === null) return null;
   // A chart keeps its numbers after a filter that changes none of them. Codes without a row can have another number.
-  if (last !== undefined && table.every((number, code) => Number.isNaN(number) || Object.is(last.table![code], number))) return last;
+  // Their number is free for the next category, so it must not stay in the table.
+  if (last !== undefined && table.every((number, code) => Number.isNaN(number) || Object.is(last.table![code], number))) return withTable(last, table);
   const isWhole = first === undefined || (first.isWhole! && (first.table === table || first.table!.every((number, code) => Object.is(number, table[code]))));
   const projected = writeWhenRead(codes.codes, table, isWhole, first);
   if (isWhole) projectedCodes.set(codes, projected);
   return projected;
+}
+
+/** The same numbers for the visible rows, whose codes are the ones in `table`. */
+function withTable(projected: ProjectedValues, table: Float64Array): ProjectedValues {
+  return {
+    getCodes: projected.getCodes, getValues: projected.getValues, isWhole: projected.isWhole,
+    get numbers() { return projected.numbers; },
+    table,
+    get words() { return projected.words; },
+  };
 }
 
 /** The number of each code, in the order of their first rows. Null when no kernel counts them. */

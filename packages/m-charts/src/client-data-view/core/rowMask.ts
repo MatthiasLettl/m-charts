@@ -42,7 +42,7 @@ export function extendRowMask(mask: RowMask, rowCount: number, nextCount: number
 
 /** `known` is the one of the first `knownCount` rows. */
 export function createFullRowMask(rowCount: number, known?: RowMask, knownCount = 0): RowMask {
-  const from = knownCount >>> 5;
+  const from = known === undefined ? 0 : knownCount >>> 5;
   const mask = (known === undefined ? new Uint32Array(rowMaskLength(rowCount)) : extendRowMask(known, knownCount, rowCount)).fill(0xffff_ffff, from);
   if (mask.length > 0) mask[mask.length - 1] = lastWordBits(rowCount);
   return setRowMaskCount(mask, rowCount);
