@@ -1,3 +1,4 @@
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import type { TableColumnSource } from './columns.js';
 import { sortRows, type TableSortKey } from './sort.js';
 import type { RowWork } from './work.js';
@@ -34,8 +35,8 @@ export function* insertRows(
   // Most streams follow their time.
   if ((yield* sortAmong(Uint32Array.of(knownCount - 1))) === null) {
     if (known === null) return null;
-    const order = new Uint32Array(rowCount);
-    order.set(known);
+    // The rows so far keep their memory.
+    const order = extendColumn(known, rowCount, knownCount);
     for (let row = knownCount; row < rowCount; row += 1) order[row] = row;
     return order;
   }

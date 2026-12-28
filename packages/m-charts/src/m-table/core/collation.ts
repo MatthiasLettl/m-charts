@@ -26,6 +26,11 @@ const KNOWN = [[0x20, 0x7e], [0xa1, 0x17f]] as const;
 const MAX_CHARACTERS = 6000;
 /** From here on, scripts have more characters than a byte can tell apart. */
 const FIRST_WIDE = '\u3000';
+/**
+ * Characters that keep their weight next to any other one. In other scripts, vowels change places with the letters around them, or are made of
+ * several characters, and a Japanese mark such as "ー" sorts like the letter before it.
+ */
+const PLAIN = /[\u0020-\u058f\u05d0-\u05f4\u0600-\u06ff\u0750-\u077f\u10a0-\u10ff\u1e00-\u2bff\u3001-\u3029\u3041-\u3096\u30a1-\u30fb\u3105-\u312f\u3400-\u9fff\uac00-\ud7a3\uff01-\uff6f\uff71-\uff9d]/;
 const MIN_DIGITS = 18;
 const collations = new Map<string, Collation | null>();
 
@@ -51,7 +56,7 @@ function createCollation(locale: string | undefined, others: readonly number[]):
   const { compare: compareLetters } = new Intl.Collator(locale, { numeric: true, sensitivity: 'base' });
   const { compare: compareAccents } = new Intl.Collator(locale, { numeric: true, sensitivity: 'accent' });
   // Some characters do not count at all, and others are digits in disguise.
-  const characters = codes.map((code) => String.fromCharCode(code)).filter((character) => compareLetters(`x${character}x`, 'xx') !== 0 &&
+  const characters = codes.map((code) => String.fromCharCode(code)).filter((character) => PLAIN.test(character) && compareLetters(`x${character}x`, 'xx') !== 0 &&
     (compareLetters(character, '0') < 0 || compareLetters(character, '9') > 0)).sort(compareLetters);
   const groups: string[][] = [];
   for (const character of characters) {
@@ -110,8 +115,10 @@ function createCollation(locale: string | undefined, others: readonly number[]):
   });
   const plain = letters.map(([first]) => first!).filter((character) => character < FIRST_WIDE);
   for (const { first, group } of long) {
+    group.sort(compare);
     const next = plain.find((character) => compareLetters(first + character, group[0]!) === 0);
-    if (next === undefined) continue;
+    // Without an accent, only the case tells the two apart, as for "ĳ".
+    if (next === undefined || compareAccents(first + next, group[0]!) === 0) continue;
     const accented = letters.find((characters) => characters.includes(first))!.filter((character) => compare(character + next, group[0]!) < 0);
     const accent = Math.max(...accented.map((character) => collation.accents[character.charCodeAt(0)]!), 0) + 1;
     addDetails(group, compare, compareAccents, (character, ownAccent, letterCase) => {
