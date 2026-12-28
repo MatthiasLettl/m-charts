@@ -115,6 +115,9 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
     assert.deepEqual([sort(1), sort(-2), sort(0)], isDescending ? [Uint32Array.of(1, 2, 0), Uint32Array.of(0, 2, 1), Uint32Array.of(0, 1, 2)] : [Uint32Array.of(0, 2, 1), Uint32Array.of(1, 2, 0), Uint32Array.of(0, 1, 2)]);
     // Whole numbers of 64 bits are the times themselves.
     for (const values of [BigInt64Array.of(1n, 3n, 2n), BigUint64Array.of(1n, 3n, 2n)]) {
+      const readNumber = createTimes(values, []).readNumber!;
+      assert.deepEqual([0, 1, 2].map((row) => typeof readNumber(row)), ['number', 'number', 'number']);
+      assert.deepEqual([0, 1, 2].map((row) => Math.round(readNumber(row) * 1_000_000)), [0, 2, 1]);
       for (const scale of [1, -2, 0]) assert.deepEqual(runNow(sortRows([{ isDescending, source: createTimes(values, [], scale) }], 3)), isDescending ? Uint32Array.of(1, 2, 0) : Uint32Array.of(0, 2, 1));
     }
   }

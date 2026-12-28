@@ -110,7 +110,7 @@ export function createColumnSource(
       const exact = time.epochNsValues?.[row];
       return exact === undefined || exact === '' ? decodeTime(time, value) : BigInt(exact);
     };
-    if (time !== undefined && ArrayBuffer.isView(values)) return { ...base, read, readNumber: (row) => data[row] as number };
+    if (time !== undefined && isNumberArray(values)) return { ...base, read, readNumber: (row) => data[row] as number };
     // A number has no room for the nanoseconds of a full date.
     let origin: bigint | null = null;
     for (let row = 0; origin === null && row < length; row += 1) origin = read(row);
