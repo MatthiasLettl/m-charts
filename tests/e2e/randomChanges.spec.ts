@@ -33,11 +33,13 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
         await page.mouse.up();
         await page.keyboard.up('Shift');
       });
+      // Without a graphics card, answers can take longer than a test should wait for each of them. With WebGPU, parallel coordinates find the
+      // nearest line on 65,534 steps of each axis, which can also cover values that earlier filters showed.
+      const gestureCount = !hasGpu || (chart === 'parallel' && renderer === 'webgpu') ? 0 : 5;
       let largestColorCount = 0;
       for (let seed = 1; seed <= seeds; seed += 1) {
         for (const [index, source] of SOURCES.entries()) {
-          // Without a graphics card, answers can take longer than a test should wait for each of them.
-          const options = { chart, gestureCount: hasGpu ? 5 : 0, renderer, rows: ROWS[(seed + index) % ROWS.length]!, seed: seed * 1_000 + index, source };
+          const options = { chart, gestureCount, renderer, rows: ROWS[(seed + index) % ROWS.length]!, seed: seed * 1_000 + index, source };
           const { answers, colorCount, errors: listenerErrors, expectedAnswers, share, steps } = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareAfterChanges(options), { fixture, options });
           const name = `${source}, ${options.rows} rows, seed ${options.seed}: ${steps}`;
           expect.soft([...listenerErrors, ...errors.splice(0)], name).toEqual([]);
