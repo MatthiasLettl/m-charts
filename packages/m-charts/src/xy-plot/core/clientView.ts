@@ -1,4 +1,5 @@
 import { withProjectedXOrder } from './xOrder.js';
+import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
@@ -407,10 +408,7 @@ function toXyNumericArray(
   fallback: XyColumns['x'],
 ): XyColumns['x'] {
   if (values === fallback) return fallback;
-  if (
-    values instanceof Float32Array || values instanceof Float64Array ||
-    values instanceof Uint8Array || values instanceof Uint16Array || values instanceof Uint32Array
-  ) return values;
+  if (isNumberArray(values)) return values as XyColumns['x'];
   const output = new Float64Array(values.length);
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index];

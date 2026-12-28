@@ -146,8 +146,7 @@ export function projectClientField(
     const source = formula?.column.getValues() ?? (isFieldDecoded(field) ? undefined : field.values);
     const read = createNumberReader(field);
     const { activeMask } = formula ?? getValueFormula(field) ?? {};
-    const isColumn = source instanceof Float64Array || source instanceof Float32Array || source instanceof Uint32Array || source instanceof Uint16Array || source instanceof Uint8Array;
-    const values = isColumn ? source : writeNumbers(read, read.number, activeMask ?? null, getFieldLength(field), first?.values as Float64Array | undefined);
+    const values = isNumberArray(source) ? source : writeNumbers(read, read.number, activeMask ?? null, getFieldLength(field), first?.values as Float64Array | undefined);
     const range = measureMore(values, activeMask, known);
     return remember({ changed: true, encoding: { domain: range ?? { max: 1, min: 0 }, kind: 'numeric' }, values }, { length: values.length, range });
   }

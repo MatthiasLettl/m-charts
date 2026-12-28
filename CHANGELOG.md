@@ -79,7 +79,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   marks its rows in any chart. With millions of selected rows, both are much faster than lists.
 - `link.hasSelection(id)` tells whether there is a selection, without a list of its rows.
 - Scatter plots accept `Int8Array`, `Int16Array` and `Int32Array` columns. With WebGPU, columns of one or two bytes stay that
-  small on the graphics card.
+  small on the graphics card, also those of a client view.
 - `buildHistogramRendererBuffers` takes a `devicePixelRatio`.
 - New types: `ScatterStreamClientView`, `LineStreamClientView`, `MapStreamClientView`, `HistogramStreamClientView`,
   `ParallelStreamClientView`, `TableStreamClientView`, `ColumnBatch`, `ColumnBatchOptions`.

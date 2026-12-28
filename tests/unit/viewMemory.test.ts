@@ -121,4 +121,13 @@ for (const formula of formulas) {
   assert.equal(await countKept([run()], 0), 0, 'the column of the last kernel stays in memory');
 }
 
+// A chart shows a small column of a view without a larger copy.
+{
+  const values = Int16Array.from({ length: ROWS }, (_, row) => row % 1_000 - 500);
+  const own = Float64Array.from(values);
+  const view = createClientDataView({ dataset: { fields: { load: { kind: 'numeric', values }, x: { kind: 'numeric', values: own } }, rowCount: ROWS } });
+  const { x: shown, y } = evaluateXyClientView({ view, yFieldByKey: { y: 'load' } }, { ids: [], x: own, xKey: 'x', y: { y: own } }, [0, 0, 0, 255], 4).renderColumns;
+  assert.ok(shown === own && y.y === values);
+}
+
 console.log('View memory passed.');
