@@ -306,12 +306,16 @@ export class GpuCounter implements CountElsewhere {
 
   /** One mask hides rows and one marks them. Each of them has its own place. */
   private async uploadMask(slot: number, rows: RowMask, rowCount: number): Promise<GPUBuffer> {
-    const { device } = this.context;
     const wordCount = Math.ceil(rowCount / 32);
     let known = this.masks[slot];
     if (known?.buffer.size !== wordCount * 4) {
+      this.masks[slot] = undefined;
       known?.buffer.destroy();
-      known = { buffer: device.createBuffer({ size: wordCount * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }), rows: new Uint32Array(0) };
+      known = { buffer: await this.createBuffer(wordCount * 4), rows: new Uint32Array(0) };
+      if (this.isDisposed) {
+        known.buffer.destroy();
+        return known.buffer;
+      }
       this.masks[slot] = known;
     }
     if (known.rows !== rows) {

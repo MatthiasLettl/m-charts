@@ -71,7 +71,10 @@ export class RampValues {
     this.painter ??= this.createPainter();
     if (this.painter !== null) this.painter.paint(start, start + count, words, 0);
     // Without kernels, there are no calculated numbers either.
-    else for (let index = 0; index < count; index += 1) target[index] = (values as KernelNumbers)[start + index]! - offset;
+    else for (let index = 0; index < count; index += 1) {
+      const value = (values as KernelNumbers)[start + index]!;
+      target[index] = Number.isFinite(value) ? Math.max(-MAX_FLOAT, Math.min(MAX_FLOAT, value - offset)) : NaN;
+    }
   }
 
   private createPainter(): RowPainter | null {

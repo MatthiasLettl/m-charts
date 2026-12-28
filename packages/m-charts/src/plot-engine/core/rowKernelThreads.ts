@@ -614,7 +614,8 @@ function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | nu
   const sharedTable = tableMemory && new Int32Array(tableMemory);
   const message = { ...describeJob(kernels, { ...job, output: sharedOutput }, table?.length), job: id, table: sharedTable };
   const { blockCount, blocksAtOnce, control, groupCount, results: sharedResults } = message;
-  const helpers = threads.ready.slice(0, groupCount - 1);
+  // The page only takes a part of the rows when it waits for the others.
+  const helpers = threads.ready.slice(0, id === 0 ? groupCount - 1 : groupCount);
   const counted = tally ? helpers.map((_, index) => {
     const size = tally.end - tally.start;
     const known = threads!.tallies[index];
