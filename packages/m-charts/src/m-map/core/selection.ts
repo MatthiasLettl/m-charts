@@ -16,6 +16,7 @@ import type { LayerData, MapScene } from './scene.js';
 import { createScreenBounds } from './screenBounds.js';
 import { BLOCK_ROWS, findBlocks, type Blocks } from './spatialOrder.js';
 import { StrokeProjection } from './strokeGeometry.js';
+import { createReachTest } from './strokeReach.js';
 import { StrokeTrace } from './strokeTrace.js';
 import { GRID_SIZE, openTouchedWays, type TouchedWays, type TouchGrid } from './touchedWays.js';
 import type { MapColumns, MapPosition, MapRayLayer } from './types.js';
@@ -116,13 +117,13 @@ function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionSha
     const test = shape.kind === 'ground' ? createGroundTest(shape.points, columns)
       : (isFlat ? createFlatTest(shape.points, camera, columns) : null) ?? createScreenTest(shape.points, camera, columns, state.altitudeRange);
     yield;
-    if (state.path === undefined) yield* visitMarks(state, test, rows, layers.length === 1);
+    if (state.path === undefined) yield* visitMarks(state, columns, test, rows, layers.length === 1);
     else for (const part of yield* state.path.complete()) yield* visitPath(state, part, test, rows);
   }
   return rows;
 }
 
-function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, isAlone: boolean): Generator<undefined, void> {
+function* visitMarks(state: LayerData, columns: MapColumns, test: ShapeTest, rows: RowMask, isAlone: boolean): Generator<undefined, void> {
   const { table } = state.order;
   const setArea = (touched: readonly number[], version: number) => {
     if (version === state.order.version) state.order.setArea({ blocks: touched.filter((_, index) => index % 2 === 0), mask: rows });
@@ -136,12 +137,13 @@ function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, isAlone: 
   for (state.order.start(); !state.order.isReady; state.order.advance()) yield;
   const { altitude, ends, order: { length, order, places, version } } = state;
   const points = new PointBatch(test.outline, rows, length);
+  const isNear = createReachTest(state, columns, test.area, test);
   const touched = yield* findTouchedBlocks(state.order.getBlocks(ends), test);
   for (let index = 0; index < touched.length || version !== state.order.version; index += 2) {
     if (index % 32 === 30) yield;
     // The rows of a stream found their places meanwhile, in the same arrays. Marked rows stay right.
     if (version !== state.order.version) {
-      yield* visitMarks(state, test, rows, isAlone);
+      yield* visitMarks(state, columns, test, rows, isAlone);
       return;
     }
     const block = touched[index]!;
@@ -150,7 +152,7 @@ function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, isAlone: 
     for (let position = block * BLOCK_ROWS; position < end; position += 1) {
       const row = order[position]!;
       if (ends !== undefined && !hasEnd(state, row)) continue;
-      if (isInside || (ends !== undefined && test.hasStroke(state, row))) mark(rows, row);
+      if (isInside || (ends !== undefined && isNear?.(row) !== false && test.hasStroke(state, row))) mark(rows, row);
       else if (ends === undefined) {
         test.addPoint(points, row, (places[position * 2]! - test.originX) | 0, places[position * 2 + 1]! - test.originY, toAltitude(altitude, row));
       }
@@ -409,9 +411,11 @@ function createScreenTest(
 ): ShapeTest {
   const sides = createOutline(outline);
   const { bounds, touches } = sides;
-  const area = getUnitsInRectangle(
-    camera, { height: bounds.maxY - bounds.minY, width: bounds.maxX - bounds.minX, x: bounds.minX, y: bounds.minY }, ...altitudes,
-  );
+  // Strokes on a globe are straight pieces, which are up to half a pixel away from the ground.
+  const room = camera.globeness > 0 ? 1 : 0;
+  const area = getUnitsInRectangle(camera, {
+    height: bounds.maxY - bounds.minY + 2 * room, width: bounds.maxX - bounds.minX + 2 * room, x: bounds.minX - room, y: bounds.minY - room,
+  }, ...altitudes);
   // Up to the horizon a view shows as many copies of the world as the renderer draws.
   const [minX, maxX] = area === null ? [-1.5 * WORLD_UNITS, 1.5 * WORLD_UNITS] : [area.minX, area.maxX];
   const isGlobe = camera.globeness > 0;

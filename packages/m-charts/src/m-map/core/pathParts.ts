@@ -64,7 +64,8 @@ export class PathParts {
     return this.columns.points.rowCount;
   }
 
-  private get shownRows(): number {
+  /** The parts have the rows up to this one. */
+  get shownRows(): number {
     return this.parts.at(-1)!.table.rows.end;
   }
 

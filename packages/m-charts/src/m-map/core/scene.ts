@@ -24,6 +24,7 @@ import { BLOCK_ROWS, findBlocks, hasPosition, isInSample, pickInGroup } from './
 import { getColumnRange } from './columnRange.js';
 import { countSeries, DEFAULT_MAP_THEME, type ResolvedMapLayer, type ResolvedMapSpec } from './spec.js';
 import { containsArea, coversView, type PathView } from './strokeCulling.js';
+import { createReachTest, type StrokeTest } from './strokeReach.js';
 import { createStrokeEnds, getPieceUnits, StrokeTrace, type StrokeEnds } from './strokeTrace.js';
 import type { MapColumns, MapLooks, MapRayLayer, MapTheme } from './types.js';
 import { getVisibleUnits, type UnitArea } from './viewport.js';
@@ -55,6 +56,10 @@ const STROKE_POINT_MS = 1.5e-5;
 /** So many rows that are not in front take as long as a point. */
 const ROWS_PER_POINT = 4;
 const MIN_STROKE_POINTS = 16_384;
+/** So many strokes tell how many of them only pass by a view. */
+const SHARE_ROWS = 1024;
+/** Above this share a look at each of them takes longer than it saves. */
+const MOST_NEAR = 0.6;
 /** Without a GPU a thousand long strokes take about 3 ms, and the page waits for them. The other ones follow in an image. */
 const SOFTWARE_SHARE = 1 / 256;
 /** Highlights of more rows only cover the visible area, and points then come from the rows of their layer. */
@@ -273,6 +278,21 @@ interface Selected extends Highlight {
   readonly scale: string;
 }
 
+/** About how many of some rows are near, more than 0. */
+function measureShare(rows: Uint32Array, runs: readonly number[], isNear: NonNullable<StrokeTest>): number {
+  let [seen, near] = [0, 0];
+  const total = runs.reduce((sum, count, index) => sum + (index % 2 === 1 ? count : 0), 0);
+  const step = Math.max(1, total / SHARE_ROWS);
+  for (let index = 0, offset = 0; index < runs.length; index += 2) {
+    for (; offset < runs[index + 1]!; offset += step) {
+      seen += 1;
+      if (isNear(rows[runs[index]! + Math.floor(offset)]!)) near += 1;
+    }
+    offset -= runs[index + 1]!;
+  }
+  return Math.max(1, near) / Math.max(1, seen);
+}
+
 /** The part of a frame for some of the rows of a layer. */
 function getShare({ front, most }: StrokeRoom, share: number): StrokeRoom {
   const getRoom = (points: number) => Math.max(points * share, Math.min(points, MIN_STROKE_POINTS));
@@ -315,7 +335,7 @@ export class MapScene {
   private readonly endsByPositions = new WeakMap<Uint32Array, { count: number; key: string; ends: StrokeEnds; sources: readonly unknown[] }[]>();
   private readonly endOrders = new WeakMap<StrokeEnds, PointOrder>();
   private hover: Highlight | null = null;
-  private hoverScale = '';
+  private hoverKey = '';
   private layers: LayerState[] | null = null;
   /** The layers before the last change, whose paths can still be useful. */
   private lastLayers: readonly LayerState[] = [];
@@ -473,10 +493,10 @@ export class MapScene {
 
   /** @internal */
   getHoverParts(): readonly MapPart[] {
-    // Strokes follow the surface of a globe.
-    const hoverScale = this.getScaleKey(false);
-    if (hoverScale !== this.hoverScale) this.hover = null;
-    this.hoverScale = hoverScale;
+    // Strokes follow the surface of a globe, and the row after a new one can come later.
+    const hoverKey = [this.getScaleKey(false), ...this.getLayers().map(({ path }) => path?.shownRows)].join();
+    if (hoverKey !== this.hoverKey) this.hover = null;
+    this.hoverKey = hoverKey;
     return this.withOpacity(this.addCopies((this.hover ??= this.createHover()).parts));
   }
 
@@ -951,17 +971,18 @@ export class MapScene {
     let all: StrokeImage['all'] = null;
     let isReduced: boolean;
     let weight = 1;
+    let passed = 0;
     if (chosen === undefined) {
       const drawn = this.addStrokes(state, points, first, area, pieceUnits, room.most, isPreview);
       weight = drawn.weight;
       isReduced = drawn.isDraft || (isPreview && weight > 1);
-      ({ all } = drawn);
+      ({ all, passed } = drawn);
     } else {
       const { hasAll, isSample } = this.addPaths(state, points, chosen, pieceUnits, isPreview || !chosen.isReady ? { ...room, most: room.front } : room);
       isReduced = !chosen.isReady || (isPreview && isSample);
       if (!hasAll && chosen.isReady) all = getAll(chosen);
     }
-    if (points.count >= MIN_STROKE_POINTS / 2) this.strokePointMs = (this.strokePointMs + (performance.now() - addsAt) / points.count) / 2;
+    if (points.count >= MIN_STROKE_POINTS / 2) this.strokePointMs = (this.strokePointMs + (performance.now() - addsAt) / (points.count + passed)) / 2;
     looks.paintStrokes(points, path !== undefined, opacity);
     const isCulled = isPreview && chosen !== undefined && chosen.level.cover !== null;
     this.isCoarse ||= isReduced || isCulled;
@@ -1111,7 +1132,9 @@ export class MapScene {
   }
 
   /** The same for strokes without a path in these runs of an order. */
-  private createStrokes(state: LayerState, rows: Uint32Array, runs: readonly number[], pieceUnits: number, getMaxPoints: () => number): Iterable<MapStrokePart> {
+  private createStrokes(
+    state: LayerState, rows: Uint32Array, runs: readonly number[], pieceUnits: number, getMaxPoints: () => number, isNear: StrokeTest,
+  ): Iterable<MapStrokePart> {
     let run = 0;
     let offset = 0;
     return this.createSteps(state, (points) => {
@@ -1119,7 +1142,7 @@ export class MapScene {
         for (const [start, count] = [runs[run]!, runs[run + 1]!]; offset < count; offset += 1) {
           if (points.count >= maxPoints) return true;
           const row = rows[start + offset]!;
-          if (this.isRowActive(row)) this.addStroke(state, points, row, pieceUnits);
+          if (this.isRowActive(row) && (isNear === null || isNear(row))) this.addStroke(state, points, row, pieceUnits);
         }
       }
       return false;
@@ -1235,20 +1258,25 @@ export class MapScene {
 
   /** As many of the visible strokes without a path from position `first` on as `maxPoints` has room for, which are an even sample of them. */
   private addStrokes(state: LayerState, out: StrokePoints, first: number, area: UnitArea | null, pieceUnits: number, maxPoints: number, isPreview: boolean): {
-    readonly all: StrokeImage['all']; readonly isDraft: boolean; readonly weight: number;
+    readonly all: StrokeImage['all']; readonly isDraft: boolean; readonly passed: number; readonly weight: number;
   } {
     const { camera } = this;
     const { ends, order } = state;
-    const { allRuns, isDraft, rows, runs: [runs], weight } = order.getDrawn(
-      [area], camera.originX, camera.originY, maxPoints / 2, { ends, first, isAtRest: !isPreview, limit: maxPoints / 2 },
-    );
+    const getDrawn = (limit: number) => order.getDrawn([area], camera.originX, camera.originY, limit, { ends, first, isAtRest: !isPreview, limit });
+    let drawn = getDrawn(maxPoints / 2);
+    let isNear: StrokeTest = createReachTest(state, this.options.columns, area, camera);
+    const share = isNear === null ? 1 : measureShare(drawn.rows, drawn.runs[0]!, isNear);
+    if (share > MOST_NEAR) isNear = null;
+    // One that passes by takes about as long as a point, and the others have at least two.
+    else if (drawn.weight > 1) drawn = getDrawn(maxPoints / (1 + share));
+    const { allRuns, isDraft, rows, runs: [runs], weight } = drawn;
     const total = runs!.reduce((sum, count, index) => sum + (index % 2 === 1 ? count : 0), 0);
     for (let step = 1; ;) {
-      const seen = this.addRuns(state, out, rows, runs!, step, pieceUnits, maxPoints);
+      const { passed, seen } = this.addRuns(state, out, rows, runs!, step, pieceUnits, maxPoints, isNear);
       if (out.count <= maxPoints) {
         const missing = allRuns?.[0] ?? (step > 1 && !isPreview && !isDraft ? runs! : null);
         return {
-          all: missing && ((own, getMaxPoints) => this.createStrokes(own, rows, missing, pieceUnits, getMaxPoints)), isDraft, weight: weight * step,
+          all: missing && ((own, getMaxPoints) => this.createStrokes(own, rows, missing, pieceUnits, getMaxPoints, isNear)), isDraft, passed, weight: weight * step,
         };
       }
       // How many points a stroke needs is only known afterwards.
@@ -1256,22 +1284,26 @@ export class MapScene {
     }
   }
 
-  /** Every `step`th row of some runs, up to a number of points. Returns how many rows it looked at. */
+  /** Every `step`th row of some runs, up to a number of points. Returns how many rows it looked at, and how many of them pass by. */
   private addRuns(
     state: LayerState, out: StrokePoints, rows: Uint32Array, runs: readonly number[], step: number, pieceUnits: number, limit: number,
-  ): number {
+    isNear: StrokeTest,
+  ): { readonly passed: number; readonly seen: number } {
     out.clear();
-    let seen = 0;
+    let [passed, seen] = [0, 0];
     for (let index = 0; index < runs.length; index += 2) {
       const [start, count] = [runs[index]!, runs[index + 1]!];
       for (let offset = 0; offset < count; offset += step) {
         const row = rows[start + Math.min(count - 1, offset + pickInGroup(offset / step, step))]!;
-        if (this.isRowActive(row)) this.addStroke(state, out, row, pieceUnits);
-        if (out.count > limit) return seen + offset + 1;
+        if (this.isRowActive(row)) {
+          if (isNear === null || isNear(row)) this.addStroke(state, out, row, pieceUnits);
+          else passed += 1;
+        }
+        if (out.count > limit) return { passed, seen: seen + offset + 1 };
       }
       seen += count;
     }
-    return seen;
+    return { passed, seen };
   }
 
   private addStroke(state: LayerState, out: StrokePoints, row: number, pieceUnits: number): void {
@@ -1368,11 +1400,12 @@ export class MapScene {
       };
     }
     const rows: number[] = [];
+    const isNear = createReachTest(state, this.options.columns, area, camera);
     const { isDraft, rows: drawn, runs: [runs = []] } = state.order.getDrawn([area], camera.originX, camera.originY, Infinity, { ends: state.ends });
     for (let index = 0; index < runs.length; index += 2) {
       for (let position = runs[index]!; position < runs[index]! + runs[index + 1]!; position += 1) {
         const row = drawn[position]!;
-        if (hasPosition(mask, row)) rows.push(row);
+        if (hasPosition(mask, row) && isNear?.(row) !== false) rows.push(row);
       }
     }
     // A sample is as good as all of them when they cover the screen.

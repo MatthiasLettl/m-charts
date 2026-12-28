@@ -1,5 +1,5 @@
 import {
-  EARTH_RADIUS_METERS, latToRowUnits, lonToUnits, movePosition, packPoles, unitsToLat, unitsToLon, unpackPoles, WORLD_UNITS,
+  EARTH_RADIUS_METERS, latToRowUnits, lonToUnits, movePosition, packPoles, unitsToLat, unitsToLon, unpackPoles, WORLD_UNITS, wrapLongitude,
   type MapPositions,
 } from './mercator.js';
 import { encodePositions } from './positions.js';
@@ -8,7 +8,7 @@ import type { MapColumns, MapPosition, MapRayLayer, MapSegmentLayer } from './ty
 
 /** The shortest way over the ground is a visible curve above this length. */
 const CURVE_METERS = 50_000;
-const MAX_PIECES = 256;
+export const MAX_PIECES = 256;
 
 /** Where the strokes of a layer end, one position per row. */
 export interface StrokeEnds extends MapPositions {
@@ -24,9 +24,10 @@ export function createStrokeEnds(layer: MapRayLayer | MapSegmentLayer, columns: 
   const latitudes = new Float64Array(count - start);
   let isCurved = previous?.isCurved ?? false;
   for (let row = start; row < count; row += 1) {
-    if (getRayLength(layer, columns, row) > CURVE_METERS) isCurved = true;
+    if (isCurvedRay(layer, columns, row)) isCurved = true;
     const end = getStrokeEnd(layer, columns, row);
-    longitudes[row - start] = end?.x ?? Number.NaN;
+    // Rows go up to 540 degrees, and a ray from there can end beyond.
+    longitudes[row - start] = end === null ? Number.NaN : Math.abs(end.x) > 540 ? wrapLongitude(end.x) : end.x;
     latitudes[row - start] = end?.y ?? Number.NaN;
   }
   return { ...encodePositions(longitudes, latitudes, { isTail: true, previous, start }), isCurved };
@@ -52,7 +53,10 @@ export function getRayPeaks(layer: MapRayLayer, columns: MapColumns, row: number
     .flatMap((peak) => peak > 0 && peak < meters ? movePosition(from, bearing, peak) : []);
 }
 
-function getRayLength({ length = DEFAULT_MAP_RAY_LENGTH_METERS, lengthKey }: MapRayLayer, { y }: MapColumns, row: number): number {
+/** Whether a ray is drawn as a curve. */
+export const isCurvedRay = (layer: MapRayLayer, columns: MapColumns, row: number): boolean => getRayLength(layer, columns, row) > CURVE_METERS;
+
+export function getRayLength({ length = DEFAULT_MAP_RAY_LENGTH_METERS, lengthKey }: MapRayLayer, { y }: MapColumns, row: number): number {
   const own = lengthKey === undefined ? Number.NaN : y[lengthKey]![row]!;
   return Number.isNaN(own) ? length : own;
 }

@@ -7,6 +7,7 @@ import type { LayerData, MapScene } from './scene.js';
 import { BLOCK_ROWS, findBlocks, hasPosition } from './spatialOrder.js';
 import { MAP_SHAPES } from './spec.js';
 import { getClosestShare, StrokeProjection } from './strokeGeometry.js';
+import { createReachTest } from './strokeReach.js';
 import type { MapColumns, MapHoverEvent, MapPointRef } from './types.js';
 import { hasPole, type UnitArea } from './viewport.js';
 
@@ -17,6 +18,10 @@ const POINT_REACH_CSS_PX = 18;
 const STROKE_REACH_CSS_PX = 8;
 /** Dense data almost always has a point this close, which saves looking at all the others. */
 const NEAR_CSS_PX = 2;
+/** Strokes on a globe are straight pieces, which can be this far away from the ground. */
+const GLOBE_ROOM_CSS_PX = 1;
+/** For rounding. */
+const FLAT_ROOM_CSS_PX = 0.01;
 const PIN = MAP_SHAPES.indexOf('pin');
 const EDGES = [[0, 1], [1, 0], [-1, 0], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]] as const;
 
@@ -58,7 +63,8 @@ export function lookupMapRow(scene: MapScene, columns: MapColumns, { source, x, 
     // The head of a pin is above its position.
     const size = state.looks.maxRadius * scene.sizeScale * (isPoint ? 2 : 1);
     const find = (reach: number) => {
-      const area = getPointerArea(camera, x, y, reach + size, state.altitudeRange);
+      const room = isPoint || camera.globeness === 0 ? 0 : GLOBE_ROOM_CSS_PX;
+      const area = getPointerArea(camera, x, y, reach + size + room, state.altitudeRange);
       if (area === null) return { count: 0, hit: null };
       return isPoint ? findPoint(scene, state, area, x, y, reach) : findStroke(scene, state, columns, area, x, y);
     };
@@ -259,6 +265,17 @@ function findStroke(
   }));
   let best: Hit | null = null;
   let count = 0;
+  let near = area;
+  let nearPx = Infinity;
+  let isNear = path === undefined ? createReachTest(state, columns, near, camera) : null;
+  /** Only strokes with their middle closer than this one can still win, which matters where thousands of them meet. */
+  const shrink = (distancePx: number) => {
+    nearPx = distancePx;
+    const next = getPointerArea(camera, x, y, distancePx + (camera.globeness > 0 ? GLOBE_ROOM_CSS_PX : FLAT_ROOM_CSS_PX), state.altitudeRange);
+    if (next === null) return;
+    near = next;
+    if (path === undefined) isNear = createReachTest(state, columns, near, camera);
+  };
   const visit = (
     row: number, x0: number, y0: number, x1: number, y1: number, visitPieces: (projection: StrokeProjection, visit: () => boolean) => boolean,
   ) => {
@@ -268,8 +285,8 @@ function findStroke(
       const toX = fromX + ((x1 - x0) | 0);
       const toY = y1 - camera.originY;
       // Most rows of a block are far away.
-      if (ends?.isCurved !== true && ((fromX < area.minX && toX < area.minX) || (fromX > area.maxX && toX > area.maxX) ||
-          (fromY < area.minY && toY < area.minY) || (fromY > area.maxY && toY > area.maxY))) continue;
+      if (ends?.isCurved !== true && ((fromX < near.minX && toX < near.minX) || (fromX > near.maxX && toX > near.maxX) ||
+          (fromY < near.minY && toY < near.minY) || (fromY > near.maxY && toY > near.maxY))) continue;
       count += 1;
       const radius = looks.getWidth(row) / 2 * sizeScale;
       visitPieces(projection, () => {
@@ -286,10 +303,11 @@ function findStroke(
         return false;
       });
     }
+    if (best?.distance === 0 && best.centerDistance < nearPx / 2) shrink(best.centerDistance);
   };
   if (path === undefined) {
     order.visitRows(area, camera.originX, camera.originY, (row, px, py) => {
-      if (!scene.isRowActive(row) || !hasEnd(state, row)) return;
+      if (!scene.isRowActive(row) || !hasEnd(state, row) || isNear?.(row) === false) return;
       visit(row, px, py, ends!.x[row]!, ends!.y[row]!, (projection, onPiece) => projection.visitStroke(state, row, onPiece));
     }, ends);
     return { count, hit: best };

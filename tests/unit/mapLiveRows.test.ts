@@ -217,3 +217,19 @@ function isSame(left: unknown, right: unknown): boolean {
 function toBytes({ buffer, byteLength, byteOffset }: ArrayBufferView): Uint8Array {
   return new Uint8Array(buffer, byteOffset, byteLength);
 }
+
+// The hovered row of a batch gets its way as soon as the paths have the row after it.
+{
+  const own: Case = { layer: { ...track, connectGaps: true } };
+  const live = createScene(100_000, own);
+  live.finishOrders();
+  live.append(getColumns(150_000, own));
+  live.update({ hoverSourceIndex: 120_000 });
+  const readHover = (scene: MapScene) => scene.getHoverParts().map((part) => (part.kind === 'stroke' ? (part.points.data as Uint32Array).slice(0, part.count * STROKE_WORDS) : null));
+  readHover(live);
+  live.finishOrders();
+  const fresh = createScene(150_000, own);
+  fresh.update({ hoverSourceIndex: 120_000 });
+  fresh.finishOrders();
+  assert.deepEqual(readHover(live), readHover(fresh));
+}
