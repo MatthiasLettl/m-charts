@@ -194,8 +194,14 @@ for (const size of [100, 60_000]) {
     const selected = Uint32Array.of(5, 70, 2999, 4001);
     const mask = new HistogramRows({ a: values }, count).getSelectedRows(selected, { ids: ids(count), sourceIndex: whole, valuesByParameter: { a: values } });
     assert.deepEqual(rowMaskToIndices(mask as Uint32Array), Uint32Array.of(5, 70, 2999, isPlain ? 4001 : 4999));
+    // The same for the row under the pointer.
+    const all = new HistogramRows({ a: values }, count);
+    for (const id of [0, 5, 2999, 3001, 4001, count, count + 5, -1, 1.5]) {
+      assert.deepEqual(all.getHoveredRows(id, whole), Array.from(whole, (source, row) => source === id ? [row] : []).flat(), `row of ${id}`);
+    }
   }
   assert.equal(new HistogramRows({ a: values }, count).isPlain(plain.slice(0, 10)), true);
+  assert.deepEqual([3, 12, count].map((id) => new HistogramRows({ a: values }, count).getHoveredRows(id, plain.slice(0, 10))), [[3], [12], []]);
 }
 
 // The first rows of a bin, whichever way the numbers go. Equal ones need no look at all rows.

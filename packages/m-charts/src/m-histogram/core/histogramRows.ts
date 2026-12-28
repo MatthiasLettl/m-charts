@@ -351,7 +351,7 @@ export class HistogramRows {
 
   getHoveredRows(id: number | null, sourceIndex: Uint32Array | undefined): readonly number[] {
     if (id === null) return [];
-    if (sourceIndex === undefined) return Number.isInteger(id) && id >= 0 && id < this.rowCount ? [id] : [];
+    if (sourceIndex === undefined || this.isPlain(sourceIndex)) return Number.isInteger(id) && id >= 0 && id < this.rowCount ? [id] : [];
     if (this.hovered?.id === id && this.hovered.sourceIndex === sourceIndex) return this.hovered.rows;
     const known = this.earlier?.hovered?.id === id ? this.earlier : null;
     const rows = [...known?.hovered?.rows ?? []];
