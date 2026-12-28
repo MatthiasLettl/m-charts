@@ -12,7 +12,7 @@ import { createSelectionBitsInSteps, getKnownBits, type SelectionBits } from './
 import { getVisibleRows } from './visibleRows.js';
 import { checkScatterXOrder, isLongerScatterXSorted, isScatterXSorted } from './xOrder.js';
 import { boundScatterColumns } from './columnCache.js';
-import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
+import { isPreviewRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
@@ -20,6 +20,8 @@ import { getStreamPreviewMs, ScatterAggregationProvider } from './aggregationPro
 import { MAX_LIVE_BUBBLES } from './bubbles.js';
 import { createScatterSample } from './scatterSample.js';
 import type { ScatterWasmAggregationDiagnostics } from './wasmAggregation.js';
+import { createLineCounter, type LineCounter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
+import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
@@ -65,10 +67,12 @@ import {
 } from './webgl/programs.js';
 import { ScatterWebglPoints, toGlRect, type ScatterPointLook } from './webgl/pointLayer.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from './densityOverview.js';
+import { countDensity } from './densityCounts.js';
+import { getColorKeys, getColorPainting } from './pointStyles.js';
 import { ScatterWebglDensityLayer, type DensityOptions, type DensityPlot } from './webgl/densityLayer.js';
 import { getCutUnits, getMarkUnits, getMixingDelayMs, planMarks, SAMPLED_ROW_UNITS, type MarkPlan } from './markPlan.js';
 import { getMarkAreaPx, sampleMarks } from './markSample.js';
-import { ScatterInteractionImages, type ImageStep, type ScatterImageContent, type ScatterPointTarget } from './webgl/interactionImages.js';
+import { ScatterInteractionImages, toImageSteps, type ImageStep, type ScatterImageContent, type ScatterPointTarget } from './webgl/interactionImages.js';
 import { WebglMarkCuts } from './webgl/markCuts.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 
@@ -101,6 +105,12 @@ interface RowPlan extends MarkPlan {
   readonly start: number;
   /** What this asks of the GPU, see `getMarkUnits`. */
   readonly units: number;
+}
+
+/** How long the GPU takes for a unit of work, see `markPlan.ts`. A guess before the first of `frames`. */
+interface Speed {
+  frames: number;
+  msPerUnit: number;
 }
 
 interface BubbleBuffers {
@@ -381,7 +391,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   /** Whether no image shows the last bubbles yet. */
   private hasNewBubbles = false;
   /** The image that is in work or was drawn last. */
-  private imageStart: { readonly at: number; readonly units: number; readonly viewport: FastScatterViewport } | null = null;
+  private imageStart: { readonly at: number; readonly speed: Speed; readonly units: number; readonly viewport: FastScatterViewport } | null = null;
   private imageTimer?: number;
   private hasNewImage = false;
   private nextImageTimer?: number;
@@ -392,9 +402,14 @@ export class FastScatterWebglRenderer implements FastScatterController {
   /** When the GPU was seen at work for the last time, and when it was done with the last frame. */
   private gpuBusyAt = 0;
   private gpuDoneAt = 0;
-  /** How long the GPU takes for a unit of work, see `markPlan.ts`. A guess before the first frame. */
-  private msPerUnit: number;
-  private learnedFrames: number;
+  private readonly markSpeed: Speed;
+  /** The same for a row of the density. */
+  private readonly densitySpeed: Speed;
+  /** Whether the last scene shows the density. */
+  private showsDensity = false;
+  private densityCounter?: LineCounter | null;
+  /** Rises with rows or styles that arrays from before can have. */
+  private rowsVersion = 0;
   private readonly isSoftware: boolean;
   /** A slow complete frame that the GPU draws in parts beside the canvas. */
   private partialFrame: PartialFrame | null = null;
@@ -439,8 +454,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.gl = gl;
     this.textureLimit = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
     this.isSoftware = this.getGpuInfo().software === true;
-    this.msPerUnit = this.isSoftware ? SOFTWARE_UNIT_MS : GPU_UNIT_MS;
-    this.learnedFrames = this.isSoftware ? 2 : 0;
+    const msPerUnit = this.isSoftware ? SOFTWARE_UNIT_MS : GPU_UNIT_MS;
+    this.markSpeed = { frames: this.isSoftware ? 2 : 0, msPerUnit };
+    this.densitySpeed = { frames: 0, msPerUnit };
     const setupStartedAt = performance.now();
     this.points = new ScatterWebglPoints(gl, this.isSoftware);
     const pointsMs = performance.now() - setupStartedAt;
@@ -702,6 +718,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   /** Many rows take several frames. Until then the points keep their look. */
   private updateStyles(columns: FastScatterPointColumns): void {
     this.stylesDirty = false;
+    this.rowsVersion += 1;
     if (!this.showsPoints) {
       this.styleRun.cancel();
       this.stylesMissing = true;
@@ -767,6 +784,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       throw new Error(`Streamed scatter append starts at ${startPoint}; expected ${this.options.columns.x.length}.`);
     }
     this.completeUpload();
+    this.rowsVersion += 1;
     const startedAt = performance.now();
     const grow = count > this.streamCapacity;
     if (grow) this.streamCapacity = Math.max(count, capacity);
@@ -944,6 +962,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     isFirst = false,
   ): void {
     this.uploadStartedAt = performance.now();
+    this.rowsVersion += 1;
     this.streamCapacity = 0;
     this.isStreaming = false;
     this.originRun.cancel();
@@ -1084,6 +1103,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         )
       : null;
     if (overview?.active === true) this.densityLayer ??= ScatterWebglDensityLayer.create(this.gl);
+    this.showsDensity = overview?.active === true && this.densityLayer !== null;
     const userPointSizeScale = normalizeFastScatterPointSizeScale(this.options.pointSizeScale);
     const userOpacityScale = normalizeFastScatterOpacityScale(this.options.opacityScale);
     const theme = this.options.theme ?? DEFAULT_THEME;
@@ -1091,7 +1111,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const mix = theme.colorMixColor ?? [255, 255, 255];
     const [red, green, blue, alpha] = theme.defaultPointColor;
     return {
-      densityFullCounts: overview?.active === true && this.densityLayer ? overview.fullCounts : null,
+      densityFullCounts: this.showsDensity ? overview!.fullCounts : null,
       look: {
         alpha: userOpacityScale * (theme.alphaScaleMultiplier ?? 1),
         colorMix: [mix[0] / 255, mix[1] / 255, mix[2] / 255, Math.min(1, Math.max(0, theme.colorMixAmount ?? 0))],
@@ -1215,7 +1235,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** How long the GPU probably needs for so much work. */
   private getUnitsMs(units: number): number {
-    return Math.max(MIN_LEARNED_UNITS, units) * this.msPerUnit;
+    return Math.max(MIN_LEARNED_UNITS, units) * this.speed.msPerUnit;
   }
 
   private composeImage({ items }: FastScatterSubplotRenderPlan): void {
@@ -1227,11 +1247,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private startImage(renderPlan: FastScatterSubplotRenderPlan, margin?: number): void {
     this.updateRows();
     const scene = this.resolvePointScene(renderPlan);
-    this.imageStart = { at: performance.now(), units: this.getUnitsToDraw(renderPlan), viewport: this.options.viewport };
+    this.imageStart = { at: performance.now(), speed: this.speed, units: this.getUnitsToDraw(renderPlan), viewport: this.options.viewport };
     const rowCount = this.options.columns.x.length;
     const content = { canGrow: scene.densityFullCounts === null, isLayered: this.isStreaming && this.selectedPointCount > 0, rowCount };
     this.withImages((images) => images.start(renderPlan.items, this.widthPx, this.heightPx,
-      (items, target) => this.drawPointsInSteps(scene, items, target, { getUnits: (kind) => images.getUnits(kind), rowCount }), content, margin));
+      (items, target) => this.drawPointsInSteps(scene, items, target, { canWait: true, getUnits: (kind) => images.getUnits(kind), rowCount }), content, margin));
   }
 
   /** Whether the new rows of a stream can go on top of the last image. */
@@ -1252,7 +1272,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const scene = this.resolvePointScene(renderPlan);
     if (scene.densityFullCounts !== null) return false;
     const unitsPerRow = getMarkUnits(this.getMarkArea(scene));
-    const maxRows = Math.max(Math.ceil(MIN_GROWN_UNITS / unitsPerRow), this.hasLearnedSpeed ? Math.floor(QUICK_FRAME_MS / this.msPerUnit / unitsPerRow) : 0);
+    const maxRows = Math.max(Math.ceil(MIN_GROWN_UNITS / unitsPerRow), this.hasLearnedSpeed ? Math.floor(QUICK_FRAME_MS / this.speed.msPerUnit / unitsPerRow) : 0);
     const rowCount = Math.min(count, firstRow + maxRows);
     images.grow(renderPlan.items, rowCount, (items, target) =>
       this.drawPointsInSteps(scene, items, target, { firstRow, getUnits: () => Number.POSITIVE_INFINITY, rowCount }));
@@ -1314,8 +1334,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.partialFrame = null;
     // Its last part can still be in work.
     if (this.imageStart !== null) {
-      const { at, units } = this.imageStart;
-      this.watchFrame(QUICK_FRAME_MS, (durationMs) => this.learnSpeed(durationMs, units), at);
+      const { at, speed, units } = this.imageStart;
+      this.watchFrame(QUICK_FRAME_MS, (durationMs) => this.learnSpeed(durationMs, units, speed), at);
     } else if (partialFrame !== null) this.watchFrame(QUICK_FRAME_MS, (durationMs) => this.learnBubbleSpeed(durationMs), partialFrame.at);
     if (this.gestureActive || this.followsBrush) {
       this.hasNewImage = true;
@@ -1349,7 +1369,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private withImages(action: (images: ScatterInteractionImages) => void): void {
     if (this.images === null) return;
     try {
-      action(this.images ??= new ScatterInteractionImages(this.gl, this.isSoftware, this.msPerUnit));
+      action(this.images ??= new ScatterInteractionImages(this.gl, this.isSoftware, this.speed.msPerUnit));
     } catch {
       this.images?.dispose();
       this.images = null;
@@ -1429,17 +1449,21 @@ export class FastScatterWebglRenderer implements FastScatterController {
     for (const { sync } of this.framesInWork.splice(0)) this.gl.deleteSync(sync);
   }
 
-  private learnSpeed(durationMs: number, units: number): void {
+  private get speed(): Speed {
+    return this.showsDensity ? this.densitySpeed : this.markSpeed;
+  }
+
+  private learnSpeed(durationMs: number, units: number, speed: Speed): void {
     // Less work says more about the time to notice its end.
     if (units < MIN_LEARNED_UNITS) return;
     const measured = durationMs / units;
     // The first frame also waits for programs and rows, so the second one replaces it.
-    this.msPerUnit = this.learnedFrames > 1 ? (this.msPerUnit + measured) / 2 : measured;
-    this.learnedFrames += 1;
+    speed.msPerUnit = speed.frames > 1 ? (speed.msPerUnit + measured) / 2 : measured;
+    speed.frames += 1;
   }
 
   private get hasLearnedSpeed(): boolean {
-    return this.learnedFrames > 0;
+    return this.speed.frames > 0;
   }
 
   private getUnitsToDraw(renderPlan: FastScatterSubplotRenderPlan): number {
@@ -1635,7 +1659,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.watchFrame(this.getBubblesMs(), (durationMs) => this.learnBubbleSpeed(durationMs));
     } else if (aggregateMode === null && partialFrame === null && this.mostUnits >= MIN_LEARNED_UNITS) {
       const units = this.getUnitsToDraw(renderPlan);
-      if (units >= MIN_LEARNED_UNITS) this.watchFrame(this.getUnitsMs(units), (durationMs) => this.learnSpeed(durationMs, units));
+      const { speed } = this;
+      // The processor adds up the density.
+      if (units >= MIN_LEARNED_UNITS) this.watchFrame(this.getUnitsMs(units), (durationMs) => this.learnSpeed(durationMs, units, speed), densityFullCounts === null ? undefined : startedAt);
     }
     gl.flush();
     this.options.onViewportRender?.(viewport);
@@ -1815,7 +1841,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     scene: PointScene,
     items: readonly FastScatterSubplotRenderPlanItem[],
     target: ScatterPointTarget,
-    { firstRow = 0, getUnits, rowCount = Infinity, skipPlotId = null }: {
+    { canWait = false, firstRow = 0, getUnits, rowCount = Infinity, skipPlotId = null }: {
+      /** Whether other work may come between two steps. */
+      canWait?: boolean;
       /** The rows before it are in the target. */
       firstRow?: number;
       getUnits(kind: ImageStep['kind']): number;
@@ -1835,12 +1863,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       const { areaPx, cuts, end, firstMarks, order, share, start, usesCoverage } = this.planMarks(scene, item, rect, { firstRow, rowCount });
       const isSkipped = plotId === skipPlotId;
       if (scene.densityFullCounts !== null && !isSkipped) {
-        for (let row = start; row < end;) {
-          const count = Math.min(getUnits('density'), end - row);
-          this.accumulateDensityRows(scene, item, index, row, count, row === start);
-          row += count;
-          yield { kind: 'density', units: count };
-        }
+        yield* this.sumDensity(scene, item, index, { end, start }, getUnits, canWait);
         this.toneDensity(scene, item, index, target);
         continue;
       }
@@ -1935,15 +1958,52 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }, RELEASE_DELAY_MS);
   }
 
-  private accumulateDensityRows(
-    scene: PointScene,
-    item: FastScatterSubplotRenderPlanItem,
-    index: number,
-    firstRow: number,
-    rowCount: number,
-    isFirst: boolean,
-  ): void {
-    this.densityLayer!.accumulate(...this.createDensityPlot(scene, item, index), { firstRow, isFirst, rowCount });
+  /**
+   * Adds up the points of each pixel, unless the last sums still fit. The processor is faster than drawing a point for
+   * every row where all its cores can help, where there is no graphics card, and where only the selection has changed.
+   */
+  private *sumDensity(
+    scene: PointScene, item: FastScatterSubplotRenderPlanItem, index: number, { end, start }: { readonly end: number; readonly start: number },
+    getUnits: (kind: ImageStep['kind']) => number, canWait: boolean,
+  ): Generator<ImageStep, void> {
+    const layer = this.densityLayer!;
+    const { points } = this;
+    const { columns } = this.options;
+    const { activeMask, x, y: { [item.yKey]: yValues } } = columns;
+    const { theme } = scene;
+    const [plot, options] = this.createDensityPlot(scene, item, index);
+    const cells = layer.getCells(plot, options);
+    const tint = points.getTint(scene.look);
+    const { commonColor } = points;
+    const place = [
+      cells.width, cells.height, plot.xRange.min, plot.xRange.max, plot.yRange.min, plot.yRange.max, start, end, x, yValues, activeMask, this.rowsVersion,
+    ];
+    const colorsKey = [...place, ...tint, theme.colorMixAmount, ...(theme.colorMixColor ?? []), ...(commonColor ?? getColorKeys(columns))];
+    const selectedKey = [...place, this.selectedPointCount > 0 && this.selectedBits];
+    const needsColors = !layer.hasColors(colorsKey);
+    const isQuick = !needsColors || this.isSoftware || (yValues !== undefined && hasThreads([x, yValues]));
+    const counter = isQuick ? this.densityCounter ??= createLineCounter() : null;
+    const count = (masks: readonly RowMask[], painting: RowPainting | null) =>
+      toImageSteps(countDensity(cells, { columns, end, masks: activeMask === undefined ? masks : [activeMask, ...masks], painting, start, yKey: item.yKey }, counter!, canWait), canWait);
+    let isKnown = counter !== null;
+    if (isKnown && needsColors) {
+      const painting = commonColor === null ? getColorPainting(columns) : null;
+      const counts = commonColor === null && painting === null ? null : yield* count([], painting);
+      isKnown = counts !== null;
+      if (isKnown) layer.load(cells, counts, { color: commonColor ?? [1, 1, 1, 1], theme, tint });
+    }
+    if (isKnown && (needsColors || !layer.hasSelected(selectedKey))) {
+      const counts = this.selectedPointCount > 0 ? yield* count([this.selectedBits], null) : null;
+      isKnown = counts !== null || this.selectedPointCount === 0;
+      if (isKnown) layer.load(cells, counts, null);
+    }
+    for (let row = start; row < end && !isKnown;) {
+      const rowCount = Math.min(getUnits('density'), end - row);
+      layer.accumulate(plot, options, { firstRow: row, isFirst: row === start, rowCount });
+      row += rowCount;
+      yield { kind: 'density', units: rowCount };
+    }
+    layer.keep(colorsKey, selectedKey);
   }
 
   private toneDensity(

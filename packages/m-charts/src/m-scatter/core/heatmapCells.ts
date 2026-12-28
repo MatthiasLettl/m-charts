@@ -102,7 +102,7 @@ function createCellKernel({ columns: { activeMask, x }, grid, yValues: y }: Heat
 }
 
 /** Rows past a short mask are hidden. */
-function toMaskKernel(mask: RowMask, rowCount: number): RowKernel {
+export function toMaskKernel(mask: RowMask, rowCount: number): RowKernel {
   const length = Math.ceil(rowCount / 32);
   if (mask.length >= length) return { mask, op: 'mask' };
   const whole = new Uint32Array(length);

@@ -13,9 +13,9 @@ export interface InteractionRequest {
   lines?: number;
   /**
    * What a table shows: only text, also a color for each row, also a column with buttons, or all rows at once.
-   * What a scatter plot shows: points, a heatmap or bubbles.
+   * What a scatter plot shows: points, how many there are in each pixel, a heatmap or bubbles.
    */
-  look?: 'bubble' | 'colors' | 'elements' | 'heatmap' | 'overview' | 'points' | 'text';
+  look?: 'bubble' | 'colors' | 'density' | 'elements' | 'heatmap' | 'overview' | 'points' | 'text';
   /** A drag only moves the view, a zoom also changes its scale. Only scatter plots, lines and maps know both. */
   motion?: 'drag' | 'zoom';
   renderer: PlotRenderer;
@@ -152,7 +152,7 @@ export async function measureInteraction({
     if (chart === 'line' || chart === 'scatter') {
       const create = (chart === 'line' ? createLinePlot : createScatterPlot) as typeof createScatterPlot;
       const plot = await create(host, {
-        axisMode: 'xy', mode: 'select', renderer, ...(chart === 'scatter' && look !== 'points' ? { visualizationMode: look as 'bubble' | 'heatmap' } : {}),
+        axisMode: 'xy', mode: 'select', renderer, ...(chart === 'scatter' && look !== 'points' ? look === 'density' ? { overviewMode: look } : { visualizationMode: look as 'bubble' | 'heatmap' } : {}),
         onMetrics: ({ detail, phase }) => {
           // WebGPU reports a picture again once it knows how long the GPU took.
           if (phase === 'render' && !/"(?:cachedInteractionFrame|profileOnly)":true/u.test(detail ?? '')) drawn += 1;

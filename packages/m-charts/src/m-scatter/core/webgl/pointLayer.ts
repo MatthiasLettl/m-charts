@@ -939,6 +939,11 @@ export class ScatterWebglPoints {
     return this.colors === null;
   }
 
+  /** The color of all rows, or null when each of them has its own. */
+  get commonColor(): Color | null {
+    return this.colors === null ? this.color : null;
+  }
+
   /** Texture unit of the covered pixels for `WebglCoverage.beginPhase`. */
   get coverageUnit(): number {
     return COVERAGE_UNIT;

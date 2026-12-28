@@ -439,6 +439,16 @@ export function countLinesAside(
   return countOnThreads(engine, stages);
 }
 
+/** Counts these lines on other threads while the page goes on, from a multiple of 32 on. Null when the page has to do it. */
+export function countLinesLater(lines: LineCounting, tableLength: number, from: number, to: number): TableCount | null {
+  const engine = getKernels();
+  const program = engine && compile(lines, engine.base);
+  if (engine === null || program === null) return null;
+  const stride = 1 + program.foundCount;
+  const results = new Float64Array(Math.ceil((to - from) / KERNEL_ROWS) * stride);
+  return countOnThreads(engine, [{ tables: [{ from, program, results, stride, tableLength, to }] }])?.[0] ?? null;
+}
+
 export interface NumberCounter {
   /** Counts from `from`, a multiple of 32, to `to`. The next work of a kernel overwrites the result. */
   count(from: number, to: number): Int32Array;

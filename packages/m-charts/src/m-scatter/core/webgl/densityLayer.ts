@@ -1,6 +1,7 @@
 import {
   getScatterDensityBlockSize, SCATTER_DENSITY_MIN_ALPHA, SCATTER_DENSITY_MIN_BLOCK_SIZE, SCATTER_DENSITY_MIN_SELECTED_ALPHA,
 } from '../densityOverview.js';
+import { DENSITY_BORDER, getDensityTableSize, type DensityCells, type DensityCounts } from '../densityCounts.js';
 import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterRange, FastScatterTheme } from '../types.js';
 import { SCATTER_COLOR_GLSL, SCATTER_MASK_GLSL, toGlRect, type ScatterWebglPoints } from './pointLayer.js';
@@ -30,8 +31,8 @@ void main() {
   vec2 position = (vec2(a_x, a_y) - vec2(u_xRange.x, u_yRange.x)) / span;
   bool inside = position.x >= 0.0 && position.x <= 1.0 && position.y >= 0.0 && position.y <= 1.0;
   bool hidden = u_hasActive && !isMarked(u_active, gl_VertexID);
-  // Keep points on the upper bounds inside the last texel.
-  vec2 clip = (min(position * u_size, u_size - 0.5) / u_size) * 2.0 - 1.0;
+  // The middle of the texel, as a point on an edge could end up in either one. Those on the upper bounds are in the last one.
+  vec2 clip = (min(floor(position * u_size), u_size - 1.0) + 0.5) / u_size * 2.0 - 1.0;
   gl_PointSize = 1.0;
   gl_Position = inside && !hidden ? vec4(clip, 0.0, 1.0) : vec4(2.0, 2.0, 0.0, 1.0);
   vec4 color = readColor(gl_VertexID) * u_tint;
@@ -49,6 +50,46 @@ layout(location = 1) out vec4 outSelected;
 void main() {
   outColor = vec4(v_color.rgb * v_color.a, v_color.a);
   outSelected = vec4(v_selected);
+}
+`;
+
+// Adds what the processor has counted, one pixel per texel.
+const LOAD_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+uniform highp usampler2D u_counts;
+uniform ivec2 u_size;
+uniform bool u_isSelected;
+// Zero for counts of rows that all have the same color.
+uniform float u_unit;
+uniform vec4 u_color;
+uniform vec4 u_tint;
+uniform vec4 u_colorMix;
+// Half floats end soon after this.
+uniform float u_limit;
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outSelected;
+
+vec4 readCounts(ivec2 texel) {
+  return vec4(texelFetch(u_counts, texel + ${DENSITY_BORDER}, 0));
+}
+
+void main() {
+  ivec2 texel = ivec2(gl_FragCoord.xy);
+  // Values on the upper bounds belong to the last pixel.
+  ivec2 beyond = ivec2(equal(texel, u_size - 1));
+  vec4 counts = readCounts(texel);
+  if (beyond.x == 1) counts += readCounts(texel + ivec2(1, 0));
+  if (beyond.y == 1) counts += readCounts(texel + ivec2(0, 1));
+  if (beyond.x * beyond.y == 1) counts += readCounts(texel + 1);
+  outColor = vec4(0.0);
+  outSelected = vec4(0.0);
+  if (u_isSelected) {
+    outSelected = vec4(min(counts.r, u_limit));
+    return;
+  }
+  vec4 sum = u_unit > 0.0 ? counts * u_unit : vec4(u_color.rgb * u_color.a, u_color.a) * counts.r;
+  sum = vec4(mix(sum.rgb * u_tint.rgb, u_colorMix.rgb * sum.a, u_colorMix.a), sum.a) * u_tint.a;
+  outColor = sum * min(1.0, u_limit / max(sum.a, 1e-9));
 }
 `;
 
@@ -192,12 +233,24 @@ function sumSize(rect: FastScatterPlotRect, pixelRatio: number): [number, number
   ];
 }
 
+type Color = readonly [number, number, number, number];
+
 export interface DensityOptions {
   readonly opacity: number;
   readonly pixelRatio: number;
   readonly points: ScatterWebglPoints;
   readonly theme: FastScatterTheme;
 }
+
+/** What a plot shows. While all parts are the same, so are the sums. */
+export type DensityKey = readonly unknown[];
+
+const isSameKey = (left: DensityKey | null, right: DensityKey): boolean =>
+  left?.length === right.length && left.every((part, index) => Object.is(part, right[index]));
+
+/** Half floats end at 65504. */
+const MAX_HALF_SUM = 60_000;
+const MAX_SUM = 3e38;
 
 /** Adds up every point per CSS pixel, then colors the pixels by their sums. */
 export class ScatterWebglDensityLayer {
@@ -209,6 +262,9 @@ export class ScatterWebglDensityLayer {
   private readonly emptyVertexArray: WebGLVertexArrayObject;
   private readonly framebuffer: WebGLFramebuffer;
   private height = 0;
+  /** What the sums belong to, of the colors and of the selected points. */
+  private keys: { readonly colors: DensityKey; readonly selected: DensityKey } | null = null;
+  private readonly loadProgram: WebGLProgram;
   private textures: readonly WebGLTexture[] = [];
   private readonly toneProgram: WebGLProgram;
   private readonly uniforms = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>();
@@ -220,13 +276,14 @@ export class ScatterWebglDensityLayer {
     if (!float && gl.getExtension('EXT_color_buffer_half_float') === null) return null;
     // Colors of many points in one pixel get darker with 16 bits, as small parts round away.
     const precise = float && gl.getExtension('EXT_float_blend') !== null;
-    return new ScatterWebglDensityLayer(gl, precise ? [gl.RGBA32F, gl.R32F] : [gl.RGBA16F, gl.R16F]);
+    return new ScatterWebglDensityLayer(gl, precise);
   }
 
   private constructor(
     private readonly gl: WebGL2RenderingContext,
-    private readonly formats: readonly number[],
+    private readonly isPrecise: boolean,
   ) {
+    this.loadProgram = createProgram(gl, TONE_VERTEX_SHADER, LOAD_FRAGMENT_SHADER).program;
     this.accumulateProgram = createProgram(gl, ACCUMULATE_VERTEX_SHADER, ACCUMULATE_FRAGMENT_SHADER).program;
     this.toneProgram = createProgram(gl, TONE_VERTEX_SHADER, TONE_FRAGMENT_SHADER).program;
     this.glyphProgram = createProgram(gl, GLYPH_VERTEX_SHADER, GLYPH_FRAGMENT_SHADER).program;
@@ -234,6 +291,64 @@ export class ScatterWebglDensityLayer {
     this.framebuffer = gl.createFramebuffer();
     this.blockFramebuffer = gl.createFramebuffer();
     this.emptyVertexArray = gl.createVertexArray();
+  }
+
+  /** The cells that the processor counts in. */
+  getCells({ deviceRect, xRange, yRange }: DensityPlot, { pixelRatio }: Pick<DensityOptions, 'pixelRatio'>): DensityCells {
+    const [width, height] = sumSize(deviceRect, pixelRatio);
+    return { height, width, xRange, yRange };
+  }
+
+  hasColors(key: DensityKey): boolean {
+    return isSameKey(this.keys?.colors ?? null, key);
+  }
+
+  hasSelected(key: DensityKey): boolean {
+    return isSameKey(this.keys?.selected ?? null, key);
+  }
+
+  /** Tells what the sums belong to. */
+  keep(colors: DensityKey, selected: DensityKey): void {
+    this.keys = { colors, selected };
+  }
+
+  /** Replaces the sums of the colors, or of the selected points, by what the processor has counted. Null stands for no points. */
+  load(cells: DensityCells, counts: DensityCounts | null, look: { readonly color: Color; readonly theme: FastScatterTheme; readonly tint: Color } | null): void {
+    const { gl, loadProgram } = this;
+    const { height, width } = cells;
+    this.keys = null;
+    this.ensureSize(width, height);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
+    gl.viewport(0, 0, width, height);
+    gl.scissor(0, 0, width, height);
+    gl.clearBufferfv(gl.COLOR, look === null ? 1 : 0, [0, 0, 0, 0]);
+    if (counts === null) return;
+    const size = getDensityTableSize(cells);
+    const texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, gl.NEAREST);
+    const [internalFormat, format] = counts.channels === 1 ? [gl.R32UI, gl.RED_INTEGER] : [gl.RGBA32UI, gl.RGBA_INTEGER];
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, size.width, size.height, 0, format, gl.UNSIGNED_INT, counts.table);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    const load = (name: string) => this.uniform(loadProgram, name);
+    gl.useProgram(loadProgram);
+    gl.uniform1i(load('u_counts'), 0);
+    gl.uniform2i(load('u_size'), width, height);
+    gl.uniform1i(load('u_isSelected'), look === null ? 1 : 0);
+    gl.uniform1f(load('u_limit'), this.isPrecise ? MAX_SUM : MAX_HALF_SUM);
+    if (look !== null) {
+      const { color, theme: { colorMixAmount = 0, colorMixColor: [red, green, blue] = [255, 255, 255] }, tint } = look;
+      gl.uniform1f(load('u_unit'), counts.channels === 1 ? 0 : counts.unit);
+      gl.uniform4f(load('u_color'), ...color);
+      gl.uniform4f(load('u_tint'), ...tint);
+      gl.uniform4f(load('u_colorMix'), red / 255, green / 255, blue / 255, Math.min(1, Math.max(0, colorMixAmount)));
+    }
+    gl.bindVertexArray(this.emptyVertexArray);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.deleteTexture(texture);
   }
 
   /** Adds rows of one plot to the sums. `isFirst` starts new sums. */
@@ -244,6 +359,7 @@ export class ScatterWebglDensityLayer {
   ): void {
     const { gl } = this;
     const [width, height] = sumSize(deviceRect, pixelRatio);
+    this.keys = null;
     this.ensureSize(width, height);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
@@ -343,6 +459,7 @@ export class ScatterWebglDensityLayer {
     for (const framebuffer of [this.framebuffer, this.blockFramebuffer]) gl.deleteFramebuffer(framebuffer);
     gl.deleteVertexArray(this.emptyVertexArray);
     gl.deleteProgram(this.accumulateProgram);
+    gl.deleteProgram(this.loadProgram);
     gl.deleteProgram(this.toneProgram);
     gl.deleteProgram(this.glyphProgram);
     gl.deleteProgram(this.blockProgram);
@@ -363,13 +480,14 @@ export class ScatterWebglDensityLayer {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, attachment, gl.TEXTURE_2D, texture, 0);
       return texture;
     };
+    const formats = this.isPrecise ? [gl.RGBA32F, gl.R32F] : [gl.RGBA16F, gl.R16F];
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.blockFramebuffer);
     this.blocks = createTexture(
-      this.formats[1]!, Math.ceil(this.width / SCATTER_DENSITY_MIN_BLOCK_SIZE), Math.ceil(this.height / SCATTER_DENSITY_MIN_BLOCK_SIZE),
+      formats[1]!, Math.ceil(this.width / SCATTER_DENSITY_MIN_BLOCK_SIZE), Math.ceil(this.height / SCATTER_DENSITY_MIN_BLOCK_SIZE),
       gl.COLOR_ATTACHMENT0,
     );
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
-    this.textures = this.formats.map((format, index) => createTexture(format, this.width, this.height, gl.COLOR_ATTACHMENT0 + index));
+    this.textures = formats.map((format, index) => createTexture(format, this.width, this.height, gl.COLOR_ATTACHMENT0 + index));
     gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
   }
 

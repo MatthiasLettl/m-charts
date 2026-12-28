@@ -1,3 +1,4 @@
+import type { RowWork } from '../../../plot-engine/core/rowWork.js';
 import { locateInImage } from '../cachedView.js';
 import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterRange } from '../types.js';
@@ -68,10 +69,26 @@ export interface ScatterImageContent {
   readonly rowCount: number;
 }
 
-/** Steps of the same kind take about as long for each of their units, such as a row or some pixels. */
+/** Steps of the same kind take about as long for each of their units, such as a row or some pixels. One that waits lets the page go on. */
 export interface ImageStep {
-  readonly kind: 'bubbles' | 'covered' | 'cut' | 'density' | 'marks';
+  readonly kind: 'bubbles' | 'covered' | 'cut' | 'density' | 'marks' | 'waiting';
   readonly units: number;
+}
+
+/** Makes work over many rows a part of an image. Who cannot wait gets its result in the first step. */
+export function* toImageSteps<T>(work: RowWork<T>, canWait: boolean): Generator<ImageStep, T> {
+  try {
+    for (;;) {
+      const { done, value } = work.next();
+      if (done) return value;
+      if (!canWait) continue;
+      let isOpen = value !== undefined;
+      void value?.then(() => { isOpen = false; });
+      do yield { kind: 'waiting', units: 0 }; while (isOpen);
+    }
+  } finally {
+    work.return(undefined as never);
+  }
 }
 
 interface Layer {
@@ -284,7 +301,7 @@ export class ScatterInteractionImages {
     this.watchParts();
     const { build, parts } = this;
     if (build === null) return false;
-    while (!build.finished && parts.length < MAX_PARTS_IN_WORK) this.drawPart(build);
+    while (!build.finished && parts.length < MAX_PARTS_IN_WORK && this.drawPart(build));
     // The GPU keeps the order, so the last part can still be in work.
     if (!build.finished || parts.length >= MAX_PARTS_IN_WORK) return false;
     build.image.plots = build.plots;
@@ -323,23 +340,29 @@ export class ScatterInteractionImages {
     }
   }
 
-  private drawPart(build: Build): void {
+  /** False when the image has to wait. */
+  private drawPart(build: Build): boolean {
     const { gl } = this;
     const shares: PartShares = new Map();
     let total = 0;
+    let isWaiting = false;
     gl.enable(gl.SCISSOR_TEST);
     do {
       const { done, value } = build.steps.next();
       build.finished = done === true;
       if (!value) continue;
+      isWaiting = value.kind === 'waiting';
+      if (isWaiting) break;
       const share = value.units / this.getUnits(value.kind);
       shares.set(value.kind, (shares.get(value.kind) ?? 0) + share);
       total += share;
     } while (!build.finished && total < 0.5);
     this.endDrawing();
+    if (isWaiting && total === 0) return false;
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (sync !== null) this.parts.push({ at: performance.now(), shares, sync });
     gl.flush();
+    return !isWaiting;
   }
 
   private endDrawing(): void {
@@ -389,7 +412,9 @@ export class ScatterInteractionImages {
   }
 
   cancelBuild(): void {
+    const { build } = this;
     this.build = null;
+    build?.steps.return?.();
   }
 
   /** Call after any change besides the viewport. The image in work can go on, though it is outdated as well. */

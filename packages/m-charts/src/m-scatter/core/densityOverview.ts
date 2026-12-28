@@ -86,6 +86,25 @@ export function estimateVisibleScatterPoints(
   return visible * rowCount / Math.max(1, samples);
 }
 
+/** About the largest share of all rows that one pixel has. */
+export function estimateLargestShare(
+  { x, y }: Pick<FastScatterPointColumns, 'x' | 'y'>, yKey: string,
+  { height, width, xRange, yRange }: { readonly height: number; readonly width: number; readonly xRange: FastScatterRange; readonly yRange: FastScatterRange },
+): number {
+  const [xs, ys] = [getSamples(x, x), getSamples(x, y[yKey]!)];
+  const place = (value: number, { max, min }: FastScatterRange, count: number) => Math.min(count - 1, Math.floor((value - min) / (max - min) * count));
+  const cells = Uint32Array.from(xs, (xValue, sample) => {
+    const [column, line] = [place(xValue, xRange, width), place(ys[sample]!, yRange, height)];
+    return column >= 0 && line >= 0 ? line * width + column + 1 : 0;
+  }).sort();
+  let largest = 0;
+  for (let start = 0, end = 0; start < cells.length; start = end) {
+    while (end < cells.length && cells[end] === cells[start]) end += 1;
+    if (cells[start] !== 0) largest = Math.max(largest, end - start);
+  }
+  return largest / Math.max(1, cells.length);
+}
+
 export interface ScatterDensityOverview {
   /** Whether the frame shows counts instead of glyphs. */
   readonly active: boolean;
