@@ -289,11 +289,11 @@ export function GalaxyExperiment() {
           <div className="flex gap-2 max-sm:w-full max-sm:flex-wrap">
             {isStill ? null : (
             <Button className="h-9 pointer-coarse:h-10 px-3 max-sm:flex-1" disabled={run === null} onClick={() => { if (run !== null) void fly((signal) => showAround(run, signal)); }} title={t('Fly again')} variant="outline">
-              <Plane aria-hidden="true" /><span className="sm:max-xl:sr-only">{t('Fly again')}</span>
+              <Plane aria-hidden="true" /><span className="lg:max-xl:sr-only">{t('Fly again')}</span>
             </Button>
             )}
             <Button className="h-9 pointer-coarse:h-10 px-3 max-sm:flex-1" disabled={sky === null} onClick={() => { if (sky !== null) void fly(() => sky.fly(sky.home(), 1400)); }} title={t('Whole galaxy')} variant="outline">
-              <Maximize aria-hidden="true" /><span className="sm:max-xl:sr-only">{t('Whole galaxy')}</span>
+              <Maximize aria-hidden="true" /><span className="lg:max-xl:sr-only">{t('Whole galaxy')}</span>
             </Button>
           </div>
         </>

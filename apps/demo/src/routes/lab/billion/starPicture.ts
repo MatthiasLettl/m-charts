@@ -235,30 +235,34 @@ export async function createStarPicture(canvas: HTMLCanvasElement, device: GPUDe
       });
       if (found === 0) return { milliseconds: performance.now() - startedAt, stars: whole };
       const middle = { span: 1, x: (left + right) / 2, y: (bottom + top) / 2 };
-      const list = device.createBuffer({ mappedAtCreation: true, size: found * 4, usage: STORAGE });
-      new Uint32Array(list.getMappedRange()).set(chosen.subarray(0, found));
-      list.unmap();
-      const edge = device.createBuffer({ mappedAtCreation: true, size: corners.length * 8, usage: STORAGE });
-      new Float32Array(edge.getMappedRange()).set(corners.flatMap(({ x, y }) => [(x - middle.x) * FIXED_PER_UNIT, (y - middle.y) * FIXED_PER_UNIT]));
-      edge.unmap();
-      const sum = device.createBuffer({ size: 4, usage: STORAGE | GPUBufferUsage.COPY_SRC });
-      const encoder = device.createCommandEncoder();
-      const pass = encoder.beginComputePass();
-      pass.setPipeline(select);
-      for (const [index, run] of runs.entries()) {
-        const { buffer, firstChunk } = parts[run.part]!;
-        // The first slots belong to the picture.
-        writePass(32 + index, { ...middle, height: 1, width: 1 }, run.first, firstChunk, corners.length);
-        pass.setBindGroup(0, bind(device, select, [buffer, field.bounds, list, passAt(32 + index), edge, sum]));
-        pass.dispatchWorkgroups(CHUNK_GROUPS, run.count);
-      }
-      pass.end();
-      device.queue.submit([encoder.finish()]);
+      const own: GPUBuffer[] = [];
+      const create = (values: Float32Array | Uint32Array, usage: number) => {
+        const buffer = device.createBuffer({ mappedAtCreation: true, size: values.byteLength, usage: STORAGE | usage });
+        own.push(buffer);
+        new Uint8Array(buffer.getMappedRange()).set(new Uint8Array(values.buffer, values.byteOffset, values.byteLength));
+        buffer.unmap();
+        return buffer;
+      };
       try {
+        const list = create(chosen.subarray(0, found), 0);
+        const edge = create(Float32Array.from(corners.flatMap(({ x, y }) => [(x - middle.x) * FIXED_PER_UNIT, (y - middle.y) * FIXED_PER_UNIT])), 0);
+        const sum = create(new Uint32Array(1), GPUBufferUsage.COPY_SRC);
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(select);
+        for (const [index, run] of runs.entries()) {
+          const { buffer, firstChunk } = parts[run.part]!;
+          // The first slots belong to the picture.
+          writePass(32 + index, { ...middle, height: 1, width: 1 }, run.first, firstChunk, corners.length);
+          pass.setBindGroup(0, bind(device, select, [buffer, field.bounds, list, passAt(32 + index), edge, sum]));
+          pass.dispatchWorkgroups(CHUNK_GROUPS, run.count);
+        }
+        pass.end();
+        device.queue.submit([encoder.finish()]);
         const [partial] = new Uint32Array(await read(device, sum, 0, 4));
         return { milliseconds: performance.now() - startedAt, stars: whole + partial! };
       } finally {
-        for (const buffer of [list, edge, sum]) buffer.destroy();
+        for (const buffer of own) buffer.destroy();
       }
     },
     setLight(next) {

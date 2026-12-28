@@ -211,18 +211,16 @@ export function BillionExperiment() {
       if (isCounting) return;
       isCounting = true;
       let last: typeof shapeRef.current = null;
-      try {
-        while (shapeRef.current !== null && shapeRef.current !== last) {
-          const shape = last = shapeRef.current;
-          const found = await stars.select(shape.corners);
-          // Someone cleared it or drew on in the meantime.
-          if (shapeRef.current === shape) setSelection({ ...shape, found });
-        }
-      } catch {
+      while (shapeRef.current !== null && shapeRef.current !== last) {
+        const shape = last = shapeRef.current;
         // The graphics card has no memory for it or is gone. The next shape tries again.
-      } finally {
-        isCounting = false;
+        const found = await stars.select(shape.corners).catch(() => null);
+        // Someone cleared it or drew on in the meantime.
+        if (shapeRef.current !== shape) continue;
+        if (found === null) clearSelection();
+        else setSelection({ ...shape, found });
       }
+      isCounting = false;
     };
     const follow = (isDone: boolean) => ({ defaultAction, range }: { readonly defaultAction: string; readonly range?: { readonly points?: readonly Corner[] } }) => {
       if (defaultAction !== 'select' || range?.points === undefined) return;
@@ -276,10 +274,10 @@ export function BillionExperiment() {
           <LabChoice label={t('Drag to')} onChange={setTool} options={[['move', t('Move')], ['lasso', t('Lasso')]]} testId="lab-tool" value={tool} />
           <div className="flex gap-2 max-sm:w-full max-sm:flex-wrap">
             <Button className="h-9 pointer-coarse:h-10 px-3 max-sm:flex-1" disabled={run === null} onClick={() => { if (run !== null) void fly((signal) => showAround(run, signal)); }} title={t('Fly again')} variant="outline">
-              <Plane aria-hidden="true" /><span className="sm:max-xl:sr-only">{t('Fly again')}</span>
+              <Plane aria-hidden="true" /><span className="lg:max-xl:sr-only">{t('Fly again')}</span>
             </Button>
             <Button className="h-9 pointer-coarse:h-10 px-3 max-sm:flex-1" disabled={sky === null} onClick={() => { if (sky !== null) void fly(() => sky.fly(sky.home(), 1400)); }} title={t('Whole galaxy')} variant="outline">
-              <Maximize aria-hidden="true" /><span className="sm:max-xl:sr-only">{t('Whole galaxy')}</span>
+              <Maximize aria-hidden="true" /><span className="lg:max-xl:sr-only">{t('Whole galaxy')}</span>
             </Button>
           </div>
         </>

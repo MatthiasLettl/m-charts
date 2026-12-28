@@ -32,13 +32,15 @@ export const bind = (device: GPUDevice, pipeline: GPUComputePipeline | GPURender
 });
 export async function read(device: GPUDevice, source: GPUBuffer, offset: number, size: number): Promise<ArrayBuffer> {
   const target = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  const encoder = device.createCommandEncoder();
-  encoder.copyBufferToBuffer(source, offset, target, 0, size);
-  device.queue.submit([encoder.finish()]);
-  await target.mapAsync(GPUMapMode.READ);
-  const copy = target.getMappedRange().slice(0);
-  target.destroy();
-  return copy;
+  try {
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(source, offset, target, 0, size);
+    device.queue.submit([encoder.finish()]);
+    await target.mapAsync(GPUMapMode.READ);
+    return target.getMappedRange().slice(0);
+  } finally {
+    target.destroy();
+  }
 }
 
 /** Young clusters lie on the arms, where new stars light up the gas, and old ones all around. */
