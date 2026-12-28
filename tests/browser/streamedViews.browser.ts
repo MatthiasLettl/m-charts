@@ -80,6 +80,9 @@ export function compare(left: Uint32Array, right: Uint32Array) {
   return left.reduce((count, value, index) => count + Number(value !== right[index] && isOther(value, right[index]!)), 0) / left.length;
 }
 
+/** Milliseconds as an exact time. */
+const toTime = (value: number) => 1_766_000_000_123_456_789n + BigInt(Math.round(value * 1e6));
+
 /** The screen once nothing changes any more. */
 export async function readRest() {
   await wait(500);
@@ -92,9 +95,9 @@ export async function readRest() {
 }
 
 /** Streams rows into a client view, changes it on the way, and compares each result with a complete chart. */
-export async function streamView({ batch, brush, chart, comparesOpen = true, hasFewColors = false, isSorted = false, keepsStyles = false, mode, position = 'source', renderer, rows, selected = 0, sort, viewport }: {
+export async function streamView({ batch, brush, chart, comparesOpen = true, hasFewColors = false, hasTimes = false, isSorted = false, keepsStyles = false, mode, position = 'source', renderer, rows, selected = 0, sort, viewport }: {
   sort?: string; viewport?: object;
-  batch: number; brush?: { max: number; min: number }; chart: Chart; comparesOpen?: boolean; hasFewColors?: boolean; isSorted?: boolean; keepsStyles?: boolean; mode?: string; position?: Position; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
+  batch: number; brush?: { max: number; min: number }; chart: Chart; comparesOpen?: boolean; hasFewColors?: boolean; /** Axes with times and with categories that arrive one after the other. */ hasTimes?: boolean; isSorted?: boolean; keepsStyles?: boolean; mode?: string; position?: Position; renderer: 'webgl2' | 'webgpu'; rows: number; selected?: number;
 }) {
   const [createView, createPlot, createStream] = factories[chart] as unknown as [
     typeof createScatterClientDataView, typeof createScatterPlot, typeof createScatterStreamingPlot,
@@ -102,7 +105,7 @@ export async function streamView({ batch, brush, chart, comparesOpen = true, has
   const isMap = chart === 'map' || chart === 'paths';
   const { fields, x, y } = createData(rows, isSorted || chart === 'line' || chart === 'paths');
   // The others are columns of the table.
-  const shownFields = chart === 'table' ? { amount: fields.amount } : fields;
+  const shownFields = chart === 'table' ? { amount: fields.amount } : hasTimes ? { ...fields, x: { kind: 'numeric', values: x } } : fields;
   const isHistogram = chart === 'histogram';
   const isParallel = chart === 'parallel';
   const isTable = chart === 'table';
@@ -117,11 +120,17 @@ export async function streamView({ batch, brush, chart, comparesOpen = true, has
   const mapping = position === 'source' || isTable ? {} : { [isHistogram ? 'fieldByParameter' : isParallel ? 'fieldByAxis' : 'yFieldByKey']: { y: 'place' } };
   const createColumns = (start: number, end: number) => {
     const [ids, ...values] = [Array.from({ length: end - start }, (_, row) => String(start + row)), x.slice(start, end), y.slice(start, end)] as const;
+    if (hasTimes) return {
+      axes: [{ key: 'time', kind: 'datetime-ns' }, { key: 'group', kind: 'categorical' }], axisOrder: ['time', 'y', 'group'], ids, valuesByAxis: {
+        group: Float64Array.from(ids, (_, row) => 10 * Math.min(Number(fields.kind!.values[start + row]), 1 + Math.floor((start + row) / rows * 8))),
+        time: BigInt64Array.from(values[0], toTime), y: values[1],
+      },
+    };
     if (isParallel) return { axisOrder: ['x', 'y', 'kind'], ids, valuesByAxis: { kind: fields.kind!.values.slice(start, end), x: values[0], y: values[1] } };
     if (isTable) return { ids, values: { kind: fields.kind!.values.slice(start, end), name: fields.name!.values.slice(start, end), x: values[0], y: values[1] } };
     return isHistogram ? { ids, valuesByParameter: { x: values[0], y: values[1] } } : { ids, x: values[0], y: { y: values[1] } };
   };
-  const domainsByAxis = { kind: { max: 7, min: 0, span: 7 }, x: { ...range, span: 110 }, y: { ...range, span: 110 } };
+  const domainsByAxis: Record<string, { max: number; min: number; span: number }> = hasTimes ? { group: { max: 7.5, min: -0.5, span: 8 }, time: { max: 105 - x[0]!, min: -5 - x[0]!, span: 110 }, y: { ...range, span: 110 } } : { kind: { max: 7, min: 0, span: 7 }, x: { ...range, span: 110 }, y: { ...range, span: 110 } };
   let open: Uint32Array | undefined;
   let change = () => {};
   async function* batches() {
@@ -138,9 +147,10 @@ export async function streamView({ batch, brush, chart, comparesOpen = true, has
     open = comparesOpen ? await readFinished(pixels) : pixels;
   }
   const errors: string[] = [];
-  const last = createState(0, position, hasFewColors);
+  const first = createState(0, position, hasFewColors);
+  const last = hasTimes ? { ...first, filters: [...first.filters!, { id: 'late', predicate: { field: 'time', op: 'gt' as const, value: String(toTime(30)) } }] } : first;
   // A histogram drops its selection when a filter of the view changes.
-  const state = { ...createState(5, position, hasFewColors), ...isHistogram && selected > 0 && { filters: last.filters }, ...keepsStyles && { styles: last.styles } };
+  const state = { ...createState(5, position, hasFewColors), ...(isHistogram && selected > 0 || hasTimes) && { filters: last.filters }, ...keepsStyles && { styles: last.styles } };
   const columns = createColumns(0, rows);
   const source = isParallel ? { buffers: createParallelPlotBuffers(columns as never, { preparedDomainsByAxis: domainsByAxis }) } : { columns, spec };
   const complete = createView({ ...source, fields: shownFields, state: last } as never);

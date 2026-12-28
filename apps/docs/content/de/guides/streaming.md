@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: d2c539533c50
+source: c6119b895b6c
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -36,7 +36,7 @@ kann sie liefern:
 | Streudiagramm, Linien | `domain` setzt den ganzen Bereich im Voraus, wenn du ihn kennst. |
 | Karte | Mit einer Karte darunter bleibt die Ansicht stehen, außer du setzt `viewportPolicy: 'expand'`. `domain` enthält das Gebiet als `{ x, y }`, jeweils mit `min` und `max`. |
 | Histogramm | Nimmt Zeilen, keine Balken. |
-| Parallele Koordinaten | Braucht von Anfang an `domainsByAxis` mit dem Bereich jeder Achse. `getBuffers()` liefert die Zeilen, und `axisviewportchange` meldet den sichtbaren Bereich. |
+| Parallele Koordinaten | Braucht von Anfang an `domainsByAxis` mit dem Bereich jeder Achse, bei 8 Kategorien von -0.5 bis 7.5. Zeiten zählen in Millisekunden ab der ersten. `getBuffers()` liefert die Zeilen, und `axisviewportchange` meldet den sichtbaren Bereich. |
 | Tabelle | Bleibt bei den ersten Zeilen. Mit `viewportPolicy: 'expand'` zeigt sie die neuesten. |
 
 ## Neuen Zeilen folgen

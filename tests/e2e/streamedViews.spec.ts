@@ -31,6 +31,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     'parallel plot with differences between rows': { batch: 20_000, chart: 'parallel', position: 'difference', rows: 200_000 },
     'parallel plot with few colors': { batch: 20_000, chart: 'parallel', hasFewColors: true, rows: 400_000 },
     'parallel plot with few rows': { batch: 30, chart: 'parallel', rows: 400 },
+    'parallel plot with times and more and more categories': { batch: 20_000, chart: 'parallel', hasTimes: true, rows: 400_000 },
     'parallel plot with selected rows': { batch: 20_000, chart: 'parallel', hasFewColors: true, rows: 400_000, selected: 400 },
     'scatter': { batch: 20_000, chart: 'scatter', rows: 200_000 },
     'scatter with calculated positions': { batch: 20_000, chart: 'scatter', position: 'formula', rows: 200_000 },

@@ -121,7 +121,7 @@ plot.use(createDefaultScatterBindings());
 | Scatter, lines | `domain` sets the full range in advance, if you know it. |
 | Map | Over a basemap the view stays where it is, unless you set `viewportPolicy: 'expand'`. `domain` holds the area as `{ x, y }`, each with `min` and `max`. |
 | Histogram | Takes raw rows, not bars. |
-| Parallel coordinates | Needs `domainsByAxis` with the range of each axis from the start. `getBuffers()` returns the rows, and `axisviewportchange` reports the visible range. |
+| Parallel coordinates | Needs `domainsByAxis` with the range of each axis from the start, and from -0.5 to 7.5 for 8 categories. Times count in milliseconds from the first one. `getBuffers()` returns the rows, and `axisviewportchange` reports the visible range. |
 | Table | Stays at the first rows. With `viewportPolicy: 'expand'` it shows the newest ones. |
 
 ## Follow new rows
