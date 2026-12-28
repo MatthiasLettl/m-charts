@@ -66,9 +66,9 @@ export function evaluateHistogramClientView(
     const field = evaluation.fields[binding.fieldByParameter?.[key] ?? key];
     if (field === undefined) throw new TypeError(`Histogram client-view field for "${key}" is missing.`);
     const parameter = source.parameters?.find((p) => p.key === key);
-    const projection = projectClientField(field, source.valuesByParameter[key]!, parameter, first?.projections.get(key));
+    const projection = projectClientField(field, source.valuesByParameter[key]!, parameter, first?.projections.get(key), true);
     if (!projection.changed) {
-      valuesByParameter[key] = source.valuesByParameter[key]!;
+      valuesByParameter[key] = projection.values as HistogramValueColumn;
       continue;
     }
     projections.set(key, projection);

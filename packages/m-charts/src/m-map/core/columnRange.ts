@@ -23,6 +23,11 @@ export function getColumnRange(columns: MapColumns, values: ArrayLike<number>, s
   return range;
 }
 
+/** A new map may get arrays that were filled again. */
+export function resetColumnRanges(columns: Iterable<unknown>): void {
+  for (const values of columns) if (typeof values === 'object' && values !== null) ranges.delete(values as ArrayLike<number>);
+}
+
 function findRange(values: ArrayLike<number>, start: number): ColumnRange {
   if (isNumberArray(values) && values.length - start >= MIN_KERNEL_ROWS) {
     const rows = values.subarray(start);

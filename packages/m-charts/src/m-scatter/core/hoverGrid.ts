@@ -72,8 +72,8 @@ interface Entry {
   wanted?: HoverBox;
 }
 
-/** Grids by the values of Y, and by X until its values change. */
-const entries = new WeakMap<object, WeakMap<ArrayLike<number>, Entry>>();
+/** Grids by X and Y, until their values change. */
+const entries = new WeakMap<object, WeakMap<object, Entry>>();
 
 /** The grid for these columns. Without one, it is built in slices for later lookups. */
 export function getHoverGrid(columns: GridColumns, yValues: ArrayLike<number>, yKey: string): HoverGrid | null {
@@ -248,8 +248,9 @@ function getEntry(columns: GridColumns, yValues: ArrayLike<number>): Entry {
   const revision = getXRevision(columns.x);
   let byY = entries.get(revision);
   if (byY === undefined) entries.set(revision, byY = new WeakMap());
-  let entry = byY.get(yValues);
-  if (entry === undefined) byY.set(yValues, entry = { building: null, current: null, near: null });
+  const yRevision = getXRevision(yValues as GridColumns['x']);
+  let entry = byY.get(yRevision);
+  if (entry === undefined) byY.set(yRevision, entry = { building: null, current: null, near: null });
   return entry;
 }
 
@@ -268,10 +269,10 @@ export function continueHoverGrids(
 ): void {
   const byY = entries.get(getXRevision(previous.x));
   if (byY === undefined || previous.x === next.x) return;
-  const continued = new WeakMap<ArrayLike<number>, Entry>();
+  const continued = new WeakMap<object, Entry>();
   for (const [yKey, values] of Object.entries(previous.y)) {
-    const entry = byY.get(values);
-    if (entry !== undefined && next.y[yKey] !== undefined) continued.set(next.y[yKey], entry);
+    const entry = byY.get(getXRevision(values));
+    if (entry !== undefined && next.y[yKey] !== undefined) continued.set(getXRevision(next.y[yKey]), entry);
   }
   entries.set(getXRevision(next.x), continued);
 }

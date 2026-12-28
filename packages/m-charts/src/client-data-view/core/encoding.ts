@@ -6,6 +6,7 @@ import { datetimeBigInt, finiteNumeric } from './expressions.js';
 import { createNumberReader, getColumnCodes, getKernelTimes, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
 import { getFormula, getValueFormula, writeNumbers } from './formulaColumn.js';
+import { getGivenValues } from './renewedValues.js';
 import { isRowMarked } from './rowMask.js';
 import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
 
@@ -23,7 +24,7 @@ export interface ClientAxisEncoding {
 export function decodeClientField(values: ArrayLike<ClientDataValue>, encoding?: ClientAxisEncoding, lazy = false): ClientDataField {
   const kind = encoding?.kind ?? 'numeric';
   if (kind === 'numeric' && encoding?.encodedScale === undefined && encoding?.encodedOffset === undefined) return { kind, values };
-  const decoding = createDecoding(values, kind, encoding);
+  const decoding: FieldDecoding = { ...createDecoding(values, kind, encoding), renew: (source) => decodeClientField(source, encoding, lazy) };
   const { decode, readSource } = decoding;
   if (!lazy) {
     // Filters read the numbers behind a field. Its own values can take many times their memory, so they wait for an application that wants them.
@@ -104,9 +105,12 @@ export function originalClientValues(field: ClientDataField): ArrayLike<number> 
 }
 
 /** Whether a field shows a column as it is. */
-export function isClientSource(field: ClientDataField, source: ArrayLike<ClientDataValue>): boolean {
+export const isClientSource = (field: ClientDataField, source: ArrayLike<ClientDataValue>): boolean => getClientSource(field, source) === source;
+
+/** The column, or the object that stands for it since the application filled it again. Undefined when the field shows something else. */
+export function getClientSource(field: ClientDataField, source: ArrayLike<ClientDataValue>): ArrayLike<ClientDataValue> | undefined {
   // Reading the values of a decoded field would decode all of them.
-  return originalClientValues(field) === source || (!isFieldDecoded(field) && field.values === source);
+  return [originalClientValues(field), isFieldDecoded(field) ? undefined : field.values].find((values) => values !== undefined && getGivenValues(values) === source);
 }
 
 export interface ClientProjection {
@@ -132,12 +136,16 @@ interface KnownProjection {
 
 const knownProjections = new WeakMap<ClientProjection, KnownProjection>();
 
-/** The numbers of a field for a chart. `first` is the result for the first rows, which have not changed. */
+/**
+ * The numbers of a field for a chart. `first` is the result for the first rows, which have not changed. With `keepsEncoding`, a column that was
+ * filled again keeps the unit and the range that the application gave it.
+ */
 export function projectClientField(
-  field: ClientDataField, source: ArrayLike<ClientDataValue>, encoding?: ClientAxisEncoding, first?: ClientProjection,
+  field: ClientDataField, source: ArrayLike<ClientDataValue>, encoding?: ClientAxisEncoding, first?: ClientProjection, keepsEncoding = false,
 ): ClientProjection {
-  if (isClientSource(field, source)) {
-    return { values: source as ArrayLike<number>, encoding: encoding ?? { kind: field.kind }, changed: false };
+  const shown = getClientSource(field, source);
+  if (shown === source || keepsEncoding && shown !== undefined) {
+    return { values: shown as ArrayLike<number>, encoding: encoding ?? { kind: field.kind }, changed: false };
   }
   const known = first && knownProjections.get(first);
   if (field.kind === 'numeric') {

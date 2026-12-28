@@ -5,6 +5,7 @@ import { appendClientViewRows, createClientDataView, createStreamedClientView } 
 import { projectClientField, type ClientProjection } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
 import { evaluateClientDataView } from '../../packages/m-charts/src/client-data-view/core/evaluator.ts';
 import { isRowMarked } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { createListField } from '../../packages/m-charts/src/client-data-view/core/growingFields.ts';
 import type {
   ClientDataSet, ClientDataTransformation, ClientDataView, ClientDataViewEvaluation, ClientDataViewState,
 } from '../../packages/m-charts/src/client-data-view/core/types.ts';
@@ -354,6 +355,14 @@ for (const values of [
       assertSame(evaluation.activeMask, complete.activeMask.map((word, index) => mask === null ? word : word & (mask[index] ?? 0)), `${rowCount} rows in step ${step}`);
     }
   }
+}
+
+// Texts of times are the same with and without a stream.
+{
+  const { fields } = createClientDataView({ dataset: { fields: { time: createListField('datetime-ns', 2, (row) => ['5', 'x'][row]) }, rowCount: 2 }, state: {
+    filters: [], styles: [], transformations: [{ expression: { args: [field('time')], op: 'coalesce' }, id: 'same', op: 'calculate', output: 'same' }],
+  } }).evaluate();
+  assert.deepEqual([...fields.same!.values], ['5', null]);
 }
 
 console.log('growing view tests passed');

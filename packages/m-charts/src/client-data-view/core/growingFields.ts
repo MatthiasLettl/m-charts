@@ -1,6 +1,5 @@
 import { createReadonlyArrayView, GrowingColumn, PartList, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
 import { isNumberArray } from './columnScan.js';
-import { datetimeBigInt } from './expressions.js';
 import { setFieldDecoding } from './fieldDecoding.js';
 import type { ClientDataField, ClientDataFieldKind, ClientDataValue, CreateClientDataViewOptions } from './types.js';
 
@@ -60,7 +59,7 @@ const isNumberColumn = (values: unknown): values is NumberColumn => isNumberArra
 export function createListField(kind: ClientDataFieldKind, length: number, readSource: (row: number) => ClientDataValue): ClientDataField {
   const field: ClientDataField = { kind, values: createReadonlyArrayView(length, readSource) };
   setFieldDecoding(field, {
-    decode: kind === 'datetime-ns' ? datetimeBigInt : (value) => value,
+    decode: (value) => value,
     hasOwnTimes: false, length, numbers: null, readSource, source: field.values, sourceNumbers: undefined,
   });
   return field;

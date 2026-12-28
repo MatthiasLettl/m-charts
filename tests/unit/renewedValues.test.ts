@@ -2,6 +2,19 @@ import assert from 'node:assert/strict';
 
 import { decodeClientField } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
 import { createClientDataView, type ClientDataField } from '../../packages/m-charts/src/client-data-view/index.ts';
+import { createHistogramClientDataView, evaluateHistogramClientView } from '../../packages/m-charts/src/m-histogram/core/clientView.ts';
+import type { HistogramColumns } from '../../packages/m-charts/src/m-histogram/core/types.ts';
+import { createMapClientDataView } from '../../packages/m-charts/src/m-map/core/clientView.ts';
+import { countSeries } from '../../packages/m-charts/src/m-map/core/spec.ts';
+import type { MapColumns, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
+import { prepareMapBinding } from '../../packages/m-charts/src/m-map/engine/clientBinding.ts';
+import type { MapPlotOptions } from '../../packages/m-charts/src/m-map/engine/types.ts';
+import { createTableClientDataView, createTableViewReader, viewSources } from '../../packages/m-charts/src/m-table/core/clientView.ts';
+import type { TableColumns } from '../../packages/m-charts/src/m-table/core/types.ts';
+import { createXyClientDataView, evaluateXyClientView } from '../../packages/m-charts/src/xy-plot/core/clientView.ts';
+import type { XyColumns } from '../../packages/m-charts/src/xy-plot/core/types.ts';
+import { bindClientView } from '../../packages/m-charts/src/xy-plot/engine/clientBinding.ts';
+import type { XyEngineOptions, XyPlotInstance } from '../../packages/m-charts/src/xy-plot/engine/types.ts';
 
 const numeric = (values: ClientDataField['values']): ClientDataField => ({ kind: 'numeric', values });
 const load = Float64Array.of(1, 2, 3);
@@ -42,8 +55,90 @@ const createView = () => createClientDataView({
   const { double } = view.evaluate().fields;
   view.updateFields({ copy: double!, fresh: numeric(fresh), time });
   assert.equal(view.evaluate().fields.fresh!.values, fresh);
-  assert.equal(view.evaluate().fields.time, time);
   assert.equal(view.evaluate().fields.copy, double);
+}
+
+// A column with an encoding too, with every field of the same array.
+{
+  const seconds = Float64Array.of(1, 2, 3);
+  const read = (encodedScaleMs: number) => decodeClientField(seconds, { datetimeOriginNs: '1000', encodedScaleMs, kind: 'datetime-ns' });
+  const view = createClientDataView({ dataset: { fields: { ms: read(1), other: time, s: read(1000), values: numeric(seconds) }, rowCount: 3 } });
+  const before = view.evaluate().fields;
+  assert.deepEqual([...before.s!.values], [1_000_001_000n, 2_000_001_000n, 3_000_001_000n]);
+  seconds.set([5, 0, 7]);
+  view.updateFields({ s: view.dataset.fields.s! });
+  const { ms, other, s, values } = view.evaluate().fields;
+  assert.deepEqual([...s!.values], [5_000_001_000n, 1000n, 7_000_001_000n]);
+  assert.deepEqual([...ms!.values], [5_001_000n, 1000n, 7_001_000n]);
+  assert.ok(values !== before.values && other === time && view.dataset.fields.s === before.s);
+}
+
+// Charts keep the unit and the range that the application gave a column. They look at its rows again, also while another chart still shows them.
+{
+  const count = 8;
+  const time = Float64Array.from({ length: count }, (_, row) => count - row);
+  const load = Float64Array.from(time);
+  const axis = (columnKey: string) => ({ columnKey, datetimeOriginNs: '0', datetimeOriginNsBigInt: 0n, epochNsValues: [], kind: 'datetime-ns', parameterName: columnKey, title: 'T' });
+  const range = { domain: { max: 100, min: 0 }, kind: 'numeric', unit: 'kW' };
+  const columns = { axisByColumn: { load: { ...axis('load'), ...range }, x: axis('x') }, ids: { length: count }, x: time, y: { load } } as unknown as XyColumns;
+  const open = () => {
+    const view = createXyClientDataView({ columns });
+    const stops: (() => void)[] = [];
+    let shown: XyColumns | undefined;
+    const binding = bindClientView({
+      clientView: { view }, evaluate: (_: unknown, source: XyColumns) => evaluateXyClientView({ view }, source), name: 'Test', needsEvaluation: () => false,
+      options: { columns } as unknown as XyEngineOptions, source: columns,
+    });
+    binding.attach({
+      on: () => () => undefined, update: (next: { columns?: XyColumns }) => { shown = next.columns ?? shown; }, use: (start: () => () => void) => { stops.push(start()); },
+    } as unknown as XyPlotInstance);
+    return { close: () => { for (const stop of stops) stop(); }, getColumns: () => (shown ?? binding.initial.interactionColumns) as typeof columns & { axisByColumn: object }, view };
+  };
+  const isSorted = ({ x, xOrder }: XyColumns) => Array.from({ length: count }, (_, at) => x[xOrder?.[at] ?? at]!).every((value, at, all) => at === 0 || value >= all[at - 1]!);
+  const first = open();
+  assert.ok(isSorted(first.getColumns()));
+  for (const values of [[3, 1, 4, 2, 8, 6, 7, 5], [5, 6, 7, 8, 1, 2, 3, 4]]) {
+    time.set(values);
+    load.set(values);
+    first.view.updateFields({ load: first.view.dataset.fields.load!, x: first.view.dataset.fields.x! });
+    const shown = first.getColumns();
+    assert.ok(shown.x !== time && shown.y.load !== load && isSorted(shown), 'the chart of the view');
+    assert.deepEqual([...shown.x], values);
+    assert.deepEqual(shown.axisByColumn, (columns as unknown as typeof shown).axisByColumn);
+    const second = open();
+    assert.ok(second.getColumns().x === time && isSorted(second.getColumns()), 'another chart');
+    second.close();
+  }
+  first.close();
+
+  const parameters = [{ ...range, key: 'load', label: 'Load' }];
+  const bars = { ids: { length: count }, parameters, valuesByParameter: { load } } as unknown as HistogramColumns;
+  const histogram = createHistogramClientDataView({ columns: bars });
+  const rows = { axisByColumn: { load: { ...axis('load'), encodedScale: 0.5, kind: 'numeric' } }, ids: { length: count }, values: { load } } as unknown as TableColumns;
+  const table = createTableClientDataView({ columns: rows });
+  const readTable = createTableViewReader({ view: table }, rows);
+  const getSource = () => viewSources.get(readTable({ columns: [{ key: 'load' }] }).columns)!.load!;
+  const [bar, cell] = [evaluateHistogramClientView({ view: histogram }, bars).columns, getSource()];
+  assert.ok(bar.valuesByParameter.load === load && cell.values === load);
+  load.fill(20);
+  for (const view of [histogram, table]) view.updateFields({ load: view.dataset.fields.load! });
+  const next = evaluateHistogramClientView({ view: histogram }, bars).columns;
+  assert.ok(next.valuesByParameter.load !== load && next.valuesByParameter.load![0] === 20);
+  assert.deepEqual(next.parameters, parameters);
+  const { values } = getSource();
+  assert.ok(values !== load && (values as Float64Array).buffer === load.buffer, 'a table does not decode a column to show it');
+  assert.equal(getSource().read(0), 10);
+}
+
+// A new map counts the paths of a column that was filled again.
+{
+  const series = Uint8Array.of(0, 1, 1);
+  const columns = { ids: { length: 3 }, series, x: load, y: { y: load } } as unknown as MapColumns;
+  const spec: MapPlotSpec = { layers: [{ id: 'a', label: 'A', type: 'line', yKey: 'y' }] };
+  const count = () => countSeries(prepareMapBinding({ clientView: { view: createMapClientDataView({ columns }) }, columns, spec } as unknown as MapPlotOptions).columns);
+  assert.equal(count(), 2);
+  series[2] = 4;
+  assert.equal(count(), 5);
 }
 
 // A listener can fill an array again that is new for the view.

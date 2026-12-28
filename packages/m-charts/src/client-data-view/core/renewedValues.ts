@@ -8,7 +8,8 @@ type Values = ClientDataField['values'];
 /** The arrays of applications, by the objects that stand for them. */
 const sources = new WeakMap<object, Values>();
 
-const getSource = (values: Values): Values => sources.get(values) ?? values;
+/** The array of the application, for the object that stands for it. */
+export const getGivenValues = (values: Values): Values => sources.get(values) ?? values;
 
 /** Whether two arrays have the same values, as they are in the same place and nobody has filled it again in between. */
 export function isSamePlace(left: ArrayBufferView & { readonly length: number }, right: ArrayBufferView & { readonly length: number }): boolean {
@@ -19,16 +20,20 @@ export function isSamePlace(left: ArrayBufferView & { readonly length: number },
 /** Another object for the same values. An array of numbers keeps its memory. */
 function renew(values: Values): Values {
   const renewed = ArrayBuffer.isView(values) ? (values as Uint8Array).subarray() : Array.isArray(values) ? values.slice() : values;
-  if (renewed !== values) sources.set(renewed, getSource(values));
+  if (renewed !== values) sources.set(renewed, getGivenValues(values));
   return renewed;
 }
 
-/** The values, unless they follow from others. */
+/** The array of an application behind a field. */
 function getOwnValues(field: ClientDataField): Values | undefined {
-  if (isFormulaField(field) || getFieldDecoding(field) !== undefined) return undefined;
+  if (isFormulaField(field)) return undefined;
+  const decoding = getFieldDecoding(field);
+  if (decoding !== undefined) return decoding.renew && decoding.source;
   const { values } = field;
   return typeof values === 'object' && values !== null ? values : undefined;
 }
+
+const replaceValues = (field: ClientDataField, values: Values): ClientDataField => getFieldDecoding(field)?.renew?.(values) ?? { ...field, values };
 
 /**
  * Applications may fill an array again and pass it once more. A view, its charts and the graphics card know what they
@@ -41,7 +46,7 @@ export function createFieldRenewal(fields: Fields) {
     for (const field of Object.values(added)) {
       const values = getOwnValues(field);
       if (values === undefined) continue;
-      known.add(getSource(values));
+      known.add(getGivenValues(values));
       if (ArrayBuffer.isView(values)) known.add(values.buffer);
     }
   };
@@ -52,15 +57,15 @@ export function createFieldRenewal(fields: Fields) {
       const renewed = new Map<Values, Values>();
       for (const field of Object.values(added)) {
         const values = getOwnValues(field);
-        if (values === undefined || renewed.has(getSource(values))) continue;
-        if (known.has(getSource(values)) || ArrayBuffer.isView(values) && known.has(values.buffer)) renewed.set(getSource(values), renew(values));
+        if (values === undefined || renewed.has(getGivenValues(values))) continue;
+        if (known.has(getGivenValues(values)) || ArrayBuffer.isView(values) && known.has(values.buffer)) renewed.set(getGivenValues(values), renew(values));
       }
       const fields: Record<string, ClientDataField> = { ...previous, ...added };
       if (renewed.size > 0) {
         for (const [name, field] of Object.entries(fields)) {
           const values = getOwnValues(field);
-          const next = values && renewed.get(getSource(values));
-          if (next) fields[name] = { ...field, values: next };
+          const next = values && renewed.get(getGivenValues(values));
+          if (next) fields[name] = replaceValues(field, next);
         }
       }
       return fields;

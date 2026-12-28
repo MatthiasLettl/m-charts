@@ -1,5 +1,5 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
-import { decodeClientField, isClientSource, type ClientAxisEncoding } from '../../client-data-view/core/encoding.js';
+import { decodeClientField, getClientSource, isClientSource, type ClientAxisEncoding } from '../../client-data-view/core/encoding.js';
 import type { ColumnCodes } from '../../client-data-view/core/fieldAccess.js';
 import { getFormula, getValueFormula } from '../../client-data-view/core/formulaColumn.js';
 import { createListField, type ClientDataFields } from '../../client-data-view/core/growingFields.js';
@@ -141,8 +141,10 @@ export function createTableViewReader({ fieldByKey, view }: TableClientViewBindi
       const own = columns.values[key];
       const shown = own && resolveIndexDisplay(own, columns.axisByColumn?.[key]).values;
       const isUnchanged = own !== undefined && (isClientSource(field, shown!) || streamedLists.get(field) === own);
-      return [getColumnId(column), isUnchanged
-        ? createColumnSource(own, rowCount, columns.axisByColumn?.[key], kind)
+      // A view has another object for a column that was filled again.
+      const values = isUnchanged ? own : own !== undefined && own === shown ? getClientSource(field, own) : undefined;
+      return [getColumnId(column), values !== undefined
+        ? createColumnSource(values, rowCount, columns.axisByColumn?.[key], kind)
         : createFieldSource(field, rowCount, kind ?? field.kind, codedAxes, getColumnId(column))];
     }));
     const mode = view.getState().sourceStyleMode ?? 'preserve';

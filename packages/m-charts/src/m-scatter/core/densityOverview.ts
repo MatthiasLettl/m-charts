@@ -47,16 +47,17 @@ function getSampleRows(rowCount: number): Uint32Array {
   return sampleRows;
 }
 
-/** By the revision of X, as an app can write other values into the same arrays. */
-const samplesByRevision = new WeakMap<object, WeakMap<ArrayLike<number>, Float64Array>>();
+/** By the revisions of X and Y, as an app can write other values into the same arrays. */
+const samplesByRevision = new WeakMap<object, WeakMap<object, Float64Array>>();
 
 /** Next to each other, as every frame reads them. */
 function getSamples(x: FastScatterPointColumns['x'], column: ArrayLike<number>): Float64Array {
   const revision = getXRevision(x);
   let samples = samplesByRevision.get(revision);
   if (samples === undefined) samplesByRevision.set(revision, samples = new WeakMap());
-  let values = samples.get(column);
-  if (values === undefined) samples.set(column, values = Float64Array.from(getSampleRows(x.length), (row) => column[row]!));
+  const columnRevision = getXRevision(column as FastScatterPointColumns['x']);
+  let values = samples.get(columnRevision);
+  if (values === undefined) samples.set(columnRevision, values = Float64Array.from(getSampleRows(x.length), (row) => column[row]!));
   return values;
 }
 

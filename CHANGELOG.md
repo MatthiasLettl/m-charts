@@ -135,7 +135,9 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 ### Fixed
 
 - After you wrote other values into the arrays of a client view and called `updateFields`, charts still showed the old positions, bars
-  or order of columns that the view maps to them. A new chart for such arrays could connect the points of a line in the old order.
+  or order of columns that the view maps to them, or of columns with an encoding. A new chart for such arrays could connect the points of a
+  line in the old order.
+- Differences take `true` and `1` in a boolean column for the same part, as filters do.
 - Charts let go of the rows they started with when others replace them. They kept them in memory before.
 - In Safari with WebGL2, a chart could go blank after some 15 others had come and gone.
 - With WebGPU, a scatter plot wider or higher than about 5,460 device pixels stayed empty, for example on a 6K screen.

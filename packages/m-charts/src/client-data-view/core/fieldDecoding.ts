@@ -24,6 +24,8 @@ export interface FieldDecoding {
   /** The source, when a chart can draw it. */
   readonly sourceNumbers: ArrayLike<number> | undefined;
   decode(value: ClientDataValue, row: number): ClientDataValue;
+  /** The same field for another source. */
+  readonly renew?: (source: ArrayLike<ClientDataValue>) => ClientDataField;
   readSource(row: number): ClientDataValue;
 }
 
