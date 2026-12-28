@@ -289,6 +289,8 @@ interface ExactFrame {
   timing?: WebgpuTimestampFrame | null;
   /** What `steps` adds next. */
   nextStep: FrameStep | null;
+  /** What the GPU got so far, or gets with the next part. */
+  work: FrameWork;
   selected?: SelectedLayer | null;
   /** Yields the next step before it adds the commands. */
   readonly steps: Generator<FrameStep, void, undefined>;
@@ -302,6 +304,12 @@ interface FrameStep {
 }
 
 const NO_STEP: FrameStep = { speed: usualSpeed, work: NO_WORK };
+
+/** All work of a frame, by the speed that tells how long it takes. */
+type FrameWork = ReadonlyMap<WorkSpeed, Work>;
+const addStep = (total: FrameWork, { speed, work }: FrameStep): FrameWork => new Map(total).set(speed, addWork(total.get(speed) ?? NO_WORK, work));
+const addFrame = (first: FrameWork, second: FrameWork): FrameWork =>
+  [...second].reduce((total, [speed, work]) => addStep(total, { speed, work }), first);
 const getStepMs = ({ speed, work }: FrameStep): number => speed.getMs(work);
 
 interface CachedFrameSnapshot {
@@ -386,9 +394,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private lastCachedGpuMs: number | undefined;
   private lastExactGpuMs: number | undefined;
   private lastVisibleRange = { end: 0, start: 0 };
-  /** What the last frame of points took. */
-  /** The rows in the view of the last frame with all points, and the work for it. */
-  private lastFrame: { readonly rowsInView: number; readonly steps: readonly FrameStep[] } = { rowsInView: 0, steps: [] };
+  /** The rows in the view of the last frame with all points, and what the GPU did for it. */
+  private lastFrame: { readonly rowsInView: number; readonly work: FrameWork } = { rowsInView: 0, work: new Map() };
   private options: FastScatterControllerOptions;
   private pendingDraw = false;
   /** The last frame waits to be moved until the GPU has shown an earlier view. */
@@ -841,12 +848,12 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   /** As long as the last frame, or less when fewer rows are in view by now. */
   private getExpectedFrameMs(): number {
-    const { rowsInView, steps } = this.lastFrame;
-    return steps.reduce((sum, step) => sum + getStepMs(step), 0) * Math.min(1, this.countRowsInView() / Math.max(1, rowsInView));
+    const { rowsInView, work } = this.lastFrame;
+    return [...work].reduce((sum, [speed, done]) => sum + speed.getMs(done), 0) * Math.min(1, this.countRowsInView() / Math.max(1, rowsInView));
   }
 
-  private countRowsInView(): number {
-    const { end, start } = getVisibleRows(this.options.columns.x, this.options.viewport.x, this.gpu?.xSorted ?? false);
+  private countRowsInView({ x }: FastScatterViewport = this.options.viewport): number {
+    const { end, start } = getVisibleRows(this.options.columns.x, x, this.gpu?.xSorted ?? false);
     return end - start;
   }
 
@@ -1701,6 +1708,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       steps: this.encodeExactFrame(() => frame, context, gpu),
       viewport: this.options.viewport,
       part: NO_STEP,
+      work: new Map(),
     };
     this.exactFrame = frame;
     this.continueExactFrame(context, frame);
@@ -1781,7 +1789,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     while (this.partsInWork < MAX_PARTS_IN_WORK || this.canceledFrameCount >= MAX_RESIZED_FRAMES) {
       do {
         const { nextStep: next, part } = frame;
-        if (next !== null) frame.part = { speed: next.speed, work: addWork(part.work, next.work) };
+        if (next !== null) {
+          frame.part = { speed: next.speed, work: addWork(part.work, next.work) };
+          frame.work = addStep(frame.work, next);
+        }
         const step = frame.steps.next();
         if (step.done === true) return;
         frame.nextStep = step.value;
@@ -2031,7 +2042,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const sizeScale = userPointSizeScale * this.devicePixelRatio;
     const lookOpacity = normalizeFastScatterOpacityScale(options.opacityScale) * (theme.alphaScaleMultiplier ?? 1) *
       (gpu.styles.hasOwnColor ? 1 : theme.defaultPointColor[3] / 255);
-    this.lastFrame = { rowsInView: this.countRowsInView(), steps: [{ speed: usualSpeed, work: { row: rowsInViewCount * gpu.plots.length } }] };
     let quickWork = NO_WORK;
 
     for (const [plotIndex, plot] of gpu.plots.entries()) {
@@ -2149,11 +2159,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         rowCount: options.columns.x.length, sample, scale: sizeScale, selectedCount: gpu.selectedCount, width: rect.widthCssPx,
       });
       const { areaPx, cuts, firstMarks, share, sortedStep, usesCoverage } = plan;
-      const { rowsInView: lastRows, steps: lastSteps } = this.lastFrame;
-      this.lastFrame = {
-        rowsInView: lastRows,
-        steps: [...(plotIndex === 0 ? [] : lastSteps), { speed: plot.speed, work: { mark: plan.drawnUnits, row: plan.searchedRows } }],
-      };
       for (const selectedPass of gpu.selectedCount > 0 ? [false, true] : [false]) {
         const uniforms = selectedPass ? plot.selectedUniformBuffer : plot.uniformBuffer;
         if (!usesCoverage) {
@@ -2260,6 +2265,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.cacheReady = true;
     this.exactFrame = null;
     this.canceledFrameCount = 0;
+    const work = addStep(frame.work, { speed: usualSpeed, work: quickWork });
+    // New rows of a stream come on top of what the last frame did.
+    this.lastFrame = { rowsInView: this.countRowsInView(frame.viewport), work: isGrowing ? addFrame(this.lastFrame.work, work) : work };
     if (frame.isBehind) {
       this.exactRequested = true;
       this.scheduleDraw();

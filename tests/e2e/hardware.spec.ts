@@ -56,6 +56,14 @@ for (const [mode, rows] of [['points', 1_200_000], ['selection', 900_000], ['bub
   });
 }
 
+test('webgpu shows new points of many rows during a gesture', async ({ page }) => {
+  test.skip(!hardware);
+  const result = await page.evaluate(async (images) => (await import(images)).flyScatter('webgpu', 40_000_000, 'preview'), images);
+  // Most rows are hidden, so a picture takes much less time than all of them would.
+  if (result.lastPictureMs < 150) expect(result.new).toBeGreaterThan(5);
+  expect(result.settled.share).toBeLessThan(2e-5);
+});
+
 for (const renderer of ['webgl2', 'webgpu'] as const) {
   for (const reason of ['commit', 'preview'] as const) {
     test(`${renderer} shows new points while the view moves all the time (${reason})`, async ({ page }) => {
