@@ -25,19 +25,24 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       await page.exposeFunction('moveMouse', async (kind: string, x: number, y: number, dx = 0, dy = 0) => {
         await page.mouse.move(x, y);
         if (kind === 'wheel') await page.mouse.wheel(dx, dy);
-        if (kind !== 'drag') return;
+        if (kind === 'click') await page.mouse.click(x, y);
+        if (!kind.endsWith('drag')) return;
+        if (kind === 'shift+drag') await page.keyboard.down('Shift');
         await page.mouse.down();
         await page.mouse.move(x + dx, y + dy, { steps: 4 });
         await page.mouse.up();
+        await page.keyboard.up('Shift');
       });
       let largestColorCount = 0;
       for (let seed = 1; seed <= seeds; seed += 1) {
         for (const [index, source] of SOURCES.entries()) {
-          const options = { chart, renderer, rows: ROWS[(seed + index) % ROWS.length]!, seed: seed * 1_000 + index, source };
-          const { colorCount, errors: listenerErrors, share, steps } = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareAfterChanges(options), { fixture, options });
+          // Without a graphics card, answers can take longer than a test should wait for each of them.
+          const options = { chart, gestureCount: hasGpu ? 5 : 0, renderer, rows: ROWS[(seed + index) % ROWS.length]!, seed: seed * 1_000 + index, source };
+          const { answers, colorCount, errors: listenerErrors, expectedAnswers, share, steps } = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareAfterChanges(options), { fixture, options });
           const name = `${source}, ${options.rows} rows, seed ${options.seed}: ${steps}`;
           expect.soft([...listenerErrors, ...errors.splice(0)], name).toEqual([]);
           expect.soft(share, name).toBeLessThan(1e-3);
+          expect.soft(answers, name).toEqual(expectedAnswers);
           largestColorCount = Math.max(largestColorCount, colorCount);
         }
       }

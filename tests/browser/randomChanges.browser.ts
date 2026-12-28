@@ -1,16 +1,19 @@
 /**
  * Changes a chart at random, some steps during the frames of others, and compares it with a new chart that gets the last state at once.
- * Whatever a chart keeps from before must not show, neither in its picture nor as an error.
+ * Whatever a chart keeps from before must not show, neither in its picture nor in its events nor as an error.
  */
 import {
-  createHistogramClientDataView, createHistogramPlot, createHistogramStreamingPlot, createLineClientDataView, createLinePlot, createLineStreamingPlot, createMapClientDataView, createMapPlot,
+  createDefaultHistogramBindings, createDefaultLineBindings, createDefaultMapBindings, createDefaultParallelAxes, createDefaultParallelBindings, createDefaultScatterBindings, createDefaultTableBindings, createHistogramClientDataView, createHistogramPlot, createHistogramStreamingPlot, createLineClientDataView, createLinePlot, createLineStreamingPlot, createMapClientDataView, createMapPlot,
   createMapStreamingPlot, createParallelClientDataView, createParallelPlot, createParallelPlotBuffers, createParallelStreamingPlot, createScatterClientDataView, createScatterPlot, createScatterStreamingPlot,
   createTableClientDataView, createTablePlot, createTableStreamingPlot, type ResolvedPlotRenderer,
 } from '@matthiaslettl/m-charts/plots';
 import type { ClientDataPredicate, ClientDataTransformation, ClientStyleRule } from '@matthiaslettl/m-charts/client-data-view';
 
 type AnyFunction = (...input: never[]) => unknown;
-interface Plot { readonly commands: { fitRows(): void }; dispose(): void; readonly streaming: { readonly done: Promise<unknown>; readonly view: View }; update(options: object): void }
+interface Plot {
+  readonly commands: { clearSelection(): void; fitRows(): void }; dispose(): void; on(name: string, listener: (event: unknown) => void): { dispose(): void }; readonly streaming: { readonly done: Promise<unknown>; readonly view: View };
+  update(options: object): void; use(binding: object): void;
+}
 interface State { filters: readonly { id: string; predicate: ClientDataPredicate }[]; styles: readonly ClientStyleRule[]; transformations: readonly ClientDataTransformation[] }
 interface View { getState(): State; replaceState(state: State): void; setRowMask(mask: Uint32Array | null): void; updateFields(fields: object): void }
 type Create<T> = (options: object) => T;
@@ -24,12 +27,16 @@ const factories = Object.fromEntries(Object.entries<readonly AnyFunction[]>({
   scatter: [createScatterClientDataView, createScatterPlot, createScatterStreamingPlot],
   table: [createTableClientDataView, createTablePlot, createTableStreamingPlot],
 }).map(([chart, functions]) => [chart, functions as unknown as readonly [Create<View>, Mount, Mount]])) as Record<Chart, readonly [Create<View>, Mount, Mount]>;
+const bindings: Record<Chart, (options: object) => object> = {
+  histogram: createDefaultHistogramBindings, line: createDefaultLineBindings, map: createDefaultMapBindings, parallel: createDefaultParallelBindings, scatter: createDefaultScatterBindings, table: createDefaultTableBindings,
+};
 export type Chart = 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table';
 /** Columns without a view, rows that arrive in batches, or all rows in a view. */
 export type Source = 'columns' | 'stream' | 'view';
+type Gesture = readonly [kind: 'click' | 'drag' | 'move' | 'shift+drag' | 'wheel', x: number, y: number, dx?: number, dy?: number];
 
 const { capture, moveMouse } = window as unknown as {
-  capture(): Promise<string>; moveMouse(kind: 'drag' | 'move' | 'wheel', x: number, y: number, dx?: number, dy?: number): Promise<void>;
+  capture(): Promise<string>; moveMouse(...gesture: Gesture): Promise<void>;
 };
 const host = document.querySelector<HTMLElement>('#host')!;
 const wait = (ms: number) => new Promise<void>((done) => { setTimeout(done, ms); });
@@ -132,8 +139,14 @@ const SPECS: Partial<Record<Chart, object>> = {
   line: xySpec, map: { layers: [{ id: 'l', label: 'L', type: 'line', yKey: 'y' }, { id: 'a', label: 'A', type: 'point', yKey: 'y' }] }, scatter: xySpec, table: { columns: ['x', 'y', 'amount'].map((key) => ({ key, width: 100 })) },
 };
 
+let allIds: string[] = [];
+function createIds(length: number): string[] {
+  if (allIds.length < length) allIds = Array.from({ length }, (_, row) => String(row));
+  return allIds.slice(0, length);
+}
+
 function createColumns(chart: Chart, { amount, color, series, shape, size, x, y }: Data, hasOwnStyles: boolean): object {
-  const own = { ids: { length: x.length }, ...hasOwnStyles && { color, colorFormat: 'rgba32' } };
+  const own = { ids: createIds(x.length), ...hasOwnStyles && { color, colorFormat: 'rgba32' } };
   if (chart === 'parallel') return { axisOrder: ['x', 'y'], ids: own.ids, valuesByAxis: { x, y }, ...hasOwnStyles && { color: new Uint8Array(color.buffer), colorFormat: 'rgba8' } };
   if (chart === 'table') return { ...own, values: { amount, x, y } };
   if (chart === 'histogram') return { ...own, valuesByParameter: { x, y } };
@@ -158,13 +171,16 @@ function getExtent(values: ArrayLike<number> = [-50, 100]) {
 const COLUMN_CHANGES = ['all', 'grow', 'grow', 'grow', 'one', 'one', 'own styles', 'refill', 'refill'];
 const VIEW_CHANGES = ['both', 'filters', 'filters', 'styles', 'styles', 'transformations'];
 const CHANGES: Record<Source, readonly string[]> = { columns: COLUMN_CHANGES, stream: VIEW_CHANGES, view: [...VIEW_CHANGES, 'fields', 'mapping', 'mask', 'refill'] };
-const LOOK_CHANGES = ['drag', 'look', 'look', 'mouse', 'select', 'size', 'wheel'];
+const LOOK_CHANGES = ['click', 'drag', 'look', 'look', 'mouse', 'select', 'shift+drag', 'size', 'wheel'];
 const MAPPINGS: readonly { x?: 'otherX'; y?: 'otherY' | 'place' }[] = [{}, { x: 'otherX' }, { y: 'otherY' }, { y: 'place' }, { x: 'otherX', y: 'place' }];
 
+/** Gestures belong to the parent of a chart, so every chart gets its own. */
 function createCell(): HTMLElement {
-  const cell = document.createElement('div');
-  Object.assign(cell.style, { background: '#ffffff', height: '400px', left: '0', position: 'absolute', top: '0', width: '800px' });
-  host.append(cell);
+  const [cell, frame] = [document.createElement('div'), document.createElement('div')];
+  Object.assign(cell.style, { height: '100%', width: '800px' });
+  Object.assign(frame.style, { background: '#ffffff', height: '400px', isolation: 'isolate', left: '0', position: 'absolute', top: '0', width: '800px' });
+  frame.append(cell);
+  host.append(frame);
   return cell;
 }
 
@@ -199,6 +215,7 @@ class RandomChart {
       dataSource: { batches: this.readBatches(), ...this.chart === 'parallel' ? { domainsByAxis: this.getDomains() } : this.getSpec() }, viewportPolicy: 'preserve',
     });
     this.view = this.plot.streaming.view;
+    this.attachGestures();
   }
 
   /** A chart that gets everything at once. */
@@ -209,6 +226,7 @@ class RandomChart {
       this.view.setRowMask(this.mask);
     }
     this.plot = await createPlot(this.cell, { ...this.getOptions(), ...this.getSource(), ...this.getSpec(), ...this.view && { clientView: { view: this.view, ...this.getMapping() } } });
+    this.attachGestures();
   }
 
   async change(): Promise<string> {
@@ -226,6 +244,7 @@ class RandomChart {
       if (this.chart !== 'table') this.mapping = pick(MAPPINGS);
       plot.dispose();
       this.plot = await factories[this.chart][1](this.cell, { ...this.getOptions(), ...this.getSource(), ...this.getSpec(), clientView: { view, ...this.getMapping() } });
+      this.attachGestures();
     } else if (kind === 'fields' || this.source === 'view' && kind === 'refill') this.changeFields(kind === 'refill');
     else if (COLUMN_CHANGES.includes(kind)) this.changeColumns(kind);
     else if (kind === 'look') this.changeLook();
@@ -236,11 +255,37 @@ class RandomChart {
     else if (kind === 'mouse') await moveMouse('move', 100 + whole(300), 60 + whole(250));
     else {
       if (kind === 'wheel') await moveMouse('wheel', 200 + whole(200), 100 + whole(200), 0, pick([-120, 240, -400]));
-      else await moveMouse('drag', 150 + whole(200), 100 + whole(150), whole(200) - 100, whole(100) - 50);
+      else await moveMouse(kind as 'drag', 150 + whole(200), 100 + whole(150), whole(200) - 100, whole(100) - 50);
       if (isLucky(0.5)) await wait(pick([10, 100, 300]));
-      plot.update(structuredClone(this.look));
+      this.takeBack(plot);
     }
     return kind;
+  }
+
+  /** What a chart tells about each of some gestures, one after the other. */
+  async listen(plot: Plot, gestures: readonly Gesture[], mode: string): Promise<string[]> {
+    let events: Record<string, unknown> = {};
+    let lastAt: number;
+    const listeners = ['brushcommit', 'hoverchange', 'hovervisualchange', 'selectionchange'].map((name) => plot.on(name, (event) => {
+      lastAt = performance.now();
+      if (event !== null) events[name] = describe(event);
+    }));
+    plot.update({ mode });
+    await wait(150);
+    const answers: string[] = [];
+    for (const gesture of gestures) {
+      events = {};
+      await moveMouse(...gesture);
+      lastAt = performance.now();
+      while (performance.now() - lastAt < 90) await wait(20);
+      answers.push(`${gesture.join(' ')}: ${JSON.stringify(events)}`);
+      if (gesture[0] === 'move') continue;
+      this.takeBack(plot);
+      await wait(60);
+    }
+    await moveMouse('move', 799, 590);
+    for (const listener of listeners) listener.dispose();
+    return answers;
   }
 
   /** Sets again what a chart ends or adapts by design when its values change, and what gestures moved. */
@@ -248,6 +293,18 @@ class RandomChart {
     if (this.chart === 'table') this.plot.commands.fitRows();
     if (this.chart === 'histogram') this.plot.update({ selectedSourceIndices: this.selected });
     if (this.chart === 'parallel' || this.source === 'stream') this.plot.update(structuredClone(this.look));
+  }
+
+  /** Undoes what a gesture has moved or selected. */
+  private takeBack(plot: Plot): void {
+    // The same rows again do not end a selection whose rows nobody has asked for.
+    if (this.chart === 'histogram') plot.commands.clearSelection();
+    plot.update({ ...structuredClone(this.look), ...this.chart !== 'parallel' && { selectedSourceIndices: this.selected } });
+  }
+
+  private attachGestures(): void {
+    this.plot.use(bindings[this.chart]({ gestures: { drag: 'zoom', move: 'inspect', 'shift+drag': 'select', wheel: 'zoom' } }));
+    if (this.chart === 'parallel') this.plot.use(createDefaultParallelAxes());
   }
 
   private changeLook(): void {
@@ -369,11 +426,31 @@ async function findShare(expected: Uint32Array): Promise<number> {
   }
 }
 
+/** An event without its times and running numbers, which are never the same. */
+function describe(value: unknown): unknown {
+  if (ArrayBuffer.isView(value)) return `${value.byteLength} bytes ${(value as Uint32Array).slice().sort().reduce((hash, row) => Math.imul(hash ^ row, 0x01000193), 1)}`;
+  if (Array.isArray(value)) return value.map(describe);
+  if (typeof value === 'number') return Number(value.toPrecision(5));
+  if (typeof value !== 'object' || value === null) return value;
+  const fields = Object.entries(value).filter(([name]) => !/Ms$|metrics|revision|sequence/i.test(name));
+  return Object.fromEntries(fields.sort(([left], [right]) => left < right ? -1 : 1).map(([name, field]) => [name, describe(field)]));
+}
+
 const TOLERANCE = 1e-3;
 const MAX_WAIT_MS = 5_000;
 
+interface Round {
+  chart: Chart;
+  /** How often to ask both charts about the same place at the end. */
+  gestureCount: number;
+  renderer: ResolvedPlotRenderer;
+  rows: number;
+  seed: number;
+  source: Source;
+}
+
 /** `share` is the part of the picture that differs from the one of a new chart. */
-export async function compareAfterChanges({ chart, renderer, rows, seed, source }: { chart: Chart; renderer: ResolvedPlotRenderer; rows: number; seed: number; source: Source }) {
+export async function compareAfterChanges({ chart, gestureCount, renderer, rows, seed, source }: Round) {
   [state, ids] = [seed, 0];
   Object.assign(host.style, { height: '400px', position: 'relative', width: '800px' });
   const changed = new RandomChart(chart, renderer, rows, source);
@@ -400,11 +477,17 @@ export async function compareAfterChanges({ chart, renderer, rows, seed, source 
   let share = await findShare(picture);
   const expected = await readRest(200);
   if (share >= TOLERANCE) {
-    changed.cell.style.visibility = 'hidden';
+    changed.cell.parentElement!.style.visibility = 'hidden';
     share = await findShare(expected);
   }
+  const gestures = Array.from({ length: gestureCount }, (_, index): Gesture => [index % 5 === 4 ? 'shift+drag' : 'move', 60 + whole(700), 20 + whole(360), whole(300) - 150, whole(200) - 100]);
+  const mode = pick(['select', 'select', 'lasso', 'zoom']);
+  changed.cell.parentElement!.style.visibility = 'hidden';
+  const answers = await changed.listen(plot, gestures, mode);
+  changed.cell.parentElement!.style.visibility = 'visible';
+  cell.parentElement!.style.visibility = 'hidden';
+  const expectedAnswers = await changed.listen(changed.plot, gestures, mode);
   for (const { dispose } of [plot, changed.plot]) dispose();
-  cell.remove();
-  changed.cell.remove();
-  return { colorCount: new Set(expected).size, errors: changed.errors, share, steps: steps.join(', ') };
+  host.replaceChildren();
+  return { answers, colorCount: new Set(expected).size, errors: changed.errors, expectedAnswers, share, steps: steps.join(', ') };
 }
