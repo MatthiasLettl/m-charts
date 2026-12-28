@@ -10,6 +10,7 @@ import {
 import { estimateVisibleScatterPoints } from './densityOverview.js';
 import { GrowingBubbles } from './growingBubbles.js';
 import { SelectedRows, type SelectionBits, type SelectionKey } from './selectionBits.js';
+import type { FastScatterRange } from './types.js';
 
 /** Asking the graphics card takes longer for fewer rows. */
 const MIN_HELP_ROWS = 2 ** 20;
@@ -111,9 +112,12 @@ export class BubbleCache {
     columns: BubbleColumns, yValues: ArrayLike<number>, selection: SelectionBits | null, view: BubbleView, entry: Entry, count: BubbleCounter,
   ): RowWork<CollectedBubbles | null> {
     const { limit, yKey } = view;
+    const estimate = (xRange: FastScatterRange, yRange: FastScatterRange) => estimateVisibleScatterPoints(
+      { activeMask: columns.activeMask, x: columns.x, y: { [yKey]: yValues } }, yKey, xRange, yRange,
+    );
     const ask = ({ xRange, yRange }: Pick<BubbleView, 'xRange' | 'yRange'>, grid: BubbleQuery['grid']) => askElsewhere(count, {
-      bounds: getBounds({ xRange, yRange }), grid, limit, selection, x: columns.x, yKey, yValues,
-      rowEstimate: estimateVisibleScatterPoints({ activeMask: columns.activeMask, x: columns.x, y: { [yKey]: yValues } }, yKey, xRange, yRange),
+      bounds: getBounds({ xRange, yRange }), filter: entry, grid, isFiltered: columns.activeMask !== undefined, limit,
+      rowEstimate: estimate(xRange, yRange), selection, visibleEstimate: estimate(EVERYTHING, EVERYTHING), x: columns.x, yKey, yValues,
     });
     const known = entry.selected ?? entry;
     let all = known.all && !isTransferred(known.all) ? known.all : undefined;
@@ -184,8 +188,8 @@ function* extendAll(entry: Entry, columns: BubbleColumns, yValues: ArrayLike<num
   if (growing === undefined) return;
   const all = growing.isTransferred ? null : yield* growing.add({
     columns, countElsewhere: help && ((start) => askElsewhere(help.countBubbles, {
-      bounds: getBounds({ xRange: EVERYTHING, yRange: EVERYTHING }), grid: null, limit, rowEstimate: columns.x.length - start, selection: null, start,
-      x: columns.x, yKey, yValues,
+      bounds: getBounds({ xRange: EVERYTHING, yRange: EVERYTHING }), filter: entry, grid: null, isFiltered: true, limit,
+      rowEstimate: columns.x.length - start, selection: null, start, visibleEstimate: columns.x.length - start, x: columns.x, yKey, yValues,
     })), limit, selection: selected ?? null, yValues,
   });
   if (all === null) {

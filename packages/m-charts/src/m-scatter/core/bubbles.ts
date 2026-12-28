@@ -125,7 +125,7 @@ export function* collectBubbles(
     }
   }
   const isLimited = (total ?? placeCount + rows.end - rows.start) > view.limit;
-  const picker = new PixelPicker(view.limit, isLimited, isLimited && total !== null, createPixelGrid(view, selection !== null), bounds);
+  const picker = new PixelPicker(view.limit, isLimited, total ?? placeCount + rows.end - rows.start, isLimited && total !== null, createPixelGrid(view, selection !== null), bounds);
   const visiblePlaces = visible.subarray(0, placeCount);
   if (isLimited) {
     // Places are in the order of their first rows, and stay in it with equal counts.
@@ -266,14 +266,20 @@ function markHovered(
 /** What another processor counts for {@link collectBubbles}. */
 export interface BubbleQuery {
   readonly bounds: Bounds;
+  /** Stays the same object until another filter hides other rows. */
+  readonly filter: object;
   /** Without it, only up to `limit` bubbles are wanted, and none if there are more. */
   readonly grid: PixelGrid | null;
+  /** False when no row is hidden for sure. */
+  readonly isFiltered: boolean;
   readonly limit: number;
   /** About how many rows are in view. */
   readonly rowEstimate: number;
   readonly selection: SelectionBits | null;
   /** The first row to count, a multiple of 32. */
   readonly start?: number;
+  /** About how many rows are not hidden, in view or not. */
+  readonly visibleEstimate: number;
   readonly x: ArrayLike<number>;
   readonly yKey: string;
   readonly yValues: ArrayLike<number>;
@@ -420,43 +426,59 @@ export function getPickDepth(itemsByRank: ArrayLike<number>, limit: number): num
 class PixelPicker {
   /** All that were in view, whether they are kept or not. */
   total = 0;
-  private items: Uint32Array = new Uint32Array(BLOCK_ROWS);
+  /** Has room for all items that can stay at once, and for a block more. Browsers only take the memory of the part in use. */
+  private readonly items: Uint32Array;
   private length = 0;
   private placeCount = 0;
   /** How many items a cell had before this one. */
-  private ranks: Uint8Array;
+  private readonly ranks: Uint8Array;
   private readonly used: Uint8Array | null;
 
   constructor(
     private readonly limit: number, isLimited: boolean,
+    /** The most items that can come. */
+    candidateCount: number,
     /** Whether items are left out that do not add to the image, which starts by itself once there are too many. */
     private isThinned: boolean, private readonly grid: PixelGrid, private readonly bounds: Bounds,
   ) {
     this.used = isLimited ? new Uint8Array(grid.columnCount * grid.lineCount * 2) : null;
+    this.items = new Uint32Array(Math.min(candidateCount, Math.max(limit, MAX_PER_CELL * (this.used?.length ?? 0))) + BLOCK_ROWS);
     this.ranks = new Uint8Array(isLimited ? this.items.length : 0);
   }
 
   *addPlaces(candidates: Uint32Array, places: BubblePlaces, selection: BubbleSelection | null): RowWork<void> {
     const { length } = candidates;
-    this.total = this.length = this.placeCount = length;
-    this.items = new Uint32Array(length + BLOCK_ROWS);
-    this.items.set(candidates);
-    if (this.used === null) return;
-    this.ranks = new Uint8Array(this.items.length);
-    for (let index = 0; index < length; index += 1) {
-      const place = candidates[index]!;
-      this.ranks[index] = this.rank(places.x[place]!, places.y[place]!, selection !== null && selection.counts[place]! > 0);
-      if (index % ROWS_PER_STEP === 0) yield;
+    this.total = length;
+    if (this.used === null) {
+      this.items.set(candidates);
+      this.length = this.placeCount = length;
+      return;
     }
-    if (this.isThinned || length > this.limit) yield* this.thin(MAX_PER_CELL);
+    this.isThinned ||= length > this.limit;
+    for (let start = 0; start < length; start += ROWS_PER_STEP) {
+      this.rankPlaces(candidates.subarray(start, start + ROWS_PER_STEP), places, selection);
+      yield;
+    }
+    this.placeCount = this.length;
+  }
+
+  // Browsers compile a loop much better outside of a generator.
+  private rankPlaces(candidates: Uint32Array, places: BubblePlaces, selection: BubbleSelection | null): void {
+    const { items, isThinned, ranks } = this;
+    for (let index = 0; index < candidates.length; index += 1) {
+      const place = candidates[index]!;
+      const rank = this.rank(places.x[place]!, places.y[place]!, selection !== null && selection.counts[place]! > 0);
+      if (rank === MAX_PER_CELL && isThinned) continue;
+      ranks[this.length] = rank;
+      items[this.length++] = place;
+    }
   }
 
   /** The marked rows of a block from the last to the first. */
   *addBlock(
     { x, y }: RowBlock, firstRow: number, length: number, marks: Uint32Array, selected: Uint32Array | undefined,
   ): RowWork<void> {
-    this.reserve(length);
-    const { bounds: { xMax, xMin, yMax, yMin }, items, used } = this;
+    const { bounds: { xMax, xMin, yMax, yMin }, items, ranks, used } = this;
     let next = this.length;
     let total = 0;
     // The last word can have rows after the block.
@@ -474,7 +496,7 @@ class PixelPicker {
         if (used !== null) {
           const rank = this.rank(xValue, yValue, selected !== undefined && (selected[row >>> 5]! & (1 << place)) !== 0);
           if (rank === MAX_PER_CELL && this.isThinned) continue;
-          this.ranks[next] = rank;
+          ranks[next] = rank;
         }
         items[next++] = row;
       }
@@ -520,9 +542,11 @@ class PixelPicker {
   *finish(): RowWork<{ readonly items: Uint32Array; readonly placeCount: number }> {
     if (this.length > this.limit) {
       const counts = new Uint32Array(MAX_PER_CELL + 1);
-      for (let index = 0; index < this.length; index += 1) {
-        counts[this.ranks[index]!]! += 1;
-        if (index % ROWS_PER_STEP === 0) yield;
+      const { length, ranks } = this;
+      const count = (start: number, end: number) => { for (let index = start; index < end; index += 1) counts[ranks[index]!]! += 1; };
+      for (let start = 0; start < length; start += ROWS_PER_STEP) {
+        count(start, Math.min(length, start + ROWS_PER_STEP));
+        yield;
       }
       yield* this.thin(getPickDepth(counts, this.limit));
     }
@@ -541,31 +565,32 @@ class PixelPicker {
     return rank;
   }
 
-  private reserve(count: number): void {
-    if (this.length + count <= this.items.length) return;
-    const items = new Uint32Array(Math.max(this.items.length * 2, this.length + count));
-    items.set(this.items.subarray(0, this.length));
-    this.items = items;
-    if (this.used === null) return;
-    const ranks = new Uint8Array(items.length);
-    ranks.set(this.ranks.subarray(0, this.length));
-    this.ranks = ranks;
-  }
-
   private *thin(depth: number): RowWork<void> {
     this.isThinned = true;
-    const { placeCount } = this;
+    const { length, placeCount } = this;
     let next = 0;
-    for (let index = 0; index < this.length; index += 1) {
-      if (index % ROWS_PER_STEP === 0) yield;
-      if (index === placeCount) this.placeCount = next;
-      if (this.ranks[index]! >= depth) continue;
-      this.items[next] = this.items[index]!;
-      this.ranks[next] = this.ranks[index]!;
+    for (let start = 0; start < length;) {
+      if (start === placeCount) this.placeCount = next;
+      const end = Math.min(length, start < placeCount ? placeCount : length, start + ROWS_PER_STEP);
+      next = this.keep(start, end, next, depth);
+      start = end;
+      yield;
+    }
+    if (placeCount === length) this.placeCount = next;
+    this.length = next;
+  }
+
+  private keep(start: number, end: number, target: number, depth: number): number {
+    const { items, ranks } = this;
+    let next = target;
+    for (let index = start; index < end; index += 1) {
+      const rank = ranks[index]!;
+      if (rank >= depth) continue;
+      items[next] = items[index]!;
+      ranks[next] = rank;
       next += 1;
     }
-    if (placeCount === this.length) this.placeCount = next;
-    this.length = next;
+    return next;
   }
 }
 

@@ -1,18 +1,19 @@
-import { findCellStarts, getPickDepth, MAX_PER_CELL, type BubbleQuery, type FoundBubbles } from '../../m-scatter/core/bubbles.js';
+import { findCellStarts, getPickDepth, MAX_PER_CELL, type Bounds, type BubbleQuery, type FoundBubbles } from '../../m-scatter/core/bubbles.js';
 import { getNext, roundUpToFloat } from '../../plot-engine/core/numberSteps.js';
 import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
 import type { ScatterGpuSelectionColumn } from './gpuSelection.js';
 
-/** Rows and slots of a workgroup, and the rows that go to the GPU at once, so that it can show frames in between. */
-const GROUP_ROWS = 8_192;
-const GROUP_SLOTS = 4_096;
-const STEP_ROWS = 2 ** 24;
+/** Rows of an invocation, and the slots, places or cells of one. */
+const GROUP_ROWS = 32;
+const GROUP_ITEMS = 16;
+const WORKGROUP = 256;
+/** Rows that go to the GPU at once, so that it can show frames in between. Those of a view come from the last to the first, and small steps soon have the last ones of each cell. */
+const HASHED_ROWS = 2 ** 24;
+const PICKED_ROWS = 2 ** 22;
 const PARAMS_BYTES = 80;
 const PARAMS_STRIDE = 256;
-/** The place of `ranks` in the parameters. */
-const RANKS_WORD = 17;
-/** The words of a table slot: the first row as its complement, and the number of rows. */
-const SLOT_WORDS = 2;
+/** The words of a place, and of a slot of the table: the first row as its complement, and the number of rows. */
+const PLACE_WORDS = 2;
 /** With twice as many slots, the GPU takes longer for each row, as its caches are too small. 128 MB, which every device allows. */
 const MAX_SLOTS = 2 ** 24;
 /** A table that is fuller than this has long ways to the next free slot. */
@@ -21,13 +22,18 @@ const MAX_PROBES = 512;
 /** The words of a bubble: the first row as its complement, and the numbers of its rows and of the selected ones. */
 const BUBBLE_WORDS = 3;
 const PARTS = 2 ** 32;
-/** The words of `stats`: all places, whether some rows are out of view, how often the table was full, and the places of each rank. */
-const STATS_WORDS = 3 + MAX_PER_CELL;
+/** The words of `stats`: places, whether some rows are out of view, how often the table was full, the length of a list, places with several rows, and the bubbles of each rank. */
+const FIRST_RANK_WORD = 5;
+const STATS_WORDS = FIRST_RANK_WORD + MAX_PER_CELL;
 
 /**
- * Counts the rows of each place in a hash table. A table for all rows would need more memory than there is, and the
- * GPU is faster with a small one. So each pass over the rows only takes the places whose hash is within one part of all
- * numbers, and hands its best bubbles of each cell on to the next one.
+ * Finds the places of the rows once, and then the bubbles of each view.
+ *
+ * A hash table counts the rows of each place. One for all rows would need more memory than there is, and the GPU is
+ * faster with a small one. So each pass over the rows only takes the places whose hash is within one part of all
+ * numbers. What stays is a bit for each row that is alone at its place, and a list of the other places.
+ *
+ * A view then goes through the bits and the list. Each cell keeps its best places, and of the lonely rows the last ones.
  */
 const SHADER = /* wgsl */ `
 override xMode: u32;
@@ -49,15 +55,18 @@ struct Params {
   firstPart: u32,
   // The number of parts minus one.
   partSpan: u32,
-  slotMask: u32,
+  // Slots of the table, or places of the list.
+  slotCount: u32,
   hasSelection: u32,
-  limit: u32,
+  // Bubbles that a cell keeps.
   ranks: u32,
 };
 struct Stats {
   total: atomic<u32>,
   isCut: atomic<u32>,
   failed: atomic<u32>,
+  listed: atomic<u32>,
+  crowded: atomic<u32>,
   ranks: array<atomic<u32>, ${MAX_PER_CELL}>,
 };
 @group(0) @binding(0) var<uniform> params: Params;
@@ -71,15 +80,18 @@ struct Stats {
 
 @group(1) @binding(0) var<storage, read_write> table: array<atomic<u32>>;
 @group(1) @binding(1) var<storage, read_write> selectedCounts: array<atomic<u32>>;
-// The same buffers after all rows are in them.
+// The same buffers after all rows are in them, or the list of the places with several rows.
 @group(1) @binding(2) var<storage, read> places: array<u32>;
 @group(1) @binding(3) var<storage, read> selectedPlaces: array<u32>;
-@group(1) @binding(4) var<storage, read_write> list: array<u32>;
-// The slots of the best places of each cell plus one, by rank.
-@group(1) @binding(5) var<storage, read_write> best: array<atomic<u32>>;
-// The best bubbles of each cell from all passes until now, by rank.
-@group(1) @binding(6) var<storage, read_write> picked: array<u32>;
-@group(1) @binding(7) var<storage, read> known: array<u32>;
+// The rows that are alone at their place.
+@group(1) @binding(4) var<storage, read_write> singles: array<atomic<u32>>;
+@group(1) @binding(5) var<storage, read_write> list: array<u32>;
+@group(1) @binding(6) var<storage, read_write> selectedList: array<u32>;
+// By rank, the places of each cell from the list as their number plus one, and then the lonely rows as their number plus one.
+@group(1) @binding(7) var<storage, read_write> best: array<atomic<u32>>;
+// The rows that were alone with more rows around them.
+@group(1) @binding(8) var<storage, read> alone: array<u32>;
+@group(1) @binding(9) var<storage, read_write> rest: array<u32>;
 
 // Whole numbers in the order of the values, and equal only for equal ones. -0 is the same place as 0.
 fn toCode(word: u32) -> u32 {
@@ -152,74 +164,127 @@ fn mix(x: vec4u, y: vec4u) -> vec4u {
   return hash ^ (hash >> vec4u(13u));
 }
 
-fn addRow(row: u32, isSelected: bool) {
-  let x = getX(row);
-  let y = getY(row);
-  var slot = mix(vec4u(x), vec4u(y)).x & params.slotMask;
-  for (var probe = 0u; probe < ${MAX_PROBES}u; ) {
-    var owner = atomicLoad(&table[slot * ${SLOT_WORDS}u]);
-    if (owner == 0u) {
-      let claimed = atomicCompareExchangeWeak(&table[slot * ${SLOT_WORDS}u], 0u, ~row);
-      // This can also fail without a reason.
-      if (!claimed.exchanged && claimed.old_value == 0u) { continue; }
-      owner = select(claimed.old_value, ~row, claimed.exchanged);
-    }
-    if (owner == ~row || (getX(~owner) == x && getY(~owner) == y)) {
-      if (owner < ~row) { atomicMax(&table[slot * ${SLOT_WORDS}u], ~row); }
-      atomicAdd(&table[slot * ${SLOT_WORDS}u + 1u], 1u);
-      if (isSelected) { atomicAdd(&selectedCounts[slot], 1u); }
-      return;
-    }
-    slot = (slot + 1u) & params.slotMask;
-    probe += 1u;
-  }
-  atomicAdd(&stats.failed, 1u);
-}
+struct Hits {
+  inside: u32,
+  outside: u32,
+};
 
-@compute @workgroup_size(${GROUP_ROWS / 32})
-fn countRows(@builtin(global_invocation_id) invocation: vec3u) {
-  let start = params.firstRow + invocation.x * 32u;
-  if (start >= params.endRow || atomicLoad(&stats.failed) > 0u) { return; }
+// The rows of a word that are in view, and those that are not.
+fn findHits(start: u32, isHashed: bool) -> Hits {
+  var hits = Hits(0u, 0u);
+  if (start >= params.endRow) { return hits; }
   var shown = visible[start >> 5u];
   if (params.endRow - start < 32u) { shown &= (1u << (params.endRow - start)) - 1u; }
-  if (shown == 0u) { return; }
-  var hits = 0u;
-  var cut = 0u;
+  if (shown == 0u) { return hits; }
   for (var at = 0u; at < 32u; at += 4u) {
     if (((shown >> at) & 15u) == 0u) { continue; }
     let x = getXs(start + at);
     let y = getYs(start + at);
     let isPlace = areFinite(x, xMode) & areFinite(y, yMode);
     let isInside = (x >= vec4u(params.xStart)) & (x < vec4u(params.xEnd)) & (y >= vec4u(params.yStart)) & (y < vec4u(params.yEnd));
-    let isWanted = mix(x, y) * 0x9e3779b1u - params.firstPart <= vec4u(params.partSpan);
-    hits |= dot(select(vec4u(0u), vec4u(1u, 2u, 4u, 8u), isPlace & isInside & isWanted), vec4u(1u)) << at;
-    cut |= dot(select(vec4u(0u), vec4u(1u, 2u, 4u, 8u), isPlace & !isInside), vec4u(1u)) << at;
+    var isWanted = isPlace & isInside;
+    if (isHashed) { isWanted &= mix(x, y) * 0x9e3779b1u - params.firstPart <= vec4u(params.partSpan); }
+    hits.inside |= dot(select(vec4u(0u), vec4u(1u, 2u, 4u, 8u), isWanted), vec4u(1u)) << at;
+    hits.outside |= dot(select(vec4u(0u), vec4u(1u, 2u, 4u, 8u), isPlace & !isInside), vec4u(1u)) << at;
   }
-  if ((cut & shown) != 0u && atomicLoad(&stats.isCut) == 0u) { atomicStore(&stats.isCut, 1u); }
-  var chosen = 0u;
-  if (params.hasSelection != 0u) { chosen = selected[start >> 5u]; }
-  for (hits &= shown; hits != 0u; hits &= hits - 1u) { addRow(start + firstTrailingBit(hits), (chosen & hits & (~hits + 1u)) != 0u); }
+  hits.inside &= shown;
+  hits.outside &= shown;
+  return hits;
 }
 
-fn getSelected(slot: u32) -> u32 {
+fn addStats(total: u32, isCut: bool) {
+  if (total > 0u) { atomicAdd(&stats.total, total); }
+  if (isCut && atomicLoad(&stats.isCut) == 0u) { atomicStore(&stats.isCut, 1u); }
+}
+
+fn isSelected(row: u32) -> bool {
+  return params.hasSelection != 0u && ((selected[row >> 5u] >> (row & 31u)) & 1u) != 0u;
+}
+
+struct Added {
+  places: u32,
+  crowded: u32,
+};
+
+fn addRow(row: u32) -> Added {
+  let x = getX(row);
+  let y = getY(row);
+  var slot = mix(vec4u(x), vec4u(y)).x & (params.slotCount - 1u);
+  var isNew = false;
+  for (var probe = 0u; probe < ${MAX_PROBES}u; ) {
+    var owner = atomicLoad(&table[slot * ${PLACE_WORDS}u]);
+    if (owner == 0u) {
+      let claimed = atomicCompareExchangeWeak(&table[slot * ${PLACE_WORDS}u], 0u, ~row);
+      // This can also fail without a reason.
+      if (!claimed.exchanged && claimed.old_value == 0u) { continue; }
+      isNew = claimed.exchanged;
+      owner = select(claimed.old_value, ~row, isNew);
+    }
+    if (owner == ~row || (getX(~owner) == x && getY(~owner) == y)) {
+      if (owner < ~row) { atomicMax(&table[slot * ${PLACE_WORDS}u], ~row); }
+      let others = atomicAdd(&table[slot * ${PLACE_WORDS}u + 1u], 1u);
+      if (isSelected(row)) { atomicAdd(&selectedCounts[slot], 1u); }
+      return Added(u32(isNew), u32(others == 1u));
+    }
+    slot = (slot + 1u) & (params.slotCount - 1u);
+    probe += 1u;
+  }
+  atomicAdd(&stats.failed, 1u);
+  return Added(0u, 0u);
+}
+
+@compute @workgroup_size(${WORKGROUP})
+fn countRows(@builtin(global_invocation_id) invocation: vec3u) {
+  let start = params.firstRow + invocation.x * ${GROUP_ROWS}u;
+  if (atomicLoad(&stats.failed) > 0u) { return; }
+  let hits = findHits(start, true);
+  var added = Added(0u, 0u);
+  for (var bits = hits.inside; bits != 0u; bits &= bits - 1u) {
+    let row = addRow(start + firstTrailingBit(bits));
+    added.places += row.places;
+    added.crowded += row.crowded;
+  }
+  if (added.crowded > 0u) { atomicAdd(&stats.crowded, added.crowded); }
+  addStats(added.places, hits.outside != 0u);
+}
+
+// A row that is alone stays alone with fewer rows around it.
+@compute @workgroup_size(${WORKGROUP})
+fn splitRows(@builtin(global_invocation_id) invocation: vec3u) {
+  let start = (params.firstRow >> 5u) + invocation.x * ${GROUP_ITEMS}u;
+  var total = 0u;
+  for (var word = start; word < min(start + ${GROUP_ITEMS}u, (params.endRow + 31u) >> 5u); word += 1u) {
+    var shown = visible[word];
+    if (params.endRow - word * 32u < 32u) { shown &= (1u << (params.endRow - word * 32u)) - 1u; }
+    atomicStore(&singles[word], shown & alone[word]);
+    rest[word] = shown & ~alone[word];
+    total += countOneBits(shown & alone[word]);
+  }
+  addStats(total, false);
+}
+
+fn getSelected(place: u32) -> u32 {
   if (params.hasSelection == 0u) { return 0u; }
-  return selectedPlaces[slot];
+  return selectedPlaces[place];
 }
 
-// Counts the places of the table, and lists them as long as there are few.
-@compute @workgroup_size(256)
-fn listPlaces(@builtin(global_invocation_id) invocation: vec3u) {
-  let start = invocation.x * ${GROUP_SLOTS / 256}u;
-  let end = min(start + ${GROUP_SLOTS / 256}u, params.slotMask + 1u);
+// Marks the rows of the table that are alone, and lists the other places.
+@compute @workgroup_size(${WORKGROUP})
+fn splitPlaces(@builtin(global_invocation_id) invocation: vec3u) {
+  let start = invocation.x * ${GROUP_ITEMS}u;
+  let end = min(start + ${GROUP_ITEMS}u, params.slotCount);
   var count = 0u;
-  for (var slot = start; slot < end; slot += 1u) { count += u32(places[slot * ${SLOT_WORDS}u] != 0u); }
-  if (count == 0u) { return; }
-  var at = atomicAdd(&stats.total, count);
-  for (var slot = start; slot < end && at < params.limit; slot += 1u) {
-    if (places[slot * ${SLOT_WORDS}u] == 0u) { continue; }
-    list[at * ${BUBBLE_WORDS}u] = places[slot * ${SLOT_WORDS}u];
-    list[at * ${BUBBLE_WORDS}u + 1u] = places[slot * ${SLOT_WORDS}u + 1u];
-    list[at * ${BUBBLE_WORDS}u + 2u] = getSelected(slot);
+  for (var slot = start; slot < end; slot += 1u) { count += u32(places[slot * ${PLACE_WORDS}u + 1u] > 1u); }
+  var at = 0u;
+  if (count > 0u) { at = atomicAdd(&stats.listed, count); }
+  for (var slot = start; slot < end; slot += 1u) {
+    let owner = places[slot * ${PLACE_WORDS}u];
+    let rows = places[slot * ${PLACE_WORDS}u + 1u];
+    if (rows == 1u) { atomicOr(&singles[~owner >> 5u], 1u << (~owner & 31u)); }
+    if (rows <= 1u) { continue; }
+    list[at * ${PLACE_WORDS}u] = owner;
+    list[at * ${PLACE_WORDS}u + 1u] = rows;
+    if (params.hasSelection != 0u) { selectedList[at] = selectedPlaces[slot]; }
     at += 1u;
   }
 }
@@ -236,33 +301,48 @@ fn findStart(code: u32, value: f32, density: f32, origin: f32, first: u32, count
   return bin;
 }
 
-@compute @workgroup_size(256)
+fn getPlaneCells() -> u32 {
+  return params.columnCount * params.lineCount * (1u + params.hasSelection);
+}
+
+fn getCell(x: u32, y: u32, hasSelected: bool) -> u32 {
+  let column = findStart(x, toValue(x, xMode), params.xDensity, params.xOrigin, 0u, params.columnCount);
+  let line = findStart(y, toValue(y, yMode), params.yDensity, params.yOrigin, params.columnCount, params.lineCount);
+  // Selected places have cells of their own.
+  return column * params.lineCount + line + select(0u, params.columnCount * params.lineCount, hasSelected);
+}
+
+fn isInView(x: u32, y: u32) -> bool {
+  return x >= params.xStart && x < params.xEnd && y >= params.yStart && y < params.yEnd;
+}
+
+// Counts the listed places in view, and finds the best ones of each cell.
+@compute @workgroup_size(${WORKGROUP})
 fn pickPlaces(@builtin(global_invocation_id) invocation: vec3u) {
-  let start = invocation.x * ${GROUP_SLOTS / 256}u;
-  let cellCount = params.columnCount * params.lineCount;
-  let planeCells = cellCount * (1u + params.hasSelection);
-  for (var slot = start; slot < min(start + ${GROUP_SLOTS / 256}u, params.slotMask + 1u); slot += 1u) {
-    let owner = places[slot * ${SLOT_WORDS}u];
-    if (owner == 0u) { continue; }
-    let count = places[slot * ${SLOT_WORDS}u + 1u];
+  let start = invocation.x * ${GROUP_ITEMS}u;
+  var total = 0u;
+  var isCut = false;
+  for (var place = start; place < min(start + ${GROUP_ITEMS}u, params.slotCount); place += 1u) {
+    let owner = places[place * ${PLACE_WORDS}u];
+    let count = places[place * ${PLACE_WORDS}u + 1u];
     let x = getX(~owner);
     let y = getY(~owner);
-    let column = findStart(x, toValue(x, xMode), params.xDensity, params.xOrigin, 0u, params.columnCount);
-    let line = findStart(y, toValue(y, yMode), params.yDensity, params.yOrigin, params.columnCount, params.lineCount);
-    var cell = column * params.lineCount + line;
-    // Selected places have cells of their own.
-    if (getSelected(slot) > 0u) { cell += cellCount; }
-    let last = (planeCells * (params.ranks - 1u) + cell) * ${BUBBLE_WORDS}u;
-    if (known[last] != 0u && !isBefore(count, owner, known[last + 1u], known[last])) { continue; }
+    if (!isInView(x, y)) {
+      isCut = true;
+      continue;
+    }
+    total += 1u;
+    if (params.ranks == 0u) { continue; }
+    let cell = getCell(x, y, getSelected(place) > 0u);
     // Each rank keeps the better place and hands the other one on to the next rank.
-    var mine = slot + 1u;
+    var mine = place + 1u;
     for (var rank = 0u; rank < params.ranks && mine != 0u; rank += 1u) {
-      let at = planeCells * rank + cell;
+      let at = getPlaneCells() * rank + cell;
       loop {
         let other = atomicLoad(&best[at]);
         if (other != 0u && !isBefore(
-          places[(mine - 1u) * ${SLOT_WORDS}u + 1u], places[(mine - 1u) * ${SLOT_WORDS}u],
-          places[(other - 1u) * ${SLOT_WORDS}u + 1u], places[(other - 1u) * ${SLOT_WORDS}u],
+          places[(mine - 1u) * ${PLACE_WORDS}u + 1u], places[(mine - 1u) * ${PLACE_WORDS}u],
+          places[(other - 1u) * ${PLACE_WORDS}u + 1u], places[(other - 1u) * ${PLACE_WORDS}u],
         )) { break; }
         if (atomicCompareExchangeWeak(&best[at], other, mine).exchanged) {
           mine = other;
@@ -271,56 +351,127 @@ fn pickPlaces(@builtin(global_invocation_id) invocation: vec3u) {
       }
     }
   }
+  addStats(total, isCut);
 }
 
-@compute @workgroup_size(256)
-fn mergePlaces(@builtin(global_invocation_id) invocation: vec3u) {
-  let cell = invocation.x;
-  let planeCells = params.columnCount * params.lineCount * (1u + params.hasSelection);
-  if (cell >= planeCells) { return; }
-  for (var place = 0u; place < params.ranks; place += 1u) {
-    let slot = atomicLoad(&best[planeCells * place + cell]);
-    if (slot == 0u) { return; }
-    var mine = vec3u(places[(slot - 1u) * ${SLOT_WORDS}u], places[(slot - 1u) * ${SLOT_WORDS}u + 1u], getSelected(slot - 1u));
-    for (var rank = place; rank < params.ranks; rank += 1u) {
-      let at = (planeCells * rank + cell) * ${BUBBLE_WORDS}u;
-      let other = vec3u(picked[at], picked[at + 1u], picked[at + 2u]);
-      if (other.x != 0u && !isBefore(mine.y, mine.x, other.y, other.x)) { continue; }
-      picked[at] = mine.x;
-      picked[at + 1u] = mine.y;
-      picked[at + 2u] = mine.z;
-      mine = other;
-      if (other.x == 0u) {
-        atomicAdd(&stats.ranks[rank], 1u);
-        break;
-      }
+// The same for the lonely rows.
+@compute @workgroup_size(${WORKGROUP})
+fn pickRows(@builtin(global_invocation_id) invocation: vec3u) {
+  let start = params.firstRow + invocation.x * ${GROUP_ROWS}u;
+  let hits = findHits(start, false);
+  addStats(countOneBits(hits.inside), hits.outside != 0u);
+  if (params.ranks == 0u) { return; }
+  let planeCells = getPlaneCells();
+  for (var bits = hits.inside; bits != 0u; ) {
+    let bit = firstLeadingBit(bits);
+    bits ^= 1u << bit;
+    let row = start + bit;
+    let first = planeCells * ${MAX_PER_CELL}u + getCell(getX(row), getY(row), isSelected(row));
+    var mine = row + 1u;
+    if (atomicLoad(&best[first + planeCells * (params.ranks - 1u)]) >= mine) { continue; }
+    for (var rank = 0u; rank < params.ranks && mine != 0u; rank += 1u) { mine = min(mine, atomicMax(&best[first + planeCells * rank], mine)); }
+  }
+}
+
+fn addBubble(at: u32, owner: u32, count: u32, selectedCount: u32) {
+  list[at * ${BUBBLE_WORDS}u] = owner;
+  list[at * ${BUBBLE_WORDS}u + 1u] = count;
+  list[at * ${BUBBLE_WORDS}u + 2u] = selectedCount;
+}
+
+@compute @workgroup_size(${WORKGROUP})
+fn listPlaces(@builtin(global_invocation_id) invocation: vec3u) {
+  for (var place = invocation.x * ${GROUP_ITEMS}u; place < min((invocation.x + 1u) * ${GROUP_ITEMS}u, params.slotCount); place += 1u) {
+    let owner = places[place * ${PLACE_WORDS}u];
+    if (isInView(getX(~owner), getY(~owner))) { addBubble(atomicAdd(&stats.listed, 1u), owner, places[place * ${PLACE_WORDS}u + 1u], getSelected(place)); }
+  }
+}
+
+@compute @workgroup_size(${WORKGROUP})
+fn listRows(@builtin(global_invocation_id) invocation: vec3u) {
+  let start = params.firstRow + invocation.x * ${GROUP_ROWS}u;
+  var bits = findHits(start, false).inside;
+  if (bits == 0u) { return; }
+  for (var at = atomicAdd(&stats.listed, countOneBits(bits)); bits != 0u; bits &= bits - 1u) {
+    let row = start + firstTrailingBit(bits);
+    addBubble(at, ~row, 1u, u32(isSelected(row)));
+    at += 1u;
+  }
+}
+
+// How many of the places and lonely rows of a cell it keeps.
+fn countKept(cell: u32) -> vec2u {
+  let planeCells = getPlaneCells();
+  var kept = vec2u(0u);
+  while (kept.x < params.ranks && atomicLoad(&best[planeCells * kept.x + cell]) != 0u) { kept.x += 1u; }
+  while (kept.x + kept.y < params.ranks && atomicLoad(&best[planeCells * (${MAX_PER_CELL}u + kept.y) + cell]) != 0u) { kept.y += 1u; }
+  return kept;
+}
+
+// Counts the bubbles of each rank.
+@compute @workgroup_size(${WORKGROUP})
+fn countCells(@builtin(global_invocation_id) invocation: vec3u) {
+  var ranks = vec4u(0u);
+  for (var cell = invocation.x * ${GROUP_ITEMS}u; cell < min((invocation.x + 1u) * ${GROUP_ITEMS}u, getPlaneCells()); cell += 1u) {
+    let kept = countKept(cell);
+    ranks += vec4u(vec4u(kept.x + kept.y) > vec4u(0u, 1u, 2u, 3u));
+  }
+  for (var rank = 0u; rank < 4u && ranks[rank] > 0u; rank += 1u) { atomicAdd(&stats.ranks[rank], ranks[rank]); }
+}
+
+@compute @workgroup_size(${WORKGROUP})
+fn listCells(@builtin(global_invocation_id) invocation: vec3u) {
+  let planeCells = getPlaneCells();
+  for (var cell = invocation.x * ${GROUP_ITEMS}u; cell < min((invocation.x + 1u) * ${GROUP_ITEMS}u, planeCells); cell += 1u) {
+    let kept = countKept(cell);
+    if (kept.x + kept.y == 0u) { continue; }
+    let at = atomicAdd(&stats.listed, kept.x + kept.y);
+    for (var rank = 0u; rank < kept.x; rank += 1u) {
+      let place = atomicLoad(&best[planeCells * rank + cell]) - 1u;
+      addBubble(at + rank, places[place * ${PLACE_WORDS}u], places[place * ${PLACE_WORDS}u + 1u], getSelected(place));
+    }
+    for (var rank = 0u; rank < kept.y; rank += 1u) {
+      let row = atomicLoad(&best[planeCells * (${MAX_PER_CELL}u + rank) + cell]) - 1u;
+      addBubble(at + kept.x + rank, ~row, 1u, u32(cell >= params.columnCount * params.lineCount));
     }
   }
 }
 `;
 
-type EntryPoint = 'countRows' | 'listPlaces' | 'mergePlaces' | 'pickPlaces';
-/** The bindings that each shader uses. */
-const BINDINGS: Record<EntryPoint, readonly [readonly number[], readonly number[]]> = {
-  countRows: [[0, 1, 2, 3, 4, 5], [0, 1]],
-  listPlaces: [[0, 5], [2, 3, 4]],
-  mergePlaces: [[0, 5], [2, 3, 5, 6]],
-  pickPlaces: [[0, 1, 2, 6], [2, 3, 5, 7]],
-};
+const GROUPS = [
+  ['params', 'x', 'y', 'visible', 'selected', 'stats', 'starts'],
+  ['table', 'selectedCounts', 'places', 'selectedPlaces', 'singles', 'list', 'selectedList', 'best', 'alone', 'rest'],
+] as const;
+type Resource = (typeof GROUPS)[number][number];
+type Resources = Partial<Record<Resource, GPUBuffer>>;
+/** What each shader uses. */
+const SHADERS = {
+  countCells: ['params', 'stats', 'best'],
+  countRows: ['params', 'x', 'y', 'visible', 'selected', 'stats', 'table', 'selectedCounts'],
+  listCells: ['params', 'stats', 'places', 'selectedPlaces', 'list', 'best'],
+  listPlaces: ['params', 'x', 'y', 'stats', 'places', 'selectedPlaces', 'list'],
+  listRows: ['params', 'x', 'y', 'visible', 'selected', 'stats', 'list'],
+  pickPlaces: ['params', 'x', 'y', 'stats', 'starts', 'places', 'selectedPlaces', 'best'],
+  pickRows: ['params', 'x', 'y', 'visible', 'selected', 'stats', 'starts', 'best'],
+  splitPlaces: ['params', 'stats', 'places', 'selectedPlaces', 'singles', 'list', 'selectedList'],
+  splitRows: ['params', 'visible', 'stats', 'singles', 'alone', 'rest'],
+} as const satisfies Record<string, readonly Resource[]>;
+type EntryPoint = keyof typeof SHADERS;
+type Pipelines = Record<EntryPoint, GPUComputePipeline>;
 
-const pipelines = new WeakMap<GPUDevice, Map<string, Promise<Record<EntryPoint, GPUComputePipeline>>>>();
+const pipelines = new WeakMap<GPUDevice, Map<string, Promise<Pipelines>>>();
 
-function getPipelines(device: GPUDevice, xMode: number, yMode: number): Promise<Record<EntryPoint, GPUComputePipeline>> {
+function getPipelines(device: GPUDevice, xMode: number, yMode: number): Promise<Pipelines> {
   let all = pipelines.get(device);
   if (all === undefined) pipelines.set(device, all = new Map());
   const key = `${xMode} ${yMode}`;
   let known = all.get(key);
   if (known === undefined) {
     const module = device.createShaderModule({ code: SHADER, label: 'm-scatter-webgpu/bubbles' });
-    known = Promise.all((Object.keys(BINDINGS) as EntryPoint[]).map(async (entryPoint) => [entryPoint, await device.createComputePipelineAsync({
-      compute: { constants: entryPoint === 'countRows' || entryPoint === 'pickPlaces' ? { xMode, yMode } : {}, entryPoint, module },
+    known = Promise.all((Object.keys(SHADERS) as EntryPoint[]).map(async (entryPoint) => [entryPoint, await device.createComputePipelineAsync({
+      compute: { constants: (SHADERS[entryPoint] as readonly Resource[]).includes('x') ? { xMode, yMode } : {}, entryPoint, module },
       label: `m-scatter-webgpu/bubbles-${entryPoint}`, layout: 'auto',
-    })] as const)).then((entries) => Object.fromEntries(entries) as Record<EntryPoint, GPUComputePipeline>);
+    })] as const)).then((entries) => Object.fromEntries(entries) as Pipelines);
     all.set(key, known);
   }
   return known;
@@ -351,169 +502,436 @@ function toCode(value: number, { encoding: { offset }, storageMode }: GpuColumn)
   return (word[0]! >>> 31 === 1 ? ~word[0]! : word[0]! | 0x8000_0000) >>> 0;
 }
 
+const EVERYWHERE: Bounds = { xMax: Number.MAX_VALUE, xMin: -Number.MAX_VALUE, yMax: Number.MAX_VALUE, yMin: -Number.MAX_VALUE };
+
+interface PlaceInfo {
+  readonly crowdedCount: number;
+  /** Whether no place is missing. */
+  readonly isComplete: boolean;
+  /** Whether some rows are not between the bounds. */
+  readonly isCut: boolean;
+  readonly selection: Uint32Array | undefined;
+  /** All places. With bounds this can be more than there are. */
+  readonly total: number;
+}
+
+/** Where the rows are. The buffers stay until nobody uses them. */
+class FoundPlaces implements PlaceInfo {
+  /** The places with several rows. */
+  readonly crowded: GPUBuffer;
+  readonly crowdedCount: number;
+  readonly isComplete: boolean;
+  readonly isCut: boolean;
+  /** Selected rows of each place with several ones. */
+  readonly selectedCounts: GPUBuffer;
+  readonly selection: Uint32Array | undefined;
+  /** A bit for each row that is alone at its place. */
+  readonly singles: GPUBuffer;
+  readonly total: number;
+  private userCount = 1;
+
+  constructor(buffers: Pick<FoundPlaces, 'crowded' | 'selectedCounts' | 'singles'>, info: PlaceInfo) {
+    ({ crowded: this.crowded, selectedCounts: this.selectedCounts, singles: this.singles } = buffers);
+    ({ crowdedCount: this.crowdedCount, isComplete: this.isComplete, isCut: this.isCut, selection: this.selection, total: this.total } = info);
+  }
+
+  get byteLength(): number {
+    return this.crowded.size + this.selectedCounts.size + this.singles.size;
+  }
+
+  use(): this {
+    this.userCount += 1;
+    return this;
+  }
+
+  release(): void {
+    this.userCount -= 1;
+    if (this.userCount === 0) for (const buffer of [this.crowded, this.selectedCounts, this.singles]) buffer.destroy();
+  }
+}
+
+interface KnownRows {
+  /** Without a filter. */
+  all: FoundPlaces | null;
+  /** With the last filter, but maybe with another selection. */
+  current: FoundPlaces | null;
+  readonly device: GPUDevice;
+  filter: object | undefined;
+  selection: Uint32Array | undefined;
+  /** Rows of all views since the filter or the selection changed. */
+  shownRows: number;
+  readonly x: ArrayLike<number>;
+  readonly y: ArrayLike<number>;
+}
+
+/** Remembers where the rows are, so that only the first view has to find out. */
+export class BubbleGpuMemory {
+  private readonly rows = new Map<string, KnownRows>();
+
+  get byteLength(): number {
+    const places = new Set([...this.rows.values()].flatMap(({ all, current }) => [all, current]));
+    return [...places].reduce((sum, own) => sum + (own?.byteLength ?? 0), 0);
+  }
+
+  /** @internal */
+  find(device: GPUDevice, { filter, selection, x, yKey, yValues: y }: BubbleQuery): KnownRows {
+    let known = this.rows.get(yKey);
+    if (known === undefined || known.device !== device || known.x !== x || known.y !== y) {
+      this.forget(yKey);
+      this.rows.set(yKey, known = { all: null, current: null, device, filter, selection: undefined, shownRows: 0, x, y });
+    }
+    if (known.filter !== filter) {
+      known.current?.release();
+      known.current = null;
+    }
+    if (known.filter !== filter || known.selection !== selection?.bitset) known.shownRows = 0;
+    known.filter = filter;
+    known.selection = selection?.bitset;
+    return known;
+  }
+
+  /** @internal Others may have come first, or other rows. */
+  keep(known: KnownRows, places: FoundPlaces, { filter, isFiltered, selection, yKey }: BubbleQuery): void {
+    if (this.rows.get(yKey) !== known || known.filter !== filter || known.selection !== selection?.bitset) return;
+    known.current?.release();
+    known.current = places.use();
+    if (isFiltered || known.all !== null) return;
+    known.all = places.use();
+  }
+
+  dispose(): void {
+    for (const yKey of [...this.rows.keys()]) this.forget(yKey);
+  }
+
+  private forget(yKey: string): void {
+    const known = this.rows.get(yKey);
+    known?.all?.release();
+    known?.current?.release();
+    this.rows.delete(yKey);
+  }
+}
+
+/** The numbers of one step for the shaders. */
+interface Step {
+  readonly bounds: Bounds;
+  readonly end: number;
+  readonly first?: number;
+  readonly ranks?: number;
+  readonly slotCount: number;
+  readonly span?: number;
+  readonly start: number;
+}
+
+/** One count, with its buffers. */
+class BubbleWork {
+  readonly stats: GPUBuffer;
+  private readonly axes: readonly { readonly codes: Uint32Array; readonly density: number; readonly origin: number }[];
+  private readonly buffers: GPUBuffer[] = [];
+  private params: GPUBuffer | null = null;
+  private readonly starts: GPUBuffer;
+
+  constructor(
+    readonly device: GPUDevice, private readonly pipelinesByName: Pipelines, private readonly rows: BubbleGpuRows, axes: BubbleWork['axes'],
+  ) {
+    const { COPY_DST, COPY_SRC, STORAGE } = GPUBufferUsage;
+    this.axes = axes;
+    this.stats = this.create('stats', STATS_WORDS * 4, STORAGE | COPY_DST | COPY_SRC);
+    this.starts = this.create('starts', axes.reduce((sum, { codes }) => sum + codes.byteLength, 0), STORAGE | COPY_DST);
+    device.queue.writeBuffer(this.starts, 0, axes[0]!.codes as Uint32Array<ArrayBuffer>);
+    device.queue.writeBuffer(this.starts, axes[0]!.codes.byteLength, axes[1]!.codes as Uint32Array<ArrayBuffer>);
+  }
+
+  /** A buffer until the end of this work, unless `keep` takes it. */
+  create(label: string, size: number, usage: number): GPUBuffer {
+    const buffer = this.device.createBuffer({ label: `m-scatter-webgpu/bubbles-${label}`, size: Math.max(4, size), usage });
+    this.buffers.push(buffer);
+    return buffer;
+  }
+
+  keep(...kept: readonly GPUBuffer[]): void {
+    this.buffers.splice(0, this.buffers.length, ...this.buffers.filter((buffer) => !kept.includes(buffer)));
+  }
+
+  dispose(): void {
+    for (const buffer of this.buffers) buffer.destroy();
+  }
+
+  createEncoder(): GPUCommandEncoder {
+    return this.device.createCommandEncoder({ label: 'm-scatter-webgpu/bubbles' });
+  }
+
+  submit(encoder: GPUCommandEncoder): void {
+    this.device.queue.submit([encoder.finish()]);
+  }
+
+  writeSteps(steps: readonly Step[]): void {
+    const { axes, device, rows: { selected, x, y } } = this;
+    const words = new Uint32Array(steps.length * PARAMS_STRIDE / 4);
+    const floats = new Float32Array(words.buffer);
+    steps.forEach(({ bounds, end, first = 0, ranks = 0, slotCount, span = PARTS, start }, step) => {
+      const at = step * PARAMS_STRIDE / 4;
+      const [column, line] = [axes[0]!, axes[1]!];
+      words.set([
+        toCode(bounds.xMin, x), toCode(getNext(bounds.xMax), x), column.codes.length, 0, 0, toCode(bounds.yMin, y), toCode(getNext(bounds.yMax), y), line.codes.length, 0, 0,
+        start, end, first, span - 1, slotCount, Number(selected !== null), ranks,
+      ], at);
+      floats.set([column.density, column.origin], at + 3);
+      floats.set([line.density, line.origin], at + 8);
+    });
+    if (this.params === null || this.params.size < words.byteLength) this.params = this.create('params', words.byteLength, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+    device.queue.writeBuffer(this.params, 0, words);
+  }
+
+  /** The words of `stats` from `first` on. */
+  writeStats(first: number, ...words: readonly number[]): void {
+    this.device.queue.writeBuffer(this.stats, first * 4, Uint32Array.from(words));
+  }
+
+  run(encoder: GPUCommandEncoder, entryPoint: EntryPoint, invocations: number, resources: Resources = {}, step = 0): void {
+    if (invocations === 0) return;
+    const { device, params, pipelinesByName: { [entryPoint]: pipeline }, rows, starts, stats } = this;
+    // A selection of all rows does nothing without `hasSelection`.
+    const all: Resources = {
+      params: params!, selected: rows.selected ?? rows.visible, starts, stats, visible: rows.visible, x: rows.x.buffer, y: rows.y.buffer, ...resources,
+    };
+    const pass = encoder.beginComputePass({ label: `m-scatter-webgpu/bubbles-${entryPoint}` });
+    pass.setPipeline(pipeline);
+    GROUPS.forEach((names, group) => {
+      const entries = names.flatMap((name, binding) => !(SHADERS[entryPoint] as readonly Resource[]).includes(name) ? []
+        : [{ binding, resource: name === 'params' ? { buffer: all[name]!, offset: step * PARAMS_STRIDE, size: PARAMS_BYTES } : { buffer: all[name]! } }]);
+      if (entries.length > 0) pass.setBindGroup(group, device.createBindGroup({ entries, layout: pipeline.getBindGroupLayout(group) }));
+    });
+    pass.dispatchWorkgroups(Math.ceil(invocations / WORKGROUP));
+    pass.end();
+  }
+
+  /** Submits the commands and returns some words of a buffer after them. */
+  async read(encoder: GPUCommandEncoder, buffer: GPUBuffer, words: number): Promise<Uint32Array> {
+    const target = this.create('readback', words * 4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
+    encoder.copyBufferToBuffer(buffer, 0, target, 0, words * 4);
+    this.submit(encoder);
+    await promptGpuSignal(this.device.queue, target.mapAsync(GPUMapMode.READ));
+    return new Uint32Array(target.getMappedRange());
+  }
+}
+
+interface PlaceSearch {
+  /** A part of the rows that are alone, whatever the filter is. */
+  readonly alone: FoundPlaces | null;
+  readonly bounds: Bounds;
+  readonly end: number;
+  readonly isCurrent: () => boolean;
+  readonly maxSlots: number;
+  /** About how many rows are between the bounds. */
+  readonly rowEstimate: number;
+  readonly selection: Uint32Array | undefined;
+  readonly start: number;
+  /** Nobody needs more places than this. */
+  readonly stopAt: number;
+  readonly visible: GPUBuffer;
+}
+
+/** Null when this device cannot tell. */
+async function findPlaces(work: BubbleWork, search: PlaceSearch): Promise<FoundPlaces | null> {
+  const { alone, bounds, end, isCurrent, maxSlots, rowEstimate, selection, start, stopAt } = search;
+  const { device, stats } = work;
+  const { COPY_DST, COPY_SRC, STORAGE } = GPUBufferUsage;
+  const { maxStorageBufferBindingSize } = device.limits;
+  const hasSelection = selection !== undefined;
+  const slotCount = Math.min(
+    maxSlots, 2 ** Math.floor(Math.log2(maxStorageBufferBindingSize / (PLACE_WORDS * 4))), 2 ** Math.max(12, Math.ceil(Math.log2(rowEstimate / FILL))),
+  );
+  const words = Math.ceil(end / 32);
+  const singles = work.create('singles', words * 4, STORAGE);
+  let { visible } = search;
+  let total = 0;
+  if (alone !== null) {
+    const rest = work.create('rest', words * 4, STORAGE);
+    work.writeSteps([{ bounds, end, slotCount, start }]);
+    const encoder = work.createEncoder();
+    work.run(encoder, 'splitRows', Math.ceil((end - start) / 32 / GROUP_ITEMS), { alone: alone.singles, rest, singles, visible });
+    [total] = await work.read(encoder, stats, 1) as unknown as [number];
+    if (!isCurrent()) return null;
+    visible = rest;
+  }
+  const table = work.create('table', slotCount * PLACE_WORDS * 4, STORAGE | COPY_DST);
+  const tableCounts = work.create('table-selection', hasSelection ? slotCount * 4 : 0, STORAGE | COPY_DST);
+  const lists: { readonly count: number; readonly places: GPUBuffer; readonly selectedCounts: GPUBuffer }[] = [];
+  const createList = (count: number) => ({
+    count, places: work.create('places', count * PLACE_WORDS * 4, STORAGE | COPY_DST | COPY_SRC),
+    selectedCounts: work.create('selected-counts', hasSelection ? count * 4 : 0, STORAGE | COPY_DST | COPY_SRC),
+  });
+  let isCut = false;
+  let crowdedCount = 0;
+  let span = Math.min(PARTS, Math.ceil(PARTS * FILL * slotCount / Math.max(1, rowEstimate)));
+  for (let first = 0; first < PARTS;) {
+    span = Math.min(span, PARTS - first);
+    const steps: Step[] = [];
+    for (let from = start; from < end || from === start; from += HASHED_ROWS) steps.push({ bounds, end: Math.min(end, from + HASHED_ROWS), first, slotCount, span, start: from });
+    work.writeSteps(steps);
+    let encoder = work.createEncoder();
+    encoder.clearBuffer(table);
+    encoder.clearBuffer(tableCounts);
+    steps.forEach((step, index) => {
+      if (index > 0) {
+        work.submit(encoder);
+        encoder = work.createEncoder();
+      }
+      work.run(encoder, 'countRows', Math.ceil((step.end - step.start) / GROUP_ROWS), { selectedCounts: tableCounts, table, visible }, index);
+    });
+    const [found, cut, failed, , crowded] = await work.read(encoder, stats, FIRST_RANK_WORD) as unknown as [number, number, number, number, number];
+    if (!isCurrent()) return null;
+    if (failed > 0) {
+      if (span === 1) return null;
+      work.writeStats(0, total);
+      work.writeStats(2, 0, 0, 0);
+      span = Math.ceil(span / 2);
+      continue;
+    }
+    const density = (found - total) / span;
+    total = found;
+    isCut = cut > 0;
+    if (total > stopAt) break;
+    crowdedCount += crowded;
+    if (crowdedCount * PLACE_WORDS * 4 > maxStorageBufferBindingSize) return null;
+    const list = createList(crowded);
+    lists.push(list);
+    work.writeStats(3, 0, 0);
+    encoder = work.createEncoder();
+    work.run(encoder, 'splitPlaces', slotCount / GROUP_ITEMS, {
+      list: list.places, places: table, selectedList: list.selectedCounts, selectedPlaces: tableCounts, singles,
+    });
+    work.submit(encoder);
+    first += span;
+    span = Math.max(1, Math.floor(FILL * slotCount / Math.max(density, 1 / PARTS)));
+  }
+  let [all] = lists;
+  if (all === undefined || lists.length > 1) {
+    all = createList(crowdedCount);
+    const encoder = work.createEncoder();
+    let at = 0;
+    for (const { count, places, selectedCounts } of lists) {
+      encoder.copyBufferToBuffer(places, 0, all.places, at * PLACE_WORDS * 4, count * PLACE_WORDS * 4);
+      if (hasSelection) encoder.copyBufferToBuffer(selectedCounts, 0, all.selectedCounts, at * 4, count * 4);
+      at += count;
+    }
+    work.submit(encoder);
+  }
+  const buffers = { crowded: all.places, selectedCounts: all.selectedCounts, singles };
+  work.keep(...Object.values(buffers));
+  return new FoundPlaces(buffers, { crowdedCount, isComplete: total <= stopAt, isCut, selection, total });
+}
+
 /**
  * Finds the bubbles of a view on the GPU. Null when this device or these columns cannot tell. `isCut` tells whether
  * rows are left out that are not in view.
  */
 export async function countBubblesWithGpu(
-  device: GPUDevice, query: BubbleQuery, { selected, visible, x, y }: BubbleGpuRows, isCurrent: () => boolean, maxSlots = MAX_SLOTS,
+  device: GPUDevice, query: BubbleQuery, rows: BubbleGpuRows, isCurrent: () => boolean,
+  { maxSlots = MAX_SLOTS, memory }: { readonly maxSlots?: number; readonly memory?: BubbleGpuMemory } = {},
 ): Promise<(FoundBubbles & { readonly isCut: boolean }) | null> {
-  const { bounds, grid, limit, rowEstimate, start = 0, x: { length: end } } = query;
-  const rowCount = end - start;
+  const { bounds, grid, limit, rowEstimate, start = 0, visibleEstimate, x: { length: end } } = query;
+  const { COPY_SRC, STORAGE } = GPUBufferUsage;
+  const { selected, visible, x, y } = rows;
   if (!isExact(x) || !isExact(y)) return null;
   const cellStarts = grid && findCellStarts(grid, query.x, query.yValues);
   if (grid !== null && cellStarts === null) return null;
-  const cellCount = grid === null ? 0 : grid.columnCount * grid.lineCount * (selected === null ? 1 : 2);
-  const [columns, lines] = cellStarts === null ? [new Float64Array(1), new Float64Array(1)] : [cellStarts.x, cellStarts.y];
   const toAxis = (starts: Float64Array, column: GpuColumn) => ({
-    codes: Uint32Array.from(starts, (start) => toCode(start, column)),
+    codes: Uint32Array.from(starts, (value) => toCode(value, column)),
     density: starts.length < 2 ? 0 : (starts.length - 1) / (starts.at(-1)! - starts[0]!),
     origin: column.storageMode === 0 ? roundUpToFloat(starts[0]!) : starts[0]! - column.encoding.offset,
   });
-  const [xAxis, yAxis] = [toAxis(columns, x), toAxis(lines, y)];
-  if (![xAxis, yAxis].every(({ density, origin }) => density < Number.MAX_VALUE && Math.abs(origin) < Number.MAX_VALUE)) return null;
-
-  const { COPY_DST, COPY_SRC, MAP_READ, STORAGE, UNIFORM } = GPUBufferUsage;
-  const { maxStorageBufferBindingSize } = device.limits;
-  const slotCount = Math.min(
-    maxSlots, 2 ** Math.floor(Math.log2(maxStorageBufferBindingSize / (SLOT_WORDS * 4))), 2 ** Math.max(12, Math.ceil(Math.log2(rowEstimate / FILL))),
-  );
-  const pickedBytes = Math.max(1, cellCount * MAX_PER_CELL) * BUBBLE_WORDS * 4;
-  const listBytes = Math.min(limit, rowCount) * BUBBLE_WORDS * 4;
-  if (Math.max(pickedBytes, listBytes) > maxStorageBufferBindingSize) return null;
+  const axes = [toAxis(cellStarts?.x ?? new Float64Array(1), x), toAxis(cellStarts?.y ?? new Float64Array(1), y)];
+  if (!axes.every(({ density, origin }) => density < Number.MAX_VALUE && Math.abs(origin) < Number.MAX_VALUE)) return null;
+  const cellCount = grid === null ? 0 : grid.columnCount * grid.lineCount * (selected === null ? 1 : 2);
+  const bestBytes = cellCount * 2 * MAX_PER_CELL * 4;
+  if (Math.max(bestBytes, Math.min(limit, end - start) * BUBBLE_WORDS * 4) > device.limits.maxStorageBufferBindingSize) return null;
   const pipelinesByName = await getPipelines(device, x.storageMode, y.storageMode);
   if (!isCurrent()) return null;
 
-  const buffers: GPUBuffer[] = [];
-  const createBuffer = (label: string, size: number, usage: number) => {
-    const buffer = device.createBuffer({ label: `m-scatter-webgpu/bubbles-${label}`, size: Math.max(4, size), usage });
-    buffers.push(buffer);
-    return buffer;
-  };
+  const work = new BubbleWork(device, pipelinesByName, rows, axes);
+  const selection = query.selection?.bitset;
+  let places: FoundPlaces | null = null;
   try {
-    const stepCount = Math.max(1, Math.ceil(rowCount / STEP_ROWS));
-    const params = new Uint32Array(stepCount * PARAMS_STRIDE / 4);
-    const floats = new Float32Array(params.buffer);
-    const [xStart, yStart] = [toCode(bounds.xMin, x), toCode(bounds.yMin, y)];
-    const [xEnd, yEnd] = [toCode(getNext(bounds.xMax), x), toCode(getNext(bounds.yMax), y)];
-    const paramsBuffer = createBuffer('params', params.byteLength, UNIFORM | COPY_DST);
-    const startsBuffer = createBuffer('starts', (columns.length + lines.length) * 4, STORAGE | COPY_DST);
-    device.queue.writeBuffer(startsBuffer, 0, xAxis.codes);
-    device.queue.writeBuffer(startsBuffer, columns.length * 4, yAxis.codes);
-    const table = createBuffer('table', slotCount * SLOT_WORDS * 4, STORAGE | COPY_DST);
-    const selectedCounts = createBuffer('selected-counts', selected === null ? 0 : slotCount * 4, STORAGE | COPY_DST);
-    const stats = createBuffer('stats', STATS_WORDS * 4, STORAGE | COPY_DST | COPY_SRC);
-    const statsReadback = createBuffer('stats-readback', STATS_WORDS * 4, MAP_READ | COPY_DST);
-    const list = createBuffer('list', listBytes, STORAGE | COPY_SRC);
-    const best = createBuffer('best', cellCount * MAX_PER_CELL * 4, STORAGE | COPY_DST);
-    const picked = createBuffer('picked', pickedBytes, STORAGE | COPY_SRC);
-    const resources: readonly (readonly GPUBuffer[])[] = [
-      [paramsBuffer, x.buffer, y.buffer, visible, selected ?? visible, stats, startsBuffer],
-      [table, selectedCounts, table, selectedCounts, list, best, picked, picked],
-    ];
-    const run = (encoder: GPUCommandEncoder, entryPoint: EntryPoint, invocations: number, step = 0) => {
-      const pipeline = pipelinesByName[entryPoint];
-      const pass = encoder.beginComputePass({ label: `m-scatter-webgpu/bubbles-${entryPoint}` });
-      pass.setPipeline(pipeline);
-      BINDINGS[entryPoint].forEach((bindings, group) => pass.setBindGroup(group, device.createBindGroup({
-        entries: bindings.map((binding) => {
-          const buffer = resources[group]![binding]!;
-          return { binding, resource: buffer === paramsBuffer ? { buffer, offset: step * PARAMS_STRIDE, size: PARAMS_BYTES } : { buffer } };
-        }),
-        layout: pipeline.getBindGroupLayout(group),
-      })));
-      pass.dispatchWorkgroups(Math.ceil(invocations / 256));
-      pass.end();
-    };
-    const readBack = async (buffer: GPUBuffer, words: number): Promise<Uint32Array> => {
-      const target = createBuffer('readback', words * 4, MAP_READ | COPY_DST);
-      const encoder = device.createCommandEncoder({ label: 'm-scatter-webgpu/bubbles-readback' });
-      encoder.copyBufferToBuffer(buffer, 0, target, 0, words * 4);
-      device.queue.submit([encoder.finish()]);
-      await promptGpuSignal(device.queue, target.mapAsync(GPUMapMode.READ));
-      return new Uint32Array(target.getMappedRange());
-    };
-
-    let total = 0;
-    let isCut = false;
-    let ranks = MAX_PER_CELL;
-    let span = Math.min(PARTS, Math.ceil(PARTS * FILL * slotCount / Math.max(1, rowEstimate)));
-    for (let first = 0; first < PARTS;) {
-      span = Math.min(span, PARTS - first);
-      for (let step = 0; step < stepCount; step += 1) {
-        const at = step * PARAMS_STRIDE / 4;
-        params.set([
-          xStart, xEnd, columns.length, 0, 0, yStart, yEnd, lines.length, 0, 0,
-          start + step * STEP_ROWS, Math.min(end, start + (step + 1) * STEP_ROWS), first, span - 1, slotCount - 1, Number(selected !== null), limit, ranks,
-        ], at);
-        floats.set([xAxis.density, xAxis.origin], at + 3);
-        floats.set([yAxis.density, yAxis.origin], at + 8);
-      }
-      device.queue.writeBuffer(paramsBuffer, 0, params);
-      for (let step = 0; step < stepCount; step += 1) {
-        const encoder = device.createCommandEncoder({ label: 'm-scatter-webgpu/bubbles' });
-        if (step === 0) {
-          encoder.clearBuffer(table);
-          encoder.clearBuffer(selectedCounts);
-        }
-        run(encoder, 'countRows', (Math.min(rowCount, (step + 1) * STEP_ROWS) - step * STEP_ROWS) / 32, step);
-        if (step === stepCount - 1) {
-          run(encoder, 'listPlaces', slotCount * 256 / GROUP_SLOTS);
-          encoder.copyBufferToBuffer(stats, 0, statsReadback, 0, STATS_WORDS * 4);
-        }
-        device.queue.submit([encoder.finish()]);
-      }
-      await promptGpuSignal(device.queue, statsReadback.mapAsync(GPUMapMode.READ));
-      const [found, cut, failed, ...itemsByRank] = new Uint32Array(statsReadback.getMappedRange()).slice();
-      statsReadback.unmap();
-      if (!isCurrent()) return null;
-      if (failed! > 0) {
-        if (span === 1) return null;
-        device.queue.writeBuffer(stats, 0, Uint32Array.of(total));
-        device.queue.writeBuffer(stats, 8, Uint32Array.of(0));
-        span = Math.ceil(span / 2);
-        continue;
-      }
-      const density = (found! - total) / span;
-      total = found!;
-      isCut = cut! > 0;
-      ranks = getPickDepth(itemsByRank, limit);
-      first += span;
-      if (grid === null && total > limit) break;
-      if (grid !== null && (total > limit || first < PARTS)) {
-        device.queue.writeBuffer(paramsBuffer, RANKS_WORD * 4, Uint32Array.of(ranks));
-        const encoder = device.createCommandEncoder({ label: 'm-scatter-webgpu/bubbles' });
-        encoder.clearBuffer(best);
-        run(encoder, 'pickPlaces', slotCount * 256 / GROUP_SLOTS);
-        run(encoder, 'mergePlaces', cellCount);
-        device.queue.submit([encoder.finish()]);
-      }
-      span = Math.max(1, Math.floor(FILL * slotCount / Math.max(density, 1 / PARTS)));
+    const known = start === 0 && memory !== undefined ? memory.find(device, query) : null;
+    const alone = known && (known.current ?? known.all);
+    if (known !== null && known.current?.selection === selection) places = known.current?.use() ?? null;
+    if (places === null) {
+      // Looking for all places takes longer the first time, and the next views are quick then.
+      const restRows = Math.min(visibleEstimate, end - (alone === null ? 0 : alone.total - alone.crowdedCount));
+      const isWhole = known !== null && grid !== null && (known.shownRows += rowEstimate) >= restRows / 2;
+      alone?.use();
+      places = await findPlaces(work, {
+        alone, bounds: isWhole ? EVERYWHERE : bounds, end, isCurrent, maxSlots, rowEstimate: Math.min(restRows, isWhole ? visibleEstimate : rowEstimate), selection, start,
+        stopAt: grid === null ? limit : Infinity, visible,
+      }).finally(() => alone?.release());
+      if (places === null || !isCurrent()) return null;
+      if (isWhole) memory!.keep(known, places, query);
     }
+    const { crowded, crowdedCount, selectedCounts, singles } = places;
+    if (grid === null && places.total > limit) return { counts: new Uint32Array(0), firstRows: new Uint32Array(0), isCut: places.isCut, selectedCounts: null, total: places.total };
 
-    if (total > limit && grid === null) return { counts: new Uint32Array(0), firstRows: new Uint32Array(0), isCut, selectedCounts: null, total };
-    let words: Uint32Array;
-    let items = total;
-    if (total <= limit) words = await readBack(list, total * BUBBLE_WORDS);
-    else {
-      const depth = getPickDepth((await readBack(stats, STATS_WORDS)).subarray(3), limit);
-      items = depth * cellCount;
-      words = await readBack(picked, items * BUBBLE_WORDS);
+    // The last rows come first.
+    const steps: Step[] = [];
+    for (let from = start + Math.floor(Math.max(0, end - 1 - start) / PICKED_ROWS) * PICKED_ROWS; from >= start; from -= PICKED_ROWS) {
+      steps.push({ bounds, end: Math.min(end, from + PICKED_ROWS), slotCount: crowdedCount, start: from });
     }
+    const crowdedPlaces = { places: crowded, selectedPlaces: selectedCounts };
+    const visitRows = (entryPoint: 'listRows' | 'pickRows', encoder: GPUCommandEncoder, resources: Resources) => {
+      let last = encoder;
+      steps.forEach((step, index) => {
+        if (index > 0) {
+          work.submit(last);
+          last = work.createEncoder();
+        }
+        work.run(last, entryPoint, Math.ceil((step.end - step.start) / GROUP_ROWS), { ...resources, visible: singles }, index);
+      });
+      return last;
+    };
+    let best: GPUBuffer | null = null;
+    const count = async (ranks: number): Promise<Uint32Array> => {
+      best = work.create('best', ranks === 0 ? 0 : bestBytes, STORAGE);
+      work.writeSteps(steps.map((step) => ({ ...step, ranks })));
+      work.writeStats(0, ...new Array<number>(STATS_WORDS).fill(0));
+      let encoder = work.createEncoder();
+      work.run(encoder, 'pickPlaces', Math.ceil(crowdedCount / GROUP_ITEMS), { ...crowdedPlaces, best });
+      encoder = visitRows('pickRows', encoder, { best });
+      if (ranks > 0) work.run(encoder, 'countCells', Math.ceil(cellCount / GROUP_ITEMS), { best });
+      return work.read(encoder, work.stats, STATS_WORDS);
+    };
+    const isLarge = grid !== null && Math.min(places.total, rowEstimate) > limit;
+    let stats = await count(isLarge ? MAX_PER_CELL : 0);
     if (!isCurrent()) return null;
-    const columnsOfBubbles = Array.from({ length: BUBBLE_WORDS }, () => new Uint32Array(Math.min(limit, items))) as [Uint32Array, Uint32Array, Uint32Array];
-    let count = 0;
-    for (let item = 0; item < items && count < limit; item += 1) {
-      const owner = words[item * BUBBLE_WORDS]!;
-      if (owner === 0) continue;
-      columnsOfBubbles[0][count] = ~owner;
-      columnsOfBubbles[1][count] = words[item * BUBBLE_WORDS + 1]!;
-      columnsOfBubbles[2][count] = words[item * BUBBLE_WORDS + 2]!;
-      count += 1;
+    const total = stats[0]!;
+    const isCut = places.isCut || stats[1]! > 0;
+    if (total > limit && !isLarge) {
+      if (grid === null) return { counts: new Uint32Array(0), firstRows: new Uint32Array(0), isCut, selectedCounts: null, total };
+      stats = await count(MAX_PER_CELL);
+      if (!isCurrent()) return null;
     }
-    const [firstRows, counts, selectedRows] = columnsOfBubbles.map((column) => column.subarray(0, count)) as [Uint32Array, Uint32Array, Uint32Array];
+    const itemsByRank = stats.slice(FIRST_RANK_WORD);
+    const ranks = total > limit ? getPickDepth(itemsByRank, limit) : 0;
+    const bubbleCount = total > limit ? itemsByRank.subarray(0, ranks).reduce((sum, items) => sum + items, 0) : total;
+    const list = work.create('list', bubbleCount * BUBBLE_WORDS * 4, STORAGE | COPY_SRC);
+    work.writeSteps(steps.map((step) => ({ ...step, ranks })));
+    work.writeStats(3, 0);
+    let encoder = work.createEncoder();
+    if (total > limit) work.run(encoder, 'listCells', Math.ceil(cellCount / GROUP_ITEMS), { ...crowdedPlaces, best: best!, list });
+    else {
+      work.run(encoder, 'listPlaces', Math.ceil(crowdedCount / GROUP_ITEMS), { ...crowdedPlaces, list });
+      encoder = visitRows('listRows', encoder, { list });
+    }
+    const words = await work.read(encoder, list, bubbleCount * BUBBLE_WORDS);
+    if (!isCurrent()) return null;
+    const [firstRows, counts, selectedRows] = [0, 1, 2].map(() => new Uint32Array(bubbleCount)) as [Uint32Array, Uint32Array, Uint32Array];
+    for (let bubble = 0; bubble < bubbleCount; bubble += 1) {
+      firstRows[bubble] = ~words[bubble * BUBBLE_WORDS]!;
+      counts[bubble] = words[bubble * BUBBLE_WORDS + 1]!;
+      selectedRows[bubble] = words[bubble * BUBBLE_WORDS + 2]!;
+    }
     return { counts, firstRows, isCut, selectedCounts: selected && selectedRows, total };
   } finally {
-    for (const buffer of buffers) buffer.destroy();
+    places?.release();
+    work.dispose();
   }
 }

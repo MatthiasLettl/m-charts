@@ -77,7 +77,7 @@ import {
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-scatter/core/bubbles.js';
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
 import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } from './pointLayer.js';
-import { countBubblesWithGpu } from './bubbleCounter.js';
+import { BubbleGpuMemory, countBubblesWithGpu } from './bubbleCounter.js';
 import { CountSpeed } from './countSpeed.js';
 import { countHeatmapWithGpu, findCellRowsWithGpu } from './heatmapCounter.js';
 import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
@@ -344,6 +344,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private readonly aggregationBackendPreference: FastScatterWebgpuAggregationBackend;
   private readonly aggregationProvider = new ScatterAggregationProvider();
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
+  private readonly bubbleMemory = new BubbleGpuMemory();
   private readonly heatmapSpeed = new CountSpeed();
   /** Rows of the current count that the processor took over from the graphics card. */
   private processorRows = 0;
@@ -1010,6 +1011,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       return countBubblesWithGpu(
         device, { ...query, selection, x: xValues, yKey, yValues }, { selected, visible, x, y },
         () => isWanted() && isCurrent() && gpu.visibleBuffer === visible && (selected === null || selected === own || gpu.selectedBuffer === selected),
+        { memory: this.bubbleMemory },
       ).catch(() => null).finally(() => own?.destroy());
     },
     findRepeatedRows: (yKey, xValues, yValues) => {
@@ -1019,7 +1021,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   };
 
   getDiagnostics(): FastScatterWebgpuDiagnostics {
-    const aggregateBytes = calculateAggregateGpuResidentBytes(this.aggregatePlots);
+    const aggregateBytes = calculateAggregateGpuResidentBytes(this.aggregatePlots) + this.bubbleMemory.byteLength;
     const residentBytes = (this.gpu === null
       ? aggregateBytes
       : calculateGpuResidentBytes(this.gpu) + aggregateBytes);
@@ -1503,7 +1505,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.clientViewUploadBytes = viewUploadBytes;
       gpu.uploadBytes += viewUploadBytes;
       if (!isSamePicture) {
-        if (!keepsCoordinates) this.aggregationProvider.reset();
+        if (!keepsCoordinates) this.forgetCounts();
         else if (!sameMask) this.aggregationProvider.forgetFilter();
         this.aggregationRun.cancel();
         this.aggregateDirty = true;
@@ -2366,7 +2368,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const mode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
     if (mode === 'points') {
       this.deleteAggregateResources();
-      this.aggregationProvider.reset();
+      this.forgetCounts();
       this.aggregationBackend = 'typescript';
       this.aggregateDirty = true;
       return true;
@@ -2876,13 +2878,18 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.restoreTask = task;
   }
 
+  private forgetCounts(): void {
+    this.aggregationProvider.reset();
+    this.bubbleMemory.dispose();
+  }
+
   private destroyResources(): void {
     this.cancelExactFrame();
     this.originRun.cancel();
     this.selectionRun.cancel();
     this.deleteAggregateResources();
     this.deleteEasterEggResources();
-    this.aggregationProvider.reset();
+    this.forgetCounts();
     this.aggregationBackend = 'typescript';
     destroySelectedLayer(this.cacheSnapshot?.selected);
     if (this.gpu !== null) destroyGpuResources(this.gpu);

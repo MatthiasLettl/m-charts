@@ -5,7 +5,7 @@ import { BubbleCache } from '../../packages/m-charts/src/m-scatter/core/bubbleCa
 import { findBubblePlaces } from '../../packages/m-charts/src/m-scatter/core/bubblePlaces.ts';
 import { createPixelGrid, type BubbleView } from '../../packages/m-charts/src/m-scatter/core/bubbles.ts';
 import { findHeatmapRowsAsync, getFirstHeatmapSourceIndices, type HeatmapCounter, type HeatmapRowFinder } from '../../packages/m-charts/src/m-scatter/core/heatmap.ts';
-import { countBubblesWithGpu } from '../../packages/m-charts/src/m-scatter-webgpu/core/bubbleCounter.ts';
+import { BubbleGpuMemory, countBubblesWithGpu } from '../../packages/m-charts/src/m-scatter-webgpu/core/bubbleCounter.ts';
 import { getCompactBytes, getCompactEncoding, isCompact, type CompactColumn } from '../../packages/m-charts/src/m-scatter-webgpu/core/compactColumn.ts';
 import { countHeatmapWithGpu, findCellRowsWithGpu, type HeatmapGpuRows } from '../../packages/m-charts/src/m-scatter-webgpu/core/heatmapCounter.ts';
 import { findRepeatedRowsWithGpu } from '../../packages/m-charts/src/m-scatter-webgpu/core/repeatedRows.ts';
@@ -246,45 +246,49 @@ export async function compareBubbles(rowCount: number) {
     const y = fill(Y);
     const gpuY = upload(device, y);
     const gpuX = isNumbered ? { ...gpuY, storageMode: 3 as const, values: x } : upload(device, x);
-    for (const isWhole of [true, false]) {
+    // The same memory for all of them, as when someone filters and selects.
+    const memories = new Map<number, BubbleGpuMemory>();
+    for (const [hasFilter, hasSelection] of [[false, false], [true, true], [true, false], [false, true]] as const) {
       const groups = new Map<number, Map<number, PlainBubble>>();
       for (let row = 0; row < rowCount; row += 1) {
         const [left, top] = [x[row]! + 0, y[row]! + 0];
-        if (!Number.isFinite(left) || !Number.isFinite(top) || (!isWhole && !isMarked(mask, row))) continue;
+        if (!Number.isFinite(left) || !Number.isFinite(top) || (hasFilter && !isMarked(mask, row))) continue;
         let column = groups.get(left);
         if (column === undefined) groups.set(left, column = new Map());
         let place = column.get(top);
         if (place === undefined) column.set(top, place = { count: 0, first: row, selected: 0, x: left, y: top });
         place.count += 1;
-        if (!isWhole && isMarked(marks, row)) place.selected += 1;
+        if (hasSelection && isMarked(marks, row)) place.selected += 1;
       }
       const places = [...groups.values()].flatMap((column) => [...column.values()]);
       const end = isNumbered ? rowCount : max / (X === Float32Array ? 7 : 1);
       const yEnd = max / (Y === Float32Array ? 7 : 1);
-      const columns = { ...isWhole ? {} : { activeMask: mask }, x, y: { y } } as Parameters<BubbleCache['collect']>[0];
+      const columns = { ...hasFilter ? { activeMask: mask } : {}, x, y: { y } } as Parameters<BubbleCache['collect']>[0];
       // With few slots the rows need many passes, and with a wrong estimate some of them have to be split.
       for (const [maxSlots, rowEstimate] of [[2 ** 24, null], [2 ** 14, null], [2 ** 16, 100]] as const) {
         let count = 0;
         const caches = [new BubbleCache(), new BubbleCache()];
-        for (const [from, to] of [[0, 1], [0.2, 0.31]] as const) {
+        const memory = memories.get(maxSlots) ?? new BubbleGpuMemory();
+        memories.set(maxSlots, memory);
+        for (const [from, to] of [[0, 1], [0.2, 0.31], [0.1, 0.9]] as const) {
           const view: BubbleView = {
             hoverRows: [], limit: 40_000, plotHeightPx: 230, plotId: 'y', plotWidthPx: 310, xRange: { max: end * to, min: end * from }, yKey: 'y',
             yRange: { max: yEnd * to, min: yEnd * from },
           };
-          const selection = isWhole ? undefined : new RowList(marks, rowCount);
+          const selection = hasSelection ? new RowList(marks, rowCount) : undefined;
           const [found, slow] = [await finish(caches[0]!.collect(columns, y, selection, view, {
             countBubbles: async (query, isCurrent) => {
               const answer = await countBubblesWithGpu(
                 device, { ...query, rowEstimate: rowEstimate ?? query.rowEstimate },
-                { selected: isWhole ? null : selected, visible: isWhole ? all : visible, x: gpuX, y: gpuY }, isCurrent, maxSlots,
+                { selected: hasSelection ? selected : null, visible: hasFilter ? visible : all, x: gpuX, y: gpuY }, isCurrent, { maxSlots, memory },
               );
               if (answer !== null) count += 1;
               return answer;
             },
             findRepeatedRows: () => null,
           })), await finish(caches[1]!.collect(columns, y, selection, view))];
-          const expected = pickPlainly(places, view, !isWhole);
-          const title = `${name} ${isWhole} ${maxSlots} ${from}`;
+          const expected = pickPlainly(places, view, hasSelection);
+          const title = `${name} ${hasFilter} ${hasSelection} ${maxSlots} ${from}`;
           for (const [kind, { bubbles }] of [['graphics card', found], ['page', slow]] as const) {
             if (bubbles.totalAggregateCount !== expected.total) wrong.push(`${title}: ${bubbles.totalAggregateCount} instead of ${expected.total} on the ${kind}`);
             const read = (key: keyof PlainBubble) => expected.shown.map((place) => place[key]).join();
@@ -293,9 +297,10 @@ export async function compareBubbles(rowCount: number) {
             ] as const) if (Array.from(column, (value) => value + 0).join() !== read(key)) wrong.push(`${title}: other ${key} on the ${kind}`);
           }
         }
-        passes[`${name} ${isWhole} ${maxSlots}`] = count;
+        passes[`${name} ${hasFilter} ${hasSelection} ${maxSlots}`] = count;
       }
     }
+    for (const memory of memories.values()) memory.dispose();
     gpuY.buffer.destroy();
     if (!isNumbered) gpuX.buffer.destroy();
   }
