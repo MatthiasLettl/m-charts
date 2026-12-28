@@ -1,9 +1,14 @@
 import { resolve } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { isolatePage } from './isolatePage.ts';
 
 const fixture = `/@fs${resolve('tests/browser/parallelReference.browser.ts')}`;
 const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+
+/** Errors and warnings of a page. The tests read its pictures, which some drivers call slow. */
+const collectMessages = (page: Page, messages: string[]) => page.on('console', (message) => {
+  if (['error', 'warning'].includes(message.type()) && !message.text().includes('GPU stall due to ReadPixels')) messages.push(message.text());
+});
 
 const cases = {
   'every line of colored rows': { rows: 60_000, styled: true },
@@ -110,7 +115,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       test.skip(renderer === 'webgpu' && !hardware);
       const errors: string[] = [];
       page.on('pageerror', (error) => errors.push(error.message));
-      page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
+      collectMessages(page, errors);
       await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
       const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareDraggedBrushes(options),
         { fixture, options: { compact, filters, renderer, rows } });
@@ -130,7 +135,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       test.skip(renderer === 'webgpu' && !hardware);
       const errors: string[] = [];
       page.on('pageerror', (error) => errors.push(error.message));
-      page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
+      collectMessages(page, errors);
       await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
       const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareClientView(options),
         { fixture, options: { colorBy, renderer } });
@@ -145,7 +150,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       test.skip(renderer === 'webgpu' && !hardware);
       const errors: string[] = [];
       page.on('pageerror', (error) => errors.push(error.message));
-      page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
+      collectMessages(page, errors);
       await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
       const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareMovedAxes(options),
         { fixture, options: { renderer, rows } });
@@ -171,7 +176,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       test.skip(renderer === 'webgpu' && !hardware);
       const errors: string[] = [];
       page.on('pageerror', (error) => errors.push(error.message));
-      page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
+      collectMessages(page, errors);
       await isolatePage(page);
       await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
       const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareSharedColumns(options),
