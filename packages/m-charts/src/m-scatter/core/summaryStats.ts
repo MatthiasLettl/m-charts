@@ -22,11 +22,52 @@ export interface FastScatterCompareSummaries {
   visible: FastScatterCompareSummary;
 }
 
-interface MetricAccumulator {
-  count: number;
-  max: number;
-  min: number;
-  sum: number;
+/** Numbers from this size on could add up to infinity. They are added as smaller ones. */
+const HUGE = 2 ** 900;
+const SHRINK = 2 ** -128;
+
+/**
+ * A sum with the rounding errors of each step, so that the order of the rows does not matter, after Ogita, Rump and Oishi,
+ * "Accurate Sum and Dot Product", SIAM Journal on Scientific Computing 26(6), 2005, https://doi.org/10.1137/030601818.
+ */
+class ExactSum {
+  private error = 0;
+  private sum = 0;
+
+  add(value: number): void {
+    const next = this.sum + value;
+    const added = next - this.sum;
+    this.error += this.sum - (next - added) + (value - added);
+    this.sum = next;
+  }
+
+  get value(): number {
+    return this.sum + this.error;
+  }
+}
+
+class MetricAccumulator {
+  private count = 0;
+  private readonly huge = new ExactSum();
+  private max = -Infinity;
+  private min = Infinity;
+  private readonly sum = new ExactSum();
+
+  add(value: number): void {
+    if (!Number.isFinite(value)) return;
+    this.count += 1;
+    this.max = Math.max(this.max, value);
+    this.min = Math.min(this.min, value);
+    if (Math.abs(value) < HUGE) this.sum.add(value);
+    else this.huge.add(value * SHRINK);
+  }
+
+  finish(): FastScatterMetricSummary {
+    const { count, huge, max, min, sum } = this;
+    if (count === 0) return { count, max: null, mean: null, min: null };
+    const mean = huge.value / count / SHRINK + sum.value / count;
+    return { count, max, mean: mean > max ? max : mean < min ? min : mean, min };
+  }
 }
 
 export function createFastScatterCompareSummaries(
@@ -50,7 +91,7 @@ export function createFastScatterSelectedCompareSummary(
   spec: FastScatterPlotSpec,
   selectedSourceIndices: Uint32Array,
 ): FastScatterCompareSummary {
-  const accumulators = createMetricAccumulators(spec);
+  const metrics = spec.plots.map(({ id, yKey }) => ({ accumulator: new MetricAccumulator(), id, y: columns.y[yKey] }));
 
   const source = columns.sourceIndex;
   const selected = source && selectedSourceIndices.length
@@ -61,16 +102,10 @@ export function createFastScatterSelectedCompareSummary(
     if (selected && !selected.has(source![i]!)) continue;
     const pointIndex = selected ? i : selectedSourceIndices[i]!;
     if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
-    for (const plot of spec.plots) {
-      const y = columns.y[plot.yKey];
-
-      if (y !== undefined && pointIndex < y.length) {
-        addMetricValue(accumulators[plot.id], y[pointIndex]);
-      }
-    }
+    for (const { accumulator, y } of metrics) if (y !== undefined && pointIndex < y.length) accumulator.add(y[pointIndex]!);
   }
 
-  return finalizeMetricAccumulators(accumulators);
+  return finishMetrics(metrics);
 }
 
 export function createFastScatterVisibleCompareSummary(
@@ -78,7 +113,10 @@ export function createFastScatterVisibleCompareSummary(
   spec: FastScatterPlotSpec,
   viewport: FastScatterViewport,
 ): FastScatterCompareSummary {
-  const accumulators = createMetricAccumulators(spec);
+  const metrics = spec.plots.map(({ id, yKey }) => {
+    const range = viewport.yByPlot[id];
+    return { accumulator: new MetricAccumulator(), id, range: range && normalizeRange(range), y: columns.y[yKey] };
+  });
   const xRange = normalizeRange(viewport.x);
   // Rows without a known order are looked at one by one, as sorting them takes far longer.
   const ordered = getKnownXOrder(columns);
@@ -88,85 +126,18 @@ export function createFastScatterVisibleCompareSummary(
     const pointIndex = ordered === null ? i : getPointIndexAtXOrder(ordered, i);
     if (ordered === null && !(columns.x[i]! >= xRange.min && columns.x[i]! <= xRange.max)) continue;
     if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
-    for (const plot of spec.plots) {
-      const y = columns.y[plot.yKey];
-      const yRange = viewport.yByPlot[plot.id];
-
-      if (y === undefined || yRange === undefined) {
-        continue;
-      }
-
-      const value = y[pointIndex];
-      const normalizedYRange = normalizeRange(yRange);
-
-      if (value >= normalizedYRange.min && value <= normalizedYRange.max) {
-        addMetricValue(accumulators[plot.id], value);
-      }
+    for (const { accumulator, range, y } of metrics) {
+      if (y === undefined || range === undefined) continue;
+      const value = y[pointIndex]!;
+      if (value >= range.min && value <= range.max) accumulator.add(value);
     }
   }
 
-  return finalizeMetricAccumulators(accumulators);
+  return finishMetrics(metrics);
 }
 
-function createMetricAccumulators(
-  spec: FastScatterPlotSpec,
-): Record<string, MetricAccumulator> {
-  const accumulators: Record<string, MetricAccumulator> = {};
-
-  for (const plot of spec.plots) {
-    accumulators[plot.id] = {
-      count: 0,
-      max: Number.NEGATIVE_INFINITY,
-      min: Number.POSITIVE_INFINITY,
-      sum: 0,
-    };
-  }
-
-  return accumulators;
-}
-
-function addMetricValue(accumulator: MetricAccumulator, value: number): void {
-  if (!Number.isFinite(value)) {
-    return;
-  }
-
-  accumulator.count += 1;
-  accumulator.max = Math.max(accumulator.max, value);
-  accumulator.min = Math.min(accumulator.min, value);
-  accumulator.sum += value;
-}
-
-function finalizeMetricAccumulators(
-  accumulators: Record<string, MetricAccumulator>,
-): FastScatterCompareSummary {
-  const summaries: FastScatterCompareSummary = {};
-
-  for (const [plotId, accumulator] of Object.entries(accumulators)) {
-    summaries[plotId] = finalizeMetricAccumulator(accumulator);
-  }
-
-  return summaries;
-}
-
-function finalizeMetricAccumulator(
-  accumulator: MetricAccumulator,
-): FastScatterMetricSummary {
-  if (accumulator.count === 0) {
-    return {
-      count: 0,
-      max: null,
-      mean: null,
-      min: null,
-    };
-  }
-
-  return {
-    count: accumulator.count,
-    max: accumulator.max,
-    mean: accumulator.sum / accumulator.count,
-    min: accumulator.min,
-  };
-}
+const finishMetrics = (metrics: readonly { readonly accumulator: MetricAccumulator; readonly id: string }[]): FastScatterCompareSummary =>
+  Object.fromEntries(metrics.map(({ accumulator, id }) => [id, accumulator.finish()]));
 
 function normalizeRange(range: { readonly min: number; readonly max: number }): {
   max: number;

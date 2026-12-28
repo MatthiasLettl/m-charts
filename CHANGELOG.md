@@ -104,7 +104,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   somebody asks, so they are the ones with the new values then.
 - The selected bars of a histogram stay when a formula changes that the histogram does not use. Before, the selection was cleared.
 - Colors by rules can differ by one of 256 steps in 0.1 to 3 % of the rows. Which rule colors a row stays exact.
-- Means in the summaries of a scatter plot can differ in their last digit, since rows are added in another order.
+- Means in the summaries of a scatter plot can differ in their last digits, since they are now calculated with the rounding errors of the sum.
 - `previewRowLimit` of linked plots has no limit by default, before 10 million rows. Setting it works as before.
 - `selectedVisualUpdateDelayMs` of parallel coordinates is 0 by default instead of 100, so a new selection shows at once.
 - `isOrdering` of a table is false sooner after a sort.

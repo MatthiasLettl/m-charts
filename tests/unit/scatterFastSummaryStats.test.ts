@@ -12,7 +12,7 @@ import {
   createFastScatterVisibleCompareSummary,
   type FastScatterViewport,
 } from '../../packages/m-charts/src/m-scatter/core/index.ts';
-import { getKnownXOrder } from '../../packages/m-charts/src/xy-plot/core/xOrder.ts';
+import { getKnownXOrder, withXOrder } from '../../packages/m-charts/src/xy-plot/core/xOrder.ts';
 
 const records: ScatterRecord[] = [
   makeRecord('alpha', 0, -2, 10, 100),
@@ -79,6 +79,28 @@ assert.deepEqual(
     count: values.length, max: Math.max(...values), mean: values.reduce((sum, value) => sum + value, 0) / values.length, min: Math.min(...values),
   });
   assert.equal(getKnownXOrder({ x }), null);
+}
+
+{
+  // A known order of the rows changes nothing, whatever the numbers add up to on the way.
+  const spec = { plots: [{ id: 'plot', label: 'Y', yKey: 'y' }], xLabel: 'X' };
+  const range = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE };
+  const third = Array.from({ length: 999 }, (_, row) => (row % 3 === 2 ? -1 : 1) * 1e308);
+  for (const [values, mean] of [
+    [[1e16, 1, -1e16], 1 / 3], [[1e308, 1e308, -1e308], 1e308 / 3], [third, 1e308 / 3], [[0.1, 0.1, 0.1], 0.1], [[Number.MAX_VALUE, Number.MAX_VALUE, Number.MAX_VALUE], Number.MAX_VALUE],
+    [[5e-324, 5e-324], 5e-324], [[2 ** 1000, 3, -(2 ** 1000)], 1], [Array.from({ length: 5000 }, (_, row) => (row % 2 === 0 ? 1e15 : -1e15) + row % 7), Array.from({ length: 5000 }, (_, row) => row % 7).reduce((sum, value) => sum + value) / 5000],
+  ] as const) {
+    const x = Float64Array.from(values, (_, row) => values.length - (row * 7919) % values.length);
+    const y = { y: Float64Array.from(values) };
+    const summarize = () => createFastScatterVisibleCompareSummary({ x, y }, spec, { x: range, yByPlot: { plot: range } }).plot;
+    const summary = summarize();
+    assert.ok(Math.abs(summary!.mean! / mean - 1) <= Number.EPSILON, `${summary!.mean} instead of ${mean}`);
+    assert.equal(getKnownXOrder({ x }), null);
+    withXOrder({ x });
+    assert.ok(getKnownXOrder({ x }) !== null);
+    assert.deepEqual(summarize(), summary);
+    assert.deepEqual(createFastScatterSelectedCompareSummary({ y }, spec, Uint32Array.from(values, (_, row) => values.length - 1 - row)).plot, summary);
+  }
 }
 
 console.log('scatter-fast summary stats tests passed');
