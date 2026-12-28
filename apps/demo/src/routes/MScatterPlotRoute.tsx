@@ -70,7 +70,7 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes, useRowCheck } from '../state/demoRows.ts';
+import { getStyledRows, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes, useRowCheck } from '../state/demoRows.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { LargeFilters } from '../components/LargeFilters.tsx';
 import { describeRouteVariant } from '../state/demoRouteMeta.ts';
@@ -244,6 +244,8 @@ type DatasetLoadState =
       clientFields?: DemoClientFields;
       /** Tells the colors of datasets with compact columns. Those have no other fields. */
       look?: Uint8Array;
+      /** With how many rows of these there is room for formulas. */
+      styledRows?: number;
       fetchMs: number;
       loadTimeMs: number;
       parseMs: number;
@@ -712,6 +714,8 @@ export function MScatterPlotRoute() {
     [clientViewColumns, look],
   );
   useDisposeClientView(largeView);
+  const styledRows = (datasetState.status === 'loaded' ? datasetState.styledRows : undefined) ?? 0;
+  const formulaView = clientView ?? (largeView !== null && largeView.dataset.rowCount <= styledRows ? largeView : null);
   const [clientMutationError, setClientMutationError] = useState('');
   const [clientPending, setClientPending] = useState(false);
   const [clientTextQuery, setClientTextQuery] = useState('');
@@ -1478,16 +1482,16 @@ export function MScatterPlotRoute() {
   }, [clientView, applyClientMutation]);
 
   const getClientViewProjectedDomain = useCallback(() => {
-    if (clientView === null || clientViewColumns === null || plottedDataset === null) return null;
+    if (formulaView === null || clientViewColumns === null || plottedDataset === null) return null;
     const projection = evaluateFastScatterClientView(
-      { view: clientView },
+      { view: formulaView },
       clientViewColumns,
     );
     return calculateFastScatterDomain(
       projection.interactionColumns,
       plottedDataset.spec,
     );
-  }, [clientView, clientViewColumns, plottedDataset]);
+  }, [clientViewColumns, formulaView, plottedDataset]);
 
   const fitClientViewViewport = useCallback(() => {
     const domain = getClientViewProjectedDomain();
@@ -2854,8 +2858,8 @@ export function MScatterPlotRoute() {
                 </div>
               </dl>
             </section>
-            {largeView !== null && <><LargeFilters chart="scatter" view={largeView} /><FormulaLimit rows={getDemoSizes().at(-1)!} /></>}
-            {clientView !== null && <FormulaPanel chart="scatter" onMove={fitClientViewViewport} rows={clientView.dataset.rowCount} view={clientView} />}
+            {largeView !== null && <><LargeFilters chart="scatter" view={largeView} />{largeView.dataset.rowCount > styledRows && <FormulaLimit rows={styledRows} />}</>}
+            {formulaView !== null && <FormulaPanel chart="scatter" onMove={fitClientViewViewport} rows={formulaView.dataset.rowCount} view={formulaView} />}
             <section className="control-section scatter-fast-display-controls">
               <h2>{t('Display')}</h2>
               <div className="scatter-fast-control-stack">
@@ -4006,6 +4010,7 @@ export function MScatterPlotRoute() {
 async function loadLargeScatterDataset(
   startedAt: number, rows: number, signal: AbortSignal, onProgress: (share: number) => void,
 ): Promise<Omit<LoadedDatasetState, 'status'>> {
+  const styledRows = await getStyledRows([2, 2]);
   const { byteLength, columns, look, spec } = await loadLargeRows(rows, [2, 2, 1], () => loadLargeScatterColumns(rows, signal, onProgress));
   const loadTimeMs = performance.now() - startedAt;
   return {
@@ -4017,6 +4022,7 @@ async function loadLargeScatterDataset(
     parseMs: 0,
     sourceFormat: 'generated',
     sourceUrl: 'generated',
+    styledRows,
     tableMetadata: { tableCount: 1, ...describeTables(rows, []) },
   };
 }

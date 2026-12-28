@@ -9,6 +9,7 @@ import type { MapFrame, MapImage, MapImagePart, MapPart, MapPointPart } from '..
 import { getStrokeEndSteps, MAP_UNIFORM_BYTES, writeMapUniforms } from '../../m-map/core/uniforms.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
+import { createDeviceRestart } from '../../plot-engine-webgpu/core/deviceRestart.js';
 import { WebgpuCoverage, type WebgpuCoverageImage } from '../../plot-engine-webgpu/core/coverage.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { WebgpuTimestampProfiler } from '../../plot-engine-webgpu/core/timestampProfiler.js';
@@ -96,12 +97,14 @@ export class MapWebgpuRenderer extends MapRenderer {
   private image: { hasLevels: boolean; hasMarks: boolean; readonly levelCount: number } | null = null;
   /** The height of flat layers. */
   private readonly noAltitude = createMapBuffer(new Float32Array(1));
-  private readonly settings: Pick<MapWebgpuRendererOptions, 'lifecycle' | 'requestTimestampQuery' | 'sharedGpu'>;
+  private readonly restart: ReturnType<typeof createDeviceRestart>;
+  private readonly settings: Pick<MapWebgpuRendererOptions, 'requestTimestampQuery' | 'sharedGpu'>;
   private uploadBytes = 0;
 
   constructor({ lifecycle, requestTimestampQuery, sharedGpu, ...options }: MapWebgpuRendererOptions) {
     super(options);
-    this.settings = { lifecycle, requestTimestampQuery, sharedGpu };
+    this.restart = createDeviceRestart(() => this.initialize(), lifecycle);
+    this.settings = { requestTimestampQuery, sharedGpu };
     this.interactive = this.initialize();
     this.ready = this.interactive;
     this.interactive.catch((error: unknown) => {
@@ -467,7 +470,7 @@ export class MapWebgpuRenderer extends MapRenderer {
 
   private async initialize(): Promise<void> {
     const startedAt = performance.now();
-    const { lifecycle, requestTimestampQuery, sharedGpu } = this.settings;
+    const { requestTimestampQuery, sharedGpu } = this.settings;
     const context = await leaseWebgpuContext({
       alphaMode: 'premultiplied',
       canvas: this.canvas,
@@ -475,9 +478,7 @@ export class MapWebgpuRenderer extends MapRenderer {
         if (this.isDisposed) return;
         this.destroyResources();
         this.context = null;
-        lifecycle?.onContextLost?.(info);
-        if (info.reason === 'destroyed') return;
-        this.initialize().then(() => lifecycle?.onContextRestored?.(), (error: unknown) => lifecycle?.onError?.(error));
+        void this.restart(info);
       },
       requestTimestampQuery,
       sharedGpu,

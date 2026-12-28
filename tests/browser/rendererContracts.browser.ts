@@ -84,6 +84,57 @@ export async function startup(chart: keyof typeof plots, renderer?: PlotRenderer
   }
 }
 
+/** Loses the graphics card of a chart some times after its picture, or each time before there is one. Tells what the chart reports. */
+export async function loseDevices(chart: keyof typeof plots, when: 'afterPicture' | 'atPicture' | 'atStart') {
+  const { requestDevice } = GPUAdapter.prototype;
+  const { getCurrentTexture } = GPUCanvasContext.prototype;
+  let isLosing = false;
+  let lose = () => {};
+  GPUAdapter.prototype.requestDevice = async function (options) {
+    const device = await requestDevice.call(this, options);
+    // A device that a page destroys itself counts as given up, so this one tells of a real loss.
+    const lost = new Promise<GPUDeviceLostInfo>((resolve) => {
+      lose = () => {
+        device.destroy();
+        resolve({ message: 'No memory', reason: 'unknown' } as GPUDeviceLostInfo);
+      };
+    });
+    Object.defineProperty(device, 'lost', { value: lost });
+    if (isLosing && when === 'atStart') lose();
+    return device;
+  };
+  GPUCanvasContext.prototype.getCurrentTexture = function () {
+    const texture = getCurrentTexture.call(this);
+    if (isLosing && when === 'atPicture') setTimeout(lose);
+    return texture;
+  };
+  const plot = await plots[chart]({ renderer: 'webgpu' }) as Awaited<ReturnType<typeof plots.scatter>>;
+  const events: string[] = [];
+  try {
+    await plot.ready;
+    plot.on('contextlost', () => { events.push('lost'); });
+    plot.on('contextrestored', () => { events.push('restored'); });
+    plot.on('renderstate', ({ message, state }) => { if (state === 'error') events.push(message!); });
+    if (when === 'afterPicture') {
+      for (let count = 0; count < 5; count += 1) {
+        lose();
+        while (events.length < count * 2 + 2) await frame();
+        // Until the chart has drawn again.
+        for (let left = 0; left < 5; left += 1) await frame();
+      }
+    } else {
+      isLosing = true;
+      lose();
+      while (plot.commands.getRenderSnapshot().renderState !== 'error' && events.length < 40) await frame();
+    }
+    return { events, state: plot.commands.getRenderSnapshot().renderState };
+  } finally {
+    plot.dispose();
+    Object.assign(GPUAdapter.prototype, { requestDevice });
+    Object.assign(GPUCanvasContext.prototype, { getCurrentTexture });
+  }
+}
+
 /** Whether a canvas loses its picture in a frame that does not draw it again, while the size of the plot changes. */
 export async function resizePlot(chart: keyof typeof plots | 'heatmap', renderer: ResolvedPlotRenderer) {
   const isHeatmap = chart === 'heatmap';

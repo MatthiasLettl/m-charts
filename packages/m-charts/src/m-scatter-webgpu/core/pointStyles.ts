@@ -6,7 +6,7 @@ import {
   getFormSize, getFormStyle, getLargestSize, hasColumn, hasOwnColors, hasOwnForms, hasPainting, isPackedColor, isSameColor, packForm,
 } from '../../m-scatter/core/pointStyles.js';
 import {
-  copyBytes, describeColumn, findPaintColumn, MAX_KEPT_BYTES, type ColumnLayer, type PaintColumn,
+  copyBytes, describeColumn, findPaintColumn, getValueBytes, MAX_KEPT_BYTES, type ColumnLayer, type PaintColumn,
 } from '../../m-scatter/core/paintJob.js';
 import { sampleMarks, sampleRows, type MarkSample } from '../../m-scatter/core/markSample.js';
 import { RampValues, writeInBlocks } from '../../m-scatter/core/rampValues.js';
@@ -15,9 +15,10 @@ import { createPauses } from '../../plot-engine/core/pauses.js';
 import { createRowPainter } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices } from '../../plot-engine/core/rowWork.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
-import { paceUploads } from '../../plot-engine-webgpu/core/upload.js';
+import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { createLargeBuffer, GpuMemoryError, paceUploads } from '../../plot-engine-webgpu/core/upload.js';
 import { FAST_SCATTER_WEBGPU_STYLE_COMPOSE_SHADER } from './shaders.js';
-import { paintStyles } from './stylePainter.js';
+import { PART_ROWS, paintStyles, type PassingColumn } from './stylePainter.js';
 import type { FastScatterWebgpuPackedStyles } from './types.js';
 
 /** 1 MB. Chromium takes three times as long for all rows with larger parts. */
@@ -87,6 +88,7 @@ export class ScatterPointStyles {
   /** What the marks look like on average, unless columns tell. */
   private sample: MarkSample | null = null;
   private isGrowing = false;
+  private maxKeptBytes = MAX_KEPT_BYTES;
   private rowCount = 0;
   private sources: { colors?: Source; forms?: Source } = {};
 
@@ -111,12 +113,13 @@ export class ScatterPointStyles {
    * `isIndexed` gives rows without own styles a look that follows from their
    * number. What is on the GPU for `base` is used again. Call `takeOver` then.
    * `floats` has the columns that are on the GPU as they are. With `isGrowing` each row gets its words, as tables of
-   * colors and numbers cannot take more rows.
+   * colors and numbers cannot take more rows. With less `maxKeptBytes` for the columns of rules,
+   * the next change of a rule takes longer.
    */
   static async fromColumns(
     device: GPUDevice, columns: FastScatterPointColumns, capacity: number,
-    { base = null, floats, isGrowing = false, isIndexed = false }: {
-      base?: ScatterPointStyles | null; floats?: ReadonlyMap<unknown, GPUBuffer>; isGrowing?: boolean; isIndexed?: boolean;
+    { base = null, floats, isGrowing = false, isIndexed = false, maxKeptBytes = MAX_KEPT_BYTES }: {
+      base?: ScatterPointStyles | null; floats?: ReadonlyMap<unknown, GPUBuffer>; isGrowing?: boolean; isIndexed?: boolean; maxKeptBytes?: number;
     } = {},
   ): Promise<ScatterPointStyles> {
     const styles = new ScatterPointStyles(device, capacity);
@@ -124,6 +127,7 @@ export class ScatterPointStyles {
     styles.floats = floats;
     styles.rowCount = columns.x.length;
     styles.isGrowing = isGrowing;
+    styles.maxKeptBytes = maxKeptBytes;
     const hasForms = hasOwnForms(columns);
     if (isIndexed && !hasForms && !hasOwnColors(columns)) {
       styles.flags = IS_INDEXED;
@@ -136,13 +140,15 @@ export class ScatterPointStyles {
       if (hasForms) await styles.setForms(columns);
       if (floats === undefined) {
         // The styles of the source stay as they are.
-        for (const { buffer } of styles.columns) buffer.destroy();
-        styles.columns = [];
+        styles.dropColumns();
       }
       return styles;
     } catch (error) {
       styles.destroy();
-      throw error;
+      if (maxKeptBytes === 0 || !(error instanceof GpuMemoryError)) throw error;
+      base?.dropColumns();
+      await waitForGpuWork(device.queue);
+      return ScatterPointStyles.fromColumns(device, columns, capacity, { base, floats, isGrowing, isIndexed, maxKeptBytes: 0 });
     }
   }
 
@@ -205,7 +211,7 @@ export class ScatterPointStyles {
 
   /** Null when only the page can work the words out. */
   private async paint(name: 'colors' | 'forms', plan: StylePlan | null, count: number): Promise<GPUBuffer | null> {
-    const painted = plan && await paintStyles(this.device, plan, count, () => this.createBuffer(name), (layer) => this.getColumn(layer));
+    const painted = plan && await paintStyles(this.device, plan, count, () => this.createCheckedBuffer(name), (layer) => this.getColumn(layer));
     this.uploadBytes += painted?.uploadBytes ?? 0;
     return painted?.buffer ?? null;
   }
@@ -220,6 +226,16 @@ export class ScatterPointStyles {
     const shared = this.floats?.get(layer.values);
     if (shared !== undefined) return { buffer: shared, values: layer.values };
     const { numbers, values, wordCount, write } = describeColumn(layer, this.rowCount);
+    const keptBytes = this.columns.reduce((bytes, { buffer }) => bytes + buffer.size, 0);
+    // It would not stay anyway, see `takeOver`.
+    if (keptBytes + wordCount * 4 > this.maxKeptBytes) {
+      const perWord = 4 / getValueBytes({ numbers, values });
+      const buffer = this.createBuffer('passing-style-column', false, Math.min(PART_ROWS / perWord, wordCount) * 4);
+      const passing: PassingColumn = {
+        buffer, numbers, values, write: (start, count) => this.fillBuffer(buffer, write, { count: Math.ceil(count / perWord), start: start / perWord }),
+      };
+      return passing;
+    }
     const column = { buffer: await this.createWords('style-column', wordCount, write, { size: wordCount * 4 }), numbers, values };
     this.columns.push(column);
     return column;
@@ -253,7 +269,7 @@ export class ScatterPointStyles {
       if (column === undefined) {
         return this.createWords(name, count, writeInBlocks(count, (words, start, rows) => { numbers!.write(words, start, rows); }));
       }
-      const buffer = this.createBuffer(name);
+      const buffer = await this.createCheckedBuffer(name);
       const encoder = this.device.createCommandEncoder({ label: 'm-scatter-webgpu/copy-column' });
       encoder.copyBufferToBuffer(column, 0, buffer, 0, count * 4);
       this.device.queue.submit([encoder.finish()]);
@@ -271,7 +287,7 @@ export class ScatterPointStyles {
     const { base } = this;
     this.base = null;
     let keptBytes = 0;
-    const kept = this.columns.filter(({ buffer }) => (keptBytes += buffer.size) <= MAX_KEPT_BYTES);
+    const kept = this.columns.filter(({ buffer }) => (keptBytes += buffer.size) <= this.maxKeptBytes);
     for (const column of this.columns) if (!kept.includes(column) && !base?.columns.includes(column)) column.buffer.destroy();
     this.columns = kept;
     if (base === null) return;
@@ -442,8 +458,7 @@ export class ScatterPointStyles {
     }
     if (this.flags & IS_COMPACT) return this.appendPacked(packCompact(columns, start, count), start);
     // They lack the new rows.
-    for (const { buffer } of this.columns) buffer.destroy();
-    this.columns = [];
+    this.dropColumns();
     let bytes = 0;
     let isRebound = false;
     if (hasOwnColors(columns)) {
@@ -473,6 +488,11 @@ export class ScatterPointStyles {
       }
     }
     return { bytes, isRebound };
+  }
+
+  private dropColumns(): void {
+    for (const { buffer } of this.columns) buffer.destroy();
+    this.columns = [];
   }
 
   destroy(): void {
@@ -514,42 +534,54 @@ export class ScatterPointStyles {
     return { bytes, isRebound };
   }
 
+  private createBuffer(label: string, mappedAtCreation = false, size?: number): GPUBuffer {
+    return this.device.createBuffer({ ...this.describeBuffer(label, size), mappedAtCreation });
+  }
+
+  private createCheckedBuffer(label: string, size?: number): Promise<GPUBuffer> {
+    return createLargeBuffer(this.device, this.describeBuffer(label, size));
+  }
+
   /** Every row has four bytes, unless there is another size. */
-  private createBuffer(label: string, mappedAtCreation = false, size = Math.max(4, this.capacity * 4)): GPUBuffer {
+  private describeBuffer(label: string, size = Math.max(4, this.capacity * 4)): GPUBufferDescriptor {
     const { maxBufferSize, maxStorageBufferBindingSize } = this.device.limits;
     if (size > Math.min(maxBufferSize, maxStorageBufferBindingSize)) {
       throw new Error(`Styles of ${this.capacity} points require ${size} bytes, exceeding the limits of this device.`);
     }
-    return this.device.createBuffer({
-      label: `m-scatter-webgpu/${label}`, mappedAtCreation, size,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE,
-    });
+    return { label: `m-scatter-webgpu/${label}`, size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE };
   }
 
   /** Fills a new buffer in parts, so that the page can work in between. */
   private async createWords(
     label: string, count: number, fill: Fill, { header, size }: { readonly header?: Words; readonly size?: number } = {},
   ): Promise<GPUBuffer> {
-    const { queue } = this.device;
     const first = header?.length ?? 0;
-    const buffer = this.createBuffer(label, false, header ? (first + count) * 4 : size);
+    const buffer = await this.createCheckedBuffer(label, header ? (first + count) * 4 : size);
     try {
-      if (header !== undefined) queue.writeBuffer(buffer, 0, header);
-      const words: Words = new Uint32Array(Math.min(CHUNK_ROWS, count));
-      const pause = createPauses();
-      for (let row = 0; row < count; row += CHUNK_ROWS) {
-        const part = words.subarray(0, count - row);
-        fill(part, row, part.length);
-        queue.writeBuffer(buffer, (first + row) * 4, part);
-        await paceUploads(queue, part.byteLength);
-        await pause();
-      }
+      if (header !== undefined) this.device.queue.writeBuffer(buffer, 0, header);
+      await this.fillBuffer(buffer, fill, { count, first });
     } catch (error) {
       buffer.destroy();
       throw error;
     }
     this.uploadBytes += buffer.size;
     return buffer;
+  }
+
+  /** Writes `count` words from `start` on. The first one goes to the place `first` of the buffer. */
+  private async fillBuffer(
+    buffer: GPUBuffer, fill: Fill, { count, first = 0, start = 0 }: { readonly count: number; readonly first?: number; readonly start?: number },
+  ): Promise<void> {
+    const { queue } = this.device;
+    const words: Words = new Uint32Array(Math.min(CHUNK_ROWS, count));
+    const pause = createPauses();
+    for (let at = 0; at < count; at += CHUNK_ROWS) {
+      const part = words.subarray(0, count - at);
+      fill(part, start + at, part.length);
+      queue.writeBuffer(buffer, (first + at) * 4, part);
+      await paceUploads(queue, part.byteLength);
+      await pause();
+    }
   }
 
   private writeWords(buffer: GPUBuffer, start: number, end: number, fill: Fill): number {

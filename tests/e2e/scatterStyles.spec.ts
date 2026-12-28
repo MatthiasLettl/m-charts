@@ -30,6 +30,15 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(results['rules 1'].bytesPerRow).toBeLessThan(0.5);
   });
 
+  test(`${renderer} works out the same styles when the graphics card cannot keep the columns of the rules`, async ({ page }) => {
+    test.slow(!hasGpu, 'Many rows take seconds without a graphics card.');
+    test.skip(renderer === 'webgpu' && !hasGpu, 'Requires an actual WebGPU adapter.');
+    await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+    // More than one part of the rows.
+    const result = await page.evaluate(async ({ fixture, renderer, rows }) => (await import(fixture)).comparePassingColumns(renderer, rows), { fixture, renderer, rows: 2 ** 23 + 300_001 });
+    expect(result).toEqual({ different: [0, 0, 0, 0, 0, 0], errors: [] });
+  });
+
   for (const [order, rows] of [
     ['any order', 300_000], ['the order of X', 1_000_000], ['the order of X, and more than keep it', 1_200_000],
   ] as const) test(`${renderer} leaves out only marks that others cover, with rows in ${order}`, async ({ page }) => {
@@ -107,6 +116,24 @@ test('webgpu shows the same points on a slow graphics card as on a fast one', as
     expect(colors, name).toBeGreaterThan(10);
     expect(slowParts, name).toBeGreaterThan(0);
   }
+});
+
+test('webgpu mixes styles with little memory, or tells why it cannot', async ({ page }) => {
+  test.skip(!hasGpu, 'Requires an actual WebGPU adapter.');
+  await page.setViewportSize({ height: 400, width: 800 });
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  await page.exposeFunction('takePicture', async () => (await page.screenshot({ scale: 'css' })).toString('base64'));
+  // Fewer rows take so little that the charts do not check whether there is room.
+  const { results: [full, fuller, enough], starts } = await page.evaluate(async (fixture) => (await import(fixture)).mixStylesWithoutMemory(17_000_000), fixture);
+  expect(full).toMatchObject({ picture: { largestStep: 0 }, states: [] });
+  expect(full.bytesPerRow).toBeCloseTo(8, 0);
+  expect(full.peakPerRow).toBeLessThan(12);
+  expect(full.picture.colors).toBeGreaterThan(1_000);
+  // The last picture stays.
+  const message = 'The memory of the graphics card is not enough for this chart.';
+  expect(fuller).toMatchObject({ picture: { largestStep: 0 }, states: [message] });
+  expect(enough).toMatchObject({ picture: { largestStep: 0 }, states: ['ready'] });
+  expect(starts).toEqual([[message, 'room', 'ready'], [message, 'room', 'ready']]);
 });
 
 test('webgpu tells about rows without memory and shows the next ones', async ({ page }) => {

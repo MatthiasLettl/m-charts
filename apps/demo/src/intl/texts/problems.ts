@@ -8,6 +8,9 @@ export const problemsGerman = {
     'WebGPU ist in diesem Browser oder auf diesem Gerät nicht verfügbar. Nutze eine sichere Verbindung und einen Browser mit WebGPU.',
   'WebGPU is unavailable in this browser or device. Use a secure context and a browser with WebGPU enabled. No GPU adapter was returned.':
     'WebGPU ist in diesem Browser oder auf diesem Gerät nicht verfügbar. Der Browser nennt keine Grafikkarte dafür.',
+  'The memory of the graphics card is not enough for this chart.': 'Der Speicher der Grafikkarte reicht für dieses Diagramm nicht.',
+  'The graphics card was lost several times before the chart was drawn. Its memory may not be enough.':
+    'Die Grafikkarte ist mehrmals ausgefallen, bevor das Diagramm gezeichnet war. Vielleicht reicht ihr Speicher nicht.',
   'Neither WebGPU nor WebGL2 could start the chart.': 'Weder mit WebGPU noch mit WebGL2 konnte das Diagramm starten.',
 
   'WebGL2 is unavailable in this browser.': 'WebGL2 ist in diesem Browser nicht verfügbar.',
