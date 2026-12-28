@@ -42,13 +42,14 @@ export function createHistogramRowBins(
   columns: HistogramColumns,
   parameter: HistogramParameterSpec,
   subplot: HistogramBinLayout,
+  shown: RowMask | null = null,
 ): RowWork<LinkSteps> {
   const rows = getHistogramRows(columns);
   const { grid, values } = getBinnedValues(rows, parameter, subplot);
   const { usesKernels } = rows.means;
   return createLinkSteps<LinkSteps>(
     subplot.bins.length < 0x7fff ? Int16Array : Int32Array, values, usesKernels ? getBinNumber(values, grid) : null,
-    (bins, from, to) => assignBins(values, grid, usesKernels, (block, firstRow) => bins.set(block, firstRow), from, to),
+    (bins, from, to) => assignBins(values, grid, usesKernels, (block, firstRow) => bins.set(block, firstRow), from, to), shown,
   );
 }
 

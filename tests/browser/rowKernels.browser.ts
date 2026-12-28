@@ -967,6 +967,8 @@ export async function compareLinkSteps(rowCount: number) {
   const parameter = { key: 'value', kind: 'numeric' as const, label: 'Value' };
   const plotSpec = { parameters: [parameter], subplots: [{ id: 'value', label: 'Value', parameterKey: 'value' }] };
   const result: Record<string, { found: number; threads: boolean; wrong: number }> = {};
+  // The columns of formulas also have values for the rows that a filter hides.
+  const shown = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, (_, word) => word % 7 === 0 ? 0 : Math.imul(word + 1, 0x9e3779b1));
   for (const Type of [Float32Array, Float64Array, Uint8Array, Int16Array, Uint32Array]) {
     const shared = new Type(new SharedArrayBuffer(rowCount * Type.BYTES_PER_ELEMENT) as unknown as ArrayBuffer);
     for (let row = 0; row < rowCount; row += 1) shared[row] = special[row] ?? (row % 3 === 0 ? Math.imul(row, 0x9e3779b1) >>> 25 : (Math.imul(row, 0x9e3779b1) >>> 0) / 2 ** 25 - 10);
@@ -986,12 +988,14 @@ export async function compareLinkSteps(rowCount: number) {
     for (const domain of [{ max: 90, min: 10 }, { max: 0.3, min: 0.1 }, { max: 100, min: 100 }, { max: 300, min: -20 }]) {
       await compare(`axis ${domain.min} to ${domain.max}`, (values) => createAxisSteps(values, cutAxis(domain)));
     }
+    await compare('axis with hidden rows', (values) => createAxisSteps(values, cutAxis({ max: 90, min: 10 }), shown));
     for (const [binSize, x] of [[0.7, { max: 90, min: 1 }], [3, { max: 73.3, min: 12.7 }], [10, { max: 100, min: 40 }]] as const) {
       const toColumns = (values: typeof plain) => ({ ids: { length: rowCount } as readonly string[], parameters: [parameter], valuesByParameter: { value: values } }) as HistogramColumns;
       const subplot = buildHistogramAggregation(toColumns(plain), {
         binSizes: [{ binSize, mode: 'continuous', parameterKey: 'value', subplotId: 'value' }], plotSpec: { ...plotSpec, parameters: [{ ...parameter, domain: x }] },
       }).subplots[0]!;
       await compare(`bins of ${binSize}`, (values) => createHistogramRowBins(toColumns(values), { ...parameter, domain: x }, subplot));
+      if (binSize === 3) await compare('bins with hidden rows', (values) => createHistogramRowBins(toColumns(values), { ...parameter, domain: x }, subplot, shown));
     }
   }
   return result;

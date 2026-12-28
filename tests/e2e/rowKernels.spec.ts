@@ -147,7 +147,7 @@ test('linked charts get the same steps from all cores as from a loop', async ({ 
   const entries = Object.entries(result);
   expect(entries.filter(([, { threads, wrong }]) => !threads || wrong > 0)).toEqual([]);
   expect(entries.filter(([, { found }]) => found > 0).length).toBeGreaterThan(25);
-  expect(entries).toHaveLength(35);
+  expect(entries).toHaveLength(45);
 });
 
 test('a computer that stops the workers gets the same results and new workers, but not for ever', async ({ page }) => {

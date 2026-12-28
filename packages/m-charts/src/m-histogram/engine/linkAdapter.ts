@@ -4,7 +4,7 @@ import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { combineRowMasks, createRowMask, getCombinedRowMask, getRowMaskCount, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
-  createLinkHistory, hasPositionalRows, limitRows, limitSteps, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind, type LinkSteps,
+  createLinkHistory, hasPositionalRows, limitRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind, type LinkSteps,
 } from '../../client-data-view/core/linkAdapter.js';
 import {
   createBinSearch, createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile, type HistogramBinLayout,
@@ -95,16 +95,16 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
   /** The rows that have a value in the bars. */
   const getRows = ({ parameterKey }: HistogramBinLayout, columns = options.getColumns()) => getValueRows(columns, [columns.valuesByParameter[parameterKey]]);
 
-  function* createBins(subplot: HistogramBinLayout): RowWork<LinkSteps> {
+  function* createBins(subplot: HistogramBinLayout, shown: RowMask | null): RowWork<LinkSteps> {
     const parameter = findParameter(subplot);
-    return parameter === undefined ? new Int16Array(getRowCount()).fill(-1) : yield* createHistogramRowBins(options.getColumns(), parameter, subplot);
+    return parameter === undefined ? new Int16Array(getRowCount()).fill(-1) : yield* createHistogramRowBins(options.getColumns(), parameter, subplot, shown);
   }
 
   function getRange(subplot: HistogramBinLayout): LinkRange {
     const shown = getRows(subplot);
     return {
       dimension: {
-        createSteps: () => limitSteps(createBins(subplot), shown),
+        createSteps: () => createBins(subplot, shown),
         key: JSON.stringify([createHistogramBinsKey(options.getColumns(), subplot), objectKey(shown)]),
         stepCount: subplot.bins.length,
         values: options.getColumns().valuesByParameter[subplot.parameterKey] ?? [],

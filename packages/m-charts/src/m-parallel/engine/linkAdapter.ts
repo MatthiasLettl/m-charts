@@ -7,7 +7,7 @@ import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import type { NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import {
-  createLinkHistory, equalRows, isVisibleLinkedRows, limitRows, limitSteps, objectKey, registerLinkAdapter,
+  createLinkHistory, equalRows, isVisibleLinkedRows, limitRows, objectKey, registerLinkAdapter,
   type LinkGesture, type LinkRange,
 } from '../../client-data-view/core/linkAdapter.js';
 import {
@@ -64,7 +64,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     const others = brushes.filter((brush) => brush.parameter !== axis);
     return {
       dimension: {
-        createSteps: () => limitSteps(createAxisSteps(values, steps), shown),
+        createSteps: () => createAxisSteps(values, steps, shown),
         key: JSON.stringify([axis, objectKey(values), objectKey(shown), steps.min, steps.max]),
         stepCount: AXIS_STEP_COUNT,
         values,
@@ -212,14 +212,14 @@ export function cutAxis({ max, min }: { readonly max: number; readonly min: numb
 }
 
 /** @internal */
-export function createAxisSteps(values: ArrayLike<number>, axis: AxisSteps): RowWork<Int16Array> {
+export function createAxisSteps(values: ArrayLike<number>, axis: AxisSteps, shown: RowMask | null = null): RowWork<Int16Array> {
   const { max, min, toStep } = axis;
   return createLinkSteps(Int16Array, values, getStepNumber(values, axis), (steps, from, to) => {
     for (let row = from; row < to; row += 1) {
       const value = values[row]!;
       steps[row] = value >= min && value <= max ? toStep(value) : -1;
     }
-  });
+  }, shown);
 }
 
 /** The calculation of `toStep`, with `NO_STEP` outside of the axis. Null when only a loop can read the column. */
