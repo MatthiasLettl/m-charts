@@ -34,7 +34,7 @@ for (const { area, count, drag, filter, id } of CHARTS) {
     await page.setViewportSize({ height: 900, width: 1440 });
     await open(page, id);
     await isReady(page, ROWS);
-    await expect(sizes(page)).toHaveText([...SMALL, ...LARGE(id)]);
+    await expect(sizes(page)).toHaveText([...SMALL, '101M', ...LARGE(id)]);
 
     const canvas = page.locator(`[data-record-count="${ROWS}"] canvas`).first();
     const box = (await page.locator(area).first().boundingBox())!;
@@ -62,7 +62,7 @@ for (const { area, count, drag, filter, id } of CHARTS) {
 
   test(`${id} has no compact columns on WebGL2`, async ({ page }) => {
     await open(page, id, '&renderer=webgl2', 1_000);
-    await expect(sizes(page)).toHaveText(SMALL);
+    await expect(sizes(page)).toHaveText(['1K', ...SMALL]);
   });
 
   test(`${id} tells when the memory is too small, and goes back`, async ({ page }) => {

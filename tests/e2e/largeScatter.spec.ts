@@ -19,7 +19,7 @@ test('a table with compact columns shows, filters and selects its rows', async (
   page.on('pageerror', ({ message }) => errors.push(message));
   await open(page, '&xMode=index');
   await isReady(page, ROWS);
-  await expect(sizes(page).getByRole('button')).toHaveText(['1M', '10M', '25M', '100M', '250M', '1B']);
+  await expect(sizes(page).getByRole('button')).toHaveText(['1M', '10M', '25M', '100M', '101M', '250M', '1B']);
   // The time is the only order that the table has.
   await expect(page.getByTestId('scatter-fast-x-axis')).toBeDisabled();
   await expect(page.getByRole('button', { name: 'X index' })).toBeDisabled();
@@ -65,7 +65,7 @@ test('a table with compact columns shows, filters and selects its rows', async (
 for (const search of ['&renderer=webgl2', '&tables=multi', '&webgpuData=stream-local']) {
   test(`compact columns are not for ${search.slice(1)}`, async ({ page }) => {
     await open(page, search, 1_000);
-    await expect(sizes(page).getByRole('button')).toHaveText(['1M', '10M', '25M', '100M']);
+    await expect(sizes(page).getByRole('button')).toHaveText(['1K', '1M', '10M', '25M', '100M']);
   });
 }
 
