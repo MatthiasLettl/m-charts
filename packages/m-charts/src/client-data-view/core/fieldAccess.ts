@@ -83,7 +83,7 @@ export function derive<Value>({ derived }: ColumnCache, name: string, fields: re
 export function forgetColumns({ derived, epochs }: ColumnCache, fields: readonly ClientDataField[]): void {
   const columns = new Set<object>(fields.map(getColumnKey).flatMap((key) => {
     const times = epochs.get(key) ?? undefined;
-    return [key, times ?? key, times && timeOrders.get(times) || key];
+    return [key, times ?? key, times && timeOrders.get(times)?.order || key];
   }));
   derived.splice(0, derived.length, ...derived.filter(({ inputs }) => inputs.every((input) => columns.has(input))));
 }

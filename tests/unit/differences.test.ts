@@ -4,7 +4,7 @@ import { decodeClientField } from '../../packages/m-charts/src/client-data-view/
 import { createFieldReader } from '../../packages/m-charts/src/client-data-view/core/fieldDecoding.ts';
 import { calculateDifferences } from '../../packages/m-charts/src/client-data-view/core/differences.ts';
 import { datetimeBigInt, finiteNumeric } from '../../packages/m-charts/src/client-data-view/core/expressions.ts';
-import { createColumnCache } from '../../packages/m-charts/src/client-data-view/core/fieldAccess.ts';
+import { createColumnCache, forgetColumns } from '../../packages/m-charts/src/client-data-view/core/fieldAccess.ts';
 import { compareValues } from '../../packages/m-charts/src/client-data-view/core/predicates.ts';
 import { createFullRowMask, createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import type { ClientDataField, ClientDataTransformation } from '../../packages/m-charts/src/client-data-view/core/types.ts';
@@ -210,6 +210,22 @@ for (const rowCount of [50, KERNEL_ROWS + 7]) {
   const input: ClientDataField = { kind: 'numeric', values: Float64Array.from({ length: rowCount }, (_, row) => row * 7_919 % 65_537) };
   const values = calculateDifferences({ direction: 'backward', input, order, parts: [] }, createFullRowMask(rowCount), createColumnCache(), rowCount);
   assert.ok(Float64Array.from({ length: 5_000 }, (_, row) => values[row + 1] as number).every((change) => change === 0 || change === 1));
+}
+
+// New values in one field leave the order that follows from the times of another one.
+{
+  const rowCount = 200;
+  const input = { kind: 'numeric', values: Float64Array.from({ length: rowCount }, (_, row) => row) } as const;
+  const time: ClientDataField = { kind: 'datetime-ns', values: Array.from({ length: rowCount }, (_, row) => row % 9 === 4 ? null : BigInt((row * 37) % rowCount)) };
+  const cache = createColumnCache();
+  calculateDifferences({ direction: 'backward', input, order: time, parts: [] }, createFullRowMask(rowCount), cache, rowCount);
+  const readOrders = () => cache.derived.filter(({ name }) => name.startsWith('order')).map(({ value }) => value);
+  const orders = readOrders();
+  assert.equal(orders.length, 1);
+  forgetColumns(cache, [{ ...input, values: input.values.slice() }, time]);
+  assert.ok(readOrders()[0] === orders[0]);
+  forgetColumns(cache, [input]);
+  assert.equal(readOrders().length, 0);
 }
 
 console.log('Differences passed.');
