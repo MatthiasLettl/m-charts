@@ -403,8 +403,8 @@ export function fillEndBlocks(blocks: Blocks, starts: BlockStarts, ends: BlockEn
   }
 }
 
-/** The latitude in Mercator radians, about 84 degrees, from which on a stroke can reach a pole or its surroundings. */
-const POLAR_RADIANS = 2.9;
+/** A latitude in Mercator radians, just before the edge of the flat map. Closer to a pole a stroke can reach any longitude. */
+const POLAR_RADIANS = 3.1;
 
 /** Strokes with a short length go no further than that, so nobody has to look at their ends. */
 function widenBlocks(blocks: Blocks, starts: Blocks, meters: number, from: number, to: number): void {
@@ -414,8 +414,8 @@ function widenBlocks(blocks: Blocks, starts: Blocks, meters: number, from: numbe
     const [minX, maxX, minY, maxY] = [starts[at]!, starts[at + 1]!, starts[at + 2]!, starts[at + 3]!];
     const latitude = Math.max(Math.abs(minY - WORLD_UNITS / 2), Math.abs(maxY - WORLD_UNITS / 2)) * radians;
     // The scale of the map grows towards the poles, also on the way of the stroke.
-    const scale = Math.cosh(latitude + 1.5 * angle * Math.cosh(latitude));
-    const room = latitude > POLAR_RADIANS ? WORLD_UNITS : 1.01 * angle * scale / radians + 2;
+    const farthest = latitude + 1.5 * angle * Math.cosh(latitude);
+    const room = farthest > POLAR_RADIANS ? WORLD_UNITS : 1.01 * angle * Math.cosh(farthest) / radians + 2;
     const isAround = minX < room || maxX + room >= WORLD_UNITS;
     blocks[at] = isAround ? 0 : minX - room;
     blocks[at + 1] = isAround ? 0xffff_ffff : maxX + room;
