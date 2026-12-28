@@ -252,7 +252,8 @@ pub unsafe fn keep(
     let blur = |axis: &Axis| {
         let span = axis.max - axis.min;
         // 32 bits also have no room for such a large span, or for the scale of such a small one.
-        let is_extreme = !(span as f32).is_finite() || ((TOP - BOTTOM) / span) as f32 == f32::INFINITY;
+        let is_extreme =
+            !(span as f32).is_finite() || ((TOP - BOTTOM) / span) as f32 == f32::INFINITY;
         match axis.kind {
             U32 | I32 | F64 => f64::INFINITY,
             _ if is_extreme => f64::INFINITY,

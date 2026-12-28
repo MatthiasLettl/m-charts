@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 
+import { createParallelBatchBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import {
   createParallelWebgpuBuffers,
   selectParallelRecordIdsByBrushes,
@@ -126,6 +127,17 @@ for (const compactTypedColumns of [false, true]) {
   const metadata = axisMetadataByAxis!.level!;
   assert.ok(metadata.kind === 'categorical');
   assert.deepEqual(Array.from(rawValuesByAxis.level!, (code) => metadata.categories.find(({ encoded }) => encoded === code)?.value), [...codes].map(String));
+}
+
+// Codes of a stream have their places on the axis before their names arrive.
+for (const preparedDomainsByAxis of [undefined, { level: { max: 1.5, min: -0.5, span: 2 } }]) {
+  const encoders: Parameters<typeof createParallelBatchBuffers>[2] = new Map();
+  const read = (names: readonly string[], codes: readonly number[]) => createParallelBatchBuffers({
+    axes: [{ categories: names.map((value) => ({ value })), key: 'level', kind: 'categorical' }], axisOrder: ['level'], ids: codes.map(String), valuesByAxis: { level: Uint8Array.from(codes) },
+  }, { preparedDomainsByAxis, trustedEncodedTypedColumns: true }, encoders).domainsByAxis.level;
+  if (!preparedDomainsByAxis) assert.deepEqual(read([], []), { max: 0, min: 0, span: 0 });
+  assert.deepEqual(read([], [1, 0]), { max: 1.5, min: -0.5, span: 2 });
+  assert.deepEqual(read(['off', 'on'], [0, 0]), { max: 1.5, min: -0.5, span: 2 });
 }
 
 // Trusted booleans are only read once, and other numbers are still an error.
