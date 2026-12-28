@@ -40,6 +40,8 @@ const spec: MapPlotSpec = {
 const start: MapViewport = { center: { x: 4, y: 54 }, zoom: 7 };
 
 type Plot = Awaited<ReturnType<typeof createMapPlot>>;
+let link: ReturnType<typeof createPlotLink>;
+let linkedView: ReturnType<typeof createScatterClientDataView>;
 let plot: Plot;
 let log: string[] = [];
 let others: { dispose(): void }[] = [];
@@ -421,11 +423,12 @@ export async function openLinked(renderer: ResolvedPlotRenderer) {
   host.after(second);
   const columns = createColumns();
   const viewOf = createMapClientDataView({ columns });
-  const link = createPlotLink({ rowCount: count });
+  link = createPlotLink({ rowCount: count });
   await open(renderer, { clientView: { view: viewOf }, columns });
   const points = { ids: columns.ids, x: columns.x, y: { speed: columns.y.speed! } };
+  linkedView = createScatterClientDataView({ columns: points });
   const scatter = await createScatterPlot(second, {
-    axisMode: 'xy', clientView: { view: createScatterClientDataView({ columns: points }) }, columns: points, mode: 'select', renderer,
+    axisMode: 'xy', clientView: { view: linkedView }, columns: points, mode: 'select', renderer,
     spec: { plots: [{ id: 'speed', label: 'Speed', yKey: 'speed' }], xLabel: 'Longitude' },
     viewport: { x: { max: 6, min: 2 }, yByPlot: { speed: { max: 80, min: 0 } } },
   });
@@ -446,6 +449,12 @@ export async function openLinked(renderer: ResolvedPlotRenderer) {
   await settle(150);
   const shown = plot.commands.getDataBounds()!.x;
   return { area, matches, shown };
+}
+
+/** How many rows the scatter plot of `openLinked` shows at the moment, and whether the map has a selection. */
+export async function readLinked() {
+  await settle(200);
+  return { hasSelection: link.hasSelection('map'), shown: linkedView.evaluate().metrics.activeRowCount };
 }
 
 /** A track that crosses the view with every row, and first only shows the rows on one side. The filter goes while a selection looks for them. */

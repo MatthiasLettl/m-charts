@@ -58,7 +58,7 @@ export interface PlotLinkChangeEvent {
   readonly id: string | null;
 }
 
-/** Any scatter, histogram or parallel plot that was created with a `clientView`. */
+/** Any plot that was created with a `clientView`. */
 export interface LinkablePlot {
   readonly hostElement: HTMLElement;
   dispose(): void;

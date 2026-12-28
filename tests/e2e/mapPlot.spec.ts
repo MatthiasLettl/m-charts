@@ -228,6 +228,18 @@ for (const renderer of RENDERERS) {
     expect(area.max).toBe(54);
     // Rows 0 to 19 of the scatter plot are the first ten steps.
     expect(shown.max).toBeCloseTo(2.9, 5);
+
+    // A drag on the map leads the other plot, before and after its end.
+    const before = await call(page, 'readLinked');
+    await page.mouse.move(60, 60);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(400, 500, { steps: 4 });
+    const during = await call(page, 'readLinked');
+    await page.mouse.up({ button: 'right' });
+    const after = await call(page, 'readLinked');
+    expect(before).toEqual({ hasSelection: false, shown: 80 });
+    expect(during).toEqual({ hasSelection: false, shown: 21 });
+    expect(after).toEqual({ hasSelection: true, shown: 21 });
     await call(page, 'close');
   });
 

@@ -102,7 +102,8 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
     observe(listener) {
       const subscriptions = [
         plot.on('brushstart', ({ defaultAction, target: { plotId, yKey, yKeys = [yKey] } }) => {
-          if (defaultAction === 'select' && yKeys.length === 1 && getColumns().y[yKeys[0]!] !== undefined) {
+          // Maps share this adapter, but look for the marks on the screen.
+          if (defaultAction === 'select' && 'yByPlot' in plot.commands.getStateSnapshot().viewport && yKeys.length === 1 && getColumns().y[yKeys[0]!] !== undefined) {
             findBrush(getColumns(), plotId, yKeys[0]!).prepare();
           }
         }),
