@@ -159,4 +159,38 @@ for (const Type of [Uint8Array, Uint16Array]) {
   assert.equal(after.result.values.length, 40_000);
 }
 
+// Names of codes without a row can change for so long that the results of a formula get new codes. The numbers of a chart stay the same.
+{
+  const NAMES = 30_000;
+  const steps = [KERNEL_ROWS, KERNEL_ROWS + 40, KERNEL_ROWS + 90, KERNEL_ROWS + 91, KERNEL_ROWS * 3];
+  const used = [29_000, 7, 12_345, 20_001];
+  const codes = Uint16Array.from({ length: steps.at(-1)! }, (_, row) => row % 1_000 === 999 ? 500 + row % 7 : used[row % used.length]!);
+  for (const isLate of [false, true]) {
+    const read = (count: number, step: number): ClientDataSet => {
+      // Later, many of them have the same name, so that the ones behind get smaller codes.
+      const names = Array.from({ length: NAMES }, (_, code) => used.includes(code) || code >= 500 && code < 507 ? `kind ${code}` : code < 20_000 && step > 2 ? 'same' : `step ${step}, ${code}`);
+      const columns: TableColumns = { axisByColumn: { kind: createAxis(names.map((name, code) => createCategory(code, name))) }, rowCount: count, values: { kind: codes.subarray(0, count) } };
+      return { fields: createStreamedTableFields(columns, new Map(), {}), rowCount: count };
+    };
+    const state = { transformations: [{ expression: expressions.loud!, id: 'loud', op: 'calculate', output: 'loud' }] } as const;
+    const view = createClientDataView({ dataset: read(steps[0]!, 0), state });
+    let last = view.evaluate();
+    let projection = projectClientField(last.fields.loud!, []);
+    // A chart can read its numbers later.
+    if (!isLate) assert.equal(projection.values.length, steps[0]);
+    for (const [step, count] of steps.entries()) {
+      if (step === 0) continue;
+      const evaluation = appendClientViewRows(view, read(count, step).fields, count);
+      assert.ok(continues(evaluation, last), 'no row changes');
+      projection = projectClientField(evaluation.fields.loud!, [], undefined, projection);
+      const { categories } = projection.encoding;
+      for (let row = 0; row < count; row += 1) {
+        const [number, code] = [projection.values[row]!, projection.getCodes!()[row]!];
+        if (number !== code || categories![number]?.value !== `kind ${codes[row]}!`) assert.fail(`row ${row} of ${count} has ${categories![number]?.label} instead of kind ${codes[row]}`);
+      }
+      last = evaluation;
+    }
+  }
+}
+
 console.log('streamed formulas: ok');

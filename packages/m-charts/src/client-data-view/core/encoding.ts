@@ -1,9 +1,10 @@
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { createReadonlyArrayView, extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createPlaceCounter, createPlaceCounts, createRowPainter, PLACE_ROWS, writeRows, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { BLOCK_ROWS, createBlockReader, createRowReader, isNumberArray, measureColumn, withNumber } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
-import { createNumberReader, getColumnCodes, getExactTimes, getKernelTimes, pickTimed, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
+import { createColumnCache, createNumberReader, getColumnCodes, getExactTimes, getKernelTimes, pickTimed, startsWith, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
 import { areTimesCalculated, createCategoryFinder, createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
 import { getFormula, getValueFormula, writeNumbers } from './formulaColumn.js';
 import { getGivenValues } from './renewedValues.js';
@@ -248,6 +249,8 @@ export function shareColumnCache(fields: Iterable<ClientDataField>, cache: Colum
 
 /** Written when something reads them. */
 interface ProjectedValues {
+  /** What `table` has the numbers of. */
+  readonly codes?: ColumnCodes;
   /** By code. Codes without a row have no number. */
   readonly table?: Float64Array;
   /** Whether hidden rows have the number of their code as well. */
@@ -270,14 +273,16 @@ function projectCodes(field: ClientDataField, categories: CategoryNumbers, known
   if (codes === null) return null;
   const last = projectedCodes.get(codes);
   const first = known?.projected?.table && known.projected;
-  const table = (first ? continueTable(first.table!, codes, known!.length, categories, formula?.activeMask) : null)
-    ?? findTable(codes, categories, first && { length: known!.length, table: first.table! }, formula?.activeMask);
+  // A formula gives its results other codes when there are too many of them. Their categories keep their numbers.
+  const isLonger = first !== undefined && continues(codes.codes, first.codes!.codes) && startsWith(codes.values, first.codes!.values);
+  const table = (isLonger ? continueTable(first.table!, codes, known!.length, categories, formula?.activeMask) : null)
+    ?? findTable(codes, categories, isLonger ? { length: known!.length, table: first.table! } : undefined, formula?.activeMask);
   if (table === null) return null;
   // A chart keeps its numbers after a filter that changes none of them. Codes without a row can have another number.
   // Their number is free for the next category, so it must not stay in the table.
   if (last !== undefined && table.every((number, code) => Number.isNaN(number) || Object.is(last.table![code], number))) return withTable(last, table);
-  const isWhole = first === undefined || (first.isWhole! && (first.table === table || first.table!.every((number, code) => Object.is(number, table[code]))));
-  const projected = writeWhenRead(codes.codes, table, isWhole, first);
+  const isWhole = first === undefined || (isLonger && first.isWhole! && (first.table === table || first.table!.every((number, code) => Object.is(number, table[code]))));
+  const projected = writeWhenRead(codes, table, isWhole, first);
   if (isWhole) projectedCodes.set(codes, projected);
   return projected;
 }
@@ -285,7 +290,7 @@ function projectCodes(field: ClientDataField, categories: CategoryNumbers, known
 /** The same numbers for the visible rows, whose codes are the ones in `table`. */
 function withTable(projected: ProjectedValues, table: Float64Array): ProjectedValues {
   return {
-    getCodes: projected.getCodes, getValues: projected.getValues, isWhole: projected.isWhole,
+    codes: projected.codes, getCodes: projected.getCodes, getValues: projected.getValues, isWhole: projected.isWhole,
     get numbers() { return projected.numbers; },
     table,
     get words() { return projected.words; },
@@ -331,7 +336,8 @@ function continueTable(
   return table;
 }
 
-function writeWhenRead(column: ColumnCodes['codes'], table: Float64Array, isWhole: boolean, first: ProjectedValues | undefined): ProjectedValues {
+function writeWhenRead(codes: ColumnCodes, table: Float64Array, isWhole: boolean, first: ProjectedValues | undefined): ProjectedValues {
+  const { codes: column } = codes;
   const { length } = column;
   let { numbers, words } = first ?? {};
   /** Null for many rows. A kernel writes those, but needs some time for a table with many codes. */
@@ -342,6 +348,7 @@ function writeWhenRead(column: ColumnCodes['codes'], table: Float64Array, isWhol
     return values;
   };
   const projected: ProjectedValues = {
+    codes,
     getCodes() {
       if (words?.length === length) return words;
       const few = words && writeFew(words, toCategory);
@@ -436,8 +443,7 @@ function writeTimes(field: ClientDataField, origin: bigint, readTime: (row: numb
   const from = toWholeWord(first?.length ?? 0);
   const values = first === undefined ? createSharedArray(Float64Array, length) : extendColumn(first, length, from);
   // Filters may have read the texts of exact times already.
-  const cache = cacheByField.get(field);
-  const exact = cache && getExactTimes(field, cache);
+  const exact = getExactTimes(field, cacheByField.get(field) ?? createColumnCache());
   const time = getKernelTimes(field) ?? exact;
   if (time !== undefined) {
     const elapsed = pickTimed({ op: 'elapsed', times: [{ number: { op: 'number', value: 0 }, origin }, time] }, exact ?? {});

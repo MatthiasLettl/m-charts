@@ -467,6 +467,14 @@ export function getTimeNumbers(field: ClientDataField): TimeNumbers | null {
 /** Marks a row without a time. */
 const NO_EPOCH = -(2n ** 63n);
 const MAX_EPOCH = 2n ** 63n - 1n;
+const givenEpochs = new WeakMap<object, BigInt64Array>();
+
+/** Tells the times of a field that a chart has in 64 bits already, with the smallest number for rows without one. */
+export function shareEpochs(field: ClientDataField, epochs: BigInt64Array): ClientDataField {
+  givenEpochs.set(getColumnKey(field), epochs);
+  return field;
+}
+
 /** Columns that have a time for every row. */
 const wholeEpochs = new WeakSet<BigInt64Array>();
 
@@ -492,6 +500,8 @@ function createEpochReader(field: ClientDataField): (row: number) => bigint | nu
 /** `known` has the first rows. */
 function createEpochs(field: ClientDataField, known: BigInt64Array | undefined): BigInt64Array | null {
   if (!isFieldDecoded(field) && field.values instanceof BigInt64Array) return field.values;
+  const given = givenEpochs.get(getColumnKey(field));
+  if (given !== undefined) return given;
   const read = createEpochReader(field);
   const length = getFieldLength(field);
   const epochs = known === undefined ? createSharedArray(BigInt64Array, length) : extendColumn(known, length);

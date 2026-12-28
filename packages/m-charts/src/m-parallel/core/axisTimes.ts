@@ -1,4 +1,5 @@
 import { projectClientField } from '../../client-data-view/core/encoding.js';
+import { shareEpochs } from '../../client-data-view/core/fieldAccess.js';
 import { createListField } from '../../client-data-view/core/growingFields.js';
 import type { ClientDataField } from '../../client-data-view/core/types.js';
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
@@ -53,7 +54,8 @@ export function readAxisTimes(values: ArrayLike<unknown>, readTime: (row: number
 }
 
 export function createTimeField({ epochs, isWhole }: AxisTimes): ClientDataField {
-  return isWhole ? { kind: 'datetime-ns', values: epochs } : createListField('datetime-ns', epochs.length, (row) => epochs[row] === NO_TIME ? null : epochs[row]);
+  return isWhole ? { kind: 'datetime-ns', values: epochs }
+    : shareEpochs(createListField('datetime-ns', epochs.length, (row) => epochs[row] === NO_TIME ? null : epochs[row]), epochs);
 }
 
 /** Milliseconds since `origin`, or since the first time, which comes back as well. */

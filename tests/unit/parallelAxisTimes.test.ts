@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 
 import { appendClientViewRows, createClientDataView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
 import { createClientDataFingerprint } from '../../packages/m-charts/src/client-data-view/core/fingerprint.ts';
+import { createColumnCache, getExactTimes } from '../../packages/m-charts/src/client-data-view/core/fieldAccess.ts';
 import type { ClientDataViewState } from '../../packages/m-charts/src/client-data-view/core/types.ts';
+import { getAxisTimes } from '../../packages/m-charts/src/m-parallel/core/axisTimes.ts';
 import { createParallelFastBuffers, createParallelWebgpuBuffers, formatParallelFastAxisValue } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import { createParallelClientDataSet, createParallelClientDataView, evaluateParallelClientView } from '../../packages/m-charts/src/m-parallel/core/clientView.ts';
 import type { ParallelFastColumns } from '../../packages/m-charts/src/m-parallel/core/types.ts';
+import { KERNEL_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { ParallelStreamStorage } from '../../packages/m-charts/src/m-parallel-webgpu/adapters/streamStorage.ts';
 
 const origin = 1_766_000_000_123_456_789n;
@@ -111,6 +114,41 @@ for (const [type, readTimes] of Object.entries({
     assert.equal(countRows(evaluation.activeMask, count), evaluation.metrics.activeRowCount);
     assert.equal(evaluateParallelClientView({ view }, buffers).buffers.rawValuesByAxis.time, buffers.rawValuesByAxis.time);
   }
+}
+
+// Codes get their names from any batch, also after their first rows. Buffers of earlier batches stay as they are.
+{
+  const batches: readonly (readonly [codes: readonly number[], names?: readonly string[]])[] = [[[0, 1, 0], ['a', 'b']], [[2, 2, 1], ['a', 'b', 'c']], [[3, 0]], [[3, 4], ['d', 'e']]];
+  const read = ([codes, names]: typeof batches[number]) => ({ columns: {
+    axes: [{ categories: names?.map((value, order) => ({ label: value.toUpperCase(), order, value })), key: 'kind', kind: 'categorical' as const }], axisOrder: ['kind'],
+    ids: codes.map(String), valuesByAxis: { kind: Uint8Array.from(codes) },
+  } }) as unknown as ConstructorParameters<typeof ParallelStreamStorage>[0];
+  const storage = new ParallelStreamStorage(read(batches[0]!), { batches: [] as never, domainsByAxis: { kind: { max: 4.5, min: -0.5, span: 5 } } });
+  const readCategories = () => {
+    const metadata = storage.getBuffers().axisMetadataByAxis!.kind!;
+    assert.ok(metadata.kind === 'categorical');
+    return metadata.categories;
+  };
+  const readFields = () => createParallelClientDataSet({ buffers: storage.getBuffers() }).fields;
+  const view = createClientDataView({ dataset: { fields: readFields(), rowCount: 3 }, state: { filters: [{ id: 'kind', predicate: { field: 'kind', op: 'in', values: ['c', 'd'] } }] } });
+  const first = readCategories();
+  const counts = [view.evaluate(), ...batches.slice(1).map((batch) => {
+    storage.append(read(batch));
+    return appendClientViewRows(view, readFields(), storage.count);
+  })].map(({ metrics }) => metrics.activeRowCount);
+  assert.deepEqual(counts, [0, 2, 2, 4]);
+  assert.deepEqual(readCategories().map(({ encoded, label, value }) => [encoded, label, value]), ['a', 'b', 'c', 'd', 'e'].map((value, encoded) => [encoded, value.toUpperCase(), value]));
+  assert.equal(first.length, 2);
+  assert.equal(formatParallelFastAxisValue(storage.getBuffers().axisMetadataByAxis!.kind!, 2, 3), 'C');
+}
+
+// Filters and axes take the times with gaps as the chart has them.
+{
+  const values = Array.from({ length: KERNEL_ROWS + 5 }, (_, row) => row % 7 === 3 ? null : origin + BigInt(row));
+  const buffers = createParallelFastBuffers({ axes: [{ key: 'time', kind: 'datetime-ns' }], axisOrder: ['time'], ids: { length: values.length } as unknown as string[], valuesByAxis: { time: values as never } });
+  const field = createParallelClientDataSet({ buffers }).fields.time!;
+  assert.equal(getExactTimes(field, createColumnCache())?.epochs, getAxisTimes(buffers.axisMetadataByAxis!.time)?.epochs);
+  values.forEach((value, row) => { assert.ok(Object.is(buffers.rawValuesByAxis.time![row], value === null ? NaN : row / 1_000_000) || value !== null && buffers.rawValuesByAxis.time instanceof Float32Array); });
 }
 
 // Times beyond 64 bits stay exact as well.

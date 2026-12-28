@@ -153,7 +153,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - Lines whose values reach millions of times further than the visible range had wrong or missing pieces.
 - With WebGPU, scatter plots, lines and maps that start in a hidden element no longer cause an error or a warning of the graphics card.
 - Streams of parallel coordinates drew times and new categories of later batches in wrong places when the batches came as times or
-  category values, and filters missed them. Every batch counted from its own first time and numbered its own categories.
+  category values, and filters missed them. Every batch counted from its own first time and numbered its own categories. Codes
+  whose names only a later batch has in `axes` showed as numbers.
 - With WebGL2, parallel coordinates show rows that your app writes into the same array of visible rows, as they did with WebGPU.
 - In Firefox with WebGL2, parallel coordinates no longer write a warning to the console for each draw.
 - With WebGL2, a histogram could draw the wrong number of bars when a `metrics` listener changed it during an upload.

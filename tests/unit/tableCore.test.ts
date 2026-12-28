@@ -97,8 +97,8 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
 
   // Encoded times can be the same for times that are not. The list has the exact ones.
   const origin = 1_700_000_000_000_000_000n;
-  const createTimes = (values: Float64Array | Uint32Array, exact: readonly string[]) => createColumnSource(values, 3, {
-    columnKey: 'time', datetimeOriginNs: String(origin), datetimeOriginNsBigInt: origin, domain: { max: 5, min: 5 }, epochNsValues: exact, kind: 'datetime-ns',
+  const createTimes = (values: Float64Array | Uint32Array, exact: readonly string[], encodedScaleMs = 1) => createColumnSource(values, 3, {
+    columnKey: 'time', datetimeOriginNs: String(origin), datetimeOriginNsBigInt: origin, domain: { max: 5, min: 5 }, encodedScaleMs, epochNsValues: exact, kind: 'datetime-ns',
     parameterName: 'time', title: 'Time',
   });
   const exact = [origin + 3n, origin + 1n, origin + 2n].map(String);
@@ -108,6 +108,11 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
       assert.deepEqual(runNow(sortRows([{ isDescending: false, source: createTimes(values, list) }], 3)), Uint32Array.of(1, 2, 0));
     }
     assert.equal(runNow(sortRows([{ isDescending: false, source: createTimes(values, []) }], 3)), null);
+  }
+  // Larger numbers can stand for earlier times, or all of them for the same one.
+  for (const isDescending of [false, true]) {
+    const sort = (scale: number) => runNow(sortRows([{ isDescending, source: createTimes(Float64Array.of(1, 3, 2), [], scale) }], 3));
+    assert.deepEqual([sort(1), sort(-2), sort(0)], isDescending ? [Uint32Array.of(1, 2, 0), Uint32Array.of(0, 2, 1), Uint32Array.of(0, 1, 2)] : [Uint32Array.of(0, 2, 1), Uint32Array.of(1, 2, 0), Uint32Array.of(0, 1, 2)]);
   }
 }
 

@@ -280,8 +280,9 @@ export function getOrderedNumbers(source: TableColumnSource, locale?: string): O
   }
   if (axis !== undefined && axis.kind !== 'datetime-ns' && axis.kind !== 'boolean') return null;
   // Encoded times can be too coarse for close ones. The exact ones are in the list.
-  const hasExactTimes = axis?.kind === 'datetime-ns' && axis.epochNsValues?.length > 0;
-  return hasExactTimes && !isInteger ? null : { isReversed: false, values };
+  const { encodedScaleMs = 1, epochNsValues = undefined } = axis?.kind === 'datetime-ns' ? axis : {};
+  if (epochNsValues !== undefined && epochNsValues.length > 0 && !isInteger || !Number.isFinite(encodedScaleMs) || encodedScaleMs === 0) return null;
+  return { isReversed: encodedScaleMs < 0, values };
 }
 
 /** Whether different numbers of an array stay different after a scale and an offset. */

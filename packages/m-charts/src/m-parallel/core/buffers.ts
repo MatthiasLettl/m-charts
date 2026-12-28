@@ -236,6 +236,8 @@ export type ParallelAxisEncoder =
   | {
       dictionary: Map<string, number>;
       categories: { encoded: number; label: string; value: string }[];
+      /** Whether the metadata of a batch has this list, so that new categories need another one. */
+      isShared: boolean;
       kind: 'categorical' | 'boolean';
       metadata: ParallelFastAxisMetadata;
     }
@@ -386,8 +388,14 @@ function encodeParallelColumns(
   for (const parameter of axisOrder) {
     const axisValues = columns.valuesByAxis[parameter];
     const domain = domainsByAxis[parameter];
-    const encoder = encoders.get(parameter) ?? createParallelAxisEncoder(parameter, axisSpecByKey.get(parameter));
+    const spec = axisSpecByKey.get(parameter);
+    const known = encoders.get(parameter);
+    const encoder = known ?? createParallelAxisEncoder(parameter, spec);
     encoders.set(parameter, encoder);
+    // A later batch can name more categories. The others keep their numbers.
+    if (known?.kind === 'categorical') {
+      for (const { label, value } of createInitialCategories(spec?.categories, false)) if (!known.dictionary.has(value)) addCategory(known, value, label);
+    }
 
     if (axisValues === undefined) {
       throw new Error(`Parallel-fast axis "${parameter}" is missing typed values.`);
@@ -1518,6 +1526,7 @@ function createParallelAxisEncoder(
     return {
       categories,
       dictionary: new Map(categories.map((category) => [category.value, category.encoded])),
+      isShared: false,
       kind,
       metadata: {
         categories,
@@ -1672,18 +1681,15 @@ function encodeParallelAxisValue(
     recordIndex,
     encoder.kind === 'boolean',
   );
-  let encoded = encoder.dictionary.get(categoryKey);
+  return encoder.dictionary.get(categoryKey) ?? addCategory(encoder, categoryKey, String(rawValue));
+}
 
-  if (encoded === undefined) {
-    encoded = encoder.categories.length;
-    encoder.dictionary.set(categoryKey, encoded);
-    encoder.categories.push({
-      encoded,
-      label: String(rawValue),
-      value: categoryKey,
-    });
-  }
-
+/** Returns its number. */
+function addCategory(encoder: Extract<ParallelAxisEncoder, { kind: 'categorical' | 'boolean' }>, value: string, label: string): number {
+  if (encoder.isShared) [encoder.categories, encoder.isShared] = [[...encoder.categories], false];
+  const encoded = encoder.categories.length;
+  encoder.dictionary.set(value, encoded);
+  encoder.categories.push({ encoded, label, value });
   return encoded;
 }
 
@@ -1692,6 +1698,7 @@ function finalizeParallelAxisMetadata(
   domain: ParallelAxisDomain,
 ): ParallelFastAxisMetadata {
   if (encoder.kind === 'categorical' || encoder.kind === 'boolean') {
+    encoder.isShared = true;
     return {
       categories: encoder.categories,
       domain: { max: domain.max, min: domain.min },
