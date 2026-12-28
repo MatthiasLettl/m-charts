@@ -92,6 +92,14 @@ test('the points of a map that show are the same on all cores as without WebAsse
   expect(entries).toHaveLength(6);
 });
 
+test('a few of many rows count the same on all cores as on one', async ({ page }) => {
+  const result: Record<string, { hasThreads: boolean; isSame: boolean; length: number }> = await page.evaluate(
+    async (fixture) => (await import(fixture)).compareFewRows(3_000_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  expect(Object.entries(result).filter(([, { hasThreads, isSame, length }]) => !hasThreads || !isSame || length < 400)).toEqual([]);
+  expect(Object.keys(result)).toEqual(['cells', 'colors', 'lines']);
+});
+
 test('differences are the same on all cores as on one', async ({ page }) => {
   const result = await page.evaluate(
     async (fixture) => (await import(fixture)).compareDifferences(1_300_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,

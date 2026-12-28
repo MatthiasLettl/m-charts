@@ -1,6 +1,6 @@
 //! Lines between two columns: their values in 16 bits for a graphics card, and how many there are in each cell of a table.
 use crate::values::*;
-use crate::{BLOCK, Mask};
+use crate::{BLOCK, Mask, RowNumbers};
 use core::arch::wasm32::*;
 use core::ops::Range;
 
@@ -315,7 +315,7 @@ pub unsafe fn count(
     b: *const u8,
     colors: *const u32,
     lines: &Lines,
-    first: u32,
+    numbers: RowNumbers,
     rows: usize,
     mask: &Mask,
 ) {
@@ -415,7 +415,7 @@ pub unsafe fn count(
                 return;
             }
             // As in `countColoredLines`: every row rounds at another place.
-            let number = first.wrapping_add((at * 32 + row) as u32);
+            let number = numbers.get(at * 32 + row);
             let place = number.wrapping_mul(0x9e37_79b1) >> (40 - shift) << 8;
             let parts = u32x4(color & 255, color >> 8 & 255, color >> 16 & 255, 255);
             let sum = u32x4_add(

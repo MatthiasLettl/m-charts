@@ -163,6 +163,7 @@ function* runJob(data, kernels) {
   let count, pieces;
   const found = new Float64Array(buffer, kernels.found, foundCount);
   const first = new Uint32Array(buffer, kernels.first, 1);
+  const kept = new Uint32Array(buffer, kernels.kept, ${KERNEL_ROWS + 1});
   const written = output && new TYPES[output.type](buffer, kernels[output.place], ${KERNEL_ROWS});
   const slots = columns.map(({ type }, slot) => new TYPES[type](buffer, kernels.columns + slot * ${KERNEL_ROWS * 8}, ${KERNEL_ROWS}));
   // As in \`getOutputLength\`.
@@ -175,6 +176,10 @@ function* runJob(data, kernels) {
     } else if (blockLength) {
       const first = (start - from) / ${KERNEL_ROWS} * blockLength;
       slots[slot].set(values.subarray(first, first + blockLength));
+    } else if (kept[0] > 0) {
+      const list = kept.subarray(1, kept[0] + 1);
+      if (rows) gatherRows(values, shift, 0, list.length, list.map((place) => rows[place]), slots[slot]);
+      else gatherRows(values, shift, 0, list.length, at === 0 ? list : list.map((row) => row - at * 2 ** shift), slots[slot]);
     } else if (rows) gatherRows(values, shift, start, end, rows, slots[slot]);
     else slots[slot].set(values.subarray((start >>> shift) - at, Math.ceil(end / 2 ** shift) - at));
   };
@@ -461,7 +466,7 @@ export async function prepareThreads(
 }
 
 /** Starts the workers. They help from the next job on that comes after their answer. */
-function startThreads({ base, columns, first, found, mask, module, numbers, painted }: KernelModule): Threads | null {
+function startThreads({ base, columns, first, found, kept, mask, module, numbers, painted }: KernelModule): Threads | null {
   const count = Math.min(MAX_WORKERS, (globalThis.navigator?.hardwareConcurrency ?? 1) - 1);
   if (typeof Worker === 'undefined' || count < 1) return null;
   startCount += 1;
@@ -492,7 +497,7 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
       };
       const inbox = new Int32Array(new SharedArrayBuffer(4));
       inboxes.set(worker, inbox);
-      worker.postMessage({ base, columns, first, found, inbox, mask, module, numbers, painted });
+      worker.postMessage({ base, columns, first, found, inbox, kept, mask, module, numbers, painted });
     }
   } catch {
     return null;

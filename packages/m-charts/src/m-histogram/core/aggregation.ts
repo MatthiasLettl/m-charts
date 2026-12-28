@@ -6,7 +6,7 @@ import {
 import { hasRow } from './binCounts.js';
 import { estimateBins, estimateChange, type KnownBins } from './binEstimate.js';
 import type { BinGrid } from './binGrid.js';
-import { BinRows, createCategoryGrid, type BinCounting, type BinRequest, type BinSample, type CountedBins, type ReadOptions } from './binRows.js';
+import { BinRows, createCategoryGrid, GESTURE_MS, type BinCounting, type BinRequest, type BinSample, type CountedBins, type ReadOptions } from './binRows.js';
 import { resolveHistogramContinuousBinSize } from './binSizePolicy.js';
 import { createStackedBin, getBinStack, type BinStack } from './binStack.js';
 import { isMany } from './colorClasses.js';
@@ -343,7 +343,11 @@ function updateSubplot(
   const counting = isSameCount ? same.counting : current.bins.count(filter);
   const isLongWait = (rows.means.waitedMs ?? 0) > MAX_WAIT_MS;
   if (known?.rows === rows) {
-    if (known.plan.key !== plan.key) rows.means.movedAt = performance.now();
+    if (known.plan.key !== plan.key) {
+      const now = performance.now();
+      if (now - (rows.means.changedAt ?? -Infinity) < GESTURE_MS) rows.means.movedAt = now;
+      rows.means.changedAt = now;
+    }
     // Quick counts are the next pictures of a gesture. For long ones there is an estimate, and only the last one matters.
     else if (isLongWait && (known.filter.colors !== filter.colors || known.filter.mask !== filter.mask)) {
       if (!known.counting.isDone) rows.means.overtakenAt = performance.now();

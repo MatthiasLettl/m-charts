@@ -123,7 +123,8 @@ for (const usesKernels of [true, false]) {
     const isCounted = await pending.wait(() => current === step);
     return { bins, isCounted, min };
   }));
-  assert.deepEqual(steps.map(({ isCounted }) => isCounted), [false, false, false, true]);
+  // A single step does not wait, as nobody knows yet that others follow.
+  assert.deepEqual(steps.slice(1).map(({ isCounted }) => isCounted), [false, false, true]);
   for (const { bins, min } of steps) {
     const expected = buildPlain(colorful, move(min));
     assert.deepEqual(bins.slice(1, -1).map(({ totalCount }) => totalCount), expected.slice(1, -1).map(({ totalCount }) => totalCount), 'whole bars are no estimate');

@@ -1,7 +1,7 @@
 //! Sorts values into cells and counts them.
 use crate::paint::{Painted, write4};
 use crate::values::*;
-use crate::{BLOCK, Mask, spread4};
+use crate::{BLOCK, Mask, RowNumbers, spread4};
 use core::arch::wasm32::*;
 
 /// Cells between ascending `starts`. A value is in the cell of the last start that is not above it.
@@ -152,12 +152,18 @@ pub struct Places {
     last_rows: *mut u32,
 }
 
-pub unsafe fn places(places: &Places, first_row: u32, rows: usize, mask: &Mask, painted: &Painted) {
+pub unsafe fn places(
+    places: &Places,
+    numbers: RowNumbers,
+    rows: usize,
+    mask: &Mask,
+    painted: &Painted,
+) {
     let mut add = |row: usize| unsafe {
         let place = painted[row] as usize;
         let count = *places.counts.add(place);
         *places.counts.add(place) = count + 1;
-        let row = first_row + row as u32;
+        let row = numbers.get(row);
         if count < FIRST_ROWS {
             *places
                 .first_rows
@@ -368,7 +374,7 @@ pub unsafe fn tally(
     values: *const u8,
     kind: u32,
     tally: &Tally,
-    (first_row, rows): (u32, usize),
+    (numbers, rows): (RowNumbers, usize),
     mask: &Mask,
     marked: Option<&Mask>,
     classes: *const u8,
@@ -400,7 +406,7 @@ pub unsafe fn tally(
                         // Colors stack in the order of their first value.
                         if value < place.first_value || place.count == 0 {
                             place.first_value = value;
-                            place.first_row = first_row + row as u32;
+                            place.first_row = numbers.get(row);
                         }
                         place.count += 1;
                     });

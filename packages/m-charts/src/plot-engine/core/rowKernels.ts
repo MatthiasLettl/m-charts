@@ -33,6 +33,8 @@ export interface KernelModule {
   /** Where the number of the first row of a block goes. */
   readonly first: number;
   readonly found: number;
+  /** How many rows a block still needs, or zero for all of them, and then these rows. */
+  readonly kept: number;
   readonly mask: number;
   readonly numbers: number;
   readonly painted: number;
@@ -68,10 +70,10 @@ function getKernels(): Kernels | null {
 
 function createKernels(module: WebAssembly.Module): Kernels {
   const instance = new WebAssembly.Instance(module, { host: { ...KERNEL_FUNCTIONS, load: (slot: number) => { engine.load(slot); } } });
-  const { columns, first, found, mask, memory, numbers, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
-    Record<'columns' | 'first' | 'found' | 'mask' | 'numbers' | 'painted' | 'program', () => number>;
+  const { columns, first, found, kept, mask, memory, numbers, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
+    Record<'columns' | 'first' | 'found' | 'kept' | 'mask' | 'numbers' | 'painted' | 'program', () => number>;
   const engine: Kernels = {
-    base: Math.ceil(program() / 16) * 16, columns: columns(), exports: instance.exports, first: first(), found: found(), load: loadNothing, mask: mask(), memory, module,
+    base: Math.ceil(program() / 16) * 16, columns: columns(), exports: instance.exports, first: first(), found: found(), kept: kept(), load: loadNothing, mask: mask(), memory, module,
     numbers: numbers(), painted: painted(), run,
   };
   return engine;
@@ -750,6 +752,7 @@ function createBlockLoop(
   engine.program = { bytes: program.bytes, groups: program.groups };
   const found = new Float64Array(buffer, engine.found, program.foundCount);
   const first = new Uint32Array(buffer, engine.first, 1);
+  const kept = new Uint32Array(buffer, engine.kept, 1 + KERNEL_ROWS);
   const written = output && new TYPES[typeOf(output.out)]!(buffer, engine[output.place], KERNEL_ROWS) as Uint32Array;
   const slots = program.columns.map(({ values }, slot) =>
     new TYPES[typeOf(values)]!(buffer, engine.columns + slot * SLOT_BYTES, KERNEL_ROWS) as Float64Array);
@@ -760,6 +763,9 @@ function createBlockLoop(
     if (blockLength !== undefined) {
       const first = (start - from) / KERNEL_ROWS * blockLength;
       slots[slot]!.set((values as Float64Array).subarray(first, first + blockLength));
+    } else if (kept[0]! > 0) {
+      const list = kept.subarray(1, kept[0]! + 1);
+      gatherRows(values as Float64Array, shift, rows === undefined ? list : list.map((place) => rows[place]!), slots[slot]!);
     } else if (rows !== undefined) gatherRows(values as Float64Array, shift, rows.subarray(start, end), slots[slot]!);
     else slots[slot]!.set((values as Float64Array).subarray(start >>> shift, Math.ceil(end / 2 ** shift)));
   };

@@ -513,6 +513,58 @@ export async function compareBubbles(rowCount: number) {
   return result;
 }
 
+/** Counts of a few rows, from all cores and from one. */
+export async function compareFewRows(rowCount: number) {
+  const create = (Memory: typeof ArrayBuffer) => {
+    const [x, y] = [new Float32Array(new Memory(rowCount * 4)), new Float64Array(new Memory(rowCount * 8))];
+    const [codes, colors] = [new Uint8Array(new Memory(rowCount)), new Uint32Array(new Memory(rowCount * 4))];
+    for (let row = 0; row < rowCount; row += 1) {
+      x[row] = (Math.imul(row + 1, 0x9e3779b1) >>> 0) / 2 ** 32;
+      y[row] = (Math.imul(row + 1, 0x85ebca6b) >>> 0) / 2 ** 32;
+      codes[row] = Math.imul(row + 1, 0x27d4eb2f) >>> 29;
+      colors[row] = Math.imul(row + 1, 0xc2b2ae35) >>> 12;
+    }
+    return { codes, colors, x, y };
+  };
+  const [plain, shared] = [create(ArrayBuffer), create(SharedArrayBuffer as unknown as typeof ArrayBuffer)];
+  await prepareRowKernels([shared.x]);
+  // The mask is in the memory of this thread alone, so that the others get a copy of their part.
+  const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, (_, word) => word % 5 === 0 ? Math.imul(word + 1, 0x9e3779b1) : 0);
+  if (rowCount % 32 > 0) mask[mask.length - 1]! &= 2 ** (rowCount % 32) - 1;
+  const cells = (values: KernelNumbers) => ({ starts: Float64Array.of(0.1, 0.2, 0.5, 0.9), values });
+  const paints = ({ codes, x }: typeof plain): RowPaint[] => [
+    { op: 'ramp', ramp: { isClamped: true, span: 1, start: 0, to: { colors: [0x102030ff, 0xffee00ff] } }, rows: { max: 0.1, min: 0, op: 'range', values: x }, values: x },
+    { op: 'codes', palette: Uint32Array.from({ length: 256 }, (_, code) => code * 0x01010101), rows: { max: 0.8, min: 0.7, op: 'range', values: x }, values: codes },
+  ];
+  const rows: RowKernel = { mask, op: 'mask' };
+  const from = KERNEL_ROWS * 3 + 64;
+  const side = 300;
+  const steps = { above: side - 1, high: side - 2, low: 3, offset: 3, origin: 0, scale: side };
+  const counts: Record<string, (columns: typeof plain) => Promise<unknown> | unknown> = {
+    cells: (columns) => createRowCounter({
+      cells: cells(columns.y), classes: { base: 0, count: 8, paints: [{ op: 'codes', palette: Uint32Array.from({ length: 256 }, (_, code) => code), rows: { op: 'all' }, values: columns.codes }] }, rows,
+    })!.count(from, rowCount),
+    colors: async (columns) => {
+      const grouper = createRowGrouper({ colors: { base: columns.colors, paints: paints(columns) }, rows }, [{ cells: cells(columns.y), lists: [[1], [2, 3]] }])!;
+      const groups = columns === plain ? runNow(grouper.group([[from, rowCount]])) : await grouper.groupLater(from, rowCount);
+      return groups?.flatMap(({ lists }) => lists.map((list) => list.join()));
+    },
+    lines: (columns) => {
+      const counter = createLineCounter()!;
+      const table = counter.clear(side * side, 4);
+      counter.prepare({ a: { ...steps, values: columns.x }, b: { ...steps, values: columns.y }, colors: { shift: 0, values: { base: 7, paints: paints(columns) } }, rows, width: side })!(from, rowCount);
+      counter.finish();
+      return table.join();
+    },
+  };
+  const result: Record<string, { hasThreads: boolean; isSame: boolean; length: number }> = {};
+  for (const [name, count] of Object.entries(counts)) {
+    const [one, all] = [JSON.stringify(await count(plain)), JSON.stringify(await count(shared))];
+    result[name] = { hasThreads: hasThreads([shared.x, shared.y, shared.codes, shared.colors]), isSame: one === all, length: one.length };
+  }
+  return result;
+}
+
 /** Places and looks of all points that show. */
 async function cull(views: Parameters<typeof cullPoints>[0], hasKernels: boolean): Promise<Uint32Array> {
   const work = cullPoints(views, 4, hasKernels);

@@ -1,6 +1,6 @@
 import { GROUP_BYTES, type KernelCells, type RowGrouping } from './rowKernelProgram.js';
 import {
-  createPartGrouper, createRowRunner, hasRowKernels, openOwnKernels, prepare, reserve, splitGroups, type Kernels, type RowGroups, type RowRunner,
+  createPartGrouper, hasRowKernels, openOwnKernels, prepare, reserve, splitGroups, type Kernels, type RowGroups,
 } from './rowKernels.js';
 import { mergeOnOtherThreads, toShared } from './rowKernelThreads.js';
 import type { RowWork } from './rowWork.js';
@@ -24,8 +24,8 @@ export type GroupList = Uint32Array;
 
 /** Rows between two looks at the clock. */
 const ROWS_PER_STEP = 1 << 18;
-/** The same when most rows are left out. */
-const ROWS_PER_SEARCH = 1 << 20;
+/** This thread finds a few of so many rows faster than others have started. */
+const MAX_ROWS_ALONE = 1 << 23;
 /** With more groups, the threads merge what they have before more rows follow, so that they never need the memory for groups of all rows. */
 const MAX_WAITING_BYTES = 1 << 27;
 
@@ -56,13 +56,12 @@ export interface RowGrouper {
 }
 
 /**
- * Counts several columns in one pass, as the color of each row often takes most of the time. When only few rows count,
- * they are looked up first, so that no others get a color. Null when this browser or this painting needs the slower way.
+ * Counts several columns in one pass, as the color of each row often takes most of the time. `hasFewRows` tells that most
+ * of them are left out. Null when this browser or this painting needs the slower way.
  */
 export function createRowGrouper(allRows: Omit<RowGrouping, 'cells'>, columns: readonly GroupedColumn[], hasFewRows = false): RowGrouper | null {
-  const grouping: RowGrouping = { ...allRows, cells: columns.map(({ cells }) => cells), ...(hasFewRows && { rows: { op: 'all' } }) };
-  const finder = hasFewRows ? createRowRunner(allRows.rows) : null;
-  if (!hasRowKernels() || prepare(grouping) === null || (hasFewRows && finder === null)) return null;
+  const grouping: RowGrouping = { ...allRows, cells: columns.map(({ cells }) => cells) };
+  if (!hasRowKernels() || prepare(grouping) === null) return null;
   // The cells of a column follow those of the one before.
   const firstCells = columns.map((_, index) => columns.slice(0, index).reduce((sum, { cells: { starts } }) => sum + starts.length, 0));
   const cellCount = firstCells.at(-1)! + columns.at(-1)!.cells.starts.length;
@@ -90,22 +89,16 @@ export function createRowGrouper(allRows: Omit<RowGrouping, 'cells'>, columns: r
   };
   return {
     * group(parts, known = []) {
-      const rows = finder ? yield* findRows(finder, parts) : undefined;
       const kernels = unused.pop() ?? openOwnKernels()!;
       const run = prepare(grouping, kernels)!;
       const found: RowGroups[] = [];
-      for (const [first, end] of rows ? [[0, rows.length] as const] : parts) {
+      for (const [first, end] of parts) {
         for (let from = first; from < end; from += ROWS_PER_STEP) {
-          found.push(...run(from, Math.min(end, from + ROWS_PER_STEP), { rows }).groups);
+          found.push(...run(from, Math.min(end, from + ROWS_PER_STEP)).groups);
           yield;
         }
       }
       if (kernels.program?.groups !== undefined) found.push(splitGroups(kernels, kernels.program.groups!));
-      // The kernel only knew the places in the list.
-      for (const { groups } of rows ? found : []) {
-        const words = new Uint32Array(groups.buffer, groups.byteOffset, groups.length / 4);
-        for (let at = ROW_WORD; at < words.length; at += GROUP_WORDS) words[at] = rows![words[at]!]!;
-      }
       const knownParts = known.flatMap((list, column) => list.flatMap((part) => 'groups' in part ? [{ column, part }] : []));
       const knownLists = columns.flatMap((column, index) => column.lists.map((_, list) => (known[index] ?? []).flatMap((part) => 'groups' in part ? [] : [part[list]!])));
       const result = yield* mergeGroups(kernels, lists, [...joinParts(knownParts), ...found], knownLists);
@@ -113,8 +106,7 @@ export function createRowGrouper(allRows: Omit<RowGrouping, 'cells'>, columns: r
       return splitParts([], (list) => result[list]!);
     },
     async groupLater(from, to, known = [], signal) {
-      // This thread finds them faster than others have started.
-      if (hasFewRows) return null;
+      if (hasFewRows && to - from <= MAX_ROWS_ALONE) return null;
       const grouper = createPartGrouper(grouping);
       if (grouper === null) return null;
       const { rowsAtOnce } = grouper;
@@ -159,31 +151,6 @@ function joinLists({ cells: { starts: { length: cellCount } }, lists }: GroupedC
     bounds[cell + cellCount] = at;
   });
   return { bounds, cellCount, groups, isMerged: true };
-}
-
-function* findRows(finder: RowRunner, parts: readonly (readonly [first: number, end: number])[]): RowWork<Uint32Array> {
-  const lists: Uint32Array[] = [];
-  let count = 0;
-  for (const [first, end] of parts) {
-    for (let from = first; from < end; from += ROWS_PER_SEARCH) {
-      const to = Math.min(end, from + ROWS_PER_SEARCH);
-      const mask = new Uint32Array(Math.ceil((to - from) / 32));
-      const rows = new Uint32Array(finder.run(from, to, mask, 0).markedCount);
-      let at = 0;
-      for (let index = 0; index < mask.length; index += 1) {
-        for (let word = mask[index]!; word !== 0; word &= word - 1) rows[at++] = from + index * 32 + 31 - Math.clz32(word & -word);
-      }
-      lists.push(rows);
-      count += rows.length;
-      yield;
-    }
-  }
-  const rows = new Uint32Array(count);
-  lists.reduce((at, list) => {
-    rows.set(list, at);
-    return at + list.length;
-  }, 0);
-  return rows;
 }
 
 /** Instances that other counts can use again. Each of them has some megabytes. */

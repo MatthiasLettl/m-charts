@@ -12,10 +12,10 @@ const random = () => {
 
 // Counting rows by a painted number, and the rows of some of these numbers, are the same as a plain loop.
 for (const Type of [Float32Array, Float64Array, Uint8Array, Int16Array] as const) {
-  for (const count of [1, 33, KERNEL_ROWS - 1, KERNEL_ROWS * 3 + 1234]) {
+  for (const [count, share] of [[1, 0.7], [33, 0.7], [KERNEL_ROWS - 1, 0.7], [KERNEL_ROWS * 3 + 1234, 0.7], [KERNEL_ROWS * 3 + 1234, 0.1]] as const) {
     const create = (): KernelNumbers => Type.from({ length: count }, () => random() < 0.05 ? Number.NaN : random() * 100);
     const [x, y] = [create(), create()];
-    const shown = createRowMask(Array.from({ length: count }, (_, row) => row).filter(() => random() < 0.7), count);
+    const shown = createRowMask(Array.from({ length: count }, (_, row) => row).filter(() => random() < share), count);
     const starts = Float64Array.of(10, 20, 30, 55, 90);
     const find = (value: number) => value >= 10 && value < 90 ? starts.findLastIndex((start) => value >= start) + 1 : 0;
     const rows: RowKernel = { mask: shown, op: 'mask' };

@@ -411,6 +411,7 @@ const SAVE = 51;
 const RECALL = 52;
 const ENCODE = 53;
 const KEEP_LATEST = 54;
+const KEEP_ROWS = 55;
 const SPLIT_ROWS = 90;
 const MOVE_VALUES = 91;
 /** Where a table of counts is, from the start of its program. */
@@ -732,6 +733,11 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
   };
   const packForms = ({ rotation, shape, size }: FormPainting): Step[] =>
     [...paintSteps(shape), { a: 0, code: HOLD }, ...paintSteps(rotation), { a: 1, code: HOLD }, ...paintSteps(size), { code: PACK_FORMS }];
+  /** Steps that need nothing but the rows of the last mask. When a block has only a few of these, no other row gets a color. */
+  const forRows = (rows: Step[], steps: Step[], keepsRows = true): Step[] => {
+    const last = [...(keepsRows ? [{ code: KEEP_ROWS }] : []), ...steps];
+    return [...rows, { a: last.length, code: SKIP_NONE }, ...last];
+  };
   const tally = (counting: RowCounting): Step[] => {
     const { cells, classes, marked, rows } = counting;
     const table = createTallyTable(counting);
@@ -739,10 +745,10 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     const steps = [...(marked === undefined ? [] : write(marked)), ...write(rows)];
     const codes = classes?.codes;
     if (table !== null) new Uint32Array(table.buffer, 68, 2).set(codes ? [typeOf(codes), slot(codes) + 1] : [U32, 0]);
-    const last: Step[] = [...(classes === undefined || codes ? [] : paintAll(classes)), {
+    const paints = classes === undefined || codes ? [] : paintAll(classes);
+    return forRows(steps, [...paints, {
       a: slot(cells.values), b: typeOf(cells.values), code: TALLY, max: Number(marked !== undefined), pointers: TALLY_POINTERS, table: table ?? undefined,
-    }];
-    return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+    }], paints.length > 1);
   };
   const group = (grouping: RowGrouping): Step[] => {
     const { cells, colors, numbers, rows } = grouping;
@@ -760,23 +766,20 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
       });
       firstCell += column.starts.length;
     }
-    return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+    return forRows(steps, last);
   };
   const splitRows = (splitting: RowSplitting): Step[] => {
     const { colors, moved, rows } = splitting;
     const steps = write(rows);
     const { streams } = planParts(splitting);
-    const last = [...paintAll(colors), { c: base + TABLE_AT, code: SPLIT_ROWS }, ...moved.map((values, index) =>
-      ({ a: slot(values), b: values.BYTES_PER_ELEMENT, c: base + streams[index + 2]!.at, code: MOVE_VALUES }))];
-    return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+    return forRows(steps, [...paintAll(colors), { c: base + TABLE_AT, code: SPLIT_ROWS }, ...moved.map((values, index) =>
+      ({ a: slot(values), b: values.BYTES_PER_ELEMENT, c: base + streams[index + 2]!.at, code: MOVE_VALUES }))]);
   };
   const countPlaces = ({ places, rows }: PlaceCounting): Step[] => {
     const table = new Uint8Array(PLACES_BYTES + planPlaces(places.count).end);
     const { firstRows, lastRows } = planPlaces(places.count);
     new Uint32Array(table.buffer).set([0, firstRows, lastRows].map((at) => PLACES_BYTES + at));
-    const steps = write(rows);
-    const last = [...paintAll(places), { code: COUNT_PLACES, pointers: [0, 4, 8], table }];
-    return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+    return forRows(write(rows), [...paintAll(places), { code: COUNT_PLACES, pointers: [0, 4, 8], table }]);
   };
   const writeNumbers = ({ codes, number, rows }: RowWriting): Step[] => [
     ...calculate(number), ...write(rows), { code: KEEP },
@@ -792,7 +795,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     new Uint32Array(table.buffer, STEPS_BYTES * 2).set([
       width, base + TABLE_AT, ...(values === null ? [0, 0] : values instanceof Uint32Array ? [1, slot(values)] : [2, 0]), shift,
     ]);
-    return [...marks, { a: paints.length, code: SKIP_NONE }, ...paints, { a: slot(a.values), b: slot(b.values), code: COUNT_LINES, table }];
+    return [...forRows(marks, paints, paints.length > 1), { a: slot(a.values), b: slot(b.values), code: COUNT_LINES, table }];
   };
   const countNumbers = ({ counted, rows }: NumberCounting): Step[] =>
     [...write(rows), { a: slot(counted), b: typeOf(counted), c: base + TABLE_AT, code: COUNT_NUMBERS }];
