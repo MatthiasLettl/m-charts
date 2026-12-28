@@ -252,6 +252,15 @@ function gather(values: ArrayLike<number>, order: Uint32Array, target: Float64Ar
   for (let index = 0; index < order.length; index += 1) target[start + index] = values[order[index]!]!;
 }
 
+/** The same bubbles with a mark at those of other rows. */
+export function moveHover(
+  bubbles: BubbleCounts, columns: Pick<BubbleColumns, 'x'>, yValues: ArrayLike<number>, hoverRows: readonly number[],
+): BubbleCounts {
+  const result = { ...bubbles, hovered: new Uint8Array(bubbles.aggregateCount) };
+  markHovered(result, columns, yValues, hoverRows);
+  return result;
+}
+
 function markHovered(
   { centerX, centerY, hovered }: BubbleCounts, { x }: Pick<BubbleColumns, 'x'>, yValues: ArrayLike<number>, hoverRows: readonly number[],
 ): void {

@@ -4,7 +4,7 @@ import { countMaskedRows } from '../../client-data-view/core/rowMask.js';
 import { filterBubblePlaces, findBubblePlaces, type BubblePlaces, type RepeatedRowFinder } from './bubblePlaces.js';
 import { canCullOnGpu, measureBubbles, type AllBubbles } from './bubbleLayer.js';
 import {
-  arrangeBubbles, collectBubbles, countSelectedPlaces, createPixelGrid, filterBubbles, getBounds, selectBubbles,
+  arrangeBubbles, collectBubbles, countSelectedPlaces, createPixelGrid, filterBubbles, getBounds, moveHover, selectBubbles,
   type BubbleColumns, type BubbleCounter, type BubbleCounts, type BubbleQuery, type BubbleSelection, type BubbleView, type FoundBubbles,
 } from './bubbles.js';
 import { estimateVisibleScatterPoints } from './densityOverview.js';
@@ -122,7 +122,7 @@ export class BubbleCache {
     const known = entry.selected ?? entry;
     let all = known.all && !isTransferred(known.all) ? known.all : undefined;
     let inView: BubbleCounts | null = null;
-    const viewKey = JSON.stringify(view);
+    const viewKey = JSON.stringify({ ...view, hoverRows: [] });
     if (all === undefined && entry.last?.view === viewKey && entry.last.bits === entry.selected?.bits && !isTransferred(entry.last.bubbles)) {
       inView = entry.last.bubbles;
     } else if (all === undefined) {
@@ -142,7 +142,8 @@ export class BubbleCache {
       known.all = all;
       if (inView !== null) entry.last = { bits: entry.selected?.bits, bubbles: inView, view: viewKey };
     }
-    return all === undefined ? inView && { all: null, bubbles: inView } : yield* showSome(all, columns, yValues, view);
+    if (all !== undefined) return yield* showSome(all, columns, yValues, view);
+    return inView && { all: null, bubbles: moveHover(inView, columns, yValues, view.hoverRows) };
   }
 
   private *findPlaces(

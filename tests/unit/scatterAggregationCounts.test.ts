@@ -478,6 +478,32 @@ for (const isSorted of [false, true]) {
   }
 }
 
+// When a graphics card finds the bubbles, the ones under the pointer have a mark as well, and the pointer needs no other count.
+{
+  const count = 2 ** 20;
+  const x = Float32Array.from({ length: count }, (_, row) => row % 7);
+  const columns = { ids: [], x, y: { y: x } } as unknown as FastScatterPointColumns;
+  const cache = new BubbleCache();
+  let counted = 0;
+  const help = {
+    countBubbles: async () => {
+      counted += 1;
+      return { counts: new Uint32Array(7).fill(count / 7), firstRows: Uint32Array.of(3, 1, 0, 2, 6, 5, 4), isCut: false, selectedCounts: null, total: 1000 };
+    },
+    findRepeatedRows: () => null,
+  };
+  for (const hoverSourceIndex of [42, 100, null, 13]) {
+    const work = countBubbleAggregation(columns, {
+      hoverSourceIndex, mode: 'bubble', subplots: [{ plotHeightPx: 10, plotId: 'y', plotWidthPx: 10, yKey: 'y', yRange: { max: 10, min: 0 } }], xRange: { max: 10, min: 0 },
+    }, 100, cache, help);
+    let step = work.next();
+    for (; !step.done; step = work.next()) await step.value;
+    const { subplots } = step.value;
+    assert.deepEqual([...subplots[0]!.hovered], Array.from({ length: 7 }, (_, place) => Number(hoverSourceIndex !== null && hoverSourceIndex % 7 === place)));
+  }
+  assert.equal(counted, 1);
+}
+
 // One sample of a bubble is its lowest source index, and rows after the end of a mask are hidden.
 {
   const x = new Float64Array(33);
