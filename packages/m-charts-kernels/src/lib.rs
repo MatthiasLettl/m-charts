@@ -673,6 +673,8 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, mut rows: usize) -
                 SKIP_NONE => {
                     if is_empty(&masks[depth - 1], rows) {
                         at += op.a as usize;
+                        // The skipped steps would have taken so many masks from the stack.
+                        depth -= op.b as usize;
                     }
                 }
                 SKIP_ALL => {

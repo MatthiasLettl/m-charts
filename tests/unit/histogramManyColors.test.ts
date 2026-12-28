@@ -54,7 +54,14 @@ for (const [rowCount, Type, colorCount] of [
   const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, () => random() * 2 ** 32);
   if (rowCount % 32 > 0) mask[mask.length - 1]! &= 2 ** (rowCount % 32) - 1;
   const starts = Float64Array.of(-40, -1, 0, 3, 7, 50, 90);
+  // No row of the first block gets a calculated color.
+  const later = mask.map((word, index) => index < 1024 ? 0 : word);
+  const calculated = {
+    number: { numbers: [{ op: 'column', values: opacity }, { op: 'number', value: 2 }], op: 'multiply' }, op: 'formula',
+    ramp: { isClamped: true, span: 1, start: 0, to: { colors: [0x112233ff, 0x445566ff] } }, rows: { mask: later, op: 'mask' },
+  } as const;
   for (const colors of [
+    { base: own, paints: [calculated, calculated] },
     { base: own, paints: [] },
     { base: 0x336699ff, fade: { base: 0x3f800000, paints: [{ op: 'ramp', ramp: { isClamped: true, span: 1, start: 0, to: { max: 1, min: 0, numbers: [0, 1] } }, rows: { op: 'all' }, values: opacity }] }, paints: [] },
   ] as RowPainting[]) {

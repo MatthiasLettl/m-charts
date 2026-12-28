@@ -696,7 +696,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
       const last = isWhole ? paintNumbers() : shared.skip(paintNumbers);
       depth -= 1;
       numberDepth -= 1;
-      return [...rows, ...(isWhole ? [] : [{ a: last.length, code: SKIP_NONE }]), ...last];
+      return [...rows, ...(isWhole ? [] : [{ a: last.length, b: 1, code: SKIP_NONE }]), ...last];
     }
     const rows = node.op === 'ramp'
       ? write({ args: [node.rows, { max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: node.values }], op: 'and' })
