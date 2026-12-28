@@ -81,8 +81,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - Scatter plots accept `Int8Array`, `Int16Array` and `Int32Array` columns. With WebGPU, columns of one or two bytes stay that
   small on the graphics card.
 - `buildHistogramRendererBuffers` takes a `devicePixelRatio`.
-- New types: `StreamClientView`, `HistogramStreamClientView`, `ParallelStreamClientView`, `TableStreamClientView`, `ColumnBatch`,
-  `ColumnBatchOptions`.
+- New types: `ScatterStreamClientView`, `LineStreamClientView`, `MapStreamClientView`, `HistogramStreamClientView`,
+  `ParallelStreamClientView`, `TableStreamClientView`, `ColumnBatch`, `ColumnBatchOptions`.
 
 ### Changed
 

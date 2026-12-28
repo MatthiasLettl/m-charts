@@ -14,6 +14,7 @@ import type { ParallelAxisDomain, ParallelBuffers, ParallelRawValuesByAxis, Para
 import { partlyShownColumns } from './columnRange.js';
 import { boundParallelBuffers } from './keptLineCounts.js';
 import { createPaintedStyles, getPaintedRows } from './paintedStyles.js';
+import { hasMovedAxes } from './movedAxes.js';
 
 export interface ParallelClientViewBinding {
   readonly view: ClientDataView;
@@ -66,15 +67,6 @@ const caches = new WeakMap<ParallelClientViewBinding, {
   axes: ReadonlyMap<string, ProjectedAxis>; evaluation: ClientDataViewEvaluation; source: ParallelBuffers; mapping: string;
   coordinates: ParallelBuffers; result: ParallelClientViewEvaluation; fallback: string;
 }>();
-/** What has the rows in the order of the axes. Everything else goes by their names. */
-const ORDERED_KEYS: ReadonlySet<string> = new Set<keyof ParallelBuffers>(['axisOrder', 'lineSeriesBuffers', 'webglSegmentBuffers', 'webgpuPackedData']);
-
-/** Whether `next` only has the axes of `previous` in another order. */
-export function hasMovedAxes(next: ParallelBuffers, previous: ParallelBuffers): boolean {
-  const [order, before] = [next, previous].map(({ axisOrder }) => [...axisOrder].sort());
-  return order!.length === before!.length && order!.every((axis, index) => axis === before![index]) &&
-    [...Object.keys(next), ...Object.keys(previous)].every((key) => ORDERED_KEYS.has(key) || next[key as keyof ParallelBuffers] === previous[key as keyof ParallelBuffers]);
-}
 
 export function evaluateParallelClientView(
   binding: ParallelClientViewBinding, source: ParallelBuffers,

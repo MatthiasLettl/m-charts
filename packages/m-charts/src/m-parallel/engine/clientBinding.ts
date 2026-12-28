@@ -1,6 +1,7 @@
 import type { ParallelBuffers } from '../core/buffers.js';
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
-import { evaluateParallelClientView, hasMovedAxes, type ParallelClientViewBinding } from '../core/clientView.js';
+import { evaluateParallelClientView, type ParallelClientViewBinding } from '../core/clientView.js';
+import { hasMovedAxes } from '../core/movedAxes.js';
 import { MarkedRows } from '../core/markedRows.js';
 import { extendWithRows, getRows } from '../../client-data-view/core/rowList.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
