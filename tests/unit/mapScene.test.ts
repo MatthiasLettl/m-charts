@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { createRowMask, rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
-import { WIDTH_STEPS_PER_PX, type MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
+import { STROKE_WORDS, WIDTH_STEPS_PER_PX, type MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { describeMapRow, lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
 import { latToRowUnits, lonToUnits, unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
@@ -388,7 +388,7 @@ for (const pitch of [0, 80]) {
     ids: [], x: Float64Array.from({ length: total }, (_, row) => ((row + 1) % 4 < 2 ? -1 : 1)),
     y: { lat: Float64Array.from({ length: total }, (_, row) => (row % 4 < 2 ? -1 : 1)) },
   };
-  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, pitch, zoom: 6 } }, data);
+  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, pitch, zoom: 4 } }, data);
   scene.update({ selectedRows: Uint32Array.from({ length: total }, (_, row) => row) });
   scene.finishOrders();
   const { parts } = scene.getFrame(false);
@@ -407,9 +407,45 @@ for (const pitch of [0, 80]) {
   }
 }
 
+// A gesture has fewer strokes, chosen for the size of a pixel at its start. The view after it is the same as one without a gesture.
+for (const rowCount of [600_000, 1_500_000]) {
+  const x = Float64Array.from({ length: rowCount }, (_, row) => row / rowCount * 100);
+  const y = Float64Array.from(x, (value) => 50 + 25 * Math.sin(value / 9) + random() * 15);
+  const table: MapColumns = { ids: [], x, y: { y } };
+  const at = (zoom: number, longitude = 50): MapCameraState => ({ viewport: { center: { x: longitude, y: 50 }, zoom } });
+  const spec: MapPlotSpec = { layers: [{ type: 'line', yKey: 'y' }] };
+  const rest = (scene: MapScene) => {
+    scene.getFrame(false);
+    scene.finishOrders();
+    const parts = scene.getFrame(false).parts as readonly MapStrokePart[];
+    assert.ok(!scene.isCoarse);
+    const read = ({ count: length, points: { data } }: MapStrokePart) => (data as Uint32Array).slice(0, length * STROKE_WORDS);
+    // The strokes in front stay until the image with all of them is ready.
+    return parts.flatMap((part) => (part.all === null ? [read(part)] : Array.from(part.all(() => Infinity), read)));
+  };
+  const create = (zoom: number, longitude?: number) => {
+    const scene = createScene(spec, at(zoom, longitude), table);
+    scene.resize(800, 400, 1);
+    return scene;
+  };
+  for (const [from, zoom, longitude] of [[0.8, 1.2, 50], [1.7, 1.3, 50], [1.3, 1.3, 45]] as const) {
+    const scene = create(from);
+    // A computer that has time for everything within a frame.
+    const { now } = performance;
+    performance.now = () => 0;
+    for (let frame = 0; frame < 20; frame += 1) {
+      scene.setCamera(at(from + (zoom - from) * frame / 19, longitude));
+      scene.getFrame(true);
+    }
+    performance.now = now;
+    const [own, expected] = [rest(scene), rest(create(zoom, longitude))];
+    assert.ok(own.length === expected.length && own.every((words, part) => Buffer.from(words.buffer).equals(Buffer.from(expected[part]!.buffer))), `${rowCount} rows at zoom ${zoom}`);
+  }
+}
+
 // Long ways follow a globe. Both ends of these are on its back.
 {
-  const total = 3_000_000;
+  const total = 1_200_000;
   const data: MapColumns = { ids: [], x: Float64Array.from({ length: total }, (_, row) => (row % 2 === 0 ? -80 : 80)), y: { lat: new Float64Array(total) } };
   const scene = createScene(
     { layers: [{ type: 'line', yKey: 'lat' }] }, { projection: 'globe', viewport: { center: { x: 0, y: 0 }, zoom: 1.5 } }, data,

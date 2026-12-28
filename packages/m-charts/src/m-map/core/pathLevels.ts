@@ -745,7 +745,8 @@ export class PathLevels {
     if (table.rowCount < MIN_PREPARED_ROWS) return { isReady: true, level: this.get(shift), view };
     if (!isPreview && only === undefined) this.lastView = view;
     const known = this.findCulled(view);
-    if (known !== undefined) return this.chooseCulled(view, known);
+    // The edges of paths look a little different without the strokes behind others, so a view at rest has all of them where it can.
+    if (known !== undefined && (isPreview || !known.view.isPreview)) return this.chooseCulled(view, known);
     const size = this.getSizes()[shift >>> 1]!;
     if (view.detail !== null && size > maxPoints) {
       const levels = this.getHorizon(view);
@@ -889,17 +890,19 @@ export class PathLevels {
     const found = this.findWindow(view, budgetMs);
     if (found === null) return null;
     const { rowCount, runs } = found;
+    // The same rows as in the level of the whole table, if that can take the place of this one.
+    const shift = this.getSizes()[view.shift >>> 1]! <= WINDOW_ROWS ? this.getOwnShift(view.shift) : view.shift;
     const startedAt = performance.now();
     const out = new LevelRows(table.order);
     const block = table.openBlock(rowCount);
     for (let index = 0; index < runs.length; index += 2) {
       // With the row at the end of the last way.
       const end = Math.min(table.rowCount, runs[index + 1]! * BLOCK_ROWS + 1);
-      this.trace(out, runs[index]! * BLOCK_ROWS, end, view.shift, Uint32Array.of(0, 0, 0, IS_START), block);
+      this.trace(out, runs[index]! * BLOCK_ROWS, end, shift, Uint32Array.of(0, 0, 0, IS_START), block);
     }
-    const level = out.finish(view.shift);
+    const level = out.finish(shift);
     if (rowCount >= MIN_WINDOW_ROWS / 4) windowRowMs = (windowRowMs + (performance.now() - startedAt) / rowCount) / 2;
-    if (runs.length === 2 && runs[0] === 0 && runs[1]! * BLOCK_ROWS >= table.rowCount) this.scales.set(view.shift, new ScaleJob(this, view.shift, level));
+    if (runs.length === 2 && runs[0] === 0 && runs[1]! * BLOCK_ROWS >= table.rowCount) this.scales.set(shift, new ScaleJob(this, shift, level));
     return level;
   }
 

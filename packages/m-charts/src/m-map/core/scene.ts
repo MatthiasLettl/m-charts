@@ -172,6 +172,8 @@ interface StrokeImage {
   readonly count: number;
   /** Position after the last row in the order, for strokes without a path. */
   readonly end: number;
+  /** Whether a gesture left out strokes behind others, when a view at rest may have all of them. */
+  readonly isCulled: boolean;
   /** A preview that a frame without a gesture replaces. */
   readonly isReduced: boolean;
   readonly key: string;
@@ -899,14 +901,20 @@ export class MapScene {
     const [path, first] = typeof part === 'number' ? [undefined, part] : [part, 0];
     let strokes = state.strokes.get(part);
     if (strokes === undefined) state.strokes.set(part, strokes = { image: null, points: new StrokePoints(), prepareMs: 0, preparedAt: 0 });
-    const { image: last, points } = strokes;
+    const { points } = strokes;
+    let { image: last } = strokes;
     const isGlobe = camera.globeness > 0;
     const key = `${this.getShift()} ${isGlobe} ${looks.hasDashes} ${view === null ? `${state.order.version} ${state.ends?.isCurved}` : view.layers}`;
     const isPainted = last?.looks.origin === looks.origin && (points.weights === null || last.opacity === opacity);
+    let chosen: ChosenLevel | undefined;
     if (last !== null && last.key === key && last.end >= end && (isPreview || !last.isReduced) &&
         (last.view === null || last.level!.cover === null ? containsArea(last.area, last, visible, camera) : coversView(last.view, view!))) {
-      if (isPainted || points.count <= room.most * 2) {
-        this.isCoarse ||= last.isReduced;
+      if (last.isCulled && !isPreview) {
+        chosen = path!.choose(view!);
+        if (chosen.isReady && chosen.level === last.level) last = strokes.image = { ...last, isCulled: false };
+      }
+      if ((isPreview || !last.isCulled) && (isPainted || points.count <= room.most * 2)) {
+        this.isCoarse ||= last.isReduced || last.isCulled;
         if (!isPainted) {
           looks.paintStrokes(points, path !== undefined, opacity);
           touchMapBuffer(last.buffer);
@@ -924,7 +932,7 @@ export class MapScene {
     // Room to move around before the next image.
     const area = visible === null ? null : growArea(visible, 0.5);
     const pieceUnits = isGlobe ? getPieceUnits(camera.radiusPx) : Infinity;
-    const chosen = path?.choose(view!);
+    chosen ??= path?.choose(view!);
     // Still the same sample.
     if (chosen?.isReady === false && last !== null && last.level === chosen.level && last.key === key && last.looks.origin === looks.origin &&
         containsArea(last.area, last, visible, camera)) {
@@ -933,9 +941,9 @@ export class MapScene {
     }
     const getAll = (level: ChosenLevel): StrokeImage['all'] => (own, getMaxPoints) => this.createWays(own, level, pieceUnits, getMaxPoints);
     // Until the image has all strokes, a sample of them is as good as another one.
-    if (chosen?.isReady === true && !isPreview && isPainted && last?.isReduced === true && last.key === key && last.count >= MIN_STROKE_POINTS &&
+    if (chosen?.isReady === true && !isPreview && isPainted && last !== null && (last.isReduced || last.isCulled) && last.key === key && last.count >= MIN_STROKE_POINTS &&
         (chosen.level.readAll !== undefined || chosen.level.count > room.most) && containsArea(last.area, last, visible, camera)) {
-      strokes.image = { ...last, all: getAll(chosen), isReduced: false, level: chosen.level, view: chosen.view };
+      strokes.image = { ...last, all: getAll(chosen), isCulled: false, isReduced: false, level: chosen.level, view: chosen.view };
       return strokes;
     }
     const addsAt = performance.now();
@@ -954,7 +962,8 @@ export class MapScene {
     }
     if (points.count >= MIN_STROKE_POINTS / 2) this.strokePointMs = (this.strokePointMs + (performance.now() - addsAt) / points.count) / 2;
     looks.paintStrokes(points, path !== undefined, opacity);
-    this.isCoarse ||= isReduced;
+    const isCulled = isPreview && chosen !== undefined && chosen.level.cover !== null;
+    this.isCoarse ||= isReduced || isCulled;
     const buffer = last?.buffer ?? createMapBuffer(points.words, 0);
     buffer.data = points.words;
     buffer.length = points.count * STROKE_WORDS;
@@ -962,7 +971,7 @@ export class MapScene {
     const { originX, originY } = chosen?.view.camera ?? camera;
     strokes.image = {
       all, area: chosen === undefined ? area : chosen.view.area, buffer, count: points.count, end: state.order.isReady && path === undefined ? state.order.length : 0,
-      isReduced, key, level: chosen?.level ?? null, looks,
+      isCulled, isReduced, key, level: chosen?.level ?? null, looks,
       maxWay: points.maxWay, opacity, originX, originY, view: chosen?.view ?? null, weight,
     };
     strokes.preparedAt = performance.now();

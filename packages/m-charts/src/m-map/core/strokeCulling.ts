@@ -66,7 +66,8 @@ export const isSameView = (left: PathView, right: PathView): boolean =>
 export function coversView(own: PathView, next: PathView): boolean {
   const { camera } = next;
   if (!hasSameForms(own, next)) return false;
-  if (!own.isOnScreen) return containsArea(own.area, own.camera, next.visible, camera);
+  // Which strokes hide others depends on the size of a pixel. Only a gesture has no time for that.
+  if (!own.isOnScreen) return (next.isPreview || own.camera.pxPerUnit === camera.pxPerUnit) && containsArea(own.area, own.camera, next.visible, camera);
   if (isSameCamera(own.camera, camera)) return true;
   if (!next.isPreview) return false;
   const { camera: from } = own;
