@@ -176,9 +176,9 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
 
 /** Opens the galaxy without the words on top of it. */
 async function openGalaxy(page: Page): Promise<Box> {
-  await page.goto(`${base}/lab?renderer=webgpu&points=5000000`);
+  await page.goto(`${base}/lab?renderer=webgpu&points=10000000`);
   await page.addStyleTag({ content: '[data-testid="lab-controls"], [data-testid="lab-words"], [data-testid="lab-caption"] { visibility: hidden !important }' });
-  await page.getByTestId('lab-hud').getByText('5,000,000 stars').waitFor({ state: 'attached', timeout: 60_000 });
+  await page.getByTestId('lab-hud').getByText('10,000,000 stars').waitFor({ state: 'attached', timeout: 60_000 });
   await page.waitForTimeout(5000);
   return inside(await boxOf(page.getByTestId('lab-plot')), { bottom: 48, left: 104, right: 12, top: 12 });
 }
