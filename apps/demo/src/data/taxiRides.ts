@@ -9,7 +9,7 @@ type TaxiRows = { readonly [Key in keyof typeof TAXI_COLUMN_TYPES]: InstanceType
 
 const SEED = 20_261;
 /** No ride takes more random numbers. */
-const NUMBERS_PER_RIDE = 20;
+const NUMBERS_PER_RIDE = 24;
 const SPEEDS = [21, 34, 46];
 
 const round = (value: number) => Math.round(value * 100) / 100;
@@ -33,6 +33,8 @@ export const taxiRowMaker: RowMaker<{ readonly rows: number }, TaxiRows> = {
       fill(chunk, { distance, duration, fare, hour, tip, zone: zones }) {
         const random = createRandomFrom(SEED, starts[chunk]! * NUMBERS_PER_RIDE);
         const normal = createNormal(random);
+        // Rides far beyond the others get rare bit by bit, so that a cloud of many millions has no edge.
+        const normalFar = () => (normal() + normal()) * Math.SQRT1_2;
         for (let ride = 0; ride < zones.length; ride += 1) {
           const pick = random();
           const zone = pick < 0.68 ? 0 : pick < 0.86 ? 1 : 2;
@@ -42,8 +44,8 @@ export const taxiRowMaker: RowMaker<{ readonly rows: number }, TaxiRows> = {
           const at = time < 0 ? time + 24 : time >= 24 ? time - 24 : time;
           const night = at < 5 || at >= 22;
           const rush = createBell((at - 8.3) / 1.5) + createBell((at - 18.2) / 2);
-          const kilometers = zone === 0 ? 0.6 + Math.abs(normal()) * 3.2
-            : zone === 1 ? 7 + Math.abs(normal()) * 7 : 23 + normal() * 1.6;
+          const kilometers = zone === 0 ? 0.6 + Math.abs(normalFar()) * 3.2
+            : zone === 1 ? 7 + Math.abs(normalFar()) * 7 : 23 + normalFar() * 1.6;
           const speed = SPEEDS[zone]! * (night ? 1.3 : 1 - 0.35 * rush) * (0.85 + random() * 0.3);
           const minutes = 1.5 + kilometers / speed * 60;
           // Airport rides have a fixed price for most drivers.

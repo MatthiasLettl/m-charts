@@ -34,7 +34,7 @@ const TABLES: readonly (readonly [maker: unknown, request: unknown, sum: string 
   [rideRowMaker, { rows: ROWS }, '11971dbce7e1'],
   [rideRowMaker, { isCompact: true, rows: ROWS }, 'e23815120229'],
   [rowFieldMaker, { rows: ROWS }, 'b7fb508a897c'],
-  [taxiRowMaker, { rows: ROWS }, 'be75d178e641'],
+  [taxiRowMaker, { rows: ROWS }, 'e3b881acfffe'],
   [earthMaker, { isDark: true, lights: ROWS - 36_000 }, null],
   [starMaker, { rows: ROWS }, null],
   [wallRideMaker, { rows: ROWS }, null],
