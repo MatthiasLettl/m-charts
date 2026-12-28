@@ -206,3 +206,12 @@ html:lang(de) .parallel-fast-axis-missing-rail > span::after {
   content: "∅ Fehlt";
   font-size: 0.6rem;
 }
+
+/* Safari on phones zooms in on a field with smaller letters, and not out again. Outside of the layers, so that no utility is stronger. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="color"], [type="radio"], [type="range"]),
+  select,
+  textarea {
+    font-size: max(1rem, 16px);
+  }
+}

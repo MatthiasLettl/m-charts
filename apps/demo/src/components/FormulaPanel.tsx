@@ -286,7 +286,8 @@ function FormulaInput({ action, label, name, onChange, problem, testId, text }: 
 }) {
   const t = useTexts(getFormulaTexts);
   const id = useId();
-  const letters = 37 - (label === undefined ? 0 : 9) - (action === undefined ? 0 : 4);
+  // The letters are larger where a finger types them, see `index.css`.
+  const letters = (37 - (label === undefined ? 0 : 9) - (action === undefined ? 0 : 4)) * (matchMedia('(pointer: coarse)').matches ? 0.75 : 1);
   return (
     <div className="grid gap-0.5 text-xs">
       <div className="flex items-start gap-1">
@@ -295,7 +296,7 @@ function FormulaInput({ action, label, name, onChange, problem, testId, text }: 
         )}
         <textarea
           aria-invalid={problem !== undefined} aria-label={name}
-          className={cn('m-0 min-h-7 w-full min-w-0 resize-none rounded-md px-2 py-0.75 font-mono text-xs/5', problem !== undefined && 'border-destructive')}
+          className={cn('m-0 min-h-7 w-full min-w-0 resize-none rounded-md px-2 py-0.75 font-mono text-xs/5 pointer-coarse:leading-6', problem !== undefined && 'border-destructive')}
           data-testid={testId} id={id}
           onChange={({ target }) => onChange(target.value.replaceAll('\n', ' '))}
           rows={Math.max(1, Math.ceil(text.length / letters))} spellCheck={false} value={text}

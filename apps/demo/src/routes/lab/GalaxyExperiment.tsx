@@ -181,16 +181,16 @@ export function GalaxyExperiment() {
 
   const showAround = useCallback(async (galaxy: Galaxy, signal: AbortSignal) => {
     const say = (write: (t: LabTexts) => string) => { if (!signal.aborted) setCaption({ write }); };
-    const count = galaxy.getStars().x.length;
+    // More of them can arrive while a caption shows.
+    const getCount = () => galaxy.getStars().x.length;
     const home = galaxy.sky.home();
     const isStill = prefersReducedMotion();
     if (!isStill) {
-      say((t) => t('{$count :number} stars.', { count }));
+      say((t) => t('{$count :number} stars.', { count: getCount() }));
       await galaxy.sky.fly(home, 3200);
       // The next stars arrive while nothing moves.
       await wait(900, signal);
-      const all = galaxy.getStars().x.length;
-      say((t) => t('{$count :number} stars. Each one is a row of data.', { count: all }));
+      say((t) => t('{$count :number} stars. Each one is a row of data.', { count: getCount() }));
       await wait(1300, signal);
       if (signal.aborted) return;
       await galaxy.sky.fly(CLUSTER, 5200);
