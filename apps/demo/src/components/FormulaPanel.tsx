@@ -137,7 +137,7 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
       {hasFailed ? <p className="m-0 text-xs text-destructive" data-testid="formula-failed" role="alert">{t('The chart could not follow the formulas, so it stays as it was.')}</p> : null}
       <div className="grid gap-1.5">
         {SLIDERS.map((name) => (
-          <label className="grid min-h-7 grid-cols-[1.25rem_1fr_2.25rem_1.75rem] items-center gap-1.5 text-xs" key={name}>
+          <div className="grid min-h-7 grid-cols-[1.25rem_1fr_2.25rem_1.75rem] items-center gap-1.5 text-xs pointer-coarse:grid-cols-[1.25rem_1fr_2.25rem_2.25rem]" key={name}>
             <code className="justify-self-start">{name}</code>
             <input
               aria-label={t('Slider {$name}', { name })} className="m-0 w-full min-w-0 accent-foreground pointer-coarse:h-9" data-testid={`formula-slider-${name}`} max={1} min={0}
@@ -150,13 +150,13 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
             <span className="text-right text-muted-foreground tabular-nums">{t.fixed(formulas.sliders[name], 2)}</span>
             {name !== 'a' ? null : (
               <Button
-                aria-label={isPlaying ? t('Stop a') : t('Play a')} aria-pressed={isPlaying} className="size-7" onClick={() => setIsPlaying(!isPlaying)}
+                aria-label={isPlaying ? t('Stop a') : t('Play a')} aria-pressed={isPlaying} className="size-7 pointer-coarse:size-9" onClick={() => setIsPlaying(!isPlaying)}
                 size="icon" title={isPlaying ? t('Stop a') : t('Play a')} variant="ghost"
               >
                 {isPlaying ? <Pause aria-hidden="true" className="size-3.5" /> : <Play aria-hidden="true" className="size-3.5" />}
               </Button>
             )}
-          </label>
+          </div>
         ))}
       </div>
       <Group action={<PaletteChoice onChange={(palette) => change((before) => ({ ...before, palette }))} palette={formulas.palette} />} label={t('Look of every row')}>
@@ -179,7 +179,7 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
             key={column.id}
             label={(
               <input
-                aria-label={t('Name of the column')} className="-ml-1 m-0 h-7 min-h-0 w-full min-w-0 rounded-sm border-transparent bg-transparent px-1 py-0 font-mono text-xs shadow-none hover:border-border"
+                aria-label={t('Name of the column')} className="-ml-1 m-0 h-7 min-h-0 w-full pointer-coarse:h-9 min-w-0 rounded-sm border-transparent bg-transparent px-1 py-0 font-mono text-xs shadow-none hover:border-border"
                 onChange={({ target }) => setColumn({ ...column, name: target.value })} spellCheck={false} value={column.name}
               />
             )}
@@ -244,7 +244,7 @@ const getAxisColumns = (view: ClientDataViewInstance, fields: readonly { readonl
 function Group({ action, children, label }: { action: React.ReactNode; children: React.ReactNode; label: string }) {
   return (
     <fieldset className="m-0 grid min-w-0 gap-1.5 border-0 p-0">
-      <legend className="float-left flex min-h-7 w-full items-center justify-between p-0 text-xs font-medium">{label}{action}</legend>
+      <legend className="float-left flex min-h-7 w-full items-center justify-between p-0 text-xs font-medium pointer-coarse:min-h-9">{label}{action}</legend>
       {children}
     </fieldset>
   );
@@ -252,12 +252,12 @@ function Group({ action, children, label }: { action: React.ReactNode; children:
 
 function Add({ label, onClick }: { label: string; onClick: () => void }) {
   const t = useTexts(getFormulaTexts);
-  return <Button aria-label={t('Add: {$name}', { name: label })} className="size-7" onClick={onClick} size="icon" variant="ghost"><Plus aria-hidden="true" className="size-3.5" /></Button>;
+  return <Button aria-label={t('Add: {$name}', { name: label })} className="size-7 pointer-coarse:size-9" onClick={onClick} size="icon" variant="ghost"><Plus aria-hidden="true" className="size-3.5" /></Button>;
 }
 
 function Remove({ onClick }: { onClick: () => void }) {
   const t = useTexts(getFormulaTexts);
-  return <Button aria-label={t('Remove')} className="size-7 text-muted-foreground" onClick={onClick} size="icon" variant="ghost"><X aria-hidden="true" className="size-3.5" /></Button>;
+  return <Button aria-label={t('Remove')} className="size-7 text-muted-foreground pointer-coarse:size-9" onClick={onClick} size="icon" variant="ghost"><X aria-hidden="true" className="size-3.5" /></Button>;
 }
 
 function PaletteChoice({ onChange, palette }: { onChange: (palette: Palette) => void; palette: Palette }) {
@@ -287,17 +287,17 @@ function FormulaInput({ action, label, name, onChange, problem, testId, text }: 
 }) {
   const t = useTexts(getFormulaTexts);
   const id = useId();
-  // The letters are larger where a finger types them, see `index.css`.
+  // Not every browser fits a field to its text yet. The letters are larger where a finger types them, see `index.css`.
   const letters = (37 - (label === undefined ? 0 : 9) - (action === undefined ? 0 : 4)) * (matchMedia('(pointer: coarse)').matches ? 0.75 : 1);
   return (
     <div className="grid gap-0.5 text-xs">
       <div className="flex items-start gap-1">
         {label === undefined ? null : (
-          <div className="flex min-h-7 w-15 shrink-0 items-center text-muted-foreground">{typeof label === 'string' ? <label htmlFor={id}>{label}</label> : label}</div>
+          <div className="flex min-h-7 w-15 shrink-0 items-center text-muted-foreground pointer-coarse:min-h-9">{typeof label === 'string' ? <label htmlFor={id}>{label}</label> : label}</div>
         )}
         <textarea
           aria-invalid={problem !== undefined} aria-label={name}
-          className={cn('m-0 min-h-7 w-full min-w-0 resize-none rounded-md px-2 py-0.75 font-mono text-xs/5 pointer-coarse:leading-6', problem !== undefined && 'border-destructive')}
+          className={cn('m-0 field-sizing-content min-h-7 w-full min-w-0 resize-none rounded-md px-2 py-0.75 font-mono text-xs/5 pointer-coarse:py-1.25 pointer-coarse:leading-6', problem !== undefined && 'border-destructive')}
           data-testid={testId} id={id}
           onChange={({ target }) => onChange(target.value.replaceAll('\n', ' '))}
           rows={Math.max(1, Math.ceil(text.length / letters))} spellCheck={false} value={text}
