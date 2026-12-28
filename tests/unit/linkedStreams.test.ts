@@ -405,3 +405,6 @@ for (const counts of [[0, 3], [3, 0]] as const) {
   assert.throws(() => link.connect('b', b.plot), /rows, but the link has/u);
   link.connect('c', createStream(createValues(3), counts[0], false).plot);
 }
+
+// The last charts still wait for a frame, and the next test has none.
+for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setTimeout(resolve, 2));
