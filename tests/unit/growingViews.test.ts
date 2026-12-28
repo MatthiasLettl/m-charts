@@ -40,6 +40,8 @@ const names = list((row) => `name ${row}`);
 const flags = list(() => random() < 0.5);
 const times = list((row) => String(1_700_000_000_000_000_000n + BigInt(row) * 1_000_003n));
 const epochs = BigInt64Array.from(times, BigInt);
+// From the middle on too many for codes.
+const persons = list((row) => row % 1_000 === 0 ? null : `person ${Math.floor(random() * 90_000)}`);
 const read = (count: number, isWatched = false): ClientDataSet => {
   const show = <T>(values: readonly T[]) => isWatched ? watch(values, count) : values.slice(0, count);
   return {
@@ -52,6 +54,7 @@ const read = (count: number, isWatched = false): ClientDataSet => {
       level: { kind: 'categorical', values: levels.subarray(0, count) },
       name: { kind: 'categorical', values: show(names) },
       number: { kind: 'numeric', values: numbers.subarray(0, count) },
+      person: { kind: 'categorical', values: show(persons) },
       time: { kind: 'datetime-ns', values: show(times) },
     },
     rowCount: count,
@@ -116,6 +119,8 @@ const states: Record<string, State> = {
       { direction: 'backward', id: 'step', input: 'epoch', op: 'difference', orderBy: 'epoch', output: 'step' },
       { direction: 'backward', id: 'by kind', input: 'double', missingValue: 'zero', op: 'difference', output: 'change', partitionBy: ['kind', 'flag'] },
       { direction: 'backward', id: 'text', input: 'time', op: 'difference', output: 'pause', partitionBy: ['level'] },
+      { direction: 'backward', id: 'by person', input: 'double', op: 'difference', output: 'visit', partitionBy: ['person'] },
+      { direction: 'backward', id: 'by both', input: 'double', op: 'difference', output: 'own visit', partitionBy: ['flag', 'person'] },
       { factor: 3, id: 'scaled', input: 'change', offset: 1, op: 'affine', output: 'scaled' },
       { direction: 'backward', id: 'again', input: 'scaled', op: 'difference', output: 'again' },
     ],
@@ -330,6 +335,25 @@ for (const values of [
   view.evaluate();
   const { fields } = append(view, 40_010);
   for (const { expression: { value }, output } of transformations) assertSame(fields[output]!.values, list(() => value).slice(0, 40_010), output);
+}
+
+// More parts than a stream keeps in mind.
+{
+  const [first, count] = [2 ** 21 - 1_000, 2 ** 21 + 5_000];
+  const id = Uint32Array.from({ length: count }, (_, row) => row % (count - 2_000));
+  const value = Float32Array.from(id, (_, row) => row % 1_000);
+  const readIds = (length: number): ClientDataSet => ({
+    fields: { id: { kind: 'numeric', values: id.subarray(0, length) }, value: { kind: 'numeric', values: value.subarray(0, length) } }, rowCount: length,
+  });
+  const transformations = [{ direction: 'backward', id: 'step', input: 'value', op: 'difference', output: 'step', partitionBy: ['id'] }] as const;
+  const view = createClientDataView({ dataset: readIds(first), state: { transformations } });
+  view.evaluate();
+  for (const length of [first + 10, first + 2_000, count - 1_000, count]) {
+    const { step } = appendClientViewRows(view, readIds(length).fields, length).fields;
+    if (length < count - 1_000) continue;
+    const complete = evaluateClientDataView(readIds(length), { filters: [], revision: 0, styles: [], transformations, version: 2 });
+    assertSame(step!.values, complete.fields.step!.values, `${length} rows of many parts`);
+  }
 }
 
 // Whoever keeps an earlier evaluation, as a chart that is late, finds the same rows in it.

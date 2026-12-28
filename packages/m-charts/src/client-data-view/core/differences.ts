@@ -6,7 +6,7 @@ import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { numberOnWorkers, sortColumn, type SortNumbers } from '../../plot-engine/core/sortThreads.js';
 import { BLOCK_ROWS, isNumberArray, type BlockReader } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
-import { createColumnCache, createNumberReader, derive, getColumnCodes, getTimeNumbers, getUsedValues, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
+import { createColumnCache, createNumberReader, derive, getColumnCodes, getTimeNumbers, getUsedValues, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, isFieldDecoded } from './fieldDecoding.js';
 import { getFormula } from './formulaColumn.js';
 import { canonicalValue, compareValues, toBoolean } from './predicates.js';
@@ -46,6 +46,13 @@ export function calculateDifferences(
 ): Float64Array {
   const appended = known && appendDifferences(fields, activeMask, cache, rowCount, known);
   if (appended) return appended;
+  const values = calculateAll(fields, activeMask, cache, rowCount);
+  // The next rows do not make them fewer.
+  if (known && lastRows.get(known) === null) lastRows.set(values, null);
+  return values;
+}
+
+function calculateAll(fields: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number): Float64Array {
   const { direction, input, missingValue, order, parts: partFields } = fields;
   const orderFields = order === undefined ? [] : [order];
   const allFields = [...partFields, ...orderFields];
@@ -146,7 +153,11 @@ interface LastRows {
   readonly partsByPair: Map<number, number>;
 }
 
-const lastRows = new WeakMap<Float64Array, LastRows>();
+/** Null for too many parts. */
+const lastRows = new WeakMap<Float64Array, LastRows | null>();
+
+/** Each of them takes up to about 100 bytes. */
+const MAX_LAST_ROWS = 2 ** 21;
 
 /** Looks only at the rows behind those of `known`. Null when these do not just come after the ones before. */
 function appendDifferences(
@@ -154,25 +165,33 @@ function appendDifferences(
 ): Float64Array | null {
   const from = known.length;
   let state = lastRows.get(known);
-  if (direction === 'forward' || (order !== undefined && !isInOrder(order, state === undefined ? 0 : Math.max(0, from - 1)))) return null;
-  const columns = parts.map((field) => getColumnCodes(field, cache));
-  if (columns.includes(null)) return null;
+  if (state === null || direction === 'forward' || (order !== undefined && !isInOrder(order, state === undefined ? 0 : Math.max(0, from - 1)))) return null;
+  // Without codes, each row tells its value.
+  const columns = parts.map((field) => getColumnCodes(field, cache) ?? createFieldReader(field));
   const isNew = state === undefined;
   state ??= { last: new Map(), partsByCode: parts.map(() => []), partsByKey: parts.map(() => new Map()), partsByPair: new Map() };
   // An error behind this step brings back `known`, whose last rows are others then.
   lastRows.delete(known);
+  const giveUp = () => {
+    lastRows.set(known, null);
+    return null;
+  };
   const { last, partsByCode, partsByKey, partsByPair } = state;
+  const findOwn = (index: number, value: ClientDataValue) => getNumber(partsByKey[index]!, getPartKey(value, parts[index]!.kind));
   const findPart = (row: number): number => {
     let part = 0;
     for (let index = 0; index < columns.length; index += 1) {
-      const { codes, values } = columns[index] as ColumnCodes;
-      const code = codes[row]!;
-      const own = partsByCode[index]![code] ??= getNumber(partsByKey[index]!, getPartKey(values[code], parts[index]!.kind));
-      part = index === 0 ? own : getNumber(partsByPair, part * MAX_CODES + own);
+      const column = columns[index]!;
+      const own = typeof column === 'function' ? findOwn(index, column(row))
+        : partsByCode[index]![column.codes[row]!] ??= findOwn(index, column.values[column.codes[row]!]);
+      part = index === 0 ? own : getNumber(partsByPair, part * MAX_LAST_ROWS * 2 + own);
     }
     return part;
   };
-  if (isNew) for (let row = 0; row < from; row += 1) if (isRowMarked(activeMask, row)) last.set(findPart(row), row);
+  for (let row = 0; isNew && row < from; row += 1) {
+    if (isRowMarked(activeMask, row)) last.set(findPart(row), row);
+    if (last.size > MAX_LAST_ROWS) return giveUp();
+  }
   const missing = missingValue === 'zero' ? 0 : NaN;
   const subtract = createSubtraction(input, rowCount, true);
   const values = extendColumn(known, rowCount);
@@ -186,6 +205,7 @@ function appendDifferences(
     const difference = previous === undefined ? NaN : subtract(row, previous);
     values[row] = difference - difference === 0 ? difference : missing;
     last.set(part, row);
+    if (last.size > MAX_LAST_ROWS) return giveUp();
   }
   lastRows.set(values, state);
   return values;
