@@ -3685,23 +3685,36 @@ async function resolveIndexedXMode(values: ArrayLike<number>): Promise<0 | 1 | 2
     return 2;
   }
   if (!(values instanceof Uint32Array)) return 0;
+  if (await hasRowNumbers(values)) return 1;
   const pause = createPauses();
-  let identity = true;
-  let overlapPattern = true;
   for (let index = 0; index < values.length; index += 1) {
-    const blockStart = Math.floor(index / 24) * 24;
-    const offset = index - blockStart;
-    const expectedOverlap = offset >= 2 && offset < 5
-      ? blockStart + 2
-      : offset >= 14 && offset < 16
-        ? blockStart + 14
-        : index;
-    identity &&= values[index] === index;
-    overlapPattern &&= values[index] === expectedOverlap;
-    if (!identity && !overlapPattern) return 0;
+    const offset = index % 24;
+    const start = offset >= 2 && offset < 5 ? 2 : offset >= 14 && offset < 16 ? 14 : offset;
+    if (values[index] !== index - offset + start) return 0;
     if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await pause();
   }
-  return identity ? 1 : overlapPattern ? 2 : 0;
+  return 2;
+}
+
+/** Whether every value is the number of its row. */
+async function hasRowNumbers(values: Uint32Array): Promise<boolean> {
+  const pause = createPauses();
+  for (let start = 0; start < values.length; start += BUILD_YIELD_INTERVAL) {
+    if (!isCounting(values, start, Math.min(values.length, start + BUILD_YIELD_INTERVAL))) return false;
+    await pause();
+  }
+  return true;
+}
+
+/** Four rows at a time without a branch. A comparison for every row takes more than twice as long. */
+function isCounting(values: Uint32Array, from: number, to: number): boolean {
+  let difference = 0;
+  let row = from;
+  for (; row + 4 <= to; row += 4) {
+    difference |= (values[row]! ^ row) | (values[row + 1]! ^ (row + 1)) | (values[row + 2]! ^ (row + 2)) | (values[row + 3]! ^ (row + 3));
+  }
+  for (; row < to; row += 1) difference |= values[row]! ^ row;
+  return difference === 0;
 }
 
 async function createSourceMapping(columns: FastScatterPointColumns): Promise<{
@@ -3710,15 +3723,13 @@ async function createSourceMapping(columns: FastScatterPointColumns): Promise<{
 }> {
   const source = columns.sourceIndex;
   if (source === undefined) return { identity: true };
+  if (await hasRowNumbers(source)) return { identity: true };
   const pause = createPauses();
-  let identity = true;
   let maxSourceIndex = 0;
   for (let index = 0; index < source.length; index += 1) {
-    identity &&= source[index] === index;
     maxSourceIndex = Math.max(maxSourceIndex, source[index] ?? 0);
     if (index > 0 && index % BUILD_YIELD_INTERVAL === 0) await pause();
   }
-  if (identity) return { identity: true };
   if (maxSourceIndex > columns.x.length * 4) {
     return { identity: false };
   }
