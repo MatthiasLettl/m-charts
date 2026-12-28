@@ -392,3 +392,26 @@ for (const track of tracks) for (const shown of [undefined, mask]) {
   }
   assert.ok(hits > 10, `${hits} hits`);
 }
+
+// A filter can hide whole pieces of a long path, also the first ones.
+for (const [first, end] of [[0, 20_000], [0, 2500], [2500, 5000], [2048, 2049], [6000, 20_000], [19_990, 20_000]] as const) for (const pathLengths of [[20_000], [5000, 9000, 6000]]) {
+  const count = 20_000;
+  const series = Uint16Array.from(pathLengths.flatMap((length, path) => Array.from({ length }, () => path)));
+  const [x, lat] = [0, 1].map(() => Float64Array.from({ length: count }, (_, row) => 10 + random() * 0.002 + row / count));
+  const table = new PathTable({ altitude: undefined, points: new PointOrder(null, { x: x!, y: lat! }), series, seriesCount: pathLengths.length });
+  table.finish();
+  const shown = Uint32Array.from({ length: Math.ceil(count / 32) }, (_, word) => Array.from({ length: 32 }, (_, bit) => word * 32 + bit)
+    .reduce((bits, row) => bits | (Number(row >= first && row < end) << (row & 31)), 0));
+  const area = { maxX: 3e8, maxY: 3e8, minX: -3e8, minY: -3e8 };
+  const { x: placesX, y: placesY } = table.places;
+  const view: PathView = {
+    area, camera: Object.assign(new MapCamera({ viewport: { center: { x: 10.5, y: 10.5 }, zoom: 12 } }, 800, 600), { originX: placesX[10_000]!, originY: placesY[10_000]! }),
+    copies: [0], detail: null, forms: null, isOnScreen: false, isPreview: false, layers: 100, maxPoints: 20_000, pixelRatio: 1, shift: 0, visible: area,
+  };
+  const getRows = (level: PathLevel) => new Set(readWays(level).map(([row]) => row));
+  const kept = getRows(new CullJob(new PathLevels(table, shown, false), view, null).finish());
+  const all = getRows(new CullJob(new PathLevels(table, undefined, false), view, null).finish());
+  // The paths do not cross each other here, so that a filter only takes away its own rows.
+  for (const row of all) if (row > first && row < end - 1) assert.ok(kept.has(row), `row ${row} of ${first} to ${end} in paths of ${pathLengths}`);
+  assert.ok([...kept].every((row) => row >= first && row < end) && kept.size > 0);
+}

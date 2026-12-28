@@ -466,7 +466,7 @@ export class CullJob extends LevelJob {
     this.add(part.read(), { end, from, isNext: false }, null);
   }
 
-  private add({ rows, x, y }: Rows, { from, isNext }: Part, order: Uint32Array | null): void {
+  private add({ rows, x, y }: Rows, { from }: Part, order: Uint32Array | null): void {
     const { culler, path: { table }, previous, view: { forms, only } } = this;
     const { length } = rows;
     // The row before belongs to these ones when its way goes to the first of them.
@@ -485,7 +485,8 @@ export class CullJob extends LevelJob {
     }
     forms?.read(places, ways.forms);
     if (count > 0) this.previous = { entry: ways.rows[count - 1]!, x: ways.x[count - 1]!, y: ways.y[count - 1]! };
-    const kept = culler!.cull(count, isNext, this.rest === null, this.keptLayers);
+    // The pieces before can have no rows at all, so that this one is the first of its path.
+    const kept = culler!.cull(count, previous !== null, this.rest === null, this.keptLayers);
     if (kept === 0) return;
     const { pixels, ranks } = ways;
     this.kept.push({ from, pixels: pixels.slice(0, kept), ranks: ranks.slice(0, kept), rows: ways.rows.slice(0, kept), x: ways.x.slice(0, kept), y: ways.y.slice(0, kept) });
