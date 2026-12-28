@@ -32,7 +32,7 @@ export function* sortColumn(values: SortNumbers, options: SortOptions = {}): Row
   if (!(values instanceof BigInt64Array || values instanceof BigUint64Array)) return yield* sortNumbers(values, options);
   // Their distances from one of them have the same order. Beyond 2 ** 53, some of the distances are rounded to the same number.
   const distances = createSharedArray(Float64Array, values.length);
-  return (yield* spread(values, distances, null)) ? yield* sortNumbers(distances, options, values) : undefined;
+  return (yield* spread(values, distances, rows)) ? yield* sortNumbers(distances, options, values) : undefined;
 }
 
 /** What a value is for a number of a column: `number * scale + offset`. */
@@ -49,7 +49,7 @@ export function* scaleOnWorkers(numbers: KernelNumbers, { offset, scale }: Numbe
   return (yield* runOnWorkers({ chunkRows: CHUNK_ROWS, count, numbers, offset, phase: 'scale', rows, scale, values }, Math.ceil(count / CHUNK_ROWS))) ? values : undefined;
 }
 
-/** Writes how far whole numbers are from the first one of some rows. */
+/** Writes how far whole numbers are from the first one of these rows. All of them are exact when they have a range of less than 2 ** 53. */
 function spread(exact: BigInt64Array | BigUint64Array, values: KernelNumbers, rows: Uint32Array | null): RowWork<boolean> {
   const { buffer, byteOffset } = exact;
   const words = exact.length * 2;
@@ -82,8 +82,7 @@ function* sortNumbers(
 
   // Whole numbers are their own keys, from the smallest one on. For others, the first and the last key are for infinite and missing ones.
   const range = max - min;
-  const isWhole = range < 2 ** 32 &&
-    (exact !== null ? Math.max(max, -min) <= 2 ** 53 : !(values instanceof Float32Array || values instanceof Float64Array) && finiteCount === count);
+  const isWhole = range < 2 ** 32 && (exact !== null || !(values instanceof Float32Array || values instanceof Float64Array) && finiteCount === count);
   const passes = isWhole ? Math.max(1, Math.ceil(Math.log2(range + 1) / DIGIT_BITS)) : 3;
   const last = isWhole ? range : 2 ** 32 - 1;
   // Keeps the distance between the largest and between the smallest numbers there are within the range of a number.

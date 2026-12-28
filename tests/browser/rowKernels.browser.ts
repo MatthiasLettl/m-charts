@@ -357,6 +357,8 @@ export async function compareSorts(rowCount: number) {
     float: share(Float32Array, rowCount, numbers),
     infinite: share(Float64Array, rowCount, (row) => row % 11 === 0 ? NaN : row % 13 === 0 ? Infinity : row % 17 === 0 ? -Infinity : numbers(row)),
     integers: share(Int32Array, rowCount, (row) => random(row, 0x9e3779b1)),
+    // Doubles cannot tell the larger two apart as distances from the first row, which not every list has.
+    edge: share(BigInt64Array, rowCount, (row) => row === 0 ? 0n : 2n ** 53n - 1n + BigInt(random(row, 0x9e3779b1) % 3)),
     // Doubles cannot tell many of these apart.
     long: share(BigInt64Array, rowCount, (row) => (row % 3 === 0 ? -9_223_372_036_854_775_808n : 9_223_372_036_000_000_000n) + BigInt(random(row, 0x9e3779b1) % 4000)),
     numbers: share(Float64Array, rowCount, numbers),

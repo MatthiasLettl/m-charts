@@ -85,6 +85,8 @@ export function* sortSomeRows(keys: readonly TableSortKey[], rows: Uint32Array, 
 function* sortOnAllCores(
   source: TableColumnSource, order: Uint32Array | null, rowCount: number, isDescending: boolean, locale?: string,
 ): RowWork<Uint32Array | null | undefined> {
+  // Otherwise the ranks of up to 65,536 codes would be for nothing.
+  if (!globalThis.crossOriginIsolated) return undefined;
   const { values } = source;
   const ranks = yield* rankCodes(source, locale);
   if (ranks !== null) {
