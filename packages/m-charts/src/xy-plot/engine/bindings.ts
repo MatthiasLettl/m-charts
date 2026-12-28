@@ -271,7 +271,11 @@ export function createDefaultXyBindings<Plot extends XyPlotInstance>(
       disposables.add(
         addEventListenerDisposable(inputTarget, 'pointerleave', (event) => {
           if (pointerDrag !== null || isTouchEvent(event)) return;
-          if (!pointerOptions.keepHover) plot.commands.setReferenceLineHover(null);
+          if (!pointerOptions.keepHover) {
+            plot.commands.setReferenceLineHover(null);
+            // With a held key, the hover ends with the key.
+            if (gestures('move', NO_MODIFIERS)?.action === 'inspect') clearHover(plot, hoverScheduler);
+          }
           plot.commands.setCursorState('default', 'pointer');
         }),
       );

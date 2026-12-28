@@ -168,6 +168,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - With WebGPU and more than 200,000 bubbles, the ones of new places only appeared at the end of a drag.
 - With WebGL2, the density view of a scatter plot left out points exactly on the lower and left edge of the view.
 - Charts notice that the processor draws also where the browser hides the name of the graphics card.
+- With the gesture `move: 'inspect'`, scatter plots, lines and histograms kept showing details after the pointer had left the chart.
 
 ### Demo
 

@@ -372,6 +372,22 @@ for (const kind of kinds) {
     expect(events).not.toContain('hide');
   });
 
+  test(`${kind} hides what a move shows when the mouse leaves, but not what a click shows`, async ({ page }) => {
+    await open(page, kind, { gestures: { click: 'inspect', move: 'inspect' } });
+    const [x, y]: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'histogram' ? 340 : 200];
+    await page.mouse.move(x, y);
+    await expect.poll(async () => (await read(page)).events).toContain('show');
+    await page.mouse.move(400, 590);
+    expect((await read(page)).events.at(-1)).toBe('hide');
+    await page.mouse.move(x, y);
+    await expect.poll(async () => (await read(page)).events).toContain('show');
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(100);
+    await read(page);
+    await page.mouse.move(400, 590);
+    expect((await read(page)).events).not.toContain('hide');
+  });
+
   test(`${kind} keeps what a click shows until something else happens`, async ({ page }) => {
     await open(page, kind, { gestures: { click: 'inspect', drag: 'pan', 'right-click': 'event', 'right-drag': false } });
     const [x, y]: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'histogram' ? 340 : 200];
