@@ -2064,7 +2064,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       const aggregation = complete ? this.aggregationRun.complete(work) : this.aggregationRun.start(work, (result) => {
         this.showAggregation(this.createRenderPlan(), displayMode, result);
         this.scheduleDraw();
-      });
+      }, this.aggregationRun.isSlow ? 0 : undefined);
       if (aggregation !== null) this.showAggregation(renderPlan, displayMode, aggregation);
       else if (!isShown) {
         const preview = createBubblePreview(this.options.columns, request);

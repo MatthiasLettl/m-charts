@@ -78,6 +78,7 @@ import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-sca
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
 import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } from './pointLayer.js';
 import { countBubblesWithGpu } from './bubbleCounter.js';
+import { CountSpeed } from './countSpeed.js';
 import { countHeatmapWithGpu, findCellRowsWithGpu } from './heatmapCounter.js';
 import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
@@ -343,6 +344,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private readonly aggregationBackendPreference: FastScatterWebgpuAggregationBackend;
   private readonly aggregationProvider = new ScatterAggregationProvider();
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
+  private readonly heatmapSpeed = new CountSpeed();
+  /** Rows of the current count that the processor took over from the graphics card. */
+  private processorRows = 0;
   private readonly previewRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<ReadonlyMap<ColumnMove, EncodedColumn>>();
   private readonly selectionRun = new WorkRun<SelectionBits>();
@@ -974,13 +978,22 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     countHeatmap: (yKey, { columns, end, grid, start, yValues }) => {
       const known = this.#getCountColumns(yKey, columns.x, yValues);
       if (known === null || known.gpu.clientViewAppliedEvaluation !== this.clientViewEvaluation) return null;
+      const rowCount = end - start;
+      if (this.heatmapSpeed.prefersProcessor(rowCount)) {
+        this.processorRows += rowCount;
+        return null;
+      }
       const { device, gpu, isCurrent, x, y } = known;
       const { selectedBuffer, visibleBuffer: visible } = gpu;
       const isSelectionKnown = !this.selectionRun.busy;
+      const startedAt = performance.now();
       return countHeatmapWithGpu(
         device, grid, { end, selected: isSelectionKnown && gpu.selectedCount > 0 ? selectedBuffer : null, start, visible, x, y },
         () => isCurrent() && gpu.selectedBuffer === selectedBuffer && gpu.visibleBuffer === visible,
-      ).then((found) => found && (isSelectionKnown ? found : { ...found, selectedCounts: undefined }))
+      ).then((found) => {
+        if (found !== null) this.heatmapSpeed.addGpuCount(rowCount, performance.now() - startedAt);
+        return found && (isSelectionKnown ? found : { ...found, selectedCounts: undefined });
+      })
         // Without the device, for example after it was lost, the processor counts.
         .catch(() => null);
     },
@@ -2400,13 +2413,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       const request = defineRows(mode === 'bubble' ? { ...common, mode } : {
         ...common, mode, heatBinPx: normalizeHeatmapBinSize(this.options.heatmapBinSizePx),
       }, 'selectedSourceIndices', getRows(this.options, 'selectedSourceIndices') ?? new Uint32Array(0));
+      this.processorRows = 0;
       const work = this.aggregationProvider.start(this.options.columns, request, complete ? undefined : this.#aggregationHelp);
       const aggregation = complete ? this.aggregationRun.complete(work) : this.aggregationRun.start(work, (result) => {
         if (this.disposed || this.gpu !== gpu) return;
         this.showAggregation(device, gpu, mode, plotRects, result);
         this.exactRequested = true;
         this.scheduleDraw();
-      });
+      }, this.aggregationRun.isSlow ? 0 : undefined);
       if (aggregation !== null) this.showAggregation(device, gpu, mode, plotRects, aggregation);
       else if (this.shownRects === null) {
         const preview = createBubblePreview(this.options.columns, request);
@@ -2436,6 +2450,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   ): void {
     const rebuildStartedAt = performance.now();
     this.previewRun.cancel();
+    if (this.processorRows > 0 && !this.aggregationRun.busy) {
+      this.heatmapSpeed.addProcessorCount(this.processorRows, this.aggregationRun.workMs);
+      this.processorRows = 0;
+    }
     // A frame in work still needs the buffers that go now.
     this.cancelExactFrame();
     const previous = this.aggregatePlots;
