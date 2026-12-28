@@ -99,7 +99,7 @@ its old search is dropped.
 ## Little on top
 
 The library has no framework, no layout engine and no animations. It creates a few elements,
-and one chart with gestures and axes adds between 130 and 250 KB, compressed, to your page. About 50 KB of
+and one chart with gestures and axes adds between 140 and 270 KB, compressed, to your page. About 55 KB of
 that are the WebAssembly, which all charts share. Your app draws the rest with its own means.
 
 Where the limits are is shown in the

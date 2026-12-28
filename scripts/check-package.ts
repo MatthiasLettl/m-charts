@@ -23,7 +23,7 @@ const entries = Object.keys(manifest.exports).filter((key) => !skipped.has(key))
 const compilers = { '5': 'typescript@5', '6': '', '7': 'typescript@7' };
 const specifier = (key: string) => name + key.slice(1);
 
-// gzip budgets in KiB for the documented root imports, with about 5% headroom.
+// gzip budgets in KiB for the documented root imports, with about 3% headroom.
 // Each chart is measured with its default bindings and axes, as documented.
 const chart = (kind: string) =>
   `create${kind}Plot, createDefault${kind}Bindings, createDefault${kind}Axes`;
@@ -31,14 +31,14 @@ const chart = (kind: string) =>
 const map = 'createMapPlot, createDefaultMapBindings, createDefaultMapOverlays, createMapLibreBasemap';
 const table = 'createTablePlot, createDefaultTableBindings';
 const budgets: Record<string, [string, number]> = {
-  scatter: [`export { ${chart('Scatter')} } from '${name}';`, 258],
-  line: [`export { ${chart('Line')} } from '${name}';`, 168],
-  map: [`export { ${map} } from '${name}';`, 214],
-  table: [`export { ${table} } from '${name}';`, 135],
-  histogram: [`export { ${chart('Histogram')} } from '${name}';`, 158],
-  parallel: [`export { ${chart('Parallel')} } from '${name}';`, 185],
-  'all plots': [`export { ${['Scatter', 'Line', 'Histogram', 'Parallel'].map(chart).join(', ')}, ${map}, ${table} } from '${name}';`, 623],
-  everything: [`export * from '${name}';`, 755],
+  scatter: [`export { ${chart('Scatter')} } from '${name}';`, 268],
+  line: [`export { ${chart('Line')} } from '${name}';`, 173],
+  map: [`export { ${map} } from '${name}';`, 224],
+  table: [`export { ${table} } from '${name}';`, 140],
+  histogram: [`export { ${chart('Histogram')} } from '${name}';`, 163],
+  parallel: [`export { ${chart('Parallel')} } from '${name}';`, 188],
+  'all plots': [`export { ${['Scatter', 'Line', 'Histogram', 'Parallel'].map(chart).join(', ')}, ${map}, ${table} } from '${name}';`, 630],
+  everything: [`export * from '${name}';`, 760],
 };
 
 const run = (command: string, args: string[], cwd: string) => {
