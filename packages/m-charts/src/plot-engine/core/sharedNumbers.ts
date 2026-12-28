@@ -70,6 +70,12 @@ export class SharedNumbers {
     return result;
   }
 
+  /** From here on, a step sees other rows, so all numbers have to be calculated again. */
+  forget(): void {
+    this.free?.push(...this.known.values());
+    this.known.clear();
+  }
+
   private find(value: object): ProgramPart {
     const found = this.parts.get(value);
     if (found !== undefined) return found;

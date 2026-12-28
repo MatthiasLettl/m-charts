@@ -735,6 +735,12 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
   };
   const packForms = ({ rotation, shape, size }: FormPainting): Step[] =>
     [...paintSteps(shape), { a: 0, code: HOLD }, ...paintSteps(rotation), { a: 1, code: HOLD }, ...paintSteps(size), { code: PACK_FORMS }];
+  /** Rows for `forRows`. The steps after them can see a shorter block. */
+  const writeRows = (rows: RowKernel): Step[] => {
+    const steps = write(rows);
+    shared.forget();
+    return steps;
+  };
   /** Steps that need nothing but the rows of the last mask. When a block has only a few of these, no other row gets a color. */
   const forRows = (rows: Step[], steps: Step[], keepsRows = true): Step[] => {
     const last = [...(keepsRows ? [{ code: KEEP_ROWS }] : []), ...steps];
@@ -744,7 +750,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     const { cells, classes, marked, rows } = counting;
     const table = createTallyTable(counting);
     isPossible &&= table !== null;
-    const steps = [...(marked === undefined ? [] : write(marked)), ...write(rows)];
+    const steps = [...(marked === undefined ? [] : write(marked)), ...writeRows(rows)];
     const codes = classes?.codes;
     if (table !== null) new Uint32Array(table.buffer, 68, 2).set(codes ? [typeOf(codes), slot(codes) + 1] : [U32, 0]);
     const paints = classes === undefined || codes ? [] : paintAll(classes);
@@ -756,7 +762,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     const { cells, colors, numbers, rows } = grouping;
     const bits = getGroupBits(grouping);
     const listAt = base + TABLE_AT + 2 ** bits * 4 + 16;
-    const steps = write(rows);
+    const steps = writeRows(rows);
     const last = paintAll(colors);
     let firstCell = 0;
     for (const column of cells) {
@@ -772,7 +778,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
   };
   const splitRows = (splitting: RowSplitting): Step[] => {
     const { colors, moved, rows } = splitting;
-    const steps = write(rows);
+    const steps = writeRows(rows);
     const { streams } = planParts(splitting);
     return forRows(steps, [...paintAll(colors), { c: base + TABLE_AT, code: SPLIT_ROWS }, ...moved.map((values, index) =>
       ({ a: slot(values), b: values.BYTES_PER_ELEMENT, c: base + streams[index + 2]!.at, code: MOVE_VALUES }))]);
@@ -781,7 +787,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     const table = new Uint8Array(PLACES_BYTES + planPlaces(places.count).end);
     const { firstRows, lastRows } = planPlaces(places.count);
     new Uint32Array(table.buffer).set([0, firstRows, lastRows].map((at) => PLACES_BYTES + at));
-    return forRows(write(rows), [...paintAll(places), { code: COUNT_PLACES, pointers: [0, 4, 8], table }]);
+    return forRows(writeRows(rows), [...paintAll(places), { code: COUNT_PLACES, pointers: [0, 4, 8], table }]);
   };
   const writeNumbers = ({ codes, number, rows }: RowWriting): Step[] => [
     ...calculate(number), ...write(rows), { code: KEEP },
@@ -791,7 +797,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     const table = new Uint8Array(STEPS_BYTES * 2 + 24);
     writeSteps(table, 0, a);
     writeSteps(table, STEPS_BYTES, b);
-    const marks = write(rows);
+    const marks = writeRows(rows);
     const { shift = 0, values = null } = colors ?? {};
     const paints = values === null || values instanceof Uint32Array ? [] : paintAll(values);
     new Uint32Array(table.buffer, STEPS_BYTES * 2).set([
@@ -863,7 +869,7 @@ function translate(kernel: BlockKernel, base: number, shared: SharedNumbers): Ke
     view.setUint32(at + 4, a, true);
     view.setUint32(at + 8, b, true);
     view.setUint32(at + 12, table === undefined ? c : base + tables[index]!, true);
-    isPossible &&= typeof min !== 'bigint' || BigInt.asIntN(64, min) === min;
+    isPossible &&= [min, max].every((bound) => typeof bound !== 'bigint' || BigInt.asIntN(64, bound) === bound);
     if (typeof min === 'bigint') view.setBigInt64(at + 16, min, true);
     else view.setFloat64(at + 16, min, true);
     if (typeof max === 'bigint') view.setBigInt64(at + 24, max, true);

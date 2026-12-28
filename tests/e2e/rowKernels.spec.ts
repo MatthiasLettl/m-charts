@@ -20,7 +20,7 @@ test('a sort on all cores puts every row where it belongs', async ({ page }) => 
     async (fixture) => (await import(fixture)).compareSorts(1_300_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
   );
   expect(Object.entries(result).filter(([, { isSame }]) => !isSame)).toEqual([]);
-  expect(Object.keys(result)).toHaveLength(60);
+  expect(Object.keys(result)).toHaveLength(64);
 });
 
 test('a table sorts on all cores like on one', async ({ page }) => {

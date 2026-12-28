@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { readWebgpuGpuInfo } from '../../packages/m-charts/src/plot-engine/core/gpuInfo.js';
+import { createHistogramPlot } from '../../packages/m-charts/src/plots/factories.js';
 import { mountPlot, type PlotRenderer } from '../../packages/m-charts/src/plots/renderer.js';
 
 type Webgl = 'hardware' | 'software' | 'unflagged software' | 'missing';
@@ -76,6 +77,17 @@ assert.deepEqual((await choose('auto', new TypeError('lost'), 'hardware')).calls
 assert.deepEqual(readWebgpuGpuInfo(undefined), {});
 assert.deepEqual(readWebgpuGpuInfo(hardware as unknown as GPUAdapter), { gpu: 'intel gen-9', software: false });
 assert.deepEqual(readWebgpuGpuInfo(flagged as unknown as GPUAdapter), { software: true });
+
+// A histogram does not look through its columns for nothing.
+{
+  let reads = 0;
+  const columns = { ids: [], get valuesByParameter() { reads += 1; return {}; } };
+  const spec = { mode: 'histogram', parameters: [], subplots: [] } as const;
+  const host = null as unknown as HTMLElement;
+  await assert.rejects(createHistogramPlot(host, { columns, signal: AbortSignal.abort(new Error('too late')), spec }), /too late/u);
+  await assert.rejects(createHistogramPlot(host, { columns, renderer: 'other' as PlotRenderer, spec }), /renderer/u);
+  assert.equal(reads, 0);
+}
 
 for (const [name, descriptor] of globals) {
   if (descriptor) Object.defineProperty(globalThis, name, descriptor);

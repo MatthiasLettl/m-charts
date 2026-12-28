@@ -24,21 +24,38 @@ interface Room<T> {
 const show = <T extends NumberColumn>(like: T, buffer: ArrayBufferLike): T =>
   new (like.constructor as new (buffer: ArrayBufferLike, start: number, length: number) => T)(buffer, 0, Math.floor(buffer.byteLength / like.BYTES_PER_ELEMENT));
 
-/** A room for `length` numbers, and for many more in shared memory, whose earlier views stay valid when it grows. */
+/** Shared memory for `length` numbers and for many more, whose earlier views stay valid when it grows. */
+function createMemoryRoom<T extends NumberColumn>(like: T, length: number): Room<T> | null {
+  const pages = Math.ceil(length * like.BYTES_PER_ELEMENT / PAGE_BYTES);
+  const maximum = Math.min(MAX_PAGES, pages * 16);
+  try {
+    const memory = new WebAssembly.Memory({ initial: pages, maximum, shared: true });
+    return { end: Math.floor(maximum * PAGE_BYTES / like.BYTES_PER_ELEMENT), memory, values: show(like, memory.buffer) };
+  } catch {
+    return null;
+  }
+}
+
 function createRoom<T extends NumberColumn>(like: T, length: number, isInternal: boolean): Room<T> {
   const bytes = length * like.BYTES_PER_ELEMENT;
   // All cores can read shared memory. An application could not send such a column to a worker if its page may not share it.
-  if (bytes >= MIN_MEMORY_BYTES && (isInternal || bytes > MAX_ARRAY_BYTES || typeof SharedArrayBuffer !== 'undefined')) {
-    const pages = Math.ceil(bytes / PAGE_BYTES);
-    const maximum = Math.min(MAX_PAGES, pages * 16);
-    try {
-      const memory = new WebAssembly.Memory({ initial: pages, maximum, shared: true });
-      return { end: Math.floor(maximum * PAGE_BYTES / like.BYTES_PER_ELEMENT), memory, values: show(like, memory.buffer) };
-    } catch {
-      // Then an array of its own has to do.
-    }
+  const hasMemory = bytes >= MIN_MEMORY_BYTES && (isInternal || bytes > MAX_ARRAY_BYTES || typeof SharedArrayBuffer !== 'undefined');
+  return (hasMemory ? createMemoryRoom(like, length) : null) ??
+    { end: length, memory: null, values: new (like.constructor as new (length: number) => T)(length) };
+}
+
+/** Room for `length` numbers in the same memory, or null when it ends before. */
+function extendRoom<T extends NumberColumn>(room: Room<T>, length: number): Room<T> | null {
+  const { end, memory, values } = room;
+  if (length <= values.length) return room;
+  if (memory === null || length > end) return null;
+  const bytes = Math.max(length * values.BYTES_PER_ELEMENT, memory.buffer.byteLength * 1.25);
+  try {
+    memory.grow(Math.ceil((Math.min(bytes, end * values.BYTES_PER_ELEMENT) - memory.buffer.byteLength) / PAGE_BYTES));
+    return { end, memory, values: show(values, memory.buffer) };
+  } catch {
+    return null;
   }
-  return { end: length, memory: null, values: new (like.constructor as new (length: number) => T)(length) };
 }
 
 /**
@@ -118,26 +135,27 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
     this.length = length;
     // What the caller writes again has to be copied again.
     this.copied = Math.min(this.copied, kept);
-    if (this.isExpected || length * 2 <= this.room.end || this.room.end * 2 * this.room.values.BYTES_PER_ELEMENT > MAX_PAGES * PAGE_BYTES) return;
-    this.longer ??= createRoom(this.room.values, this.room.end * 2, this.isInternal);
-    this.copyUntil(this.longer, Math.max(this.copied, Math.min(kept, this.copied + added * 2)));
+    const { end, memory, values } = this.room;
+    if (this.isExpected || length * 2 <= end || end * 2 * values.BYTES_PER_ELEMENT > MAX_PAGES * PAGE_BYTES) return;
+    const next = Math.max(this.copied, Math.min(kept, this.copied + added * 2));
+    // Memory grows with what it takes in, so that nobody waits for gigabytes that no row may ever need.
+    this.longer = this.longer !== null ? extendRoom(this.longer, next) : memory === null ? createRoom(values, end * 2, this.isInternal) : createMemoryRoom(values, length);
+    if (this.longer !== null) return this.copyUntil(this.longer, next);
+    this.copied = 0;
+    this.isExpected = true;
   }
 
   private grow(length: number): void {
-    const { end, memory, values } = this.room;
-    if (memory !== null && length <= end) {
-      const bytes = Math.max(length * values.BYTES_PER_ELEMENT, memory.buffer.byteLength * 1.25);
-      try {
-        memory.grow(Math.ceil((Math.min(bytes, end * values.BYTES_PER_ELEMENT) - memory.buffer.byteLength) / PAGE_BYTES));
-        this.room = { end, memory, values: show(values, memory.buffer) };
-        return;
-      } catch {
-        // No room behind it any more.
-      }
+    const extended = extendRoom(this.room, length);
+    if (extended !== null) {
+      this.room = extended;
+      return;
     }
+    const { values } = this.room;
     let next = Math.max(1, values.length) * 2;
     while (next < length) next *= 2;
-    if (this.longer === null || this.longer.values.length < length) {
+    this.longer = this.longer && extendRoom(this.longer, length);
+    if (this.longer === null) {
       this.longer = createRoom(values, next, this.isInternal);
       this.copied = 0;
     }

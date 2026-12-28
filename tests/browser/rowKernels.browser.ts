@@ -352,6 +352,7 @@ export async function compareSorts(rowCount: number) {
     close: share(Float64Array, rowCount, (row) => row % 1000 === 0 ? 1e300 : 1 + random(row, 0x85ebca6b) / 2 ** 50),
     codes: share(Uint8Array, rowCount, (row) => random(row, 0x27d4eb2f) >>> 27),
     equal: share(Float32Array, rowCount, () => 2.5),
+    'equal and infinite': share(Float64Array, rowCount, (row) => row % 11 === 0 ? NaN : row % 13 === 0 ? Infinity : row % 17 === 0 ? -Infinity : 1e220),
     falling: share(Int32Array, rowCount, (row) => rowCount - row),
     float: share(Float32Array, rowCount, numbers),
     infinite: share(Float64Array, rowCount, (row) => row % 11 === 0 ? NaN : row % 13 === 0 ? Infinity : row % 17 === 0 ? -Infinity : numbers(row)),

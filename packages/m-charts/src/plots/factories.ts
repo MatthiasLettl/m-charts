@@ -20,7 +20,7 @@ import type { ScatterWebgpuPlotOptions } from '../m-scatter-webgpu/engine/types.
 import type { HistogramWebgpuPlotInstance, HistogramWebgpuPlotOptions } from '../m-histogram-webgpu/engine/types.js';
 import type { ParallelWebgpuPlotInstance, ParallelWebgpuPlotOptions } from '../m-parallel-webgpu/engine/types.js';
 import type { ParallelDensityDiagnostics } from '../m-parallel/core/density.js';
-import { mountPlot, type RendererInfo, type RendererOptions } from './renderer.js';
+import { mountPlot, validateRenderer, type RendererInfo, type RendererOptions } from './renderer.js';
 
 // Custom renderer factories belong to the fixed-backend engines. The neutral
 // entry accepts data and tuning options that can survive a startup retry.
@@ -87,6 +87,8 @@ export async function createMapPlot(host: HTMLElement, options: MapPlotOptions):
 
 export async function createHistogramPlot(host: HTMLElement, options: HistogramPlotOptions): Promise<HistogramPlotInstance> {
   const { renderer, signal, ...rest } = options;
+  validateRenderer(renderer);
+  signal?.throwIfAborted();
   const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
   const { aggregationBackend, columns, spec } = settings;
   const forget = columns !== undefined && spec.mode === 'histogram' && aggregationBackend === 'auto' ? await lookThroughColumns(columns, spec) : null;

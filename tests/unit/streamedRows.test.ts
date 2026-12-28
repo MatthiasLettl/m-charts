@@ -73,6 +73,21 @@ for (let round = 0; round < 200; round += 1) {
   }
   assert.ok(long !== null && count > long.length * 1.5);
 }
+// Memory for more rows is not longer than the rows so far, until they need it.
+{
+  const { Memory } = WebAssembly;
+  const bytes: number[] = [];
+  WebAssembly.Memory = class extends Memory {
+    constructor(descriptor: WebAssembly.MemoryDescriptor) {
+      super(descriptor);
+      bytes.push(this.buffer.byteLength);
+    }
+  };
+  const column = new GrowingColumn(new Uint8Array(0), 2 ** 25, { isInternal: true });
+  for (const rows of [2 ** 27, 2 ** 28 + 9, 2 ** 28 + 2 ** 27]) column.resize(rows, 0);
+  WebAssembly.Memory = Memory;
+  assert.deepEqual(bytes, [2 ** 25, 2 ** 28 + 2 ** 16]);
+}
 // It prepares nothing that no browser has room for.
 {
   const lengths: number[] = [];

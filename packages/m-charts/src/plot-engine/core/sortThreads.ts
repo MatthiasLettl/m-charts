@@ -87,7 +87,7 @@ function* sortNumbers(
   const passes = isWhole ? Math.max(1, Math.ceil(Math.log2(range + 1) / DIGIT_BITS)) : 3;
   const last = isWhole ? range : 2 ** 32 - 1;
   // Keeps the distance between the largest and between the smallest numbers there are within the range of a number.
-  const unit = range === Infinity ? 0.25 : range < 1e-290 ? 2 ** 300 : 1;
+  const unit = range === Infinity ? 0.25 : range > 0 && range < 1e-290 ? 2 ** 300 : 1;
   const scale = max > min ? (last - 4) / (max * unit - min * unit) : 1;
   const places = createSharedArray(Uint32Array, chunkCount * DIGITS, values.length);
   let keys = takeArray(count, values.length);

@@ -47,7 +47,7 @@ export function* encodeTexts(values: ArrayLike<ClientDataValue>, isLowered = fal
     const { written } = encoder.encodeInto(joined, buffer);
     if (end + written >= MAX_BYTES) return null;
     if (end + written > bytes.length) {
-      const larger = createSharedArray(Uint8Array, Math.min(MAX_BYTES, Math.ceil(length / start * (end + written) * 1.1) + written), length);
+      const larger = createSharedArray(Uint8Array, Math.min(MAX_BYTES, Math.ceil(length / (start + count) * (end + written) * 1.1)), length);
       larger.set(bytes.subarray(0, end));
       bytes = larger;
     }
@@ -138,7 +138,8 @@ function getTextColumn(columns: KnownTexts, values: ArrayLike<ClientDataValue>, 
       // Only they can use the texts, and the page searches row by row until then.
       if (column !== null) await prepareRowKernels([column.starts], Infinity);
       columns.set(values, column ?? 'useless');
-    });
+      // Without memory for them, the page goes on searching.
+    }).catch(() => { columns.set(values, 'useless'); });
   }
   return typeof known === 'object' ? known : undefined;
 }

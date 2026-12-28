@@ -8,7 +8,7 @@ import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REAC
 import { countRowMask, createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 import {
-  createKernelZones, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, hasRowKernels, KERNEL_ROWS, type KernelNumbers, type RowKernel,
+  createKernelZones, createNumberCounter, createRowCounter, createRowPacker, createRowPainter, createRowRunner, hasRowKernels, KERNEL_ROWS, type KernelNumbers, type NumberKernel, type RowKernel,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 let seed = 11;
@@ -151,6 +151,17 @@ for (const Type of types) {
   const cells = { starts: Float64Array.of(0, 1, 2), values: Float32Array.of(0.5, 0.25, 1) };
   assert.deepEqual(createRowCounter({ cells, classes: { base: 0, count: 2, paints }, rows: { op: 'all' } })!.count(0, 3).counts, Uint32Array.of(0, 0, 1, 1, 0, 1));
 }
+// A number of the rows is calculated again for the colors, which only see the few rows that are left.
+{
+  const count = KERNEL_ROWS + 99;
+  const values = Float64Array.from({ length: count }, (_, row) => row % 5 === 0 ? 3 + row % 2 : 1);
+  const number: NumberKernel = { number: { number: { op: 'column', values }, op: 'exp' }, op: 'log' };
+  const rows: RowKernel = { max: 9, min: 2.5, number, op: 'between' };
+  const paints = [3, 4].map((value, color) => ({ op: 'constant', rows: { max: value + 0.1, min: value - 0.1, number, op: 'between' }, value: color }) as const);
+  const { counts } = createRowCounter({ cells: { starts: Float64Array.of(0, 10), values: new Uint8Array(count) }, classes: { base: 0, count: 2, paints }, rows })!.count(0, count);
+  const even = Math.ceil(count / 10);
+  assert.deepEqual(counts, Uint32Array.of(0, 0, even, Math.ceil(count / 5) - even));
+}
 // Far too many starts next to each other need the slower way.
 assert.equal(createRowCounter({
   cells: { starts: Float64Array.from({ length: 100 }, (_, index) => index < 99 ? index * 1e-9 : 1e9), values: new Float64Array(1) }, rows: { op: 'all' },
@@ -202,6 +213,7 @@ assert.equal(createRowCounter({
   run(leaves[1]![0], count);
   runner.run(KERNEL_ROWS + 2048, count, rows);
   assert.deepEqual(rows, mark(count, leaves[0]![1]));
+  for (const [low, high] of [[0n, 1n << 63n], [-(1n << 63n) - 1n, 0n]] as const) assert.equal(createRowRunner({ max: high, min: low, op: 'epochs', values: epochs }), null, 'more than 64 bits');
   assert.equal(createRowRunner({ args: Array.from({ length: 17 }, () => ({ max: 1, min: 0, op: 'range', values: new Uint8Array(9) })), op: 'and' }), null);
 }
 
