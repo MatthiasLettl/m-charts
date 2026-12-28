@@ -596,6 +596,27 @@ test('a dropped Parquet file opens, and other files explain the problem', async 
   await ready(page);
 });
 
+test('the panel of the address stays open while a phone makes room for its keyboard', async ({ page }) => {
+  await page.setViewportSize({ height: 300, width: 800 });
+  await open(page);
+  const address = page.getByLabel('Address of a CSV or Parquet file');
+  await page.getByRole('button', { name: 'Open from a server' }).click();
+  await address.fill('https://example.com/rides.csv');
+  // Safari does this when the keyboard would cover the field, even though the panel does not move with the page.
+  await page.evaluate(() => scrollTo(0, 80));
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(80);
+  await expect(address).toBeInViewport({ ratio: 1 });
+  // The page gets lower with a keyboard on the screen.
+  await page.setViewportSize({ height: 120, width: 800 });
+  await expect(address).toBeInViewport({ ratio: 1 });
+  await expect(address).toHaveValue('https://example.com/rides.csv');
+  // Without a field, the panel would only stand in the way.
+  await page.setViewportSize({ height: 300, width: 800 });
+  await address.blur();
+  await page.evaluate(() => scrollTo(0, 90));
+  await expect(address).toBeHidden();
+});
+
 test('a file on a server shows its first rows while the rest is on its way', async ({ page }) => {
   const { close, host, sendRest } = await serveHalves();
   try {

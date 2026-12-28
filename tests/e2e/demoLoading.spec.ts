@@ -39,7 +39,8 @@ for (const [name, memory, bytes, sizes] of [
     await pretend(page, memory, bytes);
     await page.goto('/m-table?points=1000');
     await expect(page.locator('[data-record-count="1000"] canvas').first()).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByRole('group', { name: 'Rows' }).getByRole('button')).toHaveText([...sizes]);
+    // The number of the link is a choice like the others.
+    await expect(page.getByRole('group', { name: 'Rows' }).getByRole('button')).toHaveText(['1K', ...sizes]);
   });
 }
 

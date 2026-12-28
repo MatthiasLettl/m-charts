@@ -23,6 +23,9 @@ export function getDemoSizes(limit = Infinity): readonly number[] {
   return SIZES.filter((size) => size <= Math.min(limit, most));
 }
 
+/** A link can ask for any number of rows, which the choices have to show as well. */
+export const withSize = (sizes: readonly number[], rows: number): readonly number[] => [...new Set([...sizes, rows])].sort((left, right) => left - right);
+
 /** Larger tables only for strong computers. A billion rows take 5 to 8 GB in the page, and with some charts as much on the graphics card. */
 export function getLargeSizes(): readonly number[] {
   const { deviceMemory = 16, hardwareConcurrency } = navigator as Navigator & { readonly deviceMemory?: number };

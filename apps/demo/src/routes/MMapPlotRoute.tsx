@@ -19,7 +19,7 @@ import { getStreamingViewport } from '../data/streamingViewport.ts';
 import { type DemoClientFields, loadDemoClientFields, useClientViewState, useDisposeClientView } from '../state/demoClientView.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
-import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
+import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes, withSize } from '../state/demoRows.ts';
 import { createLastFrame } from '../state/lastFrame.ts';
 import { noteDrawing } from '../state/liveNumbers.ts';
 import { getFirstRows, goThroughRows, listRows } from '../state/selectedRows.ts';
@@ -499,7 +499,7 @@ export function MMapPlotRoute() {
               <Choice
                 label={t('Rows')}
                 onChange={(value) => openRequest((params) => params.set(ROWS_PARAM, value))}
-                options={[...getDemoSizes(), ...largeSizes].map((count) => [String(count), t.compact(count)])}
+                options={withSize([...getDemoSizes(), ...largeSizes], rows).map((count) => [String(count), t.compact(count)])}
                 testId="map-rows"
                 value={String(rows)}
               />
