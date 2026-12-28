@@ -10,6 +10,7 @@ import { continues } from '../../plot-engine/core/appendedRows.js';
 import { getOnlyColumn } from '../../plot-engine/core/paintedColumns.js';
 import { createRowPacker, createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { createSharedArray, isShared } from '../../plot-engine/core/rowKernelThreads.js';
+import { writeData } from '../../plot-engine-webgpu/core/upload.js';
 import { GpuPainting, planPainting, type PaintColumn, type PaintPlan } from './gpuPainting.js';
 
 const MISSING = 65_535;
@@ -135,7 +136,6 @@ export class ParallelGpuPages {
   private rowBits = 0;
   /** The colors of all stored values. */
   private palette: GPUBuffer | null = null;
-  private copiesShared = false;
   private version = 0;
 
   constructor(
@@ -755,17 +755,7 @@ export class ParallelGpuPages {
 
   write(buffer: GPUBuffer, data: Uint8Array | Uint32Array, offset = 0): void {
     this.uploadBytes += data.byteLength;
-    if (!this.copiesShared || !isShared(data)) {
-      try {
-        this.device.queue.writeBuffer(buffer, offset, data as Uint8Array<ArrayBuffer>);
-        return;
-      } catch (error) {
-        if (!isShared(data)) throw error;
-        // Not every browser reads shared memory here.
-        this.copiesShared = true;
-      }
-    }
-    this.device.queue.writeBuffer(buffer, offset, data.slice() as Uint8Array<ArrayBuffer>);
+    writeData(this.device.queue, buffer, offset, data);
   }
 
   /** A page for values row by row. */

@@ -17,8 +17,16 @@ export function isSamePlace(left: ArrayBufferView & { readonly length: number },
     left.constructor === right.constructor && !sources.has(left) && !sources.has(right);
 }
 
+const forgets: ((given: Values) => void)[] = [];
+
+/** `forget` gets every array that an application has filled again, for what charts know about the array itself. */
+export function onRenewedValues(forget: (given: Values) => void): void {
+  forgets.push(forget);
+}
+
 /** Another object for the same values. An array of numbers keeps its memory. */
 function renew(values: Values): Values {
+  for (const forget of forgets) forget(getGivenValues(values));
   const renewed = ArrayBuffer.isView(values) ? (values as Uint8Array).subarray() : Array.isArray(values) ? values.slice() : values;
   if (renewed !== values) sources.set(renewed, getGivenValues(values));
   return renewed;

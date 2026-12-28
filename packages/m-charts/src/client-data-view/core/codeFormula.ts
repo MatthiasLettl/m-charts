@@ -67,6 +67,8 @@ export function calculateCodes(expression: ClientDataExpression, context: CodeCo
     return place;
   });
   const { table } = results;
+  // The codes of the first rows can have so many results that the other ones get no number any more.
+  if (places.size > MAX_COMBINATIONS) return calculateCodes(expression, context);
   const values = places.size === known?.values.length ? known.values : [...places.keys()];
   const remember = (result: ColumnCodes) => {
     resultsByCodes.set(result, { inputs, places, table });

@@ -42,7 +42,7 @@ import { WebgpuTimestampProfiler, type WebgpuTimestampFrame } from '../../plot-e
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
-import { createLargeBuffer, markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
+import { createLargeBuffer, markAll, paceUploads, writeData, writeWords } from '../../plot-engine-webgpu/core/upload.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import { createCoveragePhases, createScatteredPhases, createSortedPhases, getSortedStep, splitCoveragePhase, type CoverageWordPhase } from '../../plot-engine/core/coverage.js';
 import { getCutUnits, getMarkUnits, getMixingDelayMs, planMarks, SAMPLED_ROW_UNITS } from '../../m-scatter/core/markPlan.js';
@@ -3423,7 +3423,7 @@ async function createEncodedColumn(
   const write = createColumnWriter(values, encoding);
   for (let start = 0; start < pointCount; start += UPLOAD_ROWS) {
     const { at, bytes } = write(start, Math.min(pointCount, start + UPLOAD_ROWS));
-    writeBytes(device.queue, buffer, at, bytes);
+    writeData(device.queue, buffer, at, bytes);
     await paceUploads(device.queue, bytes.length);
     await pause();
   }
@@ -3453,16 +3453,6 @@ function measureValues(values: ArrayLike<number>, start: number, end: number): F
     if (value > max) max = value;
   }
   return { max, min };
-}
-
-/** The specification allows shared memory here, which not every browser may know. */
-function writeBytes(queue: GPUQueue, buffer: GPUBuffer, at: number, bytes: Uint8Array<ArrayBuffer>): void {
-  try {
-    queue.writeBuffer(buffer, at, bytes);
-  } catch (error) {
-    if (bytes.buffer instanceof ArrayBuffer) throw error;
-    queue.writeBuffer(buffer, at, Uint8Array.from(bytes));
-  }
 }
 
 /** Gives rows as the GPU stores them, and where they belong. The bytes can be those of the column, and are gone with the next rows. */
@@ -3510,7 +3500,7 @@ function* moveColumns(
       const write = createColumnWriter(values, encoding);
       for (let row = 0; row < values.length; row += UPLOAD_ROWS) {
         const { at, bytes } = write(row, Math.min(values.length, row + UPLOAD_ROWS));
-        writeBytes(device.queue, buffer, at, bytes);
+        writeData(device.queue, buffer, at, bytes);
         yield paceUploads(device.queue, bytes.length);
       }
     }
@@ -3628,7 +3618,7 @@ function uploadEncodedColumnRange(
   }
   const pointsPerWord = column.storageMode === 1 ? 4 : column.storageMode === 2 ? 2 : 1;
   const alignedStart = Math.floor(startPoint / pointsPerWord) * pointsPerWord;
-  let upload: ArrayBufferView;
+  let upload: Float32Array | Uint8Array;
   if (column.storageMode !== 0) {
     upload = getCompactBytes(values as ArrayLike<number> as CompactColumn, alignedStart, endPoint);
   } else if (
@@ -3647,13 +3637,7 @@ function uploadEncodedColumnRange(
     upload = encoded;
   }
   const destinationOffset = encodedColumnByteOffset(column.storageMode, alignedStart);
-  queue.writeBuffer(
-    column.buffer,
-    destinationOffset,
-    upload.buffer,
-    upload.byteOffset,
-    upload.byteLength,
-  );
+  writeData(queue, column.buffer, destinationOffset, upload);
   column.byteLength = encodedColumnAllocationBytes(column.storageMode, endPoint);
   return upload.byteLength;
 }

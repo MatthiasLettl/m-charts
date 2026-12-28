@@ -125,4 +125,16 @@ for (const [type, readTimes] of Object.entries({
   assert.deepEqual(Array.from({ length: 4 }, (_, row) => values[row]), [10n ** 15n, 2n * 10n ** 15n, 10n ** 19n, 3n * 10n ** 15n]);
 }
 
+// A formula can turn times into numbers. The axis says nothing about times then.
+{
+  const buffers = createParallelFastBuffers({
+    axes: [{ key: 'time', kind: 'datetime-ns', label: 'Start', unit: 's' }], axisOrder: ['time'], ids: { length: ROWS } as unknown as string[], valuesByAxis: { time: epochs.map(String) },
+  });
+  const view = createParallelClientDataView({ buffers, state: { transformations: [{ factor: 1e-9, id: 'seconds', input: 'time', offset: 0, op: 'affine', output: 'seconds' }] } });
+  const { axisMetadataByAxis } = evaluateParallelClientView({ fieldByAxis: { time: 'seconds' }, view }, buffers).buffers;
+  const { domain: { max, min }, ...metadata } = axisMetadataByAxis!.time!;
+  assert.deepEqual({ ...metadata }, { key: 'time', kind: 'numeric', label: 'Start', source: buffers.axisMetadataByAxis!.time!.source, unit: 's' });
+  assert.ok(min >= 1.7e9 && max > min);
+}
+
 console.log('parallel axis times: ok');

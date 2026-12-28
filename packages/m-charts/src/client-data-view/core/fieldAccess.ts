@@ -22,12 +22,26 @@ export interface ColumnCache {
   /** What else follows from some of them, see `derive`. */
   readonly derived: { readonly inputs: readonly object[]; readonly name: string; readonly value: unknown }[];
   readonly epochs: WeakMap<object, BigInt64Array | null>;
+  /** What an expression says about each different value of a column, for each channel. */
+  readonly styles: WeakMap<object, Map<string, ValueStyles>>;
   /** What a predicate says about each different value of a column. */
   readonly tests: WeakMap<object, KnownTest>;
   readonly texts: TextColumns;
   /** The same array can be numbers in one field and times in another. */
   readonly timeZones: ZoneMap;
   readonly zones: ZoneMap;
+}
+
+/** The styles of the values of a column, each of them at the place of its value. */
+export interface ValueStyles {
+  /** The values whose style comes from another expression. */
+  readonly fallback: Uint8Array;
+  /** The values that have a style. */
+  readonly marks: Uint8Array;
+  /** The bits of the styles. */
+  readonly palette: Uint32Array;
+  readonly styles: Float64Array;
+  readonly values: readonly ClientDataValue[];
 }
 
 interface KnownTest {
@@ -46,7 +60,7 @@ interface KnownZones {
 }
 
 export function createColumnCache(): ColumnCache {
-  return { codes: new WeakMap(), derived: [], epochs: new WeakMap(), tests: new WeakMap(), texts: createTextColumns(), timeZones: new WeakMap(), zones: new WeakMap() };
+  return { codes: new WeakMap(), derived: [], epochs: new WeakMap(), styles: new WeakMap(), tests: new WeakMap(), texts: createTextColumns(), timeZones: new WeakMap(), zones: new WeakMap() };
 }
 
 /** Each of them can take some bytes per row. */

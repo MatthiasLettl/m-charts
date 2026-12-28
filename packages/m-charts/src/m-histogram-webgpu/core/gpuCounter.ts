@@ -7,6 +7,7 @@ import { MIN_ROWS_TO_WAIT, type CountElsewhere } from '../../m-histogram/core/bi
 import type { RowClasses } from '../../m-histogram/core/colorClasses.js';
 import type { LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { GpuCalculation, promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { writeData } from '../../plot-engine-webgpu/core/upload.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { mayHaveThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { runInSlices, type RowWork } from '../../plot-engine/core/rowWork.js';
@@ -298,8 +299,8 @@ export class GpuCounter implements CountElsewhere {
       const values = rows.subarray(firstRow + from, firstRow + Math.min(count, from + ROWS_PER_UPLOAD));
       const isWhole = values.byteLength % 4 === 0;
       const bytes = isWhole ? values : new Uint8Array(Math.ceil(values.byteLength / 4) * 4);
-      if (!isWhole) (bytes as Uint8Array).set(new Uint8Array(values.buffer, values.byteOffset, values.byteLength));
-      this.context.device.queue.writeBuffer(buffer, from * rows.BYTES_PER_ELEMENT, bytes);
+      if (!isWhole) bytes.set(new Uint8Array(values.buffer, values.byteOffset, values.byteLength));
+      writeData(this.context.device.queue, buffer, from * rows.BYTES_PER_ELEMENT, bytes);
       yield;
     }
   }

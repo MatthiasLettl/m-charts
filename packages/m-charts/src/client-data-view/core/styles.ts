@@ -2,7 +2,7 @@ import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createRowPainter, KERNEL_ROWS, type KernelRamp, type RowKernel, type RowPaint } from '../../plot-engine/core/rowKernels.js';
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockReader, type BlockTest } from './columnScan.js';
-import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache } from './fieldAccess.js';
+import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache, type ValueStyles } from './fieldAccess.js';
 import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
 import { getFieldIdentity } from './formulaColumn.js';
 import { canonicalValue, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
@@ -205,16 +205,13 @@ function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: 
   }
   const codes = expression.op === 'field' && isNumbers ? null : getColumnCodes(field, cache);
   if (codes === null) return null;
-  const styles = codes.values.map(createValueStyle(expression, channel));
+  const { fallback: open, marks, palette, styles } = getValueStyles(expression, channel, codes.values, cache);
   // The loop over the rows tells whether a row has the invalid color.
   if (styles.includes(INVALID_COLOR)) return null;
-  const select = (matches: (style: number) => boolean): RowKernel => ({
-    args: [rows, { marks: Uint8Array.from(styles, (style) => Number(matches(style))), op: 'codes', values: codes.codes }], op: 'and',
-  });
-  const palette = Uint32Array.from(styles, (style) => toBits(channel, style));
-  const paints: RowPaint[] = [{ op: 'codes', palette, rows: select((style) => style - style === 0), values: codes.codes }];
-  if (expression.op !== 'categorical' || expression.fallback === undefined || !styles.includes(USE_FALLBACK)) return paints;
-  const fallback = paintStyle(expression.fallback, select((style) => style === USE_FALLBACK), target);
+  const select = (marks: Uint8Array): RowKernel => ({ args: [rows, { marks, op: 'codes', values: codes.codes }], op: 'and' });
+  const paints: RowPaint[] = [{ op: 'codes', palette, rows: select(marks), values: codes.codes }];
+  if (expression.op !== 'categorical' || expression.fallback === undefined || !open.includes(1)) return paints;
+  const fallback = paintStyle(expression.fallback, select(open), target);
   return fallback && [...paints, ...fallback];
 }
 
@@ -301,7 +298,7 @@ function compileStyle(expression: ClientStyleExpression, target: StyleTarget): S
   const read = createFieldReader(field);
   let fill: (start: number, count: number) => void;
   if (codes !== null) {
-    const styles = Float64Array.from(codes.values, encode);
+    const { styles } = getValueStyles(expression, channel, codes.values, cache);
     const block16 = new Uint16Array(BLOCK_ROWS);
     fill = (start, count) => {
       block16.set(codes.codes.subarray(start, start + count));
@@ -356,9 +353,33 @@ function store(
   return invalid;
 }
 
+type ValueStyleExpression = Extract<ClientStyleExpression, { readonly op: 'categorical' | 'field' | 'hashedColor' }>;
+
+/** The style of each value. A stream with many categories only needs those of the new ones for each batch. */
+function getValueStyles(expression: ValueStyleExpression, channel: ClientStyleChannel, values: readonly ClientDataValue[], { styles }: ColumnCache): ValueStyles {
+  let byChannel = styles.get(expression);
+  if (byChannel === undefined) styles.set(expression, byChannel = new Map());
+  const known = byChannel.get(channel);
+  if (known?.values === values) return known;
+  const encode = createValueStyle(expression, channel);
+  const count = values.length;
+  const next = { fallback: new Uint8Array(count), marks: new Uint8Array(count), palette: new Uint32Array(count), styles: new Float64Array(count), values };
+  for (let code = 0; code < count; code += 1) {
+    const value = values[code];
+    const style = known !== undefined && code < known.values.length && value === known.values[code] ? known.styles[code]! : encode(value);
+    next.styles[code] = style;
+    if (style - style === 0) {
+      next.marks[code] = 1;
+      next.palette[code] = toBits(channel, style);
+    } else if (style === USE_FALLBACK) next.fallback[code] = 1;
+  }
+  byChannel.set(channel, next);
+  return next;
+}
+
 /** The style of a value, NaN for none, or what else to do with its rows. */
 function createValueStyle(
-  expression: Extract<ClientStyleExpression, { readonly op: 'categorical' | 'field' | 'hashedColor' }>,
+  expression: ValueStyleExpression,
   channel: ClientStyleChannel,
 ): (value: ClientDataValue) => number {
   if (expression.op === 'field') {

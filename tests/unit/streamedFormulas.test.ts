@@ -52,7 +52,10 @@ const start: Pick<ClientDataViewState, 'filters' | 'styles' | 'transformations'>
     { id: 'compared high ones', predicate: compare(expressions.sometimes!, 'KIND 3') },
     { id: 'result', predicate: { field: 'same', op: 'ne', value: 'KIND 4' }, stage: 'transformed' },
   ],
-  styles: [],
+  styles: [
+    { channels: { color: { field: 'loud', op: 'hashedColor' }, size: { fallback: { op: 'constant', value: 3 }, field: 'kind', op: 'categorical', values: { 'kind 2': 7, other: 9 } } }, id: 'all' },
+    { channels: { color: { fallback: { field: 'place', op: 'hashedColor' }, field: 'kind', op: 'categorical', values: { 'kind 1': '#ff0000', 'kind 6': '#00ff00' } } }, id: 'high', when: isHigh },
+  ],
   transformations: Object.entries(expressions).map(([id, expression]) => ({ expression, id, op: 'calculate', output: id })),
 };
 
@@ -118,6 +121,12 @@ for (const Type of [Uint8Array, Uint16Array]) {
           if (!Object.is(projection.values[row], expected.values[row]) || codes[row] !== expectedCodes[row]) assert.fail(`${step}: number of ${key} in row ${row}`);
         }
       }
+      for (const channel of ['color', 'size'] as const) {
+        const [style, expected] = [evaluation.styles[channel]!, complete.styles[channel]!];
+        for (let row = random() < 0.2 ? 0 : count - 900; row < count; row += 1) {
+          if (isRowMarked(complete.activeMask, row) && (style.values[row] !== expected.values[row] || style.assigned[row] !== expected.assigned[row])) assert.fail(`${step}: ${channel} of row ${row}`);
+        }
+      }
       last = evaluation;
     }
   }
@@ -126,7 +135,7 @@ for (const Type of [Uint8Array, Uint16Array]) {
 // Two views can go on from the same results, each with its own new categories.
 {
   const calculate = (names: readonly string[], known?: ColumnCodes | null) => {
-    const codes = new Uint8Array(KERNEL_ROWS + names.length);
+    const codes = new Uint16Array(KERNEL_ROWS + names.length);
     names.forEach((_, code) => { codes[KERNEL_ROWS + code] = code; });
     const axis = createAxis(names.map((name, code) => createCategory(code, name)));
     const fields = createStreamedTableFields({ axisByColumn: { kind: axis }, rowCount: codes.length, values: { kind: codes } }, new Map(), {});
@@ -141,6 +150,13 @@ for (const Type of [Uint8Array, Uint16Array]) {
   assert.deepEqual(other.texts, ['A', 'B', 'A', 'D', 'E']);
   assert.deepEqual(other.result.values, ['A', 'B', 'D', 'E']);
   assert.deepEqual(first.result.values, ['A', 'B']);
+
+  // Together, the results before and after a change of all names are more than there are codes.
+  const [names, others] = ['name', 'other'].map((name) => Array.from({ length: 40_000 }, (_, code) => `${name} ${code}`)) as [string[], string[]];
+  const before = calculate(names);
+  const after = calculate(others, before.result);
+  assert.ok(after.texts.every((text, code) => text === `OTHER ${code}`));
+  assert.equal(after.result.values.length, 40_000);
 }
 
 console.log('streamed formulas: ok');

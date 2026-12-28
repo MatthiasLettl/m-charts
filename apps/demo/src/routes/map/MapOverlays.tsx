@@ -63,7 +63,7 @@ export function MapOverlays({ flights, getColumns, gestures, hasAltitudes, onGes
         <div className={`${PANEL} max-w-[21rem] p-1.5`}>
           <SegmentedControl aria-label={t('Gestures')} data-testid="map-gestures" onValueChange={(value) => onGestures(value as MapGesturePreset)} value={gestures}>
             {PRESETS.map(([value, label]) => (
-              <SegmentedControlItem className="px-2.5 pr-5 whitespace-nowrap pointer-coarse:py-2.5 max-[430px]:px-1.5 max-[430px]:pr-4.5 max-[389px]:pl-1 max-[389px]:pr-4 max-[389px]:text-[0.6875rem] max-[340px]:text-[0.5625rem]" key={value} value={value}>{t(label)}</SegmentedControlItem>
+              <SegmentedControlItem className="px-2.5 pr-5 whitespace-nowrap pointer-coarse:py-2.5 pointer-coarse:[&>span]:top-3 max-[430px]:px-1.5 max-[430px]:pr-4.5 max-[389px]:pl-1 max-[389px]:pr-4 max-[389px]:text-[0.6875rem] max-[340px]:text-[0.5625rem]" key={value} value={value}>{t(label)}</SegmentedControlItem>
             ))}
           </SegmentedControl>
           <p className="m-0 mx-1 mt-1.5 text-[0.6875rem] leading-snug text-muted-foreground">

@@ -65,13 +65,13 @@ const palettes: Record<string, number | null> = { calculated: 0, compared: null,
 assert.deepEqual(Object.keys(palettes), Object.keys(rules).sort());
 
 let exactPalettes = 0;
-function checkPalette(name: string, buffers: ParallelBuffers): void {
+function checkPalette(name: string, buffers: ParallelBuffers, most = palettes[name]!): void {
   const { painter, painting } = getPaintedRows(buffers.styleBuffers)!;
   const only = getOnlyColumn(painting);
   const column = (only === undefined ? buffers.rawValuesByAxis.a : only) as NumericColumn | null;
   const range = column && readColumnRange(column)!;
   const palette = column && createPalette(painting, column, createStoredColumn(undefined, range!));
-  assert.equal(palette !== null, palettes[name] !== null, `${name} has a palette`);
+  assert.equal(palette !== null, most !== null, `${name} has a palette`);
   if (palette === null) return;
   const words = new Uint32Array(Math.ceil(count / 2));
   createColumnPacker(column as Float32Array, range!)(0, count, words);
@@ -83,11 +83,26 @@ function checkPalette(name: string, buffers: ParallelBuffers): void {
     const farthest = expected.reduce((most, part, index) => Math.max(most, Math.abs(part - found[index]!)), 0);
     assert.ok(farthest <= limit, `${name} is off by ${farthest}`);
   };
-  check(new Uint16Array(words.buffer, 0, count), palette, palettes[name]!);
+  check(new Uint16Array(words.buffer, 0, count), palette, most);
   const asIs = createStoredColumn(column, range!);
   if (!asIs.exact) return;
   exactPalettes++;
   check(column, createPalette(painting, column, asIs)!, 0);
+}
+
+// Colors of the rows themselves are no values that a palette could follow, also when a rule makes all of them lighter.
+for (const own of ['color', 'opacity', 'color and opacity']) {
+  const styleBuffers = {
+    color: Uint8Array.from({ length: count * 4 }, () => random() * 256), colorFormat: 'rgba8' as const,
+    opacity: own === 'color' ? new Float32Array(0) : Float32Array.from({ length: count }, random), styledRecordCount: count,
+  };
+  const buffers = { ...source, styleBuffers: own === 'opacity' ? { ...styleBuffers, color: undefined } as unknown as typeof styleBuffers : styleBuffers };
+  for (const channels of [{ opacity: { op: 'constant', value: 0.4 } }, { opacity: { ...groups, values: { x: 0.2, y: 0.7 } } }] as const) {
+    const view = createParallelClientDataView({ buffers, fields });
+    view.addStyle({ channels, id: 'lighter' });
+    const { buffers: painted } = evaluateParallelClientView({ view }, buffers);
+    checkPalette(`own ${own}, ${channels.opacity.op}`, painted, null);
+  }
 }
 
 for (const [name, styles] of Object.entries(rules)) {

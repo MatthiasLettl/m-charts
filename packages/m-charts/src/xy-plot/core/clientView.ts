@@ -20,7 +20,6 @@ import {
   type ClientDataViewState,
   type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
-import { forgetGivenColumn } from './columnCache.js';
 import { defineStyleColumn, hasStylesAlike, renameSizeToWidth } from './styleColumns.js';
 import type { XyColumns } from './types.js';
 
@@ -149,9 +148,7 @@ export function evaluateXyClientView(
         const old = sourceAxes?.[key];
         axisByColumn[key] = { columnKey: key, title: old?.title ?? key, parameterName: old?.parameterName ?? key, source: old?.source, ...projection.encoding, ...(projection.encoding.datetimeOriginNs === undefined ? {} : { datetimeOriginNsBigInt: BigInt(projection.encoding.datetimeOriginNs) }) } as XyEncodedAxis;
       }
-      const values = toXyNumericArray(projection.values, source);
-      forgetGivenColumn(values);
-      return values;
+      return toXyNumericArray(projection.values, source);
     };
     const y: Record<string, XyColumns['x']> = {};
     for (const [yKey, sourceValues] of Object.entries(sourceColumns.y)) {

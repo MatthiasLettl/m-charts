@@ -1,6 +1,7 @@
 import { fitsInFloats } from '../../client-data-view/core/rowStyles.js';
 import { findJoinedRamps } from '../../plot-engine/core/joinedRamps.js';
 import type { KernelRamp, NumberKernel, PaintSteps, RowKernel, RowPainting } from '../../plot-engine/core/rowKernels.js';
+import { writeData } from '../../plot-engine-webgpu/core/upload.js';
 import type { ParallelGpuPage, StoredColumn } from './gpuPages.js';
 
 const WORKGROUP_ROWS = 256;
@@ -399,8 +400,8 @@ export class GpuPainting {
   }
 
   /** Writes which rows of the next page a rule has, from one of them on. */
-  setMask(index: number, rows: Uint32Array<ArrayBuffer>, from = 0): void {
-    this.device.queue.writeBuffer(this.masks, (index * this.maskWords + from / 32) * 4, rows);
+  setMask(index: number, rows: Uint32Array, from = 0): void {
+    writeData(this.device.queue, this.masks, (index * this.maskWords + from / 32) * 4, rows);
   }
 
   paint({ base, columnStep, count, others, rowStep, values }: ParallelGpuPage, colors: GPUBuffer, parts: readonly { count: number; start: number }[] = [{ count, start: 0 }]): void {

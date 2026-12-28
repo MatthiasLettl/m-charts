@@ -135,10 +135,13 @@ function projectAxis(
   field: ClientDataField, source: ParallelBuffers, key: string, previous: ProjectedAxis | undefined, first: ClientProjection | undefined,
 ): ProjectedAxis {
   if (previous?.field === field) return previous;
-  const sourceMetadata = source.axisMetadataByAxis?.[key];
+  const given = source.axisMetadataByAxis?.[key];
   const raw = source.rawValuesByAxis[key]!;
-  const projection = projectClientField(field, raw, sourceMetadata, first, true);
+  const projection = projectClientField(field, raw, given, first, true);
   const { encoding } = projection;
+  // A formula can turn times into numbers. Their origin and texts have nothing to do with these.
+  const isOther = given !== undefined && projection.changed && encoding.kind !== given.kind;
+  const sourceMetadata = isOther ? { domain: given.domain, key, kind: 'numeric', label: given.label, source: given.source, unit: given.unit } as const : given;
   const values = projection.values as ParallelRawValuesByAxis[string];
   // An axis that was filled again keeps its categories, and shows all of its new numbers.
   const isMeasured = !projection.changed && values !== raw && field.kind !== 'boolean' && field.kind !== 'categorical';
@@ -146,7 +149,7 @@ function projectAxis(
   if (isFormulaField(field) && previous?.values === values && previous.domain.max === max && previous.domain.min === min) return previous;
   if (getFormula(field) !== undefined) partlyShownColumns.add(values);
   const domain = { max, min, span: max - min };
-  const metadata = changeAxisMetadata(sourceMetadata, { ...(encoding !== sourceMetadata && encoding), domain,
+  const metadata = changeAxisMetadata(sourceMetadata, { ...(encoding !== given && encoding), domain,
     ...(encoding.datetimeOriginNs !== undefined && { datetimeOriginNsBigInt: BigInt(encoding.datetimeOriginNs) }),
   } as Partial<ProjectedAxis['metadata']>);
   return { domain, field, projection, values, metadata };

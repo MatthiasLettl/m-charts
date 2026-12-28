@@ -2,8 +2,9 @@ import { createRowPainter, type CellPaint, type KernelNumbers, type NumberKernel
 
 export type KernelColumn = BigInt64Array | KernelNumbers;
 
-/** The column that colors depend on, undefined if all rows have the same one, or null for more columns. */
+/** The column that colors depend on, undefined if all rows have the same one, or null for more columns and for colors of the rows themselves. */
 export function getOnlyColumn(painting: RowPainting): KernelColumn | null | undefined {
+  if ([painting, painting.fade, painting.fade?.known].some((steps) => steps !== undefined && typeof steps.base !== 'number')) return null;
   const columns = new Set<KernelColumn>();
   let hasMask = false;
   replaceColumns(painting, (values) => {

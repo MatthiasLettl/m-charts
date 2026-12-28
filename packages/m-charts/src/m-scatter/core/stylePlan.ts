@@ -1,14 +1,14 @@
 import {
-  createRowPainter, createRowRunner, type KernelNumbers, type KernelRamp, type NumberKernel, type PaintSteps, type RowKernel, type RowPaint,
+  createRowPainter, createRowRunner, type KernelNumbers, type KernelRamp, type NumberKernel, type PaintSteps, type RowKernel,
 } from '../../plot-engine/core/rowKernels.js';
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { findJoinedRamps } from '../../plot-engine/core/joinedRamps.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { getColorPainting, getFormPainting } from './pointStyles.js';
 import type { FastScatterPointColumns } from './types.js';
 
-/** Rows whose rules are tested at once, in a few milliseconds. */
+/** Rows whose rules are tested at once, in a few milliseconds. All cores only help with this many. */
 const TEST_ROWS = 2 ** 22;
-const BLOCK_ROWS = 2 ** 16;
 
 /** One step of a style. Later ones win. */
 export type StyleLayer = {
@@ -94,24 +94,38 @@ export function* findLargestSize({ bases, layers }: StylePlan, rowCount: number)
 
 /** Without a clamp, only the rows tell how large they get. */
 function* measureSizes(layer: Extract<StyleLayer, { op: 'bits' | 'ramp' }>, rowCount: number): RowWork<number> {
-  const block = new Float32Array(BLOCK_ROWS);
-  const painter = layer.op === 'bits' ? null : createRowPainter({ base: 0, paints: [toPaint(layer)] });
-  let largest = 0;
-  for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
-    const end = Math.min(rowCount, start + BLOCK_ROWS);
-    if (layer.op === 'bits') largest = Math.max(largest, findLargest(new Float32Array(layer.values.buffer, layer.values.byteOffset + start * 4, end - start)));
-    else {
-      painter!.paint(start, end, new Uint32Array(block.buffer), 0);
-      largest = Math.max(largest, findLargest(block.subarray(0, end - start)));
+  const all = { op: 'all' } as const;
+  const { values } = layer;
+  if (layer.op === 'ramp' && !('op' in values)) {
+    // The smallest or the largest value has the largest size.
+    const runner = createRowRunner({ arg: all, op: 'measure', values })!;
+    const range = { max: -Infinity, min: Infinity };
+    for (let start = 0; start < rowCount; start += TEST_ROWS) {
+      const { max, min } = runner.run(start, Math.min(rowCount, start + TEST_ROWS)).ranges[0]!;
+      range.max = Math.max(range.max, max);
+      range.min = Math.min(range.min, min);
+      yield;
     }
+    const ends = Float32Array.of(0, 0);
+    createRowPainter({ base: 0, paints: [{ op: 'ramp', ramp: layer.ramp, rows: all, values: Float64Array.of(range.min, range.max) }] })!.paint(0, 2, new Uint32Array(ends.buffer));
+    return findLargest(ends);
+  }
+  const isGiven = layer.op === 'bits';
+  const words = isGiven ? layer.values : createSharedArray(Uint32Array, Math.min(rowCount, TEST_ROWS), rowCount);
+  const painter = isGiven ? null : createRowPainter({ base: 0, paints: [{ number: values as NumberKernel, op: 'formula', ramp: layer.ramp, rows: all }] });
+  const sizes = new Float32Array(words.buffer, words.byteOffset, words.length);
+  const runner = createRowRunner({ arg: all, op: 'measure', values: sizes })!;
+  let largest = 0;
+  for (let start = 0; start < rowCount; start += TEST_ROWS) {
+    const end = Math.min(rowCount, start + TEST_ROWS);
+    painter?.paint(start, end, words, 0);
+    const [first, last] = isGiven ? [start, end] : [0, end - start];
+    const { finiteCount, max } = runner.run(first, last).ranges[0]!;
+    // Some sizes can be infinite.
+    largest = Math.max(largest, finiteCount === last - first ? max : findLargest(sizes.subarray(first, last)));
     yield;
   }
   return largest;
-}
-
-function toPaint({ ramp, values }: Extract<StyleLayer, { op: 'ramp' }>): RowPaint {
-  const rows = { op: 'all' } as const;
-  return 'op' in values ? { number: values, op: 'formula', ramp, rows } : { op: 'ramp', ramp, rows, values };
 }
 
 function findLargest(sizes: Float32Array): number {

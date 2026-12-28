@@ -1,4 +1,5 @@
 import { isNumberArray } from '../../client-data-view/core/columnScan.js';
+import { onRenewedValues } from '../../client-data-view/core/renewedValues.js';
 import { isAscending, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
 import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
@@ -24,6 +25,8 @@ export function invalidateXOrder(values: XColumns['x']): void {
   unsorted.delete(values);
   revisions.delete(values);
 }
+// Also when no chart shows the view that gets the new values, as another chart can start with the same array later.
+onRenewedValues((given) => { invalidateXOrder(given as XColumns['x']); });
 
 /** An object that stays the same until the app changes the values. */
 export function getXRevision(values: XColumns['x']): object {

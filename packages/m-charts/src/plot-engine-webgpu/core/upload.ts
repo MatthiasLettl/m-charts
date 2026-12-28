@@ -1,3 +1,5 @@
+import type { KernelNumbers } from '../../plot-engine/core/rowKernels.js';
+import { isShared } from '../../plot-engine/core/rowKernelThreads.js';
 import { waitForGpuWork } from './gpuWork.js';
 
 /** Chromium takes three times as long for all bytes with larger parts. */
@@ -19,12 +21,27 @@ export async function createLargeBuffer(device: GPUDevice, descriptor: GPUBuffer
   throw new GpuMemoryError('The memory of the graphics card is not enough for this chart.');
 }
 
-/** Writes words from the start of a buffer on. */
-export function writeWords(queue: GPUQueue, buffer: GPUBuffer, words: Uint32Array, first = 0): void {
-  const { byteLength, byteOffset } = words;
-  for (let at = 0; at < byteLength; at += PART_BYTES) {
-    queue.writeBuffer(buffer, first + at, words.buffer, byteOffset + at, Math.min(PART_BYTES, byteLength - at));
+
+/** Those that only take a copy of shared memory. */
+const copyingQueues = new WeakSet<GPUQueue>();
+
+/** Writes an array that can be in shared memory. The specification allows that, but not every browser knows it. */
+export function writeData(queue: GPUQueue, buffer: GPUBuffer, at: number, data: KernelNumbers): void {
+  if (!copyingQueues.has(queue) || !isShared(data)) {
+    try {
+      queue.writeBuffer(buffer, at, data as Uint8Array<ArrayBuffer>);
+      return;
+    } catch (error) {
+      if (!isShared(data)) throw error;
+    }
   }
+  queue.writeBuffer(buffer, at, data.slice() as Uint8Array<ArrayBuffer>);
+  copyingQueues.add(queue);
+}
+
+/** Writes words from the byte `first` of a buffer on. */
+export function writeWords(queue: GPUQueue, buffer: GPUBuffer, words: Uint32Array, first = 0): void {
+  for (let at = 0; at < words.length; at += PART_BYTES / 4) writeData(queue, buffer, first + at * 4, words.subarray(at, at + PART_BYTES / 4));
 }
 
 /** Sets all bits of a buffer. */

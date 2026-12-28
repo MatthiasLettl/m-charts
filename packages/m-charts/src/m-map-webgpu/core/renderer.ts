@@ -12,6 +12,7 @@ import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-
 import { createDeviceRestart } from '../../plot-engine-webgpu/core/deviceRestart.js';
 import { WebgpuCoverage, type WebgpuCoverageImage } from '../../plot-engine-webgpu/core/coverage.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { writeData } from '../../plot-engine-webgpu/core/upload.js';
 import { WebgpuTimestampProfiler } from '../../plot-engine-webgpu/core/timestampProfiler.js';
 import { WebgpuMovingTarget } from './movingTarget.js';
 import { MAP_WEBGPU_SHADER } from './shaders.js';
@@ -397,8 +398,8 @@ export class MapWebgpuRenderer extends MapRenderer {
   private uploadFlags(device: GPUDevice, { buffer, uploaded }: GpuFlags, source: RowFlags, firstRow: number, rowCount: number): void {
     uploaded.complete(firstRow, rowCount, source.length, (first, count) => {
       const from = first - first % 32;
-      const words = source.readRange(from, first + count) as Uint32Array<ArrayBuffer>;
-      device.queue.writeBuffer(buffer, from / 8, words);
+      const words = source.readRange(from, first + count);
+      writeData(device.queue, buffer, from / 8, words);
       this.uploadBytes += words.byteLength;
     });
   }
@@ -426,7 +427,7 @@ export class MapWebgpuRenderer extends MapRenderer {
     if (target.version === source.version && target.length === source.length) return target.buffer;
     const from = target.version === source.version ? target.length : 0;
     if (source.length > from) {
-      device.queue.writeBuffer(target.buffer, from * 4, source.data as Uint32Array<ArrayBuffer>, from, source.length - from);
+      writeData(device.queue, target.buffer, from * 4, source.data.subarray(from, source.length));
     }
     this.uploadBytes += (source.length - from) * 4;
     target.length = source.length;

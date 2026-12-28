@@ -16,6 +16,7 @@ import {
 import { intersectRows } from '../../m-parallel/core/markedRows.js';
 import { normalizeParallelBrushIntervals, type ParallelBrushIntervals, type ParallelBuffers } from '../../m-parallel/core/buffers.js';
 import { GpuCalculation, waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { writeData } from '../../plot-engine-webgpu/core/upload.js';
 import { storageLimit, type PageRows, type ParallelGpuPage, type ParallelGpuPages } from './gpuPages.js';
 import { GpuLinePipelines } from './gpuLinePipelines.js';
 import { LINE_BRUSH_LIMIT, LINE_COUNT_LINES, LINE_VALUE_STEPS } from './lineShaders.js';
@@ -469,7 +470,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
         const buffer = this.createTable(table.byteLength, false);
         // Earlier work may still read the buffer, and writes overtake it.
         this.flush();
-        this.device.queue.writeBuffer(buffer, 0, table as Int32Array<ArrayBuffer>);
+        writeData(this.device.queue, buffer, 0, table);
         counter = null;
         return {
           a: request.a, b: request.b, buffer, channels, unit,
@@ -774,7 +775,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     const { COPY_DST, COPY_SRC, INDIRECT, STORAGE } = GPUBufferUsage;
     const buffer = this.createBuffer((4 + words) * 4, COPY_DST | COPY_SRC | INDIRECT | STORAGE, 'parallel heavy cells');
     this.device.queue.writeBuffer(buffer, 0, Uint32Array.of(2, lines));
-    this.device.queue.writeBuffer(buffer, 16, cells as Uint32Array<ArrayBuffer>);
+    writeData(this.device.queue, buffer, 16, cells);
     this.gpuBytes += buffer.size;
     return buffer;
   }

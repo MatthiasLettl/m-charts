@@ -6,6 +6,7 @@ import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { createDeviceRestart } from '../../plot-engine-webgpu/core/deviceRestart.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { writeData } from '../../plot-engine-webgpu/core/upload.js';
 import { WebgpuTimestampProfiler } from '../../plot-engine-webgpu/core/timestampProfiler.js';
 import { LINE_WEBGPU_SHADER, PICTURE_WEBGPU_SHADER } from './shaders.js';
 import type { LineWebgpuDiagnostics, LineWebgpuRendererOptions } from './types.js';
@@ -331,7 +332,7 @@ function upload(device: GPUDevice, buffers: Map<LinePoints, PointBuffer>, points
     buffers.set(points, target = { buffer, version: -1 });
   }
   target.version = points.version;
-  if (byteLength > 0) device.queue.writeBuffer(target.buffer, 0, points.getUpload() as Float32Array<ArrayBuffer>, 0, byteLength / 4);
+  if (byteLength > 0) writeData(device.queue, target.buffer, 0, points.getUpload().subarray(0, byteLength / 4));
   if (points.isFinal) points.dropCopy();
   return byteLength;
 }

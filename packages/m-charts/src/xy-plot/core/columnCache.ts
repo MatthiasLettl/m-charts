@@ -1,4 +1,3 @@
-import { getGivenValues } from '../../client-data-view/core/renewedValues.js';
 import { invalidateRows } from './sourceSelection.js';
 import type { XyColumns } from './types.js';
 import { invalidateXOrder } from './xOrder.js';
@@ -22,16 +21,6 @@ export function retainColumnIndexes(columns: IndexedColumns): () => void {
       else boundBuffers.set(buffer, remaining);
     }
   };
-}
-
-const renewedColumns = new WeakSet<XyColumns['x']>();
-
-/** A view has an object for a column that the application filled again. What charts know about the column itself is out of date then. */
-export function forgetGivenColumn(values: XyColumns['x']): void {
-  const given = getGivenValues(values) as XyColumns['x'];
-  if (given === values || renewedColumns.has(values)) return;
-  renewedColumns.add(values);
-  invalidateXOrder(given);
 }
 
 export function resetColumnIndexes(columns: IndexedColumns, reuseBound = false): void {

@@ -15,6 +15,7 @@ import { createTableClientDataView, createTableViewReader, viewSources } from '.
 import type { TableColumns } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { createXyClientDataView, evaluateXyClientView, evaluateXyLineView } from '../../packages/m-charts/src/xy-plot/core/clientView.ts';
 import type { XyColumns } from '../../packages/m-charts/src/xy-plot/core/types.ts';
+import { getXRevision, withXOrder } from '../../packages/m-charts/src/xy-plot/core/xOrder.ts';
 import { bindClientView } from '../../packages/m-charts/src/xy-plot/engine/clientBinding.ts';
 import type { XyEngineOptions, XyPlotInstance } from '../../packages/m-charts/src/xy-plot/engine/types.ts';
 
@@ -26,6 +27,20 @@ const createView = () => createClientDataView({
   dataset: { fields: { load: numeric(load), name: { kind: 'categorical', values: names }, other: numeric(load), time }, rowCount: 3 },
   state: { filters: [{ id: 'some', predicate: { field: 'load', op: 'gt', value: 1 } }], styles: [], transformations: [{ factor: 2, id: 'double', input: 'time', offset: 0, op: 'affine', output: 'double' }] },
 });
+
+// A chart can start with an array that got its new values in a view that no chart with an X axis shows.
+for (const refill of [[4, 1, 3, 2], [9, 8, 1, 2]]) {
+  const x = Float64Array.of(1, 2, 3, 4);
+  assert.equal(withXOrder({ x }).xOrder, undefined);
+  const revision = getXRevision(x);
+  const view = createClientDataView({ dataset: { fields: { x: numeric(x) }, rowCount: 4 } });
+  view.updateFields({ y: numeric(Float64Array.of(1, 2, 3, 4)) });
+  assert.equal(getXRevision(x), revision, 'other columns change nothing');
+  x.set(refill);
+  view.updateFields({ x: numeric(x) });
+  assert.notEqual(getXRevision(x), revision);
+  assert.deepEqual([...withXOrder({ x }).xOrder!], [0, 1, 2, 3].sort((row, other) => x[row]! - x[other]!));
+}
 
 // Charts know an array by the object. So one that was filled again is another object for them, and the same one for the application.
 {

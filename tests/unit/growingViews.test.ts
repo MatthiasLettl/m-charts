@@ -194,7 +194,7 @@ function assertProjections(evaluation: ClientDataViewEvaluation, count: number, 
   }
 }
 
-const HAS_ALL_ROWS = { formulas: 40_000, 'own styles': 77_777, texts: 40_000 };
+const HAS_ALL_ROWS = { differences: 40_000, formulas: 40_000, 'own styles': 77_777, texts: 40_000 };
 
 const HAS_PROJECTIONS: ReadonlySet<string> = new Set(['formulas', 'plain', 'texts']);
 
