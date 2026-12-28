@@ -246,6 +246,8 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
     },
   });
   if (binding !== undefined) gate.register(plot);
+  // Without another batch, nothing else would notice another formula or filter.
+  const stopFollowingView = binding?.view.on('change', updateBounds);
   const done = (async () => {
     try {
       await plot.interactive;
@@ -304,6 +306,7 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
       stopViewportTracking();
       stopFollowingUserViewport();
       stopZoomStart();
+      stopFollowingView?.();
       viewportTracking.dispose();
       streaming.abort();
       originalDispose();

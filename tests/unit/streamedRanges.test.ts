@@ -4,6 +4,8 @@ import type { ClientDataViewState } from '../../packages/m-charts/src/client-dat
 import { prepareMapBinding } from '../../packages/m-charts/src/m-map/engine/clientBinding.ts';
 import { createMapEngine } from '../../packages/m-charts/src/m-map/engine/createMapEngine.ts';
 import type { MapPlotOptions } from '../../packages/m-charts/src/m-map/engine/types.ts';
+import { createHistogramPlot, type HistogramPlotOptions } from '../../packages/m-charts/src/m-histogram/engine/index.ts';
+import { mountHistogramStream } from '../../packages/m-charts/src/m-histogram-webgpu/adapters/streaming.ts';
 import { mountMapStream } from '../../packages/m-charts/src/m-map-webgpu/adapters/streaming.ts';
 import { createFastScatterPlot, type FastScatterPlotOptions } from '../../packages/m-charts/src/m-scatter/engine/index.ts';
 import { getStreamGate } from '../../packages/m-charts/src/client-data-view/core/streamGate.ts';
@@ -106,6 +108,44 @@ for (const chart of ['scatter', 'line', 'map', 'segments'] as const) {
     // With some space around them.
     if (chart !== 'map' && chart !== 'segments') assert.deepEqual((expected[0] as { x: object }).x, { max: 21, min: -1 });
   }
+}
+
+// The range of a histogram also has the height of its bars, for which the counts of many rows can come later.
+{
+  const parameters = [{ key: 'y', kind: 'numeric', label: 'Y' }];
+  const mount = (host: HTMLElement, options: HistogramPlotOptions) =>
+    Object.assign(createHistogramPlot(host, { ...options, rendererFactory: () => renderer as never }), { interactive });
+  const expected: unknown[] = [];
+  for (const rows of [300, KERNEL_ROWS + 500]) {
+    for (const batch of [rows, rows - 1]) {
+      for (const [index, state] of starts.entries()) {
+        async function* batches() {
+          for (let start = 0; start < rows; start += batch) {
+            const numbers = Float64Array.from({ length: Math.min(batch, rows - start) }, (_, at) => numberOf(start + at, rows));
+            yield { columns: { ids: Array.from(numbers, (_, at) => String(start + at)), valuesByParameter: { y: numbers } }, fields: { number: { kind: 'numeric' as const, values: numbers } } };
+          }
+        }
+        const plot = await mountHistogramStream(createElement() as HTMLElement, {
+          clientView: { fieldByParameter: { y: 'place' }, state }, dataSource: { batches: batches(), spec: { mode: 'histogram', parameters, subplots: [{ id: 'a', label: 'A', parameterKey: 'y' }] } },
+        } as never, mount as never);
+        await plot.streaming.done;
+        const readRange = () => plot.streaming.getBounds().subplotById.a!.x;
+        const name = `histogram, ${rows} rows in batches of ${batch}`;
+        expected[index] ??= readRange();
+        assert.deepEqual(readRange(), expected[index], `${name}, start ${index}`);
+        for (const next of [(index + 1) % starts.length, (index + 2) % starts.length, index]) {
+          plot.streaming.view!.replaceState({ ...plot.streaming.view!.exportState(), ...starts[next]! });
+          await new Promise((resolve) => { setTimeout(resolve, 0); });
+          assert.deepEqual(plot.streaming.getBounds(), plot.commands.getDataViewport(), `${name}, change from ${index} to ${next}`);
+          if (expected[next] !== undefined) assert.deepEqual(readRange(), expected[next], `${name}, change from ${index} to ${next}`);
+          const { max, min } = plot.commands.getStateSnapshot().viewport.subplotById.a!.x;
+          assert.ok(max >= readRange().max && min <= readRange().min, `${name}: the chart follows`);
+        }
+        plot.dispose();
+      }
+    }
+  }
+  assert.equal(new Set(expected.map((range) => JSON.stringify(range))).size, 3);
 }
 
 type Axes = Record<string, { domain?: { max: number; min: number } }>;
