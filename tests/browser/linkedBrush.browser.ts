@@ -172,16 +172,15 @@ export async function compareLinkedBrushes(options: Options) {
       return (row) => !hides(columns.x, row) && columns.x[row]! >= from && columns.x[row]! <= to;
     }
     const inside = bins.flatMap((bin, index) => bin.min >= min && bin.max <= max ? [index] : []);
-    if (inside.length === 0) return () => false;
     if (phase === 'end') plots.histogram.commands.selectBins({ binIndices: inside, subplotId: 'z' });
     else {
       plots.histogram.commands.emitBrushEvent({
         ...event, range: { bins: inside.map((index) => bins[index]!) }, target: { parameterKey: 'z', subplotId: 'z' },
       });
     }
-    const first = bins[inside[0]!]!;
-    const last = bins[inside.at(-1)!]!;
-    return (row) => !hides(columns.z, row) && columns.z[row]! >= first.min && columns.z[row]! < last.max;
+    const from = bins[inside[0]!]?.min ?? Infinity;
+    const to = bins[inside.at(-1)!]?.max ?? -Infinity;
+    return (row) => !hides(columns.z, row) && columns.z[row]! >= from && columns.z[row]! < to;
   };
 
   let selections: ReadonlyMap<Name, Test> = new Map();
