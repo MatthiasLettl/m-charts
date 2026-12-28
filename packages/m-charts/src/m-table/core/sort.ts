@@ -279,9 +279,11 @@ export function getOrderedNumbers(source: TableColumnSource, locale?: string): O
     return { isReversed: encodedScale < 0, ...(canRound && { rounding: { offset: encodedOffset, scale: encodedScale } }), values };
   }
   if (axis !== undefined && axis.kind !== 'datetime-ns' && axis.kind !== 'boolean') return null;
+  // Exact times have no encoding.
+  if (isInteger) return { isReversed: false, values };
   // Encoded times can be too coarse for close ones. The exact ones are in the list.
   const { encodedScaleMs = 1, epochNsValues = undefined } = axis?.kind === 'datetime-ns' ? axis : {};
-  if (epochNsValues !== undefined && epochNsValues.length > 0 && !isInteger || !Number.isFinite(encodedScaleMs) || encodedScaleMs === 0) return null;
+  if (epochNsValues !== undefined && epochNsValues.length > 0 || !Number.isFinite(encodedScaleMs) || encodedScaleMs === 0) return null;
   return { isReversed: encodedScaleMs < 0, values };
 }
 

@@ -97,7 +97,7 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
 
   // Encoded times can be the same for times that are not. The list has the exact ones.
   const origin = 1_700_000_000_000_000_000n;
-  const createTimes = (values: Float64Array | Uint32Array, exact: readonly string[], encodedScaleMs = 1) => createColumnSource(values, 3, {
+  const createTimes = (values: BigInt64Array | BigUint64Array | Float64Array | Uint32Array, exact: readonly string[], encodedScaleMs = 1) => createColumnSource(values, 3, {
     columnKey: 'time', datetimeOriginNs: String(origin), datetimeOriginNsBigInt: origin, domain: { max: 5, min: 5 }, encodedScaleMs, epochNsValues: exact, kind: 'datetime-ns',
     parameterName: 'time', title: 'Time',
   });
@@ -113,6 +113,10 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   for (const isDescending of [false, true]) {
     const sort = (scale: number) => runNow(sortRows([{ isDescending, source: createTimes(Float64Array.of(1, 3, 2), [], scale) }], 3));
     assert.deepEqual([sort(1), sort(-2), sort(0)], isDescending ? [Uint32Array.of(1, 2, 0), Uint32Array.of(0, 2, 1), Uint32Array.of(0, 1, 2)] : [Uint32Array.of(0, 2, 1), Uint32Array.of(1, 2, 0), Uint32Array.of(0, 1, 2)]);
+    // Whole numbers of 64 bits are the times themselves.
+    for (const values of [BigInt64Array.of(1n, 3n, 2n), BigUint64Array.of(1n, 3n, 2n)]) {
+      for (const scale of [1, -2, 0]) assert.deepEqual(runNow(sortRows([{ isDescending, source: createTimes(values, [], scale) }], 3)), isDescending ? Uint32Array.of(1, 2, 0) : Uint32Array.of(0, 2, 1));
+    }
   }
 }
 
