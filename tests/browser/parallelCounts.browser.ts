@@ -1,11 +1,12 @@
 import type { ClientDataExpression, ClientDataViewState } from '../../packages/m-charts/src/client-data-view/core/types.js';
 import { createParallelClientDataView, evaluateParallelClientView } from '../../packages/m-charts/src/m-parallel/core/clientView.js';
 import { boundParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.js';
-import { CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.js';
+import { AsideLineCounts, CpuLineCount, type LineCountRequest, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.js';
 import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.js';
 import { GpuLineImages } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuLineImages.js';
-import { getPaintedRows } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.js';
+import { getPaintedRows, getStoredColors } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.js';
 import { ParallelGpuPages } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.js';
+import { prepareRowKernels } from '../../packages/m-charts/src/plot-engine/core/rowKernels.js';
 import { createParallelPlotBuffers } from '../../packages/m-charts/src/plots/index.js';
 
 /**
@@ -76,6 +77,29 @@ export async function compareCounts({ crowded, rows, styled }: { crowded: boolea
   pages.dispose();
   device.destroy();
   return { errors, results };
+}
+
+/** Other threads count rows without colors, while the colors of the layer in front wait. Returns whether the count is there, and whether the colors seem to be. */
+export async function countWithoutColors({ rows }: { rows: number }) {
+  const [a, b, c] = [3, 5, 7].map((step) => {
+    const values = new Float32Array(new SharedArrayBuffer(rows * 4));
+    for (let row = 0; row < rows; row += 1) values[row] = row * step % 100;
+    return values;
+  }) as [Float32Array, Float32Array, Float32Array];
+  const source = createParallelPlotBuffers({ axisOrder: ['a', 'b', 'c'], ids: { length: rows } as unknown as string[], valuesByAxis: { a, b, c } });
+  const view = createParallelClientDataView({
+    buffers: source, state: { filters: [], styles: [{ channels: { color: { domain: [0, 100], field: 'a', op: 'continuous', range: ['#102030', '#f0e0d0'] } }, id: 'color' }], transformations: [] },
+  });
+  const { buffers } = evaluateParallelClientView({ view }, source);
+  boundParallelBuffers.add(buffers);
+  const steps = createRowSteps({ max: 100, min: 0 }, createRowGrid(500));
+  const createRequest = (layer: Pick<LineRows, 'grows' | 'layer' | 'styled'>): LineCountRequest =>
+    ({ a: steps, axisA: 'a', axisB: 'b', b: steps, layer: { ...layer, buffers, count: rows, version: 0 }, motion: false });
+  const requests = [createRequest({ grows: true, layer: 0, styled: true }), createRequest({ layer: 1, styled: false })];
+  await prepareRowKernels([a, b, c]);
+  const aside = new AsideLineCounts();
+  for (let state = aside.update(requests); state.open.size > 0; state = aside.update(requests)) await state.news;
+  return { hasColors: getStoredColors(buffers.styleBuffers) !== undefined, isCounted: aside.take(requests[1]!) !== undefined, seemsComplete: getStoredColors(buffers.styleBuffers) !== undefined };
 }
 
 /** Shaders are ready at once, so that no kernel has to paint until then. Returns how to get the normal way back. */

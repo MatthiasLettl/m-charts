@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
+import { isolatePage } from './isolatePage.ts';
 
 const fixture = `/@fs${resolve('tests/browser/parallelCounts.browser.ts')}`;
 
@@ -25,6 +26,13 @@ for (const { crowded, rows, styled } of [
     else expect(results[0].lines).toBeGreaterThan(rows);
   });
 }
+
+test('counts without colors do not complete the colors of the rows', async ({ page }) => {
+  await isolatePage(page);
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  const result = await page.evaluate(async (fixture) => (await import(fixture)).countWithoutColors({ rows: 2_000_000 }), fixture);
+  expect(result).toEqual({ hasColors: false, isCounted: true, seemsComplete: false });
+});
 
 test('pages only load what a view changes, and have the same as new ones', async ({ page }) => {
   test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1');

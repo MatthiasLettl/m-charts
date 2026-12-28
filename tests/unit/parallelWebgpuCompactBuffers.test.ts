@@ -117,6 +117,27 @@ for (const Type of [Uint8Array, Uint16Array, Uint32Array, Int8Array, Int16Array,
   if (['Int8Array', 'Int16Array', 'Int32Array', 'Float64Array'].includes(Type.name)) assert.deepEqual(read(['10', '20'], [20, 10], false), [[1, 0], ['10', '20'], 1.5]);
 }
 
+// Without names, the numbers themselves become the names, and each number belongs to its name.
+for (const compactTypedColumns of [false, true]) {
+  const codes = Uint8Array.of(0, 2, 1, 2);
+  const { axisMetadataByAxis, rawValuesByAxis } = createParallelWebgpuBuffers({
+    axes: [{ categories: [], key: 'level', kind: 'categorical' }], axisOrder: ['level'], ids: ['a', 'b', 'c', 'd'], valuesByAxis: { level: codes },
+  }, { compactTypedColumns, trustedEncodedTypedColumns: true });
+  const metadata = axisMetadataByAxis!.level!;
+  assert.ok(metadata.kind === 'categorical');
+  assert.deepEqual(Array.from(rawValuesByAxis.level!, (code) => metadata.categories.find(({ encoded }) => encoded === code)?.value), [...codes].map(String));
+}
+
+// Trusted booleans are only read once, and other numbers are still an error.
+for (const Type of [Uint8Array, Float32Array]) {
+  const read = (values: readonly number[]) => createParallelWebgpuBuffers({
+    axes: [{ key: 'flag', kind: 'boolean' }], axisOrder: ['flag'], ids: values.map(String), valuesByAxis: { flag: Type.from(values) },
+  }, { compactTypedColumns: true, trustedEncodedTypedColumns: true });
+  const { domainsByAxis, missingValueCountByAxis, rawValuesByAxis } = read([1, 0, 0]);
+  assert.deepEqual([[...rawValuesByAxis.flag!], domainsByAxis.flag, missingValueCountByAxis.flag], [[1, 0, 0], { max: 1.5, min: -0.5, span: 2 }, 0]);
+  assert.throws(() => read([1, 0, 2]), /row 2 must be boolean/u);
+}
+
 const selected = selectParallelRecordIdsByBrushes(buffers, {
   accepted: { min: 1, max: 1 },
   phase: { min: 2, max: 2 },

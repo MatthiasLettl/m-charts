@@ -434,7 +434,7 @@ function encodeParallelColumns(
     rawValuesByAxis[parameter] = rawValues;
     if (reusableValues === null && isTyped) (rawValues as Float32Array | Float64Array).set(sourceValues);
     const codesAreKnown = encoder.kind !== 'numeric' && reusableValues !== null && isNumericColumn(sourceValues) &&
-      options.trustedEncodedTypedColumns !== true;
+      (options.trustedEncodedTypedColumns !== true || (encoder.kind === 'boolean' && preparedDomain === undefined && hasNamedCodes(encoder, sourceValues)));
 
     if (preparedDomain !== undefined) {
       domain.min = preparedDomain.min;
@@ -1637,16 +1637,21 @@ function getReusableParallelRawValues(
     return null;
   }
 
-  if (trustedEncoded) {
+  // Without any names, codes get their numbers in the order of the rows.
+  if (trustedEncoded && (encoder.kind === 'boolean' || hasTrustedCodes(encoder, sourceValues))) {
     return sourceValues;
   }
+  return hasNamedCodes(encoder, sourceValues) ? sourceValues : null;
+}
 
+/** Whether every number is the place of the category with this name. */
+function hasNamedCodes({ categories, kind }: Extract<ParallelAxisEncoder, { kind: 'categorical' | 'boolean' }>, values: Parameters<typeof hasKnownCodes>[0]): boolean {
   const isKnown = (code: number) => {
-    const category = encoder.categories[code];
+    const category = categories[code];
     return category?.encoded === code &&
-      category.value === (encoder.kind === 'boolean' ? code === 0 ? 'false' : code === 1 ? 'true' : '' : String(code));
+      category.value === (kind === 'boolean' ? code === 0 ? 'false' : code === 1 ? 'true' : '' : String(code));
   };
-  return hasKnownCodes(sourceValues, isKnown, encoder.categories.length) ? sourceValues : null;
+  return hasKnownCodes(values, isKnown, categories.length);
 }
 
 /** Whether numbers are places in the list of categories. In arrays that charts can't read as they are, they can also be the names. */

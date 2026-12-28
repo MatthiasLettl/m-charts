@@ -297,7 +297,8 @@ export class AsideLineCounts {
       const paint = usesColors
         ? { painting: painting!, ...(store ? { out: store.colors } : mask && { rows: { mask, op: 'mask' as const } }) } : undefined;
       const counts = countLinesAside(added, shared!.buffers.recordCount, paint) ?? [];
-      counts.forEach((count, index) => { this.running.push({ count, request: added[index]!.request, store }); });
+      // All colors are there before the first of these counts, but not before counts without colors.
+      counts.forEach((count, index) => { this.running.push({ count, request: added[index]!.request, store: usesColors ? store : undefined }); });
     }
     const open = new Set(requests.filter((request) => find(request)?.count.state === 'running'));
     return {
