@@ -94,12 +94,16 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   content security policy, allow `blob:` in `worker-src`, or the charts stay on one core.
 - With many rows, the first picture after a start, new data, a filter or a color can come from an even sample. The exact one
   replaces it a moment later.
+- A client view remembers which rows a filter shows. If you write other values into the arrays of its fields, call `updateFields`, or it
+  can show the rows of before when you change a filter and change it back. The selected bars of a histogram look for their rows when
+  somebody asks, so they are the ones with the new values then.
+- The selected bars of a histogram stay when a formula changes that the histogram does not use. Before, the selection was cleared.
 - Colors by rules can differ by one of 256 steps in 0.1 to 3 % of the rows. Which rule colors a row stays exact.
 - `previewRowLimit` of linked plots has no limit by default, before 10 million rows. Setting it works as before.
 - `selectedVisualUpdateDelayMs` of parallel coordinates is 0 by default instead of 100, so a new selection shows at once.
 - `isOrdering` of a table is false sooner after a sort.
 - A second `layoutchange` of a histogram can follow once all rows are counted, if its range comes from the data.
-- `candidateCount` in hover events of scatter plots can be smaller, since fewer rows are compared.
+- `candidateCount` in hover events of scatter plots and maps can be smaller, since fewer rows are compared.
 - With more than a million rows that are sorted by X and have their own colors, another order decides which point lies on top. Up to
   a million rows, the last row still does.
 - With WebGPU, the smoothed edges of points look like with WebGL2, so they can differ slightly from 1.5.0.

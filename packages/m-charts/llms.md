@@ -5860,7 +5860,7 @@ A field in `fields`:
 | Name | Type | Meaning |
 | --- | --- | --- |
 | `kind` | `'boolean' \| 'numeric' \| 'datetime-ns' \| 'categorical'` | How the values are read: as numbers, categories, booleans or times. |
-| `values` | `ClientDataFieldValues` | One value per source row. |
+| `values` | `ClientDataFieldValues` | One value per source row. After you write other values into the same array, call `updateFields` of the view, which remembers its results. |
 
 ### Methods
 
