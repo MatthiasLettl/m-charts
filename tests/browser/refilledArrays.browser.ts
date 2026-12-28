@@ -105,8 +105,8 @@ function compare(left: Uint32Array, right: Uint32Array) {
 async function readRest(expected?: Uint32Array) {
   await wait(250);
   const endsAt = performance.now() + (expected === undefined ? 0 : 3_000);
-  // A slow computer shows an empty page for a while.
-  const isEmpty = (pixels: Uint32Array) => new Set(pixels).size < 20;
+  // A slow computer shows an empty page for a while. A heatmap has only a few shades of gray.
+  const isEmpty = (pixels: Uint32Array) => new Set(pixels).size < 8;
   for (let last = await readScreen(); ;) {
     if (expected !== undefined && compare(last, expected) < 1e-3) return last;
     await wait(150);
