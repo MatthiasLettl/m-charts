@@ -483,9 +483,11 @@ function startThreads({ base, columns, first, found, kept, mask, module, numbers
   const started: Threads = { isSettled: false, output: null, ready: [], settled: new Promise((resolve) => { settleAll = resolve; }), jobs: new Set(), tallies: [] };
   const url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
   let openCount = count;
+  const workers: Worker[] = [];
   try {
     for (let index = 0; index < count; index += 1) {
       const worker = new Worker(url, { name: 'm-charts kernels' });
+      workers.push(worker);
       const settle = () => {
         openCount -= 1;
         if (openCount > 0) return;
@@ -509,6 +511,8 @@ function startThreads({ base, columns, first, found, kept, mask, module, numbers
       worker.postMessage({ base, columns, first, found, inbox, kept, mask, module, numbers, painted });
     }
   } catch {
+    for (const worker of workers) worker.terminate();
+    URL.revokeObjectURL(url);
     return null;
   }
   return started;

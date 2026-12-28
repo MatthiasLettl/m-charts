@@ -118,7 +118,7 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
     this.length = length;
     // What the caller writes again has to be copied again.
     this.copied = Math.min(this.copied, kept);
-    if (this.isExpected || length * 2 <= this.room.end) return;
+    if (this.isExpected || length * 2 <= this.room.end || this.room.end * 2 * this.room.values.BYTES_PER_ELEMENT > MAX_PAGES * PAGE_BYTES) return;
     this.longer ??= createRoom(this.room.values, this.room.end * 2, this.isInternal);
     this.copyUntil(this.longer, Math.max(this.copied, Math.min(kept, this.copied + added * 2)));
   }

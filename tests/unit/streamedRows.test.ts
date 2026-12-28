@@ -73,6 +73,20 @@ for (let round = 0; round < 200; round += 1) {
   }
   assert.ok(long !== null && count > long.length * 1.5);
 }
+// It prepares nothing that no browser has room for.
+{
+  const lengths: number[] = [];
+  class Bytes extends Uint8Array {
+    constructor(...values: [number]) {
+      super(...values);
+      lengths.push(this.length);
+    }
+  }
+  const column = new GrowingColumn<Uint8Array>(new Bytes(0), 2 ** 31);
+  // One of the pages is written, so that this takes no memory.
+  column.resize(2 ** 31 + 7, 0)[2 ** 31] = 1;
+  assert.ok(Math.max(...lengths) < 2 ** 32);
+}
 // Where a page may not share memory, applications still get columns that they can send to a worker. What the library keeps for itself grows in place.
 {
   const shared = Object.getOwnPropertyDescriptor(globalThis, 'SharedArrayBuffer')!;

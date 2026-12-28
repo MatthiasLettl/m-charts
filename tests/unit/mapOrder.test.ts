@@ -216,6 +216,15 @@ for (const [name, place] of Object.entries({
   x[count - 9] = -x[count - 9]!;
   assert.ok(!parts.matches({ x, y }));
 }
+// The same bits are other positions in another type.
+{
+  const x = Int32Array.of(-(2 ** 31), 4);
+  const y = Float32Array.of(1, 2);
+  const order = new PointOrder(null, { x, y }, { isHashed: true });
+  order.finish();
+  assert.ok(order.matches({ x: x.slice(), y }));
+  assert.ok(!order.matches({ x: new Float32Array(x.buffer), y }));
+}
 
 // Rows that follow while the order is under way, and a tail that needs a new order.
 {
