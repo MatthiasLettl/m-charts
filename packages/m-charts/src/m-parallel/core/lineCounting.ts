@@ -1,7 +1,7 @@
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { mixBits } from '../../plot-engine/core/mixBits.js';
 import { countLinesAside, countsLinesOnThreads, createRowRunner, MIN_KERNEL_ROWS, type LineCounter, type LineCounting } from '../../plot-engine/core/rowKernels.js';
-import type { TableCount } from '../../plot-engine/core/rowKernelThreads.js';
+import { hasThreads, type TableCount } from '../../plot-engine/core/rowKernelThreads.js';
 import type { ParallelBrushIntervals, ParallelBuffers } from './buffers.js';
 import { isNumericColumn } from './columnRange.js';
 import { createRowMask, getRowMaskCount, getRowMaskIndices, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
@@ -27,10 +27,12 @@ import { getPaintedRows, getStoredColors, openColorStore, paintListedRows, type 
 
 /** Rows between two looks at the clock, about a fifth of a millisecond. */
 const ROWS_PER_STEP = 65_536;
-/** The same for kernels, one or two milliseconds. All cores together take larger steps while they are free. */
-const KERNEL_STEP = 2 ** 20;
+/** The same for kernels, whose steps get twice as large or half as large until they take this long. All cores together can take the largest ones. */
+const MIN_KERNEL_STEP = 2 ** 18;
+const MIN_THREAD_STEP = 2 ** 20;
 const MAX_KERNEL_STEP = 2 ** 23;
 const QUICK_STEP_MS = 2;
+const SLOW_STEP_MS = 5;
 const CELLS_PER_STEP = 262_144;
 
 /** Kernels count about this many rows, for estimates, and colored ones take longer. */
@@ -123,6 +125,7 @@ export class CpuLineCount {
   private colors: Uint32Array | undefined;
   /** Counts rows with a kernel, or null for the loops. */
   private countRows: ((from: number, to: number) => void) | null = null;
+  private minStep = ROWS_PER_STEP;
   private step = ROWS_PER_STEP;
   private places: Uint32Array | undefined;
   /** Gets the colors of all rows before the first count. */
@@ -206,7 +209,10 @@ export class CpuLineCount {
     const rows = listedRows(layer);
     const lines = rows === undefined && this.counter ? createKernelLines(request, mask, this.colorShift) : null;
     this.countRows = lines && this.counter!.prepare(lines);
-    if (this.countRows !== null) this.step = KERNEL_STEP;
+    if (this.countRows !== null) {
+      const { rawValuesByAxis } = layer.buffers;
+      this.step = this.minStep = hasThreads([rawValuesByAxis[request.axisA], rawValuesByAxis[request.axisB]]) ? MIN_THREAD_STEP : MIN_KERNEL_STEP;
+    }
     return (this.sample ?? [{ total: lineRowTotal(layer) }]).map((run) => ({ ...run, ...(mask ? { mask } : {}), ...(rows ? { rows } : {}), table }));
   }
 
@@ -217,7 +223,9 @@ export class CpuLineCount {
     if (this.countRows !== null) {
       const started = performance.now();
       this.countRows(from, to);
-      this.step = performance.now() - started < QUICK_STEP_MS ? Math.min(MAX_KERNEL_STEP, this.step * 2) : KERNEL_STEP;
+      const durationMs = performance.now() - started;
+      if (durationMs < QUICK_STEP_MS) this.step = Math.min(MAX_KERNEL_STEP, this.step * 2);
+      else if (durationMs > SLOW_STEP_MS) this.step = Math.max(this.minStep, this.step / 2);
       return;
     }
     const columnA = buffers.rawValuesByAxis[axisA];
