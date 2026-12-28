@@ -98,3 +98,30 @@ for (const [table, create] of Object.entries(tables)) {
     }
   }
 }
+
+// Directions, altitudes and several layers have the same area as well, also when none of them reaches around half of the world.
+{
+  const small = (from: number, size: number) => Float64Array.from({ length: total }, (_, row) => (row % 997 === 0 ? Number.NaN : row % 991 === 0 ? -Infinity : from + random() * size));
+  const columns = { high: heights, higher: small(0, 9000), lat: small(40, 9), north: small(48, 5), wide: latitudes };
+  const point = { altitudeKey: 'higher', type: 'point', yKey: 'lat' } as const;
+  const segment = { altitudeKey: 'higher', endAltitudeKey: 'high', endXKey: 'east', endYKey: 'north', type: 'segment', yKey: 'lat' } as const;
+  const specs: Record<string, MapPlotSpec['layers']> = {
+    'a direction of a few rows': [{ ...segment, altitudeKey: undefined, endAltitudeKey: undefined, yKey: 'wide' }], directions: [segment], points: [point], 'points and directions': [point, segment],
+    'points at both ends': [{ type: 'point', yKey: 'lat' }, { type: 'point', xKey: 'east', yKey: 'north' }], 'points with rays': [point, { angleKey: 'north', length: 100_000, type: 'ray', xKey: 'east', yKey: 'north' }],
+  };
+  const isNear: boolean[] = [];
+  for (const [x, east] of [[small(5, 10), small(20, 3)], [small(-90, 20), small(60, 30)], [small(-120, 20), small(60, 30)], [small(170, 20), small(-170, 5)], [longitudes, small(5, 10)]] as const) {
+    for (const [name, layers] of Object.entries(specs)) {
+      for (const mask of [undefined, activeMask]) {
+        const calculate = (read: (values: Float32Array | Float64Array) => Float32Array | Float64Array) => calculateMapDomain({
+          activeMask: mask, ids: [], x: read(x), y: Object.fromEntries(Object.entries({ ...columns, east }).map(([key, values]) => [key, read(values)])),
+        }, { layers });
+        const area = calculate((values) => values);
+        assert.deepEqual(area, calculate((values) => Array.from(values) as never), `${name}${mask ? ' of some rows' : ''}`);
+        assert.equal(area?.altitude !== undefined, layers.some(({ altitudeKey }) => altitudeKey !== undefined), name);
+        isNear.push(area!.x.max - area!.x.min <= 180);
+      }
+    }
+  }
+  assert.ok(isNear.includes(true) && isNear.includes(false));
+}
