@@ -1,10 +1,11 @@
-import {
-  createParallelWebgpuBuffers,
-  type ParallelBuffers,
-  type ParallelFastColumns,
-  type ParallelSelectedRecord,
-  type ParallelWebgpuPackedPage,
+import type {
+  ParallelBuffers,
+  ParallelFastColumns,
+  ParallelSelectedRecord,
+  ParallelWebgpuPackedPage,
 } from '../../m-parallel/core/index.js';
+import { changeAxisMetadata, createTimeMetadata, getAxisTimes } from '../../m-parallel/core/axisTimes.js';
+import { createParallelBatchBuffers, type ParallelAxisEncoder } from '../../m-parallel/core/buffers.js';
 import { boundParallelBuffers } from '../../m-parallel/core/keptLineCounts.js';
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { createReadonlyArrayView, GrowingColumn, PartList, Parts, type NumberColumn } from '../../plot-engine/core/growingColumn.js';
@@ -12,6 +13,8 @@ import type { ParallelWebgpuStreamBatch, ParallelWebgpuStreamSource } from './st
 
 type Values = ParallelBuffers['rawValuesByAxis'][string];
 type Colors = NonNullable<ParallelBuffers['styleBuffers']>['color'];
+type AxisMetadata = NonNullable<ParallelBuffers['axisMetadataByAxis']>[string];
+type TimeMetadata = Extract<AxisMetadata, { readonly kind: 'datetime-ns' }>;
 type Identities = Pick<ParallelFastColumns, 'recordIdentityBySourceIndex' | 'tableBySourceIndex'>;
 /** What all batches have in common. */
 interface BatchShape { readonly axisOrder: readonly string[]; readonly hasColor: boolean; readonly hasPages: boolean }
@@ -52,6 +55,38 @@ class AxisValues {
     if (parts === null) return this.column!.view(0, rowCount) as Values;
     const getValue = (row: number) => parts.read(row, readValue) ?? Number.NaN;
     return createCompactView({ __parallelCompactGetValue: getValue, __parallelCompactNumericView: true, length: rowCount }, getValue) as Values;
+  }
+}
+
+/** The exact times of one axis. */
+class ExactTimes {
+  private isWhole = true;
+  private readonly column: GrowingColumn<BigInt64Array>;
+  /** Used once a batch has a time that does not fit into 64 bits. */
+  private texts: PartList<string | undefined> | null = null;
+
+  constructor(capacity: number, isExpected: boolean) {
+    this.column = new GrowingColumn(new BigInt64Array(0), capacity, { isExpected });
+  }
+
+  append(metadata: TimeMetadata, start: number): void {
+    const times = getAxisTimes(metadata);
+    if (this.texts === null && times !== undefined) {
+      this.column.append(times.epochs);
+      this.isWhole &&= times.isWhole;
+      return;
+    }
+    if (this.texts === null) {
+      this.texts = new PartList();
+      if (start > 0) this.texts.append(createTimeMetadata(metadata, { epochs: this.column.view(0, start), isWhole: this.isWhole }).epochNsValues);
+    }
+    this.texts.append(metadata.epochNsValues);
+  }
+
+  /** What is known about the axis, with the times of the first rows instead of those of a batch. */
+  describe(metadata: TimeMetadata, rowCount: number): AxisMetadata {
+    if (this.texts !== null) return changeAxisMetadata(metadata, { epochNsValues: this.texts.view(0, rowCount) });
+    return changeAxisMetadata(metadata, {}, { epochs: this.column.view(0, rowCount), isWhole: this.isWhole });
   }
 }
 
@@ -101,7 +136,11 @@ export class ParallelStreamStorage {
   capacity: number;
   count = 0;
   private readonly axes: Map<string, AxisValues>;
+  private readonly axisTimes = new Map<string, ExactTimes>();
   private colors: RowColors | null;
+  /** What the values of the axes stand for, which all batches share. */
+  private readonly encoders = new Map<string, ParallelAxisEncoder>();
+  private axisMetadata: ParallelBuffers['axisMetadataByAxis'];
   /** The parts of the first buffers that hold no rows. */
   private readonly first: ParallelBuffers;
   private hasIdentities = false;
@@ -146,6 +185,7 @@ export class ParallelStreamStorage {
     const ids = source.idAt === undefined ? this.ids.view(0, count) : createReadonlyArrayView(count, source.idAt);
     const buffers: ParallelBuffers = {
       ...first,
+      axisMetadataByAxis: this.getAxisMetadata(count),
       domainsByAxis: source.domainsByAxis,
       ids,
       missingValueCountByAxis: source.missingValueCountByAxis ?? first.missingValueCountByAxis,
@@ -195,6 +235,13 @@ export class ParallelStreamStorage {
       this.packedPages.push(packedPage);
     }
     for (const [axis, values] of this.axes) values.append(buffers.rawValuesByAxis[axis]!);
+    this.axisMetadata = buffers.axisMetadataByAxis;
+    for (const [axis, metadata] of Object.entries(buffers.axisMetadataByAxis ?? {})) {
+      if (metadata.kind !== 'datetime-ns') continue;
+      const times = this.axisTimes.get(axis) ?? new ExactTimes(this.capacity, this.source.expectedCount !== undefined);
+      times.append(metadata, this.count);
+      this.axisTimes.set(axis, times);
+    }
     // One batch without colors takes them from all rows.
     if (buffers.styleBuffers === undefined) this.colors = null;
     this.colors?.append(buffers.styleBuffers!.color);
@@ -207,11 +254,17 @@ export class ParallelStreamStorage {
     while (this.capacity < this.count) this.capacity = Math.max(this.count, this.capacity * 2);
   }
 
+  /** A later batch can bring more categories. */
+  private getAxisMetadata(count: number): ParallelBuffers['axisMetadataByAxis'] {
+    return this.axisMetadata && Object.fromEntries(Object.entries(this.axisMetadata).map(([axis, metadata]) =>
+      [axis, metadata.kind === 'datetime-ns' ? this.axisTimes.get(axis)!.describe(metadata, count) : metadata]));
+  }
+
   private encode(columns: ParallelFastColumns): ParallelBuffers {
     const { domainsByAxis, missingValueCountByAxis } = this.source;
-    return createParallelWebgpuBuffers(columns, {
+    return createParallelBatchBuffers(columns, {
       preparedDomainsByAxis: domainsByAxis, preparedMissingValueCountByAxis: missingValueCountByAxis, trustedEncodedTypedColumns: true,
-    });
+    }, this.encoders);
   }
 }
 

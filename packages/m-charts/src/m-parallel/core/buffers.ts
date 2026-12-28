@@ -1,3 +1,4 @@
+import { createTimeMetadata, encodeAxisTimes, readAxisTime, readAxisTimes, type AxisTimes } from './axisTimes.js';
 import { hasKnownCodes, isNumericColumn, readColumnRange } from './columnRange.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import type { NumericRange } from './selection.js';
@@ -226,7 +227,8 @@ export interface ParallelRoutedSegment {
   startNormalizedValue: number;
 }
 
-type ParallelAxisEncoder =
+/** @internal What the values of an axis stand for. Later batches of a stream go on with the same one. */
+export type ParallelAxisEncoder =
   | {
       kind: 'numeric';
       metadata: ParallelFastAxisMetadata;
@@ -242,6 +244,8 @@ type ParallelAxisEncoder =
       kind: 'datetime-ns';
       metadata: ParallelFastAxisMetadata;
       origin: bigint | null;
+      /** Null when `epochNsValues` holds them. */
+      times: AxisTimes | null;
     };
 
 const NS_PER_MS = 1_000_000n;
@@ -357,6 +361,13 @@ export function createParallelFastBuffers(
   columns: ParallelFastColumns,
   options: CreateParallelBuffersOptions = {},
 ): ParallelBuffers {
+  return encodeParallelColumns(columns, options, new Map());
+}
+
+/** Adds the encoders of new axes to `encoders`, and uses the others. */
+function encodeParallelColumns(
+  columns: ParallelFastColumns, options: CreateParallelBuffersOptions, encoders: Map<ParallelParameter, ParallelAxisEncoder>,
+): ParallelBuffers {
   const axisOrder = [...columns.axisOrder];
   const recordCount = columns.ids.length;
   const axisSpecByKey = new Map((columns.axes ?? []).map((axis) => [axis.key, axis]));
@@ -373,35 +384,35 @@ export function createParallelFastBuffers(
   >;
 
   for (const parameter of axisOrder) {
-    const sourceValues = columns.valuesByAxis[parameter];
+    const axisValues = columns.valuesByAxis[parameter];
     const domain = domainsByAxis[parameter];
-    const encoder = createParallelAxisEncoder(parameter, axisSpecByKey.get(parameter));
+    const encoder = encoders.get(parameter) ?? createParallelAxisEncoder(parameter, axisSpecByKey.get(parameter));
+    encoders.set(parameter, encoder);
 
-    if (sourceValues === undefined) {
+    if (axisValues === undefined) {
       throw new Error(`Parallel-fast axis "${parameter}" is missing typed values.`);
     }
-    if (sourceValues.length !== recordCount) {
+    if (axisValues.length !== recordCount) {
       throw new Error(
-        `Parallel-fast axis "${parameter}" has ${sourceValues.length} values for ${recordCount} IDs.`,
+        `Parallel-fast axis "${parameter}" has ${axisValues.length} values for ${recordCount} IDs.`,
       );
     }
+    const times = encoder.kind === 'datetime-ns' ? encodeTimes(encoder, axisValues, parameter) : null;
+    const sourceValues = times ?? axisValues;
     const preparedDomain = options.preparedDomainsByAxis?.[parameter];
-    const reusableValues = options.compactTypedColumns
+    // Typed numbers need no conversion, and codes that match their categories change nothing.
+    const isTyped = (encoder.kind === 'numeric' || times !== null) && isNumericColumn(sourceValues);
+    const range = preparedDomain === undefined && isTyped ? readColumnRange(sourceValues) : null;
+    const knownDomain = preparedDomain ?? (range && { max: range.max, min: range.min, span: range.max - range.min });
+    const isNarrow = options.rawStorage === 'float32' && !(knownDomain && needsDoubles(knownDomain));
+    const reusableValues = times !== null ? isNarrow ? null : times : options.compactTypedColumns
       ? getReusableParallelRawValues(
           sourceValues,
           encoder,
           options.trustedEncodedTypedColumns === true,
         )
       : null;
-    // Typed numbers need no conversion, and codes that match their categories change nothing.
-    const isTyped = encoder.kind === 'numeric' && isNumericColumn(sourceValues);
-    const range = preparedDomain === undefined && isTyped ? readColumnRange(sourceValues) : null;
-    const knownDomain = preparedDomain ?? (range && { max: range.max, min: range.min, span: range.max - range.min });
-    const rawValues = reusableValues ?? (
-      options.rawStorage === 'float32' && !(knownDomain && needsDoubles(knownDomain))
-        ? new Float32Array(recordCount)
-        : new Float64Array(recordCount)
-    );
+    const rawValues = reusableValues ?? (isNarrow ? new Float32Array(recordCount) : new Float64Array(recordCount));
     rawValuesByAxis[parameter] = rawValues;
     if (reusableValues === null && isTyped) (rawValues as Float32Array | Float64Array).set(sourceValues);
     const codesAreKnown = encoder.kind !== 'numeric' && reusableValues !== null && isNumericColumn(sourceValues) &&
@@ -524,7 +535,14 @@ export function createParallelWebgpuBuffers(
   columns: ParallelFastColumns,
   options: CreateParallelWebgpuBuffersOptions = {},
 ): ParallelBuffers {
-  const buffers = createParallelFastBuffers(columns, {
+  return createParallelBatchBuffers(columns, options, new Map());
+}
+
+/** @internal The same for a batch of a stream. All batches share their encoders. */
+export function createParallelBatchBuffers(
+  columns: ParallelFastColumns, options: CreateParallelWebgpuBuffersOptions, encoders: Map<ParallelParameter, ParallelAxisEncoder>,
+): ParallelBuffers {
+  const buffers = encodeParallelColumns(columns, {
     compactStyleBuffers: true,
     compactTypedColumns: true,
     deriveNormalizedValues: true,
@@ -535,7 +553,7 @@ export function createParallelWebgpuBuffers(
     rawStorage: 'float32',
     reuseUnitNormalizedColumns: true,
     trustedEncodedTypedColumns: options.trustedEncodedTypedColumns,
-  });
+  }, encoders);
   if (options.packedData !== undefined) {
     buffers.webgpuPackedData = options.packedData;
   }
@@ -1447,13 +1465,13 @@ export function formatParallelFastAxisValue(
 
   if (axis?.kind === 'datetime-ns') {
     const sourceValue =
-      sourceIndex === undefined ? undefined : axis.epochNsValues[sourceIndex];
+      sourceIndex === undefined ? undefined : readAxisTime(axis, sourceIndex);
 
     return formatDatetimeNsEpochValue(
       sourceValue === undefined
         ? axis.datetimeOriginNsBigInt +
             BigInt(Math.round(value * Number(NS_PER_MS)))
-        : BigInt(sourceValue),
+        : sourceValue,
     );
   }
 
@@ -1529,6 +1547,7 @@ function createParallelAxisEncoder(
         unit,
       },
       origin: null,
+      times: null,
     };
   }
 
@@ -1543,6 +1562,21 @@ function createParallelAxisEncoder(
       unit,
     },
   };
+}
+
+/** Milliseconds since the first time of the axis. Null for times beyond 64 bits, which are read one by one. */
+function encodeTimes(encoder: Extract<ParallelAxisEncoder, { kind: 'datetime-ns' }>, values: ParallelFastValueArray, parameter: ParallelParameter): Float64Array | null {
+  const { __parallelCompactGetValue: readRow = (row: number) => values[row] } = values as { readonly __parallelCompactGetValue?: (row: number) => unknown };
+  const times = readAxisTimes(values, (row) => {
+    const value = readRow(row);
+    return value === null || value === undefined ? null : parseDatetimeNsValue(value, parameter, row);
+  });
+  encoder.times = times;
+  encoder.epochNsValues = times === null ? new Array<string | undefined>(values.length) : [];
+  if (times === null) return null;
+  const { origin, values: encoded } = encodeAxisTimes(times, encoder.origin);
+  if (times.isWhole ? values.length > 0 : encoded.some((value) => !Number.isNaN(value))) encoder.origin = origin;
+  return encoded;
 }
 
 /** Whether 32-bit floats move values by more than a 16-bit step of their axis, like the seconds of an hour in this century. */
@@ -1673,20 +1707,19 @@ function finalizeParallelAxisMetadata(
 
   if (encoder.kind === 'datetime-ns') {
     const origin = encoder.origin ?? 0n;
-
-    return {
+    const metadata = {
       datetimeOriginNs: origin.toString(),
       datetimeOriginNsBigInt: origin,
       domain: { max: domain.max, min: domain.min },
-      epochNsValues: Array.from(encoder.epochNsValues),
       key: encoder.metadata.key,
-      kind: 'datetime-ns',
+      kind: 'datetime-ns' as const,
       label: encoder.metadata.label,
       ...(encoder.metadata.source === undefined
         ? {}
         : { source: encoder.metadata.source }),
       unit: encoder.metadata.unit,
     };
+    return encoder.times === null ? { ...metadata, epochNsValues: Array.from(encoder.epochNsValues) } : createTimeMetadata(metadata, encoder.times);
   }
 
   return {

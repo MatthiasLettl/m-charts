@@ -1,4 +1,4 @@
-import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
+import { createClientDataFingerprint, keepListFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createBlockReader, measureColumn } from '../../client-data-view/core/columnScan.js';
@@ -13,6 +13,7 @@ import {
 import { composeClientRowColors, createClientRowPainting } from '../../client-data-view/core/chartProjection.js';
 import type { ParallelAxisDomain, ParallelBuffers, ParallelRawValuesByAxis, ParallelStyleBuffers } from './buffers.js';
 import { partlyShownColumns } from './columnRange.js';
+import { changeAxisMetadata, createTimeField, getAxisTimes } from './axisTimes.js';
 import { boundParallelBuffers } from './keptLineCounts.js';
 import { createPaintedStyles, getPaintedRows } from './paintedStyles.js';
 import { hasMovedAxes } from './movedAxes.js';
@@ -47,9 +48,11 @@ export function createParallelClientDataSet(options: CreateParallelClientDataVie
     const metadata = buffers.axisMetadataByAxis?.[key];
     const kind = metadata?.kind ?? 'numeric';
     const raw = buffers.rawValuesByAxis[key]!;
-    const { values } = decodeClientField(raw, metadata, true);
-    if (values !== raw) decodedSources.set(values, raw);
-    fields[key] = { kind, values };
+    const times = getAxisTimes(metadata);
+    const field = times === undefined ? { kind, values: decodeClientField(raw, metadata, true).values } : createTimeField(times);
+    if (field.values !== raw) decodedSources.set(field.values, raw);
+    if (times !== undefined) keepListFingerprint(field.values);
+    fields[key] = field;
   }
   return { fields, rowCount: buffers.recordCount, datasetKey: options.datasetKey, datasetVersion: options.datasetVersion ?? (options.fingerprint ? createClientDataFingerprint({ fields, rowCount: buffers.recordCount }, buffers.ids) : undefined) };
 }
@@ -143,9 +146,10 @@ function projectAxis(
   if (isFormulaField(field) && previous?.values === values && previous.domain.max === max && previous.domain.min === min) return previous;
   if (getFormula(field) !== undefined) partlyShownColumns.add(values);
   const domain = { max, min, span: max - min };
-  return { domain, field, projection, values, metadata: { ...sourceMetadata, ...encoding, domain,
-    ...(encoding.datetimeOriginNs === undefined ? {} : { datetimeOriginNsBigInt: BigInt(encoding.datetimeOriginNs) }),
-  } as ProjectedAxis['metadata'] };
+  const metadata = changeAxisMetadata(sourceMetadata, { ...(encoding !== sourceMetadata && encoding), domain,
+    ...(encoding.datetimeOriginNs !== undefined && { datetimeOriginNsBigInt: BigInt(encoding.datetimeOriginNs) }),
+  } as Partial<ProjectedAxis['metadata']>);
+  return { domain, field, projection, values, metadata };
 }
 
 /** `known` has the colors of the first rows. */

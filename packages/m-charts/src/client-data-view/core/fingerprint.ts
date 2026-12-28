@@ -1,6 +1,14 @@
 import type { ClientDataSet, ClientDataValue } from './types.js';
 
 /** Deterministic content/row-order fingerprint for local persistence, not authentication. */
+const formerLists = new WeakSet<object>();
+
+/** @internal Numbers that took the place of a list keep its fingerprint, so that saved views of earlier versions still belong to the data. */
+export function keepListFingerprint<T extends object>(values: T): T {
+  formerLists.add(values);
+  return values;
+}
+
 export function createClientDataFingerprint(dataset: ClientDataSet, ids?: ArrayLike<string | number>): string {
   let a = 0x811c9dc5; let b = 0x9e3779b9;
   const byte = (value: number) => { a = Math.imul(a ^ value, 0x01000193) >>> 0; b = Math.imul(b ^ value, 0x85ebca6b) >>> 0; };
@@ -10,7 +18,7 @@ export function createClientDataFingerprint(dataset: ClientDataSet, ids?: ArrayL
   for (const key of Object.keys(dataset.fields).sort()) {
     const { kind, values } = dataset.fields[key]!;
     text(key); text(kind); text(String(values.length));
-    if (ArrayBuffer.isView(values)) {
+    if (ArrayBuffer.isView(values) && !formerLists.has(values)) {
       text(values.constructor.name);
       const bytes = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
       for (let i = 0; i < bytes.length; i++) byte(bytes[i]!);

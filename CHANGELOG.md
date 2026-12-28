@@ -50,7 +50,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   changes. Without a graphics card, a change of 5 million rows takes about 15 ms instead of 430.
 - **Histograms** count bars, colors and the selection in one pass. They need about 400 MB less memory with 100 million rows.
 - **Parallel coordinates** count colored lines for each pair of axes on all cores or on the graphics card, and keep the counts
-  of earlier zooms and orders of the axes.
+  of earlier zooms and orders of the axes. Axes with times start 5 times
+  faster, are ready for filters 100 times faster, and need a fifth of the memory.
 - **Lines and maps** leave out what others cover before it reaches the graphics card, and work out styles only for what shows.
   Globes with millions of points keep moving, also in Firefox and Safari. All cores put the points of a map in order.
   At rest, a map shows every visible way and every direction, where 1.5.0 drew an even sample of more than 4 million rows of
@@ -149,6 +150,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - With WebGPU, a live scatter plot could lose new rows when the graphics card was reset while they arrived.
 - Lines whose values reach millions of times further than the visible range had wrong or missing pieces.
 - With WebGPU, scatter plots, lines and maps that start in a hidden element no longer cause an error or a warning of the graphics card.
+- Streams of parallel coordinates drew times and new categories of later batches in wrong places when the batches came as times or
+  category values, and filters missed them. Every batch counted from its own first time and numbered its own categories.
 - With WebGL2, parallel coordinates show rows that your app writes into the same array of visible rows, as they did with WebGPU.
 - In Firefox with WebGL2, parallel coordinates no longer write a warning to the console for each draw.
 - With WebGL2, a histogram could draw the wrong number of bars when a `metrics` listener changed it during an upload.
