@@ -113,7 +113,7 @@ for (const Type of [Uint8Array, Uint16Array, Uint32Array, Int8Array, Int16Array,
     assert.deepEqual(read(['low', 'mid', 'high'], [2, 0, 1, 2], isPrepared), [[2, 0, 1, 2], ['low', 'mid', 'high'], 2.5]);
     assert.deepEqual(read(['0', '1', '2'], [2, 0, 1, 2], isPrepared), [[2, 0, 1, 2], ['0', '1', '2'], 2.5]);
   }
-  assert.deepEqual(read(['low'], [2, 0], false), [[2, 0], ['low'], 2.5]);
+  for (const isPrepared of [false, true]) assert.deepEqual(read(['low'], [2, 0], isPrepared), [[2, 0], ['low'], 2.5]);
   if (['Int8Array', 'Int16Array', 'Int32Array', 'Float64Array'].includes(Type.name)) assert.deepEqual(read(['10', '20'], [20, 10], false), [[1, 0], ['10', '20'], 1.5]);
 }
 

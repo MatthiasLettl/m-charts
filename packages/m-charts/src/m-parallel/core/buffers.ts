@@ -236,8 +236,12 @@ export type ParallelAxisEncoder =
   | {
       dictionary: Map<string, number>;
       categories: { encoded: number; label: string; value: string }[];
+      /** Whether the first batch of a stream said that the names come later, so that numbers are places in their list. */
+      isCoded: boolean;
       /** Whether the metadata of a batch has this list, so that new categories need another one. */
       isShared: boolean;
+      /** Whether one of the names is not a number. */
+      hasTexts: boolean;
       kind: 'categorical' | 'boolean';
       metadata: ParallelFastAxisMetadata;
       /** The last list of names that all have their number, and its length then. */
@@ -365,13 +369,14 @@ export function createParallelFastBuffers(
   columns: ParallelFastColumns,
   options: CreateParallelBuffersOptions = {},
 ): ParallelBuffers {
-  return encodeParallelColumns(columns, options, new Map());
+  return encodeParallelColumns(columns, options);
 }
 
-/** Adds the encoders of new axes to `encoders`, and uses the others. */
+/** Adds the encoders of new axes to `streamEncoders`, and uses the others. */
 function encodeParallelColumns(
-  columns: ParallelFastColumns, options: CreateParallelBuffersOptions, encoders: Map<ParallelParameter, ParallelAxisEncoder>,
+  columns: ParallelFastColumns, options: CreateParallelBuffersOptions, streamEncoders?: Map<ParallelParameter, ParallelAxisEncoder>,
 ): ParallelBuffers {
+  const encoders = streamEncoders ?? new Map<ParallelParameter, ParallelAxisEncoder>();
   const axisOrder = [...columns.axisOrder];
   const recordCount = columns.ids.length;
   const axisSpecByKey = new Map((columns.axes ?? []).map((axis) => [axis.key, axis]));
@@ -392,7 +397,7 @@ function encodeParallelColumns(
     const domain = domainsByAxis[parameter];
     const spec = axisSpecByKey.get(parameter);
     const known = encoders.get(parameter);
-    const encoder = known ?? createParallelAxisEncoder(parameter, spec);
+    const encoder = known ?? createParallelAxisEncoder(parameter, spec, streamEncoders !== undefined);
     encoders.set(parameter, encoder);
     // A later batch can name more categories. The others keep their numbers.
     const names = spec?.categories;
@@ -469,7 +474,8 @@ function encodeParallelColumns(
     if (encoder.kind === 'categorical' || encoder.kind === 'boolean') {
       domain.min = encoder.categories.length === 0 ? 0 : -0.5;
       // Trusted codes can have no name yet.
-      const codeCount = range === null ? 0 : range.max + 1;
+      const largest = isTyped ? (preparedDomain ?? range)!.max : -1;
+      const codeCount = Number.isFinite(largest) ? Math.floor(largest) + 1 : 0;
       domain.max =
         encoder.categories.length === 0 ? 0 : Math.max(encoder.categories.length, codeCount) - 0.5;
     } else if (
@@ -550,12 +556,12 @@ export function createParallelWebgpuBuffers(
   columns: ParallelFastColumns,
   options: CreateParallelWebgpuBuffersOptions = {},
 ): ParallelBuffers {
-  return createParallelBatchBuffers(columns, options, new Map());
+  return createParallelBatchBuffers(columns, options);
 }
 
 /** @internal The same for a batch of a stream. All batches share their encoders. */
 export function createParallelBatchBuffers(
-  columns: ParallelFastColumns, options: CreateParallelWebgpuBuffersOptions, encoders: Map<ParallelParameter, ParallelAxisEncoder>,
+  columns: ParallelFastColumns, options: CreateParallelWebgpuBuffersOptions, encoders?: Map<ParallelParameter, ParallelAxisEncoder>,
 ): ParallelBuffers {
   const buffers = encodeParallelColumns(columns, {
     compactStyleBuffers: true,
@@ -1522,6 +1528,7 @@ function clampNumber(value: number, min: number, max: number): number {
 function createParallelAxisEncoder(
   parameter: ParallelParameter,
   spec: ParallelFastAxisSpec | undefined,
+  isStream: boolean,
 ): ParallelAxisEncoder {
   const label = spec?.label ?? parameter;
   const unit = spec?.unit;
@@ -1533,6 +1540,8 @@ function createParallelAxisEncoder(
     return {
       categories,
       dictionary: new Map(categories.map((category) => [category.value, category.encoded])),
+      hasTexts: categories.some(({ value }) => isText(value)),
+      isCoded: isStream && spec?.categories?.length === 0,
       isShared: false,
       kind,
       metadata: {
@@ -1642,9 +1651,10 @@ function getReusableParallelRawValues(
 
 /** Whether numbers are places in the list of categories. In arrays that charts can't read as they are, they can also be the names. */
 function hasTrustedCodes(encoder: ParallelAxisEncoder, values: ParallelFastValueArray): boolean {
-  if (encoder.kind !== 'categorical' || encoder.categories.length === 0) return false;
-  return isReusableColumn(values) || encoder.categories.some(({ value }) => String(Number(value)) !== value);
+  return encoder.kind === 'categorical' && (encoder.isCoded || encoder.hasTexts || encoder.categories.length > 0 && isReusableColumn(values));
 }
+
+const isText = (name: string): boolean => String(Number(name)) !== name;
 
 function encodeParallelAxisValue(
   encoder: ParallelAxisEncoder,
@@ -1703,6 +1713,7 @@ function addCategory(encoder: Extract<ParallelAxisEncoder, { kind: 'categorical'
   const encoded = encoder.categories.length;
   encoder.dictionary.set(value, encoded);
   encoder.categories.push({ encoded, label, value });
+  encoder.hasTexts ||= isText(value);
   return encoded;
 }
 

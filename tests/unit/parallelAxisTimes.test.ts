@@ -143,6 +143,23 @@ for (const Type of [Uint8Array, Int8Array, Int16Array, Int32Array, Float32Array,
   assert.equal(formatParallelFastAxisValue(storage.getBuffers().axisMetadataByAxis!.kind!, 2, 3), 'C');
 }
 
+// An empty list says that the names come later. Until then a chart shows the numbers.
+for (const Type of [Uint8Array, Int8Array, Int16Array, Int32Array, Float32Array, Float64Array]) {
+  for (const names of [['a', 'b'], ['1', '0']]) {
+    const read = (codes: readonly number[], categories: readonly string[]) => ({ columns: {
+      axes: [{ categories: categories.map((value) => ({ value })), key: 'kind', kind: 'categorical' as const }], axisOrder: ['kind'], ids: codes.map(String), valuesByAxis: { kind: Type.from(codes) },
+    } }) as unknown as ConstructorParameters<typeof ParallelStreamStorage>[0];
+    const storage = new ParallelStreamStorage(read([1, 0], []), { batches: [] as never, domainsByAxis: { kind: { max: 1.5, min: -0.5, span: 2 } } });
+    const readLabels = () => {
+      const { axisMetadataByAxis, rawValuesByAxis } = storage.getBuffers();
+      return Array.from({ length: storage.count }, (_, row) => formatParallelFastAxisValue(axisMetadataByAxis!.kind!, rawValuesByAxis.kind![row]!, row));
+    };
+    assert.deepEqual(readLabels(), ['1', '0']);
+    storage.append(read([0, 1], names));
+    assert.deepEqual(readLabels(), [names[1], names[0], names[0], names[1]], `${Type.name} ${names.join()}`);
+  }
+}
+
 // Batches with the same list of names do not go through it again, unless it got longer.
 {
   let reads = 0;
