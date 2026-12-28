@@ -93,6 +93,16 @@ const strokes = frame.parts.filter(isStroke);
   assert.ok(paths.size > new Set(Array.from(front.keys(), (row) => series[row])).size * 0.9, `${paths.size} paths`);
 }
 
+// A gesture that rests gets the other strokes as well, also when it goes on with the ones of the view before.
+{
+  const moved = createScene();
+  assert.deepEqual([moved.getFrame(false).parts.filter(isStroke)[0]!.all !== null, moved.isCoarse], [true, false]);
+  moved.setCamera(createCamera(5.01));
+  assert.deepEqual([moved.getFrame(true).parts.filter(isStroke)[0]!.all !== null, moved.isCoarse], [true, true]);
+  moved.getFrame(false);
+  assert.equal(moved.isCoarse, false);
+}
+
 // Without a GPU a frame has few strokes, also of a selection. The images have all of them.
 {
   const software = createScene(true);

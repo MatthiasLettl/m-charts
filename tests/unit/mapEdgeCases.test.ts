@@ -274,6 +274,22 @@ for (const pole of [90, -90]) {
   assert.equal(ends, angles.length);
 }
 
+// Lines on a larger globe have more pieces, also when only their color changes after it grew.
+{
+  const places = { lat: create(20, (row) => row * 37 % 50), x: create(20, (row) => row * 53 % 100 - 50) };
+  const getCamera = (zoom: number) => ({ projection: 'globe', viewport: { center: { x: 0, y: 20 }, zoom } }) as const;
+  const countPoints = (scene: MapScene) => (scene.getFrame(false).parts as readonly MapStrokePart[]).reduce((sum, { count }) => sum + count, 0);
+  const line = { color: '#ff0000', id: 'line', type: 'line', yKey: 'lat' } as const;
+  const own = createScene(places, line, getCamera(1.1), { projection: 'globe' });
+  const small = countPoints(own);
+  own.setCamera(getCamera(1.9));
+  countPoints(own);
+  own.update({ spec: resolveMapSpec({ layers: [{ ...line, color: '#00ff00' }], projection: 'globe' }) });
+  const all = countPoints(own);
+  assert.equal(all, countPoints(createScene(places, line, getCamera(1.9), { projection: 'globe' })));
+  assert.ok(all > small, `${all} and ${small}`);
+}
+
 // Points stay the same across the chunks that hold them, with the last one of each group first.
 {
   const pairs = new PointPairs();

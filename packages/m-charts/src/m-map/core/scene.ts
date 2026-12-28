@@ -193,6 +193,8 @@ interface StrokeImage {
   opacity: number;
   readonly originX: number;
   readonly originY: number;
+  /** The longest piece of a curve, which depends on the size of the globe. */
+  readonly pieceUnits: number;
   readonly weight: number;
 }
 
@@ -858,6 +860,8 @@ export class MapScene {
       if (image === null || (image.count === 0 && image.all === null)) return [];
       const part = this.createStrokePart(state, image.buffer, image.count, image.weight, image.maxWay);
       const { all } = image;
+      // The others follow when the gesture rests.
+      if (isPreview && all !== null) this.isCoarse = true;
       // The colors have it already.
       return [{ ...part, all: all && ((getMaxPoints) => all(state, getMaxPoints)), ...(weights !== null && { opacity: 1 }) }];
     });
@@ -961,6 +965,7 @@ export class MapScene {
     const { points } = strokes;
     let { image: last } = strokes;
     const isGlobe = camera.globeness > 0;
+    const pieceUnits = isGlobe ? getPieceUnits(camera.radiusPx) : Infinity;
     const key = `${this.getShift()} ${isGlobe} ${looks.hasDashes} ${view === null ? `${state.order.version} ${state.ends?.isCurved}` : view.layers}`;
     const isPainted = last?.looks.origin === looks.origin && (points.weights === null || last.opacity === opacity);
     let chosen: ChosenLevel | undefined;
@@ -970,7 +975,7 @@ export class MapScene {
         chosen = path!.choose(view!);
         if (chosen.isReady && chosen.level === last.level) last = strokes.image = { ...last, isCulled: false };
       }
-      if ((isPreview || !last.isCulled) && (isPainted || points.count <= room.most * 2)) {
+      if ((isPreview || !last.isCulled) && (isPainted || (points.count <= room.most * 2 && last.pieceUnits === pieceUnits))) {
         this.isCoarse ||= last.isReduced || last.isCulled;
         if (!isPainted) {
           looks.paintStrokes(points, path !== undefined, opacity);
@@ -988,7 +993,6 @@ export class MapScene {
     }
     // Room to move around before the next image.
     const area = visible === null ? null : growArea(visible, 0.5);
-    const pieceUnits = isGlobe ? getPieceUnits(camera.radiusPx) : Infinity;
     chosen ??= path?.choose(view!);
     // Still the same sample.
     if (chosen?.isReady === false && last !== null && last.level === chosen.level && last.key === key && last.looks.origin === looks.origin &&
@@ -1030,7 +1034,7 @@ export class MapScene {
     strokes.image = {
       all, area: chosen === undefined ? area : chosen.view.area, buffer, count: points.count, end: state.order.isReady && path === undefined ? state.order.length : 0,
       isCulled, isReduced, key, level: chosen?.level ?? null, looks,
-      maxWay: points.maxWay, opacity, originX, originY, view: chosen?.view ?? null, weight,
+      maxWay: points.maxWay, opacity, originX, originY, pieceUnits, view: chosen?.view ?? null, weight,
     };
     strokes.preparedAt = performance.now();
     // A view at rest has more points than the ones on the way.
