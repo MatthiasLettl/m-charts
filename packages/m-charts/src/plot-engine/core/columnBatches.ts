@@ -38,15 +38,18 @@ export function readColumnBatches<Types extends Readonly<Record<string, ColumnTy
   const reader = body.getReader();
   const cancel = () => { void reader.cancel(signal?.reason).catch(() => undefined); };
   const leave = () => {
+    if (hasLeft) return;
+    hasLeft = true;
     signal?.removeEventListener('abort', stop);
     cancel();
     reader.releaseLock();
   };
-  let hasStarted = false;
+  let hasLeft = false;
   let isOver = false;
-  // A generator that waits for the network would only stop with its next part, and one that nobody has started does nothing at its end.
+  let isReading = false;
+  // A generator that waits for the network would only stop with its next part. Otherwise it waits for somebody who may never ask for more.
   const stop = () => {
-    if (hasStarted) cancel();
+    if (isReading) cancel();
     else leave();
   };
   signal?.addEventListener('abort', stop, { once: true });
@@ -66,7 +69,6 @@ export function readColumnBatches<Types extends Readonly<Record<string, ColumnTy
   return batches;
 
   async function* readBatches(): AsyncGenerator<ColumnBatch<Types>, void, undefined> {
-    hasStarted = true;
     let restBytes = 0;
     let firstRow = 0;
     const read = (blocks: readonly { readonly bytes: Uint8Array; readonly rows: number }[]): ColumnBatch<Types> => {
@@ -90,11 +92,13 @@ export function readColumnBatches<Types extends Readonly<Record<string, ColumnTy
       };
     };
     try {
-      signal?.throwIfAborted();
       /** Bytes that are not a whole block yet, in memory for one. */
       const rest = new Uint8Array(rowBytes * rowsPerBlock);
       for (;;) {
+        signal?.throwIfAborted();
+        isReading = true;
         const { done, value } = await reader.read();
+        isReading = false;
         signal?.throwIfAborted();
         if (isOver) return;
         if (done) break;
