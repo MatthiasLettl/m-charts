@@ -472,12 +472,11 @@ function encodeParallelColumns(
     }
 
     if (encoder.kind === 'categorical' || encoder.kind === 'boolean') {
-      domain.min = encoder.categories.length === 0 ? 0 : -0.5;
       // Trusted codes can have no name yet.
       const largest = isTyped ? (preparedDomain ?? range)!.max : -1;
-      const codeCount = Number.isFinite(largest) ? Math.floor(largest) + 1 : 0;
-      domain.max =
-        encoder.categories.length === 0 ? 0 : Math.max(encoder.categories.length, codeCount) - 0.5;
+      const count = Math.max(encoder.categories.length, Number.isFinite(largest) ? Math.floor(largest) + 1 : 0);
+      domain.min = count === 0 ? 0 : -0.5;
+      domain.max = count === 0 ? 0 : count - 0.5;
     } else if (
       recordCount === 0 ||
       domain.min === Number.POSITIVE_INFINITY ||
@@ -1609,7 +1608,9 @@ function encodeTimes(encoder: Extract<ParallelAxisEncoder, { kind: 'datetime-ns'
 function needsDoubles({ max, min, span }: ParallelAxisDomain): boolean {
   // An axis with one value shows at least half a unit on both sides of it.
   if (span === 0) return Math.abs(min) > 2 ** 8 && Math.fround(min) !== min;
-  return span > 0 && Math.max(Math.abs(min), Math.abs(max)) > span * 2 ** 8;
+  const largest = Math.max(Math.abs(min), Math.abs(max));
+  // 32 bits end at 2 ** 128, and have fewer digits below 2 ** -126.
+  return span > 0 && (largest > span * 2 ** 8 || largest >= 2 ** 127 || span < 2 ** -125);
 }
 
 function isReusableColumn(values: ParallelFastValueArray): values is Float32Array | Uint8Array | Uint16Array | Uint32Array {

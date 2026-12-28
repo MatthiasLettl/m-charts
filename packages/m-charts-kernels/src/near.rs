@@ -137,10 +137,11 @@ macro_rules! quick_test {
                     f64::NAN
                 }
             };
-            let scale = if is_flat {
+            let scale = (TOP - BOTTOM) / (axis.max - axis.min);
+            let scale = if is_flat || scale == f64::INFINITY {
                 f64::NAN
             } else {
-                (TOP - BOTTOM) / (axis.max - axis.min)
+                scale
             };
             let (min, max) = <$float>::limits(axis.min, axis.max);
             Quick {
@@ -248,12 +249,14 @@ pub unsafe fn keep(
         ..
     } = search;
     // How far the places of 32-bit floats can be off, as a share of the canvas.
-    let blur = |axis: &Axis| match axis.kind {
-        U32 | I32 | F64 => f64::INFINITY,
-        _ => {
-            axis.min.abs().max(axis.max.abs()) / (axis.max - axis.min)
-                * f64::from(f32::EPSILON)
-                * 2.0
+    let blur = |axis: &Axis| {
+        let span = axis.max - axis.min;
+        // 32 bits also have no room for such a large span, or for the scale of such a small one.
+        let is_extreme = !(span as f32).is_finite() || ((TOP - BOTTOM) / span) as f32 == f32::INFINITY;
+        match axis.kind {
+            U32 | I32 | F64 => f64::INFINITY,
+            _ if is_extreme => f64::INFINITY,
+            _ => axis.min.abs().max(axis.max.abs()) / span * f64::from(f32::EPSILON) * 2.0,
         }
     };
     let blur = axes.iter().map(blur).fold(0.0, f64::max);

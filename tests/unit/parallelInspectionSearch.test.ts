@@ -56,22 +56,25 @@ for (const [name, rows] of Object.entries({ all: buffers, masked: { ...buffers, 
 }
 assert.ok(found > 200, `most places have rows (${found})`);
 
-// Values far from zero are found like the same values next to it.
+// Values far from zero are found like the same values next to it, and so are extremely large and small ones.
 {
   const values = Array.from({ length: 4 }, () => Float64Array.from({ length: 5_000 }, () => Math.floor(random() * 25)));
-  const read = async (origin: number) => {
+  const read = async (move: (value: number) => number, Type: Float32ArrayConstructor | Float64ArrayConstructor = Float64Array) => {
     const far = createParallelFastBuffers({
       axisOrder: ['a', 'b', 'c', 'd'], ids: Array.from({ length: 5_000 }, (_, row) => String(row)),
-      valuesByAxis: Object.fromEntries(['a', 'b', 'c', 'd'].map((key, axis) => [key, values[axis]!.map((value) => origin + value)])),
-    });
-    const viewports = { b: { max: origin + 15, min: origin + 5 } };
+      valuesByAxis: Object.fromEntries(['a', 'b', 'c', 'd'].map((key, axis) => [key, Type.from(values[axis]!, move)])),
+    }, { compactTypedColumns: true, rawStorage: 'float32' });
+    const viewports = { b: { max: move(15), min: move(5) } };
     const hits = [0.3, 1, 1.6, 2.2].flatMap((axisPosition) => [0.2, 0.5, 0.9].map((normalizedValue) =>
       inspectParallelColumns(far, { ...size, axisPosition, normalizedValue }, viewports, () => true)));
     return (await Promise.all(hits)).map((hit) => [hit?.recordIndex, ...hit?.sourceIndices ?? []]);
   };
-  const near = await read(0);
+  const near = await read((value) => value);
   assert.ok(near.filter(({ length }) => length > 5).length > 8);
-  assert.deepEqual(await read(9_000_000_000_000_000), near);
+  assert.deepEqual(await read((value) => 9_000_000_000_000_000 + value), near);
+  for (const [Type, exponents] of [[Float32Array, [123, 124, -130, -140, -149]], [Float64Array, [124, 1019, -140, -1020, -1070]]] as const) {
+    for (const exponent of exponents) assert.deepEqual(await read((value) => (value - 12) * 2 ** exponent, Type), near, `${Type.name} ${exponent}`);
+  }
 }
 
 // An axis with a single value that a 32-bit float does not have.
