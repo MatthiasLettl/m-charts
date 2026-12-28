@@ -110,7 +110,11 @@ export function createColumnSource(
       const exact = time.epochNsValues?.[row];
       return exact === undefined || exact === '' ? Number.isFinite(value) ? decodeTime(time, value) : null : BigInt(exact);
     };
-    if (time !== undefined && isNumberArray(values)) return { ...base, read, readNumber: (row) => data[row] as number };
+    if (time !== undefined && isNumberArray(values)) {
+      // An infinite number is no time.
+      const readNumber = (row: number) => Number.isFinite(data[row]) ? data[row] as number : Number.NaN;
+      return { ...base, read, readNumber };
+    }
     // A number has no room for the nanoseconds of a full date.
     let origin: bigint | null = null;
     for (let row = 0; origin === null && row < length; row += 1) origin = read(row);
@@ -145,7 +149,11 @@ export function getNumberKernel({ axis, kind, values }: TableColumnSource): Numb
   const column: NumberKernel = { op: 'column', values };
   if (kind === 'boolean') return { number: column, op: 'lookup', table: Float64Array.of(0, 1) };
   if (kind === 'datetime-ns') {
-    if (axis?.kind === 'datetime-ns') return values instanceof BigInt64Array ? null : column;
+    if (axis?.kind === 'datetime-ns') {
+      if (!(values instanceof Float32Array || values instanceof Float64Array)) return values instanceof BigInt64Array ? null : column;
+      // An infinite number is no time, and zero times infinity is no number.
+      return { numbers: [column, { numbers: [column, { op: 'number', value: 0 }], op: 'multiply' }], op: 'add' };
+    }
     if (!(values instanceof BigInt64Array) || values.length === 0) return null;
     const elapsed: NumberKernel = { op: 'elapsed', times: [{ number: { op: 'number', value: 0 }, origin: values[0]! }, { epochs: values }] };
     return { numbers: [elapsed, { op: 'number', value: 1_000_000 }], op: 'divide' };

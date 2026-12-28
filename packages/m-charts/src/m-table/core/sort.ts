@@ -319,7 +319,7 @@ export function* createSortKeys(source: TableColumnSource, rowCount: number, loc
   const numbers = getOrderedNumbers(source, locale);
   if (numbers?.rounding) return yield* createNumberKeys(source.readNumber!, rowCount);
   if (numbers?.hasInfinite) {
-    const keys: SortKeys = yield* createNumberKeys((row) => Number.isFinite(numbers.values[row]) ? numbers.values[row] as number : NaN, rowCount);
+    const keys: SortKeys = yield* createNumberKeys(source.readNumber!, rowCount);
     return { ...keys, isReversed: numbers.isReversed };
   }
   if (numbers !== null) return { ...yield* createArrayKeys(numbers.values, rowCount), isReversed: numbers.isReversed };

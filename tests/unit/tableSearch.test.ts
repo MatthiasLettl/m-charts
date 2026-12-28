@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 
 import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { createTableClientDataView, createTableViewReader, getRowLooks } from '../../packages/m-charts/src/m-table/core/clientView.ts';
-import { createColumnSource } from '../../packages/m-charts/src/m-table/core/columns.ts';
+import { createColumnSource, getNumberKernel } from '../../packages/m-charts/src/m-table/core/columns.ts';
 import { insertRows } from '../../packages/m-charts/src/m-table/core/insertRows.ts';
+import { createNumberLevels } from '../../packages/m-charts/src/m-table/core/levels.ts';
 import { filterOrder, hasRow } from '../../packages/m-charts/src/m-table/core/rows.ts';
 import { createSearchedOrder } from '../../packages/m-charts/src/m-table/core/search.ts';
 import { rankCodes, sortRows, type TableSortKey } from '../../packages/m-charts/src/m-table/core/sort.ts';
@@ -103,6 +104,7 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
 // An infinite number is no time. Such rows come last like others without a value, as in a plain list.
 for (const Type of [Float32Array, Float64Array]) for (const encodedScaleMs of [1, -0.5]) for (const count of [90, 6000]) {
   const values = Type.from({ length: count }, () => random() < 0.1 ? [NaN, Infinity, -Infinity][Math.floor(random() * 3)]! : Math.floor(random() * count / 4) * 2);
+  const cleaned = values.map((value) => Math.abs(value) === Infinity ? NaN : value);
   const axis = {
     columnKey: 'a', datetimeOriginNs: '5', datetimeOriginNsBigInt: 5n, domain: { max: 1, min: 0 }, encodedScaleMs, epochNsValues: [], kind: 'datetime-ns', parameterName: 'a', title: 'A',
   } as const;
@@ -116,8 +118,15 @@ for (const Type of [Float32Array, Float64Array]) for (const encodedScaleMs of [1
     for (const known of [count, count - 1]) assert.deepEqual(sort(values, isDescending, known), expected, `${Type.name} ${encodedScaleMs} ${isDescending} ${known}`);
     const search = (list: typeof values) => createSearchedOrder([{ isDescending, source: createColumnSource(list, count, axis) }], null, count, 'en');
     assert.equal(search(values), null);
-    assert.notEqual(search(values.map((value) => Math.abs(value) === Infinity ? NaN : value)), null);
+    assert.notEqual(search(cleaned), null);
   }
+  // Bars and the overview leave them out.
+  const order = runNow(filterOrder(null, null, count));
+  const summarize = (list: typeof values, hasKernel: boolean) => {
+    const source = createColumnSource(list, count, axis);
+    return runNow(createNumberLevels(order, source.readNumber!, undefined, hasKernel ? getNumberKernel(source) : null)).levels;
+  };
+  for (const hasKernel of [false, true]) assert.deepEqual(summarize(values, hasKernel), summarize(cleaned, false));
 }
 
 // Colors and opacities of a view are read one row at a time, and equal the arrays of all rows.
