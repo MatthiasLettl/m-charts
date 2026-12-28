@@ -15,7 +15,7 @@ const pick = (count: number) => {
 /** Characters with something special in the order of a language, such as letters that count as two or two that count as one. */
 const alphabets = {
   ar: 'ابتثab1', cs: 'cčhCHaá 12', da: 'aåAÅøæz 3', de: 'ẞæaäsßAÄoöz 1', 'de-u-co-phonebk': 'aäeAÄoöuüß', en: 'abcABC 019-_.é😀', es: 'nñllchNÑ 1',
-  bn: 'কগেো াৌ', fr: 'œæOoeEaéè 1', 'fr-CA': 'eéèêcçôoE', hu: 'cszgydCSáö1', ja: 'あいアイカガキーゝゞヽ漢字ab1', ko: '가나다라각힣漢ab1é', lt: 'iyIYķkz1', ru: 'абвАБВёе 1',
+  bn: 'কগেো াৌ', ha: "y'aYkƙz -1", fr: 'œæOoeEaéè 1', 'fr-CA': 'eéèêcçôoE', hu: 'cszgydCSáö1', ja: 'あいアイカガキーゝゞヽ漢字ab1', ko: '가나다라각힣漢ab1é', lt: 'iyIYķkz1', ru: 'абвАБВёе 1',
   lo: 'ກຂໂແໃ,ວ', nl: 'iIjJĳĲĵñş 1',
   sv: 'aåäöéwvAÅ1', tr: 'iıİIgğ 1', zh: '中文字漢一丁七万丈三上下不与ab1Ä',
 };

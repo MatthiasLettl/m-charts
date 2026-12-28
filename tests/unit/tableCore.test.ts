@@ -169,6 +169,14 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   assert.deepEqual([...resizeRowMask(Uint32Array.of(0xffff_ffff), 32)], [0xffff_ffff]);
 }
 
+// A row is found in a long list, wherever it is.
+{
+  const count = 2 ** 22 + 100;
+  const order = createListedOrder(Uint32Array.from({ length: count }, (_, position) => (count - 1 - position) * 2));
+  for (const position of [0, 1, 40_000, 2 ** 22 - 1, 2 ** 22, count - 1]) assert.equal(order.getPosition(order.getRow(position)), position);
+  for (const row of [1, -1, count * 2]) assert.equal(order.getPosition(row), -1);
+}
+
 // The overview shows the same averages and shares as reading every row.
 {
   const count = BLOCK_ROWS * 40 + 17;

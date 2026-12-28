@@ -1,7 +1,7 @@
 import { countBits, countRowMask, isKnownFullRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
-import { countMaskBlocks, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { countMaskBlocks, createRowRunner, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { keepOnWorkers } from '../../plot-engine/core/sortThreads.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
@@ -62,6 +62,20 @@ function flipRows(mask: RowMask, rows: Uint32Array, from: number, to: number): v
   for (let position = from; position < to; position += 1) mask[rows[position]! >>> 5]! ^= 1 << (rows[position]! & 31);
 }
 
+/** Rows of a list that are compared with one at once. */
+const SEARCHED_ROWS = 1 << 22;
+
+/** The position of a row in a list, or -1. Kernels look at many of them at once. */
+function findRow(rows: Uint32Array, row: number): number {
+  const runner = rows.length < KERNEL_ROWS ? null : createRowRunner({ max: row, min: row, op: 'range', values: rows });
+  if (runner === null) return rows.indexOf(row);
+  for (let from = 0; from < rows.length; from += SEARCHED_ROWS) {
+    const to = Math.min(rows.length, from + SEARCHED_ROWS);
+    if (runner.run(from, to).markedCount > 0) return from + rows.subarray(from, to).indexOf(row);
+  }
+  return -1;
+}
+
 /** Sorted rows. `markMany` marks more than `maxFlips` of them faster than one after the other. */
 export function createListedOrder(
   rows: Uint32Array, markMany?: (from: number, to: number, rowCount: number) => RowMask | null, maxFlips = MAX_FLIPS,
@@ -69,7 +83,7 @@ export function createListedOrder(
   // Someone who drags over many rows only adds or leaves out a few at a time.
   let last: { readonly from: number; readonly mask: RowMask; readonly to: number } | undefined;
   return {
-    count: rows.length, getPosition: (row) => rows.indexOf(row), getRow: (position) => rows[position]!,
+    count: rows.length, getPosition: (row) => findRow(rows, row), getRow: (position) => rows[position]!,
     mark(from, to, rowCount) {
       const [start, end] = [Math.max(0, from), Math.min(rows.length, to)];
       if (end - start <= maxFlips) {

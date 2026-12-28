@@ -158,7 +158,8 @@ function addDetails(
 function findPairs(groups: readonly (readonly string[])[], weights: Uint16Array, compare: (left: string, right: string) => number): Uint8Array | null {
   const characters = groups.map(([first]) => first!);
   const last = characters.at(-1) ?? '';
-  const found = characters.filter((character) => /\p{L}/u.test(character)).flatMap((first) => {
+  // In Hausa, an apostrophe can be the first one.
+  const found = characters.flatMap((first) => {
     // Most of them come after all others with the same first letter.
     const isLate = characters.map((second) => second !== last && compare(first + second, first + last) >= 0);
     const others = characters.filter((_, at) => !isLate[at]);
