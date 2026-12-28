@@ -5,6 +5,7 @@ import { getSourceColumn } from './fieldDecoding.js';
 import { createClientDataFingerprint } from './fingerprint.js';
 import { createEvaluation, extendEvaluation } from './evaluation.js';
 import { createCachedClientDataViewEvaluator } from './evaluator.js';
+import { createFieldRenewal } from './renewedValues.js';
 import { assertRowMask, combineRowMasks, getRowMaskCount, GrowingRowMask, isLinkedRowMask, isPreviewRowMask, markLinkedRowMask, rowMaskLength, type RowMask } from './rowMask.js';
 import type {
   ClientDataSet,
@@ -65,6 +66,9 @@ export function releaseClientViewRowMask(view: ClientDataView, mask: RowMask | n
 export function createClientDataView(options: CreateClientDataViewOptions): ClientDataView {
   let state = freezeState(createInitialState(options));
   let dataset = options.dataset;
+  /** With the arrays of the application, also when they came again with other values. */
+  let givenDataset = dataset;
+  const renewal = createFieldRenewal(dataset.fields);
   let evaluator = createCachedClientDataViewEvaluator(dataset);
   let rowMask: RowMask | null = null;
   /** The same rows, with room for the ones that a stream has added since. */
@@ -244,20 +248,22 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
   }
 
   const view: ClientDataView = {
-    get dataset() { return dataset; },
+    get dataset() { return givenDataset; },
     dispose() { disposed = true; mutationSequence += 1; options.asyncEvaluator?.dispose?.(); listeners.clear(); validators.clear(); },
     updateFields(fields, datasetVersion) {
       if (staging) throw new Error('updateFields cannot run inside batchAsync.');
       if (isStream) throw new Error('The fields of a stream come with its batches.');
-      const oldDataset = dataset; const oldEvaluator = evaluator;
-      dataset = { ...dataset, fields: { ...dataset.fields, ...fields }, datasetVersion: datasetVersion ?? dataset.datasetVersion };
+      const oldDataset = dataset; const oldGivenDataset = givenDataset; const oldEvaluator = evaluator;
+      dataset = { ...dataset, fields: renewal.merge(dataset.fields, fields), datasetVersion: datasetVersion ?? dataset.datasetVersion };
       if (datasetVersion === undefined && dataset.datasetVersion?.startsWith('content-v1-')) {
         const originalIdentity = dataset.datasetVersion.split(':fields-')[0]!;
         dataset = { ...dataset, datasetVersion: `${originalIdentity}:fields-${createClientDataFingerprint(dataset)}` };
       }
+      givenDataset = { ...dataset, fields: { ...givenDataset.fields, ...fields } };
       evaluator = createCachedClientDataViewEvaluator(dataset);
       try { commit({ ...state, datasetVersion: dataset.datasetVersion }, 'state', 'replace'); }
-      catch (error) { dataset = oldDataset; evaluator = oldEvaluator; throw error; }
+      catch (error) { dataset = oldDataset; givenDataset = oldGivenDataset; evaluator = oldEvaluator; throw error; }
+      renewal.remember(fields);
     },
     replaceStateAsync,
     async batchAsync(action) {
@@ -409,7 +415,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     append(fields, rowCount, mask) {
       if (disposed) throw new Error('Client data view is disposed.');
       isStream = true;
-      dataset = { ...dataset, fields, rowCount };
+      dataset = givenDataset = { ...dataset, fields, rowCount };
       if (mask !== undefined) rowMask = longRowMask = mask;
       else if (longRowMask !== null) longRowMask = extendColumn(longRowMask, rowMaskLength(rowCount));
       const previous = cachedEvaluation;

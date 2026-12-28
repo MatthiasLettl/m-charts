@@ -1,3 +1,4 @@
+import { isSamePlace } from '../../client-data-view/core/renewedValues.js';
 import type { RowPainting } from '../../plot-engine/core/rowKernels.js';
 import type { XyColumns } from './types.js';
 
@@ -44,8 +45,8 @@ function isSameRule(left: unknown, right: unknown): boolean {
   if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null || left.constructor !== right.constructor) return false;
   if (ArrayBuffer.isView(left) && ArrayBuffer.isView(right)) {
     const [first, second] = [left, right] as unknown as [Uint8Array, Uint8Array];
-    return first.length === second.length && ((first.buffer === second.buffer && first.byteOffset === second.byteOffset) ||
-      (first.length <= MAX_LIST_LENGTH && first.every((value, index) => Object.is(value, second[index]))));
+    return first.length === second.length && (isSamePlace(first, second) ||
+      (first.buffer !== second.buffer && first.length <= MAX_LIST_LENGTH && first.every((value, index) => Object.is(value, second[index]))));
   }
   const [first, second] = [left, right] as [Record<string, unknown>, Record<string, unknown>];
   const keys = Object.keys(first);

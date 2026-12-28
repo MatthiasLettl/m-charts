@@ -1,8 +1,9 @@
+import { getSourceColumn } from '../../client-data-view/core/fieldDecoding.js';
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { getVisibleLinkedRowList } from '../../client-data-view/core/linkAdapter.js';
 import { defineRows, extendWithRows } from '../../client-data-view/core/rowList.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import { boundColumns, retainColumnIndexes } from '../core/columnCache.js';
+import { boundColumns, resetColumnIndexes, retainColumnIndexes } from '../core/columnCache.js';
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { streamedViews, type XyClientViewBinding, type XyClientViewEvaluation } from '../core/clientView.js';
 import type { XyColumns } from '../core/index.js';
@@ -47,11 +48,17 @@ export function bindClientView<Options extends XyEngineOptions, Plot extends XyP
     boundColumns.add(next.interactionColumns);
     return next;
   };
+  const xField = clientView.xField ?? columns.xKey ?? 'x';
+  const shownX = clientView.view.dataset.fields[xField];
+  /** What the view shows as X. */
+  const mapped = { x: shownX === undefined ? columns.x : getSourceColumn(shownX) } as Pick<XyColumns, 'x'>;
+  // A new plot may get arrays that were filled again.
+  resetColumnIndexes(mapped, true);
   let evaluation = evaluateBound();
   // Set by a plot link.
   let highlight: RowMask | null = null;
   const fields = Object.keys(columns.y).map((key) => clientView.yFieldByKey?.[key] ?? key);
-  fields.push(clientView.xField ?? columns.xKey ?? 'x');
+  fields.push(xField);
   if (streamedViews.has(clientView)) {
     streamedRows.set(clientView, (added) => {
       const next = readSource?.(added) ?? added;
@@ -66,6 +73,7 @@ export function bindClientView<Options extends XyEngineOptions, Plot extends XyP
     attach(plot: Plot, apply?: (next: XyClientViewEvaluation) => void) {
       plot.use(() => validateBinding(clientView.view, () => source.x.length, fields));
       plot.use(() => retainColumnIndexes(initialSource));
+      plot.use(() => retainColumnIndexes(mapped));
       const update = plot.update.bind(plot);
       const refresh = (mutable: Partial<XyEngineOptions> = {}) => {
         evaluation = evaluateBound();

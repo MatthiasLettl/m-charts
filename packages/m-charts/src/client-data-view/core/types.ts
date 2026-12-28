@@ -262,7 +262,10 @@ export interface ClientDataView {
   replaceStateAsync(state: ClientDataViewState): Promise<boolean>;
   /** Stage ordinary mutations synchronously, evaluate once in the configured worker. */
   batchAsync(action: () => void): Promise<boolean>;
-  /** Replace same-row metadata columns; attached plots validate their mappings first. */
+  /**
+   * Replace same-row metadata columns; attached plots validate their mappings first. Pass the same arrays again after you wrote
+   * other values into them.
+   */
   updateFields(fields: Readonly<Record<string, ClientDataField>>, datasetVersion?: string): void;
   /** Releases the optional evaluator and all subscriptions. Dispose plots first. */
   dispose(): void;

@@ -87,15 +87,16 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 ### Changed
 
 - **Size.** The kernels, shaders and thread code make charts larger. Compressed, a scatter plot adds 262 KiB to your page instead of
-  124, a line chart 169 instead of 71, a map 218 instead of 94, a table 136 instead of 40, a histogram 158 instead of 108, and parallel
-  coordinates 183 instead of 128. All charts share 54 KiB of it, and take 614 together instead of 422.
+  124, a line chart 169 instead of 71, a map 218 instead of 94, a table 137 instead of 40, a histogram 159 instead of 108, and parallel
+  coordinates 184 instead of 128. All charts share 54 KiB of it, and take 615 together instead of 422.
   There are still no dependencies apart from types.
 - **Threads** start only if your columns are in shared memory, which needs a cross-origin isolated page. If such a page sets a
   content security policy, allow `blob:` in `worker-src`, or the charts stay on one core.
 - With many rows, the first picture after a start, new data, a filter or a color can come from an even sample. The exact one
   replaces it a moment later.
 - A client view remembers which rows a filter shows. If you write other values into the arrays of its fields, call `updateFields`, or it
-  can show the rows of before when you change a filter and change it back. The selected bars of a histogram look for their rows when
+  can show the rows of before when you change a filter and change it back. Inside the view, such an array of numbers then has another
+  object for the same memory, and a list a copy. The selected bars of a histogram look for their rows when
   somebody asks, so they are the ones with the new values then.
 - The selected bars of a histogram stay when a formula changes that the histogram does not use. Before, the selection was cleared.
 - Colors by rules can differ by one of 256 steps in 0.1 to 3 % of the rows. Which rule colors a row stays exact.
@@ -133,6 +134,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 
 ### Fixed
 
+- After you wrote other values into the arrays of a client view and called `updateFields`, charts still showed the old positions, bars
+  or order of columns that the view maps to them. A new chart for such arrays could connect the points of a line in the old order.
 - Charts let go of the rows they started with when others replace them. They kept them in memory before.
 - In Safari with WebGL2, a chart could go blank after some 15 others had come and gone.
 - With WebGPU, a scatter plot wider or higher than about 5,460 device pixels stayed empty, for example on a 6K screen.

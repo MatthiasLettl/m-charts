@@ -86,8 +86,6 @@ const MAX_SORTED_ROWS = 100_000;
 
 interface XyViewCache {
   source: XyColumns;
-  /** What the view had then. `updateFields` gives it another one, also for the same arrays with other values. */
-  dataset: ClientDataSet;
   evaluation: ClientDataViewEvaluation;
   projections: ReadonlyMap<string, ClientProjection>;
   fields: ClientDataViewEvaluation['fields'];
@@ -171,7 +169,7 @@ export function evaluateXyClientView(
     })
     : applyComputedStyles(
       coordinates, evaluation, sourceStyleMode, fallbackColor, defaultSize,
-      previous?.source === sourceColumns && previous.dataset === binding.view.dataset ? previous.result.renderColumns : undefined,
+      previous?.source === sourceColumns ? previous.result.renderColumns : undefined,
       first?.fallbackColor === fallbackColor ? first.result.renderColumns : undefined,
     );
   const interactionColumns: XyColumns = extendEvaluation(renderColumns, { activeMask: evaluation.activeMask });
@@ -187,7 +185,7 @@ export function evaluateXyClientView(
     transformedYKeys,
   });
   xyViewCaches.set(binding, {
-    source: sourceColumns, dataset: binding.view.dataset, evaluation, projections: reuseCoordinates ? previous.projections : projections,
+    source: sourceColumns, evaluation, projections: reuseCoordinates ? previous.projections : projections,
     fields: evaluation.fields, mapping, coordinates, result, fallbackColor,
   });
   // Few rows get no number where a filter hides them, so that a kernel can add some of those before.
