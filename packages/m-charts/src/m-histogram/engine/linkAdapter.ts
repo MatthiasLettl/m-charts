@@ -1,9 +1,10 @@
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { getStreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { combineRowMasks, createRowMask, getCombinedRowMask, getRowMaskCount, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
-  createLinkHistory, hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind, type LinkSteps,
+  createLinkHistory, hasPositionalRows, limitRows, limitSteps, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind, type LinkSteps,
 } from '../../client-data-view/core/linkAdapter.js';
 import {
   createBinSearch, createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile, type HistogramBinLayout,
@@ -91,16 +92,20 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
     return options.getColumns().valuesByParameter[parameterKey] && getParameters().find(({ key }) => key === parameterKey);
   }
 
+  /** The rows that have a value in the bars. */
+  const getRows = ({ parameterKey }: HistogramBinLayout, columns = options.getColumns()) => getValueRows(columns, [columns.valuesByParameter[parameterKey]]);
+
   function* createBins(subplot: HistogramBinLayout): RowWork<LinkSteps> {
     const parameter = findParameter(subplot);
     return parameter === undefined ? new Int16Array(getRowCount()).fill(-1) : yield* createHistogramRowBins(options.getColumns(), parameter, subplot);
   }
 
   function getRange(subplot: HistogramBinLayout): LinkRange {
+    const shown = getRows(subplot);
     return {
       dimension: {
-        createSteps: () => createBins(subplot),
-        key: createHistogramBinsKey(options.getColumns(), subplot),
+        createSteps: () => limitSteps(createBins(subplot), shown),
+        key: JSON.stringify([createHistogramBinsKey(options.getColumns(), subplot), objectKey(shown)]),
         stepCount: subplot.bins.length,
         values: options.getColumns().valuesByParameter[subplot.parameterKey] ?? [],
       },
@@ -130,7 +135,11 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
     const searches = found.flatMap(({ marks, subplot }) => {
       const parameter = findParameter(subplot);
       if (parameter === undefined) return [];
-      return createBinSearch(options.getColumns(), parameter, subplot, new Set([...marks.keys()].filter((bin) => marks[bin] === 1)));
+      const search = createBinSearch(options.getColumns(), parameter, subplot, new Set([...marks.keys()].filter((bin) => marks[bin] === 1)));
+      return (columns: HistogramColumns, first = 0) => {
+        const shown = getRows(subplot, columns);
+        return limitRows(search(columns, first), shown && shown.subarray(first >>> 5));
+      };
     });
     const findRows = (columns: HistogramColumns, first?: number) => searches.map((search) => search(columns, first))
       .reduce((left, right) => combineRowMasks(left, right, 'union'), new Uint32Array(rowMaskLength(columns.ids.length - (first ?? 0))));

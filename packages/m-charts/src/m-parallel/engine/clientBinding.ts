@@ -1,4 +1,5 @@
 import type { ParallelBuffers } from '../core/buffers.js';
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { evaluateParallelClientView, type ParallelClientViewBinding } from '../core/clientView.js';
 import { hasMovedAxes } from '../core/movedAxes.js';
@@ -50,7 +51,7 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
       plot.on('brushcommit', () => { previewsBrushes = false; });
       plot.on('brushcancel', () => { previewsBrushes = false; });
       const apply = (mutable: Parameters<typeof update>[0] = {}) => {
-        const { rawValuesByAxis } = evaluation.buffers;
+        const previous = evaluation.buffers;
         evaluation = evaluate();
         const snapshot = plot.commands.getStateSnapshot();
         repeatsBrushes = true;
@@ -62,9 +63,10 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
           axisViewports: snapshot.axisViewports,
           inspection: null,
         }, extendWithRows(mutable, { buffers: evaluation.buffers })), selected); } finally { repeatsBrushes = false; }
-        const next = evaluation.buffers.rawValuesByAxis;
         // The brushes stay on the axes, so other values mean other rows.
-        if (buffers.axisOrder.some((axis) => rawValuesByAxis[axis] !== next[axis])) link.selectBrushesAgain();
+        const read = (shown: ParallelBuffers) => buffers.axisOrder.map((axis) => shown.rawValuesByAxis[axis]!).flatMap((values) => [values, getValueRows(shown, [values])]);
+        const values = read(evaluation.buffers);
+        if (read(previous).some((before, index) => before !== values[index])) link.selectBrushesAgain();
       };
       plot.update = (options) => {
         const { buffers: next = given } = options;

@@ -1,4 +1,5 @@
 import { createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { limitToValues } from '../../xy-plot/core/selection.js';
 import type { XyLinkShape } from '../../xy-plot/engine/linkAdapter.js';
 import { findRowsInCells } from '../core/heatmapCells.js';
 import {
@@ -36,5 +37,6 @@ function selectCells(columns: FastScatterPointColumns, cells: Grid, { points, x,
       : isFastScatterPointInPolygon(center, points);
     return inside ? 1 : 0;
   });
-  return findRowsInCells({ columns: { x: columns.x }, grid: cells, yValues: columns.y[yKeys[0]!]! }, selected);
+  const yKey = yKeys[0]!;
+  return limitToValues(findRowsInCells({ columns: { x: columns.x }, grid: cells, yValues: columns.y[yKey]! }, selected), columns, yKey);
 }

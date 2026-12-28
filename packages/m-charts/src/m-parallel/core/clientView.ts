@@ -4,7 +4,7 @@ import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { createBlockReader, measureColumn } from '../../client-data-view/core/columnScan.js';
 import { decodeClientField, projectClientField, type ClientProjection } from '../../client-data-view/core/encoding.js';
 import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
-import { getFormula, isFormulaField } from '../../client-data-view/core/formulaColumn.js';
+import { getFormula, isFormulaField, setValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { getStylePaints } from '../../client-data-view/core/styles.js';
 import {
   createClientDataView, type ClientDataField, type ClientDataSet,
@@ -122,6 +122,7 @@ export function evaluateParallelClientView(
     webgpuPackedData: styleBuffers === source.styleBuffers ? coordinates.webgpuPackedData : undefined,
   } });
   boundParallelBuffers.add(result.buffers);
+  setValueRows(result.buffers, source.axisOrder.map((key) => [result.buffers.rawValuesByAxis[key]!, evaluation.fields[binding.fieldByAxis?.[key] ?? key]]));
   if (first !== undefined) {
     markAppended(evaluation.activeMask, first.result.activeMask);
     markAppended(result.buffers, first.result.buffers);

@@ -52,7 +52,7 @@ import {
 } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { gpuSelections, selectRows, type SelectionShape, type SelectRowsOnGpu } from '../core/asyncSelection.js';
-import { createRowSearch, findVisibleRows, materializeXySelectedIdSample, mergeRows } from '../core/selection.js';
+import { createRowSearch, findVisibleRows, limitToValues, materializeXySelectedIdSample, mergeRows } from '../core/selection.js';
 import type {
   XyBinding,
   XyChart,
@@ -1129,7 +1129,8 @@ export function createXyEngine<
       const search = createRowSearch(columns, y, { points, x: bounds.x, y: bounds.y });
       search.run(search.start, search.end);
       candidateCount += search.getCandidateCount();
-      shapeRows = shapeRows === undefined ? search.rows : combineRowMasks(shapeRows, search.rows, 'union');
+      const rows = limitToValues(search.rows, columns, yKey);
+      shapeRows = shapeRows === undefined ? rows : combineRowMasks(shapeRows, rows, 'union');
     }
     shapeRows ??= new Uint32Array(rowMaskLength(columns.x.length));
     return { candidateCount, mode: 'source-indices', rows: runNow(findVisibleRows(shapeRows, columns)), shapeRows };
@@ -1162,12 +1163,12 @@ export function createXyEngine<
         if (found == null) break;
         return commitShape(request, found, performance.now() - startedAt);
       }
-      let rows: RowMask | null = null;
+      const found: RowMask[] = [];
       let backendName = 'cpu';
       for (const yKey of yKeys) {
         const result = await selectRows(columns, { ...bounds, yKey }, isCurrent, selectOnGpu);
         if (result === null || !isCurrent()) return null;
-        rows = rows === null ? result.rows : combineRowMasks(rows, result.rows, 'union');
+        found.push(result.rows);
         backendName = result.backend;
       }
       const current = optionsState.columns;
@@ -1177,7 +1178,9 @@ export function createXyEngine<
         boundColumns.has(columns) && boundColumns.has(current) &&
         current.x === columns.x && yKeys.every((yKey) => current.y[yKey] === columns.y[yKey])
       )) continue;
-      const visibleRows = await runInSlices(findVisibleRows(rows!, current), isCurrent);
+      const shapeRows = found.map((rows, index) => limitToValues(rows, current, yKeys[index]!))
+        .reduce((rows, next) => combineRowMasks(rows, next, 'union'));
+      const visibleRows = await runInSlices(findVisibleRows(shapeRows, current), isCurrent);
       if (visibleRows === null) return null;
       if (optionsState.columns !== current) continue;
       const computeMs = performance.now() - startedAt;
@@ -1189,7 +1192,7 @@ export function createXyEngine<
         plotId,
         rows: visibleRows,
         selectionFilter: request.selectionFilter(yKeys),
-        shapeRows: rows!,
+        shapeRows,
         tool,
       });
     }

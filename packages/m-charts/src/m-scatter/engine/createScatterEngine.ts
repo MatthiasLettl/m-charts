@@ -1,7 +1,7 @@
 import { getBubbleRadii, getMaxBubbleCount } from '../core/bubbleLayer.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
-import { findVisibleRows } from '../../xy-plot/core/selection.js';
+import { findVisibleRows, limitToValues } from '../../xy-plot/core/selection.js';
 import { findHeatmapRows, findHeatmapRowsAsync, heatmapRowFinders, listMarkedHeatmapRows } from '../core/heatmap.js';
 import { continueHoverGrids } from '../core/hoverGrid.js';
 import { getHoverBox, prepareScatterHover } from '../core/hoverLookup.js';
@@ -235,11 +235,13 @@ interface MarkedCells {
 }
 
 function* describeSelection(
-  { candidateCount, isMarked, subplot }: MarkedCells, context: ScatterContext, shapeRows: RowMask | null,
+  { candidateCount, isMarked, subplot }: MarkedCells, context: ScatterContext, cellRows: RowMask | null,
 ): RowWork<XyChartSelection> {
   const mode = 'aggregate-heatmap';
-  if (shapeRows !== null) {
-    return { candidateCount, mode, rows: yield* findVisibleRows(shapeRows, context.getOptions().columns), shapeRows };
+  if (cellRows !== null && subplot !== null) {
+    const { columns } = context.getOptions();
+    const shapeRows = limitToValues(cellRows, columns, subplot.yKey);
+    return { candidateCount, mode, rows: yield* findVisibleRows(shapeRows, columns), shapeRows };
   }
   return { candidateCount, mode, rows: subplot === null ? new Uint32Array(0) : listMarkedHeatmapRows(subplot, isMarked) };
 }

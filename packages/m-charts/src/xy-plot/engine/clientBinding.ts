@@ -1,4 +1,5 @@
 import { getSourceColumn } from '../../client-data-view/core/fieldDecoding.js';
+import { setValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { getVisibleLinkedRowList } from '../../client-data-view/core/linkAdapter.js';
 import { defineRows, extendWithRows } from '../../client-data-view/core/rowList.js';
@@ -45,7 +46,10 @@ export function bindClientView<Options extends XyEngineOptions, Plot extends XyP
   let source = initialSource;
   const evaluateBound = () => {
     const next = evaluate(options, source);
-    boundColumns.add(next.interactionColumns);
+    const { interactionColumns: shown } = next;
+    boundColumns.add(shown);
+    const values = clientView.view.evaluate().fields;
+    setValueRows(shown, [[shown.x, values[xField]], ...Object.entries(shown.y).map(([key, y]) => [y, values[clientView.yFieldByKey?.[key] ?? key]] as const)]);
     return next;
   };
   const xField = clientView.xField ?? columns.xKey ?? 'x';

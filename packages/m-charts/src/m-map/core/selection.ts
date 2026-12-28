@@ -1,3 +1,4 @@
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { isRowMarked, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { createRowRunner, KERNEL_ROWS, type RowRunner } from '../../plot-engine/core/rowKernels.js';
 import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
@@ -117,8 +118,14 @@ function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionSha
     const test = shape.kind === 'ground' ? createGroundTest(shape.points, columns)
       : (isFlat ? createFlatTest(shape.points, camera, columns) : null) ?? createScreenTest(shape.points, camera, columns, state.altitudeRange);
     yield;
-    if (state.path === undefined) yield* visitMarks(state, columns, test, rows, layers.length === 1);
-    else for (const part of yield* state.path.complete()) yield* visitPath(state, part, test, rows);
+    const { layer } = state;
+    // The columns of formulas also have numbers for the rows that a filter hides. Marks need all of these values, but no altitude or length.
+    const keys = [layer.xKey, layer.yKey, ...layer.type === 'segment' ? [layer.endXKey, layer.endYKey] : layer.type === 'ray' ? [layer.angleKey] : []];
+    const shown = getValueRows(columns, keys.map((key) => key === undefined ? columns.x : columns.y[key]));
+    const found = shown === null ? rows : new Uint32Array(rows.length);
+    if (state.path === undefined) yield* visitMarks(state, columns, test, found, layers.length === 1);
+    else for (const part of yield* state.path.complete()) yield* visitPath(state, part, test, found);
+    if (shown !== null) for (let word = 0; word < rows.length; word += 1) rows[word]! |= found[word]! & (shown[word] ?? 0);
   }
   return rows;
 }

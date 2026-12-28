@@ -8,6 +8,8 @@ const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
 const cases = {
   'a few rows': { gestures: 8, rows: 3000, seed: 5 },
   'colored rows with filters of their own': { colored: true, filtered: true, gestures: 8, rows: 300_000, seed: 23 },
+  'formulas with filters of their own': { calculated: true, filtered: true, gestures: 6, rows: 300_000, seed: 6 },
+  'formulas with filters of their own and a few rows': { calculated: true, filtered: true, gestures: 8, rows: 3000, seed: 36 },
   'many rows': { gestures: 10, rows: 300_000, seed: 11 },
   'more rows than a scatter plot draws at once': { gestures: 6, rows: 1_500_000, seed: 42 },
 };

@@ -1,6 +1,7 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { decodeClientField, projectClientField, type ClientProjection } from '../../client-data-view/core/encoding.js';
 import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
+import { setValueRows } from '../../client-data-view/core/formulaColumn.js';
 import {
   createClientDataView, type ClientDataField, type ClientDataSet,
   type ClientDataView, type ClientDataViewEvaluation, type CreateClientDataViewOptions,
@@ -97,6 +98,7 @@ export function evaluateHistogramClientView(
   const columns = addColors({ ...source, activeMask: evaluation.activeMask, parameters, valuesByParameter }, colors);
   if (colors.rows !== undefined) registerHistogramColors(columns, colors.rows);
   registerHistogramProjection(columns);
+  setValueRows(columns, Object.entries(valuesByParameter).map(([key, values]) => [values, evaluation.fields[binding.fieldByParameter?.[key] ?? key]]));
   // Few rows get no number where a filter hides them, so that a kernel can add some of those before.
   if (first && [...projections.keys()].every((key) => continues(valuesByParameter[key]!, first.result.columns.valuesByParameter[key]!))) {
     markAppended(columns, first.result.columns);

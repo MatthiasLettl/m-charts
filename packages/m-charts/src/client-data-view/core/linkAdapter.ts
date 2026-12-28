@@ -2,7 +2,7 @@ import type { ClientDataView } from './types.js';
 import { RowList } from './rowList.js';
 import { combineRowMasks, rowMaskToIndices, type RowMask } from './rowMask.js';
 import { toDisposable, type Disposable } from '../../plot-engine/core/disposable.js';
-import type { RowWork } from '../../plot-engine/core/rowWork.js';
+import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
 
 export type LinkSelectionKind = 'append' | 'replace';
 
@@ -98,6 +98,21 @@ export interface LinkAdapter {
   setHighlight(rows: RowMask | null): void;
   /** Mark rows that the application selected. */
   showSelection(rows: RowMask): void;
+}
+
+/** @internal Gestures on a formula only select rows that have a value. `shown` is null when all of them have one. */
+export const limitRows = (rows: RowMask, shown: RowMask | null): RowMask => shown === null ? rows : combineRowMasks(rows, shown, 'intersect');
+
+/** @internal The same for the steps of a dimension, which nobody else has. */
+export function* limitSteps(work: RowWork<LinkSteps>, shown: RowMask | null): RowWork<LinkSteps> {
+  const steps = yield* work;
+  for (let start = 0; shown !== null && start < shown.length; start += ROWS_PER_STEP / 32) {
+    for (let word = start, end = Math.min(shown.length, start + ROWS_PER_STEP / 32); word < end; word += 1) {
+      for (let hidden = ~shown[word]!; hidden !== 0; hidden &= hidden - 1) steps[word * 32 + 31 - Math.clz32(hidden & -hidden)] = -1;
+    }
+    yield;
+  }
+  return steps;
 }
 
 const adapters = new WeakMap<object, LinkAdapter>();

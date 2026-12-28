@@ -5,7 +5,7 @@ import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import { createLinkHistory, hasPositionalRows, registerLinkAdapter, type LinkGesture } from '../../client-data-view/core/linkAdapter.js';
 import type { XyColumns, XySelectionEvent } from '../core/index.js';
 import { createBrushSearch, type BrushSearch } from '../core/brushSearch.js';
-import { createRowSearch, getXySelectionPolygonBounds } from '../core/selection.js';
+import { createRowSearch, getXySelectionPolygonBounds, limitToValues } from '../core/selection.js';
 import { getSelectionInput, hasOwnSelection } from './selectionState.js';
 import type { XyBrushEvent } from './events.js';
 import type { XyPlotInstance } from './types.js';
@@ -50,10 +50,10 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
       const bounds = points === undefined ? { x, y } : getXySelectionPolygonBounds({ points, yKey });
       if (values === undefined || bounds === null) return [];
       const shape = { points, x: bounds.x, y: bounds.y };
-      if (isMoving && yKeys.length === 1) return [findBrush(columns, plotId, yKey).find(shape)];
+      if (isMoving && yKeys.length === 1) return [limitToValues(findBrush(columns, plotId, yKey).find(shape), columns, yKey)];
       const search = createRowSearch(columns, values, shape);
       search.run(search.start, search.end);
-      return [search.rows];
+      return [limitToValues(search.rows, columns, yKey)];
     });
     return found.length === 1 ? found[0]! : found.reduce((rows, next) => combineRowMasks(rows, next, 'union'), createRowMask([], getRowCount()));
   }

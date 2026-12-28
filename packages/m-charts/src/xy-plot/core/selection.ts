@@ -1,4 +1,6 @@
 import { BLOCK_ROWS, createBlockReader, createRangeTest, createShapeSearch, runBlocks } from '../../client-data-view/core/columnScan.js';
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
+import { limitRows } from '../../client-data-view/core/linkAdapter.js';
 import { getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, isKnownFullRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
@@ -268,6 +270,10 @@ function collectRows(
   search.run(search.start, search.end);
   return { candidateCount: search.getCandidateCount(), sourceIndices: rowsToSourceIndices(search.rows, columns) };
 }
+
+/** The rows of a shape whose formulas have a value. The columns of formulas also have numbers for the rows that a filter hides. */
+export const limitToValues = (rows: RowMask, columns: Pick<XyColumns, 'x' | 'y'>, yKey: string): RowMask =>
+  limitRows(rows, getValueRows(columns, [columns.x, columns.y[yKey]]));
 
 /** The rows that are also active. Without own source indices, they stay a mask. */
 export function* findVisibleRows(

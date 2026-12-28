@@ -1,3 +1,4 @@
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { getStreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { createLinkSteps, NO_STEP } from '../../client-data-view/core/linkSteps.js';
@@ -6,7 +7,7 @@ import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import type { NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import {
-  createLinkHistory, equalRows, isVisibleLinkedRows, objectKey, registerLinkAdapter,
+  createLinkHistory, equalRows, isVisibleLinkedRows, limitRows, limitSteps, objectKey, registerLinkAdapter,
   type LinkGesture, type LinkRange,
 } from '../../client-data-view/core/linkAdapter.js';
 import {
@@ -34,6 +35,9 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
   const normalize = (intervals: ParallelBrushIntervals) =>
     normalizeParallelBrushIntervals(intervals, getBuffers().axisOrder);
 
+  /** The rows that have a value on all of these axes. */
+  const getRows = (axes: readonly string[], buffers = getBuffers()) => getValueRows(buffers, axes.map((axis) => buffers.rawValuesByAxis[axis]));
+
   /** Rows inside a brush on every brushed axis, also rows that are hidden at the moment. */
   function findRows(brushes: readonly ParallelActiveBrushInterval[]): RowMask {
     if (brushes.length === 0) return new Uint32Array(Math.ceil(getRowCount() / 32));
@@ -41,20 +45,27 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     for (const brush of brushes) (intervals[brush.parameter] ??= []).push(brush);
     const selection = new BrushSelection(getBuffers(), intervals);
     selection.run(Infinity);
-    return selection.rows;
+    return limitRows(selection.rows, getRows(Object.keys(intervals)));
   }
 
   const getSteps = (axis: string) => cutAxis(getBuffers().domainsByAxis[axis]!);
+
+  function findNewRows(brushes: readonly ParallelActiveBrushInterval[], first: number, rowCount: number): RowMask {
+    const buffers = getStreamGate<ParallelBuffers>(plot)!.readRows(rowCount);
+    const shown = getRows(brushes.map(({ parameter }) => parameter), buffers);
+    return limitRows(findNewBrushedRows(buffers, brushes, first), shown && shown.subarray(first >>> 5));
+  }
 
   /** A range along one axis. The brushes on the other axes stay as they are. */
   function getRange(axis: string, brushes: readonly ParallelActiveBrushInterval[]): LinkRange {
     const values = getBuffers().rawValuesByAxis[axis]!;
     const steps = getSteps(axis);
+    const shown = getRows([axis]);
     const others = brushes.filter((brush) => brush.parameter !== axis);
     return {
       dimension: {
-        createSteps: () => createAxisSteps(values, steps),
-        key: JSON.stringify([axis, objectKey(values), steps.min, steps.max]),
+        createSteps: () => limitSteps(createAxisSteps(values, steps), shown),
+        key: JSON.stringify([axis, objectKey(values), objectKey(shown), steps.min, steps.max]),
         stepCount: AXIS_STEP_COUNT,
         values,
       },
@@ -90,7 +101,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
         ? undefined
         : { ...getRange(axis, brushes), exact: createExactTest(axis, dragged), steps: mergeSteps(dragged, getSteps(axis)) },
       rows: () => findRows(brushes),
-      selectNew: (first, rowCount) => findNewBrushedRows(getStreamGate<ParallelBuffers>(plot)!.readRows(rowCount), brushes, first),
+      selectNew: (first, rowCount) => findNewRows(brushes, first, rowCount),
     };
   }
 

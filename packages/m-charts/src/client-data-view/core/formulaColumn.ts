@@ -145,6 +145,25 @@ export function hasFormulaRow(field: ClientDataField, row: number): boolean {
   return formula === undefined || isRowMarked(formula.activeMask, row);
 }
 
+const valueRows = new WeakMap<object, ReadonlyMap<object, RowMask>>();
+
+/** Remembers which rows the field behind each of the columns of a chart has a value for, as the columns of formulas have more. */
+export function setValueRows(chart: object, columns: readonly (readonly [values: object, field: ClientDataField | undefined])[]): void {
+  const masks = columns.flatMap(([values, field]) => {
+    const { activeMask, column } = field && (formulas.get(field) ?? valueFormulas.get(field)) || {};
+    return activeMask === undefined || getRowMaskCount(activeMask) === column!.length ? [] : [[values, activeMask] as const];
+  });
+  if (masks.length > 0) valueRows.set(chart, new Map(masks));
+  else valueRows.delete(chart);
+}
+
+/** The rows with a value in all of these columns of a chart. Null when no formula limits them. */
+export function getValueRows(chart: object, columns: readonly (object | undefined)[]): RowMask | null {
+  const masks = valueRows.get(chart);
+  // All formulas of a view have values for the same rows.
+  return columns.map((values) => values && masks?.get(values)).find((mask) => mask !== undefined) ?? null;
+}
+
 /** Stays the same as long as the values of a row do. */
 export function getFieldIdentity(field: ClientDataField): object {
   return formulas.get(field)?.column ?? valueFormulas.get(field)?.column ?? field;
