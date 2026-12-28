@@ -33,7 +33,7 @@ export const FORMULA_CHARTS: Readonly<Record<FormulaChart, FormulaSetup>> = {
     preset: {
       channels: { color: 'wave(heat * (1 + 3 * b) + pulse / 4)', opacity: '1 - c * pulse' },
       columns: PROCESS_COLUMNS,
-      filters: [{ id: 'filter-1', text: 'signal > 30 + 40 * wave(a)' }, { id: 'filter-2', text: 'pulse > 0.05' }],
+      filters: [{ id: 'filter-1', text: 'heat > 0.04 + 0.56 * wave(a)' }, { id: 'filter-2', text: 'pulse > 0.05' }],
       palette: 'dusk', sliders: SLIDERS,
     },
   },
@@ -69,7 +69,7 @@ export const FORMULA_CHARTS: Readonly<Record<FormulaChart, FormulaSetup>> = {
     preset: {
       channels: { color: 'wave(heat * (1 + 2 * b) + pulse / 3)', opacity: '0.2 + 0.8 * c * pulse' },
       columns: PROCESS_COLUMNS,
-      filters: [{ id: 'filter-1', text: 'signal > 30 + 40 * wave(a)' }, { id: 'filter-2', text: 'pulse > 0.05' }],
+      filters: [{ id: 'filter-1', text: 'heat > 0.04 + 0.56 * wave(a)' }, { id: 'filter-2', text: 'pulse > 0.05' }],
       palette: 'dusk', sliders: SLIDERS,
     },
   },
