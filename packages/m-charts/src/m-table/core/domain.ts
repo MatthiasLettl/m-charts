@@ -1,5 +1,6 @@
 import { summarizeRows, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
-import { getNumberKernel, type TableColumnSource } from './columns.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { getNumberKernel, hasValue, type TableColumnSource } from './columns.js';
 import type { TableColumnLook } from './renderer.js';
 import { QuickSteps, ROWS_PER_STEP, type RowWork } from './work.js';
 
@@ -16,15 +17,17 @@ export function findDomain(values: readonly number[], { max, min }: Domain): Dom
   return { max, min };
 }
 
-/** Adds the rows from `from` on to the domain of those before them. */
-export function* readDomain(source: TableColumnSource, from: number, to: number, known: Domain): RowWork<Domain> {
-  const kernel = to - from > ROWS_PER_STEP ? getNumberKernel(source) : null;
+/** Adds the rows from `from` on to the domain of those before them, or the ones with a value of a formula. */
+export function* readDomain(source: TableColumnSource, from: number, to: number, known: Domain, valueRows?: RowMask): RowWork<Domain> {
+  const numbers = to - from > ROWS_PER_STEP ? getNumberKernel(source) : null;
+  const kernel: NumberKernel | null = numbers === null || valueRows === undefined ? numbers
+    : { number: numbers, op: 'pick', otherwise: { op: 'number', value: Number.NaN }, rows: { mask: valueRows, op: 'mask' } };
   const steps = new QuickSteps();
   let domain = known;
   for (let start = from, end = from; start < to; start = end) {
     // The kernel starts at a multiple of 32, and knows the rows before it already.
     end = Math.min(to, start + (kernel === null ? ROWS_PER_STEP : steps.rows));
-    domain = (kernel && steps.run(() => measureDomain(kernel, start - start % 32, end, domain))) ?? scanDomain(source.readNumber!, start, end, domain);
+    domain = (kernel && steps.run(() => measureDomain(kernel, start - start % 32, end, domain))) ?? scanDomain(source.readNumber!, start, end, domain, valueRows);
     yield;
   }
   return domain;
@@ -44,8 +47,9 @@ function measureDomain(kernel: NumberKernel, from: number, to: number, { max, mi
   return Number.isFinite(max - min) || max < min ? { max, min } : null;
 }
 
-function scanDomain(read: (row: number) => number, from: number, to: number, { max, min }: Domain): Domain {
+function scanDomain(read: (row: number) => number, from: number, to: number, { max, min }: Domain, valueRows: RowMask | undefined): Domain {
   for (let row = from; row < to; row += 1) {
+    if (!hasValue(valueRows, row)) continue;
     const value = read(row);
     if (value > max && value < Infinity) max = value;
     if (value < min && value > -Infinity) min = value;

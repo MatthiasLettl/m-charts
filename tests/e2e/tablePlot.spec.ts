@@ -460,6 +460,13 @@ test('widths follow formulas and new columns, but not filters', async ({ page })
   await call(page, 'close');
 });
 
+for (const rowCount of [2000, 40_000]) {
+  test(`${rowCount} rows with formulas only show and measure the rows that a filter in front of them leaves`, async ({ page }) => {
+    expect(await call(page, 'showCalculated', rowCount)).toEqual(Array(12).fill(true));
+    await call(page, 'close');
+  });
+}
+
 test('the selection stays usable when its rows are gone or on another page', async ({ page }) => {
   expect(await call(page, 'deleteSelected')).toEqual({
     all: [5, 10, 11, 12, 20], none: [5, 20], paged: { ids: ['b'], selected: [5, 11, 20] }, removed: { ids: ['r1', 'r2'], selected: [1, 2] }, untoggled: [5, 20],

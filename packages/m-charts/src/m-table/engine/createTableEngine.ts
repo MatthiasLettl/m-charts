@@ -15,7 +15,7 @@ import { linkedSelections, ownSelections, selectionInputs } from '../../xy-plot/
 import type { XyRenderState } from '../../xy-plot/engine/state.js';
 import { getRowLooks, viewSources } from '../core/clientView.js';
 import {
-  createDefaultTableSpec, createTableSources, getNumberKernel, getTableRowCount, resolveTableColumns, sampleRows, type ResolvedTableColumn, type TableColumnSource,
+  createDefaultTableSpec, createTableSources, getNumberKernel, getTableRowCount, hasSameValueRows, hasValue, resolveTableColumns, sampleRows, type ResolvedTableColumn, type TableColumnSource,
 } from '../core/columns.js';
 import {
   clamp, clampTableViewport, createTableGeometry, DEFAULT_ROW_HEIGHT, equalTableViewports, getBoxX, getMinRowHeight, MIN_TEXT_ROW_HEIGHT,
@@ -724,29 +724,30 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   function getLook(column: ResolvedTableColumn): TableColumnLook {
-    const { id, source, spec } = column;
+    const { id, source, spec, valueRows } = column;
     // Bars with a domain of their own need no look at the rows.
     if (source.readNumber !== null && spec.domain !== undefined) return spec;
     const last = looks.get(id);
     if (last?.source === source) return last.look;
     const { readNumber } = source;
-    const rows = sampleRows(rowCount, 4096);
+    const sample = sampleRows(rowCount, 4096);
+    const rows = sample.filter((row) => hasValue(valueRows, row));
     if (readNumber === null) {
-      const values = findCategories(source, rows, isStreaming ? levels.get(id)?.categories : undefined);
+      const values = findCategories(source, rows, isStreaming || valueRows !== undefined ? levels.get(id)?.categories : undefined);
       const look = { categories: values && new Map(values.map((value, index) => [value, index])) };
       looks.set(id, { look, source });
       return look;
     }
     let known = domains.get(id);
     if (known === undefined) domains.set(id, known = { count: 0, domain: NO_DOMAIN });
-    if (rowCount - known.count <= (known.count === 0 ? rows.length : ROWS_PER_STEP)) {
-      known.domain = runNow(readDomain(source, known.count, rowCount, known.domain));
+    if (rowCount - known.count <= (known.count === 0 ? sample.length : ROWS_PER_STEP)) {
+      known.domain = runNow(readDomain(source, known.count, rowCount, known.domain, valueRows));
       known.count = rowCount;
     } else {
       const [count, own] = [rowCount, known];
       schedule(`look-${id}`, async () => {
         if (own.count >= count) return;
-        const domain = await runInSlices(readDomain(source, own.count, count, own.domain), () => !disposed && domains.get(id) === own, true);
+        const domain = await runInSlices(readDomain(source, own.count, count, own.domain, valueRows), () => !disposed && domains.get(id) === own, true);
         if (domain === null) return;
         Object.assign(own, { count, domain });
         looks.delete(id);
@@ -772,8 +773,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       if (readNumber !== null) return createNumberLevels(rows, readNumber, own, getNumberKernel(source));
       const { values } = source;
       const codes = values instanceof Uint8Array || values instanceof Uint16Array
-        ? { codes: values, kinds: Uint8Array.from({ length: 1 << 8 * values.BYTES_PER_ELEMENT }, (_, code) => getCategoryCode(code, categories!)) } : null;
-      return createCategoryLevels(rows, (row) => getCategoryCode(values[row], categories!), own, codes);
+        ? { codes: values, kinds: Uint8Array.from({ length: 1 << 8 * values.BYTES_PER_ELEMENT }, (_, code) => getCategoryCode(source, code, categories!)) } : null;
+      return createCategoryLevels(rows, (row) => getCategoryCode(source, values[row], categories!), own, codes);
     };
     if (own.count > 0 && rows.count - own.count <= ROWS_PER_STEP) return Object.assign(own, { count: rows.count, levels: runNow(work()) }).levels;
     if (pendingWork.has(`levels-${id}`)) return null;
@@ -1351,11 +1352,15 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     // Large arrays must not stay in memory once no column uses them.
     const sources = new Set(resolved.map(({ source }) => source));
     for (const [id, { source }] of looks) if (!sources.has(source)) looks.delete(id);
-    if (!isAppending) {
-      for (const { id, source } of before.resolved) {
-        if (sources.has(source)) continue;
+    const knownCount = Math.min(before.rowCount, rowCount);
+    for (const { id, source, valueRows } of before.resolved) {
+      if (!isAppending && !sources.has(source)) {
         domains.delete(id);
         levels.delete(id);
+      } else if (resolved.some((column) => column.id === id && !hasSameValueRows(column.valueRows, valueRows, knownCount))) {
+        // Another filter in front of a formula.
+        domains.delete(id);
+        looks.delete(id);
       }
     }
     if (sorted?.sources.some((source) => !sources.has(source))) sorted = null;
@@ -1402,8 +1407,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (nextSpec !== before.spec || changes.columnLayout !== undefined) {
       states = resolveStates(changes.columnLayout?.map(completeState) ?? mergeStates(before.resolved), states);
     }
-    // Another language, unit or formula also needs other widths. Filters and sorts do not.
-    const hasNewValues = isNewData && resolved.some(({ source }) => !before.resolved.some((column) => column.source === source));
+    // Another language, unit or formula also needs other widths. Sorts do not, and filters only in front of a formula.
+    const hasNewValues = isNewData && resolved.some(({ source, valueRows }) =>
+      !before.resolved.some((column) => column.source === source && hasSameValueRows(column.valueRows, valueRows, rowCount)));
     if (hasNewValues || hasNewFont || nextSpec !== before.spec || optionsState.locale !== before.locale) fitAutoWidths();
     if (nextSelection !== undefined && !isSelected(nextSelection)) {
       const isLinked: boolean = isVisibleLinkedRows(nextSelection);

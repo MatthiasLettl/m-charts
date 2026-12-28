@@ -1,5 +1,5 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import type { ResolvedTableColumn } from './columns.js';
+import type { ResolvedTableColumn, TableColumnSource } from './columns.js';
 import { getBoxRange, getBoxX, MIN_TEXT_ROW_HEIGHT, type TableColumnBox, type TableGeometry } from './layout.js';
 import { BLOCK_ROWS, MAX_CATEGORIES, type TableColumnLevels } from './levels.js';
 import { toCssColor, type TableRowLooks } from './looks.js';
@@ -403,7 +403,7 @@ export class TableRenderer {
       } else {
         const step = getStep(from, to);
         for (let position = from + step / 2; position < to; position += step) {
-          const code = getCategoryCode(source.values[toRow(Math.floor(position))], categories);
+          const code = getCategoryCode(source, source.values[toRow(Math.floor(position))], categories);
           if (code < 0) continue;
           counts[code]! += 1;
           count += 1;
@@ -480,8 +480,8 @@ function createBarScale(domain: TableColumnLook['domain'], spec: TableColumnSpec
   return Object.assign(toX, { zero: toX(zero) });
 }
 
-export function getCategoryCode(value: unknown, categories: ReadonlyMap<unknown, number>): number {
-  return categories.get(value) ?? (value == null || Number.isNaN(value) ? -1 : MAX_CATEGORIES);
+export function getCategoryCode({ missingCode }: TableColumnSource, value: unknown, categories: ReadonlyMap<unknown, number>): number {
+  return value == null || value === missingCode ? -1 : categories.get(value) ?? (Number.isNaN(value) ? -1 : MAX_CATEGORIES);
 }
 
 /** The steps to read every row of a line, or some of them while the counts for longer lines are not ready. */

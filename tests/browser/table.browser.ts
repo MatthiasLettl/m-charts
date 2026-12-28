@@ -617,6 +617,80 @@ export async function refitView() {
   return { grows, isStable, returned: readWidth(1), reasons };
 }
 
+/** Formulas behind a filter against a table with the values that they have, and nothing for the hidden rows. True for equal pictures. */
+export async function showCalculated(rowCount: number): Promise<readonly boolean[]> {
+  // Hidden rows have larger numbers, other decimals and other texts.
+  const isOdd = (row: number, part: number) => row % part === 0;
+  const amount = Float64Array.from({ length: rowCount }, (_, row) => (isOdd(row, 5) ? 1e7 + row / 8 : isOdd(row, 3) ? -300 : (row * 7919) % 100));
+  const part = Uint8Array.from({ length: rowCount }, (_, row) => (isOdd(row, 5) ? 2 : isOdd(row, 3) ? 1 : 0));
+  const literal = (value: string | null) => ({ op: 'literal', value }) as const;
+  const labels = [['small', 40], ['medium', 70], [null, 90]] as const;
+  const getLabel = (value: number) => (value > 1e6 ? 'hidden' : labels.find(([, end]) => value < end)?.[0] ?? (value < 90 ? null : 'large'));
+  const source: TableColumns = { values: { amount, label: amount, part } };
+  const look = {
+    rowHeight: 28, spec: { columns: [{ bar: true, key: 'amount', width: 200 }, { key: 'label', width: 150 }, { id: 'plain', key: 'amount' }] } satisfies TablePlotSpec,
+  };
+  const pictures = async () => {
+    const read = async () => {
+      await settle(300);
+      return plot.canvas.toDataURL();
+    };
+    plot.commands.setViewport({ rowHeight: 28, top: 0 });
+    const rows = await read();
+    plot.commands.showOverview();
+    return [rows, await read()];
+  };
+  const showExpected = async (last: number) => {
+    const activeMask = new Uint32Array(Math.ceil(rowCount / 32));
+    for (let row = 0; row < rowCount; row += 1) if (part[row]! <= last) activeMask[row >>> 5]! |= 1 << (row & 31);
+    const shown = Array.from(amount, (value, row) => (part[row]! <= last ? value * 0.5 : Number.NaN));
+    plot = await createTablePlot(host, { ...look, columns: { activeMask, values: { amount: Float64Array.from(shown), label: shown.map((value) => (Number.isNaN(value) ? null : getLabel(value * 2))), part } } });
+    const expected = await pictures();
+    await close();
+    return expected;
+  };
+  const wanted = [await showExpected(0), await showExpected(1), await showExpected(2)];
+  const filter = (last: number) => ({ id: 'part', predicate: { field: 'part', op: 'lte', value: last } }) as const;
+  const state = (last: number): NonNullable<Parameters<typeof createTableClientDataView>[0]['state']> => ({
+    filters: [filter(last)],
+    transformations: [
+      {
+        expression: {
+          branches: [{ value: literal('hidden'), when: { field: 'amount', op: 'gt', value: 1e6 } }, ...labels.map(([value, end]) => ({ value: literal(value), when: { field: 'amount', op: 'lt', value: end } as const }))],
+          fallback: literal('large'), op: 'case',
+        }, id: 'label', op: 'calculate', output: 'label',
+      },
+      { factor: 0.5, id: 'half', input: 'amount', offset: 0, op: 'affine', output: 'half' },
+    ],
+  });
+  const view = createTableClientDataView({ columns: source, state: state(0) });
+  plot = await createTablePlot(host, { ...look, clientView: { fieldByKey: { amount: 'half' }, view }, columns: source });
+  const equal: boolean[] = [];
+  for (const last of [0, 1, 2, 0]) {
+    view.updateFilter('part', filter(last));
+    const shown = await pictures();
+    equal.push(...shown.map((picture, index) => picture === wanted[last]![index]));
+  }
+  await close();
+  async function* batches() {
+    const ends = [0, 0.4, 0.401, 0.9, 1].map((share) => Math.floor(rowCount * share));
+    for (const [index, start] of ends.slice(0, -1).entries()) {
+      const cut = <Values extends Float64Array | Uint8Array>(values: Values) => values.slice(start, ends[index + 1]) as Values;
+      yield { columns: { values: { amount: cut(amount), label: cut(amount), part: cut(part) } } };
+      await settle(150);
+    }
+  }
+  for (const last of [0, 1]) {
+    const streamed = await createTableStreamingPlot(host, { ...look, clientView: { fieldByKey: { amount: 'half' }, state: state(last) }, dataSource: { batches: batches() } });
+    plot = streamed;
+    await streamed.streaming.done;
+    const shown = await pictures();
+    equal.push(...shown.map((picture, index) => picture === wanted[last]![index]));
+    if (last === 0) await close();
+  }
+  return equal;
+}
+
 /** What the overview keeps: its last row, texts for screen readers, and all rows when a scrollbar appears or the page hides it. */
 export async function keepOverview(height: number) {
   host.style.height = `${height}px`;

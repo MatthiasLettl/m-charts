@@ -1,6 +1,7 @@
 import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { datetimeBigInt } from '../../client-data-view/core/expressions.js';
 import { createCategoryFinder } from '../../client-data-view/core/fieldDecoding.js';
+import { isRowMarked, type RowMask } from '../../client-data-view/core/rowMask.js';
 import type { ClientDataValue } from '../../client-data-view/core/types.js';
 import type { NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import type { XyDatetimeNsAxis, XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
@@ -20,6 +21,10 @@ export interface TableColumnSource {
   read(row: number): ClientDataValue;
   /** For bars and statistics. Not a number for a missing value, null for text. */
   readonly readNumber: ((row: number) => number) | null;
+  /** The rows that a formula has a value for, unless it has one for all of them. The others have a number here that nobody should see. */
+  readonly valueRows?: RowMask;
+  /** The number in `values` that stands for no value, when a formula has such rows. */
+  readonly missingCode?: number;
 }
 
 export interface ResolvedTableColumn {
@@ -32,6 +37,8 @@ export interface ResolvedTableColumn {
   readonly source: TableColumnSource;
   readonly spec: TableColumnSpec;
   readonly unit?: string;
+  /** The ones of now. `source` can be older, as its values stay the same when a filter changes. */
+  readonly valueRows?: RowMask;
   format(row: number): string;
 }
 
@@ -177,6 +184,22 @@ export function sampleRows(length: number, count = SAMPLE_ROWS): number[] {
     : Array.from({ length: count }, (_, index) => Math.floor((index + 0.5) * length / count));
 }
 
+/** Whether a formula or an application has a value for the row, which can still be missing. */
+export const hasValue = (valueRows: RowMask | undefined, row: number): boolean => valueRows === undefined || isRowMarked(valueRows, row);
+
+/** Whether both have a value for the same ones of the first rows. */
+export function hasSameValueRows(left: RowMask | undefined, right: RowMask | undefined, rowCount: number): boolean {
+  if (left === right) return true;
+  for (let word = 0; word * 32 < rowCount; word += 1) {
+    const different = (left?.[word] ?? -1) ^ (right?.[word] ?? -1);
+    if (different !== 0 && (rowCount - word * 32 >= 32 || different << (32 - rowCount % 32) !== 0)) return false;
+  }
+  return true;
+}
+
+const sampleValues = <Value>({ length, valueRows }: TableColumnSource, read: (row: number) => Value): Value[] =>
+  sampleRows(length).filter((row) => hasValue(valueRows, row)).map(read);
+
 /** Decimals that show all of the numbers without noise, or null when there are too many. */
 function findDecimals(numbers: readonly number[], getNoise: (value: number) => number, from = 0): number | null {
   for (let decimals = from; decimals <= MAX_DECIMALS; decimals += 1) {
@@ -187,7 +210,7 @@ function findDecimals(numbers: readonly number[], getNoise: (value: number) => n
 }
 
 function createNumberFormat(source: TableColumnSource, locale: string): (row: number) => string {
-  const numbers = sampleRows(source.length).map((row) => source.readNumber!(row)).filter(Number.isFinite);
+  const numbers = sampleValues(source, source.readNumber!).filter(Number.isFinite);
   const largest = numbers.reduce((max, value) => Math.max(max, Math.abs(value)), 0);
   const isTiny = largest > 0 && largest < 1e-4;
   // Identifiers have many digits, and all of them count.
@@ -245,10 +268,10 @@ export function createTimeFormat(sample: readonly bigint[]): (time: bigint) => s
 }
 
 function createFormat(source: TableColumnSource, { format }: TableColumnSpec, locale: string): (row: number) => string {
-  if (format !== undefined) return (row) => format(source.read(row), row);
+  if (format !== undefined) return (row) => format(hasValue(source.valueRows, row) ? source.read(row) : null, row);
   if (source.kind === 'numeric') return createNumberFormat(source, locale);
   if (source.kind === 'datetime-ns') {
-    const formatTime = createTimeFormat(sampleRows(source.length).map((row) => source.read(row) as bigint | null).filter((time) => time !== null));
+    const formatTime = createTimeFormat(sampleValues(source, (row) => source.read(row) as bigint | null).filter((time) => time !== null));
     return (row) => {
       const time = source.read(row) as bigint | null;
       return time === null ? '' : formatTime(time);
@@ -272,10 +295,14 @@ export function resolveTableColumns(
     const axis = spec.key === undefined ? undefined : columns.axisByColumn?.[spec.key];
     const { minWidth = spec.key === undefined ? 32 : 48, maxWidth = 1200 } = spec;
     const isRight = source.kind === 'numeric';
+    const { valueRows } = source;
+    const format = createFormat(source, spec, locale);
     return {
-      align: spec.align ?? (isRight ? 'right' : 'left'), format: createFormat(source, spec, locale), id,
+      align: spec.align ?? (isRight ? 'right' : 'left'),
+      format: valueRows === undefined || spec.format !== undefined ? format : (row) => isRowMarked(valueRows, row) ? format(row) : '', id,
       label: spec.label ?? axis?.title ?? spec.key ?? '', maxWidth: Math.max(minWidth, maxWidth), minWidth, sortable: spec.sortable !== false && spec.key !== undefined, source, spec,
       unit: spec.unit ?? axis?.unit ?? (source.kind === 'datetime-ns' && spec.format === undefined ? 'UTC' : undefined),
+      valueRows,
     };
   });
 }

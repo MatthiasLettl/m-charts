@@ -12,6 +12,7 @@ import { continues, markAppended } from '../../plot-engine/core/appendedRows.js'
 import { createColumnSource, getColumnId, getColumnKey, getTableRowCount, NO_VALUES, resolveIndexDisplay, type TableColumnSource } from './columns.js';
 import { createRowLooks, createStyledLooks, type TableRowLooks } from './looks.js';
 import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
+import { getRowMaskCount } from '../../client-data-view/core/rowMask.js';
 import type { TableColumnKind, TableColumns, TablePlotSpec } from './types.js';
 
 /** Decoded columns of larger tables would need too much memory. They decode a value when it is read. */
@@ -111,15 +112,20 @@ function createCodedAxis(codes: ColumnCodes, kind: TableColumnKind, known: Coded
 
 /** The values of a formula stay the same when a filter hides some of them, so that the table keeps what it knows about them. */
 function createFieldSource(field: ClientDataField, rowCount: number, kind: TableColumnKind, known: Map<string, CodedAxis>, id: string): TableColumnSource {
-  const column = getFormula(field)?.column ?? getValueFormula(field)?.column;
+  const { activeMask, column } = getFormula(field) ?? getValueFormula(field) ?? {};
+  // Without the hidden rows, for what a table measures.
+  const withRows = (source: TableColumnSource): TableColumnSource =>
+    activeMask === undefined || getRowMaskCount(activeMask) === rowCount ? source : { ...source, valueRows: activeMask };
   const codes = column !== undefined && 'codes' in column ? column.codes : null;
   // An application gets every value as the formula has it.
   const isPlain = codes?.values.every((value) => value === null || typeof value === (kind === 'boolean' ? 'boolean' : 'string'));
-  if (!codes || !isPlain || (kind !== 'categorical' && kind !== 'boolean')) return createColumnSource(column?.getValues() ?? field.values, rowCount, undefined, kind);
+  if (!codes || !isPlain || (kind !== 'categorical' && kind !== 'boolean')) return withRows(createColumnSource(column?.getValues() ?? field.values, rowCount, undefined, kind));
   let coded = axesByCodes.get(codes);
   if (coded === undefined) axesByCodes.set(codes, coded = createCodedAxis(codes, kind, known.get(id)));
   known.set(id, coded);
-  return createColumnSource(codes.codes, rowCount, coded.axis, kind);
+  const source = createColumnSource(codes.codes, rowCount, coded.axis, kind);
+  const missingCode = codes.values.indexOf(null);
+  return withRows(missingCode < 0 ? source : { ...source, missingCode });
 }
 
 /** @internal Reads a view. Columns that it does not change keep their arrays. A stream passes longer ones later. */

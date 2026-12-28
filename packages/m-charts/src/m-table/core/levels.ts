@@ -274,14 +274,14 @@ export function findCategories(source: TableColumnSource, rows: readonly number[
   let count = 0;
   for (const row of rows) {
     const value = source.values[row];
-    if (value == null || Number.isNaN(value)) continue;
+    if (value == null || Number.isNaN(value) || value === source.missingCode) continue;
     count += 1;
     counts.set(value, (counts.get(value) ?? 0) + 1);
   }
   // Names and other free text have no color of their own.
   if (counts.size > MAX_CATEGORIES && counts.size > count / 3) return null;
   const frequent = [...counts].sort((left, right) => right[1] - left[1]).slice(0, MAX_CATEGORIES).map(([value]) => value);
-  // While rows arrive, a color stays with its value.
+  // While rows arrive or another filter hides some, a color stays with its value.
   const countRows = (values: Iterable<unknown>) => [...values].reduce<number>((sum, value) => sum + (counts.get(value) ?? 0), 0);
   return known && countRows(known.keys()) >= countRows(frequent) * 0.9 ? [...known.keys()] : frequent;
 }

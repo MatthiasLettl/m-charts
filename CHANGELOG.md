@@ -134,8 +134,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   pauses for a few seconds.
 - On cross-origin isolated pages, columns of 32 MB and more that `getColumns()` of a stream returns are in shared memory. Copy
   them with `slice()` before you put them into a `Blob`.
-- From 32,768 rows on, `renderColumns` of a view has values of formulas for hidden rows as well. The decimals and widths that a
-  table chooses for such a column then no longer change with a filter.
+- From 32,768 rows on, `renderColumns` of a view has values of formulas for hidden rows as well.
 - `getAggregationDiagnostics` of parallel coordinates says `rust-wasm` from the start and for any number of rows.
 
 ### Fixed
