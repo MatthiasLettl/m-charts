@@ -2,7 +2,7 @@ import { isNumberArray, type NumberArray } from '../../client-data-view/core/col
 import { createCategoryFinder } from '../../client-data-view/core/fieldDecoding.js';
 import type { ClientDataValue } from '../../client-data-view/core/types.js';
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
-import { writeRows } from '../../plot-engine/core/rowKernels.js';
+import { createRowRunner, MIN_KERNEL_ROWS, writeRows } from '../../plot-engine/core/rowKernels.js';
 import { keepArrays, MIN_SORT_ROWS, scaleOnWorkers, sortColumn, type NumberScaling } from '../../plot-engine/core/sortThreads.js';
 import { createColumnSource, sampleRows, type TableColumnSource } from './columns.js';
 import { rankTexts } from './textRanks.js';
@@ -104,7 +104,7 @@ function* sortOnAllCores(
   }
   if (source.kind === 'categorical') yield* rankManyTexts(source, locale);
   const numbers = getOrderedNumbers(source, locale);
-  if (numbers === null) return undefined;
+  if (numbers === null || numbers.hasInfinite) return undefined;
   const stored = numbers.values.subarray(0, rowCount);
   const own = numbers.rounding ? yield* scaleOnWorkers(stored as NumberArray, numbers.rounding, order) : stored;
   if (own === undefined) return undefined;
@@ -256,6 +256,8 @@ function scatter(
 
 /** The numbers of a column that have the order of its values. */
 interface OrderedNumbers {
+  /** Whether some times are infinite, so the column has no value there. Kernels would sort them like others. */
+  readonly hasInfinite?: boolean;
   /** Whether larger numbers come first. */
   readonly isReversed: boolean;
   /** What can turn different numbers into the same value. */
@@ -284,7 +286,22 @@ export function getOrderedNumbers(source: TableColumnSource, locale?: string): O
   // Encoded times can be too coarse for close ones. The exact ones are in the list.
   const { encodedScaleMs = 1, epochNsValues = undefined } = axis?.kind === 'datetime-ns' ? axis : {};
   if (epochNsValues !== undefined && epochNsValues.length > 0 || !Number.isFinite(encodedScaleMs) || encodedScaleMs === 0) return null;
-  return { isReversed: encodedScaleMs < 0, values };
+  return { hasInfinite: axis !== undefined && findInfinite(source), isReversed: encodedScaleMs < 0, values };
+}
+
+const infinite = new WeakMap<TableColumnSource, boolean>();
+
+function findInfinite(source: TableColumnSource): boolean {
+  const { length, values } = source;
+  if (!(values instanceof Float32Array || values instanceof Float64Array)) return false;
+  let found = infinite.get(source);
+  if (found === undefined) {
+    const ends = [Infinity, -Infinity].map((end) => ({ max: end, min: end, op: 'range' as const, values }));
+    const runner = length < MIN_KERNEL_ROWS ? null : createRowRunner({ args: ends, op: 'or' });
+    found = runner ? runner.run(0, length).markedCount > 0 : values.subarray(0, length).some((value: number) => Math.abs(value) === Infinity);
+    infinite.set(source, found);
+  }
+  return found;
 }
 
 /** Whether different numbers of an array stay different after a scale and an offset. */
@@ -301,6 +318,10 @@ export function* createSortKeys(source: TableColumnSource, rowCount: number, loc
   if (kind === 'categorical') yield* rankManyTexts(source, locale);
   const numbers = getOrderedNumbers(source, locale);
   if (numbers?.rounding) return yield* createNumberKeys(source.readNumber!, rowCount);
+  if (numbers?.hasInfinite) {
+    const keys: SortKeys = yield* createNumberKeys((row) => Number.isFinite(numbers.values[row]) ? numbers.values[row] as number : NaN, rowCount);
+    return { ...keys, isReversed: numbers.isReversed };
+  }
   if (numbers !== null) return { ...yield* createArrayKeys(numbers.values, rowCount), isReversed: numbers.isReversed };
   if (kind === 'categorical') return yield* createTextKeys(source, rowCount, locale);
   if (kind === 'numeric' || kind === 'datetime-ns') {

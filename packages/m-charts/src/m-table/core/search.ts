@@ -122,7 +122,7 @@ function createSearchColumn({ isDescending, source }: TableSortKey, locale: stri
     };
   }
   const numbers = getOrderedNumbers(source, locale);
-  if (numbers === null || numbers.values instanceof BigUint64Array) return null;
+  if (numbers === null || numbers.hasInfinite || numbers.values instanceof BigUint64Array) return null;
   const { values: own } = numbers;
   const isReversed = isDescending !== numbers.isReversed;
   const isText = (kind as TableColumnKind) === 'categorical';

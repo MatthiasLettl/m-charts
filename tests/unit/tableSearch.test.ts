@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { createTableClientDataView, createTableViewReader, getRowLooks } from '../../packages/m-charts/src/m-table/core/clientView.ts';
 import { createColumnSource } from '../../packages/m-charts/src/m-table/core/columns.ts';
+import { insertRows } from '../../packages/m-charts/src/m-table/core/insertRows.ts';
 import { filterOrder, hasRow } from '../../packages/m-charts/src/m-table/core/rows.ts';
 import { createSearchedOrder } from '../../packages/m-charts/src/m-table/core/search.ts';
 import { rankCodes, sortRows, type TableSortKey } from '../../packages/m-charts/src/m-table/core/sort.ts';
@@ -97,6 +98,26 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   }
   // Neither the bits of a number nor its rounding decide where true, false and missing values are.
   assert.deepEqual([...runNow(rankCodes(createColumnSource(Uint8Array.of(1, 0, 2), 3, undefined, 'boolean')))!.slice(0, 4)], [0, 1, NaN, NaN]);
+}
+
+// An infinite number is no time. Such rows come last like others without a value, as in a plain list.
+for (const Type of [Float32Array, Float64Array]) for (const encodedScaleMs of [1, -0.5]) for (const count of [90, 6000]) {
+  const values = Type.from({ length: count }, () => random() < 0.1 ? [NaN, Infinity, -Infinity][Math.floor(random() * 3)]! : Math.floor(random() * count / 4) * 2);
+  const axis = {
+    columnKey: 'a', datetimeOriginNs: '5', datetimeOriginNsBigInt: 5n, domain: { max: 1, min: 0 }, encodedScaleMs, epochNsValues: [], kind: 'datetime-ns', parameterName: 'a', title: 'A',
+  } as const;
+  const sort = (list: ArrayLike<number>, isDescending: boolean, known: number) => {
+    const keys = [{ isDescending, source: createColumnSource(list, count, axis) }];
+    const first = [{ isDescending, source: createColumnSource(list, known, axis) }];
+    return known === count ? runNow(sortRows(keys, count)) : runNow(insertRows(keys, runNow(sortRows(first, known)), known, count));
+  };
+  for (const isDescending of [false, true]) {
+    const expected = sort(Array.from(values), isDescending, count);
+    for (const known of [count, count - 1]) assert.deepEqual(sort(values, isDescending, known), expected, `${Type.name} ${encodedScaleMs} ${isDescending} ${known}`);
+    const search = (list: typeof values) => createSearchedOrder([{ isDescending, source: createColumnSource(list, count, axis) }], null, count, 'en');
+    assert.equal(search(values), null);
+    assert.notEqual(search(values.map((value) => Math.abs(value) === Infinity ? NaN : value)), null);
+  }
 }
 
 // Colors and opacities of a view are read one row at a time, and equal the arrays of all rows.
