@@ -533,7 +533,11 @@ export async function compareAfterChanges({ chart, gestureCount, renderer, rows,
     changed.cell.parentElement!.style.visibility = 'hidden';
     share = await findShare(expected);
   }
-  const gestures = Array.from({ length: gestureCount }, (_, index): Gesture => [index % 5 === 4 ? 'shift+drag' : 'move', 60 + whole(700), 20 + whole(360), whole(300) - 150, whole(200) - 100]);
+  const gestures = Array.from({ length: gestureCount }, (_, index): Gesture => {
+    const [x, y, dx, dy] = [60 + whole(700), 20 + whole(360), whole(300) - 150, whole(200) - 100];
+    // A table scrolls on with every frame while a drag rests at its edge.
+    return [index % 5 === 4 ? 'shift+drag' : 'move', x, y, dx, chart === 'table' ? Math.min(360, Math.max(80, y + dy)) - y : dy];
+  });
   const mode = pick(['select', 'select', 'lasso', 'zoom']);
   changed.cell.parentElement!.style.visibility = 'hidden';
   const answers = await changed.listen(plot, gestures, mode);
