@@ -392,6 +392,9 @@ for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as readonl
   link.connect('c', c.plot);
   const inA = (row: number) => row < 70 && values[row]! >= 20 && values[row]! < 60;
   assert.deepEqual([b.rows, c.rows], [list(60, inA), list(80, inA)]);
+  await settle([a], 70);
+  assert.deepEqual([a.shown, b.rows, c.rows], [70, list(60, inA), list(80, inA)]);
+  link.dispose();
 }
 
 // Charts without rows can be linked with each other, but not with others, whichever comes first.
