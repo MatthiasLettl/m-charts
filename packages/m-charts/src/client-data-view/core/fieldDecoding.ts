@@ -12,6 +12,8 @@ export interface DecodedNumbers {
 
 /** How the values of a field follow from the numbers that a chart draws. */
 export interface FieldDecoding {
+  /** What the numbers of a field with texts stand for. */
+  readonly categories?: readonly { readonly encoded: number; readonly value: ClientDataValue }[];
   /** The numbers behind the field, or null when they do not tell the value of every row. */
   readonly numbers: DecodedNumbers | null;
   /** Nanoseconds since 1970 that `numbers` leaves out. */

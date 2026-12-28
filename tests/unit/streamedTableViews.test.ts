@@ -129,6 +129,29 @@ for (let count = BATCH * 2; count - BATCH < ROWS; count += BATCH) {
   known.set('code', { count: order.count, levels: categories });
 }
 
+// A later batch can say what a code of earlier rows stands for. Their filters and colors follow.
+{
+  const label = (encoded: number) => ({ encoded, label: `kind ${encoded}`, value: `kind ${encoded}` });
+  const isKnown: ClientDataViewState['filters'] = [{ id: 'known', predicate: { field: 'kind', op: 'eq', value: 'kind 1' } }];
+  for (const Type of [Uint8Array, Uint32Array, Float32Array]) {
+    const codes = Type.from({ length: 2_060 }, (_, row) => row < 2_050 ? 1 : 2);
+    const readKinds = (rowCount: number, ...known: readonly number[]): TableColumns => ({
+      axisByColumn: { kind: { categories: known.map(label), columnKey: 'kind', domain: { max: 2, min: 0 }, kind: 'categorical', parameterName: 'kind', title: 'Kind' } },
+      rowCount, values: { kind: codes.subarray(0, rowCount) },
+    });
+    const kindOf = new Map<string, ClientDataFieldKind>();
+    const readKindFields = (...args: Parameters<typeof readKinds>) => createStreamedTableFields(readKinds(...args), kindOf, {});
+    const view = createClientDataView({ dataset: { fields: readKindFields(2_048, 0), rowCount: 2_048 }, state: { filters: isKnown } });
+    assert.equal(view.evaluate().metrics.activeRowCount, 0);
+    const named = appendClientViewRows(view, readKindFields(2_049, 0, 1), 2_049);
+    assert.equal(named.metrics.activeRowCount, 2_049, Type.name);
+    // No earlier row has the next one, so the rows before stay as they are.
+    const next = appendClientViewRows(view, readKindFields(2_060, 0, 1, 2), 2_060);
+    assert.equal(next.metrics.activeRowCount, 2_050, Type.name);
+    assert.ok(continues(next, named), Type.name);
+  }
+}
+
 // Colors stay with their values as long as these are still the frequent ones.
 {
   const rows = createPlainOrder(100).read(0, 100);

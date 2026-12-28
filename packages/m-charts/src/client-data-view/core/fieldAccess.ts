@@ -74,6 +74,34 @@ export function followColumn(next: ClientDataField, previous: ClientDataField, {
   }
 }
 
+/** Whether the rows of `previous` mean something else by now, as a later batch can tell what a number stands for, or the first time. */
+export function isRelabeled(next: ClientDataField, previous: ClientDataField): boolean {
+  const [decoding, known] = [getFieldDecoding(next), getFieldDecoding(previous)];
+  if (next.kind !== previous.kind || (decoding === undefined) !== (known === undefined) || decoding?.origin !== known?.origin) return true;
+  if (decoding?.categories === known?.categories) return false;
+  if (decoding?.categories === undefined || known?.categories === undefined) return true;
+  const [values, before] = [decoding, known].map(({ categories }) => new Map(categories!.map(({ encoded, value }) => [encoded, value]))) as [Map<number, ClientDataValue>, Map<number, ClientDataValue>];
+  const changed = new Set([...values.keys(), ...before.keys()].filter((code) => values.get(code) !== before.get(code)));
+  return hasSomeCode(known.source, known.length, changed);
+}
+
+/** Whether one of the first rows has one of these numbers. */
+export function hasSomeCode(values: ArrayLike<unknown>, rowCount: number, codes: ReadonlySet<number>): boolean {
+  if (codes.size === 0 || rowCount === 0) return false;
+  if (values instanceof Uint8Array || values instanceof Uint16Array) {
+    const marks = Uint8Array.from({ length: 256 ** values.BYTES_PER_ELEMENT }, (_, code) => Number(codes.has(code)));
+    const runner = createRowRunner({ marks, op: 'codes', values });
+    if (runner !== null) return runner.run(0, rowCount).markedCount > 0;
+  }
+  if (isNumberArray(values)) {
+    // New categories usually have larger numbers than all before.
+    const [min, max] = [...codes].reduce(([low, high], code) => [Math.min(low, code), Math.max(high, code)], [Infinity, -Infinity]) as [number, number];
+    if (createRowRunner({ max, min, op: 'range', values })?.run(0, rowCount).markedCount === 0) return false;
+  }
+  for (let row = 0; row < rowCount; row += 1) if (codes.has(values[row] as number)) return true;
+  return false;
+}
+
 /** Reads a field as numbers. Everything else is not a finite number. */
 export function createNumberReader(field: ClientDataField): BlockReader {
   const decoding = getFieldDecoding(field);

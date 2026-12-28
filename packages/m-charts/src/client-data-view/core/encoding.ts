@@ -67,6 +67,7 @@ function createDecoding(values: ArrayLike<ClientDataValue>, kind: ClientDataFiel
   const number = read.number && (kind === 'numeric' ? apply('add', apply('multiply', read.number, encodedScale), encodedOffset)
     : { number: apply('multiply', apply('multiply', read.number, encodedScaleMs), 1_000_000), op: 'round' } as const);
   return {
+    ...(kind === 'categorical' && { categories: encoding?.categories }),
     hasOwnTimes,
     length: values.length,
     numbers: convert && {
