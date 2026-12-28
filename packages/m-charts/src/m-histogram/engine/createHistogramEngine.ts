@@ -699,7 +699,7 @@ export function createHistogramEngine(
         kind: result.kind,
         nextFilters: createHistogramLassoSelectionFilters(result, request.points),
         result,
-        selectedRows: null,
+        selectedRows: result.sourceIndicesAvailable ? SelectedRows.none : null,
       });
     },
     selectRectangle(request) {
@@ -723,7 +723,7 @@ export function createHistogramEngine(
         kind: result.kind,
         nextFilters: createHistogramRectangleSelectionFilters(result, request.bounds),
         result,
-        selectedRows: null,
+        selectedRows: result.sourceIndicesAvailable ? SelectedRows.none : null,
       });
     },
     setBinSizes(request) {

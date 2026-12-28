@@ -134,7 +134,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   pauses for a few seconds.
 - On cross-origin isolated pages, columns of 32 MB and more that `getColumns()` of a stream returns are in shared memory. Copy
   them with `slice()` before you put them into a `Blob`.
-- `renderColumns` of a view has values of formulas for hidden rows as well.
+- From 32,768 rows on, `renderColumns` of a view has values of formulas for hidden rows as well. The decimals and widths that a
+  table chooses for such a column then no longer change with a filter.
 - `getAggregationDiagnostics` of parallel coordinates says `rust-wasm` from the start and for any number of rows.
 
 ### Fixed
@@ -143,6 +144,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   or order of columns that the view maps to them, or of columns with an encoding. A new chart for such arrays could connect the points of a
   line in the old order.
 - Tables put times without a value last, also those in a `Float32Array`. They stood between the others.
+- Tables show an infinite number in a column of encoded times as empty. It ended in an error before.
 - Differences take `true` and `1` in a boolean column for the same part, as filters do.
 - Charts let go of the rows they started with when others replace them. They kept them in memory before.
 - In Safari with WebGL2, a chart could go blank after some 15 others had come and gone.

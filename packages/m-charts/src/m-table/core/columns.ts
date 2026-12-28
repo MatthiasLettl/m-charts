@@ -108,7 +108,7 @@ export function createColumnSource(
       if (isMissing(value)) return null;
       if (time === undefined || typeof value !== 'number') return datetimeBigInt(value);
       const exact = time.epochNsValues?.[row];
-      return exact === undefined || exact === '' ? decodeTime(time, value) : BigInt(exact);
+      return exact === undefined || exact === '' ? Number.isFinite(value) ? decodeTime(time, value) : null : BigInt(exact);
     };
     if (time !== undefined && isNumberArray(values)) return { ...base, read, readNumber: (row) => data[row] as number };
     // A number has no room for the nanoseconds of a full date.

@@ -109,6 +109,9 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
     }
     assert.equal(runNow(sortRows([{ isDescending: false, source: createTimes(values, []) }], 3)), null);
   }
+  // Numbers without an end are no times.
+  const endless = createTimes(Float64Array.of(1, Infinity, -Infinity), []);
+  assert.deepEqual([0, 1, 2].map((row) => endless.read(row)), [origin + 1_000_000n, null, null]);
   // Larger numbers can stand for earlier times, or all of them for the same one.
   for (const isDescending of [false, true]) {
     const sort = (scale: number) => runNow(sortRows([{ isDescending, source: createTimes(Float64Array.of(1, 3, 2), [], scale) }], 3));

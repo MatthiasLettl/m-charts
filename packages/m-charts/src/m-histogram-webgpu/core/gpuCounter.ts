@@ -334,7 +334,10 @@ export class GpuCounter implements CountElsewhere {
     device.pushErrorScope('out-of-memory');
     const buffer = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     const error = await device.popErrorScope();
-    if (error !== null) throw new Error(error.message);
+    if (error !== null) {
+      buffer.destroy();
+      throw new Error(error.message);
+    }
     return buffer;
   }
 }

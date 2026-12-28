@@ -482,6 +482,17 @@ assert.deepEqual(
 );
 plot.commands.clearSelection();
 
+// The event of a shape without bars does not contradict itself.
+for (const select of [
+  () => plot.commands.selectRectangle({ ...rectangle, bounds: { maxX: Number.NaN, maxY: Number.NaN, minX: Number.NaN, minY: Number.NaN } }),
+  () => plot.commands.selectRectangle({ ...rectangle, bounds: { maxX: -10, maxY: -10, minX: -20, minY: -20 } }),
+  () => plot.commands.selectLasso({ points: [{ x: -20, y: -20 }, { x: -10, y: -20 }, { x: -10, y: -10 }], subplotId: 'temperature' }),
+]) {
+  const { selectedSourceCount, sourceIndices, sourceIndicesAvailable, sourceIndicesStatus } = select()!;
+  assert.deepEqual([selectedSourceCount, sourceIndices.length, sourceIndicesAvailable], [0, 0, sourceIndicesStatus === 'available']);
+}
+plot.commands.clearSelection();
+
 // Appending across deferred gestures and explicit row IDs must keep both sets.
 // Resolving an earlier rectangle internally must not emit a second change.
 plot.commands.selectRectangle(rectangle);

@@ -128,9 +128,9 @@ export function createRowGrouper(allRows: Omit<RowGrouping, 'cells'>, columns: r
       }
       const parts = waiting.length === 0 ? [] : await mergeOnOtherThreads(lists, waiting, signal);
       return parts && splitParts(parts, (list) => {
-        const [cell = 0] = lists[list]!;
-        const part = parts.find(({ bounds }) => bounds[cell + cellCount]! > bounds[cell]!);
-        return part === undefined ? new Uint32Array(0)
+        const [cell] = lists[list]!;
+        const part = cell === undefined ? undefined : parts.find(({ bounds }) => bounds[cell + cellCount]! > bounds[cell]!);
+        return cell === undefined || part === undefined ? new Uint32Array(0)
           : new Uint32Array(part.groups.buffer, part.bounds[cell], (part.bounds[cell + cellCount]! - part.bounds[cell]!) / 4);
       });
     },
