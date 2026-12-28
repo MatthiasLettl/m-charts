@@ -137,15 +137,8 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
       {hasFailed ? <p className="m-0 text-xs text-destructive" data-testid="formula-failed" role="alert">{t('The chart could not follow the formulas, so it stays as it was.')}</p> : null}
       <div className="grid gap-1.5">
         {SLIDERS.map((name) => (
-          <label className="grid grid-cols-[1.75rem_1fr_2.25rem] items-center gap-1.5 text-xs" key={name}>
-            {name !== 'a' ? <code className="justify-self-center">{name}</code> : (
-              <Button
-                aria-label={isPlaying ? t('Stop a') : t('Play a')} aria-pressed={isPlaying} className="size-7 gap-0.5" onClick={() => setIsPlaying(!isPlaying)}
-                size="icon" title={isPlaying ? t('Stop a') : t('Play a')} variant="ghost"
-              >
-                {isPlaying ? <Pause aria-hidden="true" className="size-3" /> : <Play aria-hidden="true" className="size-3" />}<code>a</code>
-              </Button>
-            )}
+          <label className="grid min-h-7 grid-cols-[1.25rem_1fr_2.25rem_1.75rem] items-center gap-1.5 text-xs" key={name}>
+            <code className="justify-self-start">{name}</code>
             <input
               aria-label={t('Slider {$name}', { name })} className="m-0 w-full min-w-0 accent-foreground pointer-coarse:h-9" data-testid={`formula-slider-${name}`} max={1} min={0}
               onChange={({ target }) => {
@@ -155,6 +148,14 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
               step={0.01} type="range" value={formulas.sliders[name]}
             />
             <span className="text-right text-muted-foreground tabular-nums">{t.fixed(formulas.sliders[name], 2)}</span>
+            {name !== 'a' ? null : (
+              <Button
+                aria-label={isPlaying ? t('Stop a') : t('Play a')} aria-pressed={isPlaying} className="size-7" onClick={() => setIsPlaying(!isPlaying)}
+                size="icon" title={isPlaying ? t('Stop a') : t('Play a')} variant="ghost"
+              >
+                {isPlaying ? <Pause aria-hidden="true" className="size-3.5" /> : <Play aria-hidden="true" className="size-3.5" />}
+              </Button>
+            )}
           </label>
         ))}
       </div>
@@ -262,7 +263,7 @@ function Remove({ onClick }: { onClick: () => void }) {
 function PaletteChoice({ onChange, palette }: { onChange: (palette: Palette) => void; palette: Palette }) {
   const t = useTexts(getFormulaTexts);
   return (
-    <div aria-label={t('Colors')} className="flex gap-1" role="group">
+    <div aria-label={t('Colors')} className="flex gap-2.5" role="group">
       {(Object.keys(PALETTES) as Palette[]).map((name) => (
         <button
           aria-label={t(name)} aria-pressed={name === palette}

@@ -3858,6 +3858,10 @@ button.secondary-link:disabled {
   }
 }
 
+:root[data-theme="dark"] .scatter-fast-navigator.x-navigator {
+  box-shadow: none;
+}
+
 :root[data-theme="dark"] .scatter-fast-navigator-background {
   fill: var(--plot-bg-muted);
 }
