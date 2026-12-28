@@ -98,8 +98,8 @@ If your site sets a content security policy, it needs `blob:` in
 ## Hundreds of millions of rows
 
 A billion rows work in every chart but maps, which end at about 200 million. On an Apple M4 Pro, a scatter plot
-with a billion points and a color by one value starts within two seconds and then answers a new filter in a
-fraction of one. That needs a few things:
+with a billion points and a color by one value starts in about 0.6 seconds in Chrome, and then answers a new filter in
+about 0.1. That needs a few things:
 
 - **Columns of one or two bytes** in shared memory. Two `Uint16Array` for the position and one `Uint8Array` for the
   color are 5 GB for a billion rows.

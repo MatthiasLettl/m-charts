@@ -4,6 +4,168 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+Every step of working with a chart takes a fraction of the time, above all with filters, formulas, colors and shapes for
+every row. Live data, linked charts and computers without a graphics card gain as much. On strong computers with WebGPU,
+all charts but maps take up to a billion rows, if their columns are compact and in shared memory. Updating from 1.5.0
+needs no code changes, since nothing was removed or renamed.
+
+| 100 million rows, in seconds | 1.5.0 | Now |
+| --- | ---: | ---: |
+| Start: scatter plot | 9.8 | 0.46 |
+| Start: line chart | 5.9 | 0.14 |
+| Start: histogram | 17 | 0.30 |
+| Start: map with points | 19 | 0.91 |
+| Start: three linked charts | 34 | 0.89 |
+| Another filter: scatter plot, line chart, histogram | 6.9, 5.9, 10 | 0.05 to 0.07 |
+| Another filter: map with points | 6.0 | 0.25 |
+| End of a brush on linked charts | 4.1 | 0.15 |
+| Sorting a table with 25 million rows, until you see it | 0.25 | 0.002 |
+
+Measured on an Apple M4 Pro in Chromium with WebGPU, with columns in
+[shared memory](https://m-charts.matthiaslettl.com/docs/guides/speed/#use-all-processor-cores). Every row has its own color,
+size, shape, opacity and direction from rules with two formulas, and three filters apply. On an office laptop of 2016, whose
+page has no shared memory, another filter of 5 million such rows takes 0.04 to 0.3 seconds in most charts, before 1.6 to 3.8.
+All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
+
+### Faster
+
+- **Filters, formulas, colors, selections, sorting and counts** run in WebAssembly, which handles up to 16 values per
+  instruction. If your columns are in shared memory, all processor cores take part from a million rows on. Without it,
+  one core does the same work.
+- **A change only costs what depends on it.** Another filter works out no colors again. While you drag one of several
+  filters, the rows of the others are known. Filters on text compare each text once, however many rows have it.
+- **Colors, sizes and shapes by rules** take no memory per row in the page any more. The graphics card works them out, or the
+  chart for the rows that it draws.
+- **Scatter plots** with WebGPU draw 120 new pictures per second of 100 million points while you drag and zoom. Points that
+  others cover are turned away in tiles, and the rows are drawn in a mixed order. The order follows an idea of
+  [Schütz and others](https://arxiv.org/abs/2104.07526) (2021). Hovering needs no preparation.
+- **A billion points** work with WebGPU, if they have a color by one value, and columns of one or two bytes in shared memory.
+- **Large points** are only drawn where they show. No chart stops any more while you change their size, also in Firefox and
+  Safari, which do not tell when the graphics card falls behind. A scatter plot measures that itself.
+- **Heatmaps and bubbles** count on the graphics card or on all cores. With WebGPU, bubbles keep their size while you zoom in.
+- **The density view** of a scatter plot with WebGL2 is counted by all cores as well, and keeps its counts while only the selection
+  changes. Without a graphics card, a change of 5 million rows takes about 15 ms instead of 430.
+- **Histograms** count bars, colors and the selection in one pass. They need about 400 MB less memory with 100 million rows.
+- **Parallel coordinates** count colored lines for each pair of axes on all cores or on the graphics card, and keep the counts
+  of earlier zooms and orders of the axes.
+- **Lines and maps** leave out what others cover before it reaches the graphics card, and work out styles only for what shows.
+  Globes with millions of points keep moving, also in Firefox and Safari. All cores put the points of a map in order.
+  At rest, a map shows every visible way and every direction, where 1.5.0 drew an even sample of more than 4 million rows of
+  paths or 500,000 directions.
+- **Tables** show sorted and filtered rows at once, since they only look for the rows in view. The rest is sorted on all cores.
+  Millions of different texts are sorted 20 times faster. A selection in a sorted table shows its
+  marks without a list of all rows, which also takes less memory.
+- **Routes, segments and rays that start at the same few places**, such as flights between airports, answer the pointer many times
+  faster: 300,000 rays from one place in about 15 ms instead of 580.
+- **Linked charts** follow a brush at any size.
+- **Live data** is taken in up to ten times faster, in batches of any size. A new batch only costs what it brings, also with
+  filters, formulas and styles, and for paths on a map: a batch of 1,000 rows on top of 4 million takes 0.5 ms.
+- **Without a graphics card**, for example on remote desktops, charts draw in WebAssembly or with fewer, larger calls.
+  A million rows stay usable there.
+
+### Added
+
+- **Filters, formulas and styles for live charts:** `clientView` in the functions with `Streaming` in their name, and
+  `plot.streaming.view` to change them while rows arrive. Batches can bring more columns as `fields`.
+- **Linked live charts:** `createPlotLink()` without `rowCount` follows the streams of its charts, and all charts show the same rows
+  at any moment.
+- **`readColumnBatches`** reads the columns of a binary response while it arrives.
+- `idAt` for streams of histograms and parallel coordinates, as in the other charts.
+- With a client view, `plot.update({ buffers: { ...buffers, axisOrder } })` moves the axes of parallel coordinates and keeps
+  filters, colors and brushes.
+- `getSelectedRowMask(event, rowCount)` reads a selection as a mask with one bit per row, and `plot.update(selectRowMask(mask, rowCount))`
+  marks its rows in any chart. With millions of selected rows, both are much faster than lists.
+- `link.hasSelection(id)` tells whether there is a selection, without a list of its rows.
+- Scatter plots accept `Int8Array`, `Int16Array` and `Int32Array` columns. With WebGPU, columns of one or two bytes stay that
+  small on the graphics card.
+- `buildHistogramRendererBuffers` takes a `devicePixelRatio`.
+- New types: `StreamClientView`, `HistogramStreamClientView`, `ParallelStreamClientView`, `TableStreamClientView`, `ColumnBatch`,
+  `ColumnBatchOptions`.
+
+### Changed
+
+- **Size.** The kernels, shaders and thread code make charts larger. Compressed, a scatter plot adds 246 KiB to your page instead of
+  124, a line chart 160 instead of 71, a map 204 instead of 94, a table 129 instead of 40, a histogram 151 instead of 108, and parallel
+  coordinates 176 instead of 128. All charts share 48 KiB of it, and take 593 together instead of 422.
+  There are still no dependencies apart from types.
+- **Threads** start only if your columns are in shared memory, which needs a cross-origin isolated page. If such a page sets a
+  content security policy, allow `blob:` in `worker-src`, or the charts stay on one core.
+- With many rows, the first picture after a start, new data, a filter or a color can come from an even sample. The exact one
+  replaces it a moment later.
+- Colors by rules can differ by one of 256 steps in 0.1 to 3 % of the rows. Which rule colors a row stays exact.
+- `previewRowLimit` of linked plots has no limit by default, before 10 million rows. Setting it works as before.
+- `selectedVisualUpdateDelayMs` of parallel coordinates is 0 by default instead of 100, so a new selection shows at once.
+- `isOrdering` of a table is false sooner after a sort.
+- A second `layoutchange` of a histogram can follow once all rows are counted, if its range comes from the data.
+- `candidateCount` in hover events of scatter plots can be smaller, since fewer rows are compared.
+- With more than a million rows that are sorted by X and have their own colors, another order decides which point lies on top. Up to
+  a million rows, the last row still does.
+- With WebGPU, the smoothed edges of points look like with WebGL2, so they can differ slightly from 1.5.0.
+- With more than a million bubbles, single rows and places with several rows follow the same rule for which of them stay at a pixel.
+- With more than 4 million rows and no `dataDomain`, the overview below a scatter plot can appear shortly after the chart.
+- With WebGPU, a scatter plot reports the state `error` when new rows or styles do not fit on the graphics card, and `ready` again
+  with the next ones that do.
+- When the graphics card fails three times in a row before a chart with WebGPU has its picture, the chart reports the state `error`
+  and stops. After a picture, it starts again as before.
+- Until the rows of a large table in no order are sorted, a line chart shows an even sample of them. `coarse` in the details of
+  `onMetrics` says so.
+  A pointer gets its answer once they are in order. `hoverAtPoint` and other commands answer at once.
+- Where parts of the same dashed or translucent line overlap, the part further left always lies in front. Before, this depended on what else
+  the chart shows.
+- While you change filters or color rules of a large histogram, its bars are estimates until the exact counts arrive. Bars that a
+  change does not touch keep their exact counts, and events and snapshots only have those.
+- The first picture of a map with paths has the ways in front, and the rest follows. `coarse` in the details of `onMetrics` is
+  false once all of them are there. Selected paths always show completely, where more than 250,000 selected rows could be a
+  sample before.
+- `onStreamProgress` can report several batches before a picture shows them. A histogram shows an estimate until many new rows are
+  counted, and a map a sample while many rows rush in. New points, paths and directions of a map lie on top until the stream
+  pauses for a few seconds.
+- On cross-origin isolated pages, columns of 32 MB and more that `getColumns()` of a stream returns are in shared memory. Copy
+  them with `slice()` before you put them into a `Blob`.
+- `renderColumns` of a view has values of formulas for hidden rows as well.
+- `getAggregationDiagnostics` of parallel coordinates says `rust-wasm` from the start and for any number of rows.
+
+### Fixed
+
+- Charts let go of the rows they started with when others replace them. They kept them in memory before.
+- In Safari with WebGL2, a chart could go blank after some 15 others had come and gone.
+- With WebGPU, a scatter plot wider or higher than about 5,460 device pixels stayed empty, for example on a 6K screen.
+- With WebGPU, `update({ columns })` with many more rows than before could end in an uncaught error, and a chart whose styles did
+  not fit on the graphics card showed nothing without telling.
+- With WebGPU, a chart started again and again without end when the graphics card failed each time before the first picture.
+- With WebGPU, a live scatter plot could lose new rows when the graphics card was reset while they arrived.
+- Lines whose values reach millions of times further than the visible range had wrong or missing pieces.
+- With WebGPU, scatter plots, lines and maps that start in a hidden element no longer cause an error or a warning of the graphics card.
+- With WebGL2, parallel coordinates show rows that your app writes into the same array of visible rows, as they did with WebGPU.
+- In Firefox with WebGL2, parallel coordinates no longer write a warning to the console for each draw.
+- With WebGL2, a histogram could draw the wrong number of bars when a `metrics` listener changed it during an upload.
+- Paths on a map had patches of coarser lines next to busy places, if they had more rows than fit into a frame.
+- A map with a million flights could freeze the page for up to 30 seconds without a graphics card.
+- A selection on a map up to the horizon could miss a few paths in the outermost copies of the world. When a filter changed while a
+  map was still looking for the selected rows of paths, some could be missing as well.
+- Rays on a map that start at a pole pointed in a wrong direction, and rays that end beyond 540 degrees of longitude did not show.
+- Colors of a scatter plot with many points could change by one of 256 steps, depending on how busy the graphics card was.
+- With many transparent points, the colors of a map could change by one or two of 256 steps each time it was drawn.
+- With WebGPU and more than 200,000 bubbles, the ones of new places only appeared at the end of a drag.
+- With WebGL2, the density view of a scatter plot left out points exactly on the lower and left edge of the view.
+- Charts notice that the processor draws also where the browser hides the name of the graphics card.
+
+### Demo
+
+- **Up to a billion rows.** Every page makes its rows with all cores when it opens, without a Generate button.
+- **Formulas for every row:** the button "Everything at once" gives each row its own color, size, shape and rotation, with calculated
+  columns and filters whose sliders the chart follows.
+- **Explorer:** up to 100 million rows, before 5 million. "Play through" moves a window through the time and filters all charts with it.
+  CSV and Parquet files with up to 100 million rows are read by several workers, and files from a server show their first rows
+  while the rest arrives.
+- **Search while typing** in a table of 5 million different names.
+- **Live numbers:** a button on all chart pages shows how long the last step took, and how many pictures per second you get.
+- **Lab:** a ninth experiment flies through a billion stars, and the others take up to ten times more rows.
+- Links to a size work with every number, such as `?points=3000000`.
+- The second table of the scatter plot shows the real times of its records with WebGPU and in streams.
+
 ## 1.5.0
 
 Scatter plots with WebGPU and maps with points now show every row instead of a sample. Most charts

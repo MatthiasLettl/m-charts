@@ -1,7 +1,7 @@
 ---
 title: WebGPU und WebGL2
 description: Auf welchem Weg ein Diagramm zeichnet, wie es sich entscheidet, und wann du selbst entscheiden solltest.
-source: f82b617ccffa
+source: 2d093149ebf1
 ---
 
 Browser bieten zwei Wege zur Grafikkarte.
@@ -58,6 +58,7 @@ einer Million Zeilen mit [allen Kernen](/guides/speed/#alle-prozessorkerne-nutze
 | Diagramm | Grafikkarte | Prozessor |
 | --- | --- | --- |
 | Streudiagramm | Lässt Punkte weg, die andere verdecken, und mischt Farben, Größen und Formen aus Regeln. Mit WebGPU auch Rechtecke und Lassos im Hintergrund, ab 100.000 Zeilen | Hover, blockierende Auswahl |
+| Dichtebild eines Streudiagramms | Zählt mit WebGPU die Punkte pro Pixel. Mit WebGL2 nur, wenn nicht alle Kerne die Zeilen lesen können | Zählt sonst, und ohne Grafikkarte immer |
 | Heatmap, Blasen | Zählt mit WebGPU ab etwa einer Million Zeilen | Zählt sonst |
 | Linien | Zeichnet nur | Findet pro Pixelspalte den kleinsten und größten Wert, was andere Linien verdecken, und die Styles von dem, was zu sehen ist |
 | Karte | Zeichnet nur | Findet, was im Bild ist und was andere verdecken, und die Styles von dem, was zu sehen ist |

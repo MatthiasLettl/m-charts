@@ -1,16 +1,100 @@
 # Benchmarks
 
-How fluid the charts are, how fast they start, and how long selections take. All
-numbers are from December 2026. "Before" is version 1.4.0, and "now" version 1.5.0.
+How long changes of a chart take, how fluid the charts are, and how fast they start. All
+numbers are from December 2026. "Before" is version 1.5.0, and "now" the version after it.
 
 - **M4 Pro:** Apple M4 Pro, 24 GB, macOS 26, 120 pictures per second.
 - **Office laptop:** Intel Core of 2016 with HD Graphics 520, 8 GB, Linux, 60 pictures per second.
-- Headless browsers of Playwright, plots of 1200 × 800 pixels at one pixel per CSS pixel,
-  random data in no order.
+- Headless browsers, plots of 1200 × 800 pixels at one pixel per CSS pixel.
 
 Results depend on the device, the browser and other load, and vary by some percent
 between runs. Only compare runs on the same computer. To test your own, open the
 [device test](https://m-charts.matthiaslettl.com/lab).
+
+## Changing what a chart shows
+
+The hardest case: every row has its own color, size, shape, opacity and direction. They come from rules
+and two formulas, and three filters apply. The numbers are milliseconds until the exact picture is there:
+
+- **Start:** the chart is created with all of that.
+- **Zoom:** another view, in one step.
+- **Rectangle** and **lasso** select many of the rows in view.
+- **Filter:** one of the three filters changes.
+- **Color:** the colors get another scale.
+
+```sh
+pnpm exec playwright install chromium
+pnpm benchmark:operations --shared --styled --charts scatter,histogram --rows 10000000
+```
+
+The command prints one JSON line per chart. `doneMs` is the number in the tables, `firstMs` the time until the
+first picture, which is often a sample, and `blockedMs` the longest time in which the page did not answer.
+
+### 100 million rows on an M4 Pro
+
+Chromium, before → now, in milliseconds. All columns are in
+[shared memory](https://m-charts.matthiaslettl.com/docs/guides/speed/#use-all-processor-cores), so that all
+processor cores take part. A dash means that version 1.5.0 ran out of memory.
+
+| WebGPU | Start | Zoom | Rectangle | Lasso | Filter | Color |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scatter plot | 9,784 → 458 | 59 → 40 | 438 → 67 | 696 → 92 | 6,882 → 52 | – → 76 |
+| Heatmap | 11,825 → 168 | 709 → 42 | 1,551 → 58 | 2,276 → 68 | 7,810 → 46 | – → 3 |
+| Bubbles | 13,635 → 374 | 805 → 129 | 1,202 → 160 | 1,485 → 170 | 7,020 → 210 | – → 4 |
+| Line | 5,865 → 136 | 3 → 10 | 148 → 31 | 631 → 62 | 5,864 → 72 | – → 17 |
+| Line, rows in no order | 9,784 → 907 | 4 → 20 | 442 → 66 | 777 → 92 | – → 68 | 4,960 → 10 |
+| Histogram | 16,955 → 296 | 1,386 → 73 | 172 → 7 | | 10,200 → 68 | 7,693 → 76 |
+| Parallel coordinates | 5,380 → 343 | 68 → 42 | 596 → 39 | | 6,549 → 50 | 4,710 → 57 |
+| Map, points | 18,938 → 908 | 278 → 335 | 1,244 → 581 | 2,282 → 886 | 6,018 → 246 | – → 340 |
+| Map, 10,000 paths | 6,019 → 1,361 | 145 → 134 | 3,160 → 56 | 1,788 → 349 | 3,470 → 509 | – → 318 |
+| Linked | 33,987 → 891 | | 4,083 → 151 | 4,415 → 151 | |  |
+
+| WebGL2 | Start | Zoom | Rectangle | Lasso | Filter | Color |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scatter plot | 9,042 → 682 | 54 → 83 | 543 → 148 | 824 → 182 | 6,825 → 92 | 4,514 → 164 |
+| Heatmap | 10,455 → 241 | 577 → 56 | 1,399 → 51 | 1,761 → 91 | 7,862 → 56 | 5,031 → 2 |
+| Bubbles | 9,217 → 2,148 | 705 → 286 | 1,103 → 364 | 1,433 → 401 | 7,383 → 387 | 5,183 → 2 |
+| Line | 6,006 → 141 | 3 → 9 | 153 → 32 | 643 → 59 | 7,843 → 64 | – → 22 |
+| Line, rows in no order | 9,661 → 905 | 4 → 15 | 450 → 55 | 887 → 89 | – → 65 | 4,569 → 9 |
+| Histogram | 17,043 → 277 | 1,376 → 70 | 165 → 2 | | 9,953 → 67 | 7,647 → 74 |
+| Parallel coordinates | 6,003 → 352 | 1,809 → 200 | 1,005 → 1 | | 9,918 → 198 | 6,499 → 230 |
+| Map, points | 18,019 → 1,006 | 120 → 356 | 1,143 → 620 | 2,110 → 900 | 5,918 → 240 | – → 349 |
+| Map, 10,000 paths | 6,278 → 1,439 | 131 → 134 | 3,353 → 50 | 2,016 → 363 | 3,560 → 498 | – → 285 |
+| Linked | 32,998 → 923 | | 3,666 → 179 | 3,272 → 304 | |  |
+
+"Linked" is a scatter plot, a histogram and parallel coordinates. A brush on one axis takes the place of the
+rectangle.
+
+- **The page answers all the time.** Its longest pause is 44 milliseconds for a new filter, 28 for new colors, and 145 for a
+  rectangle, which is that of the map with points. A start blocks it for 49 to 172 milliseconds, and the linked charts with
+  WebGL2 for 338. Before, starts blocked it for 5 to 21 seconds, and new filters for 3 to 10.
+- **As fast as a million rows were.** With one million rows and WebGPU, version 1.5.0 took 95 to 124 milliseconds for a new
+  filter. Scatter plots, lines, histograms and parallel coordinates now take 50 to 72 with 100 million.
+- The exact picture of a new view takes longer than before on a map with so many points: up to 0.36 seconds instead of 0.12 to
+  0.28. For lines, it is some milliseconds. Both show a part of the rows within 20 milliseconds.
+- With 10 million rows, starts take 0.06 to 0.5 seconds, before 0.6 to 3.3, and new filters 4 to 113 milliseconds, before
+  608 to 1,552.
+
+### 5 million rows on the office laptop
+
+Chromium, before → now, in milliseconds. The page is not isolated, so one processor core does the work.
+
+| WebGPU | Start | Zoom | Rectangle | Lasso | Filter | Color |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scatter plot | 3,135 → 1,113 | 85 → 61 | 291 → 141 | 393 → 183 | 2,430 → 93 | 2,170 → 99 |
+| Heatmap | 3,043 → 454 | 120 → 101 | 300 → 73 | 404 → 150 | 2,442 → 44 | 2,138 → 3 |
+| Bubbles | 4,276 → 1,158 | 677 → 443 | 946 → 706 | 1,074 → 693 | 3,824 → 894 | 2,674 → 3 |
+| Line | 2,006 → 393 | 13 → 41 | 102 → 38 | 263 → 111 | 1,969 → 61 | 1,814 → 36 |
+| 100 lines | 3,806 → 3,535 | 3,510 → 1,567 | 780 → 787 | 3,032 → 2,425 | 3,738 → 1,510 | 4,167 → 1,814 |
+| Histogram | 3,616 → 608 | 176 → 106 | 112 → 10 | | 2,329 → 91 | 2,334 → 121 |
+| Parallel coordinates | 2,170 → 1,000 | 269 → 248 | 431 → 84 | | 2,356 → 196 | 2,376 → 352 |
+| Map, points | 5,132 → 1,478 | 193 → 369 | 308 → 772 | 862 → 751 | 3,511 → 294 | 3,612 → 544 |
+| Map, 10,000 paths | 2,274 → 812 | 48 → 81 | 838 → 58 | 1,127 → 233 | 1,567 → 167 | 1,947 → 68 |
+| Linked | 8,936 → 2,264 | | 799 → 218 | 907 → 758 | |  |
+
+With WebGL2, the times are similar. Starts block the page for at most 0.6 seconds, before 1.6 to 5.3, and new filters for at
+most 0.11 seconds, before 1.6 to 3.5. After a rectangle on the map with points, the first picture comes after 0.2 seconds, and
+all points follow. 100 lines with a look for each of 5 million rows are more than this graphics card draws quickly.
 
 ## Dragging and zooming
 
@@ -19,8 +103,7 @@ The view moves for three seconds. Four numbers describe how that feels:
 - **Pictures per second** in which the chart moved. 120 on the Mac, and 60 in WebKit and on
   the laptop, are the limits of the browsers.
 - **New pictures per second** of scatter plots. In between, the plot moves its last picture,
-  which shows new places at the edges a moment later. Before, WebGPU did nothing else during
-  a gesture, and drew a sample of a million points.
+  which shows new places at the edges a moment later.
 - **After the gesture:** milliseconds until the exact picture of all rows is there.
 - **Start:** milliseconds until the plot is created. With WebGPU the first picture is part of that,
   with WebGL2 it follows in one of the next frames.
@@ -35,93 +118,73 @@ lists. The command prints one JSON line per combination: `framesPerSecond`, `dra
 pictures of scatter plots, `endMs` and `startupMs`. `gapP95Ms` is the 95th percentile of the time
 between two pictures, and `browserFramesPerSecond` the limit the browser set by itself.
 
-### 25 million rows on an M4 Pro
+The rows are random and in no order, in one color, and not in shared memory.
 
-Chromium, before → now. Parallel coordinates have 10 million rows.
+### 100 million rows on an M4 Pro
 
-| | Pictures/s, WebGL2 | Pictures/s, WebGPU | Start, WebGL2 | Start, WebGPU |
+Chromium, before → now. Parallel coordinates have four axes.
+
+| | Pictures/s, WebGPU | Pictures/s, WebGL2 | Start, WebGPU | Start, WebGL2 |
 | --- | ---: | ---: | ---: | ---: |
-| Scatter plot | 120 → 120 | 119 → 119 | 611 → 114 | 357 → 217 |
-| Heatmap | 97 → 117 | 120 → 104 | 602 → 106 | 517 → 250 |
-| Bubbles | 100 → 119 | 120 → 120 | 605 → 110 | 697 → 1,081 |
-| 1 line | 120 → 120 | 119 → 120 | 236 → 105 | 372 → 195 |
-| 1,000 lines | 69 → 120 | 65 → 120 | 714 → 592 | 1,307 → 944 |
-| 10,000 lines | 12 → 120 | 8 → 120 | 717 → 572 | 1,365 → 946 |
-| Map, points | 119 → 117 | 119 → 117 | 1,680 → 87 | 1,839 → 121 |
-| Map, 10,000 paths | 120 → 120 | 119 → 119 | 699 → 434 | 756 → 459 |
-| Histogram | 2 → 113 | 2 → 113 | 4,899 → 83 | 4,703 → 98 |
-| Parallel coordinates, 8 axes | 10 → 120 | 45 → 119 | 1,275 → 716 | 2,874 → 686 |
+| Scatter plot | 110 → 120 | 120 → 115 | 753 → 184 | 338 → 71 |
+| Heatmap | 115 → 120 | 111 → 111 | 867 → 178 | 337 → 50 |
+| Bubbles | 120 → 119 | 120 → 114 | 5,032 → 485 | 309 → 45 |
+| 1 line | 120 → 120 | 120 → 119 | 649 → 78 | 333 → 15 |
+| 1,000 lines | 120 → 120 | 120 → 118 | 3,428 → 2,067 | 2,209 → 1,881 |
+| 10,000 lines | 120 → 114 | 120 → 110 | 3,897 → 2,071 | 2,249 → 1,878 |
+| Map, points | 120 → 120 | 120 → 120 | 163 → 132 | 136 → 107 |
+| Map, 10,000 paths | 120 → 120 | 120 → 120 | 1,440 → 155 | 1,370 → 124 |
+| Histogram | 84 → 120 | 83 → 120 | 252 → 145 | 237 → 127 |
+| Parallel coordinates | 119 → 119 | 120 → 119 | 2,706 → 2,170 | 2,739 → 1,808 |
 
-The exact picture is there 9 to 37 ms after the gesture in all of these cases, before after up to
-472 ms. With 1 million rows, every chart reaches 117 to 120 pictures per second.
+The exact picture is there 14 to 62 milliseconds after the gesture. With 25 million rows and fewer, every
+chart reaches 114 to 120 pictures per second, about as before. With 25 million rows, charts start in 0.03 to 0.25 seconds,
+and thousands of lines in 0.5 to 0.7.
 
-Bubbles with WebGPU take longer to start since they no longer block the page while they count.
-A sample is visible meanwhile, after about 0.2 seconds.
+New pictures per second of scatter plots while the view zooms in and out:
 
-| New pictures per second of scatter plots | 1M | 10M | 25M |
-| --- | ---: | ---: | ---: |
-| Points, WebGL2 | 120 → 120 | 0 → 120 | 0 → 5 |
-| Points, WebGPU | 0 → 120 | 0 → 120 | 0 → 88 |
-| Heatmap, WebGL2 | 120 → 120 | 6 → 119 | 2 → 117 |
-| Heatmap, WebGPU | 0 → 120 | 0 → 80 | 0 → 104 |
-| Bubbles, WebGL2 | 7 → 42 | 2 → 11 | 1 → 5 |
-| Bubbles, WebGPU | 0 → 82 | 0 → 70 | 0 → 69 |
-
-### 100 million rows
-
-| M4 Pro, Chromium | Pictures/s, WebGL2 | Pictures/s, WebGPU | Start, WebGL2 | Start, WebGPU |
+| New pictures per second | 1M | 10M | 25M | 100M |
 | --- | ---: | ---: | ---: | ---: |
-| Scatter plot | 120 | 93 | 325 | 705 |
-| Heatmap | 111 | 115 | 336 | 890 |
-| Bubbles | 118 | 120 | 354 | 5,108 |
-| 1 line | 120 | 120 | 326 | 629 |
-| 1,000 lines | 120 | 120 | 2,028 | 3,287 |
-| Map, points | 120 | 120 | 112 | 167 |
-| Map, 10,000 paths | 120 | 119 | 1,409 | 1,454 |
-| Histogram | 82 | 83 | 248 | 254 |
-| Parallel coordinates, 4 axes | 120 | 119 | 2,740 | 2,703 |
+| Points, WebGPU | 120 → 120 | 119 → 120 | 110 → 119 | 42 → 120 |
+| Points, WebGL2 | 120 → 120 | 120 → 117 | 90 → 113 | 29 → 29 |
+| Heatmap, WebGPU | 119 → 120 | 69 → 120 | 94 → 119 | 112 → 120 |
+| Heatmap, WebGL2 | 120 → 120 | 114 → 119 | 117 → 118 | 111 → 110 |
+| Bubbles, WebGPU | 21 → 46 | 17 → 14 | 18 → 12 | 16 → 10 |
+| Bubbles, WebGL2 | 44 → 35 | 12 → 22 | 7 → 29 | 0 → 1 |
 
-Memory is the limit here: two `Float32` columns of 100 million rows are 800 MB in the page,
-and as much again on the graphics card. A scatter plot with 500 million points in one color started
-in 3.7 (WebGL2) and 3.4 seconds (WebGPU), and moved with 36 and 69 pictures per second.
+With WebGL2, points and bubbles of more than 25 million rows mostly move their last picture during a gesture. While you
+drag, that picture reaches past the edges of the plot, so it only needs a new one now and then.
 
 ### Office laptop
 
-Chromium, before → now, pictures per second.
+Chromium, before → now.
 
-| | WebGL2, 1M | WebGL2, 5M | WebGPU, 1M | WebGPU, 5M |
+| 5 million rows | Pictures/s, WebGPU | Pictures/s, WebGL2 | Start, WebGPU | Start, WebGL2 |
 | --- | ---: | ---: | ---: | ---: |
-| Scatter plot | 27 → 59 | 44 → 56 | 59 → 56 | 58 → 58 |
-| Heatmap | 56 → 50 | 51 → 58 | 59 → 57 | 59 → 58 |
-| Bubbles | 41 → 49 | 49 → 55 | 59 → 58 | 59 → 58 |
-| 1 line | 59 → 60 | 60 → 59 | 60 → 60 | 59 → 59 |
-| 1,000 lines | 4 → 44 | 2 → 45 | 5 → 59 | 4 → 60 |
-| Map, points | 40 → 55 | 13 → 55 | 58 → 59 | 59 → 57 |
-| Map, 10,000 paths | 6 → 54 | 8 → 55 | 5 → 54 | 8 → 56 |
-| Histogram | 21 → 58 | 3 → 54 | 29 → 60 | 3 → 56 |
-| Parallel coordinates, 4 axes | 2 → 45 | 3 → 41 | 6 → 59 | 6 → 58 |
-
-Before, plots of bubbles mostly moved their last picture during a gesture, so new places at the
-edges stayed empty until its end.
+| Scatter plot | 57 → 59 | 59 → 56 | 610 → 560 | 253 → 123 |
+| Heatmap | 54 → 57 | 58 → 57 | 506 → 458 | 205 → 232 |
+| Bubbles | 57 → 46 | 59 → 56 | 1,741 → 1,242 | 213 → 181 |
+| 1 line | 59 → 60 | 59 → 58 | 408 → 367 | 179 → 67 |
+| 1,000 lines | 60 → 58 | 59 → 56 | 1,332 → 948 | 526 → 515 |
+| Map, points | 54 → 57 | 57 → 57 | 430 → 482 | 213 → 229 |
+| Map, 10,000 paths | 56 → 58 | 56 → 57 | 1,135 → 651 | 866 → 334 |
+| Histogram | 56 → 60 | 55 → 59 | 287 → 274 | 184 → 154 |
+| Parallel coordinates | 59 → 59 | 60 → 60 | 1,104 → 1,102 | 871 → 917 |
 
 ### Other browsers
 
-M4 Pro, WebGL2, before → now, pictures per second. Playwright's Firefox offers no WebGPU on
-macOS, and its WebKit offers none at all. Headless Firefox on Linux has no GPU, so pass
-`--headed` there and run it with a display.
+M4 Pro, WebGL2, before → now, pictures per second. Firefox is the one that Mozilla ships, since the
+one of Playwright runs WebAssembly much slower. WebKit is the engine of Safari, and stops at 60.
 
 | | Firefox, 1M | Firefox, 10M | WebKit, 1M | WebKit, 10M |
 | --- | ---: | ---: | ---: | ---: |
-| Scatter plot | 120 → 120 | 120 → 120 | 60 → 60 | 60 → 60 |
-| Heatmap | 96 → 120 | 96 → 104 | 60 → 60 | 53 → 60 |
-| Bubbles | 94 → 119 | 120 → 115 | 48 → 57 | 46 → 60 |
-| 1,000 lines | 80 → 120 | 62 → 119 | 60 → 60 | 59 → 60 |
-| Map, points | 120 → 117 | 118 → 104 | 60 → 60 | 60 → 60 |
-| Histogram | 13 → 119 | 1 → 100 | 60 → 60 | 11 → 60 |
-| Parallel coordinates, 4 axes | 45 → 120 | 9 → 120 | 41 → 60 | 12 → 60 |
-
-With 10 million rows, Firefox showed no new pictures of heatmaps and bubbles before while the
-view moved. The plot then stood still for 0.6 and 1.1 seconds.
+| Scatter plot | 120 → 120 | 120 → 116 | 60 → 60 | 60 → 60 |
+| Heatmap | 120 → 120 | 114 → 119 | 60 → 60 | 59 → 60 |
+| Bubbles | 118 → 118 | 117 → 114 | 60 → 59 | 60 → 59 |
+| 1,000 lines | 120 → 120 | 120 → 117 | 60 → 60 | 61 → 60 |
+| Map, points | 118 → 119 | 103 → 118 | 60 → 60 | 60 → 59 |
+| Histogram | 120 → 120 | 118 → 120 | 61 → 61 | 60 → 61 |
+| Parallel coordinates | 120 → 120 | 120 → 119 | 60 → 60 | 60 → 60 |
 
 ### Maps
 
@@ -132,45 +195,103 @@ without their connections. The tables above have the frames.
 pnpm benchmark:interaction --browsers chromium --charts map --lines 0,10000 --rows 1000000,100000000
 ```
 
-While the view moves, a map shows a part of its points first, and the rest once it rests: after
-0.1 to 0.26 seconds with 25 million rows, and 0.4 to 1.1 seconds with 100 million. In views up to
-the horizon, single frames can take longer while the plot prepares another scale. On a slow
-graphics card a flat map moves its last picture, which keeps the laptop at 54 to 59 pictures per second.
+At rest, a map shows every row in view. While the view moves, it shows a part of the points first if they are many.
+The exact picture is there 9 to 58 milliseconds after the gesture, with 25 and with 100 million rows. In views up to the
+horizon, single frames can take longer while the plot prepares another scale. On a slow graphics card a flat map moves its
+last picture, which keeps the laptop at 53 to 59 pictures per second.
 
 ### Tables
 
 A table with seven columns scrolls 2,000 rows a second, so every cell changes in every frame.
-Then the overview zooms in and out. Tables are as fast as before.
+Then the overview zooms in and out.
 
 ```sh
 pnpm benchmark:interaction --charts table --looks text,colors,elements,overview --rows 1000000,25000000
 ```
 
-| Pictures per second | Text | Colors for rows and cells | Column with elements | Overview |
-| --- | ---: | ---: | ---: | ---: |
-| M4 Pro, Chromium, 1M to 25M rows | 120 | 120 | 120 | 120 |
-| M4 Pro, Firefox, 25M rows | 120 | 120 | 119 | 112 |
-| M4 Pro, WebKit, 25M rows | 60 | 60 | 60 | 60 |
-| Office laptop, Chromium, 10M rows | 60 | 60 | 60 | 59 |
-| Office laptop, Firefox, 10M rows | 60 | 60 | 60 | 48 |
+With 25 million rows on the M4 Pro, that takes 120 pictures per second in Chromium and Firefox, and 60 in WebKit, for text
+only, colors for rows and cells, a column with elements, and the overview. On the laptop, 10 million rows
+scroll with 58 to 59 pictures per second, like before.
 
-Sorting a column of random numbers takes this long, in seconds. The page stays
-usable, and shows the old order until then.
+A column of 25 million random numbers is sorted while the page stays usable. The rows in view show their new order after this
+time, in milliseconds:
 
-| Sort | 1M rows | 10M rows | 25M rows | 100M rows |
-| --- | ---: | ---: | ---: | ---: |
-| M4 Pro, Chromium | 0.02 | 0.13 | 0.25 | 0.9 to 1.2 |
-| M4 Pro, Firefox | | | 0.4 | |
-| M4 Pro, WebKit | | 0.12 | 0.4 | |
-| Office laptop, Chromium | 0.1 | 0.9 | | |
-| Office laptop, Firefox | 0.1 | 1.2 | | |
+| | Before | Now |
+| --- | ---: | ---: |
+| Chromium | 249 to 259 | 1 to 2 |
+| Firefox | 295 to 359 | 0 to 1 |
+| WebKit | 304 to 310 | 1 to 3 |
+| Chromium on the laptop, 10 million rows | 757 to 1,025 | 3 to 4 |
 
-A table starts in 0.02 to 0.09 seconds at any size, since it only reads the rows that it shows.
+A table starts in 0.02 to 0.03 seconds at any size, and in 0.1 on the laptop, since it only reads the rows that it shows.
+
+## Live data
+
+25 million rows arrive in batches of 262,144, as fast as the chart takes them. The page has them already, so the network plays
+no part here. The number is how many rows a second show, before → now, on the M4 Pro in Chromium:
+
+```sh
+pnpm benchmark:streaming --charts scatter,line --rows 25000000 --batch 262144
+```
+
+| Million rows per second | WebGPU | WebGL2 |
+| --- | ---: | ---: |
+| Scatter plot | 72 → 130 | 45 → 175 |
+| Heatmap | 43 → 148 | 22 → 153 |
+| Bubbles | 24 → 88 | 22 → 91 |
+| Line | 44 → 126 | 43 → 132 |
+| Map, points | 9 → 51 | 11 → 51 |
+| Histogram | 30 → 278 | 30 → 294 |
+| Parallel coordinates | 42 → 129 | 31 → 104 |
+| Table, draws without WebGL and WebGPU | | 57 → 581 |
+
+The page answers after at most 71 milliseconds meanwhile. With `--styled` the rows get filters, formulas and a look of their own,
+with `--gestures` someone zooms and hovers while they arrive, and with `--server` they come from a server on this computer.
+
+## Files
+
+A CSV file with 2 million rows and 87 MB opens in the [explorer](https://m-charts.matthiaslettl.com/explorer) of the demo,
+which shows it in several linked charts. Milliseconds until all charts show all rows, and the longest time in which the page
+did not answer, on the M4 Pro:
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Chromium | 1,952 to 1,970 | 221 to 256 |
+| Chromium, longest pause | 122 to 156 | 48 to 77 |
+| WebKit | 2,128 to 2,334 | 323 to 351 |
+| WebKit, longest pause | 225 to 257 | 94 to 121 |
+
+Several workers read the file, with and without shared memory.
+
+```sh
+pnpm build
+pnpm benchmark:files --files rides.csv --browsers chromium,webkit
+```
+
+## A billion rows
+
+A billion rows work under these conditions: WebGPU, a computer with much memory, columns of one or two bytes per value, and all of
+them in [shared memory](https://m-charts.matthiaslettl.com/docs/guides/speed/#use-all-processor-cores). Here, X and Y have two bytes
+and a third column one, which makes 5 GB. The colors come from that column. Measured on the M4 Pro in Chromium, in milliseconds
+until the exact picture is there:
+
+| | Start | Filter | Other steps |
+| --- | ---: | ---: | --- |
+| Scatter plot | 552 | 113 | Zoom 87, rectangle 234, lasso 455, colors 211 |
+| Heatmap | 612 | 165 | Zoom 169, rectangle 268, lasso 360 |
+| Histogram | 160 | 128 | Zoom 4, colors 233 |
+| Line | 489 | 280 | Zoom 10, colors 11 |
+| Parallel coordinates | 547 | 237 | Zoom of an axis 158, brush 94, colors 266 |
+| Table | 24 | 25 | Sort 186, select half of the rows 181 |
+
+The page never stops for longer than 96 milliseconds, except for a sort and a selection in the table, which take 187. In the demo,
+the menu for the number of rows has a billion on computers with enough memory. Maps end at about 180 to 270 million rows, and WebGL2 at
+what fits on the graphics card.
 
 ## Selecting and linking
 
 Times of [linked plots](../packages/m-charts/LINKED_PLOTS.md), background
-selection and the density overview. The command takes about a minute, needs a
+selection and the density overview, for columns that are not in shared memory. The command takes about a minute, needs a
 computer with WebGPU, and prints one JSON line per renderer and row count:
 
 ```sh
@@ -188,37 +309,36 @@ M_CHARTS_DATA_CORE_ROWS=25000000 pnpm test:e2e:gpu tests/e2e/dataCorePerformance
 M4 Pro, Chromium, before → now, in milliseconds. Medians of 5 to 10 runs except for the first
 preview step, which runs once.
 
-| | WebGPU 1M | WebGL2 1M | WebGPU 10M | WebGL2 10M |
-| --- | ---: | ---: | ---: | ---: |
-| Lasso, blocking | 34 → 7 | 37 → 7 | 221 → 57 | 223 → 55 |
-| Lasso in the background | 11 → 8 | 37 → 9 | 79 → 45 | 223 → 60 |
-| — longest time the page is blocked | 7 → 4 | 11 → 9 | 60 → 29 | 52 → 34 |
-| Linked plots: first preview step | 48 → 17 | 50 → 18 | 201 → 38 | 184 → 39 |
-| Linked plots: next preview steps | 21 → 6 | 21 → 6 | 5 → 6 | 1 → 4 |
-| Linked plots: end of the gesture | 24 → 8 | 38 → 19 | 358 → 27 | 562 → 75 |
-| Overview as points, one frame | 22 → 10 | 13 → 12 | 16 → 22 | 162 → 10 |
-| Overview as density, one frame | | | 40 → 28 | 37 → 31 |
+| | WebGPU 1M | WebGL2 1M | WebGPU 10M | WebGL2 10M | WebGPU 100M | WebGL2 100M |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lasso, blocking | 9 → 2 | 8 → 2 | 73 → 12 | 67 → 12 | 710 → 107 | 645 → 105 |
+| Lasso in the background | 10 → 2 | 10 → 3 | 63 → 5 | 70 → 12 | 582 → 24 | 701 → 110 |
+| — longest time the page is blocked | 5 → 1 | 10 → 3 | 44 → 1 | 41 → 10 | 412 → 6 | 370 → 11 |
+| Linked plots: first preview step | 12 → 23 | 18 → 24 | 38 → 14 | 40 → 20 | – → 28 | – → 49 |
+| Linked plots: next preview steps | 6 → 6 | 6 → 6 | 6 → 8 | 6 → 14 | – → 31 | – → 50 |
+| Linked plots: end of the gesture | 7 → 5 | 19 → 6 | 23 → 7 | 75 → 19 | 148 → 35 | 650 → 51 |
+| Overview as points, one frame | 12 → 9 | 14 → 7 | 16 → 9 | 12 → 8 | 40 → 12 | 24 → 24 |
+| Overview as density, one frame | |  | 29 → 10 | 29 → 30 | 151 → 33 | 286 → 284 |
 
+- With shared memory, all cores count the density for WebGL2. A new view, selection or filter of 100 million rows then takes
+  41 to 66 milliseconds instead of 200 to 317. Without a graphics card, one with 5 million rows takes 2 to 30 instead of 410 to 450.
 - The lasso has 200 corners and selects about three quarters of the points.
   Linked plots are a scatter plot, a histogram and parallel coordinates, all of
   which a brush on one parallel axis filters.
-- A linked preview step includes the wait for the next animation frame. All plots
-  follow the brush up to 10 million rows. Before, only the histogram did above 1 million,
-  see `previewRowLimit`.
-- WebGPU drew a sample of up to one million points before, and draws every point now.
-- With 100 million rows, a rectangle or a lasso selects 16 to 28 million points in 0.09 to 0.43
-  seconds in the background, and in 0.3 to 0.4 seconds with the blocking commands.
+- A linked preview step includes the wait for the next animation frame. All plots follow the brush at any size.
 - Four WebGPU scatter plots of the same columns use 80 MB of column data at 10M
   rows with `sharedGpu`, and 320 MB without.
 
 ## Where it gets slow
 
+- **Without shared memory.** One processor core does all the work then. The page stays usable, but steps that read every row
+  take longer. [Two headers](https://m-charts.matthiaslettl.com/docs/guides/speed/#use-all-processor-cores) change that.
 - **Without a graphics card.** Remote desktops and virtual machines often draw with the
   processor. `plot.getDiagnostics().software` tells.
 - **Large windows.** Four times the pixels are four times the work for the graphics card. The
-  numbers above are for one pixel per CSS pixel. On a screen with two, bubbles at 10 million
-  rows get 52 instead of 70 new pictures per second.
-- **WebGL2 above 10 million points.** The page then draws few new pictures of points and bubbles
-  during a gesture, and moves the last one instead.
-- **Starting very large charts.** Bubbles, thousands of lines and parallel coordinates look at every
-  row before their first exact picture, which takes 1 to 5 seconds with 100 million rows.
+  numbers above are for one pixel per CSS pixel.
+- **WebGL2 above 25 million points.** The page then draws few new pictures of points and bubbles
+  while the view zooms, and moves the last one instead.
+- **Starting very large charts in no order.** Thousands of lines and parallel coordinates look at every
+  row before their first exact picture, which takes 2 seconds with 100 million rows that are not in shared memory. A map
+  with as many points takes about as long, and shows a part of them until then.

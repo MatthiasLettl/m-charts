@@ -3833,8 +3833,8 @@ If your site sets a content security policy, it needs `blob:` in
 ### Hundreds of millions of rows
 
 A billion rows work in every chart but maps, which end at about 200 million. On an Apple M4 Pro, a scatter plot
-with a billion points and a color by one value starts within two seconds and then answers a new filter in a
-fraction of one. That needs a few things:
+with a billion points and a color by one value starts in about 0.6 seconds in Chrome, and then answers a new filter in
+about 0.1. That needs a few things:
 
 - **Columns of one or two bytes** in shared memory. Two `Uint16Array` for the position and one `Uint8Array` for the
   color are 5 GB for a billion rows.
@@ -4107,6 +4107,7 @@ processor does everything whose result the page needs at once. It works in WebAs
 | Chart | Graphics card | Processor |
 | --- | --- | --- |
 | Scatter | Leaves out points that others cover, and mixes colors, sizes and shapes from rules. With WebGPU, also rectangles and lassos in the background, from 100,000 rows on | Hover, blocking selections |
+| Density view of a scatter plot | With WebGPU, counts the points of each pixel. With WebGL2, only if not all cores can read the rows | Counts otherwise, and always without a graphics card |
 | Heatmap, bubbles | With WebGPU, counts from about a million rows on | Counts otherwise |
 | Lines | Only draws | Finds the lowest and highest value per pixel column, what other lines cover, and the styles of what shows |
 | Map | Only draws | Finds what is in view and what others cover, and the styles of what shows |

@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: 407bad245f93
+source: fd08ef824de5
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
@@ -88,8 +88,8 @@ Setzt deine Seite eine Content Security Policy, braucht diese `blob:` in
 ## Hunderte Millionen Zeilen
 
 Eine Milliarde Zeilen schafft jedes Diagramm außer der Karte, die bei etwa 200 Millionen endet. Auf einem Apple
-M4 Pro ist ein Streudiagramm mit einer Milliarde Punkten, gefärbt nach einem Wert, in weniger als zwei Sekunden
-da. Einen neuen Filter zeigt es dann in einem Bruchteil davon. Dafür braucht es ein paar Dinge:
+M4 Pro ist ein Streudiagramm mit einer Milliarde Punkten, gefärbt nach einem Wert, in Chrome nach etwa 0,6 Sekunden
+da. Einen neuen Filter zeigt es dann nach etwa 0,1 Sekunden. Dafür braucht es ein paar Dinge:
 
 - **Spalten mit einem oder zwei Bytes** in gemeinsamem Speicher. Zwei `Uint16Array` für den Ort und ein `Uint8Array`
   für die Farbe sind bei einer Milliarde Zeilen 5 GB.
