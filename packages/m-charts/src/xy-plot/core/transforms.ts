@@ -1,5 +1,6 @@
 import { createBlockReader, measureColumn, measureColumnInSteps } from '../../client-data-view/core/columnScan.js';
 import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
+import { KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import type {
   XyPlotSpec,
@@ -335,6 +336,15 @@ export function observedRange(
 ): XyRange | undefined {
   if (column === undefined || column.length === 0) return undefined;
   return measureColumn(column.length, createBlockReader(column), activeMask, x && createBlockReader(x));
+}
+
+/** Whether one of the rows has a finite value. Most columns have one in their first rows. */
+export function hasNumber(column: ArrayLike<number>, activeMask?: Uint32Array): boolean {
+  const read = createBlockReader(column);
+  for (let start = 0; start < column.length; start += KERNEL_ROWS) {
+    if (measureColumn(Math.min(column.length, start + KERNEL_ROWS), read, activeMask, undefined, start) !== undefined) return true;
+  }
+  return false;
 }
 
 function rangeForEncodedCategories(axis: XyEncodedAxis): XyRange {

@@ -8,7 +8,8 @@ import {
   createXyClientDataSet, evaluateXyClientView, setXyValueRows, streamedViews, type XyClientViewBinding, type XyClientViewEvaluation,
 } from '../core/clientView.js';
 import type { XyColumns } from '../core/types.js';
-import { appendToClientBinding, streamWatchers } from './clientBinding.js';
+import { appendToClientBinding, streamWatchers, type StreamWatcher } from './clientBinding.js';
+import type { XyEngineOptions } from './types.js';
 
 export interface XyStreamClientView extends StreamClientView {
   /** Field with the horizontal positions, as for a chart without a stream. */
@@ -55,15 +56,18 @@ export class XyStreamView {
     return { evaluation: this.evaluation, keepsPositions };
   }
 
-  /** Calls `onMove` when another state of the view gives the rows so far other places. */
-  watch(onMove: () => void): void {
-    streamWatchers.set(this.binding, (evaluation) => {
-      const [places, before] = [evaluation, this.evaluation].map(({ interactionColumns: columns }) => {
-        const all = [columns.x, ...Object.values(columns.y)];
-        return [...all, getValueRows(columns, all)];
-      }) as [unknown[], unknown[]];
-      this.evaluation = evaluation;
-      if (places.some((values, index) => values !== before[index])) onMove();
+  /** `getOptions` learns whether another state of the view gives the rows so far other places. */
+  watch({ follow, getOptions }: Pick<StreamWatcher, 'follow'> & { getOptions(hasMoved: boolean): Partial<XyEngineOptions> }): void {
+    streamWatchers.set(this.binding, {
+      follow,
+      getOptions: (evaluation) => {
+        const [places, before] = [evaluation, this.evaluation].map(({ interactionColumns: columns }) => {
+          const all = [columns.x, ...Object.values(columns.y)];
+          return [...all, getValueRows(columns, all)];
+        }) as [unknown[], unknown[]];
+        this.evaluation = evaluation;
+        return getOptions(places.some((values, index) => values !== before[index]));
+      },
     });
   }
 

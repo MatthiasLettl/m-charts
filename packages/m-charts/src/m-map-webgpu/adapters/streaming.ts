@@ -13,8 +13,9 @@ import type { MapPlotInstance } from '../../m-map/engine/types.js';
 import { getSeriesField } from '../../xy-plot/core/clientView.js';
 import type { XyColumns, XyPlotSpec } from '../../xy-plot/core/types.js';
 import { XyStreamStorage } from '../../xy-plot/engine/streamColumns.js';
+import { skipRows } from '../../xy-plot/engine/streamDomain.js';
 import {
-  normalizeStreamCapacity, readNextNonEmptyBatch, skipRows, throwIfAborted, validateStreamBatch, validateStreamCountHint,
+  normalizeStreamCapacity, readNextNonEmptyBatch, throwIfAborted, validateStreamBatch, validateStreamCountHint,
   type XyStreamBatch, type XyStreamChart, type XyStreamOptions, type XyStreamProgress, type XyStreamSource, type XyStreamingController,
 } from '../../xy-plot/engine/streaming.js';
 import { XyStreamView } from '../../xy-plot/engine/streamView.js';
@@ -193,10 +194,14 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
     const watched = view;
     gate.register(plot);
     // Without another batch, nothing else would notice.
-    watched.watch(() => {
-      if (isDisposed || dataSource.domain !== undefined) return;
-      measureView(watched, false, 0);
-      tracking.updateBounds(bounds);
+    watched.watch({
+      follow() {
+        if (!isDisposed) tracking.updateBounds(bounds);
+      },
+      getOptions(hasMoved) {
+        if (hasMoved && dataSource.domain === undefined) measureView(watched, false, 0);
+        return {};
+      },
     });
   }
   const done = (async () => {

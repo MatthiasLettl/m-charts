@@ -6,6 +6,7 @@ import { createMapEngine } from '../../packages/m-charts/src/m-map/engine/create
 import type { MapPlotOptions } from '../../packages/m-charts/src/m-map/engine/types.ts';
 import { mountMapStream } from '../../packages/m-charts/src/m-map-webgpu/adapters/streaming.ts';
 import { createFastScatterPlot, type FastScatterPlotOptions } from '../../packages/m-charts/src/m-scatter/engine/index.ts';
+import { getStreamGate } from '../../packages/m-charts/src/client-data-view/core/streamGate.ts';
 import { KERNEL_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import { mountXyStream } from '../../packages/m-charts/src/xy-plot/engine/streaming.ts';
 
@@ -105,6 +106,101 @@ for (const chart of ['scatter', 'line', 'map', 'segments'] as const) {
     // With some space around them.
     if (chart !== 'map' && chart !== 'segments') assert.deepEqual((expected[0] as { x: object }).x, { max: 21, min: -1 });
   }
+}
+
+type Axes = Record<string, { domain?: { max: number; min: number } }>;
+/** One batch for each of `parts`. Its encoding has the range of its own rows, unless `axes` says otherwise. */
+async function openPlain(parts: readonly (readonly number[])[], { axes, chart = 'line', domain, state, wait }: {
+  readonly axes?: (part: readonly number[], index: number) => Axes | undefined; readonly chart?: 'line' | 'scatter'; readonly domain?: object; readonly state?: Partial<ClientDataViewState>; readonly wait?: () => Promise<void>;
+} = {}) {
+  const describe = (part: readonly number[]): Axes => Object.fromEntries(['x', 'y'].map((key) => [key, {
+    columnKey: key, domain: { max: Math.max(...part), min: Math.min(...part) }, kind: 'numeric', parameterName: key, title: key,
+  }]));
+  async function* batches() {
+    let start = 0;
+    for (const [index, part] of parts.entries()) {
+      if (index > 0) await wait?.();
+      const axisByColumn = axes === undefined ? describe(part) : axes(part, index);
+      yield { columns: {
+        ids: part.map((_, row) => String(start + row)), x: Float64Array.from(part), xKey: 'x', y: { y: Float64Array.from(part) }, ...axisByColumn && { axisByColumn },
+      } };
+      start += part.length;
+    }
+  }
+  const plot = await mountXyStream(createElement() as HTMLElement, {
+    ...state && { clientView: { state } }, dataSource: { batches: batches(), domain, spec: { plots: [{ id: 'a', label: 'A', yKey: 'y' }], xLabel: 'X' } }, mode: 'pan',
+  } as never, mountScatter as never, { getYKeys: ({ yKey }: { readonly yKey?: string }) => [yKey!], name: chart });
+  return plot as unknown as { commands: { getNavigatorWindowPixels(width: number): unknown; getStateSnapshot(): { viewport: unknown } }; dispose(): void; streaming: typeof plot.streaming };
+}
+/** Some space around the numbers, once. */
+const pad = (min: number, max: number) => ({ max: max + (max - min) * 0.05, min: min - (max - min) * 0.05 });
+const assertRange = (found: { max: number; min: number }, expected: { max: number; min: number }, name: string) => {
+  for (const key of ['max', 'min'] as const) assert.ok(Math.abs(found[key] - expected[key]) <= 1e-9 * Math.max(1, Math.abs(expected[key])), `${name}: ${JSON.stringify(found)} instead of ${JSON.stringify(expected)}`);
+};
+const readBounds = (plot: Awaited<ReturnType<typeof openPlain>>) => plot.streaming.getBounds() as { x: { max: number; min: number }; yByPlot: { a: { max: number; min: number } } };
+
+// A formula for X changes nothing about the encoded range of Y, whatever the batches are.
+const small = [0, 0.001, 0.002, 0.003];
+const doubled: Partial<ClientDataViewState> = { transformations: [{ factor: 2, id: 'x', input: 'x', offset: 0, op: 'affine', output: 'x' }] };
+for (const parts of [[small], [small.slice(0, 1), small.slice(1)], small.map((value) => [value])]) {
+  for (const axes of [undefined, (part: readonly number[], index: number) => index === 0 ? { x: { domain: { max: part[0]!, min: part[0]! }, kind: 'numeric' }, y: { domain: { max: part[0]!, min: part[0]! }, kind: 'numeric' } } as Axes : undefined]) {
+    const name = `${parts.length} batches${axes ? ', only the first with an encoding' : ''}`;
+    for (const state of [undefined, {}, doubled]) {
+      if (axes !== undefined && parts.length === 1) continue;
+      const plot = await openPlain(parts, { axes, state });
+      await plot.streaming.done;
+      const { x, yByPlot: { a: y } } = readBounds(plot);
+      assertRange(y, pad(0, 0.003), `${name}, Y`);
+      assertRange(x, state === doubled ? pad(0, 0.006) : pad(0, 0.003), `${name}, X`);
+      plot.dispose();
+    }
+  }
+}
+
+// Rows that wait for another chart do not count, also when a batch describes its range.
+for (const axes of [undefined, () => undefined]) {
+  let admitted = 1;
+  let next = () => {};
+  const plot = await openPlain([[1], [2, 3, 1_000_000], [5]], { axes, state: {}, wait: () => new Promise((resolve) => { next = resolve; }) });
+  const gate = getStreamGate(plot)!;
+  gate.setHost({ admit: () => ({ mask: null, rowCount: Math.min(admitted, gate.receivedCount) }), grow() {} });
+  const settle = () => new Promise((resolve) => { setTimeout(resolve, 5); });
+  const received = async () => { await settle(); next(); await settle(); };
+  await received();
+  assert.equal(plot.streaming.getProgress().loadedCount, 4);
+  const start = readBounds(plot);
+  assert.ok(start.x.max < 10, JSON.stringify(start));
+  admitted = 3;
+  void gate.showLater();
+  await settle();
+  assertRange(readBounds(plot).x, pad(1, 3), 'a part of a batch');
+  await received();
+  assertRange(readBounds(plot).x, pad(1, 3), 'another batch that waits');
+  admitted = 5;
+  void gate.showLater();
+  await plot.streaming.done;
+  assertRange(readBounds(plot).x, pad(1, 1_000_000), 'all rows');
+  plot.dispose();
+}
+
+// The range that a source gives stays, whatever the view does.
+{
+  const domain = { x: { max: 200, min: -100 }, yByPlot: { a: { max: 200, min: -100 } } };
+  const seen: unknown[] = [];
+  const plot = await openPlain([[0, 1], [2, 3]], { domain, state: {} });
+  await plot.streaming.done;
+  const read = () => [plot.streaming.getBounds(), plot.commands.getNavigatorWindowPixels(100)];
+  const start = read();
+  for (const change of [
+    () => plot.streaming.view!.replaceState({ ...plot.streaming.view!.exportState(), filters: [{ id: 'f', predicate: { field: 'x', op: 'lt', value: 2 } }] }),
+    () => plot.streaming.view!.replaceState({ ...plot.streaming.view!.exportState(), ...doubled } as never),
+  ]) {
+    change();
+    seen.push(read());
+  }
+  assert.deepEqual(start[0], domain);
+  assert.deepEqual(seen, [start, start]);
+  plot.dispose();
 }
 
 console.log('Ranges of live charts follow their formulas and filters.');

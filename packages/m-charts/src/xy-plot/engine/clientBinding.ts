@@ -35,8 +35,16 @@ export function appendToClientBinding(clientView: XyClientViewBinding, columns: 
   return streamedRows.get(clientView)!(columns);
 }
 
-/** @internal Streams that want to know about every other state of their view, after the chart has got its rows. */
-export const streamWatchers = new WeakMap<XyClientViewBinding, (evaluation: XyClientViewEvaluation) => void>();
+/** @internal What a stream does for another state of its view. */
+export interface StreamWatcher {
+  /** After the chart has got the rows. */
+  follow(): void;
+  /** The chart gets these options with the rows. */
+  getOptions(evaluation: XyClientViewEvaluation): Partial<XyEngineOptions>;
+}
+
+/** @internal */
+export const streamWatchers = new WeakMap<XyClientViewBinding, StreamWatcher>();
 
 /** Shows a client view in a plot and connects it to plot links. */
 export function bindClientView<Options extends XyEngineOptions, Plot extends XyPlotInstance>(
@@ -82,13 +90,14 @@ export function bindClientView<Options extends XyEngineOptions, Plot extends XyP
       const update = plot.update.bind(plot);
       const refresh = (mutable: Partial<XyEngineOptions> = {}) => {
         evaluation = evaluateBound();
+        const stream = streamWatchers.get(clientView);
         const linked = highlight === null ? {} :
           defineRows({}, 'selectedSourceIndices', getVisibleLinkedRowList(highlight, evaluation.activeMask, source.x.length));
         update(extendWithRows(extendWithRows(linked, mutable), {
-          columns: evaluation.interactionColumns, ...getDerivedOptions?.(evaluation, options),
+          columns: evaluation.interactionColumns, ...getDerivedOptions?.(evaluation, options), ...stream?.getOptions(evaluation),
         }));
         apply?.(evaluation);
-        streamWatchers.get(clientView)?.(evaluation);
+        stream?.follow();
       };
       plot.update = (changes: Partial<XyEngineOptions>) => {
         const { columns: next } = changes;
