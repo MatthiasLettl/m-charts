@@ -267,7 +267,7 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
       data-charts={ready ? 'ready' : 'pending'}
     >
       <h1 className="sr-only">{t('Explore data with m-charts')}</h1>
-      <div className="max-md:contents md:flex md:flex-wrap md:items-center md:gap-x-4 md:gap-y-2.5">
+      <div className="max-md:contents md:flex md:flex-wrap md:items-center md:gap-x-3 md:gap-y-2.5">
         <div className="flex items-baseline gap-x-1.5 text-lg tracking-tight max-md:text-base">
           {/* The hidden line keeps the room of the longest count, so that nothing next to it moves. */}
           <p
@@ -288,7 +288,18 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
         </div>
         {/* Stays in reach while a phone scrolls through the charts. */}
         <div className="flex items-center justify-between gap-2 max-md:sticky max-md:top-0 max-md:z-20 max-md:-mx-3 max-md:-my-1 max-md:border-b max-md:border-border max-md:bg-background/95 max-md:px-3 max-md:py-2 max-md:backdrop-blur md:contents">
-          <Controls dragMode={dragMode} onDragModeChange={setDragMode} wheelIsFree={!pageScrolls} />
+          <Controls dragMode={dragMode} onDragModeChange={setDragMode} wheelIsFree={!pageScrolls}>
+            {findWindowColumn(columns) === undefined ? null : (
+              <Button
+                aria-pressed={hasWindow} className="aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground" data-testid="explorer-play"
+                disabled={isEmpty} onClick={() => setHasWindow(!hasWindow)} size="sm" title={t('Shows a part of the rows after the other in all charts.')} variant="outline"
+              >
+                <Play aria-hidden="true" />
+                {/* Narrow phones have no room next to the other buttons. */}
+                <span className="max-[430px]:sr-only">{t('Play through')}</span>
+              </Button>
+            )}
+          </Controls>
           <Filters
             canClear={active.size > 0 || hasWindow || hasSelection}
             disabled={isEmpty}
@@ -304,16 +315,6 @@ export function ExplorerCharts({ charts, isOnTop = true, keeper, notice, onChart
             }}
             onUnlimit={() => setFilter(LIMIT, null)}
           />
-          {findWindowColumn(columns) === undefined ? null : (
-            <Button
-              aria-pressed={hasWindow} className="aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground" data-testid="explorer-play"
-              disabled={isEmpty} onClick={() => setHasWindow(!hasWindow)} size="sm" title={t('Shows a part of the rows after the other in all charts.')} variant="outline"
-            >
-              <Play aria-hidden="true" />
-              {/* Narrow phones have no room next to the other buttons. */}
-              <span className="max-[430px]:sr-only">{t('Play through')}</span>
-            </Button>
-          )}
         </div>
       </div>
       {notice}

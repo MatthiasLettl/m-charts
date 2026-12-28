@@ -36,7 +36,9 @@ const TOUCH: readonly Entry[] = [
 ];
 
 /** What dragging does, and on demand everything else that the charts react to. */
-export function Controls({ dragMode, onDragModeChange, wheelIsFree }: {
+export function Controls({ children, dragMode, onDragModeChange, wheelIsFree }: {
+  /** What comes behind them, also when the line has no room for the filters. */
+  children?: ReactNode;
   dragMode: DragMode;
   onDragModeChange: (mode: DragMode) => void;
   /** Whether the wheel does not have to scroll the page. */
@@ -89,6 +91,7 @@ export function Controls({ dragMode, onDragModeChange, wheelIsFree }: {
         <CircleHelp aria-hidden="true" />
         <span className="max-[25rem]:sr-only">{t('Controls')}</span>
       </Popover>
+      {children}
     </div>
   );
 }
