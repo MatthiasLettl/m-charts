@@ -1,4 +1,6 @@
+import { createSharedArray, hasThreads, MIN_THREAD_ROWS, runOnWorkers } from '../../plot-engine/core/rowKernelThreads.js';
 import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { CHUNK_ROWS } from '../../plot-engine/core/sortThreads.js';
 import { countBits } from '../../client-data-view/core/rowMask.js';
 import { sortRowsInSteps } from '../../plot-engine/core/sortRows.js';
 import { BLOCK_ROWS, createRowBlock, type RowBlock } from './rowBlocks.js';
@@ -6,7 +8,11 @@ import type { FastScatterPointColumns } from './types.js';
 
 /** At least this many bits of the filter per row. Then few rows take part in the second pass for nothing. */
 const FILTER_BITS_PER_ROW = 8;
+/** The filter of the repeated rows is this much smaller, as they are fewer. */
+const REPEATED_SHARE = 1 / 4;
 const BLOCK_WORDS = BLOCK_ROWS / 32;
+/** Loads that nothing waits for overlap, so the places of so many rows get into the caches at once. */
+const BATCH_ROWS = 256;
 
 /** Marks rows that can share their place, and those without one. Null when that takes no time on the processor either. */
 export type RepeatedRowFinder = (
@@ -46,14 +52,28 @@ export function* findBubblePlaces(
   const table = new PlaceTable();
   const isShared = new Uint32Array(Math.ceil(rowCount / 32));
   const isSingle = new Uint32Array(isShared.length);
-  if (repeated === null) yield* addRows(columns, yValues, table, isShared, isSingle);
-  else yield* addRepeatedRows(columns.x, yValues, repeated, table, isShared, isSingle);
+  const candidates = repeated ?? (columns.activeMask === undefined ? yield* findRepeatedRows(columns.x, yValues) : null);
+  if (candidates === null) yield* addRows(columns, yValues, table, isShared, isSingle);
+  else yield* addRepeatedRows(columns.x, yValues, candidates, table, isShared, isSingle);
   yield* table.dropSingles(isShared, isSingle);
   const { count, counts, firstRows, x, y } = table;
   return {
     count, counts, find: (left, right) => table.find(left, right), firstRows, isShared, isSingle,
     singleCount: yield* countRows(isSingle), x, y,
   };
+}
+
+/** Looks for them on all cores but the one of the page, like a {@link RepeatedRowFinder}. Null when the page has to do it. */
+function* findRepeatedRows(x: ArrayLike<number>, y: ArrayLike<number>): RowWork<Uint32Array | null> {
+  const { length } = x;
+  if (length < MIN_THREAD_ROWS || !hasThreads([x, y])) return null;
+  const wordCount = getFilterWordCount(length);
+  const marks = createSharedArray(Uint32Array, Math.ceil(length / 32), length);
+  const repeated = createSharedArray(Int32Array, wordCount * REPEATED_SHARE, length);
+  const seen = createSharedArray(Int32Array, wordCount, length);
+  const step = { chunkRows: CHUNK_ROWS, count: length, marks, repeated, seen, x, y };
+  const chunkCount = Math.ceil(length / CHUNK_ROWS);
+  return (yield* runOnWorkers({ ...step, phase: 'noteRepeated' }, chunkCount)) && (yield* runOnWorkers({ ...step, phase: 'markRepeated' }, chunkCount)) ? marks : null;
 }
 
 function* addRows(
@@ -74,12 +94,14 @@ function* addRows(
     yield;
   }
   const filter = repeated.getFilter();
+  const rows = new Uint32Array(BLOCK_ROWS);
   for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
     const end = Math.min(rowCount, start + BLOCK_ROWS);
     block.read(start, end);
     hashBlock(block, hashes, end - start);
-    yield* table.reserve(end - start);
-    addBlock(block, hashes, end - start, start, filter, table, isShared, isSingle);
+    const count = splitBlock(block, hashes, end - start, start, filter, rows, isSingle);
+    yield* table.reserve(count);
+    table.addRows(columns.x, yValues, rows.subarray(0, count), isShared);
     yield;
   }
 }
@@ -89,20 +111,18 @@ function* addRepeatedRows(
   table: PlaceTable, isShared: Uint32Array, isSingle: Uint32Array,
 ): RowWork<void> {
   const last = isSingle.length - 1;
-  for (let index = 0; index <= last; index += 1) {
-    if (index % BLOCK_WORDS === 0) {
-      yield;
-      yield* table.reserve(BLOCK_ROWS);
+  const rows = new Uint32Array(BLOCK_ROWS);
+  for (let first = 0; first <= last; first += BLOCK_WORDS) {
+    yield;
+    let count = 0;
+    for (let index = first; index <= Math.min(last, first + BLOCK_WORDS - 1); index += 1) {
+      const word = repeated[index]!;
+      isSingle[index] = ~word & (index < last ? -1 : 0xffff_ffff >>> (-x.length & 31));
+      for (let left = word; left !== 0; left &= left - 1) rows[count++] = index * 32 + 31 - Math.clz32(left & -left);
     }
-    let word = repeated[index]!;
-    isSingle[index] = ~word & (index < last ? -1 : 0xffff_ffff >>> (-x.length & 31));
-    for (; word !== 0; word &= word - 1) {
-      const row = index * 32 + 31 - Math.clz32(word & -word);
-      const [xValue, yValue] = [x[row]!, yValues[row]!];
-      if (!isPlace(xValue, yValue)) continue;
-      table.add(xValue, yValue, hashPlace(xValue, yValue), row);
-      isShared[index]! |= word & -word;
-    }
+    if (count === 0) continue;
+    yield* table.reserve(count);
+    table.addRows(x, yValues, rows.subarray(0, count), isShared);
   }
 }
 
@@ -187,6 +207,8 @@ export class PlaceTable {
   x = new Float64Array(0);
   y = new Float64Array(0);
   private hashes = new Uint32Array(0);
+  /** Something has to come out of loads, or browsers leave them out. */
+  touched = 0;
   /** Numbers of the places plus 1, since new memory is 0. */
   private slots = new Uint32Array(4);
 
@@ -209,6 +231,33 @@ export class PlaceTable {
     this.y[place] = y;
     this.slots[slot] = place + 1;
     return place;
+  }
+
+  /** The same for some rows with their X and Y. Marks those that have a place. */
+  addRows(x: ArrayLike<number>, y: ArrayLike<number>, rows: Uint32Array, isAdded: Uint32Array): void {
+    const hashes = new Uint32Array(BATCH_ROWS);
+    const mask = this.slots.length - 1;
+    for (let first = 0; first < rows.length; first += BATCH_ROWS) {
+      const count = Math.min(BATCH_ROWS, rows.length - first);
+      let sum = 0;
+      for (let index = 0; index < count; index += 1) {
+        const row = rows[first + index]!;
+        const hash = hashes[index] = hashPlace(x[row]!, y[row]!);
+        sum ^= this.slots[hash & mask]!;
+      }
+      for (let index = 0; index < count; index += 1) {
+        const place = this.slots[hashes[index]! & mask]!;
+        if (place > 0) sum ^= this.x[place - 1]! ^ this.y[place - 1]!;
+      }
+      this.touched = sum;
+      for (let index = 0; index < count; index += 1) {
+        const row = rows[first + index]!;
+        const [left, right] = [x[row]!, y[row]!];
+        if (!isPlace(left, right)) continue;
+        this.add(left, right, hashes[index]!, row);
+        isAdded[row >>> 5]! |= 1 << (row & 31);
+      }
+    }
   }
 
   find(x: number, y: number): number {
@@ -283,6 +332,8 @@ export class PlaceTable {
 
 /** Hashes that were seen before. Few of them need a filter that is small enough for the caches of a CPU core. */
 class RepeatedHashes {
+  /** As in `PlaceTable`. */
+  touched = 0;
   private count = 0;
   private filter: Uint32Array | null = null;
   private readonly list: Uint32Array;
@@ -321,7 +372,9 @@ function filterBlock(
   { x, y }: RowBlock, hashes: Uint32Array, length: number, seen: Uint32Array, repeated: RepeatedHashes,
 ): void {
   const mask = seen.length - 1;
+  let sum = 0;
   for (let index = 0; index < length; index += 1) {
+    if (index % BATCH_ROWS === 0) for (let next = index; next < Math.min(length, index + BATCH_ROWS); next += 1) sum ^= seen[hashes[next]! & mask]!;
     if (!isPlace(x[index]!, y[index]!)) continue;
     const hash = hashes[index]!;
     const bits = getFilterBits(hash);
@@ -330,6 +383,7 @@ function filterBlock(
     if ((known & bits) === bits) repeated.add(hash);
     else seen[word] = known | bits;
   }
+  repeated.touched = sum;
 }
 
 function getFilterBits(hash: number): number {
@@ -337,23 +391,21 @@ function getFilterBits(hash: number): number {
   return (1 << (mixed >>> 27)) | (1 << ((mixed >>> 22) & 31)) | (1 << ((mixed >>> 17) & 31));
 }
 
-function addBlock(
-  { x, y }: RowBlock, hashes: Uint32Array, length: number, firstRow: number,
-  isRepeated: Uint32Array, table: PlaceTable, isShared: Uint32Array, isSingle: Uint32Array,
-): void {
+/** Marks the rows that are alone at their place for sure and lists the others. Returns how many these are. */
+function splitBlock(
+  { x, y }: RowBlock, hashes: Uint32Array, length: number, firstRow: number, isRepeated: Uint32Array, others: Uint32Array, isSingle: Uint32Array,
+): number {
   const mask = isRepeated.length - 1;
+  let count = 0;
   for (let index = 0; index < length; index += 1) {
     const hash = hashes[index]!;
     const bits = getFilterBits(hash);
     if (!isPlace(x[index]!, y[index]!)) continue;
     const row = firstRow + index;
-    if ((isRepeated[hash & mask]! & bits) !== bits) {
-      isSingle[row >>> 5]! |= 1 << (row & 31);
-      continue;
-    }
-    table.add(x[index]!, y[index]!, hash, row);
-    isShared[row >>> 5]! |= 1 << (row & 31);
+    if ((isRepeated[hash & mask]! & bits) === bits) others[count++] = row;
+    else isSingle[row >>> 5]! |= 1 << (row & 31);
   }
+  return count;
 }
 
 /** The bits of both values, mixed like the last steps of MurmurHash3, see `mixBits`. */

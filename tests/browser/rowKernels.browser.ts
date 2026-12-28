@@ -16,6 +16,7 @@ import { MapScene, type MapPointPart } from '../../packages/m-charts/src/m-map/c
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import { createHistogramRowBins } from '../../packages/m-charts/src/m-histogram/core/linkTile.ts';
 import { createAxisSteps, cutAxis } from '../../packages/m-charts/src/m-parallel/engine/linkAdapter.ts';
+import { findBubblePlaces } from '../../packages/m-charts/src/m-scatter/core/bubblePlaces.ts';
 import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.ts';
 import { buildFastScatterWebgpuBubbleAggregation } from '../../packages/m-charts/src/m-scatter-webgpu/core/aggregation.ts';
 import { createHistogramPlot } from '../../packages/m-charts/src/plots/index.ts';
@@ -478,6 +479,47 @@ export async function compareSelectionMarks(rowCount: number) {
         };
       }
     }
+  }
+  return result;
+}
+
+/** Finds the places that several rows share on all cores and on one. */
+export async function comparePlaces(rowCount: number) {
+  const random = (row: number, seed: number) => (Math.imul(Math.imul(row + 1, seed) ^ row >>> 7, 0x9e3779b1) >>> 0) / 2 ** 32;
+  const gaps = [Number.NaN, Infinity, -Infinity, 0, -0];
+  type Numbers = Float32Array | Float64Array | Int16Array | Uint8Array;
+  type Create = new (buffer: ArrayBuffer) => Numbers;
+  const tables: Record<string, readonly [x: Create, y: Create, value: (row: number, seed: number) => number]> = {
+    'a grid': [Float32Array, Float64Array, (row, seed) => Math.floor(random(row, seed) * 300) / 7],
+    'all different': [Float64Array, Float64Array, (row, seed) => row + random(row, seed)],
+    'mostly different': [Float32Array, Float32Array, (row, seed) => Math.max(0.1, random(row, seed))],
+    'one place': [Uint8Array, Int16Array, () => 3],
+    'whole numbers': [Int16Array, Uint8Array, (row, seed) => Math.floor(random(row, seed) * 60_000 - 30_000)],
+    'without a place': [Float32Array, Float32Array, (row, seed) => row % 9 === seed % 9 ? gaps[row % 5]! : Math.floor(random(row, seed) * 2_000)],
+  };
+  const result: Record<string, { hasThreads: boolean; isSame: boolean; ms: number[]; places: number }> = {};
+  for (const [name, [X, Y, value]] of Object.entries(tables)) {
+    const create = (Type: Create, seed: number) => {
+      const own = new Type(new SharedArrayBuffer(rowCount * (Type as unknown as typeof Uint8Array).BYTES_PER_ELEMENT) as unknown as ArrayBuffer);
+      for (let row = 0; row < rowCount; row += 1) own[row] = value(row, seed);
+      return own;
+    };
+    const [x, y] = [create(X, 0x85eb_ca6b), create(Y, 0xc2b2_ae35)];
+    await prepareRowKernels([x, y], Infinity);
+    const ms: number[] = [];
+    const [actual, expected] = [[x, y], [x.slice(), y.slice()]].map(([left, right]) => {
+      // A copy is not in shared memory.
+      const columns = left === x ? [x, y] : [Float64Array.from(left!), Float64Array.from(right!)];
+      const startedAt = performance.now();
+      const places = runNow(findBubblePlaces({ x: columns[0]! }, columns[1]!));
+      ms.push(Math.round(performance.now() - startedAt));
+      return places;
+    });
+    const isSame = (['count', 'counts', 'firstRows', 'isShared', 'isSingle', 'singleCount', 'x', 'y'] as const).every((key) => {
+      const [left, right] = [actual![key], expected![key]];
+      return typeof left === 'number' ? left === right : left.length === (right as Uint32Array).length && left.every((number, index) => number === (right as Uint32Array)[index]);
+    });
+    result[name] = { hasThreads: hasThreads([x, y]), isSame, ms, places: actual!.count };
   }
   return result;
 }

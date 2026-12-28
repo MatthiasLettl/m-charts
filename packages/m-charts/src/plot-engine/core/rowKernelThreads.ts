@@ -3,6 +3,7 @@ import {
 } from './rowKernelProgram.js';
 import type { BlockJob, KernelModule, RowGroups } from './rowKernels.js';
 import { HIDE_SOURCE } from './hideSource.js';
+import { REPEAT_SOURCE } from './repeatSource.js';
 import { SORT_SOURCE } from './sortSource.js';
 import { TEXT_SOURCE } from './textSource.js';
 
@@ -352,7 +353,8 @@ function addCounts(table, counts, from, to) {
 }
 ${SORT_SOURCE}
 ${TEXT_SOURCE}
-${HIDE_SOURCE}`;
+${HIDE_SOURCE}
+${REPEAT_SOURCE}`;
 
 /** What a worker says when nothing is left of a job. */
 interface Answer {

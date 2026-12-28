@@ -74,6 +74,16 @@ test('texts are found on all cores like row by row', async ({ page }) => {
   expect(entries.filter(([, { count }]) => count > 0).length).toBeGreaterThan(80);
 });
 
+test('rows with the same place are found on all cores like on one', async ({ page }) => {
+  const result: Record<string, { hasThreads: boolean; isSame: boolean; ms: number[]; places: number }> = await page.evaluate(
+    async (fixture) => (await import(fixture)).comparePlaces(2_100_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,
+  );
+  expect(Object.entries(result).filter(([, { hasThreads, isSame }]) => !hasThreads || !isSame)).toEqual([]);
+  expect(result['all different']!.places).toBe(0);
+  expect(result['one place']!.places).toBe(1);
+  expect(result['mostly different']!.places).toBeGreaterThan(1_000);
+});
+
 test('bubbles are the same on all cores as on one', async ({ page }) => {
   const result: Record<string, { count: number; hasThreads: boolean; isSame: boolean }> = await page.evaluate(
     async (fixture) => (await import(fixture)).compareBubbles(5_000_021), `/@fs${resolve('tests/browser/rowKernels.browser.ts')}`,

@@ -11,7 +11,7 @@ export type OperationsChart = 'axes' | 'histogram' | 'line' | 'linked' | 'map' |
 export type OperationsMode = 'bubble' | 'heatmap' | 'path' | 'points' | 'series' | 'tracks' | 'unsorted';
 
 /** Without a new picture for so long, the last one was final. */
-const QUIET_MS = 700;
+const QUIET_MS = 1500;
 const unit = { max: 1, min: 0 };
 const round = (value: number) => Math.round(value * 10) / 10;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
