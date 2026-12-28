@@ -88,7 +88,7 @@ assert.deepEqual(
   const third = Array.from({ length: 999 }, (_, row) => (row % 3 === 2 ? -1 : 1) * 1e308);
   for (const [values, mean] of [
     [[1e16, 1, -1e16], 1 / 3], [[1e308, 1e308, -1e308], 1e308 / 3], [third, 1e308 / 3], [[0.1, 0.1, 0.1], 0.1], [[Number.MAX_VALUE, Number.MAX_VALUE, Number.MAX_VALUE], Number.MAX_VALUE],
-    [[5e-324, 5e-324], 5e-324], [[2 ** 53, 1, 2 ** -60, -5], (2 ** 53 - 4) / 4], [[2 ** 160, 2 ** 106, 2 ** 52, 1, -(2 ** 52), -(2 ** 106), -(2 ** 160)], 1 / 7], [[2 ** 1000, 3, -(2 ** 1000)], 1], [[2 ** 108, 2 ** 54, 1, -(2 ** 54), -(2 ** 108)], 0.2], [Array.from({ length: 5000 }, (_, row) => (row % 2 === 0 ? 1e15 : -1e15) + row % 7), Array.from({ length: 5000 }, (_, row) => row % 7).reduce((sum, value) => sum + value) / 5000],
+    [[5e-324, 5e-324], 5e-324], [[2 ** 53, 1, 2 ** -60, -5], (2 ** 53 - 4) / 4], [[2 ** 160, 2 ** 106, 2 ** 52, 1, -(2 ** 52), -(2 ** 106), -(2 ** 160)], 1 / 7], [[2 ** 1000, 3, -(2 ** 1000)], 1], [[2 ** 900, -(2 ** 899), -(2 ** 899), 1], 0.25], [[2 ** 1023, 2 ** 1023, -(2 ** 1023), 3, -(2 ** 1023)], 0.6], [[2 ** 108, 2 ** 54, 1, -(2 ** 54), -(2 ** 108)], 0.2], [Array.from({ length: 5000 }, (_, row) => (row % 2 === 0 ? 1e15 : -1e15) + row % 7), Array.from({ length: 5000 }, (_, row) => row % 7).reduce((sum, value) => sum + value) / 5000],
   ] as const) {
     const x = Float64Array.from(values, (_, row) => values.length - (row * 7919) % values.length);
     const y = { y: Float64Array.from(values) };

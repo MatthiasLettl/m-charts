@@ -25,6 +25,8 @@ export interface FastScatterCompareSummaries {
 /** Numbers from this size on could add up to infinity. They are added as smaller ones. */
 const HUGE = 2 ** 900;
 const SHRINK = 2 ** -128;
+/** A sum of smaller ones that is below this fits without them. */
+const FITS = 2 ** 1000 * SHRINK;
 
 /**
  * Adds numbers without any rounding error, so that the order of the rows does not matter. What one step rounds away is added on its own,
@@ -49,11 +51,22 @@ class ExactSum {
     if (rest !== 0) addPart(this.parts, rest);
   }
 
-  /** The nearest number. */
-  get value(): number {
+  /** Adds another sum, `scale` times as large. Such a power of two does not round. */
+  addSum(other: ExactSum, scale: number): void {
+    for (const part of other.getParts()) this.add(part * scale);
+  }
+
+  /** Numbers whose digits do not overlap. The largest one comes last and is about as large as the sum. */
+  private getParts(): number[] {
     const parts = [...this.parts];
     addPart(parts, this.error);
     addPart(parts, this.sum);
+    return parts;
+  }
+
+  /** The nearest number. */
+  get value(): number {
+    const parts = this.getParts();
     let sum = parts.pop()!;
     let error = 0;
     while (parts.length > 0 && error === 0) {
@@ -102,7 +115,12 @@ class MetricAccumulator {
   finish(): FastScatterMetricSummary {
     const { count, huge, max, min, sum } = this;
     if (count === 0) return { count, max: null, mean: null, min: null };
-    const mean = huge.value / count / SHRINK + sum.value / count;
+    // Large numbers can cancel out, so that the small ones decide.
+    const scale = Math.abs(huge.value) < FITS ? 1 : SHRINK;
+    const total = new ExactSum();
+    total.addSum(huge, scale / SHRINK);
+    total.addSum(sum, scale);
+    const mean = total.value / count / scale;
     return { count, max, mean: mean > max ? max : mean < min ? min : mean, min };
   }
 }
