@@ -461,8 +461,8 @@ M_CHARTS_ENABLE_PARALLEL_10M_E2E=1 M_CHARTS_STREAM_E2E_POINTS=10000000 M_CHARTS_
 ```
 
 `tests/e2e/randomChanges.spec.ts` changes every chart at random, also with the mouse, and compares it with a new chart that gets the last
-state at once. With a graphics card, both also have to tell the same about the same gestures. The full suite runs a few of these
-sequences. After a change of what a chart keeps between two frames, run more of them:
+state at once. With a graphics card, both also have to tell the same about the same gestures. A chart with hidden rows is compared with
+one that only gets the others, which finds faults that every chart has. The full suite runs a few of these sequences. After a change of what a chart keeps between two frames, run more of them:
 
 ```sh
 SEEDS=50 pnpm test:e2e:gpu tests/e2e/randomChanges.spec.ts

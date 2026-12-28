@@ -7,6 +7,7 @@ import {
   createMapStreamingPlot, createParallelClientDataView, createParallelPlot, createParallelPlotBuffers, createParallelStreamingPlot, createScatterClientDataView, createScatterPlot, createScatterStreamingPlot,
   createTableClientDataView, createTablePlot, createTableStreamingPlot, type ResolvedPlotRenderer,
 } from '@matthiaslettl/m-charts/plots';
+import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
 import type { ClientDataPredicate, ClientDataTransformation, ClientStyleRule } from '@matthiaslettl/m-charts/client-data-view';
 
 type AnyFunction = (...input: never[]) => unknown;
@@ -15,7 +16,7 @@ interface Plot {
   update(options: object): void; use(binding: object): void;
 }
 interface State { filters: readonly { id: string; predicate: ClientDataPredicate }[]; styles: readonly ClientStyleRule[]; transformations: readonly ClientDataTransformation[] }
-interface View { getState(): State; replaceState(state: State): void; setRowMask(mask: Uint32Array | null): void; updateFields(fields: object): void }
+interface View { evaluate(): { readonly activeMask: Uint32Array }; getState(): State; replaceState(state: State): void; setRowMask(mask: Uint32Array | null): void; updateFields(fields: object): void }
 type Create<T> = (options: object) => T;
 type Mount = (host: HTMLElement, options: object) => Promise<Plot>;
 
@@ -113,6 +114,12 @@ const createState = (): State => ({
   ])],
 });
 
+function toMask(rows: number, isVisible: (row: number) => boolean): Uint32Array {
+  const mask = new Uint32Array(Math.ceil(rows / 32));
+  for (let row = 0; row < rows; row += 1) if (isVisible(row)) mask[row >>> 5]! |= 1 << (row & 31);
+  return mask;
+}
+
 function createMask(rows: number): Uint32Array | null {
   if (isLucky(0.4)) return null;
   const mask = Uint32Array.from({ length: Math.ceil(rows / 32) }, () => random() * 2 ** 32);
@@ -196,12 +203,14 @@ class RandomChart {
   /** Of all rows that columns can grow to. */
   reserve: Data;
   selected = new Uint32Array();
+  spec: object | undefined;
   state = createState();
   view: View | null = null;
   private viewSource: object | undefined;
 
   constructor(private readonly chart: Chart, private readonly renderer: ResolvedPlotRenderer, private readonly rows: number, private readonly source: Source) {
     this.look = createLook(chart);
+    this.spec = SPECS[chart];
     this.reserve = createData(rows, chart);
     this.data = source === 'columns' ? cutData(this.reserve, 0, 1 + whole(rows)) : this.reserve;
     if (chart !== 'table' && source !== 'columns') this.mapping = pick(MAPPINGS);
@@ -260,6 +269,50 @@ class RandomChart {
       this.takeBack(plot);
     }
     return kind;
+  }
+
+  /** Hides rows by filters and by the mask of a link. For lines, no hidden row is between two others, as it would interrupt them. */
+  hideRows(): void {
+    const { chart, data } = this;
+    const { rows } = this;
+    if (chart === 'line' || chart === 'map') {
+      const [first, end] = [random() * 0.9, 0.1 + random() * 0.9].sort((left, right) => left - right) as [number, number];
+      this.data = { ...data, amount: Float32Array.from(data.x, (_, row) => row / rows * 100) };
+      if (chart === 'line') this.mapping = { y: this.mapping.y };
+      this.state = { ...this.state, filters: isLucky(0.6) ? [{ id: 'part', predicate: { field: 'amount', max: end * 100, min: first * 100, op: 'between' } }] : [] };
+      this.mask = isLucky(0.6) ? toMask(rows, (row) => row >= first * rows && row < end * rows) : null;
+    }
+    // Differences leave out what a filter hides, but not what a link hides.
+    while (this.mask !== null && this.state.transformations.some(({ op }) => op === 'difference')) this.state = { ...createState(), filters: this.state.filters };
+    // Many points of a map lie on each other in a mixed order of all rows. Paths leave room between them when each row is close to the last one.
+    if (chart === 'map' && rows > 100_000) {
+      const step = 60 / Math.sqrt(rows / 7);
+      const walk = () => {
+        let place = 50;
+        return Float32Array.from(data.x, () => place = Math.min(95, Math.max(5, place + (random() - 0.5) * step)));
+      };
+      this.data = { ...this.data, x: walk(), y: walk() };
+      this.mapping = {};
+      this.spec = { layers: [{ id: 'l', label: 'L', type: 'line', width: 1 + whole(3), yKey: 'y' }] };
+    }
+    // Bars and axes begin at the smallest value of all rows otherwise.
+    if (chart === 'histogram') {
+      this.mapping = {};
+      this.spec = { ...this.spec, parameters: ['x', 'y'].map((key) => ({ domain: { max: 100, min: 0 }, key, label: key })) };
+    }
+    if (chart === 'parallel') this.look = { ...this.look, axisViewports: { x: { max: 100, min: 0 }, y: { max: 90, min: 10 } } };
+    this.selected = isLucky(0.5) ? new Uint32Array() : Uint32Array.from({ length: Math.ceil(rows / 9) }, (_, index) => index * 9);
+  }
+
+  /** From now on, the chart gets only the rows that it shows. */
+  keepVisibleRows(): number {
+    const visible = rowMaskToIndices(this.view!.evaluate().activeMask);
+    const places = new Map(Array.from(visible, (row, place) => [row, place]));
+    this.data = Object.fromEntries(Object.entries(this.data).map(([name, values]) => [name, Array.isArray(values)
+      ? Array.from(visible, (row) => values[row] as string) : (values.constructor as Float32ArrayConstructor).from(visible, (row) => values[row] as number)])) as unknown as Data;
+    this.selected = Uint32Array.from([...this.selected].flatMap((row) => places.get(row) ?? []));
+    [this.mask, this.state, this.viewSource] = [null, { ...this.state, filters: [] }, undefined];
+    return visible.length;
   }
 
   /** What a chart tells about each of some gestures, one after the other. */
@@ -365,7 +418,7 @@ class RandomChart {
   }
 
   private getSpec(): object {
-    return this.chart === 'parallel' ? {} : { spec: SPECS[this.chart] };
+    return this.chart === 'parallel' ? {} : { spec: this.spec };
   }
 
   private getMapping(): object {
@@ -490,4 +543,28 @@ export async function compareAfterChanges({ chart, gestureCount, renderer, rows,
   for (const { dispose } of [plot, changed.plot]) dispose();
   host.replaceChildren();
   return { answers, colorCount: new Set(expected).size, errors: changed.errors, expectedAnswers, share, steps: steps.join(', ') };
+}
+
+/** The share of the picture of a chart with hidden rows that differs from the one of a chart that never had them. */
+export async function compareWithVisibleRows({ chart, renderer, rows, seed }: Pick<Round, 'chart' | 'renderer' | 'rows' | 'seed'>) {
+  [state, ids] = [seed, 0];
+  Object.assign(host.style, { height: '400px', position: 'relative', width: '800px' });
+  const tested = new RandomChart(chart, renderer, rows, 'view');
+  tested.hideRows();
+  await tested.mountComplete();
+  const picture = await readRest(200);
+  const { plot } = tested;
+  const visibleCount = tested.keepVisibleRows();
+  tested.cell = createCell();
+  if (visibleCount > 0) await tested.mountComplete();
+  await wait(100);
+  let share = visibleCount === 0 ? 0 : await findShare(picture);
+  const expected = await readRest(200);
+  if (share >= TOLERANCE) {
+    tested.cell.parentElement!.style.visibility = 'hidden';
+    share = await findShare(expected);
+  }
+  for (const { dispose } of new Set([plot, tested.plot])) dispose();
+  host.replaceChildren();
+  return { colorCount: new Set(expected).size, errors: tested.errors, look: JSON.stringify(tested.look), share, state: JSON.stringify(tested.state), visibleCount };
 }

@@ -52,3 +52,30 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     });
   }
 }
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  // Rows of a table can have bars, whose length depends on all rows.
+  for (const chart of CHARTS.filter((name) => name !== 'table')) {
+    test(`${renderer} ${chart} with hidden rows looks like one that never had them`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hasGpu, 'Requires an actual WebGPU adapter.');
+      test.setTimeout((hasGpu ? 30_000 : 60_000) * seeds);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(String(error.stack)));
+      page.on('console', (message) => { if (message.type() === 'error' || message.text().includes('GL_INVALID')) errors.push(message.text()); });
+      await page.setViewportSize({ height: 600, width: 800 });
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      await page.exposeFunction('capture', async () => (await page.locator('#host').screenshot({ scale: 'css' })).toString('base64'));
+      let largestColorCount = 0;
+      for (let seed = 1; seed <= seeds * 3; seed += 1) {
+        // How fine a line with many rows is depends on all of them.
+        const options = { chart, renderer, rows: ROWS[seed % (chart === 'line' ? 2 : 3)]!, seed };
+        const { colorCount, errors: listenerErrors, share, visibleCount } = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareWithVisibleRows(options), { fixture, options });
+        const name = `${visibleCount} of ${options.rows} rows, seed ${seed}`;
+        expect.soft([...listenerErrors, ...errors.splice(0)], name).toEqual([]);
+        expect.soft(share, name).toBeLessThan(1e-3);
+        largestColorCount = Math.max(largestColorCount, colorCount);
+      }
+      expect(largestColorCount).toBeGreaterThan(20);
+    });
+  }
+}
