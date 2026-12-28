@@ -257,6 +257,23 @@ function getStrokeRows(scene: MapScene, test: (color: number, style: number) => 
   assert.equal(total, 120_000);
 }
 
+// A ray from a pole ends where its way leads, whatever its direction.
+for (const pole of [90, -90]) {
+  const angles = [0, 10, 90, 200, 300];
+  const columns = { lat: create(5, () => pole), x: create(5, (row) => row * 70 - 140), y: { angle: Float32Array.from(angles) } };
+  const scene = createScene(columns, { angleKey: 'angle', length: 600_000, type: 'ray' }, { projection: 'globe', viewport: { center: { x: 0, y: Math.sign(pole) * 85 }, zoom: 2 } }, { projection: 'globe' });
+  const [{ count, points: { data } }] = scene.getFrame(false).parts as readonly [MapStrokePart];
+  let ends = 0;
+  for (let at = 1; at < count; at += 1) {
+    // Only the last point of a stroke has no width.
+    if ((data[at * STROKE_WORDS + 3]! & 0x1fff) !== 0) continue;
+    const step = (data[at * STROKE_WORDS]! - data[(at - 1) * STROKE_WORDS]!) | 0;
+    assert.ok(Math.abs(step) < 1e6, `${angles[ends]!} degrees from ${pole}: the last piece goes ${step} steps to the side`);
+    ends += 1;
+  }
+  assert.equal(ends, angles.length);
+}
+
 console.log('map edge cases: OK');
 
 // Points stay the same across the chunks that hold them.
