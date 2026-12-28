@@ -306,7 +306,7 @@ function compileComparison(
     return context.compileBlocks({ field: right.field, op: MIRRORED[comparison], value: left.value });
   }
   // Two times compare like the time between them and zero.
-  const elapsed = getElapsed(right, left, context.fields);
+  const elapsed = getElapsed(right, left, context);
   if (elapsed !== undefined) {
     const zero = { op: 'number', value: 0 } as const;
     return withKernel(createRowwiseTest(context.compileRows(predicate, context.fields)), comparison === 'gt' || comparison === 'gte'

@@ -1,3 +1,4 @@
+import { markCalculatedTimes } from '../../client-data-view/core/fieldDecoding.js';
 import { createReadonlyArrayView, GrowingColumn, PartList } from '../../plot-engine/core/growingColumn.js';
 import type { XyEncodedAxis } from '../core/encodedAxis.js';
 import type { XyColorArray, XyRecordIdentity, XyTypedNumericArray } from '../core/types.js';
@@ -160,9 +161,9 @@ export function createLazyStringArray(length: number, getValue: (index: number) 
 
 /** @internal */
 export function createLazyEpochNsValues(originNs: bigint, values: XyTypedNumericArray, encodedScaleMs = 1): readonly string[] {
-  return createReadonlyArrayView(values.length, (index) => {
+  return markCalculatedTimes(createReadonlyArrayView(values.length, (index) => {
     const value = values[index]!;
     if (!Number.isFinite(value)) return '';
     return (originNs + BigInt(Math.round(value * encodedScaleMs * 1_000_000))).toString();
-  });
+  }));
 }

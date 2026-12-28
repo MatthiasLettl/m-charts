@@ -25,13 +25,15 @@ const origin = 1_766_000_000_123_456_789n;
 function createFields(rowCount: number): Record<string, ClientDataField> {
   const list = <T>(create: (row: number) => T) => Array.from({ length: rowCount }, (_, row) => create(row));
   let time = 0;
+  const encodedTimes = Float64Array.from(list(() => random() < 0.01 ? NaN : (time += Math.floor(random() * 3) * 0.25)));
   return {
     category: { kind: 'categorical', values: list(() => pick(['a', 'b', 'c', null, 'd', undefined, 1, '1'])) },
     counter: { kind: 'numeric', values: Uint32Array.from(list((row) => row >>> 2)) },
-    encoded: decodeClientField(Float64Array.from(list(() => random() < 0.01 ? NaN : (time += Math.floor(random() * 3) * 0.25))), {
-      datetimeOriginNs: String(origin), encodedScaleMs: 1, kind: 'datetime-ns',
-    }),
+    encoded: decodeClientField(encodedTimes, { datetimeOriginNs: String(origin), encodedScaleMs: 1, kind: 'datetime-ns' }),
     epoch: { kind: 'datetime-ns', values: BigInt64Array.from(list(() => origin + BigInt(Math.floor(random() * 2 ** 52)) * 3n)) },
+    exact: decodeClientField(encodedTimes, {
+      datetimeOriginNs: String(origin), encodedScaleMs: 1, epochNsValues: list(() => random() < 0.1 ? undefined : String(origin + BigInt(Math.floor(random() * 2 ** 52)))) as string[], kind: 'datetime-ns',
+    }),
     flag: { kind: 'boolean', values: list(() => pick([true, false, null])) },
     group: { kind: 'numeric', values: Uint8Array.from(list(() => 3 + random() * 40)) },
     many: { kind: 'categorical', values: list(() => `${Math.floor(random() * 5000)}`) },
@@ -79,10 +81,10 @@ for (const rowCount of [700, KERNEL_ROWS * 3 + 99]) {
     {}, { orderBy: 'counter' }, { partitionBy: ['group'] }, { partitionBy: ['category'] }, { partitionBy: ['flag', 'group'] }, { partitionBy: ['many'] },
     { partitionBy: ['whole'] }, { partitionBy: ['mixed', 'many'] }, { partitionBy: ['odd'] }, { partitionBy: ['texts'] },
     { orderBy: 'price' }, { orderBy: 'price', partitionBy: ['category'] }, { orderBy: 'epoch', partitionBy: ['group'] }, { orderBy: 'encoded' }, { orderBy: 'mixed' },
-    { orderBy: 'scaled', partitionBy: ['many'] }, { orderBy: 'odd' }, { orderBy: 'category' }, { orderBy: 'flag', partitionBy: ['category'] }, { orderBy: 'texts' },
+    { orderBy: 'scaled', partitionBy: ['many'] }, { orderBy: 'odd' }, { orderBy: 'category' }, { orderBy: 'flag', partitionBy: ['category'] }, { orderBy: 'texts' }, { orderBy: 'exact', partitionBy: ['group'] },
   ];
   for (const [index, options] of cases.entries()) {
-    const inputs = ['price', 'epoch', 'encoded', 'scaled', 'mixed', 'texts'];
+    const inputs = ['price', 'epoch', 'encoded', 'scaled', 'mixed', 'texts', 'exact'];
     // The expected order takes long for many rows.
     for (const input of rowCount > KERNEL_ROWS ? [inputs[index % inputs.length]!] : inputs) {
       const transformation: Difference = {

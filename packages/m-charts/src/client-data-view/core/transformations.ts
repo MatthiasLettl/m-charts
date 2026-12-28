@@ -4,7 +4,7 @@ import { createRowReader, withNumber, type BlockReader } from './columnScan.js';
 import { calculateCodes, type CodeContext } from './codeFormula.js';
 import { calculateDifferences } from './differences.js';
 import { compileDataExpression, datetimeBigInt, finiteNumeric, type CompiledExpression } from './expressions.js';
-import { createNumberReader, getTimeNumbers, type ColumnCache } from './fieldAccess.js';
+import { createNumberReader, getExactTimes, getTimeNumbers, pickTimed, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
 import {
   createFormulaColumn, createFormulaField, createValueColumn, createValueField, getFieldIdentity, getFormula, getValueFormula, writeNumbers, type FormulaColumn, type ValueColumn,
@@ -106,7 +106,7 @@ export function evaluateTransformation(
     ) };
   }
   const { factor, offset } = transformation;
-  const read = input.kind === 'numeric' ? createNumberReader(input) : createEpochReader(input);
+  const read = input.kind === 'numeric' ? createNumberReader(input) : createEpochReader(input, cache);
   const readInput = createFieldReader(input);
   return createNumbers(withNumber((start, count, out) => {
     read(start, count, out);
@@ -130,8 +130,10 @@ export function findFields(definition: unknown): string[] {
 const FIELD_KEYS: ReadonlySet<string> = new Set(['field', 'input', 'orderBy', 'xField', 'yField']);
 
 /** Nanoseconds since 1970, rounded once to the closest number as a conversion of the exact time is. */
-function createEpochReader(field: ClientDataField): BlockReader {
-  if (getValueFormula(field) === undefined && (isFieldDecoded(field) || field.values instanceof BigInt64Array)) return createNumberReader(field);
+function createEpochReader(field: ClientDataField, cache: ColumnCache): BlockReader {
   const readRow = createFieldReader(field);
+  const times = getTimeNumbers(field) === null ? getExactTimes(field, cache) : undefined;
+  if (times !== undefined) return withNumber(createRowReader((row) => datetimeBigInt(readRow(row))), pickTimed({ op: 'column', values: times.epochs }, times));
+  if (getValueFormula(field) === undefined && (isFieldDecoded(field) || field.values instanceof BigInt64Array)) return createNumberReader(field);
   return getTimeNumbers(field)?.read ?? createRowReader((row) => datetimeBigInt(readRow(row)));
 }

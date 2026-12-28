@@ -3,7 +3,7 @@ import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { KERNEL_ROWS, writeRows, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { createRowwiseTest, withKernel, type BlockTest } from './columnScan.js';
 import { compileDataExpression } from './expressions.js';
-import { getColumnCodes, getUsedValues, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
+import { getColumnCodes, getUsedValues, startsWith, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
 import { createListField } from './growingFields.js';
 import type { NumberBlockContext } from './numberBlocks.js';
 import { compilePredicate } from './predicates.js';
@@ -48,7 +48,7 @@ const resultsByCodes = new WeakMap<ColumnCodes, Results & { readonly places: Map
 const testResults = new WeakMap<ColumnCache, WeakMap<ClientDataPredicate, Results>>();
 
 /** @internal */
-export type CodeContext = NumberBlockContext & { readonly cache: ColumnCache; readonly rowCount: number };
+export type CodeContext = NumberBlockContext & { readonly rowCount: number };
 
 /** Null when the results have to be calculated row by row. `known` has the results of the first rows. */
 export function calculateCodes(expression: ClientDataExpression, context: CodeContext, known?: ColumnCodes | null): ColumnCodes | null {
@@ -87,7 +87,7 @@ function calculateResults({ count, inputs }: Combinations, known: Results | unde
   // The numbers of the combinations stay the same when only the last input has more values.
   const isContinued = known?.inputs.length === inputs.length && inputs.every((values, index) => {
     const before = known.inputs[index]!;
-    return (index === inputs.length - 1 ? values.length >= before.length : values.length === before.length) && before.every((value, place) => value === values[place]);
+    return (index === inputs.length - 1 || values.length === before.length) && startsWith(values, before);
   });
   const from = isContinued ? known.table.length : 0;
   const table = from === count ? known!.table : new Float64Array(count);

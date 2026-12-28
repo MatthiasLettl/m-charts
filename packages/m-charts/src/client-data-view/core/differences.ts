@@ -6,7 +6,7 @@ import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { numberOnWorkers, sortColumn, type SortNumbers } from '../../plot-engine/core/sortThreads.js';
 import { BLOCK_ROWS, isNumberArray, type BlockReader } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
-import { createColumnCache, createNumberReader, derive, getColumnCodes, getTimeNumbers, getUsedValues, type ColumnCache } from './fieldAccess.js';
+import { createColumnCache, createNumberReader, derive, getColumnCodes, getExactTimes, getTimeNumbers, getUsedValues, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, isFieldDecoded } from './fieldDecoding.js';
 import { getFormula } from './formulaColumn.js';
 import { canonicalValue, compareValues, toBoolean } from './predicates.js';
@@ -22,6 +22,8 @@ const MOST_ROWS = 0.95;
 interface DifferenceFields {
   readonly direction: 'backward' | 'forward';
   readonly input: ClientDataField;
+  /** The exact times of the input, with the smallest number for rows without one. */
+  readonly inputTimes?: BigInt64Array;
   readonly missingValue?: 'null' | 'zero';
   /** Rows follow each other in the order of its values. */
   readonly order: ClientDataField | undefined;
@@ -42,8 +44,9 @@ interface RowParts {
  * first rows. The new one continues it, unless new rows come before or change some of them.
  */
 export function calculateDifferences(
-  fields: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number, known?: Float64Array,
+  given: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number, known?: Float64Array,
 ): Float64Array {
+  const fields = withExactTimes(given, cache);
   const appended = known && appendDifferences(fields, activeMask, cache, rowCount, known);
   if (appended) return appended;
   const values = calculateAll(fields, activeMask, cache, rowCount);
@@ -52,8 +55,17 @@ export function calculateDifferences(
   return values;
 }
 
+/** Times that are texts or bigints take a detour for every row. */
+function withExactTimes(fields: DifferenceFields, cache: ColumnCache): DifferenceFields {
+  const [input, order] = [fields.input, fields.order].map((field) => field && getTimeNumbers(field) === null ? getExactTimes(field, cache) : undefined);
+  const toField = (values: BigInt64Array) => ({ kind: 'datetime-ns', values }) as const;
+  return {
+    ...fields, ...(input && (input.rows ? { inputTimes: input.epochs } : { input: toField(input.epochs) })), ...(order && !order.rows && { order: toField(order.epochs) }),
+  };
+}
+
 function calculateAll(fields: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number): Float64Array {
-  const { direction, input, missingValue, order, parts: partFields } = fields;
+  const { direction, missingValue, order, parts: partFields } = fields;
   const orderFields = order === undefined ? [] : [order];
   const allFields = [...partFields, ...orderFields];
   const share = allFields.length === 0 ? 1 : getRowMaskCount(activeMask) / rowCount;
@@ -71,12 +83,12 @@ function calculateAll(fields: DifferenceFields, activeMask: RowMask, cache: Colu
   const isForward = direction === 'forward';
   const missing = missingValue === 'zero' ? 0 : NaN;
   const values = createSharedArray(Float64Array, rowCount);
-  const difference = rowCount < KERNEL_ROWS ? undefined : getDifferenceKernel(input);
+  const difference = rowCount < KERNEL_ROWS ? undefined : getDifferenceKernel(fields);
   if (difference !== undefined && writeDifferences(
     { difference, isForward, missing, parts: { ...parts, isGrouped }, rows: { mask: activeMask, op: 'mask' } }, rowCount, values, rows ?? undefined,
   )) return values;
 
-  const subtract = createSubtraction(input, rowCount);
+  const subtract = createSubtraction(fields, rowCount);
   /** The last row of each part, counted from one. */
   const last = new Uint32Array(count);
   values.fill(NaN);
@@ -115,13 +127,13 @@ function calculateOnce(fields: DifferenceFields, activeMask: RowMask, cache: Col
     for (let index = 0; index < rows.length; index += 1) picked[index] = values[rows[index]!];
     return { kind: field.kind, values: picked };
   };
-  const { direction, input, missingValue, order, parts } = fields;
+  const { direction, missingValue, order, parts } = fields;
   const missing = missingValue === 'zero' ? 0 : NaN;
   const isFew = rows.length < rowCount * FEW_ROWS;
   const allFields = [...parts, ...order === undefined ? [] : [order]];
   const { keys, rows: sorted } = isFew ? sortByFields(allFields.map(pick), parts.length, createColumnCache(), rows.length)
     : sortByFields(allFields, parts.length, cache, rowCount, rows.slice());
-  const subtract = createSubtraction(input, rowCount, isFew);
+  const subtract = createSubtraction(fields, rowCount, isFew);
   const values = createSharedArray(Float64Array, rowCount).fill(NaN);
   for (let index = 0, last = -1, previous = -1; index < sorted.length; index += 1) {
     const row = sorted[index]!;
@@ -161,7 +173,7 @@ const MAX_LAST_ROWS = 2 ** 21;
 
 /** Looks only at the rows behind those of `known`. Null when these do not just come after the ones before. */
 function appendDifferences(
-  { direction, input, missingValue, order, parts }: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number, known: Float64Array,
+  { direction, input, inputTimes, missingValue, order, parts }: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number, known: Float64Array,
 ): Float64Array | null {
   const from = known.length;
   let state = lastRows.get(known);
@@ -200,7 +212,7 @@ function appendDifferences(
     if (last.size > MAX_LAST_ROWS) return giveUp();
   }
   const missing = missingValue === 'zero' ? 0 : NaN;
-  const subtract = createSubtraction(input, rowCount, true);
+  const subtract = createSubtraction({ input, inputTimes }, rowCount, true);
   const values = extendColumn(known, rowCount);
   for (let row = from; row < rowCount; row += 1) {
     if (!isRowMarked(activeMask, row)) {
@@ -225,7 +237,8 @@ function getNumber<Key>(numbers: Map<Key, number>, key: Key): number {
   return number;
 }
 
-function getDifferenceKernel(input: ClientDataField): BigInt64Array | NumberKernel | undefined {
+function getDifferenceKernel({ input, inputTimes }: DifferenceFields): BigInt64Array | NumberKernel | undefined {
+  if (inputTimes !== undefined) return undefined;
   if (input.kind === 'numeric') return createNumberReader(input).number;
   if (!isFieldDecoded(input) && input.values instanceof BigInt64Array) return input.values;
   return getTimeNumbers(input)?.read.number;
@@ -236,18 +249,23 @@ const HIGH = 2 ** 32;
 /** The lower and the upper half of every time in a column of 64 bit integers. As numbers, large ones round first. */
 function getEpochHalves(field: ClientDataField): Int32Array | null {
   if (field.kind !== 'datetime-ns' || isFieldDecoded(field) || !(field.values instanceof BigInt64Array)) return null;
-  const { buffer, byteOffset, length } = field.values;
-  return new Int32Array(buffer, byteOffset, length * 2);
+  return toHalves(field.values);
 }
 
+const toHalves = ({ buffer, byteOffset, length }: BigInt64Array): Int32Array => new Int32Array(buffer, byteOffset, length * 2);
+
+/** The upper half of the smallest number, whose lower one is zero. */
+const NO_TIME = -(2 ** 31);
+
 /** The value of one row less the value of another, or NaN when one of them has none. `isForFew` does not copy a column for some of its rows. */
-function createSubtraction(input: ClientDataField, rowCount: number, isForFew = false): (row: number, other: number) => number {
+function createSubtraction({ input, inputTimes }: Pick<DifferenceFields, 'input' | 'inputTimes'>, rowCount: number, isForFew = false): (row: number, other: number) => number {
   const read = input.kind === 'numeric' ? createNumberReader(input) : getTimeNumbers(input)?.read;
   const numbers = findNumbers(input) ?? (read === undefined || isForFew ? undefined : copyNumbers(read, rowCount));
   if (numbers !== undefined) return (row, other) => numbers[row]! - numbers[other]!;
-  const halves = getEpochHalves(input);
+  const halves = inputTimes === undefined ? getEpochHalves(input) : toHalves(inputTimes);
   if (halves !== null) {
-    return (row, other) => (halves[row * 2 + 1]! - halves[other * 2 + 1]!) * HIGH + ((halves[row * 2]! >>> 0) - (halves[other * 2]! >>> 0));
+    const hasTime = (row: number) => inputTimes === undefined || halves[row * 2 + 1] !== NO_TIME || halves[row * 2] !== 0;
+    return (row, other) => !hasTime(row) || !hasTime(other) ? NaN : (halves[row * 2 + 1]! - halves[other * 2 + 1]!) * HIGH + ((halves[row * 2]! >>> 0) - (halves[other * 2]! >>> 0));
   }
   const readRow = createFieldReader(input);
   if (input.kind === 'numeric') return (row, other) => (finiteNumeric(readRow(row)) ?? NaN) - (finiteNumeric(readRow(other)) ?? NaN);

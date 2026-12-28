@@ -6,7 +6,7 @@ import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { nextNumber } from '../../plot-engine/core/nextNumber.js';
 import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
-import { createRowRunner, writeRows, type KernelTimes } from '../../plot-engine/core/rowKernels.js';
+import { createRowRunner, KERNEL_ROWS, writeRows, type KernelTimes, type NumberKernel, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import { datetimeBigInt } from './expressions.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, type CategoryList, type FieldDecoding } from './fieldDecoding.js';
 import { getFieldIdentity, getFormula, getValueFormula } from './formulaColumn.js';
@@ -66,8 +66,8 @@ export function derive<Value>({ derived }: ColumnCache, name: string, fields: re
 }
 
 /** Keeps nothing that follows from other columns than the ones of these fields. */
-export function forgetColumns({ derived }: ColumnCache, fields: readonly ClientDataField[]): void {
-  const columns = new Set<object>(fields.map(getColumnKey));
+export function forgetColumns({ derived, epochs }: ColumnCache, fields: readonly ClientDataField[]): void {
+  const columns = new Set<object>(fields.map(getColumnKey).flatMap((key) => [key, epochs.get(key) ?? key]));
   derived.splice(0, derived.length, ...derived.filter(({ inputs }) => inputs.every((input) => columns.has(input))));
 }
 
@@ -89,6 +89,9 @@ export function isRelabeled(next: ClientDataField, previous: ClientDataField, la
   if (!decoding?.categories || !known?.categories) return decoding?.categories !== known?.categories;
   return hasSomeCode(known.source, known.length, findChangedCodes(decoding.categories, known.categories, ({ value }) => value), largest);
 }
+
+export const startsWith = (values: readonly ClientDataValue[], first: readonly ClientDataValue[]): boolean =>
+  values === first || first.length <= values.length && first.every((value, index) => Object.is(value, values[index]));
 
 /** The numbers that stand for something else in one of two lists. */
 export function findChangedCodes<Category extends { readonly encoded: number }>(
@@ -160,6 +163,25 @@ export function getKernelTimes(field: ClientDataField): KernelTimes | undefined 
   const number = decoding.numbers?.result?.number;
   return number && decoding.origin !== undefined ? { number, origin: decoding.origin } : undefined;
 }
+
+/** Exact times in 64 bits. */
+export interface ExactTimes {
+  readonly epochs: BigInt64Array;
+  /** The rows that have one. Undefined when all of them do. */
+  readonly rows?: RowKernel;
+}
+
+/** The times of a column with many rows, which kernels cannot read as they are. Undefined for others, and when a time does not fit into 64 bits. */
+export function getExactTimes(field: ClientDataField, cache: ColumnCache): ExactTimes | undefined {
+  if (field.kind !== 'datetime-ns' || getFieldLength(field) < KERNEL_ROWS || getValueFormula(field) !== undefined || getKernelTimes(field) !== undefined) return undefined;
+  const epochs = getEpochs(field, cache);
+  if (epochs === null) return undefined;
+  return { epochs, ...(!wholeEpochs.has(epochs) && { rows: { max: MAX_EPOCH, min: NO_EPOCH + 1n, op: 'epochs', values: epochs } }) };
+}
+
+/** A number for each row that has a time. */
+export const pickTimed = (number: NumberKernel, { rows }: Partial<ExactTimes>): NumberKernel =>
+  rows === undefined ? number : { number, op: 'pick', otherwise: { op: 'number', value: NaN }, rows };
 
 /** Numbers that a range of a field can be looked up in. */
 export interface RangeColumn {
@@ -271,7 +293,7 @@ export function getColumnCodes(field: ClientDataField, { codes }: ColumnCache): 
     const { codes: first, largest } = known ?? {};
     const before = known;
     if (known?.encodedValues) known = { ...known, values: known.encodedValues };
-    known = decoding?.hasOwnTimes ? null : createColumnCodes(source, readSource ?? ((row) => source[row]), known);
+    known = decoding?.ownTimes ? null : createColumnCodes(source, readSource ?? ((row) => source[row]), known);
     // The rows before have the same codes.
     if (known !== null && largest !== undefined) known.largest = Math.max(largest, measureLargest(known.codes, first!.length - first!.length % 32));
     if (known !== null && decoding !== undefined) {
@@ -395,6 +417,8 @@ export function getTimeNumbers(field: ClientDataField): TimeNumbers | null {
 /** Marks a row without a time. */
 const NO_EPOCH = -(2n ** 63n);
 const MAX_EPOCH = 2n ** 63n - 1n;
+/** Columns that have a time for every row. */
+const wholeEpochs = new WeakSet<BigInt64Array>();
 
 /** Nanoseconds since 1970 in 64 bits, or null when a time does not fit. Takes eight bytes per row, once. */
 function getEpochs(field: ClientDataField, { epochs }: ColumnCache): BigInt64Array | null {
@@ -404,17 +428,31 @@ function getEpochs(field: ClientDataField, { epochs }: ColumnCache): BigInt64Arr
   return known;
 }
 
+/** Reads the texts of exact times directly, as `decode` would also look at everything else that a column can have. */
+function createEpochReader(field: ClientDataField): (row: number) => bigint | null {
+  const read = createFieldReader(field);
+  const { ownTimes, sourceNumbers } = getFieldDecoding(field) ?? {};
+  if (!ownTimes || !sourceNumbers) return (row) => datetimeBigInt(read(row));
+  return (row) => {
+    const text = ownTimes[row];
+    return text && Number.isFinite(sourceNumbers[row]) ? datetimeBigInt(text) : datetimeBigInt(read(row));
+  };
+}
+
 /** `known` has the first rows. */
 function createEpochs(field: ClientDataField, known: BigInt64Array | undefined): BigInt64Array | null {
   if (!isFieldDecoded(field) && field.values instanceof BigInt64Array) return field.values;
-  const read = createFieldReader(field);
+  const read = createEpochReader(field);
   const length = getFieldLength(field);
-  const epochs = known === undefined ? new BigInt64Array(length) : extendColumn(known, length);
+  const epochs = known === undefined ? createSharedArray(BigInt64Array, length) : extendColumn(known, length);
+  let isWhole = known === undefined || wholeEpochs.has(known);
   for (let row = known?.length ?? 0; row < length; row += 1) {
-    const value = datetimeBigInt(read(row));
+    const value = read(row);
     if (value !== null && (value <= NO_EPOCH || value > MAX_EPOCH)) return null;
     epochs[row] = value ?? NO_EPOCH;
+    if (value === null) isWhole = false;
   }
+  if (isWhole) wholeEpochs.add(epochs);
   return epochs;
 }
 

@@ -60,7 +60,7 @@ export function createListField(kind: ClientDataFieldKind, length: number, readS
   const field: ClientDataField = { kind, values: createReadonlyArrayView(length, readSource) };
   setFieldDecoding(field, {
     decode: (value) => value,
-    hasOwnTimes: false, length, numbers: null, readSource, source: field.values, sourceNumbers: undefined,
+    length, numbers: null, readSource, source: field.values, sourceNumbers: undefined,
   });
   return field;
 }

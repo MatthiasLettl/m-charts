@@ -1,6 +1,6 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { decodeClientField, getClientSource, isClientSource, type ClientAxisEncoding } from '../../client-data-view/core/encoding.js';
-import type { ColumnCodes } from '../../client-data-view/core/fieldAccess.js';
+import { startsWith, type ColumnCodes } from '../../client-data-view/core/fieldAccess.js';
 import { getFormula, getValueFormula } from '../../client-data-view/core/formulaColumn.js';
 import { createListField, type ClientDataFields } from '../../client-data-view/core/growingFields.js';
 import type { ClientDataFieldKind, ClientDataValue, ClientDataViewEvaluation } from '../../client-data-view/core/types.js';
@@ -100,7 +100,8 @@ const axesByCodes = new WeakMap<object, CodedAxis>();
 
 /** The axis of `known` still fits when a stream only added rows. */
 function createCodedAxis(codes: ColumnCodes, kind: TableColumnKind, known: CodedAxis | undefined): CodedAxis {
-  const isLonger = known !== undefined && known.axis.kind === kind && continues(codes.codes, known.codes.codes);
+  // Another formula can have the same codes for other values.
+  const isLonger = known !== undefined && known.axis.kind === kind && continues(codes.codes, known.codes.codes) && startsWith(codes.values, known.codes.values);
   if (isLonger && codes.values.length === known.codes.values.length) return { axis: known.axis, codes };
   const categories = codes.values.flatMap((value, encoded) => value === null ? [] : [{ encoded, label: String(value), value }]);
   const axis = { categories, kind } as unknown as XyEncodedAxis;

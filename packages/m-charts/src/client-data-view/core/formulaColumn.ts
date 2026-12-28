@@ -78,7 +78,7 @@ export function createFormulaField(
     },
   };
   setFieldDecoding(field, {
-    decode: (value) => value, hasOwnTimes: false, length, numbers: { convert: Number, isFalling: false, read, result: read },
+    decode: (value) => value, length, numbers: { convert: Number, isFalling: false, read, result: read },
     // As in an array of numbers.
     readSource: (row) => readRow(row) ?? Number.NaN,
     // Stands for the values, which nothing should read just to compare them.
@@ -109,7 +109,7 @@ export function createValueField(column: ValueColumn, activeMask: RowMask, known
     },
   };
   setFieldDecoding(field, {
-    decode: (value) => value, hasOwnTimes: false, length, numbers: null, readSource: read, source: { length }, sourceNumbers: undefined,
+    decode: (value) => value, length, numbers: null, readSource: read, source: { length }, sourceNumbers: undefined,
   });
   valueFormulas.set(field, { activeMask, column, get written() { return written; } });
   return field;

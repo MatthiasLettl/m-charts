@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 
 import { appendClientViewRows, createClientDataView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
 import { calculateCodes } from '../../packages/m-charts/src/client-data-view/core/codeFormula.ts';
+import { projectClientField, type ClientProjection } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
 import { evaluateClientDataView } from '../../packages/m-charts/src/client-data-view/core/evaluator.ts';
 import { createColumnCache, type ColumnCodes } from '../../packages/m-charts/src/client-data-view/core/fieldAccess.ts';
 import { createFieldReader } from '../../packages/m-charts/src/client-data-view/core/fieldDecoding.ts';
@@ -9,6 +11,7 @@ import { isRowMarked } from '../../packages/m-charts/src/client-data-view/core/r
 import type { ClientDataExpression, ClientDataFieldKind, ClientDataPredicate, ClientDataSet, ClientDataViewState } from '../../packages/m-charts/src/client-data-view/core/types.ts';
 import { createStreamedTableFields } from '../../packages/m-charts/src/m-table/core/clientView.ts';
 import type { TableColumns } from '../../packages/m-charts/src/m-table/core/types.ts';
+import { continues } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
 import { KERNEL_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import type { XyEncodedAxis } from '../../packages/m-charts/src/xy-plot/core/encodedAxis.ts';
 
@@ -75,12 +78,14 @@ for (const Type of [Uint8Array, Uint16Array]) {
     };
     fill(KERNEL_ROWS - 40);
     const view = createClientDataView({ dataset: readFields(values, categories, count, kinds), state });
-    view.evaluate();
+    let last = view.evaluate();
+    const projections = new Map<string, ClientProjection>();
     while (count < ROWS) {
       if (random() < 0.15) {
         state = { ...state, filters: state.filters.map((filter) => ({ ...filter, enabled: filter.enabled === false })) };
         view.replaceState({ ...view.exportState(), filters: state.filters });
-        view.evaluate();
+        last = view.evaluate();
+        projections.clear();
       }
       const before = categories.length;
       const change = pick(['add', 'add in place', 'none', 'none', 'none', 'rename', 'reorder']);
@@ -101,7 +106,19 @@ for (const Type of [Uint8Array, Uint16Array]) {
           if (isRowMarked(evaluation.activeMask, row) !== isShown) assert.fail(`${step}: row ${row}`);
           if (isShown && read(row) !== readExpected(row)) assert.fail(`${step}: ${key} is ${String(read(row))} instead of ${String(readExpected(row))} in row ${row}`);
         }
+        // What a chart draws. It starts over when a label of the first rows changes.
+        if (!continues(evaluation, last)) projections.delete(key);
+        const projection = projectClientField(evaluation.fields[key]!, [], undefined, projections.get(key));
+        const expected = projectClientField(complete.fields[key]!, []);
+        projections.set(key, projection);
+        assert.ok(isDeepStrictEqual(projection.encoding, expected.encoding), `${step}: categories of ${key}`);
+        const [codes, expectedCodes] = [projection, expected].map((projected) => projected.getCodes!()) as [Uint32Array, Uint32Array];
+        for (let row = random() < 0.2 ? 0 : count - 900; row < count; row += 1) {
+          if (!isRowMarked(complete.activeMask, row)) continue;
+          if (!Object.is(projection.values[row], expected.values[row]) || codes[row] !== expectedCodes[row]) assert.fail(`${step}: number of ${key} in row ${row}`);
+        }
       }
+      last = evaluation;
     }
   }
 }

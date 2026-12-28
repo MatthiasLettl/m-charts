@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 
 import { decodeClientField } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
+import { appendClientViewRows } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
+import { markCalculatedTimes } from '../../packages/m-charts/src/client-data-view/core/fieldDecoding.ts';
 import type { ClientDataExpression, ClientDataField, ClientDataPredicate, ClientDataTransformation } from '../../packages/m-charts/src/client-data-view/core/types.ts';
 import { createClientDataView } from '../../packages/m-charts/src/client-data-view/index.ts';
 import { KERNEL_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
@@ -12,6 +14,7 @@ const random = () => {
 };
 const rowCount = KERNEL_ROWS + 777;
 const list = <T>(create: (row: number) => T) => Array.from({ length: rowCount }, (_, row) => create(row));
+const pick = <T>(values: readonly T[]): T => values[Math.floor(random() * values.length)]!;
 const field = (name: string) => ({ field: name, op: 'field' }) as const;
 
 // The functions of the browser and the remainder give the same numbers as a loop, also for the values at their limits.
@@ -50,11 +53,28 @@ const decode = (values: Float64Array | Int32Array, origin: bigint, scale: number
   const value = values[row]!;
   return isFinite(value) ? origin + BigInt(Math.round(value * scale * 1_000_000)) : null;
 };
+// Lists have the times of an application, with gaps or without. The numbers of an encoded column are only used where it has no exact time.
+// The smallest number with 64 bits stands for a gap, so that a list with this time would need a loop.
+const fitting = epochs.with(0, 1n);
+const texts = list((row) => random() < 0.02 ? pick([null, undefined, '', 'soon', NaN, 1.5]) : pick([String(fitting[row]!), fitting[row]!, Math.floor(random() * 1e9)]));
+const readText = (row: number): bigint | null => {
+  const value = texts[row];
+  return typeof value === 'bigint' || typeof value === 'number' && Number.isInteger(value) || typeof value === 'string' && /^\d+$|^-\d+$/.test(value) ? BigInt(value!) : null;
+};
+const exact = list((row) => random() < 0.3 ? undefined : random() < 0.01 ? 'soon' : String(fitting[row]!));
+const readRounded = decode(offsets, origins[1]!, 1);
+// They only repeat what the numbers say, so nothing reads them.
+const calculated = markCalculatedTimes(new Proxy<string[]>([], { get: (_, key) => key === 'length' ? rowCount : assert.fail(`${String(key)} is not needed.`) }));
 const times: Record<string, readonly [ClientDataField, (row: number) => bigint | null]> = {
+  calculated: [decodeClientField(offsets, { ...axis(origins[1]!, 1), epochNsValues: calculated }), readRounded],
+  complete: [{ kind: 'datetime-ns', values: list((row) => String(epochs[row]! / 2n)) }, (row) => epochs[row]! / 2n],
   epochs: [{ kind: 'datetime-ns', values: epochs }, (row) => epochs[row]!],
+  exact: [decodeClientField(offsets, { ...axis(origins[1]!, 1), epochNsValues: exact as string[] }), (row) =>
+    !isFinite(offsets[row]!) || exact[row] === 'soon' ? null : exact[row] === undefined ? readRounded(row) : BigInt(exact[row])],
   far: [decodeClientField(offsets, axis(origins[3]!, 1)), decode(offsets, origins[3]!, 1)],
   near: [decodeClientField(offsets, axis(origins[1]!, 1)), decode(offsets, origins[1]!, 1)],
   steps: [decodeClientField(steps, axis(origins[1]!, 0.1)), decode(steps, origins[1]!, 0.1)],
+  texts: [{ kind: 'datetime-ns', values: texts }, readText],
   zero: [decodeClientField(steps, axis(origins[0]!, 1000)), decode(steps, origins[0]!, 1000)],
 };
 const view = createClientDataView({ dataset: { fields: Object.fromEntries(Object.entries(times).map(([name, [own]]) => [name, own])), rowCount } });
@@ -68,7 +88,9 @@ for (const to of names) {
   for (let row = 0; row < rowCount; row += 1) {
     const time = readTo(row);
     same(fields.seconds!.values[row], time === null ? NaN : Number(time) * 1e-9 + 3, `${to} ${row}`);
-    assert.equal(styles.opacity!.values[row], time === null ? 0 : Math.fround(Math.max(0, Math.min(1, (Number(time) - 1.7e18) / 1e17))));
+    // A scale only knows numbers.
+    const isShown = time !== null && typeof fields[to]!.values[row] !== 'string';
+    assert.equal(styles.opacity!.values[row], isShown ? Math.fround(Math.max(0, Math.min(1, (Number(time) - 1.7e18) / 1e17))) : 0, `${to} ${row}`);
   }
   for (const from of names) {
     const readFrom = times[from]![1];
@@ -98,3 +120,44 @@ view.replaceState({ ...view.exportState(), filters: [
   { id: 'bound', predicate: { comparison: 'lt', left: { op: 'literal', value: String(middle) }, op: 'compare', right: field('epochs') } },
 ] });
 assert.equal(view.evaluate().metrics.activeRowCount, epochs.reduce((count, time) => count + Number(time > middle), 0));
+
+// Lists of times get longer in a stream, and their first gap can come late.
+{
+  const first = KERNEL_ROWS + 5;
+  const steps = [first + 39, first + 60, first + 61, first + 700, KERNEL_ROWS * 2 + 50];
+  const list = <T>(create: (row: number) => T) => Array.from({ length: steps.at(-1)! }, (_, row) => create(row));
+  const text = list((row) => row === first + 40 || row === first + 300 ? null : String(origins[1]! + BigInt(row) * 1_000_003n));
+  const encoded = Float64Array.from(list((row) => row === first + 41 ? NaN : row));
+  const own = list((row) => row === first + 42 ? 'soon' : row % 2 === 0 ? String(origins[1]! + BigInt(row) * (row % 4 === 0 ? 1_000_001n : 1_000_004n)) : undefined);
+  const createFields = (count: number): Record<string, ClientDataField> => ({
+    encoded: decodeClientField(encoded.subarray(0, count), { ...axis(origins[1]!, 1), epochNsValues: own.slice(0, count) as string[] }),
+    text: { kind: 'datetime-ns', values: text.slice(0, count) },
+  });
+  const compare = (comparison: 'gt' | 'lt') => ({ id: 'later', predicate: { comparison, left: field('text'), op: 'compare', right: field('encoded') } }) as const;
+  const state = {
+    filters: [compare('gt')],
+    transformations: [
+      { expression: { left: field('text'), op: 'subtract', right: field('encoded') }, id: 'time', op: 'calculate', output: 'time' },
+      { direction: 'backward', id: 'step', input: 'text', op: 'difference', output: 'step' },
+      { factor: 1e-9, id: 'seconds', input: 'encoded', offset: 0, op: 'affine', output: 'seconds' },
+    ],
+  } as const;
+  const stream = createClientDataView({ dataset: { fields: createFields(first), rowCount: first }, state });
+  stream.evaluate();
+  for (const count of steps) {
+    appendClientViewRows(stream, createFields(count), count);
+    // Another filter reads all rows again, from the times that the stream has collected.
+    for (const [index, comparison] of (['gt', 'lt', 'gt'] as const).entries()) {
+      if (index > 0) stream.updateFilter('later', compare(comparison));
+      const { activeMask, fields } = stream.evaluate();
+      const complete = createClientDataView({ dataset: { fields: createFields(count), rowCount: count }, state: { ...state, filters: [compare(comparison)] } }).evaluate();
+      for (let row = first - 100; row < count; row += 1) {
+        const start = own[row] === undefined ? origins[1]! + BigInt(row) * 1_000_000n : own[row] === 'soon' || Number.isNaN(encoded[row]) ? null : BigInt(own[row]);
+        const end = text[row] === null ? null : BigInt(text[row]!);
+        const expected = end !== null && start !== null && !Number.isNaN(encoded[row]) && (comparison === 'gt' ? end > start : end < start);
+        for (const mask of [activeMask, complete.activeMask]) assert.equal((mask[row >>> 5]! >>> (row & 31) & 1) === 1, expected, `${comparison} in row ${row} of ${count}`);
+        if (expected) for (const key of ['time', 'step', 'seconds']) assert.ok(Object.is(fields[key]!.values[row], complete.fields[key]!.values[row]), `${key} of row ${row} of ${count}`);
+      }
+    }
+  }
+}

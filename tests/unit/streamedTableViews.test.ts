@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 
 import { appendClientViewRows, createClientDataView } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
-import type { ClientDataFieldKind, ClientDataViewState } from '../../packages/m-charts/src/client-data-view/core/types.ts';
+import type { ClientDataExpression, ClientDataFieldKind, ClientDataViewState } from '../../packages/m-charts/src/client-data-view/core/types.ts';
 import { createStreamedTableFields, createTableClientDataView, createTableViewReader, getRowLooks, viewSources } from '../../packages/m-charts/src/m-table/core/clientView.ts';
 import { createCategoryLevels, createNumberLevels, findCategories, type KnownLevels } from '../../packages/m-charts/src/m-table/core/levels.ts';
 import { createOwnOrder, createPlainOrder, type TableRowOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
 import type { TableColumns, TablePlotSpec } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { runNow } from '../../packages/m-charts/src/m-table/core/work.ts';
 import { continues, markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
+import { KERNEL_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 import type { XyEncodedAxis } from '../../packages/m-charts/src/xy-plot/core/encodedAxis.ts';
 
 let seed = 5;
@@ -149,6 +150,55 @@ for (let count = BATCH * 2; count - BATCH < ROWS; count += BATCH) {
     const next = appendClientViewRows(view, readKindFields(2_060, 0, 1, 2), 2_060);
     assert.equal(next.metrics.activeRowCount, 2_050, Type.name);
     assert.ok(continues(next, named), Type.name);
+  }
+}
+
+// The numbers of a formula with texts can stay the same while its texts change, by another formula or by a batch that names a number.
+{
+  const label = (encoded: number) => ({ encoded, label: `kind ${encoded}`, value: `kind ${encoded}` });
+  const calculateLoud = (expression: ClientDataExpression) => ({ expression, id: 'loud', op: 'calculate', output: 'loud' }) as const;
+  const kind = { field: 'kind', op: 'field' } as const;
+  const add = (suffix: string) => calculateLoud({ args: [kind, { op: 'literal', value: suffix }], op: 'concat' });
+  const rename = (value: string) => calculateLoud({ branches: [{ value: { op: 'literal', value }, when: { field: 'kind', op: 'eq', value: 'kind 1' } }], fallback: kind, op: 'case' });
+  const spec: TablePlotSpec = { columns: [{ key: 'kind' }, { key: 'loud', kind: 'categorical' }] };
+  for (const Type of [Uint8Array, Uint16Array, Uint32Array]) {
+    const codes = Type.from({ length: KERNEL_ROWS + 900 }, (_, row) => row % 3);
+    const readKinds = (rowCount: number, ...known: readonly number[]): TableColumns => ({
+      axisByColumn: { kind: { categories: known.map(label), columnKey: 'kind', domain: { max: 2, min: 0 }, kind: 'categorical', parameterName: 'kind', title: 'Kind' } },
+      rowCount, values: { kind: codes.subarray(0, rowCount) },
+    });
+    const show = ({ columns, source }: ReturnType<ReturnType<typeof createTableViewReader>>) => {
+      const { loud } = viewSources.get(columns)!;
+      const texts = [0, 1, 2].map((row) => loud!.read(row));
+      assert.deepEqual(texts, [0, 1, 2].map((row) => source.fields.loud!.values[row]));
+      return texts;
+    };
+
+    const columns = readKinds(codes.length, 0, 1, 2);
+    const view = createTableClientDataView({ columns, state: { transformations: [add('!')] } });
+    const read = createTableViewReader({ view }, columns);
+    assert.deepEqual(show(read(spec)), ['kind 0!', 'kind 1!', 'kind 2!'], Type.name);
+    for (const [formula, texts] of [
+      [add('?'), ['kind 0?', 'kind 1?', 'kind 2?']], [rename('alpha'), ['kind 0', 'alpha', 'kind 2']], [rename('zulu'), ['kind 0', 'zulu', 'kind 2']], [rename('kind 0'), ['kind 0', 'kind 0', 'kind 2']],
+    ] as const) {
+      view.updateTransformation('loud', formula);
+      assert.deepEqual(show(read(spec)), texts, Type.name);
+    }
+
+    const kindOf = new Map<string, ClientDataFieldKind>();
+    const batches = [readKinds(KERNEL_ROWS, 0, 2), readKinds(KERNEL_ROWS + 10, 0, 1, 2), readKinds(KERNEL_ROWS + 900, 0, 1, 2)] as const;
+    for (const [index, batch] of batches.slice(1).entries()) markAppended(batch.values.kind!, batches[index]!.values.kind!);
+    const fieldsOf = (batch: TableColumns) => createStreamedTableFields(batch, kindOf, {});
+    const stream = createClientDataView({ dataset: { fields: fieldsOf(batches[0]), rowCount: KERNEL_ROWS }, state: { transformations: [add('!')] } });
+    const readStreamed = createTableViewReader({ view: stream }, batches[0]);
+    const shown = batches.map((batch, index) => {
+      if (index > 0) appendClientViewRows(stream, fieldsOf(batch), batch.rowCount!);
+      const next = readStreamed(spec, batch);
+      return { axis: viewSources.get(next.columns)!.loud!.axis!, texts: show(next) };
+    });
+    assert.deepEqual(shown.map(({ texts }) => texts[1]), ['!', 'kind 1!', 'kind 1!'], Type.name);
+    // The table keeps its order from here on.
+    assert.ok(continues(shown[2]!.axis, shown[1]!.axis) && !continues(shown[1]!.axis, shown[0]!.axis), Type.name);
   }
 }
 

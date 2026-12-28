@@ -40,8 +40,8 @@ export interface FieldDecoding {
   /** Nanoseconds since 1970 that `numbers` leaves out. */
   readonly origin?: bigint;
   readonly length: number;
-  /** Whether single rows have an exact time of their own, so that equal source values can differ. */
-  readonly hasOwnTimes: boolean;
+  /** Exact times of single rows, so that equal source values can differ. */
+  readonly ownTimes?: readonly (string | undefined)[] | undefined;
   /** Stands for the column. `readSource` reads it. */
   readonly source: ArrayLike<ClientDataValue>;
   /** The source, when a chart can draw it. */
@@ -51,6 +51,16 @@ export interface FieldDecoding {
   readonly renew?: (source: ArrayLike<ClientDataValue>) => ClientDataField;
   readSource(row: number): ClientDataValue;
 }
+
+const calculatedTimes = new WeakSet<object>();
+
+/** Tells that a list of exact times only says what the numbers of the column say, so that nothing has to read it. */
+export function markCalculatedTimes<Times extends readonly string[]>(times: Times): Times {
+  calculatedTimes.add(times);
+  return times;
+}
+
+export const areTimesCalculated = (times: object): boolean => calculatedTimes.has(times);
 
 const decodings = new WeakMap<object, FieldDecoding>();
 

@@ -4,7 +4,7 @@ import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKe
 import { BLOCK_ROWS, createBlockReader, createRowReader, isNumberArray, measureColumn, withNumber } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
 import { createNumberReader, getColumnCodes, getKernelTimes, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
-import { createCategoryFinder, createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
+import { areTimesCalculated, createCategoryFinder, createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
 import { getFormula, getValueFormula, writeNumbers } from './formulaColumn.js';
 import { getGivenValues } from './renewedValues.js';
 import { isRowMarked, type RowMask } from './rowMask.js';
@@ -56,20 +56,20 @@ function createDecoding(values: ArrayLike<ClientDataValue>, kind: ClientDataFiel
   const origin = encoding?.datetimeOriginNs === undefined ? null : BigInt(encoding.datetimeOriginNs);
   const compactRead = (values as { __parallelCompactGetValue?: (index: number) => number }).__parallelCompactGetValue;
   const readSource = compactRead ?? ((row: number) => values[row]);
-  const { encodedOffset = 0, encodedScale = 1, encodedScaleMs = 1, epochNsValues } = encoding ?? {};
+  const { encodedOffset = 0, encodedScale = 1, encodedScaleMs = 1 } = encoding ?? {};
+  const epochNsValues = encoding?.epochNsValues && origin !== null && areTimesCalculated(encoding.epochNsValues) ? undefined : encoding?.epochNsValues;
   const isNumbers = compactRead !== undefined || isNumberArray(values);
   const read = compactRead === undefined ? createBlockReader(values) : createRowReader(compactRead);
-  const hasOwnTimes = kind === 'datetime-ns' && Boolean(epochNsValues?.length);
+  const ownTimes = kind === 'datetime-ns' && epochNsValues?.length ? epochNsValues : undefined;
   const apply = (op: 'add' | 'multiply', first: NumberKernel, second: number): NumberKernel => ({ numbers: [first, { op: 'number', value: second }], op });
   const convert = kind === 'numeric' ? (value: number) => value * encodedScale + encodedOffset
-    : kind === 'datetime-ns' && isNumbers && origin !== null && !hasOwnTimes
+    : kind === 'datetime-ns' && isNumbers && origin !== null && ownTimes === undefined
       ? (value: number) => Math.round(value * encodedScaleMs * 1_000_000) : null;
   // The same steps as in `convert`.
   const number = read.number && (kind === 'numeric' ? apply('add', apply('multiply', read.number, encodedScale), encodedOffset)
     : { number: apply('multiply', apply('multiply', read.number, encodedScaleMs), 1_000_000), op: 'round' } as const);
   return {
     ...(kind === 'categorical' && { categories }),
-    hasOwnTimes,
     length: values.length,
     numbers: convert && {
       convert, isFalling: (kind === 'numeric' ? encodedScale : encodedScaleMs) < 0, read, result: withNumber((start, count, out) => {
@@ -78,6 +78,7 @@ function createDecoding(values: ArrayLike<ClientDataValue>, kind: ClientDataFiel
       }, number),
     },
     origin: origin ?? undefined,
+    ownTimes,
     readSource,
     source: values,
     // Encoded chart columns use numbers; semantic raw string arrays have no
