@@ -302,9 +302,13 @@ for (const Type of [Float32Array, Float64Array, Int16Array]) {
   [values[count - 1], values[1]] = [-3, 4];
   const plain = Array.from(values.subarray(0, 40_000));
   for (const column of [values, Uint16Array.from({ length: count }, (_, row) => 9 + row % 50_000), plain, [NaN, Infinity], []]) {
-    let [max, min] = [-Infinity, Infinity];
-    for (const value of column) if (Number.isFinite(value)) [max, min] = [Math.max(max, value), Math.min(min, value)];
-    assert.deepEqual(runNow(measureColumnInSteps(column)), min <= max ? { max, min } : undefined);
+    for (const mask of [null, Uint32Array.from({ length: Math.ceil(column.length / 32) }, (_, word) => word % 3 === 0 ? -1 : word % 3 === 1 ? 0 : 0x0f0f_0f0d)]) {
+      let [max, min] = [-Infinity, Infinity];
+      column.forEach((value: number, row: number) => {
+        if (Number.isFinite(value) && (mask === null || mask[row >>> 5]! >>> (row & 31) & 1)) [max, min] = [Math.max(max, value), Math.min(min, value)];
+      });
+      assert.deepEqual(runNow(measureColumnInSteps(column, mask)), min <= max ? { max, min } : undefined);
+    }
   }
 }
 

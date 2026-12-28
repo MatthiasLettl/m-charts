@@ -1,4 +1,5 @@
 import { createBlockReader, measureColumn, measureColumnInSteps } from '../../client-data-view/core/columnScan.js';
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import type {
   XyPlotSpec,
@@ -322,7 +323,7 @@ export function encodedRange(axis: XyEncodedAxis | undefined): XyRange | undefin
 export function* findXyDomainX(columns: XyColumns): RowWork<XyRange> {
   const { axisByColumn, xKey } = columns as XyColumns & { axisByColumn?: Readonly<Record<string, XyEncodedAxis>>; xKey?: string };
   const axis = xKey === undefined ? undefined : axisByColumn?.[xKey];
-  return createPaddedXyDomainRange(encodedRange(axis) ?? (yield* measureColumnInSteps(columns.x)) ?? { min: 0, max: 1 }, axis);
+  return createPaddedXyDomainRange(encodedRange(axis) ?? (yield* measureColumnInSteps(columns.x, getValueRows(columns, [columns.x]))) ?? { min: 0, max: 1 }, axis);
 }
 
 /** Raw extrema, without a display range for an empty or constant column. */

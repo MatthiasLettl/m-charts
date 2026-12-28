@@ -3,6 +3,8 @@ import { findXyDomainX } from '../core/transforms.js';
 import { boundColumns, resetColumnIndexes } from '../core/columnCache.js';
 import { findRow, normalizeHoverSourceIndex } from '../core/sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
+import { isRowMarked } from '../../client-data-view/core/rowMask.js';
 import {
   DisposableStack,
   brushEventNameForPhase,
@@ -1516,9 +1518,10 @@ export function createXyEngine<
       if (next && next !== optionsState.columns && !boundColumns.has(next)) {
         resetColumnIndexes(next);
       }
-      // Only the X range is read, and hidden rows do not change it.
+      // Only the X range is read. Hidden rows do not change it, unless a formula has no values for them.
       const keepsDomain = next !== undefined && boundColumns.has(next) && boundColumns.has(optionsState.columns) &&
-        next.x === optionsState.columns.x && partialOptions.dataDomain === undefined && !isDomainGiven &&
+        next.x === optionsState.columns.x && getValueRows(next, [next.x]) === getValueRows(optionsState.columns, [next.x]) &&
+        partialOptions.dataDomain === undefined && !isDomainGiven &&
         (partialOptions.spec === undefined || partialOptions.spec === optionsState.spec);
       const previousRows = getRows(optionsState, 'selectedSourceIndices');
       let nextRows = getRows(partialOptions, 'selectedSourceIndices');
@@ -1748,8 +1751,11 @@ export function createXyEngine<
         if (plotRect === undefined || yRange === undefined) continue;
         const yKeys = chart.getYKeys(plot);
         for (const yKey of yKeys) {
-          const y = optionsState.columns.y[yKey]?.[pointIndex];
+          const values = optionsState.columns.y[yKey];
+          const y = values?.[pointIndex];
           if (typeof y !== 'number' || !Number.isFinite(y)) continue;
+          const shownRows = getValueRows(optionsState.columns, [optionsState.columns.x, values]);
+          if (shownRows !== null && !isRowMarked(shownRows, pointIndex)) continue;
 
           const xCssPx = axisToPixel(
             x,

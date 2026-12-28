@@ -298,6 +298,14 @@ function measureBlock(values: Float64Array, count: number, found: Float64Array):
 /** Turns the values of unmarked rows into no numbers. */
 const FACTORS = Float64Array.of(NaN, 1);
 
+function dropUnmarked(values: Float64Array, count: number, mask: Uint32Array, start: number): void {
+  for (let row = 0, word = start >>> 5; row < count; word += 1) {
+    const bits = mask[word]!;
+    if (bits === 0xffff_ffff) row += 32;
+    else for (let shift = 0; shift < 32; shift += 1, row += 1) values[row]! *= FACTORS[bits >>> shift & 1]!;
+  }
+}
+
 /**
  * The smallest and largest finite value of the marked rows, or undefined. Rows without a finite value in `other` do not
  * count, and neither do those before `from`, a multiple of `BLOCK_ROWS`.
@@ -320,13 +328,7 @@ export function measureColumn(
     const count = Math.min(BLOCK_ROWS, length - start);
     if (mask !== undefined && isBlockEmpty(count, mask, start >>> 5)) continue;
     read(start, count, values);
-    if (mask !== undefined) {
-      for (let row = 0, word = start >>> 5; row < count; word += 1) {
-        const bits = mask[word]!;
-        if (bits === 0xffff_ffff) row += 32;
-        else for (let shift = 0; shift < 32; shift += 1, row += 1) values[row]! *= FACTORS[bits >>> shift & 1]!;
-      }
-    }
+    if (mask !== undefined) dropUnmarked(values, count, mask, start);
     if (other !== undefined) {
       other(start, count, others);
       for (let row = 0; row < count; row += 1) values[row]! += others[row]! * 0;
@@ -341,10 +343,10 @@ export function measureColumn(
 /** Rows that a kernel measures in a few milliseconds. */
 const MEASURE_STEP_ROWS = 2 ** 22;
 
-/** The smallest and largest finite value of a column, with pauses. */
-export function* measureColumnInSteps(values: ArrayLike<number>): RowWork<{ readonly max: number; readonly min: number } | undefined> {
+/** The same without another column and with pauses. */
+export function* measureColumnInSteps(values: ArrayLike<number>, mask: Uint32Array | null = null): RowWork<{ readonly max: number; readonly min: number } | undefined> {
   const runner = values.length >= MIN_KERNEL_ROWS && isNumberArray(values)
-    ? createRowRunner({ arg: { op: 'all' }, op: 'measure', values }) : null;
+    ? createRowRunner({ arg: mask ? { mask, op: 'mask' } : { op: 'all' }, op: 'measure', values }) : null;
   const read = createBlockReader(values);
   const [block, found] = [new Float64Array(BLOCK_ROWS), new Float64Array(2)];
   let [max, min] = [-Infinity, Infinity];
@@ -353,6 +355,7 @@ export function* measureColumnInSteps(values: ArrayLike<number>): RowWork<{ read
     const range = runner?.run(start, start + count).ranges[0];
     if (range === undefined) {
       read(start, count, block);
+      if (mask) dropUnmarked(block, count, mask, start);
       measureBlock(block, count, found);
     }
     min = Math.min(min, range?.min ?? found[0]!);

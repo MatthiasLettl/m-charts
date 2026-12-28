@@ -65,3 +65,32 @@ export async function countSelectedRows(kind: string, rows: number, isCalculated
   host.remove();
   return counts;
 }
+
+/** The range of the navigator and the pinned points before and after a filter hides the lower half of the rows, one of them pinned. */
+export async function hidePinnedRow(kind: 'line' | 'scatter', rows: number) {
+  const host = document.createElement('div');
+  Object.assign(host.style, { height: '300px', width: '400px' });
+  document.querySelector('#host')!.append(host);
+  const columns = { ids: createIds(rows), x: Float64Array.from({ length: rows }, (_, row) => row / rows), y: { y: Float64Array.from({ length: rows }, (_, row) => row % 7) } };
+  const settings = { columns, state: { transformations: ['x', 'y'].map((key) => ({ factor: 2, id: key, input: key, offset: 0, op: 'affine' as const, output: key })) } };
+  const options = {
+    axisMode: 'xy' as const, columns, mode: 'zoom' as const, renderer: 'webgl2' as const, spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
+    viewport: { x: { max: 2, min: 0 }, yByPlot: { y: { max: 15, min: -1 } } },
+  };
+  const view = kind === 'line' ? createLineClientDataView(settings) : createScatterClientDataView(settings);
+  const plot = kind === 'line' ? await createLinePlot(host, { ...options, clientView: { view } }) : await createScatterPlot(host, { ...options, clientView: { view } });
+  await plot.ready;
+  for (const row of [0.25, 0.75]) plot.commands.togglePointMarker({ sourceIndex: rows * row });
+  const read = async () => {
+    await new Promise<void>((done) => { setTimeout(done, 60); });
+    const overlays = plot.commands.getOverlays();
+    const domain = overlays.flatMap((overlay) => overlay.kind === 'navigator' ? [overlay.domain] : [])[0]!;
+    return { pins: overlays.flatMap((overlay) => overlay.kind === 'point-marker' ? [overlay.sourceIndex / rows] : []), size: domain.max - domain.min };
+  };
+  const before = await read();
+  view.addFilter({ id: 'upper', predicate: { field: 'x', op: 'gte', value: 0.5 } });
+  const after = await read();
+  plot.dispose();
+  host.remove();
+  return { after, before };
+}

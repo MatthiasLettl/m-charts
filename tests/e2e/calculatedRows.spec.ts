@@ -21,3 +21,17 @@ for (const kind of ['heatmap', 'line', 'map lines', 'map points', 'map segments'
     }
   });
 }
+
+for (const kind of ['line', 'scatter'] as const) {
+  test(`a hidden row has no pin and no place in the navigator when a formula has its values: ${kind}`, async ({ page }) => {
+    await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+    for (const rows of [4_000, 40_000]) {
+      const { after, before } = await page.evaluate(
+        async ({ fixture, kind, rows }) => (await import(fixture)).hidePinnedRow(kind, rows), { fixture, kind, rows },
+      );
+      expect(before.pins).toEqual([0.25, 0.75]);
+      expect(after.pins).toEqual([0.75]);
+      expect(after.size / before.size).toBeCloseTo(0.5, 2);
+    }
+  });
+}
