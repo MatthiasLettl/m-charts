@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   compile, KERNEL_ROWS, type NumberKernel, type RowKernel, type RowPainting,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernelProgram.ts';
-import { createRowPainter, createRowRunner } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+import { createRowGrouper } from '../../packages/m-charts/src/plot-engine/core/rowGroups.ts';
+import { createLineCounter, createRowPainter, createRowRunner } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
 let seed = 5;
 const random = () => {
@@ -75,6 +77,18 @@ const createRows = (numbers: readonly NumberKernel[]): RowKernel => pick<() => R
   () => ({ args: [createRows(numbers), createRows(numbers)], op: pick(['and', 'or'] as const) }),
 ])();
 
+const lineCounter = createLineCounter()!;
+/** What a chart counts for each color, with the painting itself or with the colors that it gives. */
+function countColors(colors: RowPainting | Uint32Array, rows: RowKernel): unknown {
+  const entries = (values: Float64Array | Uint8Array) => ({ above: 11, high: 10, low: 0, offset: 0, origin: values === codes ? 0 : -10, scale: 0.5, values });
+  const lines = lineCounter.clear(12 * 12, 4);
+  lineCounter.prepare({ a: entries(values), b: entries(codes), colors: { shift: 0, values: colors }, rows, width: 12 })!(0, count);
+  lineCounter.finish();
+  const cells = { starts: Float64Array.of(-10, -3, 4, 10), values };
+  const [groups] = runNow(createRowGrouper({ colors: colors instanceof Uint32Array ? { base: colors, paints: [] } : colors, rows }, [{ cells, lists: [[1], [2], [3]] }])!.group([[0, count]]));
+  return [[...lines], ...groups!.lists.map((list) => [...list])];
+}
+
 // Programs that keep numbers which they need again calculate the same as a plain loop, also behind steps that some blocks skip.
 let keptCount = 0;
 for (let round = 0; round < 60; round += 1) {
@@ -99,6 +113,11 @@ for (let round = 0; round < 60; round += 1) {
   const actual = new Float32Array(painted.buffer);
   const wrong = expected.findIndex((value, row) => value !== actual[row] && !(Number.isNaN(value) && Number.isNaN(actual[row])));
   assert.equal(wrong, -1, `round ${round}, row ${wrong}: ${actual[wrong]} instead of ${expected[wrong]}`);
+
+  if (round < 20) {
+    const some = createRows(numbers);
+    assert.ok(JSON.stringify(countColors(painting, some)) === JSON.stringify(countColors(painted, some)), `round ${round}: colors of lines or bars`);
+  }
 
   const rows = createRows(numbers);
   const marked = new Uint32Array(Math.ceil(count / 32));
