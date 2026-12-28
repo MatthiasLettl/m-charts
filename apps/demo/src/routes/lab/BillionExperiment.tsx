@@ -211,13 +211,18 @@ export function BillionExperiment() {
       if (isCounting) return;
       isCounting = true;
       let last: typeof shapeRef.current = null;
-      while (shapeRef.current !== null && shapeRef.current !== last) {
-        const shape = last = shapeRef.current;
-        const found = await stars.select(shape.corners);
-        // Someone cleared it or drew on in the meantime.
-        if (shapeRef.current === shape) setSelection({ ...shape, found });
+      try {
+        while (shapeRef.current !== null && shapeRef.current !== last) {
+          const shape = last = shapeRef.current;
+          const found = await stars.select(shape.corners);
+          // Someone cleared it or drew on in the meantime.
+          if (shapeRef.current === shape) setSelection({ ...shape, found });
+        }
+      } catch {
+        // The graphics card has no memory for it or is gone. The next shape tries again.
+      } finally {
+        isCounting = false;
       }
-      isCounting = false;
     };
     const follow = (isDone: boolean) => ({ defaultAction, range }: { readonly defaultAction: string; readonly range?: { readonly points?: readonly Corner[] } }) => {
       if (defaultAction !== 'select' || range?.points === undefined) return;

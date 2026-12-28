@@ -114,15 +114,16 @@ function* measureSizes(layer: Extract<StyleLayer, { op: 'bits' | 'ramp' }>, rowC
   const words = isGiven ? layer.values : createSharedArray(Uint32Array, Math.min(rowCount, TEST_ROWS), rowCount);
   const painter = isGiven ? null : createRowPainter({ base: 0, paints: [{ number: values as NumberKernel, op: 'formula', ramp: layer.ramp, rows: all }] });
   const sizes = new Float32Array(words.buffer, words.byteOffset, words.length);
-  const runner = createRowRunner({ arg: all, op: 'measure', values: sizes })!;
+  // Sizes of the rows themselves need no kernel for anything else.
+  const runner = createRowRunner({ arg: all, op: 'measure', values: sizes });
   let largest = 0;
   for (let start = 0; start < rowCount; start += TEST_ROWS) {
     const end = Math.min(rowCount, start + TEST_ROWS);
     painter?.paint(start, end, words, 0);
     const [first, last] = isGiven ? [start, end] : [0, end - start];
-    const { finiteCount, max } = runner.run(first, last).ranges[0]!;
+    const range = runner?.run(first, last).ranges[0];
     // Some sizes can be infinite.
-    largest = Math.max(largest, finiteCount === last - first ? max : findLargest(sizes.subarray(first, last)));
+    largest = Math.max(largest, range?.finiteCount === last - first ? range.max : findLargest(sizes.subarray(first, last)));
     yield;
   }
   return largest;

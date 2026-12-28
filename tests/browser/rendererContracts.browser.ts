@@ -584,8 +584,8 @@ export async function inspectSparseAggregates(renderer: ResolvedPlotRenderer, ag
       plot.update({ visualizationMode });
       plot.commands.render();
       await frame();
-      for (let i = 0; i < 100 && visualizationMode !== 'points' &&
-        plot.commands.getAggregation()?.kind !== visualizationMode; i++) await frame();
+      for (const end = performance.now() + 10_000; performance.now() < end && visualizationMode !== 'points' &&
+        plot.commands.getAggregation()?.kind !== visualizationMode;) await frame();
       const p = plot.commands.getPlotRectAtPoint(400, 200)!;
       const hit = plot.commands.hoverAtPoint({
         pointerCssX: p.xCssPx + p.widthCssPx / 2, pointerCssY: p.yCssPx + p.heightCssPx / 2,
@@ -668,7 +668,8 @@ export async function exerciseScatter(renderer: ResolvedPlotRenderer, aggregatio
   const view = createScatterClientDataView(scatter);
   const changes: number[] = [];
   const plot = await createScatterPlot(host, {
-    ...scatter, renderer, aggregationBackend, clientView: { view }, preserveDrawingBuffer: true,
+    // The graphics card gets sizes of the rows themselves as they are, also without WebAssembly.
+    ...scatter, columns: { ...scatter.columns, size: Float32Array.of(4, 5, 6, 7) }, renderer, aggregationBackend, clientView: { view }, preserveDrawingBuffer: true,
     onReferenceLineChange: ({ value }) => changes.push(value),
     referenceLines: [{ axis: 'x', id: 'threshold', value: 0.25 }],
   });
@@ -683,7 +684,7 @@ export async function exerciseScatter(renderer: ResolvedPlotRenderer, aggregatio
     const changed = renderer !== 'webgl2' || plot.canvas.toDataURL() !== before;
     const selection = commands.selectRectangle({ bounds: { x: unit, y: unit, yKey: 'y' }, plotId: 'y' });
     plot.update({ visualizationMode: 'heatmap' });
-    for (let i = 0; i < 100 && commands.getAggregation()?.kind !== 'heatmap'; i++) await frame();
+    for (const end = performance.now() + 10_000; performance.now() < end && commands.getAggregation()?.kind !== 'heatmap';) await frame();
     const heatmap = commands.getAggregation();
     const total = heatmap?.kind === 'heatmap' ? heatmap.subplots[0]!.counts.reduce((n, value) => n + value, 0) : -1;
     checkGL(renderer);

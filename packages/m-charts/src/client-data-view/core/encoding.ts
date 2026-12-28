@@ -3,7 +3,7 @@ import { createPlaceCounter, createPlaceCounts, createRowPainter, PLACE_ROWS, wr
 import { createArrayLike, createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { BLOCK_ROWS, createBlockReader, createRowReader, isNumberArray, measureColumn, withNumber } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
-import { createNumberReader, getColumnCodes, getKernelTimes, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
+import { createNumberReader, getColumnCodes, getExactTimes, getKernelTimes, pickTimed, type ColumnCache, type ColumnCodes } from './fieldAccess.js';
 import { areTimesCalculated, createCategoryFinder, createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
 import { getFormula, getValueFormula, writeNumbers } from './formulaColumn.js';
 import { getGivenValues } from './renewedValues.js';
@@ -435,9 +435,12 @@ function writeTimes(field: ClientDataField, origin: bigint, readTime: (row: numb
   const length = getFieldLength(field);
   const from = toWholeWord(first?.length ?? 0);
   const values = first === undefined ? createSharedArray(Float64Array, length) : extendColumn(first, length, from);
-  const time = getKernelTimes(field);
+  // Filters may have read the texts of exact times already.
+  const cache = cacheByField.get(field);
+  const exact = cache && getExactTimes(field, cache);
+  const time = getKernelTimes(field) ?? exact;
   if (time !== undefined) {
-    const elapsed = { op: 'elapsed', times: [{ number: { op: 'number', value: 0 }, origin }, time] } as const;
+    const elapsed = pickTimed({ op: 'elapsed', times: [{ number: { op: 'number', value: 0 }, origin }, time] }, exact ?? {});
     const number = { numbers: [elapsed, { op: 'number', value: 1_000_000 }], op: 'divide' } as const;
     if (writeRows({ number, rows: { op: 'all' } }, length, values, from) !== null) return values;
   }

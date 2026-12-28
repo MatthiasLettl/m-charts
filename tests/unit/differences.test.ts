@@ -151,6 +151,36 @@ for (const values of [[3, 1, null, 2, 4], [3n, 1n, null, 2n, 4n]]) {
   check({ input: { kind: 'numeric', values: Float64Array.of(10, 20, 40, 80, 160) }, order: { kind: 'numeric', values } }, [{ orderBy: 'order' }]);
 }
 
+// The same for exact times: bigints come before null, then numbers and texts, and undefined comes last.
+for (const rowCount of [50, KERNEL_ROWS + 7]) {
+  const input: ClientDataField = { kind: 'numeric', values: Float64Array.from({ length: rowCount }, (_, row) => row * row % 1_009) };
+  const group: ClientDataField = { kind: 'categorical', values: Array.from({ length: rowCount }, (_, row) => `part ${row % 3}`) };
+  const times = Array.from({ length: rowCount }, (_, row) => 1_700_000_000_000_000_000n + BigInt(row * 7_919 % 10_007));
+  const creations: readonly ((time: bigint, row: number) => ClientDataValue)[] = [
+    String, (time) => time, (time) => Number(time % 2n ** 40n), (time, row) => row % 2 === 0 ? time : String(time), (time, row) => row === 3 ? 2n ** 63n - 1n : time,
+  ];
+  for (const [index, create] of creations.entries()) {
+    for (const gaps of [[], [null], [undefined], [null, undefined]]) {
+      const values = times.map((time, row) => row % 11 === 5 && gaps.length > 0 ? gaps[row % gaps.length] : create(time, row));
+      // Null has no clear place between bigints and texts.
+      if (index === 3 && gaps.includes(null)) continue;
+      check({ group, input, order: { kind: 'datetime-ns', values } }, [{ orderBy: 'order' }, { orderBy: 'order', partitionBy: ['group'] }, { direction: 'forward', input: 'order', orderBy: 'order' }]);
+    }
+  }
+}
+// Sorting times that are texts reads each of them only a few times.
+{
+  const rowCount = 20_000;
+  let reads = 0;
+  const order: ClientDataField = { kind: 'datetime-ns', values: createReadonlyArrayView(rowCount, (row) => {
+    reads += 1;
+    return row === 70 ? null : String(row * 7_919 % 10_007);
+  }) };
+  const input: ClientDataField = { kind: 'numeric', values: Float64Array.from({ length: rowCount }, (_, row) => row) };
+  calculateDifferences({ direction: 'backward', input, order, parts: [] }, createFullRowMask(rowCount), createColumnCache(), rowCount);
+  assert.ok(reads <= rowCount * 3, `${reads} values were read`);
+}
+
 // The order of a few rows does not need the ones that a filter hides.
 {
   const rowCount = 100_000;

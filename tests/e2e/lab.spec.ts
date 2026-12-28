@@ -119,20 +119,30 @@ test('the billion counts every star once, in the picture and in a lasso', async 
   await page.getByRole('button', { name: 'Clear selection' }).click();
   await expect(page.getByTestId('lab-outline')).toHaveCount(0);
 
-  // Shapes that share an edge have every star between them, and only once.
-  const counts = await page.evaluate(async () => {
+  // Shapes that share an edge have every star between them, and only once. A picture of a part of the sky does not count stars that the last chunk has no room for.
+  const { counts, rests } = await page.evaluate(async () => {
     const path = '/src/routes/lab/billion/starPicture.ts';
     const { createStarPicture } = await import(/* @vite-ignore */ path) as typeof import('../../apps/demo/src/routes/lab/billion/starPicture.ts');
     const device = await (await navigator.gpu.requestAdapter())!.requestDevice();
     const ignore = () => {};
-    const stars = await createStarPicture(document.createElement('canvas'), device, 2_345_678, { isLight: false, onCounted: ignore, onFrame: ignore, onProgress: ignore, signal: new AbortController().signal });
+    let tell: (count: number) => void = ignore;
+    const stars = await createStarPicture(document.createElement('canvas'), device, 2_345_678, { isLight: false, onCounted: ({ stars: read }) => { tell(read); }, onFrame: ignore, onProgress: ignore, signal: new AbortController().signal });
     const edge = Array.from({ length: 60 }, (_, index) => ({ x: Math.sin(index * 1.7) * 0.4, y: index / 5 - 6 }));
     const [left, right] = [-6, 6].map((x) => [{ x, y: -6 }, ...edge, { x, y: 5.8 }]);
     const found = [];
     for (const corners of [left!, right!]) found.push((await stars.select(corners)).stars);
+    const read: number[] = [];
+    for (const place of [{ span: 20, x: 0, y: 0 }, ...[-1, 1].flatMap((x) => [-1, 1].map((y) => ({ span: 2, x, y })))]) {
+      const next = new Promise<number>((resolve) => { tell = resolve; });
+      stars.show(place);
+      read.push(await next);
+    }
     stars.dispose();
-    return found;
+    return { counts: found, rests: read.map((count) => count === 2_345_678 ? 'all' : count % 16_384) };
   });
+  expect(rests[0]).toBe('all');
+  expect(rests).toContain(2_345_678 % 16_384);
+  expect(new Set(rests)).toEqual(new Set(['all', 0, 2_345_678 % 16_384]));
   expect(Math.min(...counts)).toBeGreaterThan(500_000);
   expect(counts[0]! + counts[1]!).toBe(2_345_678);
   expect(problems).toEqual([]);

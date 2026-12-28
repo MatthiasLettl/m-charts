@@ -6,7 +6,7 @@ import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { numberOnWorkers, sortColumn, type SortNumbers } from '../../plot-engine/core/sortThreads.js';
 import { BLOCK_ROWS, isNumberArray, type BlockReader } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
-import { createColumnCache, createNumberReader, derive, getColumnCodes, getExactTimes, getTimeNumbers, getUsedValues, type ColumnCache } from './fieldAccess.js';
+import { createColumnCache, createNumberReader, derive, getColumnCodes, getExactTimes, getTimeNumbers, getTimeOrder, getUsedValues, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, isFieldDecoded } from './fieldDecoding.js';
 import { getFormula } from './formulaColumn.js';
 import { canonicalValue, compareValues, toBoolean } from './predicates.js';
@@ -57,10 +57,12 @@ export function calculateDifferences(
 
 /** Times that are texts or bigints take a detour for every row. */
 function withExactTimes(fields: DifferenceFields, cache: ColumnCache): DifferenceFields {
-  const [input, order] = [fields.input, fields.order].map((field) => field && getTimeNumbers(field) === null ? getExactTimes(field, cache) : undefined);
+  const isExact = (field: ClientDataField | undefined): field is ClientDataField => field !== undefined && getTimeNumbers(field) === null;
+  const input = isExact(fields.input) ? getExactTimes(fields.input, cache) : undefined;
+  const order = isExact(fields.order) ? getTimeOrder(fields.order, cache) : undefined;
   const toField = (values: BigInt64Array) => ({ kind: 'datetime-ns', values }) as const;
   return {
-    ...fields, ...(input && (input.rows ? { inputTimes: input.epochs } : { input: toField(input.epochs) })), ...(order && !order.rows && { order: toField(order.epochs) }),
+    ...fields, ...(input && (input.rows ? { inputTimes: input.epochs } : { input: toField(input.epochs) })), ...(order && { order: toField(order) }),
   };
 }
 

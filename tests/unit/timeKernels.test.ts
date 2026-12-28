@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 
-import { decodeClientField } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
+import { decodeClientField, projectClientField } from '../../packages/m-charts/src/client-data-view/core/encoding.ts';
 import { appendClientViewRows } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
 import { markCalculatedTimes } from '../../packages/m-charts/src/client-data-view/core/fieldDecoding.ts';
+import { createListField } from '../../packages/m-charts/src/client-data-view/core/growingFields.ts';
 import type { ClientDataExpression, ClientDataField, ClientDataPredicate, ClientDataTransformation } from '../../packages/m-charts/src/client-data-view/core/types.ts';
 import { createClientDataView } from '../../packages/m-charts/src/client-data-view/index.ts';
 import { KERNEL_ROWS } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
@@ -160,4 +161,32 @@ assert.equal(view.evaluate().metrics.activeRowCount, epochs.reduce((count, time)
       }
     }
   }
+}
+
+// The lists of a stream give the same as the lists of an application, however many rows there are.
+for (const count of [50, KERNEL_ROWS - 1, KERNEL_ROWS]) {
+  const times = Array.from({ length: count }, (_, row) => row % 9 === 4 ? null : String(origins[1]! + BigInt(row)));
+  const integers = Array.from({ length: count }, (_, row) => row % 5 === 2 ? BigInt(row) : row % 7 === 3 ? null : row);
+  const state = {
+    filters: [{ id: 'late', predicate: { field: 'seconds', op: 'gt', value: 0 }, stage: 'transformed' }],
+    styles: [{ channels: { size: { field: 'integer', op: 'field' } }, id: 'size' }],
+    transformations: [{ factor: 1e-9, id: 'seconds', input: 'time', offset: 1, op: 'affine', output: 'seconds' }],
+  } as const;
+  let reads = 0;
+  const [streamed, complete] = [true, false].map((isStream) => {
+    const create = (kind: ClientDataField['kind'], values: ClientDataField['values'], read = (row: number) => values[row]): ClientDataField =>
+      isStream ? createListField(kind, count, read) : { kind, values };
+    const time = create('datetime-ns', times, (row) => {
+      reads += 1;
+      return times[row];
+    });
+    const view = createClientDataView({ dataset: { fields: { integer: create('numeric', integers), time }, rowCount: count }, state });
+    const { activeSourceIndices, fields, styles } = view.evaluate();
+    const { encoding, values } = projectClientField(time, []);
+    return { origin: encoding.datetimeOriginNs, rows: [...activeSourceIndices], seconds: [...fields.seconds!.values], size: styles.size!, values: [...values] };
+  });
+  assert.equal(streamed!.rows.length, times.filter((time) => time !== null).length);
+  assert.deepEqual(streamed, complete);
+  // The axis of a chart takes the times that the view has read.
+  if (count >= KERNEL_ROWS) assert.ok(reads < count * 1.1, `${reads} times were read for ${count} rows`);
 }

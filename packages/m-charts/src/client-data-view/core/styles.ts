@@ -3,7 +3,7 @@ import { createRowPainter, KERNEL_ROWS, type KernelRamp, type RowKernel, type Ro
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockReader, type BlockTest } from './columnScan.js';
 import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache, type ValueStyles } from './fieldAccess.js';
-import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
+import { createFieldReader, getFieldDecoding } from './fieldDecoding.js';
 import { getFieldIdentity } from './formulaColumn.js';
 import { canonicalValue, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
 import { getRowMaskCount, type RowMask } from './rowMask.js';
@@ -198,7 +198,7 @@ function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: 
     return paintRamp(read, { ...ramp, to: { ...getLimits(channel), numbers: [first, last] } }, rows);
   }
 
-  const isNumbers = isNumberArray(getColumnKey(field)) || (field.kind === 'numeric' && isFieldDecoded(field));
+  const isNumbers = hasOnlyNumbers(field);
   if (expression.op === 'field' && isNumbers && channel !== 'color') {
     // From minus zero, as that keeps the sign of a zero.
     return paintRamp(createNumberReader(field), { isClamped: false, span: 1, start: 0, to: { ...getLimits(channel), numbers: [-0, 1] } }, rows);
@@ -228,6 +228,10 @@ function getLimits(channel: ClientStyleChannel): { readonly isWhole?: boolean; r
 
 /** Each branch tests the ones before it again. */
 const MAX_BRANCHES = 8;
+
+/** Lists can also have bigints and texts, which are no numbers for a style. */
+const hasOnlyNumbers = (field: ClientDataField): boolean =>
+  isNumberArray(getColumnKey(field)) || field.kind === 'numeric' && getFieldDecoding(field)?.numbers != null;
 
 function writeRule(write: StyleWriter, when: BlockTest | undefined, activeMask: RowMask, from: number, rowCount: number): void {
   const rows = new Uint32Array(BLOCK_WORDS);
@@ -280,7 +284,7 @@ function compileStyle(expression: ClientStyleExpression, target: StyleTarget): S
     };
   }
 
-  if (expression.op === 'field' && (isNumberArray(getColumnKey(field)) || (field.kind === 'numeric' && isFieldDecoded(field)))) {
+  if (expression.op === 'field' && hasOnlyNumbers(field)) {
     const read = createNumberReader(field);
     return (start, count, rows) => {
       read(start, count, block);

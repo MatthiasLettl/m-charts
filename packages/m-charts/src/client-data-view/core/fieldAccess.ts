@@ -81,7 +81,10 @@ export function derive<Value>({ derived }: ColumnCache, name: string, fields: re
 
 /** Keeps nothing that follows from other columns than the ones of these fields. */
 export function forgetColumns({ derived, epochs }: ColumnCache, fields: readonly ClientDataField[]): void {
-  const columns = new Set<object>(fields.map(getColumnKey).flatMap((key) => [key, epochs.get(key) ?? key]));
+  const columns = new Set<object>(fields.map(getColumnKey).flatMap((key) => {
+    const times = epochs.get(key) ?? undefined;
+    return [key, times ?? key, times && timeOrders.get(times) || key];
+  }));
   derived.splice(0, derived.length, ...derived.filter(({ inputs }) => inputs.every((input) => columns.has(input))));
 }
 
@@ -191,6 +194,39 @@ export function getExactTimes(field: ClientDataField, cache: ColumnCache): Exact
   const epochs = getEpochs(field, cache);
   if (epochs === null) return undefined;
   return { epochs, ...(!wholeEpochs.has(epochs) && { rows: { max: MAX_EPOCH, min: NO_EPOCH + 1n, op: 'epochs', values: epochs } }) };
+}
+
+/** The same times with a number for rows without one, too. Null where only a comparison of the values tells their place. */
+const timeOrders = new WeakMap<BigInt64Array, BigInt64Array | null>();
+
+/** Numbers in the order that `compareValues` gives the times of a field. Also for few rows, as sorting would read each of them many times. */
+export function getTimeOrder(field: ClientDataField, cache: ColumnCache): BigInt64Array | undefined {
+  if (field.kind !== 'datetime-ns' || getValueFormula(field) !== undefined || !isFieldDecoded(field) && field.values instanceof BigInt64Array) return undefined;
+  const epochs = getEpochs(field, cache);
+  if (epochs === null || wholeEpochs.has(epochs)) return epochs ?? undefined;
+  let order = timeOrders.get(epochs);
+  if (order === undefined) timeOrders.set(epochs, order = placeMissingTimes(field, epochs));
+  return order ?? undefined;
+}
+
+/** The texts of `canonicalValue` decide between a time and anything else: bigints come before null, then numbers and texts, and undefined comes last. */
+function placeMissingTimes(field: ClientDataField, epochs: BigInt64Array): BigInt64Array | null {
+  const read = createFieldReader(field);
+  const order = createSharedArray(BigInt64Array, epochs.length);
+  let [hasBigints, hasNull, hasOthers] = [false, false, false];
+  for (let row = 0; row < epochs.length; row += 1) {
+    const [epoch, value] = [epochs[row]!, read(row)];
+    if (value === null) hasNull = true;
+    else if (value === undefined) order[row] = MAX_EPOCH;
+    // Another text or number has its place somewhere between the times.
+    else if (epoch === NO_EPOCH || epoch >= MAX_EPOCH - 1n) return null;
+    else if (typeof value === 'bigint') hasBigints = true;
+    else hasOthers = true;
+    if (value != null) order[row] = epoch;
+  }
+  if (hasNull && hasBigints && hasOthers) return null;
+  if (hasNull) for (let row = 0; row < epochs.length; row += 1) if (read(row) === null) order[row] = hasBigints ? MAX_EPOCH - 1n : NO_EPOCH;
+  return order;
 }
 
 /** A number for each row that has a time. */

@@ -6,7 +6,7 @@ import { bind, compute, createStarField, read, type StarField } from './starFiel
 interface View extends Place { readonly height: number; readonly width: number }
 interface Picture { readonly pixels: GPUBuffer; view: View }
 /** A picture on its way. Every frame adds some chunks. */
-interface Counting { readonly picture: Picture; readonly runs: readonly { readonly count: number; readonly first: number; readonly part: number }[]; done: number; readonly startedAt: number; readonly total: number }
+interface Counting { readonly picture: Picture; readonly runs: readonly { readonly count: number; readonly first: number; readonly part: number }[]; done: number; readonly stars: number; readonly startedAt: number; readonly total: number }
 
 /** How many stars were read, and how long that took. */
 export interface Counted { readonly milliseconds: number; readonly stars: number }
@@ -120,7 +120,9 @@ export async function createStarPicture(canvas: HTMLCanvasElement, device: GPUDe
     const [halfWidth, halfHeight] = [view.span * view.width / view.height / 2, view.span / 2];
     const { found, runs } = findChunks(view.x - halfWidth, view.y - halfHeight, view.x + halfWidth, view.y + halfHeight);
     device.queue.writeBuffer(visible, 0, chosen, 0, Math.max(1, found));
-    return { done: 0, picture, runs, startedAt: performance.now(), total: found };
+    // The last chunk has the rest of the stars.
+    const missing = chosen[found - 1] === chunkCount - 1 ? chunkCount * CHUNK_STARS - starCount : 0;
+    return { done: 0, picture, runs, stars: found * CHUNK_STARS - missing, startedAt: performance.now(), total: found };
   };
   /** Counts for some milliseconds. */
   const work = (encoder: GPUCommandEncoder, job: Counting, frameMs: number) => {
@@ -191,12 +193,12 @@ export async function createStarPicture(canvas: HTMLCanvasElement, device: GPUDe
     if (current !== null && isDirty) onFrame();
     isDirty = false;
     if (job !== null) {
-      const { startedAt, total } = job;
+      const { stars, startedAt } = job;
       void device.queue.onSubmittedWorkDone().then(() => {
         const now = performance.now();
         // Only frames with enough to do say something about the speed.
         if (!isDone && now - submittedAt > 1) chunksPerMs = Math.max(4, chunksPerMs * Math.min(3, Math.max(0.5, frameMs / (now - submittedAt))));
-        if (isDone) onCounted({ milliseconds: now - startedAt, stars: Math.min(starCount, total * CHUNK_STARS) });
+        if (isDone) onCounted({ milliseconds: now - startedAt, stars });
       });
     }
     if (counting !== null || current === null || !isSame(current.view, view)) schedule();
@@ -252,9 +254,12 @@ export async function createStarPicture(canvas: HTMLCanvasElement, device: GPUDe
       }
       pass.end();
       device.queue.submit([encoder.finish()]);
-      const [partial] = new Uint32Array(await read(device, sum, 0, 4));
-      for (const buffer of [list, edge, sum]) buffer.destroy();
-      return { milliseconds: performance.now() - startedAt, stars: whole + partial! };
+      try {
+        const [partial] = new Uint32Array(await read(device, sum, 0, 4));
+        return { milliseconds: performance.now() - startedAt, stars: whole + partial! };
+      } finally {
+        for (const buffer of [list, edge, sum]) buffer.destroy();
+      }
     },
     setLight(next) {
       paper = next;

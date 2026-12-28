@@ -38,7 +38,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   filters, the rows of the others are known. When you pass a new column to `updateFields`, only what follows from it is worked out.
   Filters on text compare each text once, however many rows have it.
 - **Exact times** as texts or large integers are read once. After that, a formula or a comparison with them takes 0.5 ms per
-  million rows instead of 150.
+  million rows instead of 150. Rows in the order of such times are sorted 10 times faster, also when some have no time.
 - **Colors, sizes and shapes by rules** take no memory per row in the page any more. The graphics card works them out, or the
   chart for the rows that it draws.
 - **Scatter plots** with WebGPU draw 120 new pictures per second of 100 million points while you drag and zoom. Points that

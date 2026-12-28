@@ -5,7 +5,7 @@ import { calculateCodes, type CodeContext } from './codeFormula.js';
 import { calculateDifferences } from './differences.js';
 import { compileDataExpression, datetimeBigInt, finiteNumeric, type CompiledExpression } from './expressions.js';
 import { createNumberReader, getExactTimes, getTimeNumbers, pickTimed, type ColumnCache } from './fieldAccess.js';
-import { createFieldReader, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
+import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
 import {
   createFormulaColumn, createFormulaField, createValueColumn, createValueField, getFieldIdentity, getFormula, getValueFormula, writeNumbers, type FormulaColumn, type ValueColumn,
 } from './formulaColumn.js';
@@ -134,6 +134,6 @@ function createEpochReader(field: ClientDataField, cache: ColumnCache): BlockRea
   const readRow = createFieldReader(field);
   const times = getTimeNumbers(field) === null ? getExactTimes(field, cache) : undefined;
   if (times !== undefined) return withNumber(createRowReader((row) => datetimeBigInt(readRow(row))), pickTimed({ op: 'column', values: times.epochs }, times));
-  if (getValueFormula(field) === undefined && (isFieldDecoded(field) || field.values instanceof BigInt64Array)) return createNumberReader(field);
+  if (getFieldDecoding(field)?.numbers || !isFieldDecoded(field) && field.values instanceof BigInt64Array) return createNumberReader(field);
   return getTimeNumbers(field)?.read ?? createRowReader((row) => datetimeBigInt(readRow(row)));
 }
