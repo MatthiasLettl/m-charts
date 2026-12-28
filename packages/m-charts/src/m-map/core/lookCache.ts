@@ -2,6 +2,8 @@ import { CHUNK_ROWS, createRowBuffer, PART_ROWS } from './buffers.js';
 
 /** At most 64 MB. */
 const MAX_CHUNKS = 4096;
+/** Reading more rows than this at once would throw away the first ones before anything needs them again. */
+export const MAX_KEPT_ROWS = MAX_CHUNKS * CHUNK_ROWS;
 const CHUNK_WORDS = CHUNK_ROWS / 32;
 /** Fewer rows say little about the time for one. */
 const MIN_MEASURED_ROWS = 1024;
@@ -82,6 +84,13 @@ export class LookCache {
       out[at * 2] = chunk.words[place * 2] = missingWords[index * 2]!;
       out[at * 2 + 1] = chunk.words[place * 2 + 1] = missingWords[index * 2 + 1]!;
     }
+  }
+
+  /** The same for so many rows that it is not worth keeping them. */
+  readOnce(rows: Uint32Array, positions: Uint32Array, out: Uint32Array, write: WriteLooks): void {
+    const { missingRows } = getBuffers();
+    for (let index = 0; index < positions.length; index += 1) missingRows[index] = rows[positions[index]!]!;
+    write(missingRows.subarray(0, positions.length), out);
   }
 
   /** The same for positions that follow each other. */

@@ -1,6 +1,7 @@
 //! Points that others hide, from the front to the back. `m-map/core/pointCulling.ts` explains how.
 use crate::path::{is_polar, to_flat};
 use core::arch::wasm32::*;
+use core::ops::Range;
 
 const LANES: usize = 16;
 /// Rows of a box, and boxes that are looked at together.
@@ -18,6 +19,9 @@ pub struct View {
     /// Pixels of the view with room on all sides, so that marks around it have all of theirs.
     columns: u32,
     lines: u32,
+    /// The lines whose pixels are there. Threads share the ones of a view.
+    first_line: u32,
+    end_line: u32,
     /// Pixels that the largest mark can reach.
     reach: f32,
     /// Pixels per step of a radius, and around every mark.
@@ -34,22 +38,19 @@ pub struct View {
     layers: [u8; 256],
 }
 
-/// Boxes of 64 rows on their way through `hide`, from the last to the first.
+/// Boxes of up to 64 rows, from the front to the back.
 #[repr(C)]
 pub struct Boxes {
     /// Smallest X, largest X, smallest Y and largest Y of the positions.
     bounds: *const [u32; 4],
-    /// One bit for each row that takes part.
-    shown: *const u64,
-    /// Positions and looks of these rows in the last box that is left.
+    /// Rows of each box that take part.
+    counts: *const u8,
+    /// Positions and looks of these rows, one box after the other. Later rows of a box are in front.
     places: *const [u32; 2],
     looks: *const [u32; 2],
-    /// The same for the marks that show.
-    found_places: *mut [u32; 2],
-    found_looks: *mut [u32; 2],
-    /// Boxes that are left, and marks that show.
+    /// One bit for each of these rows, set when its mark shows.
+    found: *mut u32,
     count: usize,
-    found: usize,
 }
 
 /// What a pixel needs until nothing shows behind it, for each power of e of the light.
@@ -72,12 +73,26 @@ fn first_bytes(count: usize) -> v128 {
     unsafe { v128_load(ENDS.as_ptr().add(32 - count).cast()) }
 }
 
+impl View {
+    /// The ones of these lines whose pixels are there.
+    #[inline(always)]
+    fn clip(&self, first: usize, end: usize) -> Range<usize> {
+        first.max(self.first_line as usize)..end.min(self.end_line as usize)
+    }
+
+    /// Where the pixels of a line start.
+    #[inline(always)]
+    fn start_of(&self, line: usize) -> usize {
+        (line - self.first_line as usize) * self.columns as usize
+    }
+}
+
 /// Whether something still shows between the first and the last column and line.
 #[inline(always)]
 unsafe fn has_light(view: &View, left: *const u8, [first, last, top, bottom]: [usize; 4]) -> bool {
-    for line in top..=bottom {
+    for line in view.clip(top, bottom + 1) {
         for column in (first..=last).step_by(LANES) {
-            let own = unsafe { v128_load(left.add(line * view.columns as usize + column).cast()) };
+            let own = unsafe { v128_load(left.add(view.start_of(line) + column).cast()) };
             if v128_any_true(v128_and(own, first_bytes((last + 1 - column).min(LANES)))) {
                 return true;
             }
@@ -129,12 +144,13 @@ fn find_place(view: &View, [min_x, max_x, min_y, max_y]: [u32; 4]) -> Option<[f3
 /// Lines with a pixel whose middle is this close to a place, and how far that goes to each side on every line.
 #[inline(always)]
 fn visit_lines(
+    view: &View,
     [left, right, top, bottom]: [f32; 4],
     radius: f32,
     mut visit: impl FnMut(usize, f32, f32, f32) -> bool,
 ) -> bool {
     // The numbers are never below zero, since there is room around the view.
-    for line in ceil(top - radius - 0.5)..(bottom + radius + 0.5) as usize {
+    for line in view.clip(ceil(top - radius - 0.5), (bottom + radius + 0.5) as usize) {
         let middle = line as f32 + 0.5;
         let height = middle - middle.max(top).min(bottom);
         let way = f32x4_extract_lane::<0>(f32x4_sqrt(f32x4_splat(
@@ -167,7 +183,7 @@ unsafe fn is_visible(view: &View, left: *const u8, place: [f32; 4], radius: f32)
     if !unsafe { has_light(view, left, square) } {
         return false;
     }
-    visit_lines(place, radius, |line, _, first, last| {
+    visit_lines(view, place, radius, |line, _, first, last| {
         let (from, to) = (ceil(first - 0.5), (last + 0.5) as usize);
         to > from && unsafe { has_light(view, left, [from, to - 1, line, line]) }
     })
@@ -191,35 +207,40 @@ unsafe fn cover(
         f32x4_splat(full.into()),
     );
     let (one, opacity) = (f32x4_splat(1.0), f32x4_splat(opacity));
-    visit_lines([x, x, y, y], covered + 0.5, |line, height, first, last| {
-        let (from, to) = (first as usize, (last + 0.5) as usize);
-        let height = f32x4_splat(height * height);
-        for part in (from..to).step_by(8) {
-            let start = part as f32 + 0.5 - x;
-            let four = |lane: f32| {
-                let way = f32x4_add(f32x4_splat(start + lane), f32x4(0.0, 1.0, 2.0, 3.0));
-                let distance = f32x4_sqrt(f32x4_add(f32x4_mul(way, way), height));
-                let share =
-                    f32x4_pmin(most, f32x4_pmax(f32x4_splat(0.0), f32x4_sub(end, distance)));
-                // The first parts of the logarithm, which are less than all of it.
-                let alpha = f32x4_mul(share, opacity);
-                let square = f32x4_mul(alpha, alpha);
-                let depth = f32x4_add(
-                    f32x4_add(alpha, f32x4_mul(square, f32x4_splat(0.5))),
-                    f32x4_mul(f32x4_mul(square, alpha), f32x4_splat(1.0 / 3.0)),
-                );
-                let part = f32x4_mul(depth, f32x4_splat(DEPTH_PER_LOG));
-                i32x4_trunc_sat_f32x4(v128_bitselect(full, part, f32x4_ge(share, one)))
-            };
-            let own = i16x8_narrow_i32x4(four(0.0), four(4.0));
-            unsafe {
-                let cells: *mut u64 = left.add(line * view.columns as usize + part).cast();
-                let rest = u8x16_sub_sat(v128_load64_zero(cells), u8x16_narrow_i16x8(own, own));
-                v128_store64_lane::<0>(rest, cells);
+    visit_lines(
+        view,
+        [x, x, y, y],
+        covered + 0.5,
+        |line, height, first, last| {
+            let (from, to) = (first as usize, (last + 0.5) as usize);
+            let height = f32x4_splat(height * height);
+            for part in (from..to).step_by(8) {
+                let start = part as f32 + 0.5 - x;
+                let four = |lane: f32| {
+                    let way = f32x4_add(f32x4_splat(start + lane), f32x4(0.0, 1.0, 2.0, 3.0));
+                    let distance = f32x4_sqrt(f32x4_add(f32x4_mul(way, way), height));
+                    let share =
+                        f32x4_pmin(most, f32x4_pmax(f32x4_splat(0.0), f32x4_sub(end, distance)));
+                    // The first parts of the logarithm, which are less than all of it.
+                    let alpha = f32x4_mul(share, opacity);
+                    let square = f32x4_mul(alpha, alpha);
+                    let depth = f32x4_add(
+                        f32x4_add(alpha, f32x4_mul(square, f32x4_splat(0.5))),
+                        f32x4_mul(f32x4_mul(square, alpha), f32x4_splat(1.0 / 3.0)),
+                    );
+                    let part = f32x4_mul(depth, f32x4_splat(DEPTH_PER_LOG));
+                    i32x4_trunc_sat_f32x4(v128_bitselect(full, part, f32x4_ge(share, one)))
+                };
+                let own = i16x8_narrow_i32x4(four(0.0), four(4.0));
+                unsafe {
+                    let cells: *mut u64 = left.add(view.start_of(line) + part).cast();
+                    let rest = u8x16_sub_sat(v128_load64_zero(cells), u8x16_narrow_i16x8(own, own));
+                    v128_store64_lane::<0>(rest, cells);
+                }
             }
-        }
-        false
-    });
+            false
+        },
+    );
 }
 
 /// Whether a mark with a position in these bounds can show. Rows that are far apart come without bounds.
@@ -229,63 +250,75 @@ unsafe fn is_open(view: &View, left: *const u8, bounds: [u32; 4]) -> bool {
             .is_some_and(|place| unsafe { is_visible(view, left, place, view.reach) })
 }
 
-/// Goes through boxes from the front to the back, and lists the marks that show. `left` has what each pixel needs until
-/// nothing shows behind it. Stops when the last box that is left can show something, since the page only reads the rows of
-/// these boxes. `ready` is how many of them it has read. Returns how many boxes are left.
-pub unsafe fn hide(view: &View, left: *mut u8, boxes: &mut Boxes, ready: usize) -> usize {
-    if ready > 0 {
-        unsafe { hide_rows(view, left, boxes, ready) };
-        boxes.count -= 1;
-    }
-    while boxes.count > 0 {
-        let last = boxes.count - 1;
-        if boxes.count.is_multiple_of(GROUP) {
-            let group = unsafe {
-                core::slice::from_raw_parts(boxes.bounds.add(boxes.count - GROUP), GROUP)
-            };
-            let mut all = [u32::MAX, 0, u32::MAX, 0];
-            for own in group {
-                all = [
-                    all[0].min(own[0]),
-                    all[1].max(own[1]),
-                    all[2].min(own[2]),
-                    all[3].max(own[3]),
-                ];
-            }
-            if !unsafe { is_open(view, left, all) } {
-                boxes.count -= GROUP;
-                continue;
+/// Sets a bit for each of the boxes with these bounds where something still shows.
+pub unsafe fn find_open(view: &View, left: *const u8, bounds: &[[u32; 4]], open: &mut [u64]) {
+    for (bounds, open) in bounds.chunks(GROUP).zip(open) {
+        *open = 0;
+        let mut all = [u32::MAX, 0, u32::MAX, 0];
+        for own in bounds {
+            all = [
+                all[0].min(own[0]),
+                all[1].max(own[1]),
+                all[2].min(own[2]),
+                all[3].max(own[3]),
+            ];
+        }
+        if unsafe { is_open(view, left, all) } {
+            for (index, own) in bounds.iter().enumerate() {
+                *open |= u64::from(unsafe { is_open(view, left, *own) }) << index;
             }
         }
-        if unsafe { *boxes.shown.add(last) != 0 && is_open(view, left, *boxes.bounds.add(last)) } {
-            break;
-        }
-        boxes.count = last;
     }
-    boxes.count
 }
 
-/// The same for the first rows in `places`.
-unsafe fn hide_rows(view: &View, left: *mut u8, boxes: &mut Boxes, count: usize) {
+/// Marks the ones that show. `left` has what each pixel needs until nothing shows behind it. The marks of a view are the ones
+/// of all its lines together, since a mark that does not show there takes nothing from them.
+pub unsafe fn hide(view: &View, left: *mut u8, boxes: &Boxes) {
+    let bounds = unsafe { core::slice::from_raw_parts(boxes.bounds, boxes.count) };
+    let counts = unsafe { core::slice::from_raw_parts(boxes.counts, boxes.count) };
+    let rows: usize = counts.iter().map(|count| usize::from(*count)).sum();
+    unsafe { core::slice::from_raw_parts_mut(boxes.found, rows.div_ceil(32)) }.fill(0);
+    let mut start = 0;
+    for (bounds, count) in bounds.iter().zip(counts) {
+        let end = start + usize::from(*count);
+        unsafe { hide_rows(view, left, boxes, *bounds, start..end) };
+        start = end;
+    }
+}
+
+/// The same for some rows of one box.
+unsafe fn hide_rows(
+    view: &View,
+    left: *mut u8,
+    boxes: &Boxes,
+    bounds: [u32; 4],
+    rows: Range<usize>,
+) {
     let [a, b, c, d, e, f, g, h, i] = view.matrix;
     let low = f64::from(view.reach) + 1.0;
     let (right, bottom) = (f64::from(view.columns) - low, f64::from(view.lines) - low);
-    let bounds = unsafe { *boxes.bounds.add(boxes.count - 1) };
-    for mark in (0..count).rev() {
+    // Marks further away do not reach the lines.
+    let (first, end) = (
+        low.max(f64::from(view.first_line) - low),
+        bottom.min(f64::from(view.end_line) + low),
+    );
+    for (index, mark) in rows.rev().enumerate() {
         // The marks of a small box soon hide all the others in there.
-        if mark % 8 == 7 && !unsafe { is_open(view, left, bounds) } {
+        if index % 8 == 0 && !unsafe { is_open(view, left, bounds) } {
             break;
         }
         let (place, look) = unsafe { (*boxes.places.add(mark), *boxes.looks.add(mark)) };
         let x = f64::from(place[0].wrapping_sub(view.origin_x) as i32);
         let y = to_flat(place[1]) - f64::from(view.origin_y);
         let w = c * x + f * y + i;
-        let column = (a * x + d * y + g) / w;
         let line = (b * x + e * y + h) / w;
-        let is_inside = column >= low && column < right && line >= low && line < bottom;
+        if w < view.near || !(line >= first && line < end) {
+            continue;
+        }
+        let column = (a * x + d * y + g) / w;
         let [color, style] = look;
         let opacity = color >> 24;
-        if w < view.near || !is_inside || opacity == 0 {
+        if !(column >= low && column < right) || opacity == 0 {
             continue;
         }
         let at @ [x, y] = [column as f32, line as f32];
@@ -296,8 +329,7 @@ unsafe fn hide_rows(view: &View, left: *mut u8, boxes: &mut Boxes, count: usize)
             continue;
         }
         unsafe {
-            *boxes.found_places.add(boxes.found) = place;
-            *boxes.found_looks.add(boxes.found) = look;
+            *boxes.found.add(mark / 32) |= 1 << (mark % 32);
             cover(
                 view,
                 left,
@@ -308,6 +340,5 @@ unsafe fn hide_rows(view: &View, left: *mut u8, boxes: &mut Boxes, count: usize)
                 view.layers[opacity as usize],
             );
         }
-        boxes.found += 1;
     }
 }

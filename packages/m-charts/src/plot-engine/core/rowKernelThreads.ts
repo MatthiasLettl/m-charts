@@ -2,7 +2,7 @@ import {
   checkZones, getOutputLength, getTableBytes, GROUP_BYTES, KERNEL_ROWS, PART_COUNT, PART_ROWS, TABLE_AT, TYPES, typeOf, type BlockOutput, type KernelProgram,
 } from './rowKernelProgram.js';
 import type { BlockJob, KernelModule, RowGroups } from './rowKernels.js';
-import type { RowWork } from './rowWork.js';
+import { HIDE_SOURCE } from './hideSource.js';
 import { SORT_SOURCE } from './sortSource.js';
 import { TEXT_SOURCE } from './textSource.js';
 
@@ -23,7 +23,7 @@ const MIN_SPLIT_ROWS = 1 << 18;
 const LISTED_ROW_COST = 64;
 /** Adding the tables of all threads takes as long as counting some rows per cell. */
 const MIN_ROWS_PER_CELL = 2;
-/** A thread takes this many blocks at once, and only one when their rows are split by color. */
+/** A thread takes this many blocks at once, and only one when their rows are split by color or come from a list. */
 const GROUP_BLOCKS = 8;
 /** A thread that joins others in the background still has to count this many rows per number of its table. */
 const MIN_JOINED_ROWS_PER_CELL = 0.5;
@@ -146,7 +146,7 @@ function* countTables({ first, stages }, kernels) {
   }
 }
 function* runJob(data, kernels) {
-  const { blocksAtOnce, bytes, columns, control, end: memoryEnd, foundCount, from, groupCount, groups, isBackward, isColored, job, opCount, output, parts, results, rows, starts, stride, table, tableAt, tally, to, zoned } = data;
+  const { blockRows, blocksAtOnce, bytes, columns, control, end: memoryEnd, foundCount, from, groupCount, groups, isBackward, isColored, job, opCount, output, parts, results, rows, starts, stride, table, tableAt, tally, to, zoned } = data;
   const { base, exports: { finish_lines, run, split_groups } } = kernels;
   const own = reserve(kernels, memoryEnd);
   const { buffer } = own;
@@ -178,7 +178,7 @@ function* runJob(data, kernels) {
     } else if (rows) gatherRows(values, shift, start, end, rows, slots[slot]);
     else slots[slot].set(values.subarray((start >>> shift) - at, Math.ceil(end / 2 ** shift) - at));
   };
-  const blockCount = Math.ceil((to - from) / ${KERNEL_ROWS});
+  const blockCount = Math.ceil((to - from) / blockRows);
   const counts = table && new Int32Array(buffer, tableAt, table.length);
   let doneCount = 0;
   let part = 0;
@@ -198,8 +198,8 @@ function* runJob(data, kernels) {
     }
     for (let index = group * blocksAtOnce; index < Math.min(blockCount, (group + 1) * blocksAtOnce); index += 1) {
       const block = isBackward ? blockCount - 1 - index : index;
-      start = from + block * ${KERNEL_ROWS};
-      end = Math.min(to, start + ${KERNEL_ROWS});
+      start = from + block * blockRows;
+      end = Math.min(to, start + blockRows);
       for (const { at, verdicts } of zoned) own[at] = verdicts[block];
       first[0] = start;
       found.fill(0);
@@ -212,7 +212,7 @@ function* runJob(data, kernels) {
         streams.forEach((values, index) => { parts.outputs[index].set(values.subarray(0, partStarts[${PART_COUNT}]), start - from); });
       }
       if (output && output.isScattered) for (let row = start; row < end; row += 1) output.out[output.at + rows[row]] = written[row - start];
-      else if (output) output.out.set(written.subarray(0, lengthOf(end - start)), output.at + lengthOf(block * ${KERNEL_ROWS}));
+      else if (output) output.out.set(written.subarray(0, lengthOf(end - start)), output.at + lengthOf(block * blockRows));
     }
     if (!table && !tally) Atomics.add(control, ${DONE_GROUPS}, 1);
     yield;
@@ -346,7 +346,8 @@ function addCounts(table, counts, from, to) {
   for (let cell = from; cell < to; cell += 1) table[cell] = table[cell] + counts[cell] | 0;
 }
 ${SORT_SOURCE}
-${TEXT_SOURCE}`;
+${TEXT_SOURCE}
+${HIDE_SOURCE}`;
 
 /** What a worker says when nothing is left of a job. */
 interface Answer {
@@ -501,6 +502,8 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
 
 interface StartedJob {
   readonly blockCount: number;
+  /** For each group. */
+  readonly blocksAtOnce: number;
   readonly control: Int32Array;
   readonly groupCount: number;
   /** Where the threads write. */
@@ -529,18 +532,18 @@ export function keepTallies(tallies: readonly Uint8Array[]): void {
  * `colors` start with the first row of the job.
  */
 function describeJob(
-  { base }: KernelModule, { from, output, program: { bytes, columns, foundCount, groups, isBackward, isColored, opCount, parts, zoned }, results, rows, stride, to }: BackgroundJob,
+  { base }: KernelModule, { blockRows = KERNEL_ROWS, from, output, program: { bytes, columns, foundCount, groups, isBackward, isColored, opCount, parts, zoned }, results, rows, stride, to }: BackgroundJob,
   tableLength?: number, { colors, copies }: { readonly colors?: ArrayBufferView; readonly copies?: Map<ArrayBufferView, Uint32Array> } = {},
 ) {
-  const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
-  const blocksAtOnce = parts === undefined ? GROUP_BLOCKS : 1;
+  const blockCount = Math.ceil((to - from) / blockRows);
+  const blocksAtOnce = parts === undefined && rows === undefined ? GROUP_BLOCKS : 1;
   const share = (values: Uint32Array) => {
     let copy = copies!.get(values);
     if (copy === undefined) copies!.set(values, copy = toShared(values));
     return copy;
   };
   return {
-    blockCount, blocksAtOnce, bytes: shareProgram(bytes),
+    blockCount, blockRows, blocksAtOnce, bytes: shareProgram(bytes),
     columns: columns.map(({ blockLength, shift, values }) => {
       if (isShared(values)) return { at: values === colors ? from : 0, blockLength, shift, type: typeOf(values), values };
       if (copies !== undefined) return { at: 0, shift, type: typeOf(values), values: share(values as Uint32Array) };
@@ -555,8 +558,8 @@ function describeJob(
     zoned: zoned.map(({ at, step }) => ({
       at,
       verdicts: Uint8Array.from({ length: blockCount }, (_, block) => {
-        const start = from + block * KERNEL_ROWS;
-        return rows !== undefined ? 1 : checkZones(step, start, Math.min(to, start + KERNEL_ROWS));
+        const start = from + block * blockRows;
+        return rows !== undefined ? 1 : checkZones(step, start, Math.min(to, start + blockRows));
       }),
     })),
   };
@@ -592,7 +595,7 @@ function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | nu
   if (tableMemory === null) return null;
   const sharedTable = tableMemory && new Int32Array(tableMemory);
   const message = { ...describeJob(kernels, { ...job, output: sharedOutput }, table?.length), job: id, table: sharedTable };
-  const { blockCount, control, groupCount, results: sharedResults } = message;
+  const { blockCount, blocksAtOnce, control, groupCount, results: sharedResults } = message;
   const helpers = threads.ready.slice(0, groupCount - 1);
   const counted = tally ? helpers.map((_, index) => {
     const size = tally.end - tally.start;
@@ -608,7 +611,7 @@ function startJob(kernels: KernelModule, job: BlockJob, id = 0): StartedJob | nu
   });
 
   return {
-    blockCount, control, groupCount, shared: { ...job, output: sharedOutput, results: sharedResults },
+    blockCount, blocksAtOnce, control, groupCount, shared: { ...job, output: sharedOutput, results: sharedResults },
     finish() {
       if (table !== undefined) for (let cell = 0; cell < table.length; cell += 1) table[cell] = (table[cell]! + sharedTable![cell]!) | 0;
       results.set(sharedResults);
@@ -626,10 +629,10 @@ export function runOnThreads(
 ): BlockJob | null {
   const started = startJob(kernels, job);
   if (started === null) return null;
-  const { blockCount, control, finish, groupCount, shared } = started;
+  const { blockCount, blocksAtOnce, control, finish, groupCount, shared } = started;
   const run = createLoop(shared);
   const isOwn = new Uint8Array(groupCount);
-  const runGroup = (group: number) => { run(group * GROUP_BLOCKS, Math.min(blockCount, (group + 1) * GROUP_BLOCKS)); };
+  const runGroup = (group: number) => { run(group * blocksAtOnce, Math.min(blockCount, (group + 1) * blocksAtOnce)); };
   for (let group = Atomics.add(control, NEXT_GROUP, 1); group < groupCount; group = Atomics.add(control, NEXT_GROUP, 1)) {
     runGroup(group);
     isOwn[group] = 1;
@@ -746,7 +749,7 @@ function stopJob({ control, groupCount }: { readonly control: Int32Array; readon
  * Lets the workers share the chunks of a step, while the page can go on. False without workers, or when one of them died.
  * What they wrote so far is worth nothing then.
  */
-export function* runOnWorkers(step: { readonly phase: string } & Readonly<Record<string, unknown>>, chunkCount: number): RowWork<boolean> {
+export function* runOnWorkers(step: { readonly phase: string } & Readonly<Record<string, unknown>>, chunkCount: number): Generator<undefined, boolean, void> {
   const own = threads;
   if (own == null || own.ready.length === 0) return false;
   const chunksAtOnce = own.ready.length * CHUNKS_PER_WORKER;
@@ -777,6 +780,9 @@ export function* runOnWorkers(step: { readonly phase: string } & Readonly<Record
   }
   return true;
 }
+
+/** Other threads that can help. */
+export const countWorkers = (): number => threads?.ready.length ?? 0;
 
 /** The page stays free in the meantime. False when it has to do the job, or after `signal`. */
 export async function runOnOtherThreads(kernels: KernelModule, job: BlockJob, signal?: AbortSignal): Promise<boolean> {

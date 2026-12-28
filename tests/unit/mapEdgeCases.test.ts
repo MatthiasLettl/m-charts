@@ -274,18 +274,28 @@ for (const pole of [90, -90]) {
   assert.equal(ends, angles.length);
 }
 
-console.log('map edge cases: OK');
-
-// Points stay the same across the chunks that hold them.
+// Points stay the same across the chunks that hold them, with the last one of each group first.
 {
   const pairs = new PointPairs();
-  const all = Uint32Array.from({ length: 300_000 }, (_, index) => index * 7);
-  for (let from = 0, size = 2; from < all.length; from += size, size = size * 3 % 80_002 & ~1 || 2) pairs.add(all.subarray(from, from + size));
-  assert.equal(pairs.count, 150_000);
-  for (const [start, count] of [[0, 150_000], [149_999, 1], [84_464, 5], [17_231, 70_000]] as const) {
+  const all = Uint32Array.from({ length: 600_000 }, (_, index) => index * 7);
+  const expected: number[] = [];
+  for (let from = 0, size = 1; from < all.length / 2; size = size * 3 % 40_009) {
+    const to = Math.min(all.length / 2, from + size);
+    const counts = Uint8Array.from({ length: Math.ceil((to - from) / 64) }, (_, group) => Math.min(64, to - from - group * 64));
+    const found = Uint32Array.from({ length: Math.ceil((to - from) / 32) }, (_, word) => Math.imul(from + word + 1, 0x9e3779b1));
+    pairs.add(all.subarray(from * 2, to * 2), found, counts);
+    for (let start = from; start < to; start += 64) {
+      for (let pair = Math.min(to, start + 64) - 1; pair >= start; pair -= 1) if ((found[(pair - from) >>> 5]! >>> (pair - from & 31) & 1) === 1) expected.push(pair);
+    }
+    from = to;
+  }
+  const { length: total } = expected;
+  assert.ok(total > 140_000);
+  assert.equal(pairs.count, total);
+  for (const [start, count] of [[0, total], [total - 1, 1], [84_464, 5], [17_231, 70_000]] as const) {
     const out = new Uint32Array(count * 2);
     pairs.writeFromBack(start, count, out);
-    assert.ok(out.every((value, index) => value === all[(149_999 - start - (index >> 1)) * 2 + (index & 1)]), `${count} from ${start}`);
+    assert.ok(out.every((value, index) => value === all[expected[total - 1 - start - (index >> 1)]! * 2 + (index & 1)]), `${count} from ${start}`);
   }
 }
 
@@ -302,3 +312,5 @@ console.log('map edge cases: OK');
     assert.ok(cells.every((cell, index) => cell === Number(grid.cells[index] === value)));
   }
 }
+
+console.log('map edge cases: OK');

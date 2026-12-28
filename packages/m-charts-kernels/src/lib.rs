@@ -846,19 +846,31 @@ pub unsafe extern "C" fn merge_groups(
     unsafe { groups::merge(groups, known, count, spare, slots, bits) }
 }
 
+/// See `hide::find_open`.
+///
+/// # Safety
+/// `view` has to point to a whole `hide::View`, `left` to one byte for each pixel of the lines in there and 16 more, and
+/// `bounds` to `count` boxes with room for a bit of each of them in `open`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn find_open(
+    view: *const hide::View,
+    left: *const u8,
+    bounds: *const [u32; 4],
+    count: usize,
+    open: *mut u64,
+) {
+    let bounds = unsafe { core::slice::from_raw_parts(bounds, count) };
+    let open = unsafe { core::slice::from_raw_parts_mut(open, count.div_ceil(64)) };
+    unsafe { hide::find_open(&*view, left, bounds, open) }
+}
+
 /// See `hide::hide`.
 ///
 /// # Safety
-/// `view` and `boxes` have to point to a whole `hide::View` and `hide::Boxes`, and `left` to one byte for each pixel of the
-/// view and 16 more.
+/// The same as for `find_open`, and `boxes` has to point to a whole `hide::Boxes`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hide(
-    view: *const hide::View,
-    left: *mut u8,
-    boxes: *mut hide::Boxes,
-    ready: usize,
-) -> usize {
-    unsafe { hide::hide(&*view, left, &mut *boxes, ready) }
+pub unsafe extern "C" fn hide(view: *const hide::View, left: *mut u8, boxes: *const hide::Boxes) {
+    unsafe { hide::hide(&*view, left, &*boxes) }
 }
 
 /// See `strokes::cull`.

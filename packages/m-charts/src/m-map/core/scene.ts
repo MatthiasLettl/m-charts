@@ -11,7 +11,7 @@ import {
 } from './buffers.js';
 import { MapCamera, type MapCameraState } from './camera.js';
 import { NO_WAY } from './hiddenStrokes.js';
-import { LookCache } from './lookCache.js';
+import { LookCache, MAX_KEPT_ROWS } from './lookCache.js';
 import { getWorldCopies, toAltitude, WORLD_UNITS, type MapPositions } from './mercator.js';
 import { PathDetail } from './pathDetail.js';
 import { STROKE_START, type ChosenLevel, type PathLevel, type PathLevels } from './pathLevels.js';
@@ -703,13 +703,14 @@ export class MapScene {
     // Styles would change places when the order is ready.
     const isKnown = drawn.source !== null && altitudes === null && (table === null || state.looks.isUniform);
     if (isPreview ? isDraft || weight > 1 : isDraft && !isKnown) this.isCoarse = true;
+    const isKept = (drawn.allRuns ?? runs).flat().reduce((sum, count, index) => sum + (index & 1) * count, 0) <= MAX_KEPT_ROWS;
     const source = !isKnown ? null : {
       ...drawn.source,
       looksKey: 'data' in looks ? `${looks.data[0]! >>> 24} ${looks.data[1]!}` : looks,
       readLooks: (positions: Uint32Array, out: Uint32Array) => {
         if ('data' in looks) for (let index = 0; index < positions.length * 2; index += 1) out[index] = looks.data[index & 1]!;
         else if (table !== null) state.looks.writePoints(positions, out);
-        else this.getLookCache(state, values).read(rows, positions, out, state.looks.writePoints);
+        else this.getLookCache(state, values)[isKept ? 'read' : 'readOnce'](rows, positions, out, state.looks.writePoints);
       },
       shape: state.looks.commonShape,
     };

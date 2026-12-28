@@ -1,5 +1,5 @@
 import { BLOCK_ROWS } from './buffers.js';
-import { MAX_BOXES, NO_BOUNDS, type HiddenPoints, type HiddenView } from './hiddenPoints.js';
+import { NO_BOUNDS, type HiddenPoints, type HiddenView } from './hiddenPoints.js';
 import { latToRowUnits, toFlat, WORLD_UNITS } from './mercator.js';
 import { OpenPixels } from './openPixels.js';
 import type { PointView } from './pointCulling.js';
@@ -17,7 +17,8 @@ const FIRST_SHARE = 16;
 const CLOSE_ROWS = 2 ** 17;
 /** It is only worth it when there are more visible points than at the last look, by this share of them. */
 const CLOSE_SHARE = 1 / 8;
-const BATCH_ROWS = MAX_BOXES * BLOCK_ROWS;
+/** Rows that are tested together. */
+const BATCH_ROWS = 2 ** 15;
 /** More marks than this are worth an order. */
 const MAX_FOUND = 16_000_000;
 /** Pixels from the middle of a cell to a row in it. Rows of larger cells always count as visible. */
@@ -112,26 +113,23 @@ export class TablePoints {
       return own;
     };
     const { valid, x, y } = encodePositions(read(table.x), read(table.y));
-    const boxCount = Math.ceil(count / BLOCK_ROWS);
-    for (let box = 0; box < boxCount; box += 1) hidden.bounds.set(NO_BOUNDS, box * 4);
-    // Nobody asks for a box without a position.
-    for (let word = 0; word < boxCount * 2; word += 1) hidden.shown[word] = valid === null ? 1 : valid[word] ?? 0;
-    hidden.start(boxCount);
-    for (let left = hidden.hide(0), rowCount; left > 0; left = hidden.hide(rowCount)) {
-      const first = (left - 1) * BLOCK_ROWS;
-      const own = new Uint32Array(BLOCK_ROWS);
-      rowCount = 0;
-      for (let index = first; index < Math.min(count, first + BLOCK_ROWS); index += 1) {
-        if (!hasPosition(valid, index)) continue;
-        hidden.places[rowCount * 2] = x[index]!;
-        hidden.places[rowCount * 2 + 1] = y[index]!;
-        own[rowCount++] = rows[index]!;
-      }
-      readLooks(own.subarray(0, rowCount), hidden.looks);
-      // An outline has the same color around every mark.
-      if (haloAlpha !== null) for (let index = 0; index < rowCount; index += 1) hidden.looks[index * 2] = 0xffff_ffff;
+    const own = new Uint32Array(count);
+    let shownCount = 0;
+    for (let index = 0; index < count; index += 1) {
+      if (!hasPosition(valid, index)) continue;
+      hidden.places[shownCount * 2] = x[index]!;
+      hidden.places[shownCount * 2 + 1] = y[index]!;
+      own[shownCount++] = rows[index]!;
     }
-    found.add(hidden);
+    readLooks(own.subarray(0, shownCount), hidden.looks);
+    // An outline has the same color around every mark.
+    if (haloAlpha !== null) for (let index = 0; index < shownCount; index += 1) hidden.looks[index * 2] = 0xffff_ffff;
+    const boxCount = Math.ceil(shownCount / BLOCK_ROWS);
+    for (let box = 0; box < boxCount; box += 1) {
+      hidden.bounds.set(NO_BOUNDS, box * 4);
+      hidden.counts[box] = Math.min(BLOCK_ROWS, shownCount - box * BLOCK_ROWS);
+    }
+    found.add(hidden, yield* hidden.hide(boxCount, shownCount), boxCount);
     yield;
   }
 
