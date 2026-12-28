@@ -139,8 +139,9 @@ export function movePosition(from: MapPosition, bearingDegrees: number, meters: 
   const start = from.y * DEGREES;
   const sine = Math.sin(start) * Math.cos(angle) + Math.cos(start) * Math.sin(angle) * Math.cos(bearing);
   return {
+    // Both without their common factor, the cosine of `start`, which leaves only rounding errors at a pole.
     x: from.x + Math.atan2(
-      Math.sin(bearing) * Math.sin(angle) * Math.cos(start), Math.cos(angle) - Math.sin(start) * sine,
+      Math.sin(bearing) * Math.sin(angle), Math.cos(start) * Math.cos(angle) - Math.sin(start) * Math.sin(angle) * Math.cos(bearing),
     ) / DEGREES,
     y: Math.asin(Math.min(1, Math.max(-1, sine))) / DEGREES,
   };
