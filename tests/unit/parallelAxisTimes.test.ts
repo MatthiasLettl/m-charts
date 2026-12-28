@@ -117,11 +117,11 @@ for (const [type, readTimes] of Object.entries({
 }
 
 // Codes get their names from any batch, also after their first rows. Buffers of earlier batches stay as they are.
-{
+for (const Type of [Uint8Array, Int8Array, Int16Array, Int32Array, Float32Array, Float64Array]) {
   const batches: readonly (readonly [codes: readonly number[], names?: readonly string[]])[] = [[[0, 1, 0], ['a', 'b']], [[2, 2, 1], ['a', 'b', 'c']], [[3, 0]], [[3, 4], ['d', 'e']]];
   const read = ([codes, names]: typeof batches[number]) => ({ columns: {
     axes: [{ categories: names?.map((value, order) => ({ label: value.toUpperCase(), order, value })), key: 'kind', kind: 'categorical' as const }], axisOrder: ['kind'],
-    ids: codes.map(String), valuesByAxis: { kind: Uint8Array.from(codes) },
+    ids: codes.map(String), valuesByAxis: { kind: Type.from(codes) },
   } }) as unknown as ConstructorParameters<typeof ParallelStreamStorage>[0];
   const storage = new ParallelStreamStorage(read(batches[0]!), { batches: [] as never, domainsByAxis: { kind: { max: 4.5, min: -0.5, span: 5 } } });
   const readCategories = () => {
@@ -139,7 +139,28 @@ for (const [type, readTimes] of Object.entries({
   assert.deepEqual(counts, [0, 2, 2, 4]);
   assert.deepEqual(readCategories().map(({ encoded, label, value }) => [encoded, label, value]), ['a', 'b', 'c', 'd', 'e'].map((value, encoded) => [encoded, value.toUpperCase(), value]));
   assert.equal(first.length, 2);
+  assert.deepEqual(Array.from({ length: storage.count }, (_, row) => storage.getBuffers().rawValuesByAxis.kind![row]), batches.flatMap(([codes]) => codes));
   assert.equal(formatParallelFastAxisValue(storage.getBuffers().axisMetadataByAxis!.kind!, 2, 3), 'C');
+}
+
+// Batches with the same list of names do not go through it again, unless it got longer.
+{
+  let reads = 0;
+  const names = [{ get value() { reads += 1; return 'a'; } }, { value: 'b' }];
+  const read = (codes: readonly number[]) => ({ columns: {
+    axes: [{ categories: names, key: 'kind', kind: 'categorical' as const }], axisOrder: ['kind'], ids: codes.map(String), valuesByAxis: { kind: Uint8Array.from(codes) },
+  } }) as unknown as ConstructorParameters<typeof ParallelStreamStorage>[0];
+  const storage = new ParallelStreamStorage(read([0, 1]), { batches: [] as never, domainsByAxis: { kind: { max: 2.5, min: -0.5, span: 3 } } });
+  const readNames = () => {
+    const metadata = storage.getBuffers().axisMetadataByAxis!.kind!;
+    return metadata.kind === 'categorical' && metadata.categories.map(({ value }) => value);
+  };
+  const before = reads;
+  storage.append(read([1, 0]));
+  assert.equal(reads, before);
+  names.push({ value: 'c' });
+  storage.append(read([2]));
+  assert.deepEqual(readNames(), ['a', 'b', 'c']);
 }
 
 // Filters and axes take the times with gaps as the chart has them.

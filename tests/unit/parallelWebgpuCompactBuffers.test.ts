@@ -99,6 +99,24 @@ assert.deepEqual([...batch.rawValuesByAxis.double!], [0.25, 0.5, Number.NaN]);
 assert.deepEqual([...batch.rawValuesByAxis.list!], [1, Number.NaN, 3]);
 assert.deepEqual([...batch.rawValuesByAxis.level!], [1, 0, 1]);
 
+// Trusted codes keep their numbers in every kind of array and bring no names of their own, unless the names are numbers.
+for (const Type of [Uint8Array, Uint16Array, Uint32Array, Int8Array, Int16Array, Int32Array, Float32Array, Float64Array]) {
+  const read = (names: readonly string[], codes: readonly number[], isPrepared: boolean) => {
+    const { axisMetadataByAxis, domainsByAxis, rawValuesByAxis } = createParallelWebgpuBuffers({
+      axes: [{ categories: names.map((value) => ({ value })), key: 'level', kind: 'categorical' }], axisOrder: ['level'], ids: codes.map(String), valuesByAxis: { level: Type.from(codes) },
+    }, { ...isPrepared && { preparedDomainsByAxis: { level: { max: 2.5, min: -0.5, span: 3 } } }, trustedEncodedTypedColumns: true });
+    const metadata = axisMetadataByAxis!.level!;
+    assert.ok(metadata.kind === 'categorical');
+    return [Array.from(rawValuesByAxis.level!), metadata.categories.map(({ value }) => value), domainsByAxis.level!.max];
+  };
+  for (const isPrepared of [false, true]) {
+    assert.deepEqual(read(['low', 'mid', 'high'], [2, 0, 1, 2], isPrepared), [[2, 0, 1, 2], ['low', 'mid', 'high'], 2.5]);
+    assert.deepEqual(read(['0', '1', '2'], [2, 0, 1, 2], isPrepared), [[2, 0, 1, 2], ['0', '1', '2'], 2.5]);
+  }
+  assert.deepEqual(read(['low'], [2, 0], false), [[2, 0], ['low'], 2.5]);
+  if (['Int8Array', 'Int16Array', 'Int32Array', 'Float64Array'].includes(Type.name)) assert.deepEqual(read(['10', '20'], [20, 10], false), [[1, 0], ['10', '20'], 1.5]);
+}
+
 const selected = selectParallelRecordIdsByBrushes(buffers, {
   accepted: { min: 1, max: 1 },
   phase: { min: 2, max: 2 },

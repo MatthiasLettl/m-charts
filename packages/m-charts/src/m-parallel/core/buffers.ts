@@ -240,6 +240,8 @@ export type ParallelAxisEncoder =
       isShared: boolean;
       kind: 'categorical' | 'boolean';
       metadata: ParallelFastAxisMetadata;
+      /** The last list of names that all have their number, and its length then. */
+      named: { readonly count: number; readonly list: readonly ParallelFastCategorySpec[] | undefined };
     }
   | {
       epochNsValues: (string | undefined)[];
@@ -393,8 +395,10 @@ function encodeParallelColumns(
     const encoder = known ?? createParallelAxisEncoder(parameter, spec);
     encoders.set(parameter, encoder);
     // A later batch can name more categories. The others keep their numbers.
-    if (known?.kind === 'categorical') {
-      for (const { label, value } of createInitialCategories(spec?.categories, false)) if (!known.dictionary.has(value)) addCategory(known, value, label);
+    const names = spec?.categories;
+    if (known?.kind === 'categorical' && names !== undefined && (names !== known.named.list || names.length !== known.named.count)) {
+      for (const { label, value } of createInitialCategories(names, false)) if (!known.dictionary.has(value)) addCategory(known, value, label);
+      known.named = { count: names.length, list: names };
     }
 
     if (axisValues === undefined) {
@@ -409,7 +413,8 @@ function encodeParallelColumns(
     const sourceValues = times ?? axisValues;
     const preparedDomain = options.preparedDomainsByAxis?.[parameter];
     // Typed numbers need no conversion, and codes that match their categories change nothing.
-    const isTyped = (encoder.kind === 'numeric' || times !== null) && isNumericColumn(sourceValues);
+    const isTyped = isNumericColumn(sourceValues) &&
+      (encoder.kind === 'numeric' || times !== null || options.trustedEncodedTypedColumns === true && hasTrustedCodes(encoder, sourceValues));
     const range = preparedDomain === undefined && isTyped ? readColumnRange(sourceValues) : null;
     const knownDomain = preparedDomain ?? (range && { max: range.max, min: range.min, span: range.max - range.min });
     const isNarrow = options.rawStorage === 'float32' && !(knownDomain && needsDoubles(knownDomain));
@@ -463,8 +468,10 @@ function encodeParallelColumns(
 
     if (encoder.kind === 'categorical' || encoder.kind === 'boolean') {
       domain.min = encoder.categories.length === 0 ? 0 : -0.5;
+      // Trusted codes can have no name yet.
+      const codeCount = range === null ? 0 : range.max + 1;
       domain.max =
-        encoder.categories.length === 0 ? 0 : encoder.categories.length - 0.5;
+        encoder.categories.length === 0 ? 0 : Math.max(encoder.categories.length, codeCount) - 0.5;
     } else if (
       recordCount === 0 ||
       domain.min === Number.POSITIVE_INFINITY ||
@@ -1537,6 +1544,7 @@ function createParallelAxisEncoder(
         ...(spec?.source === undefined ? {} : { source: spec.source }),
         unit,
       },
+      named: { count: spec?.categories?.length ?? 0, list: spec?.categories },
     };
   }
 
@@ -1595,6 +1603,10 @@ function needsDoubles({ max, min, span }: ParallelAxisDomain): boolean {
   return span > 0 && Math.max(Math.abs(min), Math.abs(max)) > span * 2 ** 8;
 }
 
+function isReusableColumn(values: ParallelFastValueArray): values is Float32Array | Uint8Array | Uint16Array | Uint32Array {
+  return values instanceof Float32Array || values instanceof Uint8Array || values instanceof Uint16Array || values instanceof Uint32Array;
+}
+
 function getReusableParallelRawValues(
   sourceValues: ParallelFastValueArray,
   encoder: ParallelAxisEncoder,
@@ -1606,12 +1618,7 @@ function getReusableParallelRawValues(
   ) {
     return sourceValues as unknown as ParallelCompactNumericView;
   }
-  if (
-    !(sourceValues instanceof Float32Array) &&
-    !(sourceValues instanceof Uint8Array) &&
-    !(sourceValues instanceof Uint16Array) &&
-    !(sourceValues instanceof Uint32Array)
-  ) {
+  if (!isReusableColumn(sourceValues)) {
     return null;
   }
   if (encoder.kind === 'numeric') {
@@ -1631,6 +1638,12 @@ function getReusableParallelRawValues(
       category.value === (encoder.kind === 'boolean' ? code === 0 ? 'false' : code === 1 ? 'true' : '' : String(code));
   };
   return hasKnownCodes(sourceValues, isKnown, encoder.categories.length) ? sourceValues : null;
+}
+
+/** Whether numbers are places in the list of categories. In arrays that charts can't read as they are, they can also be the names. */
+function hasTrustedCodes(encoder: ParallelAxisEncoder, values: ParallelFastValueArray): boolean {
+  if (encoder.kind !== 'categorical' || encoder.categories.length === 0) return false;
+  return isReusableColumn(values) || encoder.categories.some(({ value }) => String(Number(value)) !== value);
 }
 
 function encodeParallelAxisValue(
