@@ -265,6 +265,9 @@ const wasmSession = FastScatterWebgpuWasmAggregationSession.create(
   true,
 );
 assert.notEqual(wasmSession, null);
+assert.equal(FastScatterWebgpuWasmAggregationSession.create(
+  { ...wasmColumns, y: { value: Int32Array.of(-1, -1, 2, 3, 4, 5) } }, { xLabel: 'x', plots: [{ id: 'value', label: 'Value', yKey: 'value' }] }, true,
+), null, 'its kernel does not know numbers below zero');
 const heatRequest = {
   heatBinPx: 20,
   hoverSourceIndex: 1,

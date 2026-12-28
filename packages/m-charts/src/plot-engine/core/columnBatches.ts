@@ -52,11 +52,16 @@ export function readColumnBatches<Types extends Readonly<Record<string, ColumnTy
   signal?.addEventListener('abort', stop, { once: true });
   if (signal?.aborted) stop();
   const batches = readBatches();
-  const finish = batches.return.bind(batches);
+  const [finish, fail] = [batches.return.bind(batches), batches.throw.bind(batches)];
   batches.return = (value) => {
     isOver = true;
     stop();
     return finish(value);
+  };
+  batches.throw = (error) => {
+    isOver = true;
+    stop();
+    return fail(error);
   };
   return batches;
 

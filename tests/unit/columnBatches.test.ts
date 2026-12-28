@@ -78,6 +78,13 @@ for (const names of [['load'], ['time', 'load'], ['load', 'time'], ['code', 'tim
   await batches.return();
   assert.ok(state.cancelled && (await batches.next()).done);
 }
+for (const count of [0, 1]) {
+  const { body, state } = send(write(['load'], 1), 400);
+  const batches = readColumnBatches(body, { columns: { load: Float32Array } });
+  if (count === 1) await batches.next();
+  await assert.rejects(batches.throw(new Error('no')), /no/);
+  assert.ok(state.cancelled && !body.locked && (await batches.next()).done, `after ${count} parts`);
+}
 {
   let isCancelled = false;
   const stalled = new ReadableStream<Uint8Array>({ cancel() { isCancelled = true; } });

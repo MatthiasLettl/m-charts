@@ -46,6 +46,21 @@ const createView = () => createClientDataView({
   assert.equal(view.evaluate().fields.copy, double);
 }
 
+// A listener can fill an array again that is new for the view.
+{
+  const view = createView();
+  const fresh = Float64Array.of(1, 2, 0);
+  let next: unknown;
+  const stop = view.on('change', () => {
+    stop();
+    fresh.set([2, 0, 1]);
+    view.updateFields({ load: numeric(fresh) });
+    next = view.evaluate().fields.load!.values;
+  });
+  view.updateFields({ load: numeric(fresh) });
+  assert.ok(next !== fresh && (next as Float64Array).buffer === fresh.buffer);
+}
+
 // A chart can refuse the new values. Then all stays as it was.
 {
   const view = createView();

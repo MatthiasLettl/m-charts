@@ -150,6 +150,8 @@ export class ScatterWasmAggregationSession {
       (columns.xOrder !== undefined && columns.xOrder.length !== columns.x.length) ||
       (columns.sourceIndex !== undefined && columns.sourceIndex.length !== columns.x.length)
     ) return null;
+    // Its kernel is older than the columns with numbers below zero.
+    if ([columns.x, ...yColumns].some((column) => column instanceof Int8Array || column instanceof Int16Array || column instanceof Int32Array)) return null;
     const startedAt = performance.now();
     try {
       const { module, binaryBytes } = getAggregationWasm();

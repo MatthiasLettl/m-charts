@@ -261,9 +261,10 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       }
       givenDataset = { ...dataset, fields: { ...givenDataset.fields, ...fields } };
       evaluator = createCachedClientDataViewEvaluator(dataset);
+      // A listener may call this again.
+      renewal.remember(fields);
       try { commit({ ...state, datasetVersion: dataset.datasetVersion }, 'state', 'replace'); }
       catch (error) { dataset = oldDataset; givenDataset = oldGivenDataset; evaluator = oldEvaluator; throw error; }
-      renewal.remember(fields);
     },
     replaceStateAsync,
     async batchAsync(action) {
