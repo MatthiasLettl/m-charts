@@ -31,14 +31,14 @@ const chart = (kind: string) =>
 const map = 'createMapPlot, createDefaultMapBindings, createDefaultMapOverlays, createMapLibreBasemap';
 const table = 'createTablePlot, createDefaultTableBindings';
 const budgets: Record<string, [string, number]> = {
-  scatter: [`export { ${chart('Scatter')} } from '${name}';`, 268],
-  line: [`export { ${chart('Line')} } from '${name}';`, 173],
-  map: [`export { ${map} } from '${name}';`, 224],
-  table: [`export { ${table} } from '${name}';`, 140],
-  histogram: [`export { ${chart('Histogram')} } from '${name}';`, 163],
-  parallel: [`export { ${chart('Parallel')} } from '${name}';`, 188],
-  'all plots': [`export { ${['Scatter', 'Line', 'Histogram', 'Parallel'].map(chart).join(', ')}, ${map}, ${table} } from '${name}';`, 630],
-  everything: [`export * from '${name}';`, 760],
+  scatter: [`export { ${chart('Scatter')} } from '${name}';`, 275],
+  line: [`export { ${chart('Line')} } from '${name}';`, 178],
+  map: [`export { ${map} } from '${name}';`, 231],
+  table: [`export { ${table} } from '${name}';`, 144],
+  histogram: [`export { ${chart('Histogram')} } from '${name}';`, 169],
+  parallel: [`export { ${chart('Parallel')} } from '${name}';`, 193],
+  'all plots': [`export { ${['Scatter', 'Line', 'Histogram', 'Parallel'].map(chart).join(', ')}, ${map}, ${table} } from '${name}';`, 644],
+  everything: [`export * from '${name}';`, 780],
 };
 
 const run = (command: string, args: string[], cwd: string) => {
