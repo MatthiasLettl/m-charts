@@ -1,7 +1,7 @@
 # Benchmarks
 
 How long changes of a chart take, how fluid the charts are, and how fast they start. All
-numbers are from December 2026. "Before" is version 1.5.0, and "now" the version after it.
+numbers are from December 2026. "Before" is version 1.5.0, and "now" version 1.6.0.
 
 - **M4 Pro:** Apple M4 Pro, 24 GB, macOS 26, 120 pictures per second.
 - **Office laptop:** Intel Core of 2016 with HD Graphics 520, 8 GB, Linux, 60 pictures per second.

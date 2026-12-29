@@ -4,14 +4,14 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 1.6.0
 
-Every step of working with a chart takes a fraction of the time, above all with filters, formulas, colors and shapes for
+Working with charts of many rows takes a fraction of the time, above all with filters, formulas, colors and shapes for
 every row. Live data, linked charts and computers without a graphics card gain as much. On strong computers with WebGPU,
 all charts but maps take up to a billion rows, if their columns are compact and in shared memory. Updating from 1.5.0
 needs no code changes, since nothing was removed or renamed.
 
-| 100 million rows, in seconds | 1.5.0 | Now |
+| 100 million rows, in seconds | 1.5.0 | 1.6.0 |
 | --- | ---: | ---: |
 | Start: scatter plot | 9.8 | 0.46 |
 | Start: line chart | 5.9 | 0.14 |
