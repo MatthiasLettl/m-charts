@@ -203,7 +203,9 @@ that build. This is a build setting only. No mirror is contacted by default.
 For each missing or mismatched file, the extractor requests the indexes and
 selected tiles from the original providers over HTTPS using byte ranges.
 It never downloads the planet files. A wrong digest or outdated source
-notice prevents publication.
+notice prevents publication. If this last setup step fails, the dependencies
+and other demo data are already installed. Once a verified copy is available,
+rerun just `pnpm --filter @m-charts/demo prepare:maps`.
 
 | PMTiles file | Zoom | Tiles | Bytes |
 | --- | --- | ---: | ---: |
@@ -227,9 +229,13 @@ and [Mapterhorn](https://mapterhorn.com/data-access/) can replace their files in
 place. A changed extract fails the build. Before updating hashes in the
 extractor and sizes in `zurich.ts`, check the imagery sources at each zoom and the
 [Mapterhorn coverage index](https://mapterhorn.com/attribution/) for every
-tile, including the edges. Review redistribution rights, update the visible
-credits and [notices](../apps/demo/public/zurich-sources.txt) and regenerate
-all three archives. Each carries the notices in its metadata.
+tile, including the edges. Review redistribution rights and update the
+visible credits and [notices](../apps/demo/public/zurich-sources.txt).
+Each archive carries those notices in its metadata. Even a notice-only
+edit requires rebuilding all three. Move the old `zurich-*.pmtiles` files
+out of both directories above, unset `M_CHARTS_MAP_ORIGIN` and run
+`prepare:maps`. It reports the new size and digest at the first mismatch.
+Update that entry after review, then repeat for the remaining files.
 
 The demo loads the PMTiles protocol only on demand. A local file must be
 PMTiles v3 with uncompressed or gzip data. The style uses the

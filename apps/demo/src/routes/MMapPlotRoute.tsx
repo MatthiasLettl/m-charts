@@ -41,6 +41,7 @@ import { getMapTexts, type MapTexts } from '../intl/texts/map.ts';
 import { translateAll } from '../intl/translateAll.ts';
 
 type MapZoom = ReturnType<typeof trackZoom<MapViewport>>;
+type FlightDisplay = { heights?: MapHeights; layers?: readonly MapLayerName[] };
 
 const MAX_EXPORT_ROWS = 5000;
 /** Between the moves of a gesture, so that the address does not change with every frame. */
@@ -157,17 +158,22 @@ const formatPlace = ({ x, y }: { readonly x: number; readonly y: number }, t: Ma
   t(`{$latitude}° ${y < 0 ? 'S' : 'N'}, {$longitude}° ${x < 0 ? 'W' : 'E'}`, { latitude: t.fixed(Math.abs(y), 3), longitude: t.fixed(Math.abs(x), 3) });
 
 export function MMapPlotRoute() {
-  // Keep the files when the flights change. Release them when leaving the map.
+  // Keep the map session when the flights change. Release it when leaving the route.
   const [files, setFiles] = useState<Archives>({});
   const localView = useRef<MapViewport | null>(null);
+  const beforeApproach = useRef<FlightDisplay>({});
   return (
     <DataPage>
-      <Flights files={files} localView={localView} onFile={(kind, value) => setFiles((current) => ({ ...current, [kind]: value }))} />
+      <Flights
+        beforeApproach={beforeApproach} files={files} localView={localView}
+        onFile={(kind, value) => setFiles((current) => ({ ...current, [kind]: value }))}
+      />
     </DataPage>
   );
 }
 
-function Flights({ files, localView, onFile }: {
+function Flights({ beforeApproach, files, localView, onFile }: {
+  beforeApproach: RefObject<FlightDisplay>;
   files: Archives;
   localView: RefObject<MapViewport | null>;
   onFile: (kind: ArchiveKind, value: Archive | undefined) => void;
@@ -202,7 +208,6 @@ function Flights({ files, localView, onFile }: {
   const previousMap = useRef<{
     map: MapLibreMap; source: MapSource; bounds?: string; base?: Archive; ground?: Archive; retry: number;
   } | null>(null);
-  const beforeApproach = useRef<{ heights?: MapHeights; layers?: readonly MapLayerName[] }>({});
   const [markers, setMarkers] = useState<readonly MapMarker[]>([]);
   const [selected, setSelected] = useState<RowMask | null>(null);
   const [selectedCount, setSelectedCount] = useState(0);
@@ -462,7 +467,10 @@ function Flights({ files, localView, onFile }: {
     setLook((current) => ({ ...current, ...change }));
   };
   const changeSource = (next: MapSource) => {
-    const nextLook: MapLook = { ...look, ...beforeApproach.current, basemap: 'versatiles', projection: 'mercator', source: next, terrain: false };
+    // Streaming keeps the layers and heights with which it started.
+    const nextLook: MapLook = {
+      ...look, ...(!isStream && beforeApproach.current), basemap: 'versatiles', projection: 'mercator', source: next, terrain: false,
+    };
     beforeApproach.current = {};
     localView.current = null;
     writeView(null);

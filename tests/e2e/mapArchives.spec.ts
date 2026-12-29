@@ -273,6 +273,23 @@ test.describe('local files on a phone', () => {
   });
 });
 
+test('remembers the display before the approach when changing flight datasets', async ({ page }) => {
+  await page.goto('/m-map?renderer=webgl2&source=zurich');
+  const positions = page.getByRole('checkbox', { name: 'Positions' });
+  const dataset = page.getByTestId('map-dataset');
+  await expect(page.getByTestId('map-approach')).toBeEnabled({ timeout: 40_000 });
+  await page.getByTestId('map-approach').click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('map')).toContain(',177,51');
+  await dataset.getByRole('button', { name: 'Streaming' }).click();
+  await expect(positions).toBeDisabled();
+  await expect(positions).toBeChecked();
+  await dataset.getByRole('button', { name: 'One day of flights' }).click();
+  await expect(positions).toBeEnabled();
+  await source(page, 'Local');
+  await expect(positions).not.toBeChecked();
+  await expect(page.getByTestId('map-heights').getByRole('button', { name: 'Ground' })).toHaveAttribute('aria-pressed', 'true');
+});
+
 test('keeps archive errors visible, retries and limits the view to the region', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 846 });
   await page.goto('/m-map?renderer=webgl2&source=zurich');
