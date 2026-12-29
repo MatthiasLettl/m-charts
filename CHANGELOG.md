@@ -9,6 +9,8 @@ should remain unchanged.
 - The map demo can show Zurich streets, aerial imagery and 3D terrain from
   PMTiles. Download the demo files or open compatible files in the browser
   without uploading them. The world map remains the default.
+- Vector maps in the demo and the explorer no longer stay blank when the
+  browser cannot fetch MapLibre's worker as a separate `.mjs` file.
 
 ## 1.7.0
 
