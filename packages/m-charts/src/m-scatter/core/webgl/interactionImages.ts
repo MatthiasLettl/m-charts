@@ -14,6 +14,7 @@ const PART_MS = 12;
 const MOVING_PART_MS = 8;
 const MAX_PARTS_IN_WORK = 2;
 const MAX_UNITS_PER_PART = 1e9;
+const MAX_SOFTWARE_MARK_UNITS = 125_000;
 const MIN_UNITS_PER_PART = 62_500;
 const MAX_START_UNITS_PER_PART = 2_000_000;
 
@@ -73,6 +74,13 @@ export interface ScatterImageContent {
 export interface ImageStep {
   readonly kind: 'bubbles' | 'covered' | 'cut' | 'density' | 'marks' | 'waiting';
   readonly units: number;
+}
+
+/** A fast draw can make the next one large enough to hold up input when the CPU draws the marks. */
+export function nextPartUnits(kind: ImageStep['kind'], units: number, factor: number, isSoftware: boolean): number {
+  const limit = isSoftware && kind !== 'density' ? MAX_SOFTWARE_MARK_UNITS : MAX_UNITS_PER_PART;
+  const scale = factor < 1 ? factor : Math.min(4, (1 + factor) / 2);
+  return Math.round(Math.min(limit, Math.max(MIN_UNITS_PER_PART, units * scale)));
 }
 
 /** Makes work over many rows a part of an image. Who cannot wait gets its result in the first step. */
@@ -153,7 +161,7 @@ export class ScatterInteractionImages {
   private readonly uniforms: Record<'background' | 'bounds' | 'image' | 'isLayer' | 'window', WebGLUniformLocation | null>;
   private readonly vertexArray: WebGLVertexArrayObject;
 
-  constructor(private readonly gl: WebGL2RenderingContext, isSoftware: boolean, msPerUnit: number) {
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly isSoftware: boolean, msPerUnit: number) {
     this.startUnits = isSoftware ? MIN_UNITS_PER_PART : Math.max(MIN_UNITS_PER_PART, Math.min(MAX_START_UNITS_PER_PART, PART_MS / msPerUnit));
     this.program = createProgram(gl, VERTEX_SHADER, FRAGMENT_SHADER).program;
     const uniform = (name: string) => gl.getUniformLocation(this.program, `u_${name}`);
@@ -332,9 +340,7 @@ export class ScatterInteractionImages {
     // A small part says nothing about a large one, and one that took too long must not do so again.
     if (factor < 1 && durationMs <= this.partMs) return;
     for (const kind of kinds) {
-      const units = Math.round(Math.min(
-        MAX_UNITS_PER_PART, Math.max(MIN_UNITS_PER_PART, this.getUnits(kind) * (factor < 1 ? factor : Math.min(4, (1 + factor) / 2))),
-      ));
+      const units = nextPartUnits(kind, this.getUnits(kind), factor, this.isSoftware);
       this.units.set(kind, units);
       this.leastUnits.set(kind, Math.min(units, this.leastUnits.get(kind) ?? units));
     }

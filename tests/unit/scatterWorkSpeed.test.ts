@@ -2,8 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { WorkSpeed } from '../../packages/m-charts/src/m-scatter-webgpu/core/workSpeed.js';
+import { nextPartUnits } from '../../packages/m-charts/src/m-scatter/core/webgl/interactionImages.js';
 
 const ROWS = { row: 1_000_000 };
+
+test('WebGL2 limits points and bubbles on the CPU to 125,000 units per step', () => {
+  for (const kind of ['marks', 'covered', 'bubbles'] as const) {
+    let units = 62_500;
+    for (let part = 0; part < 8; part++) units = nextPartUnits(kind, units, 10, true);
+    assert.equal(units, 125_000);
+    assert.equal(nextPartUnits(kind, units, 0.75, true), 93_750);
+    assert.equal(nextPartUnits(kind, units, 10, false), 500_000);
+  }
+  assert.equal(nextPartUnits('density', 125_000, 10, true), 500_000);
+});
 
 test('a GPU speed learns the same from two parts that end at once as from one with the work of both', () => {
   const [apart, together] = [new WorkSpeed(), new WorkSpeed()];
