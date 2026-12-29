@@ -22,7 +22,8 @@ test('live numbers stay off until somebody wants them, and then on the next page
 for (const path of PAGES) {
   test(`${path} tells how long a step takes`, async ({ page }) => {
     await page.addInitScript(() => sessionStorage.setItem('m-charts-live-numbers', '1'));
-    await page.goto(`${path}?renderer=webgl2`);
+    // Without a graphics card, a picture of a million points can take longer than the numbers wait for it.
+    await page.goto(`${path}?renderer=webgl2&points=100000`);
     const numbers = page.getByTestId('live-numbers');
     await expect(numbers).toContainText('Drawn withWebGL2', { timeout: 30_000 });
     const plot = page.locator('canvas').first();
