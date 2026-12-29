@@ -39,5 +39,6 @@ plot.use(createDefaultLineAxes({
 
 const count = document.querySelector<HTMLOutputElement>('#count')!;
 plot.on('selectionchange', ({ selectedCount, sourceIndicesByYAxis: hits }) => {
-  count.value = `${selectedCount} rows · ${hits?.power?.length ?? 0} power · ${hits?.wind?.length ?? 0} wind`;
+  const rows = selectedCount === 1 ? '1 row' : `${selectedCount} rows`;
+  count.value = `${rows} · ${hits?.power?.length ?? 0} power · ${hits?.wind?.length ?? 0} wind`;
 });

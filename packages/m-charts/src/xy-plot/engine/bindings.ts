@@ -53,7 +53,9 @@ import {
   type XySelectionPoint,
   type XyViewport,
 } from '../core/index.js';
+import { clipLasso } from './clipLasso.js';
 import { prepareHover } from './hoverPreparation.js';
+import type { XyCssPoint } from './overlays.js';
 import type { XyPlotInstance } from './types.js';
 import type {
   XyBrushDefaultAction,
@@ -628,7 +630,9 @@ interface LassoSelectionDrag {
   axisPoints: XySelectionPoint[];
   kind: 'lasso';
   modifiers: NormalizedPointerEvent['modifiers'];
-  pixelPoints: { xCssPx: number; yCssPx: number }[];
+  pixelPoints: XyCssPoint[];
+  /** Original path once the pointer has crossed the subplot boundary. */
+  path?: XyCssPoint[];
   plotRect: XyPlotRect;
   pointerId: number;
   selectionKind: XySelectionKind;
@@ -975,15 +979,14 @@ function startDrag(
     if (shape === 'lasso' || (
       shape === 'auto' && (lassoHeld || plot.commands.getStateSnapshot().mode === 'lasso')
     )) {
-      const axisPoint = pointCssToAxis(plot, plotRect, x, y);
-      if (axisPoint === null) {
-        return null;
-      }
+      const project = lassoProjection(plot.commands.getStateSnapshot().viewport, plotRect);
+      if (!project) return null;
+      const point = { xCssPx: x, yCssPx: y };
       const drag: LassoSelectionDrag = {
-        axisPoints: [axisPoint],
+        axisPoints: [project(point)],
         kind: 'lasso',
         modifiers,
-        pixelPoints: [{ xCssPx: x, yCssPx: y }],
+        pixelPoints: [point],
         plotRect,
         pointerId,
         selectionKind,
@@ -1350,15 +1353,26 @@ function updatePointerDrag(
 
   if (drag.kind === 'lasso') {
     if (event.type === 'pointermove') {
-      const last = drag.pixelPoints.at(-1);
+      const last = (drag.path ?? drag.pixelPoints).at(-1);
       if (
         last === undefined ||
         Math.hypot(event.host.x - last.xCssPx, event.host.y - last.yCssPx) >= 2
       ) {
-        const axisPoint = pointCssToAxis(plot, drag.plotRect, event.host.x, event.host.y);
-        if (axisPoint !== null) {
-          drag.pixelPoints.push({ xCssPx: event.host.x, yCssPx: event.host.y });
-          drag.axisPoints.push(axisPoint);
+        const viewport = plot.commands.getStateSnapshot().viewport;
+        const rect = drag.plotRect;
+        const project = lassoProjection(viewport, rect);
+        if (project) {
+          const { x, y } = event.host;
+          const point = { xCssPx: x, yCssPx: y };
+          const outside = x < rect.xCssPx || y < rect.yCssPx || x > rect.xCssPx + rect.widthCssPx || y > rect.yCssPx + rect.heightCssPx;
+          if (drag.path || (outside && viewport.yByAxis?.[rect.id])) {
+            (drag.path ??= drag.pixelPoints).push(point);
+            drag.pixelPoints = clipLasso(drag.path, rect);
+            drag.axisPoints = drag.pixelPoints.map(project);
+          } else {
+            drag.pixelPoints.push(point);
+            drag.axisPoints.push(project(point));
+          }
           updateLassoOverlay(plot, drag);
           drag.modifiers = event.modifiers;
           emitXyBrushEvent(plot, drag, 'preview', event, 'select');
@@ -1769,31 +1783,13 @@ function rectangleSelectionBounds(
   };
 }
 
-function pointCssToAxis(
-  plot: XyPlotInstance,
-  plotRect: XyPlotRect,
-  pointerCssX: number,
-  pointerCssY: number,
-): XySelectionPoint | null {
-  const viewport = plot.commands.getStateSnapshot().viewport;
-  const yRange = viewport.yByPlot[plotRect.id];
-  if (yRange === undefined) {
-    return null;
-  }
-  return {
-    x: pixelToAxis(
-      pointerCssX,
-      viewport.x,
-      plotRect.xCssPx,
-      plotRect.xCssPx + plotRect.widthCssPx,
-    ),
-    y: pixelToAxis(
-      pointerCssY,
-      yRange,
-      plotRect.yCssPx + plotRect.heightCssPx,
-      plotRect.yCssPx,
-    ),
-  };
+function lassoProjection(viewport: XyViewport, rect: XyPlotRect) {
+  const yRange = viewport.yByPlot[rect.id];
+  if (!yRange) return null;
+  return ({ xCssPx, yCssPx }: XyCssPoint): XySelectionPoint => ({
+    x: pixelToAxis(xCssPx, viewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx),
+    y: pixelToAxis(yCssPx, yRange, rect.yCssPx + rect.heightCssPx, rect.yCssPx),
+  });
 }
 
 function updateRectangleSelectionOverlay(

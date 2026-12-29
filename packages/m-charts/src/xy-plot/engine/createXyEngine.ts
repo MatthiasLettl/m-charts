@@ -1,6 +1,6 @@
 import { runInSlices, runNow } from '../../plot-engine/core/rowWork.js';
-import { AxisHits, axisHits, projectYShapes, type XyAxisShape } from '../core/axisSelection.js';
-import { getSeries, getYRange, matchesSeries, namedYAxes, type XyAxesSubplot } from '../core/yAxes.js';
+import { appendAxisRows, AxisHits, axisHits, projectYShapes, type AxisRows, type XyAxisShape } from '../core/axisSelection.js';
+import { getSeries, getYRange, hasYRanges, matchesSeries, namedYAxes, type XyAxesSubplot } from '../core/yAxes.js';
 import { findXyDomainX } from '../core/transforms.js';
 import { boundColumns, resetColumnIndexes } from '../core/columnCache.js';
 import { findRow, normalizeHoverSourceIndex } from '../core/sourceSelection.js';
@@ -161,7 +161,7 @@ export function createXyEngine<
   // Changes with every selection, so a slower asynchronous one can tell it is outdated.
   let selectionVersion = 0;
   let activeSelectionFilters: readonly XySelectionFilter[] = [];
-  const activeRowsByAxis = new Map<string, Rows>();
+  const activeRowsByAxis = new Map<string, AxisRows>();
   let pointMarkerSourceIndices: readonly number[] = [];
   let referenceLines = initialReferenceLines;
   let activeReferenceLineHover: XyReferenceLineHoverEvent | null = null;
@@ -1112,7 +1112,7 @@ export function createXyEngine<
     return plot?.yAxes?.some(({ id }) => id === axisId) ?? false;
   }
 
-  function getShapes({ shape, plotId, yAxisId, yKey }: ShapeSelection): XyAxisShape[] {
+  function getShapes({ shape, plotId, yAxisId, yKey }: ShapeSelection, drawn = optionsState.viewport): XyAxisShape[] {
     const plot: XyAxesSubplot | undefined = optionsState.spec.plots.find(({ id }) => id === plotId);
     const bounds = 'points' in shape ? {
       ...getXySelectionPointBounds(shape.points) ?? { x: { max: 0, min: 0 }, y: { max: 0, min: 0 } },
@@ -1121,21 +1121,23 @@ export function createXyEngine<
     if (yAxisId !== undefined && !hasAxis(plot, yAxisId)) {
       throw new TypeError(`Unknown Y axis "${yAxisId}" of subplot "${plotId}".`);
     }
-    return plot?.yAxes ? projectYShapes(plot, optionsState.viewport, bounds, yAxisId, yKey) :
-      [{ ...bounds, yKeys: getSelectionKeys(plotId, yKey) }];
+    if (!plot?.yAxes) return [{ ...bounds, yKeys: getSelectionKeys(plotId, yKey) }];
+    // A retry can see newer rows, but a growing stream must not move the outline in data coordinates.
+    const viewport = drawn === optionsState.viewport || hasYRanges(drawn, [plot]) ? drawn : optionsState.viewport;
+    return projectYShapes(plot, viewport, bounds, yAxisId, yKey);
   }
 
-  function selectShape(request: ShapeSelection): XySelectionEvent | null {
+  function selectShape(request: ShapeSelection, drawn = optionsState.viewport): XySelectionEvent | null {
     if (disposed) return null;
     const startedAt = performance.now();
-    const shapes = getShapes(request);
+    const shapes = getShapes(request, drawn);
     const found = chart.selectAggregates?.(request.shape, context) ?? selectVisibleRows(shapes);
     return commitShape(request, found, shapes, performance.now() - startedAt);
   }
 
   function commitShape(
     { metricDetail, plotId, tool, kind }: ShapeSelection,
-    { candidateCount, mode, rows, shapeRows, rowsByAxis }: XyChartSelection & { rowsByAxis?: Map<string, Rows> },
+    { candidateCount, mode, rows, shapeRows, rowsByAxis }: XyChartSelection & { rowsByAxis?: Map<string, AxisRows> },
     shapes: readonly XyAxisShape[], durationMs: number,
   ): XySelectionEvent {
     return commitSelection({
@@ -1156,7 +1158,7 @@ export function createXyEngine<
 
   function selectVisibleRows(shapes: readonly XyAxisShape[]) {
     const { columns } = optionsState;
-    const hits = new AxisHits();
+    const hits = new AxisHits(shapes);
     let candidateCount = 0;
     for (const shape of shapes) {
       for (const yKey of shape.yKeys) {
@@ -1178,7 +1180,7 @@ export function createXyEngine<
     if (disposed || signal?.aborted) return null;
     const { kind = 'replace', plotId, tool } = request;
     const version = ++selectionVersion;
-    const original = optionsState.spec;
+    const { spec: original, viewport: drawn } = optionsState;
     // Once the target disappears, its units have no meaning in the new spec.
     const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true &&
       (request.yAxisId === undefined || original === optionsState.spec ||
@@ -1190,7 +1192,7 @@ export function createXyEngine<
     // the race when a stream is faster than that.
     for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {
       const { columns, spec } = optionsState;
-      const shapes = getShapes(request);
+      const shapes = getShapes(request, drawn);
       const selectionMode = chart.selectionMode?.(optionsState);
       const yKeys = getSelectionKeys(plotId, request.yKey);
       const isSameChart = () => {
@@ -1211,7 +1213,7 @@ export function createXyEngine<
         if (found == null) break;
         return commitShape(request, found, shapes, performance.now() - startedAt);
       }
-      const hits = new AxisHits();
+      const hits = new AxisHits(shapes);
       let backendName = 'cpu';
       for (const shape of shapes) {
         for (const yKey of shape.yKeys) {
@@ -1246,7 +1248,7 @@ export function createXyEngine<
         tool,
       });
     }
-    return selectShape(request);
+    return selectShape(request, drawn);
   }
 
   function commitSelection({
@@ -1269,25 +1271,23 @@ export function createXyEngine<
     /** Without the selection that they are appended to. */
     rows: Rows;
     filters?: readonly XySelectionFilter[];
-    rowsByAxis?: ReadonlyMap<string, Rows>;
+    rowsByAxis?: ReadonlyMap<string, AxisRows>;
     /** The rows of this gesture, also the ones that a client view hides. */
     shapeRows?: RowMask;
     tool: 'lasso' | 'programmatic' | 'rectangle';
   }) {
     selectionVersion += 1;
-    const rows = kind === 'append' ? mergeRows(getRows(optionsState, 'selectedSourceIndices'), ownRows) : ownRows;
+    const previous = getRows(optionsState, 'selectedSourceIndices');
+    const rows = kind === 'append' ? mergeRows(previous, ownRows) : ownRows;
     const selectedCount = getRowsCount(rows);
     const sampleIds = materializeXySelectedIdSample(
       optionsState.columns, rows instanceof RowList ? rows.getFirstRows(SAMPLE_SIZE) : rows, SAMPLE_SIZE,
     );
     activeSelectionFilters = kind === 'append' ? [...activeSelectionFilters, ...filters] : filters;
     if (kind === 'replace') activeRowsByAxis.clear();
-    for (const [id, own] of rowsByAxis ?? []) {
-      const known = activeRowsByAxis.get(id);
-      activeRowsByAxis.set(id, known ? mergeRows(known, own) : own);
-    }
+    appendAxisRows(activeRowsByAxis, rowsByAxis, isVisibleLinkedRows(previous) ? previous : undefined, optionsState.columns.x.length);
     const sourceIndicesByYAxis: Record<string, Uint32Array> = {};
-    for (const [id, selected] of activeRowsByAxis) defineRows(sourceIndicesByYAxis, id, selected);
+    for (const [id, hit] of activeRowsByAxis) defineRows(sourceIndicesByYAxis, id, hit.visible);
     const change = defineRows({}, 'selectedSourceIndices', rows);
     optionsState = extendWithRows(optionsState, change);
     renderer?.update(change);

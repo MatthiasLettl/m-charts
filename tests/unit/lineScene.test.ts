@@ -247,6 +247,27 @@ for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN
   assert.deepEqual(readLines(scene.getFrame()).map(({ style }) => style >>> 16), [1, 3, 4, 2, 5, 6]);
 }
 
+// Two series can share a source row. Highlight all of its visible occurrences, for sparse and dense selections.
+for (const count of [4, 100]) {
+  const scene = createScene({
+    x: Float64Array.from({ length: count }, (_, i) => (i + 1) / count * 10),
+    series: Uint8Array.from({ length: count }, (_, i) => i % 2),
+    y: { a: Float64Array.from({ length: count }, (_, i) => i % 2 ? 175 : 3) },
+    sourceIndex: Uint32Array.from({ length: count }, (_, i) => Math.floor(i / 2)),
+  }, {
+    spec: { ...spec, plots: [{ id: 'p', label: 'P', yKey: 'a', yAxes: [{ id: 'a' }, { id: 'b' }] }], series: [{}, { yAxisId: 'b' }] },
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(100, 200) } } },
+    selectedSourceIndices: Uint32Array.of(0),
+  });
+  assert.deepEqual(readLines(scene.getFrame(), 'mark').map(({ points }) => points[0]![1]), [3, 3, 7.5, 7.5]);
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  const hover = scene.lookup({ pointerCssX: x + width * 2 / count, pointerCssY: y + height / 4, source: 'shift-hover' })!;
+  assert.equal(hover.point.yAxisId, 'b');
+  scene.update({ hoverSourceIndex: hover.point.sourceIndex });
+  assert.ok(Math.abs(scene.getFrame().hoverDraws[0]!.points.floats[0]! - hover.canvasPoint.canvasX) < 1);
+  scene.dispose();
+}
+
 // A line without a row close to the hovered one has no value there.
 {
   const scene = createScene({

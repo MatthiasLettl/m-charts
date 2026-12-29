@@ -119,12 +119,7 @@ export interface LineEntry {
   readonly width: number;
   readonly yKey: string;
   readonly yAxisId?: string;
-  /** Lines that can share a prepared picture. */
-  readonly scaleId: string;
 }
-
-/** Unambiguous even when ids contain colons or other punctuation. */
-export const lineScaleId = (plotId: string, axisId?: string): string => JSON.stringify([plotId, axisId]);
 
 /** Every line of the spec. Colors follow the line and not what is visible. */
 export function createLineEntries(
@@ -158,7 +153,6 @@ export function createLineEntries(
         series,
         width: style('width') ?? DEFAULT_LINE_WIDTH_CSS_PX,
         yKey: line.yKey,
-        scaleId: lineScaleId(plotId, yAxisId),
         ...(yAxisId !== undefined && { yAxisId }),
       };
     });

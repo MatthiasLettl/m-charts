@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
-import { getLinkAdapter } from '../../packages/m-charts/src/client-data-view/core/linkAdapter.ts';
+import { getLinkAdapter, getVisibleLinkedRowList } from '../../packages/m-charts/src/client-data-view/core/linkAdapter.ts';
+import { defineRows } from '../../packages/m-charts/src/client-data-view/core/rowList.ts';
 import { mountLineStream } from '../../packages/m-charts/src/m-line-webgpu/adapters/streaming.ts';
 import { createLineClientDataView } from '../../packages/m-charts/src/m-line/core/clientView.ts';
 import { calculateLineDomain, resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
@@ -10,6 +11,7 @@ import { createLineEngine } from '../../packages/m-charts/src/m-line/engine/crea
 import type { LineEngineOptions } from '../../packages/m-charts/src/m-line/engine/types.ts';
 import { createDefaultXyViewport } from '../../packages/m-charts/src/xy-plot/core/transforms.ts';
 import { createXyAxesModel } from '../../packages/m-charts/src/xy-plot/engine/axes.ts';
+import { clipLasso } from '../../packages/m-charts/src/xy-plot/engine/clipLasso.ts';
 
 const rect = { bottom: 600, height: 600, left: 0, right: 800, top: 0, width: 800, x: 0, y: 0 };
 const createElement = (): object => ({
@@ -74,7 +76,48 @@ for (const sourceIndex of [undefined, Uint32Array.of(9, 8, 7, 6, 5)]) {
   assert.deepEqual(own.sourceIndicesByYAxis, { b: rows(1, 2) });
   assert.equal(await commands.selectRectangleAsync({ ...box, signal: AbortSignal.abort() }), null);
   assert.equal(commands.clearSelection()!.sourceIndicesByYAxis, undefined);
+  assert.deepEqual(commands.selectLasso({ ...lasso, points: [] })!.sourceIndicesByYAxis, { a: rows(), b: rows() });
   assert.throws(() => commands.selectRectangle({ ...box, yAxisId: 'missing' }), /Unknown/);
+  plot.dispose();
+}
+
+// The same box still means 140–160 on B when a stream expands B while the search yields.
+for (const tool of ['box', 'lasso', 'fallback']) {
+  const plot = open(host, options);
+  const pending = tool === 'box' ? plot.commands.selectRectangleAsync(box) : plot.commands.selectLassoAsync(lasso);
+  const wider = { ...viewport, yByAxis: { p: { b: range(100, 950) } } };
+  plot.update({ columns: { ...columns }, viewport: wider });
+  if (tool === 'fallback') {
+    // Keep changing columns through all asynchronous attempts.
+    for (let step = 0; step < 32; step++) {
+      await Promise.resolve();
+      plot.update({ columns: { ...columns } });
+    }
+  }
+  const event = (await pending)!;
+  assert.deepEqual(event.filters[1]!.ranges.y, range(140, 160));
+  assert.deepEqual(event.sourceIndicesByYAxis!.b, Uint32Array.of(1, 2));
+  plot.dispose();
+}
+
+// Linked selections retain hidden hits. On append, the union and the per-axis lists see the same rows.
+{
+  const plot = open(host, options);
+  const first = plot.commands.selectRectangle(box)!;
+  const show = (mask: number, hits: number) => {
+    const activeMask = Uint32Array.of(mask);
+    plot.update(defineRows({ columns: { ...columns, activeMask } }, 'selectedSourceIndices',
+      getVisibleLinkedRowList(Uint32Array.of(hits), activeMask, columns.x.length)));
+  };
+  show(0b1011, 0b111);
+  const append = { bounds: { x, y: range(7, 9) }, kind: 'append', plotId: 'p' } as const;
+  const next = plot.commands.selectRectangle(append)!;
+  assert.deepEqual(next.sourceIndices, Uint32Array.of(0, 1, 3));
+  assert.deepEqual(next.sourceIndicesByYAxis, { a: Uint32Array.of(0, 3), b: Uint32Array.of(1, 3) });
+  show(0b1111, 0b1111);
+  const back = (await plot.commands.selectRectangleAsync({ ...append, yAxisId: 'a' }))!;
+  assert.deepEqual(back.sourceIndicesByYAxis, { a: Uint32Array.of(0, 2, 3), b: Uint32Array.of(1, 2, 3) });
+  assert.deepEqual(first.sourceIndicesByYAxis, { a: Uint32Array.of(0, 2), b: Uint32Array.of(1, 2) });
   plot.dispose();
 }
 
@@ -91,6 +134,22 @@ for (const sourceIndex of [undefined, Uint32Array.of(9, 8, 7, 6, 5)]) {
   assert.deepEqual(next.sourceIndices, Uint32Array.of(3, 7, 9));
   assert.deepEqual(next.sourceIndicesByYAxis, { a: Uint32Array.of(9), b: Uint32Array.of(3, 7, 9) });
   assert.deepEqual(next.filters.map(({ plotId, yAxisId }) => [plotId, yAxisId]), [['p', 'a'], ['p', 'b'], ['q', 'b']]);
+  plot.dispose();
+}
+
+// The two diagonal edges meet the lower edge at 35 and 65, not at the pointer's X coordinate.
+{
+  const point = (xCssPx: number, yCssPx: number) => ({ xCssPx, yCssPx });
+  const points = [point(20, 50), point(80, 50), point(50, 150)];
+  assert.deepEqual(clipLasso(points, { id: 'p', xCssPx: 0, yCssPx: 0, heightCssPx: 100, widthCssPx: 100 }), [
+    point(35, 100), point(20, 50), point(80, 50), point(65, 100),
+  ]);
+  const plot = open(host, { ...options, viewport: { ...viewport, yByAxis: { p: { b: range(140, 180) } } } });
+  // An explicit command is still allowed to select outside the visible range.
+  const command = plot.commands.selectLasso({
+    plotId: 'p', yAxisId: 'b', points: [{ x: 0, y: 110 }, { x: 5, y: 110 }, { x: 5, y: 160 }, { x: 0, y: 160 }],
+  })!;
+  assert.deepEqual(command.sourceIndicesByYAxis!.b, Uint32Array.of(0, 1, 2));
   plot.dispose();
 }
 
@@ -208,6 +267,16 @@ const long = {
   }
 }
 
+// Automatic ranges on an area chart include its baseline, including on upgrade from an old view.
+{
+  const plot = open(host, { ...options, viewport: { x, yByPlot: viewport.yByPlot }, visualizationMode: 'area', areaBaseline: 10 });
+  assert.equal(plot.commands.getLayout().viewport.yByAxis!.p!.b!.min, 10);
+  plot.commands.setViewport({ ...viewport, yByPlot: { p: range(5, 5) } });
+  const hit = plot.commands.selectRectangle({ ...box, bounds: { x, y: range(5, 5) } })!;
+  assert.ok(Number.isFinite(hit.filters[1]!.ranges.y.min));
+  plot.dispose();
+}
+
 // Y gestures move every scale of a subplot by the same fraction. Old views only provide the primary range.
 {
   const plot = open(host, { ...options, viewport: { x, yByPlot: viewport.yByPlot } });
@@ -229,7 +298,13 @@ const long = {
   assert.deepEqual(commands.getLayout().spec.plots[0]!.yAxes?.map(({ side }) => side), ['left', 'left', 'right']);
   const layout = commands.getLayout();
   const [model] = createXyAxesModel(layout, view(), {
-    formatTick: ({ axis, label, yAxisId }) => axis === 'y' ? `${yAxisId} ${label}` : label,
+    formatTick: ({ axis, label, yAxisId, columnKey, encodedAxis }) => {
+      if (yAxisId === 'c') {
+        assert.equal(columnKey, undefined);
+        assert.equal(encodedAxis, undefined);
+      }
+      return axis === 'y' ? `${yAxisId} ${label}` : label;
+    },
   });
   assert.deepEqual(model!.yAxes.map(({ offset, primary, yTicks }) => [offset, primary, yTicks[0]?.label[0]]),
     [[0, false, 'b'], [layout.yAxisWidthCssPx, true, 'a'], [0, false, 'c']]);

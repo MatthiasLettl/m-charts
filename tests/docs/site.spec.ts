@@ -78,6 +78,24 @@ test('the wind example counts hits on each Y axis and distinct rows across them'
   await expect(page.locator('#count')).toHaveText('11 rows · 9 power · 11 wind');
   await page.keyboard.press('Escape');
   await expect(page.locator('#count')).toHaveText('0 rows · 0 power · 0 wind');
+
+  // Zoom Y until the zero reading at 14:00 is just below the plot. A lasso crossing the bottom edge
+  // still includes the wind reading at that hour but cannot reach the hidden point.
+  const move = (u: number, v: number) => page.mouse.move(x + width * u, y + height * v, { steps: 5 });
+  await move(0.495, 0.06);
+  await page.mouse.down();
+  await move(0.505, 0.9);
+  await page.mouse.up();
+  await page.keyboard.down('Space');
+  await move(0.566, 0.02);
+  await page.mouse.down({ button: 'right' });
+  await move(0.601, 0.02);
+  await move(0.601, 1.22);
+  await move(0.566, 1.22);
+  await move(0.566, 0.02);
+  await page.mouse.up({ button: 'right' });
+  await page.keyboard.up('Space');
+  await expect(page.locator('#count')).toHaveText('1 row · 0 power · 1 wind');
 });
 
 test('selecting in one chart filters the others', async ({ page }) => {

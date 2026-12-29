@@ -1,5 +1,6 @@
 import { getRows, getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, resizeRowMask, rowMaskLength } from '../../client-data-view/core/rowMask.js';
+import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import { hasOwnSource } from '../../plot-engine/core/rowNumbers.js';
 import { runInSlices, runNow, yieldToPage, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { boundColumns } from '../../xy-plot/core/columnCache.js';
@@ -22,7 +23,7 @@ import {
 } from './linePoints.js';
 import { countSeries, findNearPosition, findPosition, findRowPosition, type LineRowChanges, type LineValues } from './lineRows.js';
 import { createLineTable, LineTable } from './lineTable.js';
-import { createLineEntries, DEFAULT_LINE_COLORS, getColumnTitle, lineScaleId, type LineEntry, type ResolvedLinePlotSpec } from './spec.js';
+import { createLineEntries, DEFAULT_LINE_COLORS, getColumnTitle, type LineEntry, type ResolvedLinePlotSpec } from './spec.js';
 import type {
   LineColor, LineColumns, LineHoverEvent, LineHoverValue, LineLegendItem, LineLooks, LineTheme, LineViewport,
 } from './types.js';
@@ -133,6 +134,15 @@ interface TableWork {
 
 const NO_TRANSFORM: LineTransform = { scaleX: 1, scaleY: 1, x: 0, y: 0 };
 
+/** Consecutive lines on one scale share a picture. A later run on that scale can blend over another. */
+interface LineRun {
+  id: string;
+  plotId: string;
+  yAxisId?: string;
+  start: number;
+  end: number;
+}
+
 interface VisibleRows {
   readonly end: number;
   readonly start: number;
@@ -149,17 +159,20 @@ interface PixelColumns {
  * renderers use it, so they show the same rows.
  */
 export class LineScene {
+  /** One source id can occur on several lines. Share their row mask across all Y columns. */
+  private selectedOccurrences: Uint32Array | undefined;
   /** What the pictures show, by part and subplot. Another object means that they are out of date. */
   private readonly contents = new Map<string, LineContent>();
   private drawShare = 1;
   private entries: LineEntry[] | null = null;
+  private runs: LineRun[] | null = null;
   private entryGroups: readonly LineEntryGroup[] | null = null;
   private frame: LineFrame | null = null;
   private heightCssPx = 0;
   private hoverDirty = true;
   private hoverDraws: readonly LineDraw[] = [];
   /** Line of the last `lookup`, since a row can belong to several lines. */
-  private hoveredLine: { readonly lineId: string; readonly plotId: string; readonly sourceIndex: number } | null = null;
+  private hoveredLine: { readonly lineId: string; readonly plotId: string; readonly sourceIndex: number; readonly row: number } | null = null;
   private readonly hoverPoints = new LinePoints();
   private isIncomplete = false;
   /** Of lines without pictures. */
@@ -237,11 +250,11 @@ export class LineScene {
     }
     this.options = next;
     if (next.columns !== previous.columns) this.resetColumns(previous.columns);
-    if (next.spec !== previous.spec) this.releaseMissing();
     if (next.spec !== previous.spec || next.theme !== previous.theme || next.columns !== previous.columns) {
       this.resetEntries();
       this.validate();
     }
+    if (next.spec !== previous.spec) this.releaseMissing();
     if (next.selectedSourceIndices !== previous.selectedSourceIndices) this.resetSelection(previous.selectedSourceIndices);
     if (next.hoverSourceIndex !== previous.hoverSourceIndex) this.hoverDirty = true;
     const isChanged = (key: (typeof SCENE_KEYS)[number]) => next[key] !== previous[key];
@@ -287,8 +300,10 @@ export class LineScene {
       return;
     }
     const changes = this.table.append(columns);
-    if (!hasSameLines) this.resetContents();
-    else if (this.contents.size + this.outdated.size > 0) this.outdateContents(this.findFirstChange(changes));
+    if (!hasSameLines) {
+      this.resetContents();
+      this.releaseMissing();
+    } else if (this.contents.size + this.outdated.size > 0) this.outdateContents(this.findFirstChange(changes));
   }
 
   /**
@@ -341,7 +356,7 @@ export class LineScene {
   /** Pictures of subplots that are gone. */
   private releaseMissing(): void {
     if (!this.pictures.size) return;
-    const keys = new Set(this.getAreas().flatMap(({ id }) => [`lines:${id}`, `selection:${id}`]));
+    const keys = new Set(this.getRuns().flatMap(({ id }) => [`lines:${id}`, `selection:${id}`]));
     for (const key of this.pictures.keys()) if (!keys.has(key)) this.releasePicture(key);
   }
 
@@ -357,6 +372,7 @@ export class LineScene {
 
   private resetEntries(): void {
     this.entries = null;
+    this.runs = null;
     this.entryGroups = null;
   }
 
@@ -456,7 +472,7 @@ export class LineScene {
   ): LineHoverEvent {
     const { columns } = this.options;
     const line = this.createValue(entry, row, rect);
-    this.hoveredLine = { lineId: entry.id, plotId: entry.plotId, sourceIndex: line.sourceIndex };
+    this.hoveredLine = { lineId: entry.id, plotId: entry.plotId, row, sourceIndex: line.sourceIndex };
     this.hoverDirty = true;
     return {
       candidateCount,
@@ -583,13 +599,21 @@ export class LineScene {
     };
   }
 
-  private getAreas() {
-    return this.getPlotRects().flatMap((rect, index) => {
-      const { yAxes } = this.options.spec.plots[index]!;
-      return (yAxes ?? [undefined]).map((axis) => ({
-        area: this.getArea(rect, axis?.id), id: lineScaleId(rect.id, axis?.id), plotId: rect.id,
-      }));
+  /** Preserve the order of the spec, including for alternating series with translucent strokes or fills. */
+  private getRuns(): readonly LineRun[] {
+    if (this.runs) return this.runs;
+    const runs: LineRun[] = [];
+    this.getEntries().forEach(({ plotId, yAxisId }, index) => {
+      const last = runs.at(-1);
+      if (last && last.plotId === plotId && last.yAxisId === yAxisId) last.end = index + 1;
+      else runs.push({ start: index, end: index + 1, id: JSON.stringify([plotId, yAxisId, runs.length]), plotId, yAxisId });
     });
+    return this.runs = runs;
+  }
+
+  private getAreas() {
+    const rects = new Map(this.getPlotRects().map((rect) => [rect.id, rect]));
+    return this.getRuns().map((run) => ({ ...run, area: this.getArea(rects.get(run.plotId)!, run.yAxisId) }));
   }
 
   private buildFrame(deadline: number, isMoving: boolean): void {
@@ -623,7 +647,8 @@ export class LineScene {
     let pictureCount = areas.filter(({ area }) => area !== null).length * parts.length;
     let contents: LineContent[] = [];
     let otherAreas: LineArea[] = [];
-    for (const { area, id, plotId } of areas) {
+    for (const run of areas) {
+      const { area, id, plotId } = run;
       if (area === null) continue;
       const scissor = { height: area.bottom - area.top, width: area.right - area.left, x: area.left, y: area.top };
       const add = (first: number, end: number, kind: LineDraw['kind'], baselinePx = 0, opacity = 1) => {
@@ -645,12 +670,12 @@ export class LineScene {
           // Every subplot gets its share of the time, or the last ones would stand still.
           const now = performance.now();
           const end = pictures.shown === null && pictures.next === null && part === 'lines' ? Math.max(deadline, startedAt + FIRST_PICTURE_MS) : deadline;
-          if (!this.preparePicture(part, id, pictures, area, now + (end - now) / pictureCount, isMoving)) this.isIncomplete = true;
+          if (!this.preparePicture(part, run, pictures, area, now + (end - now) / pictureCount, isMoving)) this.isIncomplete = true;
           pictureCount -= 1;
           draws.push(...this.getPictureDraws(pictures, area, baselinePx));
           continue;
         }
-        const content = this.getContent(part, id);
+        const content = this.getContent(part, run);
         for (let index = content.layers.length - 1; index >= 0; index -= 1) this.addLayer(content.layers[index]!, content, area);
         if (content.layers[0]?.hasArea === true) add(firstLine, points.count, 'area', baselinePx, content.areaOpacity);
       }
@@ -691,9 +716,9 @@ export class LineScene {
   /** Finds the peaks of the lines that are drawn without pictures. Returns false when time is up. */
   private readLevels(areas: ReturnType<LineScene['getAreas']>, part: LinePart, deadline: number): boolean {
     const { ends, starts } = this.getTable().rows;
-    const sizes = new Map(areas.map(({ area, id }) => [id, area]));
-    return this.getEntries().every(({ scaleId, series, yKey }) => {
-      const area = sizes.get(scaleId);
+    const sizes = new Map(areas.map(({ area, plotId }) => [plotId, area]));
+    return this.getEntries().every(({ plotId, series, yKey }) => {
+      const area = sizes.get(plotId);
       const [start, end] = [starts[series]!, ends[series]!];
       if (area == null || !isDense({ end, start }, area)) return true;
       const visible = this.getVisibleRows(start, end);
@@ -719,11 +744,13 @@ export class LineScene {
     const { ends, starts } = this.getTable().rows;
     const layerCount = getRowsCount(this.options.selectedSourceIndices) > 0 ? 3 : 1;
     let count = 0;
-    for (const { area, id } of areas) {
+    const entries = this.getEntries();
+    for (const run of areas) {
+      const { area } = run;
       if (area === null) continue;
       const fullCount = POINTS_PER_COLUMN * (area.right - area.left);
-      for (const { scaleId, series } of this.getEntries()) {
-        if (scaleId !== id) continue;
+      for (let index = run.start; index < run.end; index++) {
+        const { series } = entries[index]!;
         const start = starts[series]!;
         const end = ends[series]!;
         if (count + (end - start) * layerCount <= MAX_FRAME_POINTS) {
@@ -738,16 +765,16 @@ export class LineScene {
     return count;
   }
 
-  private getPictures(part: LinePart, scaleId: string): LinePictures {
-    const key = `${part}:${scaleId}`;
+  private getPictures(part: LinePart, id: string): LinePictures {
+    const key = `${part}:${id}`;
     let pictures = this.pictures.get(key);
     if (pictures === undefined) this.pictures.set(key, pictures = { isLate: false, isRestarted: false, next: null, shown: null, wide: null });
     return pictures;
   }
 
   /** Brings the pictures of a subplot closer to what the view should show. Returns false when time is up. */
-  private preparePicture(part: LinePart, scaleId: string, pictures: LinePictures, area: LineArea, deadline: number, isMoving: boolean): boolean {
-    const key = `${part}:${scaleId}`;
+  private preparePicture(part: LinePart, run: LineRun, pictures: LinePictures, area: LineArea, deadline: number, isMoving: boolean): boolean {
+    const key = `${part}:${run.id}`;
     // The next rows of a stream wait until the ones before are there.
     const current = pictures.next ?? pictures.shown;
     if (current !== null && current.isPreparing && current.content === this.outdated.get(key)?.content) {
@@ -755,7 +782,7 @@ export class LineScene {
       if (current === pictures.next) this.showNext(pictures);
     }
     if (part === 'selection' && !this.contents.has(key) && !this.findSelected(deadline)) return false;
-    const content = this.getContent(part, scaleId);
+    const content = this.getContent(part, run);
     this.extendPictures(key, pictures, content, area);
     for (;;) {
       const { shown } = pictures;
@@ -864,14 +891,14 @@ export class LineScene {
     return draws;
   }
 
-  private getContent(part: LinePart, scaleId: string): LineContent {
-    const key = `${part}:${scaleId}`;
+  private getContent(part: LinePart, run: LineRun): LineContent {
+    const key = `${part}:${run.id}`;
     let content = this.contents.get(key);
-    if (content === undefined) this.contents.set(key, content = this.createContent(part, scaleId));
+    if (content === undefined) this.contents.set(key, content = this.createContent(part, run));
     return content;
   }
 
-  private createContent(part: LinePart, scaleId: string): LineContent {
+  private createContent(part: LinePart, run: LineRun): LineContent {
     const { areaBaseline = 0, areaOpacity = 0.2, connectGaps = false, lineWidthScale = 1, visualizationMode } = this.options;
     const pixelRatio = this.widthPx / this.widthCssPx;
     const { ends, order, starts, x } = this.getTable().rows;
@@ -895,8 +922,10 @@ export class LineScene {
         ...(part === 'lines' ? { levels } : { breaks: levels, levels: this.getSelectedLevels(yKey) }),
       };
     };
-    entries.forEach((entry, index) => {
-      if (entry.scaleId !== scaleId) return;
+    const keys = new Set<string>();
+    for (let index = run.start; index < run.end; index++) {
+      const entry = entries[index]!;
+      keys.add(entry.yKey);
       const seriesStart = starts[entry.series]!;
       const seriesEnd = ends[entry.series]!;
       let first = seriesStart;
@@ -904,10 +933,10 @@ export class LineScene {
       if (part === 'selection') {
         const levels = this.getSelectedLevels(entry.yKey);
         first = levels.first(seriesStart, seriesEnd);
-        if (first === NO_POSITION) return;
+        if (first === NO_POSITION) continue;
         last = levels.last(seriesStart, seriesEnd);
       }
-      if (first > last) return;
+      if (first > last) continue;
       const style = this.styles[index] ??= this.getStyle(entry, pixelRatio);
       if (part === 'lines') layers.push(createLayer(index + 1, seriesStart, seriesEnd, entry, style));
       else {
@@ -927,8 +956,8 @@ export class LineScene {
       xRange[0] = Math.min(xRange[0], x[first]!);
       xRange[1] = Math.max(xRange[1], x[last]!);
       hasDots ||= seriesEnd - seriesStart === 1;
-    });
-    for (const yKey of new Set(entries.filter((entry) => entry.scaleId === scaleId).map(({ yKey }) => yKey))) {
+    }
+    for (const yKey of keys) {
       const { max, min } = this.getColumn(yKey);
       hasDots ||= this.getLevels(yKey).hasGaps;
       yRange[0] = Math.min(yRange[0], min);
@@ -960,7 +989,10 @@ export class LineScene {
     const { columns, hoverSourceIndex, viewport } = this.options;
     hoverPoints.reset();
     if (hoverSourceIndex == null) return [];
-    const row = columns.sourceIndex === undefined ? hoverSourceIndex : findRow(columns.sourceIndex, hoverSourceIndex);
+    // Keep the guide on the occurrence under the pointer when several series share this id.
+    const hit = this.hoveredLine;
+    const row = columns.sourceIndex === undefined ? hoverSourceIndex :
+      hit && columns.sourceIndex[hit.row] === hoverSourceIndex ? hit.row : findRow(columns.sourceIndex, hoverSourceIndex);
     const x = columns.x[row];
     if (x === undefined || !(x >= viewport.x.min && x <= viewport.x.max)) return [];
     const theme = { ...DEFAULT_LINE_THEME, ...this.options.theme };
@@ -1254,14 +1286,24 @@ export class LineScene {
     const table = this.getTable();
     const { rows } = table;
     const isLarge = getRowsCount(selected) > rows.size / 16;
-    if (isLarge && selected instanceof RowList && hasOwnSource(columns)) {
+    if (sourceIndex && !hasOwnSource(columns)) {
+      if (!this.selectedOccurrences) {
+        const ids = createSourceSelection(listRows(selected), x.length);
+        const mask = new Uint32Array(rowMaskLength(x.length));
+        for (let row = 0; row < x.length; row++) {
+          if (ids.has(sourceIndex[row]!)) mask[row >>> 5]! |= 1 << (row & 31);
+        }
+        this.selectedOccurrences = activeMask ? combineRowMasks(mask, activeMask, 'intersect') : mask;
+      }
+      return table.createLevels(yKey, this.selectedOccurrences);
+    }
+    if (isLarge && selected instanceof RowList) {
       const mask = resizeRowMask(selected.mask, x.length);
       return table.createLevels(yKey, activeMask === undefined ? mask : combineRowMasks(mask, activeMask, 'intersect'));
     }
     const bits = new Uint32Array(rowMaskLength(isLarge ? x.length : rows.size));
     const levels = this.getLevels(yKey);
-    for (const own of listRows(selected)) {
-      const row = sourceIndex === undefined ? own : findRow(sourceIndex, own);
+    for (const row of listRows(selected)) {
       if (isLarge) {
         if (row >= 0 && row < x.length) bits[row >>> 5]! |= (activeMask === undefined ? -1 : activeMask[row >>> 5]!) & (1 << (row & 31));
         continue;
@@ -1300,15 +1342,13 @@ export class LineScene {
 
   private resetSelection(previous?: Rows): void {
     this.searchedEntries = 0;
+    this.selectedOccurrences = undefined;
     this.selectedLevels.clear();
     const isEmpty = getRowsCount(this.options.selectedSourceIndices) === 0;
     if (isEmpty && getRowsCount(previous) === 0) return;
-    for (const { id } of this.getAreas()) {
-      const key = `selection:${id}`;
-      this.contents.delete(key);
-      this.outdated.delete(key);
-      if (isEmpty && this.pictures.has(key)) this.releasePicture(key);
-    }
+    for (const key of this.contents.keys()) if (key.startsWith('selection:')) this.contents.delete(key);
+    for (const key of this.outdated.keys()) if (key.startsWith('selection:')) this.outdated.delete(key);
+    if (isEmpty) for (const key of this.pictures.keys()) if (key.startsWith('selection:')) this.releasePicture(key);
   }
 
   private validate(): void {

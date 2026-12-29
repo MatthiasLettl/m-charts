@@ -66,12 +66,14 @@ function isSameHover(left: LineHoverEvent, right: LineHoverEvent): boolean {
 }
 
 const lineChart: XyChart<LineXyOptions, LineRenderer> = {
-  completeViewport({ columns, spec, viewport, dataDomain }, previous) {
+  completeViewport({ columns, spec, viewport, dataDomain, visualizationMode, areaBaseline = 0 }, previous) {
     const changed = previous && spec !== previous.spec;
     if (!spec.plots.some((plot) => plot.yAxes) && !previous?.viewport.yByAxis) return viewport;
     if (!changed && hasYRanges(viewport, spec.plots)) return viewport;
     let calculated: ReturnType<typeof calculateLineDomain> | undefined;
-    const fallback = () => calculated ??= calculateLineDomain(columns, spec);
+    const fallback = () => calculated ??= calculateLineDomain(columns, spec, {
+      areaBaseline: visualizationMode === 'area' && typeof areaBaseline === 'number' ? areaBaseline : undefined,
+    });
     const ranges = createYRanges(spec.plots, (plot, axis) => {
       const old = previous?.spec.plots.find(({ id }) => id === plot.id);
       const primary = axis?.id === plot.primaryYAxisId;

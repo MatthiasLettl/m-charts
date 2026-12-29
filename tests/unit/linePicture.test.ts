@@ -390,6 +390,30 @@ for (const isFollowing of [false, true]) {
   }
 }
 
+// On identical scales, alternating between axes must not change which translucent layers blend at a pixel.
+for (const prepared of [false, true]) {
+  const columns = createColumns(3, 500, (row) => [7, 5, 6][row % 3]! + Math.sin(row / 150));
+  const create = (ids: string[]) => {
+    const scene = new LineScene({
+      columns, navigatorCssPx: 0, visualizationMode: 'area', areaOpacity: 0.4,
+      spec: resolveLineSpec({
+        plots: [{ id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }], yKey: 'a' }],
+        series: ids.map((yAxisId) => ({ opacity: 0.7, yAxisId })), xLabel: 'X',
+      }),
+      viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(0, 10) } } },
+    });
+    scene.resize(widthPx, heightPx, widthPx);
+    Object.assign(scene, { countPoints: () => prepared ? Infinity : 0 });
+    scene.getFrame();
+    return scene;
+  };
+  const expected = create(['a', 'a', 'a']);
+  const split = create(['b', 'a', 'b']);
+  assertSamePixels(split, expected, `overlapping fills, prepared=${prepared}`, { maxDifference: 1 });
+  expected.dispose();
+  split.dispose();
+}
+
 // Panning only the second scale or replacing the selection must invalidate the right pictures.
 {
   const first = createColumns(80, 100, (row) => 4 + 2 * Math.sin(row / 240 + row % 80 / 64));

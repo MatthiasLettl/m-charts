@@ -120,18 +120,18 @@ export function createXyAxesModel(
       const side = axis?.side ?? 'left';
       const slot = layout.yAxisWidthCssPx;
       const range = getYRange(viewport, plot.id, axis?.id)!;
-      const yKey = axis?.yKeys[0] ?? plot.yKey;
-      const encodedAxis = axisByColumn?.[yKey];
+      const columnKey = axis ? axis.yKeys[0] : plot.yKey;
+      const encodedAxis = columnKey === undefined ? undefined : axisByColumn?.[columnKey];
       const yTitle = options.yTitle === false ? null : (primary ? options.yTitle : undefined) ?? axis?.label ?? plot.label;
       const ticks = createXyAxisTicks(encodedAxis, { count: yCount, range });
       return {
         id: axis?.id, primary, side, slot, offset: slots[side]++ * (slot ?? 0),
-        yKey, yRange: range, yTitle,
+        yKey: columnKey ?? plot.yKey, yRange: range, yTitle,
         yTitleLength: yTitle === null ? undefined : fitTitle(yTitle, rect.heightCssPx - Y_TITLE_VERTICAL_PADDING_CSS_PX * 2),
         yTicks: dropRepeatedInteriorTicks(ticks.map(({ label, value }) => ({
           anchor: side === 'left' ? 'end' as const : 'start' as const,
           label: options.formatTick?.({
-            axis: 'y', columnKey: yKey, encodedAxis, label, plotId: plot.id, value, ...(axis && { yAxisId: axis.id }),
+            axis: 'y', columnKey, encodedAxis, label, plotId: plot.id, value, ...(axis && { yAxisId: axis.id }),
           }) ?? label,
           pixel: axisToPixel(value, range, rect.yCssPx + rect.heightCssPx, rect.yCssPx),
         }))),
