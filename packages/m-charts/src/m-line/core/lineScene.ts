@@ -622,6 +622,8 @@ export class LineScene {
     const theme = { ...DEFAULT_LINE_THEME, ...this.options.theme };
     const areas = this.getAreas();
     const draws: LineDraw[] = [];
+    const split = areas.length > this.options.spec.plots.length;
+    const selection: LineDraw[] = [];
     const views: LineView[] = [];
     const [red, green, blue, alpha] = theme.subplotBackgroundColor;
     const mixBackground = (value: number, channel: 0 | 1 | 2) => value * alpha + theme.backgroundColor[channel] * (1 - alpha);
@@ -645,48 +647,69 @@ export class LineScene {
     } else this.outdatedSince = null;
     points.reset();
     let pictureCount = areas.filter(({ area }) => area !== null).length * parts.length;
+    // Reserve room for work left over from the previous view, even on a later scale.
+    const pending = isPrepared && split && deadline !== Infinity ? new Map<string, number>() : null;
+    const started = (p: LinePictures) => p.next !== null || p.shown?.isPreparing === true;
+    if (pending) {
+      for (const { id, plotId } of areas) for (const part of parts) {
+        if (started(this.getPictures(part, id))) pending.set(plotId, (pending.get(plotId) ?? 0) + 1);
+      }
+    }
     let contents: LineContent[] = [];
     let otherAreas: LineArea[] = [];
     for (const run of areas) {
       const { area, id, plotId } = run;
       if (area === null) continue;
       const scissor = { height: area.bottom - area.top, width: area.right - area.left, x: area.left, y: area.top };
-      const add = (first: number, end: number, kind: LineDraw['kind'], baselinePx = 0, opacity = 1) => {
-        if (end - first > 1) draws.push({ baselinePx, count: end - first, first, kind, opacity, points, scissor, transform: NO_TRANSFORM });
+      const add = (out: LineDraw[], first: number, end: number, kind: LineDraw['kind'], baselinePx = 0, opacity = 1) => {
+        if (end - first > 1) out.push({ baselinePx, count: end - first, first, kind, opacity, points, scissor, transform: NO_TRANSFORM });
       };
       if (views.at(-1)?.id !== plotId) {
         // All scales of a subplot share one background and one scissor rectangle.
         points.addMark(area.left, area.top, area.right, area.top, packUnitColor(theme.subplotBackgroundColor), packLineStyle(0, 1));
-        add(points.count - 2, points.count, 'area', area.bottom);
+        add(draws, points.count - 2, points.count, 'area', area.bottom);
         contents = [];
         otherAreas = [];
         views.push({ area, background: [mixBackground(red, 0), mixBackground(green, 1), mixBackground(blue, 2)], contents, id: plotId, otherAreas });
       } else otherAreas.push(area);
-      const firstLine = points.count;
+      let firstLine = points.count;
       for (const part of parts) {
         const baselinePx = getBaseline(area, this.options.areaBaseline ?? 0);
+        const out = split && part === 'selection' ? selection : draws;
         if (isPrepared) {
           const pictures = this.getPictures(part, id);
-          // Every subplot gets its share of the time, or the last ones would stand still.
-          const now = performance.now();
-          const end = pictures.shown === null && pictures.next === null && part === 'lines' ? Math.max(deadline, startedAt + FIRST_PICTURE_MS) : deadline;
-          if (!this.preparePicture(part, run, pictures, area, now + (end - now) / pictureCount, isMoving)) this.isIncomplete = true;
+          // Each unfinished picture holds a full coverage grid. Share time across subplots while
+          // letting at most two runs per subplot keep working past this frame.
+          const others = pending ? (pending.get(plotId) ?? 0) - Number(started(pictures)) : 0;
+          if (others < 2) {
+            const now = performance.now();
+            const end = pictures.shown === null && pictures.next === null && part === 'lines' ? Math.max(deadline, startedAt + FIRST_PICTURE_MS) : deadline;
+            const slots = Math.min(pictureCount, 2 * (this.options.spec.plots.length - views.length + 1));
+            const ready = this.preparePicture(part, run, pictures, area, now + (end - now) / slots, isMoving);
+            pending?.set(plotId, others + Number(!ready));
+            if (!ready) this.isIncomplete = true;
+          } else this.isIncomplete = true;
           pictureCount -= 1;
-          draws.push(...this.getPictureDraws(pictures, area, baselinePx));
+          out.push(...this.getPictureDraws(pictures, area, baselinePx));
           continue;
         }
         const content = this.getContent(part, run);
         for (let index = content.layers.length - 1; index >= 0; index -= 1) this.addLayer(content.layers[index]!, content, area);
-        if (content.layers[0]?.hasArea === true) add(firstLine, points.count, 'area', baselinePx, content.areaOpacity);
+        if (content.layers[0]?.hasArea === true) add(draws, firstLine, points.count, 'area', baselinePx, content.areaOpacity);
+        if (!split && part !== parts.at(-1)) continue;
+        add(out, firstLine, points.count, 'line');
+        const firstDot = points.count;
+        points.addDots();
+        add(out, firstDot, points.count, 'mark');
+        firstLine = points.count;
       }
-      add(firstLine, points.count, 'line');
-      const firstDot = points.count;
-      points.addDots();
-      add(firstDot, points.count, 'mark');
       contents.push(...parts.flatMap((part) => this.contents.get(`${part}:${id}`) ?? []));
     }
-    // A filled area on another scale still belongs behind every line.
-    if (areas.length > views.length) draws.sort((a, b) => Number(b.kind === 'area') - Number(a.kind === 'area'));
+    // Translucent highlights need every line behind them, even on a different scale.
+    if (split) {
+      draws.sort((a, b) => Number(b.kind === 'area') - Number(a.kind === 'area'));
+      draws.push(...selection);
+    }
     this.hoverDirty = true;
     this.frame = { draws, hoverDraws: this.hoverDraws, views };
     this.lastFrame = isPrepared ? null : this.frame;
@@ -830,7 +853,8 @@ export class LineScene {
 
   private showNext(pictures: LinePictures): void {
     const { next, shown, wide } = pictures;
-    const getWidth = (picture: LinePicture | null) => picture?.content === next!.content ? picture!.getWidth() : 0;
+    // A cached picture never resumes work on an unfinished margin. Do not retain its grid.
+    const getWidth = (picture: LinePicture | null) => picture?.content === next!.content && !picture!.isPreparing ? picture!.getWidth() : 0;
     // The widest of the older ones fills the edges when someone zooms out again.
     const [kept, dropped] = getWidth(shown) > getWidth(wide) ? [shown, wide] : [wide, shown];
     dropped?.release();

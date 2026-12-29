@@ -48,7 +48,8 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
       const values = columns.y[yKey];
       const bounds = points === undefined ? { x, y } : getXySelectionPolygonBounds({ points, yKey });
       if (values === undefined || bounds === null) return [];
-      const shape = { points, x: bounds.x, y: bounds.y };
+      // Projected lassos already carry the visible bounds and the original outline.
+      const shape = input.yAxisId === undefined ? { points, x: bounds.x, y: bounds.y } : input;
       if (isMoving && yKeys.length === 1) return [limitToValues(findBrush(columns, plotId, yKey).find(shape), columns, yKey)];
       const search = createRowSearch(columns, values, shape);
       search.run(search.start, search.end);

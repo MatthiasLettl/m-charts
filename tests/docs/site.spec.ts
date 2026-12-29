@@ -79,9 +79,20 @@ test('the wind example counts hits on each Y axis and distinct rows across them'
   await page.keyboard.press('Escape');
   await expect(page.locator('#count')).toHaveText('0 rows · 0 power · 0 wind');
 
+  const move = (u: number, v: number) => page.mouse.move(x + width * u, y + height * v, { steps: 5 });
+  // Two lobes cross the bottom edge. The zero at 15:00 is inside. The one at 14:00 is between them.
+  await page.keyboard.down('Space');
+  await move(0.52, 0.8);
+  await page.mouse.down({ button: 'right' });
+  for (const [u, v] of [[0.56, 0.8], [0.56, 1.05], [0.61, 1.05], [0.61, 0.8],
+    [0.65, 0.8], [0.65, 1.15], [0.52, 1.15], [0.52, 0.8]] as const) await move(u, v);
+  await page.mouse.up({ button: 'right' });
+  await page.keyboard.up('Space');
+  await expect(page.locator('#count')).toHaveText('1 row · 1 power · 0 wind');
+  await page.keyboard.press('Escape');
+
   // Zoom Y until the zero reading at 14:00 is just below the plot. A lasso crossing the bottom edge
   // still includes the wind reading at that hour but cannot reach the hidden point.
-  const move = (u: number, v: number) => page.mouse.move(x + width * u, y + height * v, { steps: 5 });
   await move(0.495, 0.06);
   await page.mouse.down();
   await move(0.505, 0.9);

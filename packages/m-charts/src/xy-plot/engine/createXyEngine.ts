@@ -73,7 +73,7 @@ import type {
   XyRendererOptions,
 } from './types.js';
 import { setHoverPreparation } from './hoverPreparation.js';
-import type { XyLassoSelectionRequest, XyPlotCommands, XyRectangleSelectionRequest } from './commands.js';
+import type { XyPlotCommands, XyPointerLasso, XyRectangleSelectionRequest } from './commands.js';
 import type {
   XyBrushEvent,
   XyEngineEvents,
@@ -1069,6 +1069,7 @@ export function createXyEngine<
   });
 
   interface ShapeSelection {
+    plotBounds?: XyPointerLasso['plotBounds'];
     kind?: XySelectionKind;
     metricDetail: Record<string, number>;
     plotId: string;
@@ -1078,8 +1079,9 @@ export function createXyEngine<
     yKey?: string;
   }
 
-  function createLassoRequest(request: XyLassoSelectionRequest): ShapeSelection {
+  function createLassoRequest(request: XyPointerLasso): ShapeSelection {
     return {
+      plotBounds: request.plotBounds,
       kind: request.kind,
       metricDetail: { lassoPointCount: request.points.length },
       plotId: request.plotId,
@@ -1112,10 +1114,10 @@ export function createXyEngine<
     return plot?.yAxes?.some(({ id }) => id === axisId) ?? false;
   }
 
-  function getShapes({ shape, plotId, yAxisId, yKey }: ShapeSelection, drawn = optionsState.viewport): XyAxisShape[] {
+  function getShapes({ shape, plotId, yAxisId, yKey, plotBounds }: ShapeSelection, drawn = optionsState.viewport): XyAxisShape[] {
     const plot: XyAxesSubplot | undefined = optionsState.spec.plots.find(({ id }) => id === plotId);
     const bounds = 'points' in shape ? {
-      ...getXySelectionPointBounds(shape.points) ?? { x: { max: 0, min: 0 }, y: { max: 0, min: 0 } },
+      ...plotBounds ?? getXySelectionPointBounds(shape.points) ?? { x: { max: 0, min: 0 }, y: { max: 0, min: 0 } },
       points: shape.points,
     } : { x: normalizeXyRange(shape.x), y: normalizeXyRange(shape.y) };
     if (yAxisId !== undefined && !hasAxis(plot, yAxisId)) {
@@ -1217,7 +1219,8 @@ export function createXyEngine<
       let backendName = 'cpu';
       for (const shape of shapes) {
         for (const yKey of shape.yKeys) {
-          const result = await selectRows(columns, { ...shape, yKey }, isCurrent, selectOnGpu);
+          // A GPU polygon search has no separate bounds for a lasso that left the plot.
+          const result = await selectRows(columns, { ...shape, yKey }, isCurrent, request.plotBounds ? undefined : selectOnGpu);
           if (result === null || !isCurrent()) return null;
           const rows = await runInSlices(axisHits(result.rows, columns, shape, yKey), isCurrent);
           if (rows === null || !isCurrent()) return null;

@@ -242,9 +242,9 @@ for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN
   const areas = scene.getFrame().draws.map(({ kind }) => kind);
   // One background, followed by both fills and finally the strokes.
   assert.deepEqual(areas, ['area', 'area', 'area', 'line', 'line']);
-  // Both axes draw into one depth buffer. A selected line and its halo stay in series order at crossings.
+  // Both axes draw into one depth buffer. All lines precede the selected lines and their halos.
   scene.update({ selectedSourceIndices: Uint32Array.of(0, 1, 2) });
-  assert.deepEqual(readLines(scene.getFrame()).map(({ style }) => style >>> 16), [1, 3, 4, 2, 5, 6]);
+  assert.deepEqual(readLines(scene.getFrame()).map(({ style }) => style >>> 16), [1, 2, 3, 4, 5, 6]);
 }
 
 // Two series can share a source row. Highlight all of its visible occurrences, for sparse and dense selections.

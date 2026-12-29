@@ -26,6 +26,11 @@ export type XyLassoSelectionRequest = {
   yKey?: string;
 };
 
+/** @internal A pointer gesture also limits the search to the visible part of the plotted outline. */
+export type XyPointerLasso = XyLassoSelectionRequest & {
+  plotBounds?: XyRectangleSelectionRequest['bounds'];
+};
+
 export type XyRectangleSelectionRequest = {
   /** Limit the shape to this Y axis, using its own coordinates. Omit to project it from the primary axis across all scales. */
   yAxisId?: string;

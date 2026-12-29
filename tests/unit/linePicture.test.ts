@@ -392,10 +392,11 @@ for (const isFollowing of [false, true]) {
 
 // On identical scales, alternating between axes must not change which translucent layers blend at a pixel.
 for (const prepared of [false, true]) {
-  const columns = createColumns(3, 500, (row) => [7, 5, 6][row % 3]! + Math.sin(row / 150));
+  const columns = createColumns(3, 500, (row) => [5.4, 5, 5.2][row % 3]! + Math.sin(row / 150 + row % 3));
   const create = (ids: string[]) => {
     const scene = new LineScene({
       columns, navigatorCssPx: 0, visualizationMode: 'area', areaOpacity: 0.4,
+      lineWidthScale: 4, theme: { selectedOverlayColor: [0.98, 0.72, 0.08, 0.35] },
       spec: resolveLineSpec({
         plots: [{ id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }], yKey: 'a' }],
         series: ids.map((yAxisId) => ({ opacity: 0.7, yAxisId })), xLabel: 'X',
@@ -410,8 +411,38 @@ for (const prepared of [false, true]) {
   const expected = create(['a', 'a', 'a']);
   const split = create(['b', 'a', 'b']);
   assertSamePixels(split, expected, `overlapping fills, prepared=${prepared}`, { maxDifference: 1 });
+  for (const scene of [expected, split]) {
+    scene.update({ selectedSourceIndices: Uint32Array.from({ length: 1400 }, (_, i) => i + 50) });
+    scene.getFrame();
+  }
+  assertSamePixels(split, expected, `translucent selection, prepared=${prepared}`, { maxDifference: 1 });
   expected.dispose();
   split.dispose();
+}
+
+// Each pending strip holds a coverage grid proportional to the size of the plot. A zoom must
+// not start one per series, and completed draws must not keep those grids alive.
+{
+  const count = 24;
+  const scene = new LineScene({
+    columns: createColumns(count, 3500, (i) => 4 + 3 * Math.sin(i % count + i / 2000)), navigatorCssPx: 0,
+    spec: resolveLineSpec({
+      plots: [{ id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }], yKey: 'a' }],
+      series: Array.from({ length: count }, (_, i) => ({ opacity: 0.7, yAxisId: i % 2 ? 'b' : 'a' })), xLabel: 'X',
+    }),
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(0, 10) } } },
+  });
+  scene.resize(800, 400, 800);
+  scene.getFrame();
+  scene.update({ viewport: { x: range(1, 7), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(0, 10) } } } });
+  scene.getFrame(0, true);
+  const pending = [...scene['pictures'].values()].filter(({ next }) => next?.isPreparing);
+  assert.ok(pending.length <= 2);
+  const { draws } = scene.getFrame();
+  assert.equal(scene.isCoarse, false);
+  assert.equal(draws.filter(({ kind }) => kind === 'line').length, count);
+  for (const { points } of draws) assert.equal(points['cover'], null);
+  scene.dispose();
 }
 
 // Panning only the second scale or replacing the selection must invalidate the right pictures.

@@ -236,6 +236,17 @@ const long = {
   const event = plot.commands.selectRectangle(box)!;
   assert.deepEqual(event.sourceIndices, Uint32Array.of(0, 1));
   assert.deepEqual(hits, [0b111, 0b111]);
+  // Preview and commit use the same visible bounds even if part of the original path runs outside.
+  plot.commands.setViewport({ ...viewport, x: range(2.5, 5) });
+  const plotBounds = { x: range(2.5, 5), y: range(4, 6) };
+  plot.commands.emitBrushEvent({
+    defaultAction: 'select', modifiers: { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false },
+    phase: 'preview', range: { ...plotBounds, points: lasso.points }, shape: 'lasso', source: 'pointer',
+    target: { axisMode: 'xy', parameterKey: 'value', plotId: 'p', yKey: 'value' },
+  });
+  const gesture = { ...lasso, plotBounds };
+  await plot.commands.selectLassoAsync(gesture);
+  assert.deepEqual(hits.slice(-2), [0b100, 0b100]);
   listener.dispose();
   plot.dispose();
   view.dispose();

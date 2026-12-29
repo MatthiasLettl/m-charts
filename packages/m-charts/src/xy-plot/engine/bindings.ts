@@ -53,7 +53,9 @@ import {
   type XySelectionPoint,
   type XyViewport,
 } from '../core/index.js';
+import { getXySelectionPointBounds } from '../core/selection.js';
 import { clipLasso } from './clipLasso.js';
+import type { XyPointerLasso } from './commands.js';
 import { prepareHover } from './hoverPreparation.js';
 import type { XyCssPoint } from './overlays.js';
 import type { XyPlotInstance } from './types.js';
@@ -633,6 +635,7 @@ interface LassoSelectionDrag {
   pixelPoints: XyCssPoint[];
   /** Original path once the pointer has crossed the subplot boundary. */
   path?: XyCssPoint[];
+  plotBounds?: XyPointerLasso['plotBounds'];
   plotRect: XyPlotRect;
   pointerId: number;
   selectionKind: XySelectionKind;
@@ -1365,14 +1368,14 @@ function updatePointerDrag(
           const { x, y } = event.host;
           const point = { xCssPx: x, yCssPx: y };
           const outside = x < rect.xCssPx || y < rect.yCssPx || x > rect.xCssPx + rect.widthCssPx || y > rect.yCssPx + rect.heightCssPx;
+          drag.axisPoints.push(project(point));
           if (drag.path || (outside && viewport.yByAxis?.[rect.id])) {
             (drag.path ??= drag.pixelPoints).push(point);
             drag.pixelPoints = clipLasso(drag.path, rect);
-            drag.axisPoints = drag.pixelPoints.map(project);
-          } else {
-            drag.pixelPoints.push(point);
-            drag.axisPoints.push(project(point));
-          }
+            // Clipping can join two lobes along the boundary. Use the clipped shape only for
+            // drawing and bounds, never for the inclusive point-in-polygon test.
+            drag.plotBounds = getXySelectionPointBounds(drag.pixelPoints.map(project)) ?? undefined;
+          } else drag.pixelPoints.push(point);
           updateLassoOverlay(plot, drag);
           drag.modifiers = event.modifiers;
           emitXyBrushEvent(plot, drag, 'preview', event, 'select');
@@ -1382,13 +1385,14 @@ function updatePointerDrag(
       return drag;
     }
     plot.commands.clearOverlays('lasso');
-    if (event.type !== 'pointercancel' && drag.axisPoints.length >= 3) {
+    if (event.type !== 'pointercancel' && drag.axisPoints.length >= 3 && drag.pixelPoints.length >= 3) {
       consumeNativeInteraction(event.originalEvent);
       drag.modifiers = event.modifiers;
       emitXyBrushEvent(plot, drag, 'commit', event, 'select');
-      const request = {
+      const request: XyPointerLasso = {
         kind: drag.selectionKind,
         pixelPoints: drag.pixelPoints,
+        ...(drag.plotBounds && { plotBounds: drag.plotBounds }),
         plotId: drag.plotRect.id,
         points: drag.axisPoints,
         ...getOnlyYKey(plot, drag.plotRect.id),
@@ -1637,7 +1641,7 @@ function createXyBrushRange(
   currentPointerCssY: number,
 ): XyBrushRange | undefined {
   if (drag.kind === 'lasso') {
-    const bounds = axisPointBounds(drag.axisPoints);
+    const bounds = drag.plotBounds ?? getXySelectionPointBounds(drag.axisPoints);
     if (bounds === null) {
       return undefined;
     }
@@ -1691,36 +1695,6 @@ function createXyBrushRange(
     parameter: drag.kind === 'rectangle-zoom' && drag.axisMode === 'x' ? x : y,
     x,
     y,
-  };
-}
-
-function axisPointBounds(
-  points: readonly XySelectionPoint[],
-): { x: { max: number; min: number }; y: { max: number; min: number } } | null {
-  if (points.length === 0) {
-    return null;
-  }
-  let minX = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-  for (const point of points) {
-    minX = Math.min(minX, point.x);
-    maxX = Math.max(maxX, point.x);
-    minY = Math.min(minY, point.y);
-    maxY = Math.max(maxY, point.y);
-  }
-  if (
-    !Number.isFinite(minX) ||
-    !Number.isFinite(maxX) ||
-    !Number.isFinite(minY) ||
-    !Number.isFinite(maxY)
-  ) {
-    return null;
-  }
-  return {
-    x: { max: maxX, min: minX },
-    y: { max: maxY, min: minY },
   };
 }
 

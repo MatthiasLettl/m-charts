@@ -163,8 +163,14 @@ export class LinePoints {
 
   constructor(
     /** Leaves out what is hidden behind the lines before. Lines then have to come from front to back, each up to `finishLine`. */
-    private readonly cover: LineCover | null = null,
+    private cover: LineCover | null = null,
   ) {}
+
+  /** Finished chunks only need the output. The coverage grid is scratch space for the strip. */
+  finishChunk(): void {
+    this.isFinal = true;
+    this.cover = null;
+  }
 
   reset(): void {
     this.count = this.writtenCount = 0;
@@ -181,6 +187,7 @@ export class LinePoints {
   }
 
   release(): void {
+    this.cover = null;
     this.dropCopy();
     this.isReleased = true;
   }

@@ -364,7 +364,7 @@ export class LineStrip {
     const isFinal = this.isComplete || (step.value === true && areas.count + lines.count + marks.count >= MIN_CHUNK_POINTS);
     lists.forEach((points, index) => {
       if (isFinal || points.count !== counts[index]) points.version += 1;
-      points.isFinal = isFinal;
+      if (isFinal) points.finishChunk();
     });
     if (this.isComplete) this.releaseCover();
     return this.isComplete;
