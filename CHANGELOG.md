@@ -51,7 +51,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - **The density view** of a scatter plot with WebGL2 is counted by all cores as well, and keeps its counts while only the selection
   changes. Without a graphics card, a change of 5 million rows takes about 15 ms instead of 430.
 - **Selections** list their rows only when you read `sourceIndices`, also if your `sourceIndex` just numbers the rows. To mark
-  15 of 20 million points takes a few milliseconds instead of 50 to 160.
+  15 of 20 million points takes a few milliseconds instead of 50 to 160. Among a million rows with numbers of your own in
+  `sourceIndex`, 100,000 selected ones are found in 7 ms instead of 110.
 - **Histograms** count bars, colors and the selection in one pass. They need about 400 MB less memory with 100 million rows.
 - **Parallel coordinates** count colored lines for each pair of axes on all cores or on the graphics card, and keep the counts
   of earlier zooms and orders of the axes. Axes with times start 5 times
@@ -96,9 +97,9 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 
 ### Changed
 
-- **Size.** The kernels, shaders and thread code make charts larger. Compressed, a scatter plot adds 264 KiB to your page instead of
-  124, a line chart 170 instead of 71, a map 220 instead of 94, a table 137 instead of 40, a histogram 160 instead of 108, and parallel
-  coordinates 185 instead of 128. All charts share 54 KiB of it, and take 617 together instead of 422.
+- **Size.** The kernels, shaders and thread code make charts larger. Compressed, a scatter plot adds 267 KiB to your page instead of
+  124, a line chart 173 instead of 71, a map 224 instead of 94, a table 140 instead of 40, a histogram 163 instead of 108, and parallel
+  coordinates 187 instead of 128. All charts share about 80 KiB of it, and take 624 together instead of 422.
   There are still no dependencies apart from types.
 - **Threads** start only if your columns are in shared memory, which needs a cross-origin isolated page. If such a page sets a
   content security policy, allow `blob:` in `worker-src`, or the charts stay on one core.
@@ -149,7 +150,9 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
   or order of columns that the view maps to them, or of columns with an encoding. A new chart for such arrays could connect the points of a
   line in the old order.
 - Tables put times without a value last, also those in a `Float32Array`. They stood between the others.
-- Tables show an infinite number in a column of encoded times as empty and put it last. It ended in an error before.
+- Tables show an infinite number in a column of encoded times as empty and put it last, unless `epochNsValues` has its time. It
+  ended in an error before.
+- With WebGL2, a scatter plot still showed rows behind the end of an `activeMask` when a longer one was there before.
 - The marks of selected rows at the vertical scrollbar of a table were blurred after a horizontal one appeared or went away.
 - Differences take `true` and `1` in a boolean column for the same part, as filters do.
 - Charts let go of the rows they started with when others replace them. They kept them in memory before.
