@@ -1,5 +1,4 @@
 import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
-import { sortRowsInSteps } from '../../plot-engine/core/sortRows.js';
 
 /** Membership only, independent of the order or density of external source IDs. */
 export type SourceSelection = Pick<ReadonlySet<number>, 'has'>;
@@ -18,7 +17,6 @@ export function createSourceSelection(ids: SourceIds | undefined, rowCount: numb
 /** The same with pauses in between. */
 export function* createSourceSelectionInSteps(ids: SourceIds | undefined, rowCount: number): RowWork<SourceSelection> {
   if (!ids?.length) return empty;
-  if (ids.length <= 4096) return new Set(ids);
 
   // A Set of millions of boxed numbers is expensive and can exceed the JS
   // engine's maximum collection size. IDs close to each other need just one bit.
@@ -34,34 +32,59 @@ export function* createSourceSelectionInSteps(ids: SourceIds | undefined, rowCou
     if (index % ROWS_PER_STEP === 0) yield;
   }
   const bits = new Uint32Array(Math.ceil(size / 32));
-  const farPlaces = new Uint32Array(farCount);
-  for (let index = 0, next = 0; index < ids.length; index += 1) {
+  const far = new FarIds(farCount);
+  for (let index = 0; index < ids.length; index += 1) {
     const id = ids[index]!;
     if (id < limit) bits[id >>> 5]! |= 1 << (id & 31);
-    else farPlaces[next++] = index;
-    if (index % ROWS_PER_STEP === 0) yield;
-  }
-  yield* sortRowsInSteps(farPlaces, ids);
-  // The IDs take the room of their places.
-  const far = farPlaces;
-  for (let index = 0; index < farCount; index += 1) {
-    far[index] = ids[far[index]!]!;
+    else far.add(id);
     if (index % ROWS_PER_STEP === 0) yield;
   }
   return {
     has(id) {
       if (!isUint32(id)) return false;
       if (id < size) return (bits[id >>> 5]! & (1 << (id & 31))) !== 0;
-      let lo = 0;
-      let hi = far.length;
-      while (lo < hi) {
-        const mid = lo + Math.floor((hi - lo) / 2);
-        if (far[mid]! < id) lo = mid + 1;
-        else hi = mid;
-      }
-      return far[lo] === id;
+      return id >= limit && far.has(id);
     },
   };
+}
+
+/** IDs above zero that are far apart. Every one has a bit at a random place, so that a look at one bit rules out most others. */
+class FarIds {
+  private readonly bits: Uint32Array;
+  private readonly bitCount: number;
+  /** An ID is at the first free place from its own one on. */
+  private readonly places: Uint32Array;
+
+  constructor(count: number) {
+    this.bits = new Uint32Array(Math.max(32, count));
+    this.bitCount = this.bits.length * 32;
+    this.places = new Uint32Array(count * 2);
+  }
+
+  add(id: number): void {
+    const bit = this.getBit(id);
+    this.bits[bit >>> 5]! |= 1 << (bit & 31);
+    this.places[this.findPlace(id, bit)] = id;
+  }
+
+  has(id: number): boolean {
+    const bit = this.getBit(id);
+    return (this.bits[bit >>> 5]! & (1 << (bit & 31))) !== 0 && this.places[this.findPlace(id, bit)] === id;
+  }
+
+  /** Every bit of the ID changes about half of the bits of its place. */
+  private getBit(id: number): number {
+    let mixed = Math.imul(id ^ (id >>> 16), 0x45d9_f3b);
+    mixed = Math.imul(mixed ^ (mixed >>> 16), 0x45d9_f3b);
+    return Math.floor(((mixed ^ (mixed >>> 16)) >>> 0) / 2 ** 32 * this.bitCount);
+  }
+
+  private findPlace(id: number, bit: number): number {
+    const { places } = this;
+    let place = Math.floor(bit / this.bitCount * places.length);
+    while (places[place] !== 0 && places[place] !== id) place = place + 1 === places.length ? 0 : place + 1;
+    return place;
+  }
 }
 
 function isUint32(value: number): boolean {

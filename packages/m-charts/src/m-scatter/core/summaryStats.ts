@@ -1,6 +1,7 @@
 import { getKnownXOrder } from '../../xy-plot/core/xOrder.js';
 import { getPointIndexAtXOrder, getXScanRange } from './xOrder.js';
-import { createSourceSelection } from './sourceSelection.js';
+import { createSelectionBits } from './selectionBits.js';
+import { hasRowNumbers } from '../../plot-engine/core/rowNumbers.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import type {
   FastScatterPointColumns,
@@ -148,16 +149,19 @@ export function createFastScatterSelectedCompareSummary(
 ): FastScatterCompareSummary {
   const metrics = spec.plots.map(({ id, yKey }) => ({ accumulator: new MetricAccumulator(), id, y: columns.y[yKey] }));
 
+  const addRow = (row: number): void => {
+    if (!clientRowIsActive(columns.activeMask, row)) return;
+    for (const { accumulator, y } of metrics) if (y !== undefined && row < y.length) accumulator.add(y[row]!);
+  };
+
   const source = columns.sourceIndex;
-  const selected = source && selectedSourceIndices.length
-    ? createSourceSelection(selectedSourceIndices, source.length)
-    : undefined;
-  const count = selected ? source!.length : selectedSourceIndices.length;
-  for (let i = 0; i < count; i++) {
-    if (selected && !selected.has(source![i]!)) continue;
-    const pointIndex = selected ? i : selectedSourceIndices[i]!;
-    if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
-    for (const { accumulator, y } of metrics) if (y !== undefined && pointIndex < y.length) accumulator.add(y[pointIndex]!);
+  if (source === undefined) selectedSourceIndices.forEach(addRow);
+  else if (selectedSourceIndices.length > 0) {
+    // Each row counts once. An application can fill the source index again at any time, so its numbers are looked at every time.
+    const { bitset } = createSelectionBits(selectedSourceIndices, source.length, hasRowNumbers(source) ? undefined : source);
+    for (let word = 0; word < bitset.length; word += 1) {
+      for (let rest = bitset[word]!; rest !== 0; rest &= rest - 1) addRow(word * 32 + 31 - Math.clz32(rest & -rest));
+    }
   }
 
   return finishMetrics(metrics);
