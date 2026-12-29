@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build && node scripts/prepare-maps.ts dist/data",
-    "prepare:maps": "node scripts/prepare-maps.ts public/data",
+    "build": "tsc -b && vite build",
+    "prepare:maps": "node scripts/prepare-maps.ts",
     "typecheck": "tsc -b",
     "preview": "vite preview"
   },

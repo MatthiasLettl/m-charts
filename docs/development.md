@@ -189,12 +189,21 @@ post-deployment checks.
 ### Map archives
 
 `pnpm --filter @m-charts/demo prepare:maps` prepares just the Zurich samples.
-Setup runs it for `public/data`. A demo build, including `pnpm build:vercel`,
-also runs the extractor for `dist/data`. Both reuse files that match the
-expected SHA-256 digests in `node_modules/.cache/m-charts`. A cold build needs
-outbound HTTPS with byte ranges to the three providers. It reads the indexes
-and selected tiles without downloading the planet files. To reuse verified
-downloads offline, put the three files with the names below in that cache.
+Setup runs it for `public/data`. A regular `pnpm build` copies the samples
+present there and never needs a map provider. CI and package releases can
+build without sample data. `pnpm build:vercel` always prepares and verifies
+all three archives in `dist/data` before checking the hosting budget.
+
+The extractor looks for the expected SHA-256 digests in
+`node_modules/.cache/m-charts` and `apps/demo/public/data`. Keep a copy of
+the three downloads from a verified build in either directory for offline use.
+For a fresh build you can also set `M_CHARTS_MAP_ORIGIN` to an HTTP(S) origin
+serving those exact files under `/data/`, for example a running preview of
+that build. This is a build setting only. No mirror is contacted by default.
+For each missing or mismatched file, the extractor requests the indexes and
+selected tiles from the original providers over HTTPS using byte ranges.
+It never downloads the planet files. A wrong digest or outdated source
+notice prevents publication.
 
 | PMTiles file | Zoom | Tiles | Bytes |
 | --- | --- | ---: | ---: |

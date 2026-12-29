@@ -28,8 +28,8 @@ const inputs = {
   },
 };
 
-const output = process.argv[2];
-if (!output) throw new Error('Pass the demo data directory.');
+const output = process.argv[2] ?? 'public/data';
+const mirror = process.env.M_CHARTS_MAP_ORIGIN;
 const cache = '../../node_modules/.cache/m-charts';
 const notice = (await readFile('public/zurich-sources.txt', 'utf8')).replaceAll('\r\n', '\n');
 const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
@@ -95,13 +95,25 @@ async function download(kind: ArchiveKind) {
   }
 }
 
-// Changing a legal notice must also invalidate cached downloads.
 async function readCached(path: string, hash: string) {
   const data = await readFile(path).catch(() => undefined);
-  if (!data || digest(data) !== hash) return;
-  const archive = new PMTiles(new FileSource(new File([data], basename(path))));
-  const metadata = await archive.getMetadata() as { description?: string };
-  return metadata.description === notice ? data : undefined;
+  return data && digest(data) === hash ? data : undefined;
+}
+
+// A mirror of an approved build can serve the exact bytes even when a
+// provider has since replaced its planet file. Never publish an unpinned copy.
+async function readMirror(path: string, hash: string) {
+  if (!mirror) return;
+  try {
+    const response = await fetch(new URL(path, mirror), { signal: AbortSignal.timeout(20_000) });
+    if (response.ok) {
+      const data = Buffer.from(await response.arrayBuffer());
+      if (digest(data) === hash) return data;
+    }
+  } catch {
+    // The original sources can still be available.
+  }
+  console.warn(`No matching mirror copy of ${path}. Rebuilding from the providers.`);
 }
 
 await mkdir(cache, { recursive: true });
@@ -112,10 +124,14 @@ for (const kind of Object.keys(inputs) as ArchiveKind[]) {
   const file = basename(path);
   const cached = join(cache, file);
   const saved = await readCached(cached, sha256);
-  const data = saved ?? await download(kind);
+  const data = saved ?? await readCached(join('public/data', file), sha256)
+    ?? await readMirror(path, sha256) ?? await download(kind);
   if (data.length !== bytes || digest(data) !== sha256) {
-    throw new Error(`${path} changed (${data.length} bytes, ${digest(data)}). Check coverage and licences before updating.`);
+    throw new Error(`${path} changed (${data.length} bytes, ${digest(data)}). Restore a verified copy with M_CHARTS_MAP_ORIGIN or check coverage and licences before updating.`);
   }
+  const archive = new PMTiles(new FileSource(new File([data], file)));
+  const metadata = await archive.getMetadata() as { description?: string };
+  if (metadata.description !== notice) throw new Error(`Outdated source notices in ${file}. Regenerate the archives and update the hashes.`);
   if (data !== saved) await writeFile(cached, data);
   await writeFile(join(output, file), data);
   console.log(`Prepared ${file} (${data.length} bytes).`);
