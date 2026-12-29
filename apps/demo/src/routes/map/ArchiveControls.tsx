@@ -130,12 +130,14 @@ export function ArchiveControls({ aerial, files, local, onAerial, onFile }: {
           ))}
           <details className="control-disclosure">
             <summary>{t('Supported files')}</summary>
-            <p className="compact-note">{t('PMTiles v3, uncompressed or gzip. Protomaps v4 layers must include roads, places and water with a kind field.')}</p>
-            <p className="compact-note">{t('Raster tiles must be 256 or 512 px square. Elevation files must specify Terrarium or credit Mapterhorn.')}</p>
-            {KINDS.map((kind) => {
-              const credit = files[kind]?.local?.credit;
-              return credit ? <p className="compact-note wrap-anywhere" key={kind}>{t(NAMES[kind])} · {credit}</p> : null;
-            })}
+            <div className="control-disclosure-body">
+              <p className="compact-note">{t('PMTiles v3, uncompressed or gzip. Protomaps v4 layers must include roads, places and water with a kind field.')}</p>
+              <p className="compact-note">{t('Raster tiles must be 256 or 512 px square. Elevation files must specify Terrarium or credit Mapterhorn.')}</p>
+              {KINDS.map((kind) => {
+                const credit = files[kind]?.local?.credit;
+                return credit ? <p className="compact-note wrap-anywhere" key={kind}>{t(NAMES[kind])} · {credit}</p> : null;
+              })}
+            </div>
           </details>
         </>
       ) : <p className="compact-note">{t('From Zurich Airport to the lake. This site serves only the PMTiles data needed for the current view.')}</p>}

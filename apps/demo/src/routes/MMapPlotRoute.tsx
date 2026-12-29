@@ -202,6 +202,7 @@ function Flights({ files, localView, onFile }: {
   const previousMap = useRef<{
     map: MapLibreMap; source: MapSource; bounds?: string; base?: Archive; ground?: Archive; retry: number;
   } | null>(null);
+  const beforeApproach = useRef<{ heights?: MapHeights; layers?: readonly MapLayerName[] }>({});
   const [markers, setMarkers] = useState<readonly MapMarker[]>([]);
   const [selected, setSelected] = useState<RowMask | null>(null);
   const [selectedCount, setSelectedCount] = useState(0);
@@ -282,6 +283,11 @@ function Flights({ files, localView, onFile }: {
       if (hasBasemap) {
         const created = await createBasemapMap(host!, { name: 'none', projection: startProjection, terrain: false, themeMode: startMode }, viewport, signal);
         map = created;
+        // Load the online style alongside the plot, unless the visitor has
+        // already switched away while MapLibre was loading.
+        if (startLook.source === 'online' && latest.current.look.source === 'online') {
+          showStyle(map, { name: startLook.basemap, projection: startProjection, terrain: startLook.terrain, themeMode: startMode });
+        }
         // Without tiles the data still shows.
         map.on('error', ({ error }) => {
           // Sharp pictures do not exist everywhere, and the map then shows the ones above them.
@@ -449,9 +455,15 @@ function Flights({ files, localView, onFile }: {
     return () => window.clearTimeout(timer);
   }, [look]);
 
-  const changeLook = (change: Partial<MapLook>) => setLook((current) => ({ ...current, ...change }));
+  const changeLook = (change: Partial<MapLook>) => {
+    // Keep edits made after the 3D flight when leaving its map.
+    if (change.heights) delete beforeApproach.current.heights;
+    if (change.layers) delete beforeApproach.current.layers;
+    setLook((current) => ({ ...current, ...change }));
+  };
   const changeSource = (next: MapSource) => {
-    const nextLook: MapLook = { ...look, basemap: 'versatiles', projection: 'mercator', source: next, terrain: false };
+    const nextLook: MapLook = { ...look, ...beforeApproach.current, basemap: 'versatiles', projection: 'mercator', source: next, terrain: false };
+    beforeApproach.current = {};
     localView.current = null;
     writeView(null);
     writeLook(nextLook);
@@ -468,7 +480,9 @@ function Flights({ files, localView, onFile }: {
   };
   const showApproach = () => {
     if (projection !== 'mercator') changeProjection('mercator');
-    changeLook({ basemap: 'satellite', heights: 'real', layers: ['paths', 'positions'], projection: 'mercator', terrain: true });
+    beforeApproach.current.heights ??= look.heights;
+    beforeApproach.current.layers ??= look.layers;
+    setLook({ ...look, basemap: 'satellite', heights: 'real', layers: ['paths', 'positions'], projection: 'mercator', terrain: true });
     // Without a basemap, the next plot starts there.
     if (!hasBasemap) writeView(APPROACH_VIEW);
     // Like a step of the visitor, so that undo goes back to it.
@@ -616,7 +630,7 @@ function Flights({ files, localView, onFile }: {
               )}
               {!online && isMapMissing ? (
                 <div className="grid gap-1.5" role="alert">
-                  <p className="compact-note">{t('Some map data could not be read.')}</p>
+                  <p className="m-0 text-xs leading-snug text-red-700 dark:text-red-300">{t('Some map data could not be read.')}</p>
                   <button className="secondary-link" onClick={() => setRetry((count) => count + 1)} type="button">{t('Try again')}</button>
                 </div>
               ) : null}
@@ -630,19 +644,21 @@ function Flights({ files, localView, onFile }: {
                   {t('Terrain with mountains in 3D')}
                 </label>
               ) : null}
-              {base && archives.terrain && !overlap ? <p className="compact-note" role="alert">{t('The map and elevation files cover different areas.')}</p> : null}
-              <div className="route-viewport-controls">
-                {online || (base?.sample && archives.aerial?.sample && archives.terrain?.sample) ? (
-                  <button className="secondary-link route-reset-button" data-testid="map-approach" disabled={plot === null || isStream} onClick={showApproach} type="button">
-                    {t('Show the approach to Zurich in 3D')}
-                  </button>
-                ) : null}
-                {online || base ? (
+              {base && archives.terrain && !overlap ? (
+                <p className="m-0 text-xs leading-snug text-red-700 dark:text-red-300" role="alert">{t('The map and elevation files cover different areas.')}</p>
+              ) : null}
+              {online || base ? (
+                <div className="route-viewport-controls">
+                  {online || (base?.sample && archives.aerial?.sample && archives.terrain?.sample) ? (
+                    <button className="secondary-link route-reset-button" data-testid="map-approach" disabled={plot === null || isStream} onClick={showApproach} type="button">
+                      {t('Show the approach to Zurich in 3D')}
+                    </button>
+                  ) : null}
                   <button className="secondary-link route-reset-button" data-testid="map-reset-viewport" disabled={plot === null || !isZoomed} onClick={showAll} type="button">
                     {online ? t('Show the world') : t('Reset map view')}
                   </button>
-                ) : null}
-              </div>
+                </div>
+              ) : null}
               {source === 'zurich' ? <><Downloads /><ExampleSources /></> : null}
             </section>
             <section className="control-section">
@@ -715,7 +731,7 @@ function Flights({ files, localView, onFile }: {
               </button>
             </section>
             <StreamingViewportControls controller={streaming} />
-            <InteractionCheatSheet groups={translateAll(SHORTCUT_GROUPS[gestures], t)} tryItems={getTryItems(gestures, t)} />
+            <InteractionCheatSheet groups={translateAll(SHORTCUT_GROUPS[gestures], t)} tryItems={getTryItems(gestures, t, online)} />
             <section className="control-section">
               <h2>{t('Current selection')}</h2>
               <dl className="selection-grid">
@@ -770,17 +786,19 @@ function Flights({ files, localView, onFile }: {
   );
 }
 
-const getTryItems = (gestures: MapGesturePreset, t: MapTexts) => [
-  {
-    detail: t('Three flights circle near Frankfurt before they land. Zoom in there until you see the loops.'),
-    label: t('Find a loop'),
-  },
-  {
-    detail: t('One flight from Frankfurt to New York turns around over the ocean. Select its path, then select the whole flight.'),
-    label: t('Follow a flight'),
-  },
+const getTryItems = (gestures: MapGesturePreset, t: MapTexts, online: boolean) => [
+  ...(online ? [
+    {
+      detail: t('Three flights circle near Frankfurt before they land. Zoom in there until you see the loops.'),
+      label: t('Find a loop'),
+    },
+    {
+      detail: t('One flight from Frankfurt to New York turns around over the ocean. Select its path, then select the whole flight.'),
+      label: t('Follow a flight'),
+    },
+  ] : []),
   { detail: gestures === 'charts' ? t('Hold Shift and move the mouse over a path.') : t('Move the mouse over a path.'), label: t('Read the values') },
-  { detail: t('Switch to the globe, or tilt the map with real heights to see how flights line up to land.'), label: t('Leave the plane') },
+  ...(online ? [{ detail: t('Switch to the globe, or tilt the map with real heights to see how flights line up to land.'), label: t('Leave the plane') }] : []),
   {
     detail: gestures === 'charts'
       ? t('Drag one finger to zoom into an area, or use two to zoom, move and turn. Tap for the values. Hold and drag to select. Double tap to undo a zoom.')

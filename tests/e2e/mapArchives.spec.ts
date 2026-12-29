@@ -140,6 +140,9 @@ for (const renderer of renderers) {
 
     await source(page, 'Local');
     requests.length = 0;
+    const positions = page.getByRole('checkbox', { name: 'Positions' });
+    await expect(positions).not.toBeChecked();
+    await expect(page.locator('.interaction-guide')).not.toContainText('Frankfurt');
     // Identical file names are common when selecting from different folders.
     for (const kind of files) {
       await page.getByTestId(`local-${kind}`).setInputFiles({ buffer: downloads.get(kind)!, mimeType: 'application/octet-stream', name: privateName });
@@ -165,7 +168,11 @@ for (const renderer of renderers) {
     await expect.poll(() => view.evaluate(({ map }) => map!.getZoom())).toBeGreaterThan(13.5);
     expect(new URL(page.url()).searchParams.has('map')).toBe(false);
     expect(requests).toEqual([]);
+    // Keep an explicit layer edit after the approach.
+    await page.getByRole('checkbox', { name: 'Headings' }).check();
     await source(page, 'Online');
+    await expect(page.getByRole('checkbox', { name: 'Headings' })).toBeChecked();
+    await expect(page.locator('.interaction-guide')).toContainText('Frankfurt');
     await expect(credits(page)).toContainText('VersaTiles © OpenStreetMap');
     await expect.poll(() => view.evaluate(({ map }) => map!.getZoom())).toBeLessThan(3);
     expect(errors).toEqual([]);
