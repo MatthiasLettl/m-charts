@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   check:
-    name: Typecheck, lint, unit tests, builds and package
+    name: Typecheck, lint, builds and package
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -28,10 +28,28 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
-      - run: pnpm test:unit
       - name: Check that the documentation matches the code and both languages
         run: pnpm docs:check
       - name: Build (verifies the WASM binary with the pinned Rust toolchain)
         run: pnpm build
       - name: Check packed npm package
         run: pnpm check:package
+
+  unit:
+    name: Unit tests ${{ matrix.part }} of 4
+    runs-on: ubuntu-latest
+    strategy:
+      # A failure in one part should not hide the ones in the others.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:unit --shard=${{ matrix.part }}/4
